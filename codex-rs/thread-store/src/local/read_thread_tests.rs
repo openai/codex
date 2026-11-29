@@ -1,7 +1,8 @@
-//! Regression coverage for metadata reads without SQLite.
+//! Regression coverage for rollout metadata reads and SQLite fallback.
 
 use std::fs;
 use std::fs::FileTimes;
+use std::sync::Arc;
 
 use chrono::DateTime;
 use chrono::Utc;
@@ -12,10 +13,13 @@ use codex_protocol::protocol::ThreadSource;
 use codex_rollout::RolloutItem;
 use codex_rollout::RolloutLine;
 use pretty_assertions::assert_eq;
+use serde_json::to_value;
 use tempfile::TempDir;
 
 use super::LocalThreadStore;
 use super::test_support::test_config;
+use crate::ArchiveThreadParams;
+use crate::LoadThreadHistoryParams;
 use crate::ReadThreadParams;
 use crate::ThreadStore;
 
@@ -58,6 +62,7 @@ async fn empty_archived_reads_without_sqlite_preserve_source_and_file_time()
             include_history: false,
         })
         .await?;
+    let stale_path = path.clone();
     let by_path = store
         .read_thread_by_rollout_path(
             path, /*include_archived*/ true, /*include_history*/ false,
@@ -85,5 +90,31 @@ async fn empty_archived_reads_without_sqlite_preserve_source_and_file_time()
             ),
         );
     }
+    let other = LocalThreadStore::new(test_config(home.path()), /*state_db*/ None);
+    let moved = other
+        .unarchive_thread(ArchiveThreadParams { thread_id })
+        .await?;
+    let config = test_config(home.path());
+    let state_db = codex_state::StateRuntime::init(
+        config.sqlite.clone(),
+        config.default_model_provider_id.clone(),
+    )
+    .await?;
+    let indexed_store = LocalThreadStore::new(config, Some(Arc::clone(&state_db)));
+    let params = LoadThreadHistoryParams {
+        thread_id,
+        include_archived: true,
+    };
+    assert!(state_db.get_thread(thread_id).await?.is_none());
+    let meta = indexed_store.read_session_meta(params.clone()).await?;
+    let expected = to_value(&line.item)?;
+    assert_eq!(to_value(meta)?, expected["payload"]);
+    assert!(state_db.get_thread(thread_id).await?.is_none());
+    fs::write(
+        moved.rollout_path.expect("unarchived rollout"),
+        [serde_json::to_vec(&line)?.as_slice(), b"\n\xff"].concat(),
+    )?;
+    let meta = super::read_thread::read_session_meta_from_path(&store, params, &stale_path).await?;
+    assert_eq!(to_value(meta)?, expected["payload"]);
     Ok(())
 }

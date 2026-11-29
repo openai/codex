@@ -90,14 +90,46 @@ impl ThreadStore for GatedChildMetadataStore {
         fn flush_thread(thread_id: ThreadId) -> ();
         fn shutdown_thread(thread_id: ThreadId) -> ();
         fn discard_thread(thread_id: ThreadId) -> ();
-        fn load_history(params: LoadThreadHistoryParams) -> StoredThreadHistory;
-        fn load_latest_model_context(params: LoadThreadHistoryParams) -> StoredModelContext;
         fn read_thread_by_rollout_path(params: ReadThreadByRolloutPathParams) -> StoredThread;
         fn list_threads(params: ListThreadsParams) -> ThreadPage;
         fn update_thread_metadata(params: UpdateThreadMetadataParams) -> Option<StoredThread>;
         fn archive_thread(params: ArchiveThreadParams) -> ();
         fn unarchive_thread(params: ArchiveThreadParams) -> StoredThread;
         fn delete_thread(params: DeleteThreadParams) -> ();
+    }
+
+    fn load_history(
+        &self,
+        params: LoadThreadHistoryParams,
+    ) -> ThreadStoreFuture<'_, StoredThreadHistory> {
+        Box::pin(async move {
+            if params.thread_id != self.failed_child {
+                return self.inner.load_history(params).await;
+            }
+            // Emulate a store that exposes this saved child's header through load_history.
+            let context = self.inner.load_latest_model_context(params).await?;
+            Ok(StoredThreadHistory {
+                thread_id: context.thread_id,
+                items: context.items,
+                revision: context.revision,
+            })
+        })
+    }
+
+    fn load_latest_model_context(
+        &self,
+        params: LoadThreadHistoryParams,
+    ) -> ThreadStoreFuture<'_, StoredModelContext> {
+        Box::pin(async move {
+            let omit_header = params.thread_id == self.failed_child;
+            let mut context = self.inner.load_latest_model_context(params).await?;
+            if omit_header {
+                context
+                    .items
+                    .retain(|item| !matches!(item, RolloutItem::SessionMeta(_)));
+            }
+            Ok(context)
+        })
     }
 
     fn resume_thread(
@@ -262,6 +294,12 @@ async fn cold_root_resume_overlaps_child_reads_and_applies_identities_in_graph_o
         started: started_tx,
         completed: completed_tx,
     });
+    let params = LoadThreadHistoryParams {
+        thread_id: failed,
+        include_archived: false,
+    };
+    let meta = store.read_session_meta(params).await?;
+    assert_eq!((meta.id, meta.session_id), (failed, root.into()));
     let resume_url = format!("{}/v1", server.uri());
     let mut resume_builder = test_codex()
         .with_thread_store(store)

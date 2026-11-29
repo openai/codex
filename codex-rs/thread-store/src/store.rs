@@ -1,4 +1,5 @@
 use codex_protocol::ThreadId;
+use codex_protocol::protocol::SessionMeta;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::realtime::RealtimeItem;
 use codex_rollout::ResponseItemEnvelope;
@@ -286,6 +287,33 @@ pub trait ThreadStore: Any + Send + Sync {
         &self,
         params: LoadThreadHistoryParams,
     ) -> ThreadStoreFuture<'_, StoredThreadHistory>;
+
+    /// Returns canonical session metadata; filesystem stores read only the rollout header.
+    fn read_session_meta(
+        &self,
+        params: LoadThreadHistoryParams,
+    ) -> ThreadStoreFuture<'_, SessionMeta> {
+        Box::pin(async move {
+            let thread_id = params.thread_id;
+            let find_meta = |items: Vec<RolloutItem>| {
+                items.into_iter().find_map(|item| match item {
+                    RolloutItem::SessionMeta(meta) if meta.meta.id == thread_id => Some(meta.meta),
+                    _ => None,
+                })
+            };
+            match self.load_latest_model_context(params.clone()).await {
+                Ok(context) => {
+                    if let Some(meta) = find_meta(context.items) {
+                        return Ok(meta);
+                    }
+                }
+                Err(ThreadStoreError::Unsupported { .. }) => {}
+                Err(err) => return Err(err),
+            }
+            find_meta(self.load_history(params).await?.items)
+                .ok_or(ThreadStoreError::ThreadNotFound { thread_id })
+        })
+    }
 
     /// Loads one logical call from authoritative persisted history. Separated-frame stores
     /// must override this method to include their frame table; a lagging projection must fail

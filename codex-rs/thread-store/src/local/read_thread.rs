@@ -22,12 +22,83 @@ use super::helpers::set_thread_name;
 use super::helpers::sqlite_thread_name;
 use super::helpers::stored_thread_from_rollout_item;
 use super::thread_rollout_resolver;
+use crate::LoadThreadHistoryParams;
 use crate::ReadThreadParams;
 use crate::StoredThread;
 use crate::StoredThreadHistory;
 use crate::ThreadStoreError;
 use crate::ThreadStoreResult;
 use crate::error::reject_paginated_history_mode;
+
+pub(super) async fn read_session_meta(
+    store: &LocalThreadStore,
+    params: LoadThreadHistoryParams,
+) -> ThreadStoreResult<SessionMeta> {
+    match session_meta_path(store, &params).await? {
+        (_, Some(meta)) => Ok(meta),
+        (path, None) => read_session_meta_from_path(store, params, &path).await,
+    }
+}
+
+async fn session_meta_path(
+    store: &LocalThreadStore,
+    params: &LoadThreadHistoryParams,
+) -> ThreadStoreResult<(std::path::PathBuf, Option<SessionMeta>)> {
+    if let Some(resolved) = thread_rollout_resolver::resolve_for_session_meta(store, params).await?
+    {
+        return Ok((resolved.path, resolved.session_meta));
+    }
+    let metadata = read_sqlite_metadata(store, params.thread_id).await.ok_or(
+        ThreadStoreError::ThreadNotFound {
+            thread_id: params.thread_id,
+        },
+    )?;
+    Ok((metadata.rollout_path, None))
+}
+
+pub(super) async fn read_session_meta_from_path(
+    store: &LocalThreadStore,
+    params: LoadThreadHistoryParams,
+    path: &std::path::Path,
+) -> ThreadStoreResult<SessionMeta> {
+    let mut path = path.to_path_buf();
+    let meta = match read_session_meta_line(&path).await {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            // Archive moves precede SQLite updates; follow the selected immutable rollout.
+            path = match codex_rollout::rollout_id_from_path(&path) {
+                Some(rollout_id) => codex_rollout::find_rollout_path_by_rollout_id(
+                    store.config.codex_home.as_path(),
+                    rollout_id,
+                )
+                .await
+                .map_err(|err| ThreadStoreError::Internal {
+                    message: err.to_string(),
+                })?
+                .ok_or(ThreadStoreError::ThreadNotFound {
+                    thread_id: params.thread_id,
+                })?,
+                None => match session_meta_path(store, &params).await? {
+                    (_, Some(meta)) => return Ok(meta),
+                    (path, None) => path,
+                },
+            };
+            read_required_session_meta_line(&path).await?
+        }
+        result => result.map_err(|err| ThreadStoreError::Internal {
+            message: err.to_string(),
+        })?,
+    }
+    .meta;
+    if meta.id != params.thread_id
+        || (!params.include_archived
+            && rollout_path_is_archived(store.config.codex_home.as_path(), &path))
+    {
+        return Err(ThreadStoreError::ThreadNotFound {
+            thread_id: params.thread_id,
+        });
+    }
+    Ok(meta)
+}
 
 pub(super) async fn read_thread(
     store: &LocalThreadStore,
