@@ -225,15 +225,14 @@ fn custom_notification_filters(layers: &ConfigLayerStack) -> bool {
 
 impl LocalSettings {
     /// Adopt the screen selected before first paint, including command-line restrictions.
-    pub(crate) fn for_tui(config: &Config, tui: &crate::tui::Tui) -> Self {
-        let mut settings = Self::from(config);
-        settings.transcript_mode = tui.transcript_mode();
+    pub(crate) fn for_tui(mut self, tui: &crate::tui::Tui) -> Self {
+        self.transcript_mode = tui.transcript_mode();
         if !tui.is_alt_screen_enabled() {
-            settings.tui.alternate_screen = codex_config::types::AltScreenMode::Never;
-        } else if settings.tui.alternate_screen == codex_config::types::AltScreenMode::Never {
-            settings.tui.alternate_screen = codex_config::types::AltScreenMode::Auto;
+            self.tui.alternate_screen = codex_config::types::AltScreenMode::Never;
+        } else if self.tui.alternate_screen == codex_config::types::AltScreenMode::Never {
+            self.tui.alternate_screen = codex_config::types::AltScreenMode::Auto;
         }
-        settings
+        self
     }
 
     /// Refresh editable preferences without changing this launch's terminal ownership.

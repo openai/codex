@@ -524,10 +524,8 @@ pub(super) async fn run_main_inner(
     if app_server_target.uses_embedded_network_policy() {
         embedded_network_policy.activate(&mut config);
     }
-    let local_settings = crate::local_settings::LocalSettings::from_layers(
-        &config.codex_home,
-        &config.config_layer_stack,
-    )?;
+    let mut local_settings =
+        LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?;
     startup_draft.apply_settings(&local_settings, config.cwd.as_path());
 
     let mut cloud_config_bundle = if workload_identity_selected {
@@ -565,10 +563,9 @@ pub(super) async fn run_main_inner(
         if app_server_target.uses_embedded_network_policy() {
             embedded_network_policy.activate(&mut config);
         }
-        startup_draft.apply_settings(
-            &crate::local_settings::LocalSettings::from(&config),
-            config.cwd.as_path(),
-        );
+        local_settings =
+            LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?;
+        startup_draft.apply_settings(&local_settings, config.cwd.as_path());
         Some(worktree)
     } else {
         None
@@ -999,6 +996,7 @@ pub(super) async fn run_main_inner(
         app_server_target,
         remote_cwd_override,
         config,
+        local_settings,
         statusline_metrics,
         manually_selected_oss_provider,
         overrides,

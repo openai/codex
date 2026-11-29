@@ -270,6 +270,7 @@ impl App {
         tui: &mut tui::Tui,
         initial_backends: super::backend_sessions::InitialBackendSessions,
         mut config: Config,
+        local_settings: crate::local_settings::LocalSettings,
         statusline_metrics: crate::statusline_metrics::StatuslineMetrics,
         launch_cwd: PathBuf,
         backend_preference_context: backend_selection::BackendPreferenceContext,
@@ -343,8 +344,8 @@ impl App {
             };
         }
         // Adopt actual launch ownership before constructing session-local preferences.
-        startup_try!(tui.prepare_owned_screen(config.tui_fullscreen_transcript));
-        let mut local_settings = crate::local_settings::LocalSettings::for_tui(&config, tui);
+        startup_try!(tui.prepare_owned_screen(local_settings.tui.fullscreen_transcript));
+        let mut local_settings = local_settings.for_tui(tui);
         let startup_started_at = Instant::now();
         if let SessionSelection::Resume(target) | SessionSelection::Fork(target) =
             &session_selection

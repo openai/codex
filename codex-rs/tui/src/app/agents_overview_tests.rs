@@ -2467,7 +2467,7 @@ async fn root_switch_loads_local_preferences_from_disk() -> Result<()> {
         /*width*/ 100, /*height*/ 24,
     ))?;
     tui.set_owned_screen(/*owned*/ true)?;
-    let expected = crate::local_settings::LocalSettings::for_tui(&config, &tui);
+    let expected = crate::local_settings::LocalSettings::from(&config).for_tui(&tui);
     app.config.features.enable(Feature::TuiWorkspace)?;
     app.local_settings.transcript_mode = tui.transcript_mode();
     app.open_agents_overview(&app_server);

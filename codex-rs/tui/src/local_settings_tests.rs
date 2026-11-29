@@ -41,7 +41,7 @@ async fn launch_screen_mode_survives_configuration_reload() -> anyhow::Result<()
         let mut tui = crate::tui::test_support::make_test_tui()?;
         tui.set_alt_screen_enabled(alternate_screen);
         tui.set_owned_screen(owned)?;
-        let local = LocalSettings::for_tui(&config, &tui);
+        let local = LocalSettings::from(&config).for_tui(&tui);
         assert_eq!(
             (local.transcript_mode, local.tui.alternate_screen),
             (expected_mode, expected_alt),
@@ -73,7 +73,7 @@ async fn launch_screen_mode_survives_configuration_reload() -> anyhow::Result<()
         expected_launch.transcript_mode = expected_mode;
         expected_launch.tui.alternate_screen = expected_alt;
         assert_eq!(
-            LocalSettings::for_tui(&reloaded_config, &tui),
+            LocalSettings::from(&reloaded_config).for_tui(&tui),
             expected_launch
         );
         tui.set_owned_screen(/*owned*/ false)?;

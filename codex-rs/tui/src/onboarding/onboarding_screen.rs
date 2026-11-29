@@ -116,6 +116,7 @@ pub(crate) struct OnboardingScreenArgs {
     pub app_server_target: crate::AppServerTarget,
     pub app_server_request_handle: Option<AppServerRequestHandle>,
     pub config: Config,
+    pub local_settings: crate::local_settings::LocalSettings,
 }
 
 #[derive(Default)]
@@ -146,8 +147,8 @@ impl OnboardingScreen {
             app_server_target,
             app_server_request_handle,
             config,
+            local_settings,
         } = args;
-        let local_settings = crate::local_settings::LocalSettings::from(&config);
         let cwd = config.cwd.to_path_buf();
         let remote_trust_key = remote_project_trust
             .as_ref()

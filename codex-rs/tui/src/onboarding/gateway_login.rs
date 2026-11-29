@@ -30,6 +30,10 @@ pub(crate) async fn authenticate_gateway(
     server: &mut AppServerSession,
     config: &Config,
 ) -> Result<()> {
+    let local_settings = crate::local_settings::LocalSettings::from_layers(
+        &config.codex_home,
+        &config.config_layer_stack,
+    )?;
     let (login_status, account) = get_login_status(server).await?;
     let primary_login = should_show_login_screen(login_status, account.requires_openai_auth);
     // Some gateways require both credentials. The primary login must finish first.
@@ -53,6 +57,7 @@ pub(crate) async fn authenticate_gateway(
                 app_server_target: AppServerTarget::Embedded,
                 app_server_request_handle: Some(handle.clone()),
                 config: config.clone(),
+                local_settings: local_settings.clone(),
             },
         )
         .await;
