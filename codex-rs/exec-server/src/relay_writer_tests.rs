@@ -34,7 +34,10 @@ async fn pong_during_write_clears_only_the_pong_deadline() {
         let task = AbortOnDropHandle::new(tokio::spawn(run(Box::pin(sink), outgoing_rx, pong_rx)));
         assert!(matches!(observed_rx.recv().await, Some(Message::Ping(_))));
         tokio::time::advance(WEBSOCKET_PONG_TIMEOUT * 3 / 4).await;
-        outgoing_tx.send(vec![42]).await.unwrap();
+        outgoing_tx
+            .send(OutgoingFrame::control(vec![42]))
+            .await
+            .unwrap();
         assert_eq!(
             observed_rx.recv().await,
             Some(Message::Binary(vec![42].into()))
@@ -78,7 +81,10 @@ async fn missing_pong_times_out_during_a_blocked_write() {
     let task = AbortOnDropHandle::new(tokio::spawn(run(Box::pin(sink), outgoing_rx, pong_rx)));
     assert!(matches!(observed_rx.recv().await, Some(Message::Ping(_))));
     tokio::time::advance(WEBSOCKET_PONG_TIMEOUT * 3 / 4).await;
-    outgoing_tx.send(vec![42]).await.unwrap();
+    outgoing_tx
+        .send(OutgoingFrame::control(vec![42]))
+        .await
+        .unwrap();
     assert_eq!(
         observed_rx.recv().await,
         Some(Message::Binary(vec![42].into()))

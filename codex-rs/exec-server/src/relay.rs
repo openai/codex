@@ -54,6 +54,8 @@ use tokio_util::task::TaskTracker;
 #[path = "relay_writer.rs"]
 mod writer;
 
+pub(crate) use writer::OutgoingFrame;
+
 const RELAY_MESSAGE_FRAME_VERSION: u32 = 1;
 const MAX_ACTIVE_NOISE_RELAY_STREAMS: usize = 128;
 const MAX_FAILED_NOISE_HANDSHAKES: usize = 8;
@@ -535,7 +537,8 @@ where
         ExecutorRegistration::new(environment_id.clone(), executor_registration_id.clone())
             .map(Arc::new);
     let (websocket_sink, mut websocket_stream) = stream.split();
-    let (physical_outgoing_tx, physical_outgoing_rx) = mpsc::channel::<Vec<u8>>(CHANNEL_CAPACITY);
+    let (physical_outgoing_tx, physical_outgoing_rx) =
+        mpsc::channel::<OutgoingFrame>(CHANNEL_CAPACITY);
     let (closed_stream_tx, mut closed_stream_rx) =
         mpsc::channel::<ClosedNoiseVirtualStream>(MAX_ACTIVE_NOISE_RELAY_STREAMS);
     let (pong_tx, pong_rx) = mpsc::channel(1);
@@ -663,7 +666,7 @@ where
                                     response,
                                 );
                                 let _ = physical_outgoing_tx.try_send(
-                                    encode_relay_message_frame(&frame),
+                                    OutgoingFrame::control(encode_relay_message_frame(&frame)),
                                 );
                             } else {
                                 send_reset(&physical_outgoing_tx, validation_result.stream_id);
@@ -703,13 +706,19 @@ where
                         );
                         // Do not leave a half-open stream if the handshake reply
                         // cannot be queued immediately.
-                        if let Err(error) = physical_outgoing_tx.try_send(encode_relay_message_frame(&response)) {
-                            let reason = match error {
-                                mpsc::error::TrySendError::Full(_) => "response_queue_full",
-                                mpsc::error::TrySendError::Closed(_) => "response_queue_closed",
-                            };
-                            record_diagnostic(&validation_result.stream_id, reason, None);
-                            break;
+                        let frame = OutgoingFrame::control(encode_relay_message_frame(&response));
+                        match physical_outgoing_tx.try_send(frame) {
+                            Ok(()) => {}
+                            Err(mpsc::error::TrySendError::Full(_)) => {
+                                // Decline this stream before activation. Existing streams
+                                // can still drain as soon as the socket becomes writable.
+                                record_diagnostic(&validation_result.stream_id, "response_queue_full", None);
+                                continue;
+                            }
+                            Err(mpsc::error::TrySendError::Closed(_)) => {
+                                record_diagnostic(&validation_result.stream_id, "response_queue_closed", None);
+                                break;
+                            }
                         }
                         info!(
                             noise_event = "handshake",
@@ -1100,9 +1109,10 @@ fn classify_harness_key_validation_error(error: &ExecServerError) -> (&'static s
 
 /// Queue a best-effort reset without blocking the shared websocket loop.
 /// Reset reasons are relay control data and are not treated as trusted text.
-fn send_reset(physical_outgoing_tx: &mpsc::Sender<Vec<u8>>, stream_id: String) {
+fn send_reset(physical_outgoing_tx: &mpsc::Sender<OutgoingFrame>, stream_id: String) {
     let reset = RelayMessageFrame::reset(stream_id, NOISE_RELAY_RESET_REASON.to_string());
-    let _ = physical_outgoing_tx.try_send(encode_relay_message_frame(&reset));
+    let _ =
+        physical_outgoing_tx.try_send(OutgoingFrame::control(encode_relay_message_frame(&reset)));
 }
 
 #[cfg(test)]

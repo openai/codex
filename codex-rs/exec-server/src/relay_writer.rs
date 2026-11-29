@@ -12,9 +12,26 @@ use crate::relay::RendezvousDisconnectReason;
 use crate::websocket_pong_watchdog::WEBSOCKET_PONG_TIMEOUT;
 use crate::websocket_pong_watchdog::WebSocketPongWatchdog;
 
+/// Keep the stream's slot until its record reaches the socket writer.
+/// Control frames share the FIFO to preserve handshake/data/reset ordering.
+#[derive(Debug)]
+pub(crate) struct OutgoingFrame {
+    pub(crate) encoded: Vec<u8>,
+    pub(crate) slot: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+impl OutgoingFrame {
+    pub(super) fn control(encoded: Vec<u8>) -> Self {
+        Self {
+            encoded,
+            slot: None,
+        }
+    }
+}
+
 pub(super) async fn run<S, E>(
     mut sink: S,
-    mut outgoing_rx: mpsc::Receiver<Vec<u8>>,
+    mut outgoing_rx: mpsc::Receiver<OutgoingFrame>,
     mut pong_rx: mpsc::Receiver<()>,
 ) -> RendezvousDisconnectReason
 where
@@ -39,9 +56,10 @@ where
                 Message::Ping(Vec::new().into())
             }
             encoded = outgoing_rx.recv() => {
-                let Some(encoded) = encoded else {
+                let Some(OutgoingFrame { encoded, slot }) = encoded else {
                     return RendezvousDisconnectReason::LocalShutdown;
                 };
+                drop(slot);
                 Message::Binary(encoded.into())
             }
         };

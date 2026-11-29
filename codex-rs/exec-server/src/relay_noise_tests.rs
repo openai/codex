@@ -938,3 +938,98 @@ async fn early_data_during_validation_pauses_admission_without_disconnecting() -
     );
     Ok(())
 }
+
+type Harness = WebSocketStream<tokio::io::DuplexStream>;
+
+async fn start_stream(
+    socket: &mut Harness,
+    stream: &str,
+    identity: &NoiseChannelIdentity,
+    validator: &Notify,
+) -> Result<InitiatorHandshake> {
+    let prologue = noise_channel_prologue(ENVIRONMENT_ID, EXECUTOR_REGISTRATION_ID, stream);
+    let (handshake, request) = InitiatorHandshake::start(
+        &NoiseChannelIdentity::generate()?,
+        &identity.public_key(),
+        &prologue,
+        b"authorization",
+    )?;
+    validator.notify_one();
+    let frame = RelayMessageFrame::handshake(stream.to_owned(), request);
+    socket
+        .send(Message::Binary(encode_relay_message_frame(&frame).into()))
+        .await?;
+    Ok(handshake)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_burst_on_one_stream_leaves_room_for_a_new_handshake() -> Result<()> {
+    // Each echo fits in one Noise record but exceeds the pipe capacity. With
+    // the reader paused, the first echo stalls in the physical writer.
+    let (client, server) = tokio::io::duplex(512);
+    let ((mut socket, _), executor) = tokio::try_join!(
+        tokio_tungstenite::client_async("ws://localhost", client),
+        accept_async(server),
+    )?;
+    let identity = NoiseChannelIdentity::generate()?;
+    let release = Arc::new(Notify::new());
+    let _task = AbortOnDropHandle::new(tokio::spawn(run_multiplexed_environment(
+        executor,
+        EchoMessages,
+        ENVIRONMENT_ID.to_string(),
+        EXECUTOR_REGISTRATION_ID.to_string(),
+        identity.clone(),
+        BlockingValidator {
+            calls: Arc::new(AtomicUsize::new(0)),
+            release: release.clone(),
+        },
+        /*admission*/ None,
+    )));
+    let handshake = start_stream(&mut socket, "busy", &identity, &release).await?;
+    let mut busy = handshake.finish(
+        &next_relay_frame(&mut socket)
+            .await?
+            .into_handshake_payload()?,
+    )?;
+    let payload = frame_jsonrpc_message(&JSONRPCMessage::Response(JSONRPCResponse {
+        id: RequestId::Integer(1),
+        result: serde_json::Value::String("x".repeat(1024)),
+    }))?;
+    let count = crate::connection::CHANNEL_CAPACITY as u32 + 2;
+    for seq in 0..count {
+        let frame = RelayMessageFrame::data(
+            "busy".to_string(),
+            seq,
+            busy.encrypt(&payload)?,
+            /*trace*/ None,
+        );
+        socket
+            .send(Message::Binary(encode_relay_message_frame(&frame).into()))
+            .await?;
+    }
+    // Advance paused time only after all runnable tasks have yielded on I/O.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    let mut joining = Some(start_stream(&mut socket, "joining", &identity, &release).await?);
+    tokio::time::sleep(Duration::from_millis(1)).await;
+
+    let mut received = 0;
+    while received < count || joining.is_some() {
+        let frame = timeout(Duration::from_secs(1), next_relay_frame(&mut socket)).await??;
+        if frame.stream_id == "joining" {
+            // At most one record being flushed and one waiting in the FIFO.
+            assert!(received <= 2, "handshake waited behind {received} records");
+            joining
+                .take()
+                .expect("one handshake")
+                .finish(&frame.into_handshake_payload()?)?;
+        } else {
+            assert_eq!(frame.stream_id, "busy");
+            let data = frame.into_data()?;
+            assert_eq!(data.seq, received);
+            assert_eq!(busy.decrypt(&data.payload)?, payload);
+            received += 1;
+        }
+    }
+    assert_eq!(received, count);
+    Ok(())
+}

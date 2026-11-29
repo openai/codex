@@ -4,8 +4,10 @@
 //! `NoiseTransport` because its send and receive nonces live in the same value;
 //! the mutex is never held across `.await`.
 
+use crate::relay::OutgoingFrame;
 use std::sync::Arc;
 use std::sync::Mutex;
+use tokio::sync::Semaphore;
 
 use tokio::sync::mpsc;
 use tokio::sync::watch;
@@ -90,7 +92,7 @@ pub(crate) fn spawn_noise_virtual_stream<H: NoiseStreamHandler>(
     instance: ClosedNoiseVirtualStream,
     tasks: Option<&TaskTracker>,
     handler: H,
-    physical_outgoing_tx: mpsc::Sender<Vec<u8>>,
+    physical_outgoing_tx: mpsc::Sender<OutgoingFrame>,
     closed_stream_tx: mpsc::Sender<ClosedNoiseVirtualStream>,
     transport: NoiseTransport,
     executor_registration: Option<Arc<ExecutorRegistration>>,
@@ -105,6 +107,9 @@ pub(crate) fn spawn_noise_virtual_stream<H: NoiseStreamHandler>(
     let owner_closed_stream_tx = closed_stream_tx.clone();
     let writer_stream_id = instance.stream_id;
     let writer_task = tokio::spawn(async move {
+        // Queue at most one data record per stream in the shared FIFO.
+        // The next record can be prepared while the socket flushes this one.
+        let slot = Arc::new(Semaphore::new(1));
         let mut next_seq = 0u32;
         'writer: while let Some(message) = outgoing_rx.recv().await {
             let message = match H::encode(message) {
@@ -143,11 +148,14 @@ pub(crate) fn spawn_noise_virtual_stream<H: NoiseStreamHandler>(
                     ciphertext,
                     trace.take(),
                 );
-                if physical_outgoing_tx
-                    .send(encode_relay_message_frame(&frame))
-                    .await
-                    .is_err()
-                {
+                let Ok(permit) = Arc::clone(&slot).acquire_owned().await else {
+                    break 'writer;
+                };
+                let outgoing = OutgoingFrame {
+                    encoded: encode_relay_message_frame(&frame),
+                    slot: Some(permit),
+                };
+                if physical_outgoing_tx.send(outgoing).await.is_err() {
                     break 'writer;
                 }
             }
