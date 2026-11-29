@@ -18,4 +18,4 @@ expression: "terminal.backend().to_string().lines().map(str::trim_end).collect::
 › 1. Trust and continue
   2. Back to Agent Command Center
 
-  enter continue · esc back
+  enter continue · esc back · ⌃c quit

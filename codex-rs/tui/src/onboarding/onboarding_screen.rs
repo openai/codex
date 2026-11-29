@@ -927,6 +927,19 @@ async fn run_onboarding_screen_inner(
             },
         )?;
     }
+    // Quit shortcuts end onboarding directly. Esc and Back cancel through the folder widget.
+    if onboarding_screen.should_exit()
+        && let [Step::TrustDirectory(widget)] = onboarding_screen.steps.as_slice()
+        && widget.cancel == super::TrustCancelAction::StartupOverview
+        && !widget.should_quit()
+    {
+        if !tui.is_alt_screen_active()
+            && let Err(err) = tui.terminal.clear()
+        {
+            tracing::warn!(%err, "failed to clear the cancelled folder prompt");
+        }
+        return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, StartupCancelled).into());
+    }
     Ok(OnboardingResult {
         directory_trust_persisted,
         selected_gateway: onboarding_screen.auth_widget_mut().and_then(|widget| {

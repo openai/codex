@@ -2025,11 +2025,18 @@ async fn run_ratatui_app(
             trust_cwd,
             onboarding::DirectoryTrustOptions {
                 resumed_thread: resumed_thread.as_ref(),
-                ..Default::default()
+                cancel: Some(onboarding::TrustCancelAction::StartupOverview),
             },
             Some(&mut startup_draft),
         )
-        .await?;
+        .await;
+        let consent = match consent {
+            Ok(consent) => consent,
+            Err(err) => {
+                shutdown_startup_session(Some(app_server), &mut terminal_restore_guard).await;
+                return Err(err);
+            }
+        };
         startup_account = None;
         if consent.directory_trust_persisted && !uses_remote_workspace {
             let previous_provider = config.model_provider_id.clone();
