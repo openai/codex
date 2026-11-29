@@ -185,11 +185,20 @@ fast_default_opt_out = true
                 config_text.is_empty().into(),
             ),
         ];
+        // Only the final load sees this managed layer.
+        let managed = home.path().join("managed_config.toml");
+        let managed_override = !config_text.is_empty();
+        if managed_override {
+            std::fs::write(
+                &managed,
+                "[tui]\nalternate_screen = 'never'\ndisable_paste_burst = false\n",
+            )?;
+        }
         let config = ConfigBuilder::default()
             .codex_home(home.path().to_path_buf())
             .fallback_cwd(Some(project.path().to_path_buf()))
             .strict_config(true)
-            .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
+            .loader_overrides(LoaderOverrides::with_managed_config_path_for_tests(managed))
             .cli_overrides(cli_overrides.clone())
             .build()
             .await?;
@@ -208,33 +217,26 @@ fast_default_opt_out = true
             },
         )
         .await?;
-        assert_eq!(
-            LocalSettings::from_bootstrap(&bootstrap, config.codex_home.clone())?,
-            LocalSettings::from(&config),
-        );
+        let early = LocalSettings::from_bootstrap(&bootstrap, config.codex_home.clone())?;
+        assert_eq!(early.tui.disable_paste_burst, Some(true));
+        let settings = LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?;
+        assert_eq!(settings, LocalSettings::from(&config));
+        assert_eq!(settings.tui.disable_paste_burst, Some(!managed_override));
+        assert_eq!(settings.transcript_mode.is_owned(), !managed_override);
         assert_eq!(config.features.legacy_feature_usages().count(), 1);
-        assert_eq!(config.tui_theme.as_deref(), Some("project-theme"));
+        assert_eq!(settings.tui.theme.as_deref(), Some("project-theme"));
         assert_eq!(
-            config.tui_status_line_provider.as_deref(),
+            settings.tui.status_line_provider.as_deref(),
             Some(&StatusLineSelection::Builtin(BuiltinStatusLine::Default)),
         );
-        assert!(
-            LocalSettings::from(&config)
-                .tui
-                .default_hosts
-                .get("project_a")
-                .and_then(|users| users.get("user_b"))
-                .is_none()
-        );
+        let hosts = settings.tui.default_hosts.get("project_a");
         assert_eq!(
-            LocalSettings::from(&config)
-                .tui
-                .default_hosts
-                .get("project_a")
+            hosts
                 .and_then(|users| users.get("user_a"))
                 .map(String::as_str),
             expected_server,
         );
+        assert!(hosts.is_none_or(|users| !users.contains_key("user_b")));
     }
     Ok(())
 }

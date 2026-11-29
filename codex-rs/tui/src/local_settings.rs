@@ -161,6 +161,21 @@ impl LocalSettings {
         Ok(settings)
     }
 
+    /// Build client preferences from configuration layers already in memory.
+    pub(crate) fn from_layers(
+        codex_home: &AbsolutePathBuf,
+        layers: &ConfigLayerStack,
+    ) -> std::io::Result<Self> {
+        let bootstrap = ConfigTomlLoadResult {
+            config_toml: crate::legacy_core::config::deserialize_config_toml_with_base(
+                layers.effective_config(),
+                codex_home.as_path(),
+            )?,
+            config_layer_stack: layers.clone(),
+        };
+        Self::from_bootstrap(&bootstrap, codex_home.clone()).map_err(std::io::Error::other)
+    }
+
     fn apply_host_preferences(
         &mut self,
         layers: &ConfigLayerStack,
