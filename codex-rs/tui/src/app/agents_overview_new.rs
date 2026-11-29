@@ -60,7 +60,7 @@ impl App {
                 ))
             });
         draft.apply_settings(
-            &crate::local_settings::LocalSettings::from(self.chat_widget.config_ref()),
+            &self.local_settings,
             cwd.as_deref()
                 .unwrap_or(&self.chat_widget.session_cwd().to_path_buf()),
         );
@@ -113,12 +113,9 @@ impl App {
         }
         self.cancel_cloud_inventory_refresh(app_server).await;
         // Keep folder consent and config loading off the session-start stack frame.
-        let Some((config, remote_cwd)) = Box::pin(self.agents_overview_session_config(
-            tui,
-            app_server,
-            cwd,
-            startup_draft.as_deref_mut(),
-        ))
+        let Some((config, local_settings, remote_cwd)) = Box::pin(
+            self.agents_overview_session_config(tui, app_server, cwd, startup_draft.as_deref_mut()),
+        )
         .await
         else {
             if let Some((_, checkout)) = &managed_worktree {
@@ -152,10 +149,6 @@ impl App {
                 display_label: active.id,
             })
         });
-        let local_settings = self.local_settings.reloaded(&config);
-        if let Some(draft) = startup_draft.as_deref_mut() {
-            draft.apply_settings(&local_settings, config.cwd.as_path());
-        }
         let result = StartupDraftPump::run_with_optional_draft(
             startup_draft.as_deref_mut(),
             tui,
@@ -231,7 +224,7 @@ impl App {
             tui,
             app_server,
             thread_id,
-            Some((config, started)),
+            Some(((config, local_settings), started)),
             startup_draft,
         ))
         .await?;
@@ -273,7 +266,7 @@ impl App {
             );
             return;
         }
-        let Some((config, _)) = self
+        let Some((config, _, _)) = self
             .agents_overview_session_config(
                 tui,
                 app_server,

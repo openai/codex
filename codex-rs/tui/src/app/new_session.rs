@@ -153,7 +153,9 @@ impl App {
         // Stage local preferences and permission carryover without changing the active task.
         let (mut config, local_settings) = match refreshed_config {
             Ok(config) => {
-                let local_settings = settings.local_settings.reloaded(&config);
+                let local_settings = settings
+                    .local_settings
+                    .reloaded(&config.config_layer_stack)?;
                 (config, local_settings)
             }
             Err(err) => {

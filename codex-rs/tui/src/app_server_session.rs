@@ -1742,11 +1742,10 @@ impl AppServerSession {
         let Some(model) = config.model.as_deref().or(self.default_model.as_deref()) else {
             return config.clone();
         };
-        let local_settings = LocalSettings::from(config);
         let mut session_config = config.clone();
         match service_tier_resolution::service_tier_update_for_core(
             config,
-            &local_settings.notices,
+            &config.notices,
             model,
             &self.available_models,
         ) {
@@ -2737,9 +2736,8 @@ fn remove_permission_config_overrides(config: &mut Option<HashMap<String, serde_
 }
 
 fn service_tier_override_from_config(config: &Config) -> Option<Option<String>> {
-    let local_settings = LocalSettings::from(config);
     config.service_tier.clone().map(Some).or_else(|| {
-        (local_settings.notices.fast_default_opt_out == Some(true))
+        (config.notices.fast_default_opt_out == Some(true))
             .then(|| Some(SERVICE_TIER_DEFAULT_REQUEST_VALUE.to_string()))
     })
 }

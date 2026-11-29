@@ -7,7 +7,6 @@ use std::collections::HashSet;
 use super::AppServerSession;
 use crate::history_cell::HistoryRenderMode;
 use crate::legacy_core::config::Config;
-use crate::local_settings::LocalSettings;
 use crate::terminal_capabilities::resize_reflow_max_rows;
 use crate::thread_transcript::RawReasoningVisibility;
 use crate::thread_transcript::thread_items_to_transcript_cells;
@@ -54,15 +53,12 @@ struct HistoryLoadBudget {
 impl HistoryLoadBudget {
     fn new(
         scope: HistoryHydrationScope<'_>,
-        config: Option<&Config>,
         local_settings: Option<&crate::local_settings::LocalSettings>,
         terminal_height: u16,
     ) -> Self {
         use HistoryHydrationScope::CloudRecovery;
 
-        let transcript_mode = local_settings
-            .map(|settings| settings.transcript_mode)
-            .or_else(|| config.map(|config| LocalSettings::from(config).transcript_mode));
+        let transcript_mode = local_settings.map(|settings| settings.transcript_mode);
         if scope == CloudRecovery
             || (scope == HistoryHydrationScope::Initial
                 && transcript_mode.is_some_and(crate::transcript_mode::TranscriptMode::is_owned))
@@ -76,7 +72,7 @@ impl HistoryLoadBudget {
         }
         let rows = local_settings
             .and_then(|settings| resize_reflow_max_rows(settings.terminal_resize_reflow()));
-        let items = match (scope, config, rows) {
+        let items = match (scope, local_settings, rows) {
             (HistoryHydrationScope::Complete | HistoryHydrationScope::FullTranscript, _, _)
             | (HistoryHydrationScope::ThroughTurn(_) | CloudRecovery, _, _)
             | (HistoryHydrationScope::Initial, Some(_), None) => None,
@@ -478,7 +474,7 @@ impl AppServerSession {
         };
         let (width, height) = crossterm::terminal::size().unwrap_or(/*default*/ (80, 24));
         let width = width.max(/*other*/ 1);
-        let budget = HistoryLoadBudget::new(scope, config, local_settings, height);
+        let budget = HistoryLoadBudget::new(scope, local_settings, height);
         let mut scanned_items = 0;
         let mut rendered_rows = 0;
         while let Some(limit) = budget.next_page_size(rendered_rows, scanned_items) {

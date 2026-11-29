@@ -259,7 +259,7 @@ impl App {
                 }
             },
         };
-        if config.active_project.trust_level.is_none() {
+        let refreshed = if config.active_project.trust_level.is_none() {
             if let Some(message) = check_background_terminals(
                 app_server,
                 &self.app_server_target,
@@ -270,7 +270,7 @@ impl App {
             {
                 return self.working_directory_error(message);
             }
-            if self
+            match self
                 .confirm_directory_trust(
                     tui,
                     app_server,
@@ -283,11 +283,13 @@ impl App {
                     /*startup_draft*/ None,
                 )
                 .await
-                .is_err()
             {
-                return;
+                Ok(settings) => settings,
+                Err(_) => return,
             }
-        }
+        } else {
+            None
+        };
         if let Some((_, checkout, crate::app_event::ManagedWorktreeMode::Fork, _)) =
             managed_worktree.as_ref()
             && with_terminal_visualization_instructions(
@@ -395,7 +397,13 @@ impl App {
         {
             return;
         }
-        let local_settings = self.local_settings.reloaded(&config);
+        let local_settings = match refreshed {
+            Some(settings) => settings,
+            None => match self.local_settings.reloaded(&config.config_layer_stack) {
+                Ok(settings) => settings,
+                Err(error) => return self.chat_widget.add_error_message(error.to_string()),
+            },
+        };
         let keymap = match RuntimeKeymap::for_session(
             &local_settings.tui.keymap,
             local_settings.workspace_enabled(&config),

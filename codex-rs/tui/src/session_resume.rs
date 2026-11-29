@@ -11,7 +11,7 @@ use crate::app_server_session::AppServerSession;
 use crate::cwd_prompt;
 use crate::cwd_prompt::CwdPromptAction;
 use crate::cwd_prompt::CwdPromptOutcome;
-use crate::legacy_core::config::Config;
+use crate::local_settings::LocalSettings;
 use crate::tui::Tui;
 use codex_config::types::ResumeCwdMode;
 use codex_protocol::ThreadId;
@@ -83,7 +83,7 @@ pub(crate) async fn read_session_cwd(
 
 pub(crate) async fn resolve_cwd_for_resume_or_fork(
     tui: &mut Tui,
-    config: &Config,
+    local_settings: &LocalSettings,
     history_cwd: Option<PathBuf>,
     action: CwdPromptAction,
     cwd_context: ResumeCwdContext<'_>,
@@ -110,7 +110,7 @@ pub(crate) async fn resolve_cwd_for_resume_or_fork(
     if cwds_differ(cwd_context.current_cwd, &history_cwd) {
         let selection_outcome = cwd_prompt::run_cwd_selection_prompt(
             tui,
-            config,
+            local_settings,
             action,
             cwd_context.current_cwd,
             &history_cwd,
@@ -161,7 +161,7 @@ mod tests {
         ] {
             let outcome = resolve_cwd_for_resume_or_fork(
                 &mut tui,
-                &config,
+                &LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?,
                 Some(session_cwd.clone()),
                 CwdPromptAction::Fork,
                 ResumeCwdContext {
@@ -190,7 +190,7 @@ mod tests {
 
         let outcome = resolve_cwd_for_resume_or_fork(
             &mut tui,
-            &config,
+            &LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?,
             Some(current_cwd.clone()),
             CwdPromptAction::Resume,
             ResumeCwdContext {
@@ -218,7 +218,7 @@ mod tests {
 
         let error = resolve_cwd_for_resume_or_fork(
             &mut tui,
-            &config,
+            &LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?,
             /*history_cwd*/ None,
             CwdPromptAction::Resume,
             ResumeCwdContext {

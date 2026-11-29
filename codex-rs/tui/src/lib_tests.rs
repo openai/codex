@@ -535,7 +535,8 @@ async fn startup_resume_and_fork_use_configured_or_explicit_cwd() -> color_eyre:
         let fallback_cwd = match resolve_startup_resume_or_fork_cwd(
             backend_id,
             &mut tui,
-            &config,
+            config.cwd.as_path(),
+            &LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?,
             /*app_server*/ None,
             &session_selection,
             cwd_override,
@@ -625,7 +626,8 @@ async fn startup_remote_current_cwd_without_override_is_rejected() -> color_eyre
     let error = resolve_startup_resume_or_fork_cwd(
         backend_id,
         &mut tui,
-        &config,
+        config.cwd.as_path(),
+        &LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?,
         /*app_server*/ None,
         &resume_picker::SessionSelection::Resume(resume_picker::SessionTarget {
             backend_id,
@@ -648,7 +650,8 @@ async fn startup_remote_current_cwd_without_override_is_rejected() -> color_eyre
     let explicit = resolve_startup_resume_or_fork_cwd(
         backend_id,
         &mut tui,
-        &config,
+        config.cwd.as_path(),
+        &LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?,
         /*app_server*/ None,
         &resume_picker::SessionSelection::Resume(resume_picker::SessionTarget {
             backend_id,
@@ -686,7 +689,8 @@ async fn startup_session_cwd_without_metadata_is_rejected() -> color_eyre::Resul
     let error = resolve_startup_resume_or_fork_cwd(
         backend_id,
         &mut tui,
-        &config,
+        config.cwd.as_path(),
+        &LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?,
         /*app_server*/ None,
         &resume_picker::SessionSelection::Resume(resume_picker::SessionTarget {
             backend_id,

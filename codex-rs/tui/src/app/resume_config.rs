@@ -64,14 +64,14 @@ impl App {
                         RuntimePolicyOverrideScope::All,
                         settings.config.approvals_reviewer,
                     )?;
-                    Ok::<_, color_eyre::Report>(config)
+                    let local_settings = settings
+                        .local_settings
+                        .reloaded(&config.config_layer_stack)?;
+                    Ok::<_, color_eyre::Report>((config, local_settings))
                 }
                 .await;
                 let (config, local_settings) = match refreshed {
-                    Ok(config) => {
-                        let local_settings = settings.local_settings.reloaded(&config);
-                        (config, local_settings)
-                    }
+                    Ok(refreshed) => refreshed,
                     Err(error) => {
                         tracing::warn!(%error, "failed to refresh resume settings; using stored backend configuration");
                         (settings.config.clone(), settings.local_settings.clone())
@@ -123,7 +123,7 @@ impl App {
             };
             let outcome = crate::session_resume::resolve_cwd_for_resume_or_fork(
                 tui,
-                &current_config,
+                &local_settings,
                 history_cwd,
                 CwdPromptAction::Resume,
                 crate::session_resume::ResumeCwdContext {
@@ -314,6 +314,14 @@ impl App {
             if result.directory_trust_persisted && self.current_displayed_thread_id().is_none() {
                 self.windows_sandbox.prompt_after_trust = true;
             }
+            let local_settings = local_settings
+                .reloaded(&config.config_layer_stack)
+                .map_err(|error| {
+                    self.add_session_picker_error(format!(
+                        "Failed to reload trusted folder settings: {error}"
+                    ));
+                    AppRunControl::Continue
+                })?;
             // Directory changes review hooks once, after attaching the destination.
             if result.directory_trust_persisted
                 && options.resumed_thread.is_none()
@@ -324,10 +332,7 @@ impl App {
                     config.cwd.to_path_buf(),
                 );
                 let hooks = if let Some(draft) = startup_draft {
-                    draft.apply_settings(
-                        &crate::local_settings::LocalSettings::from(&*config),
-                        config.cwd.as_path(),
-                    );
+                    draft.apply_settings(&local_settings, config.cwd.as_path());
                     async {
                         let hooks = draft.run_until(tui, load_hooks).await?;
                         draft.flush_pending_events(tui).await?;
@@ -346,7 +351,7 @@ impl App {
                 match maybe_run_startup_hooks_review(
                     app_server,
                     tui,
-                    config,
+                    &local_settings,
                     config.bypass_hook_trust,
                     hooks,
                 )
@@ -364,7 +369,7 @@ impl App {
                     }
                 }
             }
-            return Ok(Some(local_settings.reloaded(config)));
+            return Ok(Some(local_settings));
         }
         Ok(None)
     }

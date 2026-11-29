@@ -2195,7 +2195,7 @@ async fn microphone_channel_is_machine_local_across_project_and_remote_transitio
     );
     for cwd in [project.path(), remote.path()] {
         let config = app.rebuild_config_for_cwd(cwd.to_path_buf()).await?;
-        let reloaded = app.local_settings.reloaded(&config);
+        let reloaded = app.local_settings.reloaded(&config.config_layer_stack)?;
         assert_eq!(reloaded.audio, app.chat_widget.local_settings.audio);
         assert_eq!(
             reloaded.audio.as_ref().unwrap().microphone_channel,
@@ -2212,7 +2212,7 @@ async fn microphone_channel_is_machine_local_across_project_and_remote_transitio
     let config = app
         .rebuild_config_for_cwd(project.path().to_path_buf())
         .await?;
-    app.chat_widget.local_settings = app.local_settings.reloaded(&config);
+    app.chat_widget.local_settings = app.local_settings.reloaded(&config.config_layer_stack)?;
     assert!(app.chat_widget.local_settings.audio.is_err());
     app.chat_widget.open_realtime_sound_devices();
     assert!(!app.chat_widget.has_active_view());

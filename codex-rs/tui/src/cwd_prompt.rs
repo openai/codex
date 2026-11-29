@@ -5,7 +5,6 @@ use std::path::Path;
 use crate::bottom_pane::picker_option_list;
 use crate::bottom_pane::render_menu_surface;
 use crate::key_hint;
-use crate::legacy_core::config::Config;
 use crate::legacy_core::config::edit::ConfigEditsBuilder;
 use crate::local_settings::LocalSettings;
 use crate::render::Insets;
@@ -112,7 +111,7 @@ impl CwdSelection {
 
 pub(crate) async fn run_cwd_selection_prompt(
     tui: &mut Tui,
-    config: &Config,
+    local_settings: &LocalSettings,
     action: CwdPromptAction,
     current_cwd: &Path,
     session_cwd: &Path,
@@ -156,8 +155,7 @@ pub(crate) async fn run_cwd_selection_prompt(
         Ok(CwdPromptOutcome::Exit)
     } else {
         let selection = screen.selection().unwrap_or(CwdSelection::Session);
-        if let Some(error_line) =
-            persist_remembered_cwd_selection(&LocalSettings::from(config), selection).await
+        if let Some(error_line) = persist_remembered_cwd_selection(local_settings, selection).await
         {
             tui.insert_history_lines(vec![error_line]);
         }

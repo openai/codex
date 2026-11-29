@@ -941,7 +941,8 @@ fn backend_preference_local_cwd(
 async fn resolve_startup_resume_or_fork_cwd(
     backend_id: crate::backend_id::BackendId,
     tui: &mut Tui,
-    config: &Config,
+    current_cwd: &Path,
+    local_settings: &LocalSettings,
     app_server: Option<&mut AppServerSession>,
     session_selection: &resume_picker::SessionSelection,
     cwd_override: Option<&Path>,
@@ -960,7 +961,6 @@ async fn resolve_startup_resume_or_fork_cwd(
         return Ok(ResolveCwdOutcome::Continue(None));
     };
     target_session.ensure_backend(backend_id)?;
-    let local_settings = crate::local_settings::LocalSettings::from(config);
     let resume_cwd_mode = effective_resume_cwd_mode(local_settings.tui.resume_cwd, cwd_override);
     if uses_remote_workspace_or_environment
         && cwd_override.is_none()
@@ -971,7 +971,7 @@ async fn resolve_startup_resume_or_fork_cwd(
         );
     }
     if uses_remote_workspace {
-        return Ok(ResolveCwdOutcome::Continue(Some(config.cwd.to_path_buf())));
+        return Ok(ResolveCwdOutcome::Continue(Some(current_cwd.to_path_buf())));
     }
 
     let history_cwd = if matches!(resume_cwd_mode, Some(ResumeCwdMode::Current)) {
@@ -985,12 +985,12 @@ async fn resolve_startup_resume_or_fork_cwd(
     };
     resolve_cwd_for_resume_or_fork(
         tui,
-        config,
+        local_settings,
         history_cwd,
         action,
         ResumeCwdContext {
-            current_cwd: config.cwd.as_path(),
-            remembered_current_cwd: config.cwd.as_path(),
+            current_cwd,
+            remembered_current_cwd: current_cwd,
             allow_remember_current: !uses_remote_workspace_or_environment || cwd_override.is_some(),
             mode: resume_cwd_mode,
         },
@@ -1832,7 +1832,8 @@ async fn run_ratatui_app(
     let fallback_cwd = match resolve_startup_resume_or_fork_cwd(
         backend_id,
         &mut tui,
-        &config,
+        config.cwd.as_path(),
+        &local_settings,
         app_server.as_mut(),
         &session_selection,
         cli.cwd.as_deref(),
@@ -2360,7 +2361,7 @@ async fn run_ratatui_app(
     let startup_hooks_review = maybe_run_startup_hooks_review(
         &mut app_server,
         &mut tui,
-        &config,
+        &local_settings,
         bypass_hook_trust_for_startup_review,
         startup_hooks_entry,
     )

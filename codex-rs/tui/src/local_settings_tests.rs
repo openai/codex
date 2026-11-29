@@ -33,6 +33,26 @@ async fn launch_screen_mode_survives_configuration_reload() -> anyhow::Result<()
     config.disable_paste_burst = false;
     config.show_tooltips = true;
 
+    let layers = config
+        .config_layer_stack
+        .clone()
+        .with_session_config(toml::from_str(
+            r#"[tui]
+fullscreen_transcript = false
+copy_on_select = "never"
+copy_on_select_clear_selection = false
+right_click_paste = "off"
+alternate_screen = "never"
+theme = "nord"
+animations = false
+auto_recap = false
+effects.starfield = false
+disable_paste_burst = true
+show_tooltips = false
+"#,
+        )?)?;
+    let refreshed = LocalSettings::from_layers(&config.codex_home, &layers)?;
+
     for (alternate_screen, owned, expected_mode, expected_alt) in [
         (true, true, TranscriptMode::Owned, AltScreenMode::Auto),
         (true, false, TranscriptMode::Terminal, AltScreenMode::Auto),
@@ -47,19 +67,7 @@ async fn launch_screen_mode_survives_configuration_reload() -> anyhow::Result<()
             (expected_mode, expected_alt),
         );
 
-        let mut reloaded_config = config.clone();
-        reloaded_config.tui_fullscreen_transcript = false;
-        reloaded_config.tui_copy_on_select = CopyOnSelect::Never;
-        reloaded_config.tui_copy_on_select_clear_selection = false;
-        reloaded_config.tui_right_click_paste = RightClickPaste::Off;
-        reloaded_config.tui_alternate_screen = AltScreenMode::Never;
-        reloaded_config.tui_theme = Some("nord".into());
-        reloaded_config.animations = false;
-        reloaded_config.tui_auto_recap = false;
-        reloaded_config.tui_effects.starfield = false;
-        reloaded_config.disable_paste_burst = true;
-        reloaded_config.show_tooltips = false;
-        let mut expected_reload = LocalSettings::from(&reloaded_config);
+        let mut expected_reload = refreshed.clone();
         expected_reload.transcript_mode = expected_mode;
         expected_reload.tui.alternate_screen = expected_alt;
         expected_reload.tui.animations = local.tui.animations;
@@ -67,15 +75,12 @@ async fn launch_screen_mode_survives_configuration_reload() -> anyhow::Result<()
         expected_reload.tui.effects.starfield = local.tui.effects.starfield;
         expected_reload.tui.disable_paste_burst = local.tui.disable_paste_burst;
         expected_reload.tui.show_tooltips = local.tui.show_tooltips;
-        assert_eq!(local.reloaded(&reloaded_config), expected_reload);
+        assert_eq!(local.reloaded(&layers)?, expected_reload);
 
-        let mut expected_launch = LocalSettings::from(&reloaded_config);
+        let mut expected_launch = refreshed.clone();
         expected_launch.transcript_mode = expected_mode;
         expected_launch.tui.alternate_screen = expected_alt;
-        assert_eq!(
-            LocalSettings::from(&reloaded_config).for_tui(&tui),
-            expected_launch
-        );
+        assert_eq!(refreshed.clone().for_tui(&tui), expected_launch);
         tui.set_owned_screen(/*owned*/ false)?;
     }
     Ok(())
