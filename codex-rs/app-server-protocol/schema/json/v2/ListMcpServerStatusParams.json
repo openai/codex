@@ -10,6 +10,13 @@
     }
   },
   "properties": {
+    "connectorId": {
+      "description": "Return only tools whose `_meta.connector_id` or `_meta.connectorId` equals this ID. Selected servers with no matching tools still appear on the page.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "cursor": {
       "description": "Opaque pagination cursor returned by a previous call.",
       "type": [

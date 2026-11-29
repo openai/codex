@@ -75,7 +75,7 @@ async fn named(commands: &mut Requests, thread: Option<ThreadId>, row: Value) {
         commands,
         "mcpServerStatus/list",
         json!({"threadId":thread.map(|id| id.to_string()),"serverName":row["name"],
-               "environmentId":null,"detail":"toolsAndAuthOnly","cursor":null,"limit":null}),
+               "connectorId":null,"environmentId":null,"detail":"toolsAndAuthOnly","cursor":null,"limit":null}),
         json!({"data":[row],"nextCursor":null}),
     )
     .await;

@@ -63,6 +63,10 @@ pub struct ListMcpServerStatusParams {
     /// Limit discovery to one server. With a thread ID, reuse that thread's MCP connection.
     #[ts(optional = nullable)]
     pub server_name: Option<String>,
+    /// Return only tools whose `_meta.connector_id` or `_meta.connectorId` equals this ID.
+    /// Selected servers with no matching tools still appear on the page.
+    #[ts(optional = nullable)]
+    pub connector_id: Option<String>,
     /// Select this environment's registration. Requires `serverName` and `threadId`.
     /// When omitted, a named request uses the same server as older clients.
     #[ts(optional = nullable)]

@@ -671,6 +671,11 @@ runtime refresh; discovery then waits only for that server. Without `threadId`,
 discovery creates a connection for the selected server. An unknown name returns an empty page.
 Omitting `serverName` preserves full-inventory discovery.
 
+Pass `connectorId` to keep only tools whose `_meta.connector_id` or `_meta.connectorId`
+matches that string exactly. A selected server with no matching tools returns an
+empty `tools` map. The server still reports its authentication and discovery status.
+Repeat the filter on each page. Omitting it or passing `null` returns all tools.
+
 # MCP OAuth login
 
 `mcpServer/oauth/login` only returns HTTP(S) authorization URLs. Authorization

@@ -567,7 +567,7 @@ impl McpRequestProcessor {
             (Arc::new(mcp_config), snapshot)
         };
 
-        let data: Vec<McpServerStatus> = keys
+        let mut data: Vec<McpServerStatus> = keys
             .iter()
             .map(|key| McpServerStatus {
                 name: key.name().to_owned(),
@@ -614,6 +614,16 @@ impl McpRequestProcessor {
             })
             .collect();
 
+        if let Some(connector_id) = params.connector_id.as_deref() {
+            for status in &mut data {
+                status.tools.retain(|_, tool| {
+                    tool.meta.as_ref().is_some_and(|meta| {
+                        meta["connector_id"].as_str() == Some(connector_id)
+                            || meta["connectorId"].as_str() == Some(connector_id)
+                    })
+                });
+            }
+        }
         Ok(ListMcpServerStatusResponse { data, next_cursor })
     }
 

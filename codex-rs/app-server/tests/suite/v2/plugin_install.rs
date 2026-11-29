@@ -2580,6 +2580,7 @@ async fn plugin_install_makes_bundled_mcp_servers_available_to_followup_requests
 
     let request_id = mcp
         .send_list_mcp_server_status_request(ListMcpServerStatusParams {
+            connector_id: None,
             environment_id: None,
             server_name: None,
             cursor: None,

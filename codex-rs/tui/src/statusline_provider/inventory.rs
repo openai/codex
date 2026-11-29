@@ -108,6 +108,7 @@ pub(super) fn global_pages(
         let page = read_page(
             client,
             ListMcpServerStatusParams {
+                connector_id: None,
                 thread_id: None,
                 server_name: None,
                 environment_id: None,
@@ -149,6 +150,7 @@ pub(super) async fn server(
     let mut page = read_page(
         client,
         ListMcpServerStatusParams {
+            connector_id: None,
             thread_id: thread.map(|id| id.to_string()),
             server_name: Some(name.0.clone()),
             environment_id: None,
