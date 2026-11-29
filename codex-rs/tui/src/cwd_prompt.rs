@@ -544,7 +544,11 @@ mod tests {
                 expected_cwd
             );
             assert_eq!(
-                persist_remembered_cwd_selection(&LocalSettings::from(&config), selection).await,
+                persist_remembered_cwd_selection(
+                    &crate::test_support::client_settings(&config),
+                    selection
+                )
+                .await,
                 None
             );
             let persisted: toml::Value = toml::from_str(&std::fs::read_to_string(
@@ -567,7 +571,7 @@ mod tests {
         std::fs::create_dir(&config_path)?;
 
         let error_line = persist_remembered_cwd_selection(
-            &LocalSettings::from(&config),
+            &crate::test_support::client_settings(&config),
             CwdSelection::CurrentAndRemember,
         )
         .await

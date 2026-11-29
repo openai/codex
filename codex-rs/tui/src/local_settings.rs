@@ -1,8 +1,7 @@
 //! Client-owned preferences and persistence paths, independent of active server settings.
 //!
-//! The first frame reads preferences from bootstrap TOML without executable core config.
+//! Startup and reloads read preferences from the client configuration layers.
 //! Server thread responses must never refresh these values; live preference changes belong here.
-//! Legacy Config-based lifecycle adapters remain until their interfaces are migrated.
 //! Audio preferences exclude project layers so thread cwd cannot route local capture.
 //! Effective animations also respect the TUI host's launch-time accessibility preference.
 //! The selected transcript ownership and alternate-screen restrictions survive local reloads.
@@ -31,92 +30,12 @@ pub(crate) struct LocalSettings {
     pub(crate) user_config_path: AbsolutePathBuf,
 }
 
-impl From<&Config> for LocalSettings {
-    fn from(config: &Config) -> Self {
-        Self::with_accessibility_preferences(
-            config,
-            crate::system_motion::mode(),
-            crate::screen_reader::animation_default(),
-        )
-    }
-}
-
 impl LocalSettings {
     pub(crate) fn workspace_enabled(&self, config: &Config) -> bool {
         self.transcript_mode.is_owned()
             && config
                 .features
                 .enabled(codex_features::Feature::TuiWorkspace)
-    }
-
-    fn with_accessibility_preferences(
-        config: &Config,
-        system_motion: crate::motion::MotionMode,
-        screen_reader_default: crate::motion::MotionMode,
-    ) -> Self {
-        let mut settings = Self {
-            audio: Ok(Default::default()),
-            transcript_mode: TranscriptMode::resolve(
-                config.tui_fullscreen_transcript,
-                config.tui_alternate_screen != codex_config::types::AltScreenMode::Never,
-            ),
-            tui: Tui {
-                default_hosts: Default::default(),
-                notification_settings: config.tui_notifications.clone(),
-                animations: config.animations,
-                screen_reader_detection_done: None,
-                effects: config.tui_effects,
-                rendering: config.tui_rendering,
-                show_tooltips: config.show_tooltips,
-                show_server_version_notice: config.tui_show_server_version_notice,
-                auto_recap: config.tui_auto_recap,
-                disable_paste_burst: Some(config.disable_paste_burst),
-                vim_mode_default: config.tui_vim_mode_default,
-                question_esc_back: config.tui_question_esc_back,
-                raw_output_mode: config.tui_raw_output_mode,
-                fullscreen_transcript: config.tui_fullscreen_transcript,
-                collapse_turn_details: config.tui_collapse_turn_details,
-                sidebar_width_percent: config.tui_sidebar_width_percent,
-                mouse_scroll_speed: config.tui_mouse_scroll_speed,
-                copy_on_select: config.tui_copy_on_select,
-                copy_on_select_clear_selection: config.tui_copy_on_select_clear_selection,
-                right_click_paste: config.tui_right_click_paste,
-                alternate_screen: config.tui_alternate_screen,
-                status_line: config.tui_status_line.clone(),
-                status_line_provider: config.tui_status_line_provider.clone(),
-                status_line_use_colors: config.tui_status_line_use_colors,
-                terminal_title: config.tui_terminal_title.clone(),
-                theme: config.tui_theme.clone(),
-                pet: config.tui_pet.clone(),
-                pet_anchor: config.tui_pet_anchor,
-                session_picker_view: Some(config.tui_session_picker_view),
-                agents_overview_grouping: config.tui_agents_overview_grouping,
-                resume_cwd: config.tui_resume_cwd,
-                keymap: config.tui_keymap.clone(),
-                quick_dials: config.tui_quick_dials.clone(),
-                model_availability_nux: config.model_availability_nux.clone(),
-                terminal_resize_reflow_max_rows: match config.terminal_resize_reflow.max_rows {
-                    TerminalResizeReflowMaxRows::Auto => None,
-                    TerminalResizeReflowMaxRows::Disabled => Some(0),
-                    TerminalResizeReflowMaxRows::Limit(rows) => Some(rows),
-                },
-            },
-            history: config.history.clone(),
-            notices: config.notices.clone(),
-            custom_notification_filters: custom_notification_filters(&config.config_layer_stack),
-            codex_home: config.codex_home.clone(),
-            user_config_path: config
-                .config_layer_stack
-                .get_user_config_file()
-                .cloned()
-                .unwrap_or_else(|| config.codex_home.join("config.toml")),
-        };
-        settings.apply_host_preferences(
-            &config.config_layer_stack,
-            system_motion,
-            screen_reader_default,
-        );
-        settings
     }
 
     /// Read client preferences without resolving model providers or execution permissions.

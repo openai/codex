@@ -5329,7 +5329,7 @@ async fn paginated_workflows_never_request_full_thread_history() -> Result<()> {
     let mut side_config = app.config.clone();
     side_config.ephemeral = true;
     Box::pin(app_server.fork_side_thread(
-        &crate::local_settings::LocalSettings::from(&side_config),
+        &crate::test_support::client_settings(&side_config),
         side_config,
         /*workspace_roots*/ None,
         paginated_thread_id,

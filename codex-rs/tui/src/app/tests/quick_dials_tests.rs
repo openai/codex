@@ -84,7 +84,7 @@ async fn quick_dials_respect_profile_and_external_ownership() -> Result<()> {
         .build()
         .await?;
     app.config.config_layer_stack = config.config_layer_stack.clone();
-    app.local_settings = crate::local_settings::LocalSettings::from(&config);
+    app.local_settings = crate::test_support::client_settings(&config);
     app.chat_widget.local_settings = app.local_settings.clone();
 
     let replacement = QuickDial {

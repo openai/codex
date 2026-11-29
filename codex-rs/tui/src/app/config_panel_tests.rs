@@ -8,7 +8,6 @@ use crate::chatwidget::tests::make_chatwidget_manual_with_sender;
 use crate::chatwidget::tests::render_bottom_popup;
 use crate::config_panel::ConfigEditor;
 use crate::config_panel::ConfigEditorHandoff;
-use crate::local_settings::LocalSettings;
 use codex_protocol::config_types::TrustLevel;
 use pretty_assertions::assert_eq;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -128,7 +127,7 @@ async fn config_toggle_save_uses_host_config_and_applies_live_while_offline() ->
 
     let mut app = Box::pin(make_test_app()).await;
     app.config = config.clone();
-    app.local_settings = LocalSettings::from(&config);
+    app.local_settings = crate::test_support::client_settings(&config);
     app.launch_cwd = local_cwd.to_path_buf();
     app.config.cwd = session_cwd.clone();
     app.loader_overrides = loader_overrides;

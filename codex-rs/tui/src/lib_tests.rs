@@ -536,7 +536,7 @@ async fn startup_resume_and_fork_use_configured_or_explicit_cwd() -> color_eyre:
             backend_id,
             &mut tui,
             config.cwd.as_path(),
-            &LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?,
+            &crate::test_support::client_settings(&config),
             /*app_server*/ None,
             &session_selection,
             cwd_override,
@@ -576,11 +576,12 @@ async fn startup_resume_and_fork_use_configured_or_explicit_cwd() -> color_eyre:
             Arc::new(EnvironmentManager::default_for_tests()),
         )
         .await?;
+        let local_settings = crate::test_support::client_settings(&final_config);
         let started = match action {
             CwdPromptAction::Resume => {
                 app_server
                     .resume_thread(
-                        &crate::local_settings::LocalSettings::from(&final_config),
+                        &local_settings,
                         final_config,
                         thread_id,
                         app_server_session::ResumeModelSettings::RestoreFromThread,
@@ -589,11 +590,7 @@ async fn startup_resume_and_fork_use_configured_or_explicit_cwd() -> color_eyre:
             }
             CwdPromptAction::Fork => {
                 app_server
-                    .fork_thread(
-                        &crate::local_settings::LocalSettings::from(&final_config),
-                        final_config,
-                        thread_id,
-                    )
+                    .fork_thread(&local_settings, final_config, thread_id)
                     .await?
             }
         };
@@ -627,7 +624,7 @@ async fn startup_remote_current_cwd_without_override_is_rejected() -> color_eyre
         backend_id,
         &mut tui,
         config.cwd.as_path(),
-        &LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?,
+        &crate::test_support::client_settings(&config),
         /*app_server*/ None,
         &resume_picker::SessionSelection::Resume(resume_picker::SessionTarget {
             backend_id,
@@ -651,7 +648,7 @@ async fn startup_remote_current_cwd_without_override_is_rejected() -> color_eyre
         backend_id,
         &mut tui,
         config.cwd.as_path(),
-        &LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?,
+        &crate::test_support::client_settings(&config),
         /*app_server*/ None,
         &resume_picker::SessionSelection::Resume(resume_picker::SessionTarget {
             backend_id,
@@ -690,7 +687,7 @@ async fn startup_session_cwd_without_metadata_is_rejected() -> color_eyre::Resul
         backend_id,
         &mut tui,
         config.cwd.as_path(),
-        &LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?,
+        &crate::test_support::client_settings(&config),
         /*app_server*/ None,
         &resume_picker::SessionSelection::Resume(resume_picker::SessionTarget {
             backend_id,
@@ -1421,9 +1418,9 @@ async fn embedded_app_server_supports_thread_start_rpc() -> color_eyre::Result<(
 #[tokio::test]
 async fn resume_picker_loads_complete_paginated_and_legacy_transcripts() -> color_eyre::Result<()> {
     let temp_dir = TempDir::new()?;
-    let mut config = build_config(&temp_dir).await?;
-    config.terminal_resize_reflow.max_rows =
-        crate::legacy_core::config::TerminalResizeReflowMaxRows::Limit(2);
+    let config = build_config(&temp_dir).await?;
+    let mut local_settings = crate::test_support::client_settings(&config);
+    local_settings.tui.terminal_resize_reflow_max_rows = Some(2);
     let mut app_server = AppServerSession::new(
         crate::backend_id::BackendId::new(),
         AppServerClient::InProcess(start_test_embedded_app_server(config.clone()).await?),
@@ -1496,7 +1493,7 @@ async fn resume_picker_loads_complete_paginated_and_legacy_transcripts() -> colo
         let thread_id = ThreadId::from_string(&thread_id)?;
         let started = app_server
             .resume_thread(
-                &crate::local_settings::LocalSettings::from(&config),
+                &local_settings,
                 config.clone(),
                 thread_id,
                 app_server_session::ResumeModelSettings::RestoreFromThread,

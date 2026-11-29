@@ -21,7 +21,7 @@ async fn starts_and_forks_use_server_provider_unless_explicitly_selected() -> Re
         })
         .build()
         .await?;
-    let local_settings = LocalSettings::from(&client_config);
+    let local_settings = crate::test_support::client_settings(&client_config);
     let parent = crate::tests::write_session_rollout(
         home.path(),
         "2025-01-02T10-00-00",
@@ -224,7 +224,7 @@ async fn resume_discovers_and_reopens_the_saved_gateway() -> Result<()> {
         .codex_home(home.path().to_path_buf())
         .build()
         .await?;
-    let local_settings = LocalSettings::from(&config);
+    let local_settings = crate::test_support::client_settings(&config);
     let mut server = crate::start_embedded_app_server_for_picker(&config).await?;
     let named = crate::lookup_session_target_with_app_server(
         crate::resume_picker::SessionPickerAction::Resume,

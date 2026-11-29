@@ -26,11 +26,12 @@ pub(super) async fn run_startup_for_test(
     selection: SessionSelection,
     app_server_target: AppServerTarget,
 ) -> Result<AppExitInfo> {
+    let local_settings = crate::test_support::client_settings(&config);
     crate::boxed_future!(App::run(
         tui,
         initial_backends,
         config.clone(),
-        crate::local_settings::LocalSettings::from(&config),
+        local_settings,
         Default::default(),
         config.cwd.to_path_buf(),
         backend_selection::BackendPreferenceContext::new(
@@ -74,7 +75,7 @@ async fn agents_overview_startup_restores_saved_grouping() -> Result<()> {
         home.path().join("config.toml"),
         "[tui]\nagents_overview_grouping = \"status\"\nanimations = false\n",
     )?;
-    let config = ConfigBuilder::default()
+    let mut config = ConfigBuilder::default()
         .codex_home(home.path().to_path_buf())
         .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
         .build()
@@ -84,6 +85,8 @@ async fn agents_overview_startup_restores_saved_grouping() -> Result<()> {
     let mut tui = crate::tui::test_support::make_test_tui()?;
     tui.pause_events();
     let endpoint = crate::resolve_remote_addr("ws://127.0.0.1:4500")?;
+    // The saved client preference should win over the resolved core field.
+    config.tui_agents_overview_grouping = codex_config::types::AgentsOverviewGrouping::Project;
     let mut run = Box::pin(run_startup_for_test(
         &mut tui,
         InitialBackendSessions::singleton(server),
@@ -503,7 +506,7 @@ requires_openai_auth = false
         }
         let started = crate::app_server_session::start_thread_with_request_handle(
             server.request_handle(),
-            &crate::local_settings::LocalSettings::from(&config),
+            &crate::test_support::client_settings(&config),
             config,
             server.thread_params_mode(),
             server.remote_cwd_override().map(Path::to_path_buf),
@@ -725,7 +728,7 @@ async fn fresh_startup_reads_destination_and_cleared_model_uses_catalog() -> Res
         assert_ne!(selected_model, "stale-client-model");
         let started = crate::app_server_session::start_thread_with_request_handle(
             server.request_handle(),
-            &crate::local_settings::LocalSettings::from(&config),
+            &crate::test_support::client_settings(&config),
             config,
             server.thread_params_mode(),
             server.remote_cwd_override().map(Path::to_path_buf),

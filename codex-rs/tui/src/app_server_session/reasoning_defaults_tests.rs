@@ -111,7 +111,7 @@ stream_max_retries = 0
                 app_server.thread_params_mode = mode;
                 app_server
                     .resume_thread(
-                        &crate::local_settings::LocalSettings::from(&config),
+                        &crate::test_support::client_settings(&config),
                         config.clone(),
                         started.session.thread_id,
                         ResumeModelSettings::RestoreFromThread,

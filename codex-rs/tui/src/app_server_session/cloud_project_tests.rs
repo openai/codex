@@ -26,7 +26,6 @@ async fn cloud_starts_use_each_requests_host_project_without_caching() {
     use super::super::AppServerSession;
     use super::super::ThreadParamsMode;
     use crate::legacy_core::config::ConfigBuilder;
-    use crate::local_settings::LocalSettings;
     use codex_app_server_client::AppServerClient;
     use codex_app_server_client::CloudClient;
     use codex_app_server_client::CloudOperation;
@@ -40,7 +39,7 @@ async fn cloud_starts_use_each_requests_host_project_without_caching() {
         .build()
         .await
         .unwrap();
-    let local_settings = LocalSettings::from(&config);
+    let local_settings = crate::test_support::client_settings(&config);
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();
     let misleading = tempfile::tempdir().unwrap();

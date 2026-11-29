@@ -161,7 +161,7 @@ mod tests {
         ] {
             let outcome = resolve_cwd_for_resume_or_fork(
                 &mut tui,
-                &LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?,
+                &crate::test_support::client_settings(&config),
                 Some(session_cwd.clone()),
                 CwdPromptAction::Fork,
                 ResumeCwdContext {
@@ -190,7 +190,7 @@ mod tests {
 
         let outcome = resolve_cwd_for_resume_or_fork(
             &mut tui,
-            &LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?,
+            &crate::test_support::client_settings(&config),
             Some(current_cwd.clone()),
             CwdPromptAction::Resume,
             ResumeCwdContext {
@@ -218,7 +218,7 @@ mod tests {
 
         let error = resolve_cwd_for_resume_or_fork(
             &mut tui,
-            &LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?,
+            &crate::test_support::client_settings(&config),
             /*history_cwd*/ None,
             CwdPromptAction::Resume,
             ResumeCwdContext {

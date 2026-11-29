@@ -892,7 +892,7 @@ fn set_test_initial_prompt(app: &mut App, initial_prompt: String) {
     let model = get_model_offline_for_tests(config.model.as_deref());
     app.chat_widget = ChatWidget::new_with_app_event(ChatWidgetInit {
         requires_openai_auth: true,
-        local_settings: crate::local_settings::LocalSettings::from(&config),
+        local_settings: app.local_settings.clone(),
         config,
         frame_requester: crate::tui::FrameRequester::test_dummy(),
         app_event_tx: app.app_event_tx.clone(),
@@ -4061,7 +4061,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
     let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&config)).await?;
     let started = app_server
         .resume_thread(
-            &crate::local_settings::LocalSettings::from(&config),
+            &crate::test_support::client_settings(&config),
             config,
             parent_thread_id,
             crate::app_server_session::ResumeModelSettings::RestoreFromThread,
@@ -9129,7 +9129,7 @@ async fn make_test_app() -> Box<App> {
         ),
         launch_cwd: config.cwd.to_path_buf(),
         runtime_working_directory_override: None,
-        local_settings: crate::local_settings::LocalSettings::from(&config),
+        local_settings: crate::test_support::client_settings(&config),
         config,
         state_db: None,
         cli_kv_overrides: Vec::new(),
@@ -9278,7 +9278,7 @@ pub(super) async fn make_test_app_with_channels() -> (
             ),
             launch_cwd: config.cwd.to_path_buf(),
             runtime_working_directory_override: None,
-            local_settings: crate::local_settings::LocalSettings::from(&config),
+            local_settings: crate::test_support::client_settings(&config),
             config,
             state_db: None,
             cli_kv_overrides: Vec::new(),
@@ -11252,7 +11252,7 @@ async fn remote_resume_keeps_server_only_cwd_out_of_local_config() -> Result<()>
     let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     let backend_id = app_server.backend_id();
     Box::pin(app_server.resume_thread(
-        &crate::local_settings::LocalSettings::from(&app.config),
+        &app.local_settings,
         app.config.clone(),
         ThreadId::from_string(&thread_id)?,
         crate::app_server_session::ResumeModelSettings::RestoreFromThread,
@@ -11786,7 +11786,7 @@ async fn prompt_edit_reverts_earlier_and_first_visible_prompts_in_place_scenario
     let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&config)).await?;
     // Bound fixture hydration independently from the owned viewport exercised below.
     // Inline hydration's row cap leaves the oldest prompt on an unloaded page.
-    let mut local_settings = crate::local_settings::LocalSettings::from(&config);
+    let mut local_settings = crate::test_support::client_settings(&config);
     local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Terminal;
     local_settings.tui.alternate_screen = codex_config::types::AltScreenMode::Never;
     local_settings.tui.terminal_resize_reflow_max_rows = Some(3);
@@ -12245,7 +12245,7 @@ async fn replace_chat_widget_reseeds_collab_agent_metadata_for_replay() {
 
     let replacement = ChatWidget::new_with_app_event(ChatWidgetInit {
         requires_openai_auth: true,
-        local_settings: crate::local_settings::LocalSettings::from(&app.config),
+        local_settings: app.local_settings.clone(),
         config: app.config.clone(),
         frame_requester: crate::tui::FrameRequester::test_dummy(),
         app_event_tx: app.app_event_tx.clone(),

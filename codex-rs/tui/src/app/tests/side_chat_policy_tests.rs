@@ -215,7 +215,7 @@ async fn saved_chat_parent(
     app.config = app
         .rebuild_config_for_cwd(app.config.cwd.to_path_buf())
         .await?;
-    app.local_settings = crate::local_settings::LocalSettings::from(&app.config).for_tui(tui);
+    app.local_settings = app.local_settings.clone().for_tui(tui);
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     let parent = server.start_thread(&app.config).await?.session.thread_id;
     ask(&mut server, &model, parent, "Main-only prompt").await?;

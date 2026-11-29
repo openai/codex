@@ -1,7 +1,6 @@
 use super::*;
 use crate::app_server_session::SideChatStorage;
 use crate::legacy_core::config::ConfigOverrides;
-use crate::local_settings::LocalSettings;
 use crate::test_support::boxed_future;
 use codex_config::LoaderOverrides;
 use pretty_assertions::assert_eq;
@@ -140,7 +139,7 @@ async fn creation_attaches_to_original_task_and_survives_service_restart_scenari
     ephemeral_config.ephemeral = true;
     let ephemeral = Box::pin(server.start_thread(&ephemeral_config)).await?;
     let saved_side = Box::pin(server.fork_side_thread(
-        &LocalSettings::from(&config),
+        &crate::test_support::client_settings(&config),
         config.clone(),
         /*workspace_roots*/ None,
         started.session.thread_id,
@@ -317,7 +316,7 @@ async fn creation_attaches_to_original_task_and_survives_service_restart_scenari
     server.shutdown().await?;
     let mut resumed_server = Box::pin(start_server(&config)).await?;
     let resumed = Box::pin(resumed_server.resume_thread(
-        &crate::local_settings::LocalSettings::from(&config),
+        &crate::test_support::client_settings(&config),
         config.clone(),
         codex_protocol::ThreadId::from_string(&thread_id)?,
         crate::app_server_session::ResumeModelSettings::RestoreFromThread,

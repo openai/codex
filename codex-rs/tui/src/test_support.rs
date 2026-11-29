@@ -18,6 +18,17 @@ pub(crate) static TEST_MODEL_PRESETS: LazyLock<Vec<ModelPreset>> = LazyLock::new
     presets
 });
 
+/// Read client preferences from the fixture's layers, ignoring its resolved session fields.
+pub(crate) fn client_settings(
+    fixture: &crate::legacy_core::config::Config,
+) -> crate::local_settings::LocalSettings {
+    crate::local_settings::LocalSettings::from_layers(
+        &fixture.codex_home,
+        &fixture.config_layer_stack,
+    )
+    .expect("valid client settings in test fixture")
+}
+
 pub(crate) fn test_path_display(path: &str) -> String {
     test_path_buf(path).display().to_string()
 }

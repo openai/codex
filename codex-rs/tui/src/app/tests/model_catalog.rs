@@ -453,7 +453,7 @@ async fn prepare_startup_tooltip_override_persists_model_availability_nux_count(
         message: "gpt-5.6-terra is available".to_string(),
     });
 
-    let mut local_settings = crate::local_settings::LocalSettings::from(&config);
+    let mut local_settings = crate::test_support::client_settings(&config);
     let tooltip = prepare_startup_tooltip_override(
         &mut local_settings,
         &presets,

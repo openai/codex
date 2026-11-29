@@ -15,7 +15,7 @@ async fn start_session(
     action: SessionStartAction,
     confirm: impl AsyncFnOnce() -> Result<UnarchiveChoice>,
 ) -> Result<SessionStartOutcome> {
-    let local_settings = LocalSettings::from(config);
+    let local_settings = crate::test_support::client_settings(config);
     let initial_result = action
         .start(app_server, config, &local_settings, target)
         .await;

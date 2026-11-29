@@ -2467,7 +2467,7 @@ async fn root_switch_loads_local_preferences_from_disk() -> Result<()> {
         /*width*/ 100, /*height*/ 24,
     ))?;
     tui.set_owned_screen(/*owned*/ true)?;
-    let expected = crate::local_settings::LocalSettings::from(&config).for_tui(&tui);
+    let expected = crate::test_support::client_settings(&config).for_tui(&tui);
     app.config.features.enable(Feature::TuiWorkspace)?;
     app.local_settings.transcript_mode = tui.transcript_mode();
     app.open_agents_overview(&app_server);
@@ -2602,7 +2602,7 @@ async fn overview_selection_applies_user_permissions_only_to_unloaded_threads() 
     let mut app_server =
         Box::pin(crate::start_embedded_app_server_for_picker(&server_config)).await?;
     let loaded = Box::pin(app_server.resume_thread(
-        &crate::local_settings::LocalSettings::from(&server_config),
+        &crate::test_support::client_settings(&server_config),
         server_config.clone(),
         thread_ids[0],
         crate::app_server_session::ResumeModelSettings::RestoreFromThread,
@@ -4094,7 +4094,7 @@ async fn overview_grouping_persists_across_config_reloads() -> Result<()> {
             .loader_overrides(loader)
             .build()
             .await?;
-        app.local_settings = crate::local_settings::LocalSettings::from(&config);
+        app.local_settings = crate::test_support::client_settings(&config);
         assert_eq!(app.local_settings.tui.agents_overview_grouping, persisted);
         assert!(!app.local_settings.tui.animations);
     }

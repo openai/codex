@@ -71,7 +71,7 @@ async fn resume_with_saved_server_profile() -> Result<()> {
     )?;
     let mut server = crate::start_embedded_app_server_for_picker(&config).await?;
     server.thread_params_mode = ThreadParamsMode::Remote;
-    let local_settings = crate::local_settings::LocalSettings::from(&client_config);
+    let local_settings = crate::test_support::client_settings(&client_config);
     let initial = server
         .resume_thread(
             &local_settings,
@@ -278,7 +278,7 @@ async fn viewing_thread_reads_history_without_resuming_it() -> Result<()> {
     let (viewed, notice) = app_server
         .read_thread_for_viewing(
             &config,
-            &crate::local_settings::LocalSettings::from(&config),
+            &crate::test_support::client_settings(&config),
             thread_id,
         )
         .await?;
@@ -329,7 +329,7 @@ async fn legacy_resume_preserves_history_mode_after_picker_server_replacement() 
     let next_request_id = app_server.next_request_id;
     let resumed = app_server
         .resume_thread(
-            &crate::local_settings::LocalSettings::from(&config),
+            &crate::test_support::client_settings(&config),
             config,
             thread_id,
             ResumeModelSettings::RestoreFromThread,
@@ -380,7 +380,7 @@ async fn cached_legacy_resume_revalidates_history_across_migration_settings() ->
         let mut app_server =
             Box::pin(crate::start_embedded_app_server_for_picker(&startup_config)).await?;
         app_server.remember_thread_history_mode(legacy_thread_id, ThreadHistoryMode::Legacy);
-        let local_settings = crate::local_settings::LocalSettings::from(&resume_config);
+        let local_settings = crate::test_support::client_settings(&resume_config);
         let next_request_id = app_server.next_request_id;
         let legacy = {
             // Keep the large resume future off the Windows test thread's stack.
@@ -430,7 +430,7 @@ async fn rollout_maintenance_contention_disables_cached_legacy_resume_shortcut()
 
     let resumed = app_server
         .resume_thread(
-            &crate::local_settings::LocalSettings::from(&config),
+            &crate::test_support::client_settings(&config),
             config,
             thread_id,
             ResumeModelSettings::RestoreFromThread,
@@ -455,6 +455,7 @@ async fn rollout_maintenance_contention_disables_cached_legacy_resume_shortcut()
 async fn stale_legacy_history_mode_is_revalidated_before_resume() -> Result<()> {
     let codex_home = tempfile::tempdir().expect("tempdir");
     let config = build_config(&codex_home).await;
+    let local_settings = crate::test_support::client_settings(&config);
     let thread_id = ThreadId::from_string(
         &create_fake_paginated_rollout(
             codex_home.path(),
@@ -472,7 +473,7 @@ async fn stale_legacy_history_mode_is_revalidated_before_resume() -> Result<()> 
 
     let resumed = app_server
         .resume_thread(
-            &crate::local_settings::LocalSettings::from(&config),
+            &local_settings,
             config.clone(),
             thread_id,
             ResumeModelSettings::RestoreFromThread,
@@ -494,7 +495,7 @@ async fn stale_legacy_history_mode_is_revalidated_before_resume() -> Result<()> 
     assert!(
         app_server
             .resume_thread(
-                &crate::local_settings::LocalSettings::from(&config),
+                &local_settings,
                 config,
                 missing_thread_id,
                 ResumeModelSettings::RestoreFromThread

@@ -316,7 +316,6 @@ mod tests {
     async fn diff_profile_after_live_reattachment() -> color_eyre::Result<()> {
         use crate::app_server_session::ResumeModelSettings;
         use crate::legacy_core::config::ConfigBuilder;
-        use crate::local_settings::LocalSettings;
         use crate::workspace_command::AppServerWorkspaceCommandRunner;
 
         let home = tempfile::tempdir()?;
@@ -360,7 +359,7 @@ mod tests {
         let mut second = server.request_view();
         let resumed = second
             .resume_thread(
-                &LocalSettings::from(&disk_config),
+                &crate::test_support::client_settings(&disk_config),
                 disk_config,
                 thread_id,
                 ResumeModelSettings::PreserveExistingThread,

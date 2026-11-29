@@ -38,7 +38,7 @@ async fn thread_start_preserves_foreign_workspace_and_writable_roots() -> Result
     let path_uri = |text: &str| PathUri::try_from(LegacyAppPathString::from_string(text));
     let started = started_thread_from_start_response(
         response,
-        &LocalSettings::from(&config),
+        &crate::test_support::client_settings(&config),
         &config,
         ThreadParamsMode::Remote,
         path_uri(cwd)?,
@@ -126,7 +126,7 @@ stream_max_retries = 0
                     })
                     .build()
                     .await?;
-                let local_settings = LocalSettings::from(&client_config);
+                let local_settings = crate::test_support::client_settings(&client_config);
                 let expected_roots = vec![remote_cwd.clone(), extra_root.clone()];
                 let expected_uris: Vec<PathUri> =
                     expected_roots.iter().map(PathUri::from_abs_path).collect();

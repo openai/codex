@@ -423,7 +423,7 @@ async fn startup_draft_hydrates_its_header_without_moving_the_composer() {
 
     assert_eq!(pump.header.raw_lines()[2].to_string(), "directory: loading");
     pump.apply_settings(
-        &crate::local_settings::LocalSettings::from(&config),
+        &crate::test_support::client_settings(&config),
         config.cwd.as_path(),
     );
     let expected_directory = crate::history_cell::SessionHeaderHistoryCell::format_directory_inner(
@@ -755,7 +755,7 @@ async fn startup_draft_applies_paste_burst_preferences_without_losing_buffered_i
         .build()
         .await
         .expect("build startup configuration");
-    let mut settings = crate::local_settings::LocalSettings::from(&config);
+    let mut settings = crate::test_support::client_settings(&config);
     let mut pump = startup_test_pump(std::iter::empty());
 
     handle_startup_draft_key(
@@ -804,7 +804,7 @@ async fn startup_draft_applies_super_editor_keymap_without_inserting_pending_new
         .build()
         .await
         .expect("build startup configuration");
-    let mut settings = crate::local_settings::LocalSettings::from(&config);
+    let mut settings = crate::test_support::client_settings(&config);
     settings.tui.vim_mode_default = true;
     settings.tui.keymap.editor.move_line_start = Some(codex_config::types::KeybindingsSpec::One(
         codex_config::types::KeybindingSpec("super-z".to_string()),

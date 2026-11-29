@@ -111,7 +111,7 @@ async fn test_server(
         .to_string();
     server
         .resume_thread(
-            &crate::local_settings::LocalSettings::from(&config),
+            &crate::test_support::client_settings(&config),
             config,
             ThreadId::from_string(&target)?,
             ResumeModelSettings::RestoreFromThread,

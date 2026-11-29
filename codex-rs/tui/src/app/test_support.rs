@@ -65,6 +65,7 @@ pub(crate) async fn make_test_app() -> Box<App> {
         terminal_size_tags: Vec::new(),
         app_event_tx,
         backend_registry: Default::default(),
+        local_settings: chat_widget.local_settings.clone(),
         chat_widget,
         workspace_command_runner: None,
         backend_preference_context: backend_selection::BackendPreferenceContext::new(
@@ -73,7 +74,6 @@ pub(crate) async fn make_test_app() -> Box<App> {
         ),
         launch_cwd: config.cwd.to_path_buf(),
         runtime_working_directory_override: None,
-        local_settings: crate::local_settings::LocalSettings::from(&config),
         config,
         state_db: None,
         realtime_call_client: Arc::default(),
