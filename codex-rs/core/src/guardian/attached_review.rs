@@ -17,6 +17,9 @@ use codex_guardian_reviewer::SessionDisposition;
 use codex_protocol::user_input::UserInput;
 use tokio::sync::Mutex;
 
+#[path = "shadow.rs"]
+pub(super) mod shadow;
+
 pub(super) async fn root_history_version(
     parent: &Session,
     reviewer: &dyn AttachedReviewer,

@@ -187,6 +187,7 @@ pub(crate) fn decide_approval(
             }
         }
         let retried = reasons.retry.is_some();
+        let request = Arc::new(request);
         let decision = codex_guardian_reviewer::ReviewRequest {
             sampling_model: &context.model_info.slug,
             turn_id: &turn.sub_id,
@@ -196,7 +197,7 @@ pub(crate) fn decide_approval(
                 session: Arc::clone(&session),
                 history_reset: history_reset.clone(),
                 context: context.clone(),
-                request: request.clone(),
+                request: Arc::clone(&request),
                 reasons,
                 options,
             },

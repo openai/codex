@@ -349,7 +349,7 @@ async fn prepare_attached_reviewer(
         session: input.session,
         history_reset,
         context: input.context,
-        request: input.request.into(),
+        request: Arc::new(input.request.into()),
         reasons: input.reasons,
         options: GuardianReviewOptions {
             require_guardian: true,

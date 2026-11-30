@@ -43,6 +43,8 @@ pub trait ReviewHost: Clone + Send + Sync + 'static {
     fn servicing_turn(&self) -> impl Future<Output = Option<(String, Arc<ModelInfo>)>> + Send;
     /// Returns the owning turn and optional target item after validating the action.
     fn validate_action(&self) -> Result<(&str, Option<&str>), ReviewDecision>;
+    /// Optionally observe a synchronous review without affecting the live decision.
+    fn start_shadow(&self, _approval_id: &str, _reason: GuardianReviewReason) {}
     /// Prepares evidence and accounting, with a client event only for supported actions.
     fn prepare(
         &self,
@@ -107,6 +109,9 @@ impl<H: ReviewHost> SynchronousApprovalReviewer for ReviewRequest<'_, H> {
                     /*inc*/ 1,
                     &[("route", "required_sync"), ("reason", reason.into())],
                 );
+            }
+            if !self.cancellation.is_cancelled() {
+                self.host.start_shadow(self.approval_id, reason);
             }
             let host_deadline = self.host_deadline;
             let deadline =

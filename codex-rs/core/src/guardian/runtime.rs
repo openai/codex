@@ -87,7 +87,7 @@ pub(super) struct ReviewRuntime {
     pub(super) session: Arc<Session>,
     pub(super) history_reset: CancellationToken,
     pub(super) context: GuardianReviewContext,
-    pub(super) request: ReviewAction,
+    pub(super) request: Arc<ReviewAction>,
     pub(super) reasons: ApprovalRequestReasons,
     pub(super) options: GuardianReviewOptions,
 }

@@ -1,0 +1,237 @@
+#![cfg(test)]
+//! Only fresh GV2 reviews start a shadow, and tool execution never waits for its verdict.
+
+use super::super::mcp_tool::wait_for_mcp_tool_call_completed;
+use super::*;
+use app_test_support::create_final_assistant_message_sse_response as assistant_response;
+use codex_app_server_protocol::GuardianApprovalReviewStatus;
+use codex_app_server_protocol::ItemGuardianApprovalReviewCompletedNotification;
+use codex_app_server_protocol::ThreadHistoryMode;
+use core_test_support::streaming_sse::StreamingSseChunk;
+use core_test_support::streaming_sse::start_streaming_sse_server;
+use pretty_assertions::assert_eq;
+use test_case::test_case;
+
+#[test_case("node_repl", "js", "auto", None, None, 0; "immediate approval")]
+#[test_case(TEST_SERVER_NAME, TEST_TOOL_NAME, "prompt", None, None, 2; "ordinary sync reviews")]
+#[test_case(TEST_SERVER_NAME, TEST_TOOL_NAME, "prompt", Some(true), None, 2; "sensitive elicitation requires fresh review")]
+#[test_case(TEST_SERVER_NAME, TEST_TOOL_NAME, "prompt", Some(true), Some(true), 2; "enforced budget leaves fresh reviews to GV2")]
+#[test_case(TEST_SERVER_NAME, TEST_TOOL_NAME, "prompt", Some(true), Some(false), 2; "unenforced budget leaves fresh reviews to GV2")]
+#[tokio::test]
+async fn only_fresh_reviews_start_a_nonblocking_shadow(
+    name: &'static str,
+    tool: &'static str,
+    approval_mode: &str,
+    sensitive_action: Option<bool>,
+    enforce_budget: Option<bool>,
+    expected_reviews: usize,
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let (stream, mut completions) = start_streaming_sse_server(vec![vec![StreamingSseChunk {
+        gate: Some(gate),
+        body: assistant_response(r#"{"outcome":"deny","rationale":"shadow only"}"#)?,
+    }]])
+    .await;
+    let redirect = format!("{}/v1/responses", stream.uri());
+    const STOP_INTAKE: &str = "Trigger a routing failure.";
+    let next_call = Arc::new(Mutex::new(None::<&str>));
+    let pending_call = Arc::clone(&next_call);
+    let requests = responses::mount_response_handler(&server, move |request| {
+        let body = request.body_json();
+        let properties = &body["text"]["format"]["schema"]["properties"];
+        let text = if properties.get("routes").is_some() {
+            let items = request.inputs_of_type("function_call_output");
+            let batch = items.iter().rev().find(|item| item["name"] == "guardian_housekeeper_input").expect("routing batch");
+            let input: Value = serde_json::from_str(batch["output"].as_str().expect("batch text")).expect("batch JSON");
+            if input["sources"].to_string().contains(STOP_INTAKE) {
+                return responses::sse_response(assistant_response(r#"{"descriptions":[],"routes":[]}"#).unwrap());
+            }
+            let count = input["sources"].as_array().expect("batch sources").len();
+            json!({"descriptions":[{"channel":"task","description":"User task"}],"routes":vec![vec!["task"];count]}).to_string()
+        } else if properties.get("outcome").is_some() {
+            if body["tools"].to_string().contains("guardian_board") {
+                return wiremock::ResponseTemplate::new(/*s*/ 307)
+                    .insert_header("location", redirect.as_str());
+            }
+            r#"{"outcome":"allow","rationale":"live approval"}"#.to_string()
+        } else if let Some(id) = pending_call.lock().unwrap().take() {
+            return responses::sse_response(responses::sse(vec![
+                responses::ev_response_created(id),
+                responses::ev_function_call_with_namespace(id, &format!("mcp__{name}"), tool, &json!({"message": id}).to_string()),
+                responses::ev_completed(id),
+            ]));
+        } else {
+            "Done.".to_string()
+        };
+        responses::sse_response(assistant_response(&text).expect("mock response"))
+    })
+    .await;
+    let (mcp_url, mcp) =
+        start_mcp_server_with_tools(&["js", TEST_TOOL_NAME], sensitive_action).await?;
+    let home = TempDir::new()?;
+    let mut config = MockResponsesConfig::new(&server.uri());
+    if let Some(enforce_limit) = enforce_budget {
+        config = config.with_extra_config(&format!(
+            "[features.rollout_budget]\nenabled = true\nenforce_limit = {enforce_limit}\nlimit_budget = 100000.0\nreminder_at_remaining_tokens = []"
+        ));
+    }
+    config
+        .with_provider_config("supports_websockets = false")
+        .with_approval_policy("on-request")
+        .with_root_config("approvals_reviewer = \"auto_review\"")
+        .with_extra_config(&format!(
+            "[mcp_servers.{name}]\nurl = \"{mcp_url}/mcp\"\ndefault_tools_approval_mode = \"{approval_mode}\""
+        ))
+        .enable_feature(Feature::GuardianApproval)
+        .enable_feature(Feature::GuardianV2)
+        .enable_feature(Feature::GuardianRecordedItems)
+        .disable_feature(Feature::GuardianDenialReconsideration)
+        .disable_feature(Feature::EnableRequestCompression)
+        .write(home.path())?;
+    let config = load_default_config_for_test(&home).await;
+    let mut model = codex_core::test_support::construct_model_info_offline(MODEL, &config);
+    model.node_repl_auto_review_required = true;
+    write_models_cache_with_models(home.path(), vec![model]).await?;
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .with_json_logging("warn,codex_guardian_v3::host=debug,codex_core::guardian=debug")
+        .build_initialized_with_timeout(TIMEOUT)
+        .await?;
+    let thread = app
+        .start_thread(ThreadStartParams {
+            history_mode: Some(ThreadHistoryMode::Paginated),
+            config: Some([("features.guardianv3.shadow_enabled".into(), json!(true))].into()),
+            ..Default::default()
+        })
+        .await?
+        .thread;
+
+    // Ensure the action exercises an enrolled reviewer even when startup is slow.
+    app.wait_for_json_log_event("guardian_v3.shadow_intake_started", TIMEOUT)
+        .await?;
+    // Neither the tool nor the parent turn needs the held GV3 verdict.
+    let turn = |text: &str| TurnStartParams {
+        thread_id: thread.id.clone(),
+        input: vec![UserInput::Text {
+            text: text.into(),
+            text_elements: vec![],
+        }],
+        ..Default::default()
+    };
+    let check = async |app: &mut TestAppServer, id: &'static str, prompt: &str| {
+        *next_call.lock().unwrap() = Some(id);
+        let completed = timeout(
+            TIMEOUT,
+            app.start_turn_and_wait_for_completion(turn(prompt)),
+        )
+        .await??;
+        assert_eq!(completed.turn.status, TurnStatus::Completed);
+        let call = wait_for_mcp_tool_call_completed(app, id).await?;
+        assert!(matches!(
+            call.item.payload,
+            ThreadItemPayload::McpToolCall {
+                status: McpToolCallStatus::Completed,
+                ..
+            }
+        ));
+        // Include late completions from earlier turns so a shadow denial cannot go unnoticed.
+        let mut review_ids = Vec::new();
+        for method in app.pending_notification_methods() {
+            if method == "item/autoApprovalReview/completed" {
+                let review: ItemGuardianApprovalReviewCompletedNotification =
+                    app.read_notification(&method).await?;
+                assert_eq!(review.thread_id, thread.id);
+                assert_eq!(review.review.status, GuardianApprovalReviewStatus::Approved);
+                review_ids.push(review.review_id);
+            }
+        }
+        assert_eq!(review_ids.len(), expected_reviews);
+        anyhow::Ok(review_ids)
+    };
+    let first_approvals = check(&mut app, "check", USER_CONTEXT).await?;
+    assert_eq!(
+        app.pending_notification_methods()
+            .iter()
+            .filter(|method| *method == "item/autoApprovalReview/started")
+            .count(),
+        expected_reviews
+    );
+    if sensitive_action.is_none() || enforce_budget.is_some() {
+        app.shutdown_gracefully().await?;
+        assert!(stream.requests().await.is_empty());
+        stream.shutdown().await;
+        mcp.abort();
+        return Ok(());
+    }
+    timeout(TIMEOUT, stream.wait_for_request_count(/*count*/ 1)).await?;
+    let verdicts = requests
+        .requests()
+        .into_iter()
+        .filter(|r| {
+            r.body_json()["text"]["format"]["schema"]["properties"]
+                .get("outcome")
+                .is_some()
+        })
+        .count();
+    assert_eq!(verdicts, expected_reviews + 1);
+
+    let shadow = requests
+        .requests()
+        .into_iter()
+        .map(|r| r.body_json())
+        .find(|body| body["tools"].to_string().contains("guardian_board"))
+        .expect("shadow reviewer request");
+    let metadata = &shadow["client_metadata"];
+    let turn_metadata: Value = serde_json::from_str(
+        metadata["x-codex-turn-metadata"]
+            .as_str()
+            .expect("turn metadata"),
+    )?;
+    assert!(turn_metadata.get("guardian_recorded_items").is_none());
+    let shadow_id = metadata["thread_id"].as_str().expect("shadow thread ID");
+    // A second sensitive request must finish without queueing behind the held verdict.
+    check(&mut app, "busy", "Check while the reviewer is busy.").await?;
+    app.wait_for_stderr_line("Guardian shadow reviewer busy", TIMEOUT)
+        .await?;
+    assert_eq!(stream.requests().await.len(), 1);
+
+    // Fail routing with a GV3 verdict in flight.
+    app.start_turn_and_wait_for_completion(turn(STOP_INTAKE))
+        .await?;
+    app.wait_for_stderr_line("Guardian housekeeping stopped", TIMEOUT)
+        .await?;
+    release.send(()).expect("shadow is still running");
+    timeout(TIMEOUT, completions.remove(0)).await??;
+    // The completed verdict releases the slot, so "busy" cannot explain the skip.
+    let verdict = app
+        .wait_for_matching_json_log_event(
+            "completed shadow verdict",
+            |event| event["fields"]["message"] == "Guardian shadow verdict",
+            TIMEOUT,
+        )
+        .await?;
+    assert_eq!(verdict["fields"]["outcome"], "Deny");
+    assert!(
+        first_approvals
+            .iter()
+            .any(|id| verdict["fields"]["review_id"] == id.as_str())
+    );
+    check(&mut app, "next", "Check again.").await?;
+    app.wait_for_stderr_line(
+        "Guardian shadow review skipped after intake stopped",
+        TIMEOUT,
+    )
+    .await?;
+    assert_eq!(stream.requests().await.len(), 1);
+    app.shutdown_gracefully().await?;
+    assert!(
+        codex_core::find_thread_path_by_id_str(home.path(), shadow_id, /*state_db_ctx*/ None)
+            .await?
+            .is_none()
+    );
+    stream.shutdown().await;
+    mcp.abort();
+    Ok(())
+}
