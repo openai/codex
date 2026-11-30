@@ -33,6 +33,7 @@ fn statusline_typescript_contract_matches_the_bundled_reference() -> color_eyre:
         "ListElement",
         "ListItemElement",
         "BadgeElement",
+        "IconElement",
         "SpacerElement",
         "CodeElement",
         "StatuslineItemId",
@@ -77,6 +78,7 @@ fn generate_reference(output: &Path) -> color_eyre::Result<String> {
         "List",
         "ListItem",
         "Badge",
+        "Icon",
         "Spacer",
         "Code",
     ] {

@@ -391,11 +391,12 @@ impl PreparedNode {
                 ));
                 return;
             }
-            UiNode::Badge {
-                props,
-                children: [label],
-            } => {
-                inline.push_badge(label, props.color, paint);
+            UiNode::Icon(icon) => {
+                inline.push_icon(icon.props.name, paint);
+                return;
+            }
+            UiNode::Badge { props, children } => {
+                inline.push_badge(children, props.color, paint);
                 return;
             }
             UiNode::Code { children } => {

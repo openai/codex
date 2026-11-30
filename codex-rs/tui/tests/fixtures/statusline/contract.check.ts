@@ -3,6 +3,7 @@ import type {
   ColElement,
   BoxElement,
   BadgeElement,
+  IconElement,
   ListElement,
   ListItemElement,
   SpacerElement,
@@ -59,7 +60,8 @@ const emptySpacer: SpacerElement = { ...spacer, children: [] };
 const invalidSpacer: SpacerElement = { ...spacer, children: ["x"] };
 
 const badge: BadgeElement = { type: "badge", children: ["queued"] };
-const passing: BadgeElement = { ...badge, props: { color: "success" }, children: ["passing"] };
+const check: IconElement = { type: "icon", props: { name: "check", inline: true } };
+const passing: BadgeElement = { ...badge, props: { color: "success" }, children: [check, "passing"] };
 // @ts-expect-error Badges accept semantic colors.
 const invalidBadge: BadgeElement = { ...badge, props: { color: "red" } };
 

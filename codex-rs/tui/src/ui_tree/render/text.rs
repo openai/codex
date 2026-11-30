@@ -6,7 +6,10 @@ use super::RenderTheme;
 use super::Visit;
 use super::sanitize_leaf;
 use crate::line_truncation::span_width;
+use crate::ui_tree::BadgeChildren;
 use crate::ui_tree::BadgeColor;
+use crate::ui_tree::BadgeIcon;
+use crate::ui_tree::IconName;
 use crate::ui_tree::theme::Color;
 use ratatui::buffer::CellWidth;
 use ratatui::style::Style;
@@ -60,6 +63,7 @@ struct Run {
 // Splitting a leaf at style, whitespace or wrap boundaries shares its original buffer.
 #[derive(Debug)]
 enum RunText {
+    Icon(&'static str),
     Slice(Arc<String>, Range<usize>),
     Space,
 }
@@ -76,6 +80,7 @@ impl RunText {
                 Arc::clone(text),
                 bytes.start + range.start..bytes.start + range.end,
             ),
+            Self::Icon(text) => Self::Icon(&text[range]),
             Self::Space => Self::Space,
         }
     }
@@ -87,6 +92,7 @@ impl Deref for RunText {
     fn deref(&self) -> &str {
         match self {
             Self::Slice(text, bytes) => &text[bytes.clone()],
+            Self::Icon(text) => text,
             Self::Space => " ",
         }
     }
@@ -94,7 +100,7 @@ impl Deref for RunText {
 
 impl PartialEq for RunText {
     fn eq(&self, other: &Self) -> bool {
-        **self == **other
+        matches!(self, Self::Icon(_)) == matches!(other, Self::Icon(_)) && **self == **other
     }
 }
 
@@ -129,6 +135,29 @@ pub(super) struct InlineText {
     space: Option<Paint>,
 }
 
+impl IconName {
+    fn glyph(&self) -> &'static str {
+        match self {
+            Self::Check => "✓",
+            Self::X => "✗",
+            Self::Error => "!",
+            Self::Warning => "⚠",
+            Self::Info => "ⓘ",
+            Self::Clock => "◷",
+            Self::Circle => "●",
+            Self::EmptyCircle => "○",
+            Self::CircleDashed => "◌",
+            Self::ArrowUp => "↑",
+            Self::ArrowDown => "↓",
+            Self::ArrowLeft => "←",
+            Self::ArrowRight => "→",
+            Self::Timer => "⏱",
+            Self::Branch => "⑂",
+            Self::Code => "</>",
+        }
+    }
+}
+
 impl InlineText {
     /// Returning to normal prose allows a break before a sibling’s first literal space.
     pub(super) fn end_span(&mut self) {
@@ -148,31 +177,61 @@ impl InlineText {
         self.push_sanitized(sanitize_leaf(raw), paint);
     }
 
-    pub(super) fn push_badge(&mut self, label: String, color: BadgeColor, mut paint: Paint) {
-        let label = if label.contains('\r') {
-            label.replace('\r', " ")
-        } else {
-            label
-        };
-        let label = sanitize_leaf(label);
+    pub(super) fn push_icon(&mut self, name: IconName, paint: Paint) {
+        self.push_box([RunText::Icon(name.glyph())], paint);
+    }
+
+    pub(super) fn push_badge(
+        &mut self,
+        children: BadgeChildren,
+        color: BadgeColor,
+        mut paint: Paint,
+    ) {
+        let label = sanitize_leaf(children.label().replace('\r', " "));
         let label = label.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
-        let text = RunText::new(format!(" {label} "));
+        let gap = if label.is_empty() { "" } else { " " };
         paint.badge = Some(color);
-        // An inline-flex badge forms one unbreakable box with a break on either side.
+        let glyph = |BadgeIcon::Icon(icon): BadgeIcon| RunText::Icon(icon.props.name.glyph());
+        match children {
+            BadgeChildren::Label(_) => self.push_box([RunText::new(format!(" {label} "))], paint),
+            BadgeChildren::Icon([icon]) => {
+                self.push_box([RunText::Space, glyph(icon), RunText::Space], paint);
+            }
+            BadgeChildren::Leading(icon, _) => self.push_box(
+                [
+                    RunText::Space,
+                    glyph(icon),
+                    RunText::new(format!("{gap}{label} ")),
+                ],
+                paint,
+            ),
+            BadgeChildren::Trailing(_, icon) => self.push_box(
+                [
+                    RunText::new(format!(" {label}{gap}")),
+                    glyph(icon),
+                    RunText::Space,
+                ],
+                paint,
+            ),
+        }
+    }
+
+    fn push_box(&mut self, parts: impl IntoIterator<Item = RunText>, paint: Paint) {
         self.completed
             .extend(chunks(std::mem::take(&mut self.line)));
         if let Some(last) = self.completed.last_mut() {
             last.trailing_space = self.space.take();
         }
-        self.completed.push(Chunk {
-            width_cells: span_width(&Span::raw(&*text)),
-            runs: vec![Run {
+        let mut chunk = Chunk::default();
+        for text in parts {
+            chunk.width_cells += span_width(&Span::raw(&*text));
+            chunk.runs.push(Run {
                 break_before: false,
                 text,
-                paint,
-            }],
-            ..Chunk::default()
-        });
+                paint: paint.clone(),
+            });
+        }
+        self.completed.push(chunk);
     }
 
     fn finish_line(&mut self) {
@@ -616,6 +675,10 @@ pub(super) fn visit_chunks<'a>(
                     }
                     cells += w;
                     bytes += g.len();
+                }
+                // An icon can span multiple graphemes (e.g. </>) yet represents one glyph.
+                if bytes < text.len() && matches!(run.text, RunText::Icon(_)) {
+                    return used;
                 }
                 if bytes > 0 && (used < limit || bytes == text.len()) {
                     draw(used, &text[..bytes], cells, &run.paint);

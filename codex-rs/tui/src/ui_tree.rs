@@ -63,12 +63,13 @@ pub(crate) enum UiNode {
         #[cfg_attr(test, ts(as = "Option<[(); 0]>", optional))]
         children: [(); 0],
     },
+    Icon(IconNode),
     /// A compact, single-line state label.
     Badge {
         #[serde(default, skip_serializing_if = "is_default")]
         #[cfg_attr(test, ts(as = "Option<BadgeProps>", optional))]
         props: BadgeProps,
-        children: [String; 1],
+        children: BadgeChildren,
     },
     Box {
         props: BoxProps,
@@ -93,6 +94,84 @@ pub(crate) enum UiNode {
     },
     #[serde(untagged)]
     String(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "statusline.d.ts"))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IconNode {
+    #[serde(deserialize_with = "decode::icon_props")]
+    props: IconProps,
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[cfg_attr(test, ts(as = "Option<[(); 0]>", optional))]
+    children: [(); 0],
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "statusline.d.ts"))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IconProps {
+    #[serde(deserialize_with = "decode::token")]
+    name: IconName,
+    /// Terminal icons always align with surrounding text.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    inline: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "statusline.d.ts"))]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum IconName {
+    Check,
+    X,
+    Error,
+    Warning,
+    Info,
+    Clock,
+    Circle,
+    EmptyCircle,
+    CircleDashed,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    Timer,
+    Branch,
+    Code,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "statusline.d.ts"))]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub(crate) enum BadgeIcon {
+    Icon(IconNode),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "statusline.d.ts"))]
+#[serde(untagged)]
+pub(crate) enum BadgeChildren {
+    Label([String; 1]),
+    Icon([BadgeIcon; 1]),
+    Leading(BadgeIcon, String),
+    Trailing(String, BadgeIcon),
+}
+
+impl BadgeChildren {
+    fn count(&self) -> usize {
+        match self {
+            Self::Label(_) | Self::Icon(_) => 1,
+            Self::Leading(..) | Self::Trailing(..) => 2,
+        }
+    }
+
+    fn label(&self) -> &str {
+        match self {
+            Self::Label([label]) | Self::Leading(_, label) | Self::Trailing(label, _) => label,
+            Self::Icon(_) => "",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

@@ -1,5 +1,6 @@
 //! Enforce the input byte limit before parsing and the UI tree limits after deserialization.
 
+use super::IconProps;
 use super::MAX_SAFE_INTEGER;
 use super::MAX_TEXT_BYTES;
 use super::UiNode;
@@ -22,26 +23,21 @@ impl std::str::FromStr for UiTree {
         let mut nodes = 0;
         let mut text_bytes = 0;
         while let Some((node, depth)) = pending.pop() {
-            // A badge stores its string child directly in the node.
-            let label = usize::from(matches!(node, UiNode::Badge { .. }));
-            if depth + label > 16 {
+            let badge_children = match node {
+                UiNode::Badge { children, .. } => children.count(),
+                _ => 0,
+            };
+            if depth + usize::from(badge_children > 0) > 16 {
                 return Err(Self::Err::custom("UI tree exceeds maximum depth 16"));
             }
-            nodes += 1 + label;
+            nodes += 1 + badge_children;
             if nodes > 256 {
                 return Err(Self::Err::custom("UI tree exceeds 256 non-null nodes"));
             }
             match node {
-                UiNode::Spacer { .. } => {}
-                UiNode::String(text)
-                | UiNode::Badge {
-                    children: [text], ..
-                } => {
-                    text_bytes += text.len();
-                    if text_bytes > MAX_TEXT_BYTES {
-                        return Err(Self::Err::custom("UI tree exceeds 16 KiB of text"));
-                    }
-                }
+                UiNode::Spacer { .. } | UiNode::Icon(_) => {}
+                UiNode::String(text) => text_bytes += text.len(),
+                UiNode::Badge { children, .. } => text_bytes += children.label().len(),
                 UiNode::List { children, .. } => {
                     pending.extend(children.iter().map(|child| (child, depth + 1)));
                 }
@@ -59,8 +55,31 @@ impl std::str::FromStr for UiTree {
                 }
             }
         }
+        if text_bytes > MAX_TEXT_BYTES {
+            return Err(Self::Err::custom("UI tree exceeds 16 KiB of text"));
+        }
         Ok(Self(root))
     }
+}
+
+// A derived struct also accepts positional arrays. Require an object while
+// retaining IconProps' checks for duplicate and unknown fields.
+pub(super) fn icon_props<'de, D: Deserializer<'de>>(d: D) -> Result<IconProps, D::Error> {
+    struct Object;
+
+    impl<'de> serde::de::Visitor<'de> for Object {
+        type Value = IconProps;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an icon props object")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<IconProps, M::Error> {
+            IconProps::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+
+    d.deserialize_map(Object)
 }
 
 pub(super) fn optional_token<'de, D: Deserializer<'de>, T: DeserializeOwned>(

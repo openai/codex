@@ -2121,3 +2121,67 @@ fn list_markers_preserve_the_surface_under_each_cell() {
         }
     }
 }
+
+#[test]
+fn icon_and_badge_compositions_wrap_as_units() {
+    let icons = [
+        "circle",
+        "empty-circle",
+        "circle-dashed",
+        "arrow-up",
+        "arrow-down",
+        "arrow-left",
+        "arrow-right",
+    ]
+    .map(|name| json!({"type":"icon","props":{"name":name}}));
+    let group = tree(json!({"type":"text","children":icons}));
+    assert_eq!(painted_rows(&group, Size::new(7, 1)), ["●○◌↑↓←→"]);
+    let code = json!({"type":"icon","props":{"name":"code","inline":true}});
+    let node = tree(json!({"type":"text","children":["AB",code]}));
+    assert_eq!(painted_rows(&node, Size::new(4, 2)), ["AB", "</>"]);
+    let icon = json!({"type":"icon","props":{"name":"arrow-right","inline":true}});
+    let node = tree(json!({"type":"text","children":["AB",icon]}));
+    assert_eq!(painted_rows(&node, Size::new(3, 1)), ["AB→"]);
+    for (children, expected) in [
+        (json!([icon]), " →"),
+        (json!([icon, "  ok "]), " → ok"),
+        (json!(["ok", icon]), " ok →"),
+    ] {
+        let node = tree(json!({"type":"badge","children":children}));
+        assert_eq!(painted_rows(&node, Size::new(12, 1)), [expected]);
+    }
+}
+
+#[test]
+fn icons_require_a_supported_name_and_empty_children() {
+    for icon in [
+        json!({"type":"icon","props":["check",false]}),
+        json!({"type":"icon","props":{"name":"terminal"}}),
+        json!({"type":"icon","props":{"name":"spinner"}}),
+        json!({"type":"icon","props":{"name":"x-circle"}}),
+        json!({"type":"icon","props":{"name":"check"},"children":["x"]}),
+        json!({"type":"icon","props":{"name":{"check":null}}}),
+    ] {
+        assert!(parse(icon.clone()).is_err());
+        assert!(parse(json!({"type":"badge","children":[icon,"ok"]})).is_err());
+    }
+    let icon = json!({"type":"icon","props":{"name":"check"},"children":[]});
+    let badge = json!({"type":"badge","children":[icon,"ok"]});
+    assert!(parse(json!({"type":"text","children":vec![badge.clone();85]})).is_ok());
+    assert!(parse(json!({"type":"text","children":vec![badge;86]})).is_err());
+}
+
+#[test]
+fn ellipsis_never_splits_a_multi_cell_icon() {
+    let icon = json!({"type":"icon","props":{"name":"code","inline":true}});
+    for props in [json!({"maxLines":1}), json!({})] {
+        let node = tree(json!({"type":"text","props":props,"children":["A",icon,"B"]}));
+        assert_eq!(painted_rows(&node, Size::new(4, 1)), ["A…"]);
+        assert_eq!(painted_rows(&node, Size::new(5, 1)), ["A</>B"]);
+    }
+    let node = tree(json!({"type":"text","props":{"maxLines":1},"children":[icon,"B"]}));
+    assert_eq!(painted_rows(&node, Size::new(3, 1)), ["…"]);
+    let badge = tree(json!({"type":"badge","children":["A",icon]}));
+    assert_eq!(painted_rows(&badge, Size::new(5, 1)), [" A …"]);
+    assert_eq!(painted_rows(&badge, Size::new(6, 1)), [" A </>"]);
+}
