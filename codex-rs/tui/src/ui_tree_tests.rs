@@ -1521,6 +1521,72 @@ fn trailing_gap_keeps_the_aligned_glyph_at_the_viewport_edge() {
 }
 
 #[test]
+fn blank_wrapped_band_keeps_spacer_padding_for_clipping() {
+    let node = tree(
+        json!({"type":"row","props":{"gap":0,"justify":"end"},"children":[
+            {"type":"row","props":{"gap":1,"wrap":"wrap"},"children":[
+                {"type":"spacer"},{"type":"text","children":["\n\n"]},"xx"
+            ]}, "界"
+        ]}),
+    );
+    assert_eq!(painted_rows(&node, Size::new(4, 1)), [" 界…"]);
+}
+
+#[test]
+fn a_blank_nested_gap_retains_its_inline_code_surface() {
+    let node = tree(
+        json!({"type":"row","props":{"gap":0,"justify":"end"},"children":[
+            {"type":"code","children":[{"type":"row","props":{"gap":1},"children":[
+                {"type":"text","children":["\n\n"]},{"type":"text","children":["\n\n"]}
+            ]}]}, "A"
+        ]}),
+    );
+    let area = Rect::new(0, 0, 2, 2);
+    let mut buf = Buffer::empty(area);
+    let mut theme = Theme::default();
+    theme.settings.line_highlight = Some(syntect::highlighting::Color {
+        r: 3,
+        g: 0,
+        b: 0,
+        a: 0,
+    });
+    node.render(area, &theme, &mut buf, /*plain_style*/ None);
+    for y in 0..2 {
+        assert_eq!(buf[(0, y)].bg, ratatui::style::Color::Yellow);
+        assert_eq!(buf[(1, y)].bg, ratatui::style::Color::Reset);
+    }
+}
+
+#[test]
+fn stretched_wrapped_band_fills_the_last_background_cell() {
+    let spacer = json!({"type":"spacer"});
+    let inner = json!({"type":"row","props":{"gap":0,"wrap":"wrap","background":"red"},"children":["A",spacer,"B",spacer,"C"]});
+    let node = tree(json!({"type":"row","props":{"gap":0},"children":[inner,"1\n2\n3\n4\n5\n6"]}));
+    let area = Rect::new(0, 0, 2, 6);
+    let mut buf = Buffer::empty(area);
+    node.render(area, &Theme::default(), &mut buf, /*plain_style*/ None);
+    for y in 0..6 {
+        assert_eq!(buf[(0, y)].bg, ratatui::style::Color::Red);
+        assert_eq!(buf[(1, y)].bg, ratatui::style::Color::Reset);
+    }
+}
+
+#[test]
+fn a_blank_nested_gap_does_not_shift_text_when_clipped() {
+    let node = tree(json!({
+        "type":"row","props":{"gap":0,"justify":"end"},"children":[
+            "A",
+            {"type":"row","props":{"gap":1},"children":[
+                {"type":"text","children":["\n\n"]},
+                {"type":"text","children":["\n\n"]}
+            ]}
+        ]
+    }));
+    assert_eq!(painted_rows(&node, Size::new(4, 2)), ["  A", ""]);
+    assert_eq!(painted_rows(&node, Size::new(4, 1)), ["  A…"]);
+}
+
+#[test]
 fn nested_row_background_fills_blank_lines_independently_of_siblings() {
     let area = Rect::new(0, 0, 8, 4);
     for sibling in ["S\nT\n\nU", "S\n\n\nU"] {

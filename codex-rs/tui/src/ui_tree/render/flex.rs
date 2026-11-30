@@ -175,7 +175,8 @@ fn layout_band<'a>(
     } else {
         0
     };
-    let suppress_blank = aligned && !width.in_aligned_row && background_width == 0;
+    let painted_gap = background_width > 0 || paint.gap.inline_code;
+    let suppress_blank = (aligned || width.in_aligned_row) && !painted_gap;
     let placements = children.iter().map(move |child| {
         let minimum = bounded(child.widths.minimum);
         reserved -= minimum;
@@ -271,7 +272,7 @@ fn layout_band<'a>(
                 *end = padding;
             }
             if start > *end {
-                emit(if background_width > 0 {
+                emit(if painted_gap {
                     Fragment::Background(start - *end, &paint.gap)
                 } else {
                     Fragment::Gap(start - *end, &paint.gap)
@@ -293,11 +294,27 @@ fn layout_band<'a>(
             layout_node(child, child_width, limit, &mut place);
         }
     }
+    // A visible sibling may need to reclaim spacer padding for the ellipsis.
+    // Forward through the last elastic cell, leaving trailing empty gaps suppressed.
+    if width.in_aligned_row && suppress_blank {
+        for (y, (_, pending)) in lines.iter().enumerate() {
+            if let Some(parts) = pending
+                && let Some(last) = parts
+                    .iter()
+                    .rposition(|p| matches!(p, Fragment::Padding(..)))
+            {
+                for &part in &parts[..=last] {
+                    visit(y, part);
+                }
+            }
+        }
+    }
     // Fill the rest of each visible line of an explicitly colored flex item,
     // including blank continuations. Never take cells from the next sibling.
     if background_width > 0 {
-        for (y, (end, _)) in lines.iter().enumerate() {
-            if *end < background_width {
+        for y in 0..lines.len().max(band_height.min(limit)) {
+            let end = lines.get(y).map_or(0, |(end, _)| *end);
+            if end < background_width {
                 visit(
                     y,
                     Fragment::Background(background_width - end, &paint.leading),
