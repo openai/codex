@@ -217,7 +217,7 @@ async fn daemon_startup(command: &str) -> Result<()> {
             if command == "discovered" {
                 "tui.status_line=[\"model\",\"thread-id\",\"thread-name\"]\nfeatures.daemon_auto_start=false"
             } else if bedrock_onboarding {
-                "features.gcp_setup_wizard=false"
+                "features.gcp_setup_wizard=false\nfeatures.gateway_setup_wizard=false"
             } else {
                 ""
             },
@@ -406,7 +406,7 @@ async fn daemon_startup(command: &str) -> Result<()> {
             steps.push_back(("Continuewithdetectedcredentials", b"\r"));
             "provider:amazon-bedrock-runtime"
         } else if bedrock_onboarding {
-            // With GCP disabled, only Bedrock makes the sign-in menu advertise another provider.
+            // Only Bedrock should make the sign-in menu advertise another provider in this test.
             "UseanAPIkeyoranotherprovider"
         } else {
             args.extend([command.into(), "--strict-config".into()]);

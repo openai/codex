@@ -83,6 +83,12 @@ async fn provider_setup_wizards_require_eligible_onboarding() -> color_eyre::Res
         auth_token: None,
     };
     let enabled = "[features]\nbedrock_setup_wizard = true\ngcp_setup_wizard = true\ngateway_setup_wizard = true\n";
+    let wizards = [
+        Feature::BedrockSetupWizard,
+        Feature::GcpSetupWizard,
+        Feature::GatewaySetupWizard,
+    ];
+    let defaults = wizards.map(Feature::default_enabled);
 
     for (label, config_toml, login_status, target, expected) in [
         (
@@ -90,7 +96,7 @@ async fn provider_setup_wizards_require_eligible_onboarding() -> color_eyre::Res
             "",
             LoginStatus::NotAuthenticated,
             AppServerTarget::Embedded,
-            [true, false, false],
+            defaults,
         ),
         (
             "explicitly disabled",
@@ -101,7 +107,7 @@ async fn provider_setup_wizards_require_eligible_onboarding() -> color_eyre::Res
         ),
         (
             "only GCP enabled",
-            "[features]\nbedrock_setup_wizard = false\ngcp_setup_wizard = true\n",
+            "[features]\nbedrock_setup_wizard = false\ngcp_setup_wizard = true\ngateway_setup_wizard = false\n",
             LoginStatus::NotAuthenticated,
             AppServerTarget::Embedded,
             [false, true, false],
@@ -125,7 +131,7 @@ async fn provider_setup_wizards_require_eligible_onboarding() -> color_eyre::Res
             "model_provider = \"openai\"\n",
             LoginStatus::NotAuthenticated,
             AppServerTarget::Embedded,
-            [true, false, false],
+            defaults,
         ),
         (
             "explicit OpenAI provider with wizards enabled",
@@ -189,14 +195,7 @@ gateway_setup_wizard = true
         let codex_home = TempDir::new()?;
         std::fs::write(codex_home.path().join("config.toml"), config_toml)?;
         let config = build_config(&codex_home).await?;
-        for (feature, expected) in [
-            Feature::BedrockSetupWizard,
-            Feature::GcpSetupWizard,
-            Feature::GatewaySetupWizard,
-        ]
-        .into_iter()
-        .zip(expected)
-        {
+        for (feature, expected) in wizards.into_iter().zip(expected) {
             assert_eq!(
                 should_show_provider_setup_wizard(
                     login_status,
