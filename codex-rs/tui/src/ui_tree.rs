@@ -1,4 +1,5 @@
 //! Display elements for the terminal UI and their JSON representation.
+//! See `ui_tree/AGENTS.md` for the object deserialization rule.
 
 mod decode;
 mod render;
@@ -26,7 +27,12 @@ const MAX_TEXT_BYTES: usize = 16 * 1024;
 pub(crate) struct UiTree(pub(crate) Option<UiNode>);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(
+    remote = "Self",
+    tag = "type",
+    rename_all = "kebab-case",
+    deny_unknown_fields
+)]
 #[cfg_attr(
     test,
     derive(ts_rs::TS),
@@ -98,9 +104,8 @@ pub(crate) enum UiNode {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "statusline.d.ts"))]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub(crate) struct IconNode {
-    #[serde(deserialize_with = "decode::icon_props")]
     props: IconProps,
     #[serde(default, skip_serializing_if = "is_default")]
     #[cfg_attr(test, ts(as = "Option<[(); 0]>", optional))]
@@ -109,7 +114,7 @@ pub(crate) struct IconNode {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "statusline.d.ts"))]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub(crate) struct IconProps {
     #[serde(deserialize_with = "decode::token")]
     name: IconName,
@@ -175,7 +180,7 @@ impl BadgeChildren {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "statusline.d.ts"))]
 pub(crate) struct ListProps {
     #[serde(
@@ -198,7 +203,7 @@ enum ListMarker {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "statusline.d.ts"))]
 pub(crate) struct BadgeProps {
     #[serde(
@@ -241,7 +246,7 @@ pub(crate) enum DirectedBox {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "statusline.d.ts"))]
 pub(crate) struct ColProps {
     /// Blank terminal rows between flex items, as a non-negative JavaScript-safe integer.
@@ -252,7 +257,7 @@ pub(crate) struct ColProps {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(remote = "Self", default, deny_unknown_fields)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "statusline.d.ts", optional_fields = nullable))]
 pub(crate) struct TextProps {
     #[serde(
@@ -285,7 +290,7 @@ pub(crate) struct TextProps {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "statusline.d.ts", optional_fields = nullable))]
 pub(crate) struct LinkProps {
     pub(crate) href: LinkHref,
@@ -327,7 +332,7 @@ impl TryFrom<&str> for LinkHref {
 /// elements to position fields independently. Rows with a direct spacer also group adjacent strings. Other rows with omitted
 /// `justify` keep gaps between authored children.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "statusline.d.ts", optional_fields = nullable))]
 pub(crate) struct RowProps {
     /// Horizontal spacing in terminal columns, expressed as a non-negative JavaScript-safe integer.

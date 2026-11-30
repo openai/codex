@@ -1,6 +1,5 @@
 //! Enforce the input byte limit before parsing and the UI tree limits after deserialization.
 
-use super::IconProps;
 use super::MAX_SAFE_INTEGER;
 use super::MAX_TEXT_BYTES;
 use super::UiNode;
@@ -62,25 +61,62 @@ impl std::str::FromStr for UiTree {
     }
 }
 
-// A derived struct also accepts positional arrays. Require an object while
-// retaining IconProps' checks for duplicate and unknown fields.
-pub(super) fn icon_props<'de, D: Deserializer<'de>>(d: D) -> Result<IconProps, D::Error> {
-    struct Object;
-
-    impl<'de> serde::de::Visitor<'de> for Object {
-        type Value = IconProps;
-
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("an icon props object")
+// With remote = "Self", Serde derives inherent methods instead of trait impls.
+// Forward serialization unchanged. Only pass maps to the derived decoder, so it
+// still sees duplicate keys and applies all field validation. UiNode also accepts
+// literal strings. Children keep their normal sequence deserializers.
+macro_rules! impl_object_serde {
+    ($name:ident $(, $string:ident)?) => {
+        impl serde::Serialize for super::$name {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                Self::serialize(self, serializer)
+            }
         }
 
-        fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<IconProps, M::Error> {
-            IconProps::deserialize(serde::de::value::MapAccessDeserializer::new(map))
-        }
-    }
+        impl<'de> Deserialize<'de> for super::$name {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct Object;
 
-    d.deserialize_map(Object)
+                impl<'de> serde::de::Visitor<'de> for Object {
+                    type Value = super::$name;
+
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str(concat!("a ", stringify!($name), " object"))
+                    }
+
+                    fn visit_map<M: serde::de::MapAccess<'de>>(
+                        self,
+                        map: M,
+                    ) -> Result<Self::Value, M::Error> {
+                        Self::Value::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    }
+
+                    $(
+                        fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+                            self.visit_string(value.to_owned())
+                        }
+
+                        fn visit_string<E: Error>(self, value: String) -> Result<Self::Value, E> {
+                            Ok(Self::Value::$string(value))
+                        }
+                    )?
+                }
+
+                d.deserialize_any(Object)
+            }
+        }
+    };
 }
+
+impl_object_serde!(UiNode, String);
+impl_object_serde!(IconNode);
+impl_object_serde!(BadgeProps);
+impl_object_serde!(ColProps);
+impl_object_serde!(IconProps);
+impl_object_serde!(LinkProps);
+impl_object_serde!(ListProps);
+impl_object_serde!(RowProps);
+impl_object_serde!(TextProps);
 
 pub(super) fn optional_token<'de, D: Deserializer<'de>, T: DeserializeOwned>(
     d: D,

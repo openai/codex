@@ -1037,12 +1037,8 @@ fn whitespace_collapses_across_styled_leaves() {
 }
 
 #[test]
-fn reads_row_layout_without_moving_existing_positional_props() {
+fn reads_named_row_layout_props() {
     let row = |props| json!({"type":"row","props":props,"children":["ok"]});
-    assert_eq!(
-        parse(row(json!([1, "red"]))).unwrap(),
-        parse(row(json!({"gap":1,"background":"red"}))).unwrap()
-    );
     assert_eq!(
         parse(row(json!({"gap":1,"wrap":"nowrap"}))).unwrap(),
         parse(row(json!({"gap":1}))).unwrap()
@@ -1050,14 +1046,11 @@ fn reads_row_layout_without_moving_existing_positional_props() {
     for invalid in [json!("wrap-reverse"), json!(null), json!({"wrap":null})] {
         assert!(parse(row(json!({"gap":0,"wrap":invalid}))).is_err());
     }
-    assert_eq!(
-        parse(row(json!([1, "red", "wrap"]))).unwrap(),
-        parse(row(json!({"gap":1,"background":"red","wrap":"wrap"}))).unwrap()
-    );
     let explicit = row(json!({"gap":1,"background":"red","wrap":"wrap","justify":"start"}));
-    let positional = parse(row(json!([1, "red", "wrap", "start"]))).unwrap();
-    assert_eq!(parse(explicit.clone()).unwrap(), positional);
-    assert_eq!(serde_json::to_value(positional).unwrap(), explicit);
+    assert_eq!(
+        serde_json::to_value(parse(explicit.clone()).unwrap()).unwrap(),
+        explicit
+    );
     for invalid in [json!("right"), json!("space-between"), json!(null)] {
         assert!(parse(row(json!({"gap":0,"justify":invalid}))).is_err());
     }
@@ -2250,4 +2243,45 @@ fn ellipsis_never_splits_a_multi_cell_icon() {
     let badge = tree(json!({"type":"badge","children":["A",icon]}));
     assert_eq!(painted_rows(&badge, Size::new(5, 1)), [" A …"]);
     assert_eq!(painted_rows(&badge, Size::new(6, 1)), [" A </>"]);
+}
+
+#[test]
+fn element_props_reject_positional_arrays() {
+    for (kind, props) in [
+        ("text", json!([])),
+        ("link", json!(["https://example.com"])),
+        ("row", json!([1, "red", "wrap", "start"])),
+        ("col", json!([1])),
+        ("box", json!([1])),
+        ("box", json!(["row", 1])),
+        ("box", json!(["col", 1])),
+        ("list", json!(["number"])),
+        ("badge", json!(["success"])),
+    ] {
+        let node = json!({"type":kind,"props":props,"children":["ok"]});
+        assert!(parse(node.clone()).is_err(), "{node}");
+    }
+}
+
+#[test]
+fn elements_reject_positional_arrays_at_every_depth() {
+    let icon = json!(["icon", {"name":"check"}, []]);
+    for node in [
+        json!(["bold", ["ready"]]),
+        json!({"type":"text","children":[["italic", ["ready"]]]}),
+        json!({"type":"badge","children":[icon, "ready"]}),
+        icon,
+    ] {
+        assert!(parse(node.clone()).is_err(), "{node}");
+    }
+}
+
+#[test]
+fn object_decoding_preserves_duplicate_field_errors() {
+    for raw in [
+        r#"{"type":"row","props":{"gap":0,"gap":1},"children":[]}"#,
+        r#"{"type":"bold","children":[],"children":[]}"#,
+    ] {
+        assert!(raw.parse::<UiTree>().is_err(), "{raw}");
+    }
 }
