@@ -5,9 +5,11 @@ use super::text::Paint;
 use super::text::PreparedText;
 use crate::ui_tree::BoxProps;
 use crate::ui_tree::DirectedBox;
+use crate::ui_tree::ListMarker;
 use crate::ui_tree::RowProps;
 use crate::ui_tree::RowWrap;
 use crate::ui_tree::UiNode;
+use crate::ui_tree::theme::Color;
 
 #[derive(Debug, PartialEq)]
 pub(super) struct RowPaint {
@@ -31,6 +33,16 @@ pub(super) struct Widths {
 #[derive(Debug, PartialEq)]
 pub(super) enum NodeKind {
     Text(PreparedText),
+    List {
+        indent: usize,
+        body: Box<PreparedNode>,
+        paint: Paint,
+    },
+    ListItem {
+        prefix: String,
+        body: Box<PreparedNode>,
+        paint: Paint,
+    },
     Clamped {
         content: Box<PreparedNode>,
         max_lines: u64,
@@ -123,7 +135,9 @@ impl PreparedNode {
                 .map(Self::breakable_minimum)
                 .max()
                 .unwrap_or_default(),
+            NodeKind::ListItem { body, .. } => body.breakable_minimum(),
             NodeKind::Clamped { .. }
+            | NodeKind::List { .. }
             | NodeKind::Row { .. }
             | NodeKind::Spacer
             | NodeKind::Empty => self.widths.minimum,
@@ -254,6 +268,95 @@ impl PreparedNode {
         })
     }
 
+    fn list_item(child: UiNode, paint: Paint) -> Self {
+        let body = Self::flex_item(child, &paint);
+        Self {
+            stretches: false,
+            widths: body.widths,
+            kind: NodeKind::ListItem {
+                prefix: String::new(),
+                body: Box::new(body),
+                paint,
+            },
+        }
+    }
+
+    // Explicit descendants participate in the nearest list's counter, even
+    // through another item or an intervening layout container.
+    fn collect_items<'a>(&'a mut self, items: &mut Vec<(&'a mut String, &'a mut Paint)>) {
+        match &mut self.kind {
+            NodeKind::ListItem {
+                prefix,
+                body,
+                paint,
+            } => {
+                items.push((prefix, paint));
+                body.collect_items(items);
+            }
+            NodeKind::Row { children, .. } | NodeKind::Col { children, .. } => {
+                for child in children {
+                    child.collect_items(items);
+                }
+            }
+            NodeKind::Clamped { content, .. } => content.collect_items(items),
+            NodeKind::List { .. } | NodeKind::Text(_) | NodeKind::Spacer | NodeKind::Empty => {}
+        }
+    }
+
+    fn list(children: Vec<UiNode>, marker: ListMarker, mut paint: Paint) -> Self {
+        // Prose replaces inline code’s emphasis while keeping its background.
+        paint.foreground = paint.inline_code.then_some(Color::Primary);
+        paint.break_long_words = true;
+        let children = children
+            .into_iter()
+            .map(|child| {
+                if matches!(child, UiNode::ListItem { .. }) {
+                    Self::flex_item(child, &paint)
+                } else {
+                    Self::list_item(child, paint.clone())
+                }
+            })
+            .collect();
+        let mut body = Self::col(children, /*gap*/ 0);
+        let mut items = Vec::new();
+        body.collect_items(&mut items);
+        let digits = items.len().to_string().len();
+        let mut indent = 0;
+        for (index, (prefix, style)) in items.into_iter().enumerate() {
+            *prefix = match marker {
+                ListMarker::None => break,
+                ListMarker::Bullet => {
+                    indent = 3;
+                    "•".to_owned()
+                }
+                ListMarker::Number => {
+                    indent = digits + 2;
+                    format!("{}.", index + 1)
+                }
+            };
+            style.href = None;
+            if marker == ListMarker::Number {
+                style.modifiers = style.modifiers.bold();
+            }
+        }
+        Self {
+            stretches: false,
+            widths: Widths {
+                minimum: body.breakable_minimum().saturating_add(indent as u64),
+                preferred: body.widths.preferred.saturating_add(indent as u64),
+            },
+            kind: NodeKind::List {
+                indent,
+                body: Box::new(body),
+                paint: Paint {
+                    background: paint.background,
+                    inline_code: paint.inline_code,
+                    ..Paint::default()
+                },
+            },
+        }
+    }
+
     fn collect_inline(flow: &mut Flow, inline: &mut InlineText, node: UiNode, mut paint: Paint) {
         let parent_preserves_spaces = paint.preserve_whitespace;
         let children = match node {
@@ -269,6 +372,23 @@ impl PreparedNode {
                     kind: NodeKind::Empty,
                     widths: Widths::default(),
                 });
+                return;
+            }
+            UiNode::List { props, children } => {
+                flow.finish_line(inline);
+                flow.blocks.push(Self::list(children, props.marker, paint));
+                return;
+            }
+            UiNode::ListItem { children } => {
+                paint.break_long_words = true;
+                flow.finish_line(inline);
+                flow.blocks.push(Self::list_item(
+                    UiNode::Text {
+                        props: Default::default(),
+                        children,
+                    },
+                    paint,
+                ));
                 return;
             }
             UiNode::Badge {

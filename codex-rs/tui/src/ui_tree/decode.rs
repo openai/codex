@@ -42,7 +42,11 @@ impl std::str::FromStr for UiTree {
                         return Err(Self::Err::custom("UI tree exceeds 16 KiB of text"));
                     }
                 }
-                UiNode::Text { children, .. }
+                UiNode::List { children, .. } => {
+                    pending.extend(children.iter().map(|child| (child, depth + 1)));
+                }
+                UiNode::ListItem { children }
+                | UiNode::Text { children, .. }
                 | UiNode::Code { children }
                 | UiNode::Bold { children }
                 | UiNode::Italic { children }

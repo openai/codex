@@ -1937,3 +1937,187 @@ fn clipping_only_the_badge_gutter_keeps_the_whole_label() {
     assert_eq!(painted_rows(&row, Size::new(4, 1)), ["A 界"]);
     assert_eq!(painted_rows(&row, Size::new(3, 1)), ["A…"]);
 }
+
+#[test]
+fn list_markers_hang_beside_wrapped_and_composed_items() {
+    let children = json!(["first", {"type":"list-item","children":["run ", {"type":"bold","children":["tests"]}]}]);
+    for (props, expected) in [
+        (json!({}), vec![" • first", " • run", "   tests"]),
+        (
+            json!({"marker":"number"}),
+            vec!["1. first", "2. run", "   tests"],
+        ),
+        (json!({"marker":"none"}), vec!["first", "run", "tests"]),
+    ] {
+        let list = tree(json!({"type":"list","props":props,"children":children}));
+        assert_eq!(painted_rows(&list, Size::new(8, 3)), expected);
+    }
+}
+
+#[test]
+fn nested_lists_restart_numbering_and_keep_their_indent() {
+    let list = tree(
+        json!({"type":"list","props":{"marker":"number"},"children":[
+            {"type":"list-item","children":["outer", {"type":"list","props":{"marker":"number"},"children":["abcdef"]}]},
+            "next"
+        ]}),
+    );
+    assert_eq!(
+        painted_rows(&list, Size::new(10, 4)),
+        ["1. outer", "   1. abcd", "      ef", "2. next"]
+    );
+}
+
+#[test]
+fn list_rejects_unknown_markers_and_counts_nested_items() {
+    assert!(parse(json!({"type":"list","props":{"marker":"check"},"children":[]})).is_err());
+    let items = vec![json!({"type":"list-item","children":["X"]}); 128];
+    assert!(parse(json!({"type":"list","children":items})).is_err());
+}
+
+#[test]
+fn list_item_fills_the_remaining_width_with_one_indent_per_line() {
+    let list = tree(json!({"type":"list","children":[
+        {"type":"row","props":{"gap":0,"justify":"between"},"children":[
+            {"type":"text","children":["a\nb"]}, {"type":"text","children":["c\nd"]}
+        ]}
+    ]}));
+    insta::assert_snapshot!(painted_rows(&list, Size::new(9, 2)).join("\n"), @" • a    c\n   b    d");
+}
+
+#[test]
+fn lists_reserve_space_for_indivisible_labels_beside_wrapping_siblings() {
+    let badge = json!({"type":"badge","children":["ok"]});
+    for (marker, width, expected) in [("bullet", 10, "abc •  ok"), ("none", 7, "abc ok")] {
+        let row = tree(json!({"type":"row","props":{"gap":0},"children":[
+            "abc d", {"type":"list","props":{"marker":marker},"children":[badge]}
+        ]}));
+        assert_eq!(painted_rows(&row, Size::new(width, 2)), [expected, "d"]);
+    }
+    let row = tree(json!({"type":"row","props":{"gap":0},"children":[
+        "abc", {"type":"list","children":["abcd"]}
+    ]}));
+    assert_eq!(
+        painted_rows(&row, Size::new(8, 2)),
+        ["abc • ab", "      cd"]
+    );
+}
+
+#[test]
+fn descendant_items_use_the_nearest_lists_marker_lane_and_counter() {
+    let list = tree(
+        json!({"type":"list","props":{"marker":"number"},"children":[
+            {"type":"list-item","children":["A",{"type":"bold","children":[{"type":"list-item","children":["B"]}]},
+                {"type":"list","props":{"marker":"none"},"children":[{"type":"list-item","children":["C"]}]},
+                {"type":"list-item","children":["D"]}]},
+            "E"
+        ]}),
+    );
+    assert_eq!(
+        painted_rows(&list, Size::new(10, 5)),
+        ["1. A", "2. B", "   C", "3. D", "4. E"]
+    );
+}
+
+#[test]
+fn list_color_resets_to_prose_and_accepts_local_overrides() {
+    use ratatui::style::Color;
+    let node = tree(json!({"type":"text","props":{"color":"red"},"children":[
+        "A",{"type":"list","props":{"marker":"number"},"children":["B",{"type":"text","props":{"color":"red"},"children":["C"]}]}
+    ]}));
+    let area = Rect::new(0, 0, 4, 3);
+    let mut buf = Buffer::empty(area);
+    node.render(area, &Theme::default(), &mut buf, /*plain_style*/ None);
+    assert_eq!(
+        [(0, 0), (0, 1), (3, 1), (0, 2), (3, 2)].map(|p| buf[p].fg),
+        [
+            Color::Red,
+            Color::Reset,
+            Color::Reset,
+            Color::Reset,
+            Color::Red
+        ]
+    );
+}
+
+#[test]
+fn nested_list_markers_use_the_free_space_before_each_label() {
+    let item = |text| json!({"type":"list-item","children":[text]});
+    for (marker, gap, children, expected) in [
+        (
+            "number",
+            3,
+            json!([item("B"), item("C")]),
+            ["1. A", "2. B3. C", "4. D"],
+        ),
+        (
+            "bullet",
+            2,
+            json!([item("B"), item("C")]),
+            [" • A", " • B• C", " • D"],
+        ),
+        (
+            "number",
+            0,
+            json!(["L",{"type":"spacer"},item("R")]),
+            ["1. A", "   L2. R", "3. D"],
+        ),
+    ] {
+        let list = tree(json!({"type":"list","props":{"marker":marker},"children":[
+            {"type":"list-item","children":["A", {"type":"col","props":{"gap":0},"children":[
+                {"type":"row","props":{"gap":gap},"children":children}
+            ]}]}, "D"
+        ]}));
+        assert_eq!(painted_rows(&list, Size::new(8, 3)), expected);
+    }
+}
+
+#[test]
+fn list_in_code_uses_prose_on_the_surrounding_surface() {
+    let node = tree(
+        json!({"type":"code","children":[{"type":"text","props":{"color":"primary"},"children":["X"]},
+        {"type":"list","props":{"marker":"number"},"children":["Y"]}]}),
+    );
+    let area = Rect::new(0, 0, 4, 2);
+    let mut buf = Buffer::empty(area);
+    node.render(area, &Theme::default(), &mut buf, /*plain_style*/ None);
+    let style = |p: (u16, u16)| (buf[p].fg, buf[p].bg);
+    assert_eq!([style((0, 1)), style((3, 1))], [style((0, 0)); 2]);
+}
+
+#[test]
+fn clipped_list_keeps_a_lone_badge_after_its_marker() {
+    let node = tree(
+        json!({"type":"list","props":{"marker":"number"},"children":[
+            {"type":"badge","children":["ok"]}, "next"
+        ]}),
+    );
+    assert_eq!(painted_rows(&node, Size::new(7, 1)), ["1.  ok…"]);
+}
+
+#[test]
+fn list_markers_preserve_the_surface_under_each_cell() {
+    use ratatui::style::Color;
+    let row = json!({"type":"row","props":{"gap":3,"background":"red"},"children":[
+        {"type":"list-item","children":["B"]},
+        {"type":"list-item","children":["C"]}
+    ]});
+    let flex_item = json!({"type":"row","props":{"gap":0},"children":[row]});
+    for child in [row, flex_item] {
+        let list = tree(
+            json!({"type":"list","props":{"marker":"number"},"children":[
+                {"type":"list-item","children":["A", {"type":"col","props":{"gap":0},"children":[child]}]}
+            ]}),
+        );
+        let area = Rect::new(0, 0, 8, 2);
+        let mut buf = Buffer::empty(area);
+        list.render(area, &Theme::default(), &mut buf, /*plain_style*/ None);
+        assert_eq!(painted_rows(&list, area.as_size()), ["1. A", "2. B3. C"]);
+        for x in 0..8 {
+            assert_eq!(
+                buf[(x, 1)].bg,
+                if x < 3 { Color::Reset } else { Color::Red }
+            );
+        }
+    }
+}

@@ -237,7 +237,7 @@ fn layout_band<'a>(
             }
             // Unpainted alignment and gaps alone do not make a blank line visible.
             let (end, pending) = &mut lines[y];
-            if part.width() > 0
+            if part.occupies_line()
                 && !matches!(part, Fragment::Padding(..) | Fragment::Gap(..))
                 && let Some(gaps) = pending.take()
             {
@@ -256,7 +256,7 @@ fn layout_band<'a>(
             };
             // A gap before an empty fragment can paint to the edge, but
             // only content beyond that edge should trigger overflow.
-            let start = if part.width() == 0 {
+            let start = if !part.occupies_line() {
                 offset.min(width.visible).min(width.cells)
             } else {
                 offset.min(width.cells + 1)

@@ -3,6 +3,8 @@ import type {
   ColElement,
   BoxElement,
   BadgeElement,
+  ListElement,
+  ListItemElement,
   SpacerElement,
   Color,
   RowElement,
@@ -99,3 +101,8 @@ const missingColGap: ColElement = { type: "col", props: {}, children: [] };
 const invalidColor: Color = "ff00bb";
 
 const groupedPositions: RowElement["props"]["justify"][] = ["center", "end"];
+
+const item: ListItemElement = { type: "list-item", children: ["ci ", passing] };
+const checks: ListElement = { type: "list", props: { marker: "number" }, children: ["build", item] };
+// @ts-expect-error Markers are limited to bullet, number, and none.
+const invalidList: ListElement = { ...checks, props: { marker: "check" } };

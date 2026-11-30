@@ -47,6 +47,16 @@ pub(crate) enum UiNode {
         props: RowProps,
         children: Vec<Option<UiNode>>,
     },
+    /// Each direct child is one item. Use list-item to compose an item from siblings.
+    List {
+        #[serde(default, skip_serializing_if = "is_default")]
+        #[cfg_attr(test, ts(as = "Option<ListProps>", optional))]
+        props: ListProps,
+        children: Vec<UiNode>,
+    },
+    ListItem {
+        children: Vec<Option<UiNode>>,
+    },
     /// Empty flex item sharing spare space on its parent's main axis.
     Spacer {
         #[serde(default, skip_serializing_if = "is_default")]
@@ -83,6 +93,29 @@ pub(crate) enum UiNode {
     },
     #[serde(untagged)]
     String(String),
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "statusline.d.ts"))]
+pub(crate) struct ListProps {
+    #[serde(
+        default,
+        deserialize_with = "decode::token",
+        skip_serializing_if = "is_default"
+    )]
+    #[cfg_attr(test, ts(as = "Option<ListMarker>", optional))]
+    marker: ListMarker,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "statusline.d.ts"))]
+enum ListMarker {
+    #[default]
+    Bullet,
+    Number,
+    None,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

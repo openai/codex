@@ -30,6 +30,8 @@ fn statusline_typescript_contract_matches_the_bundled_reference() -> color_eyre:
         "RowElement",
         "ColElement",
         "BoxElement",
+        "ListElement",
+        "ListItemElement",
         "BadgeElement",
         "SpacerElement",
         "CodeElement",
@@ -72,11 +74,17 @@ fn generate_reference(output: &Path) -> color_eyre::Result<String> {
         "Row",
         "Col",
         "Box",
+        "List",
+        "ListItem",
         "Badge",
         "Spacer",
         "Code",
     ] {
-        let tag = name.to_ascii_lowercase();
+        let tag = if name == "ListItem" {
+            "list-item".to_owned()
+        } else {
+            name.to_ascii_lowercase()
+        };
         writeln!(
             generated,
             "export type {name}Element = Extract<Element, {{ type: \"{tag}\" }}>;"
