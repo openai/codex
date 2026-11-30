@@ -56,7 +56,10 @@ rustls-native-certs = { workspace = true }
 sha2 = { workspace = true }
 
 [dev-dependencies]
+jsonwebtoken = { workspace = true }
 pretty_assertions = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
+serde_with = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 

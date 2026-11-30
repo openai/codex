@@ -13,6 +13,8 @@ mod credential_broker;
 mod domain_matcher;
 mod environment_policy;
 mod http_proxy;
+#[cfg(test)]
+mod jwt_presentation;
 mod mitm;
 mod mitm_hook;
 mod native_certs;
