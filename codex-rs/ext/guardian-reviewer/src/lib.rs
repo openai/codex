@@ -39,6 +39,8 @@ mod pool;
 mod prompt;
 mod reconsideration;
 mod reporting;
+mod shadow_metrics;
+pub use shadow_metrics::CohortSample;
 mod retry;
 mod review;
 mod review_action;

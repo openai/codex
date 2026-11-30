@@ -832,7 +832,13 @@ impl GuardianReviewSession {
         let resample = store.remove::<codex_guardian_reviewer::DenialResample>();
         result.map(|turn| {
             let turn = match resample {
-                Some(resample) => resample.finish(turn, &context.turn().session_telemetry),
+                Some(resample) => {
+                    let telemetry = store
+                        .get::<crate::guardian_review::ShadowReviewSession>()
+                        .is_none()
+                        .then_some(&context.turn().session_telemetry);
+                    resample.finish(turn, telemetry)
+                }
                 None => turn,
             };
             (turn, admitted)

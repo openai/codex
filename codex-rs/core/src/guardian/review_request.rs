@@ -227,8 +227,12 @@ impl ReviewHost for ReviewRuntime {
         Some((turn.sub_id.clone(), Arc::clone(&turn.model_info().model)))
     }
 
-    fn start_shadow(&self, approval_id: &str, reason: GuardianReviewReason) {
-        attached::shadow::start(self, approval_id, reason);
+    fn start_shadow(
+        &self,
+        approval_id: &str,
+        reason: GuardianReviewReason,
+    ) -> Option<codex_guardian_reviewer::CohortSample> {
+        attached::shadow::start(self, approval_id, reason)
     }
 
     async fn prepare(

@@ -5,13 +5,17 @@ use crate::guardian::routes_approval_policy_to_guardian;
 use crate::guardian::runtime::ReviewRuntime;
 use crate::guardian_review::ShadowReviewer;
 use codex_features::Feature;
+use codex_guardian_reviewer::CohortSample;
 use codex_guardian_reviewer::GuardianReviewOutcome;
+use codex_guardian_reviewer::GuardianReviewSessionOutcome;
 use codex_guardian_reviewer::ReviewDeadline;
 use codex_guardian_reviewer::ReviewHost;
 use codex_guardian_reviewer::ReviewerTasks;
 use codex_guardian_reviewer::run_before_review_deadline;
 use codex_protocol::approvals::GuardianReviewReason;
+use codex_protocol::protocol::ReviewDecision;
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::sync::Mutex;
 
 #[derive(Default)]
@@ -21,15 +25,13 @@ pub(in crate::guardian) fn start(
     live: &ReviewRuntime,
     approval_id: &str,
     reason: GuardianReviewReason,
-) {
+) -> Option<CohortSample> {
     // A fresh review cannot be cut short by a late async approval.
     if reason != GuardianReviewReason::FreshRequired {
-        return;
+        return None;
     }
     let store = &live.session.services.thread_extension_data;
-    let Some(observer) = store.get::<ShadowReviewer>() else {
-        return;
-    };
+    let observer = store.get::<ShadowReviewer>()?;
     let config = &live.context.turn().config;
     if observer.cancellation.is_cancelled()
         || live.attached_reviewer.is_some()
@@ -43,25 +45,28 @@ pub(in crate::guardian) fn start(
         || live.session.work_budget().config().is_some()
         || live.validate_action().is_err()
     {
-        return;
+        return None;
     }
-    let Some(runtime) = store.get::<ReviewerTasks>() else {
-        return;
-    };
+    let runtime = store.get::<ReviewerTasks>()?;
     // The live decision already holds a tracker token until this dispatch completes.
     if live.history_reset.is_cancelled() || runtime.cancellation.is_cancelled() {
-        return;
+        return None;
     }
+    let telemetry = &live.context.turn().session_telemetry;
+    let category = live.request.category;
     let slot = store.get_or_init(ShadowSlot::default);
     let Ok(permit) = Arc::clone(&slot.0).try_lock_owned() else {
         tracing::debug!("Guardian shadow reviewer busy");
-        return;
+        CohortSample::skipped(telemetry, category, "busy");
+        return None;
     };
     // Admission only. A later intake failure must not cancel this verdict.
     if observer.intake_stopped.is_cancelled() {
         tracing::debug!("Guardian shadow review skipped after intake stopped");
-        return;
+        CohortSample::skipped(telemetry, category, "intake_stopped");
+        return None;
     }
+    let [baseline, candidate] = CohortSample::start(telemetry, category, Instant::now());
     let deadline = ReviewDeadline::from_timeout(config.guardian_review_timeout);
     let mut shadow = live.clone();
     shadow.attached_reviewer = Some(Arc::clone(&observer.reviewer));
@@ -78,9 +83,19 @@ pub(in crate::guardian) fn start(
                 .await
         })
         .await;
-        let Ok(Ok(mut prepared)) = prepared else {
-            tracing::debug!(%review_id, "Guardian shadow preparation failed");
-            return;
+        let mut prepared = match prepared {
+            Ok(Ok(result)) => result,
+            Err(GuardianReviewSessionOutcome::TimedOut) => {
+                tracing::debug!(%review_id, "Guardian shadow preparation timed out");
+                candidate.preparation_failed(&ReviewDecision::TimedOut, deadline);
+                return;
+            }
+            Err(_) => return, // Cancelled while waiting for preparation.
+            Ok(Err(decision)) => {
+                tracing::debug!(%review_id, "Guardian shadow preparation failed");
+                candidate.preparation_failed(&decision, deadline);
+                return;
+            }
         };
         let Some(attached) = &mut prepared.attached else {
             return;
@@ -88,7 +103,8 @@ pub(in crate::guardian) fn start(
         attached.config.spawn_config.feedback_enabled = false;
         // Drive a single attempt to completion, including cancellation and draining the session.
         // A retry could observe instructions that arrived after the live decision.
-        let (outcome, _analytics, _evidence) = shadow.attempt(&prepared, deadline, &cancel).await;
+        let (outcome, analytics, _evidence) = shadow.attempt(&prepared, deadline, &cancel).await;
+        candidate.finish(&outcome, &analytics);
         drop(prepared);
         drop(permit);
         match outcome {
@@ -101,4 +117,5 @@ pub(in crate::guardian) fn start(
             GuardianReviewOutcome::CachedApproval => {}
         }
     });
+    Some(baseline)
 }

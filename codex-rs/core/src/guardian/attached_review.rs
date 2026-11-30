@@ -222,6 +222,11 @@ impl AttachedApproval {
                     }
                 }
             }
+            if let GuardianReviewSessionOutcome::Completed(Ok(Some(response))) = &turn.outcome
+                && response.assessment().is_ok()
+            {
+                analytics.verdict_validated_at = Some(std::time::Instant::now());
+            }
             Ok((turn.outcome, turn.disposition))
         }
         .await;

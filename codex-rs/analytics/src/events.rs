@@ -591,6 +591,8 @@ impl GuardianReviewTrackContext {
 #[derive(Debug)]
 pub struct GuardianReviewAnalyticsResult {
     pub guardian_context_mode: Option<&'static str>,
+    /// Local completion time of the final attempt's accepted assessment, before feedback and cleanup.
+    pub verdict_validated_at: Option<std::time::Instant>,
     pub decision: GuardianReviewDecision,
     pub terminal_status: GuardianReviewTerminalStatus,
     pub failure_reason: Option<GuardianReviewFailureReason>,
@@ -620,6 +622,7 @@ impl GuardianReviewAnalyticsResult {
     pub fn without_session() -> Self {
         Self {
             guardian_context_mode: None,
+            verdict_validated_at: None,
             decision: GuardianReviewDecision::Denied,
             terminal_status: GuardianReviewTerminalStatus::FailedClosed,
             failure_reason: None,

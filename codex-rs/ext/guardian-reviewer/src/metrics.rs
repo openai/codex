@@ -262,7 +262,7 @@ fn optional_bool_tag(value: Option<bool>) -> &'static str {
     }
 }
 
-fn bool_tag(value: bool) -> &'static str {
+pub(super) fn bool_tag(value: bool) -> &'static str {
     if value { "true" } else { "false" }
 }
 
@@ -286,7 +286,7 @@ fn user_authorization_tag(user_authorization: Option<GuardianUserAuthorization>)
     }
 }
 
-fn outcome_tag(outcome: Option<GuardianAssessmentOutcome>) -> &'static str {
+pub(super) fn outcome_tag(outcome: Option<GuardianAssessmentOutcome>) -> &'static str {
     match outcome {
         Some(GuardianAssessmentOutcome::Allow) => "allow",
         Some(GuardianAssessmentOutcome::Deny) => "deny",
@@ -367,6 +367,53 @@ mod tests {
             SessionSource::Cli,
         )
         .with_metrics_without_metadata_tags(metrics)
+    }
+
+    #[test]
+    fn shadow_comparison_reports_each_sample_once() {
+        use crate::CohortSample;
+        use crate::GuardianReviewOutcome;
+        use crate::ReviewDeadline;
+        use codex_protocol::openai_models::GuardianScope;
+        use codex_protocol::protocol::ReviewDecision;
+
+        let telemetry = test_session_telemetry();
+        let started = std::time::Instant::now();
+        let allow = GuardianReviewOutcome::Completed(
+            crate::parse_guardian_assessment(r#"{"outcome":"allow"}"#).unwrap(),
+        );
+        let deny = GuardianReviewOutcome::Completed(
+            crate::parse_guardian_assessment(r#"{"outcome":"deny"}"#).unwrap(),
+        );
+        let [live, shadow] = CohortSample::start(&telemetry, GuardianScope::Mcp, started);
+        let mut analytics = GuardianReviewAnalyticsResult::without_session();
+        analytics.verdict_validated_at = Some(started);
+        shadow.finish(&allow, &analytics);
+        analytics.context_changed = true;
+        live.finish(&deny, &analytics);
+
+        let [live, shadow] = CohortSample::start(&telemetry, GuardianScope::Mcp, started);
+        live.preparation_failed(&ReviewDecision::TimedOut, ReviewDeadline::Unlimited);
+        drop(shadow);
+
+        let snapshot = telemetry.snapshot_metrics().unwrap();
+        let (pair, count) = counter_point(&snapshot, "codex.guardian_v3.shadow.pair");
+        assert_eq!(count, 1);
+        assert_eq!(pair["v2_outcome"], "deny");
+        assert_eq!(pair["v3_outcome"], "allow");
+        assert_eq!(pair["context_changed"], "true");
+
+        let reviews = find_metric(&snapshot, "codex.guardian_v3.shadow.review");
+        let AggregatedMetrics::U64(MetricData::Sum(counts)) = reviews.data() else {
+            panic!("expected counter");
+        };
+        let mut outcomes = Vec::new();
+        for point in counts.data_points() {
+            assert_eq!(point.value(), 1);
+            outcomes.push(attributes_to_map(point.attributes())["outcome"].clone());
+        }
+        outcomes.sort_unstable();
+        assert_eq!(outcomes, ["allow", "cancelled", "deny", "error"]);
     }
 
     fn find_metric<'a>(resource_metrics: &'a ResourceMetrics, name: &str) -> &'a Metric {

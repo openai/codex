@@ -1,0 +1,207 @@
+//! Each admitted reviewer reports independently. When both return validated verdicts,
+//! the second finisher also reports their outcomes and durations for the same action.
+use std::sync::Arc;
+use std::sync::OnceLock;
+use std::time::Duration;
+use std::time::Instant;
+
+use codex_analytics::GuardianReviewAnalyticsResult;
+use codex_otel::SessionTelemetry;
+use codex_protocol::openai_models::GuardianScope;
+use codex_protocol::protocol::ReviewDecision;
+
+use crate::GuardianReviewError;
+use crate::GuardianReviewOutcome;
+use crate::ReviewDeadline;
+use crate::metrics::bool_tag;
+use crate::metrics::failure_reason_tag;
+use crate::metrics::outcome_tag;
+
+struct Comparison {
+    telemetry: SessionTelemetry,
+    started: Instant,
+    scope: &'static str,
+    first: OnceLock<Verdict>,
+}
+
+#[derive(Clone, Copy)]
+struct Verdict {
+    version: &'static str,
+    outcome: &'static str,
+    elapsed: Duration,
+    context_changed: bool,
+}
+
+/// Reports one side of an admitted comparison, including cancellation on drop.
+pub struct CohortSample {
+    comparison: Arc<Comparison>,
+    version: &'static str,
+    reported: bool,
+}
+
+impl CohortSample {
+    /// Start both clocks together after admission, before either reviewer prepares.
+    pub fn start(
+        telemetry: &SessionTelemetry,
+        category: GuardianScope,
+        started: Instant,
+    ) -> [Self; 2] {
+        let comparison = Arc::new(Comparison {
+            telemetry: telemetry.clone(),
+            started,
+            scope: scope_tag(category),
+            first: OnceLock::new(),
+        });
+        ["v2", "v3"].map(|version| Self {
+            comparison: Arc::clone(&comparison),
+            version,
+            reported: false,
+        })
+    }
+
+    pub fn skipped(telemetry: &SessionTelemetry, category: GuardianScope, reason: &'static str) {
+        report(
+            telemetry,
+            scope_tag(category),
+            "v3",
+            "skipped",
+            reason,
+            /*elapsed*/ None,
+        );
+    }
+
+    /// Preparation can return a denial when its inner deadline wins the timeout race.
+    pub fn preparation_failed(mut self, decision: &ReviewDecision, deadline: ReviewDeadline) {
+        let (outcome, reason) = if matches!(decision, ReviewDecision::Abort) {
+            ("cancelled", "cancelled")
+        } else if matches!(decision, ReviewDecision::TimedOut) || deadline.is_elapsed() {
+            ("error", "preparation_timeout")
+        } else {
+            ("error", "preparation")
+        };
+        self.report_result(outcome, reason, /*elapsed*/ None);
+    }
+
+    pub fn finish(
+        mut self,
+        result: &GuardianReviewOutcome,
+        analytics: &GuardianReviewAnalyticsResult,
+    ) {
+        let (outcome, reason, elapsed) = match result {
+            GuardianReviewOutcome::Completed(assessment) => (
+                outcome_tag(Some(assessment.outcome)),
+                "none",
+                analytics
+                    .verdict_validated_at
+                    .map(|at| at.duration_since(self.comparison.started)),
+            ),
+            GuardianReviewOutcome::CachedApproval => ("cached", "none", None),
+            GuardianReviewOutcome::Error(GuardianReviewError::Cancelled) => {
+                ("cancelled", "cancelled", None)
+            }
+            GuardianReviewOutcome::Error(error) => (
+                "error",
+                failure_reason_tag(Some(error.failure_reason())),
+                None,
+            ),
+        };
+        self.report_result(outcome, reason, elapsed);
+        if let Some(elapsed) = elapsed {
+            self.comparison.record_verdict(Verdict {
+                version: self.version,
+                outcome,
+                elapsed,
+                context_changed: analytics.context_changed,
+            });
+        }
+    }
+
+    fn report_result(&mut self, outcome: &str, reason: &str, elapsed: Option<Duration>) {
+        self.reported = true;
+        report(
+            &self.comparison.telemetry,
+            self.comparison.scope,
+            self.version,
+            outcome,
+            reason,
+            elapsed,
+        );
+    }
+}
+
+impl Drop for CohortSample {
+    fn drop(&mut self) {
+        if !self.reported {
+            self.report_result("cancelled", "cancelled", /*elapsed*/ None);
+        }
+    }
+}
+
+impl Comparison {
+    fn record_verdict(&self, verdict: Verdict) {
+        // One sample per version. The first leaves its verdict and returns immediately.
+        let first = *self.first.get_or_init(|| verdict);
+        if first.version == verdict.version {
+            return;
+        }
+        let [live, shadow] = if first.version == "v2" {
+            [first, verdict]
+        } else {
+            [verdict, first]
+        };
+        let scope = ("scope", self.scope);
+        let v2 = ("v2_outcome", live.outcome);
+        let v3 = ("v3_outcome", shadow.outcome);
+        // GV2 may retry with new evidence after GV3 finishes. Disagreement rates
+        // should use only pairs with context_changed=false.
+        let changed = ("context_changed", bool_tag(live.context_changed));
+        self.telemetry.counter(
+            "codex.guardian_v3.shadow.pair",
+            /*inc*/ 1,
+            &[scope, v2, v3, changed],
+        );
+        for side in [live, shadow] {
+            self.telemetry.record_duration(
+                "codex.guardian_v3.shadow.pair.duration_ms",
+                side.elapsed,
+                &[scope, v2, v3, changed, ("reviewer", side.version)],
+            );
+        }
+    }
+}
+
+fn scope_tag(category: GuardianScope) -> &'static str {
+    match category {
+        GuardianScope::ComputerUse => "computer_use",
+        GuardianScope::Shell => "shell",
+        GuardianScope::FileChanges => "file_changes",
+        GuardianScope::Mcp => "mcp",
+        GuardianScope::Network => "network",
+        GuardianScope::Permissions => "permissions",
+        GuardianScope::NativeTool => "native_tool",
+    }
+}
+
+fn report(
+    telemetry: &SessionTelemetry,
+    scope: &str,
+    version: &str,
+    outcome: &str,
+    reason: &str,
+    elapsed: Option<Duration>,
+) {
+    let tags = [
+        ("reviewer", version),
+        ("scope", scope),
+        ("outcome", outcome),
+        ("reason", reason),
+    ];
+    telemetry.counter("codex.guardian_v3.shadow.review", /*inc*/ 1, &tags);
+    if let Some(elapsed) = elapsed {
+        telemetry.record_duration(
+            "codex.guardian_v3.shadow.review.duration_ms",
+            elapsed,
+            &tags,
+        );
+    }
+}

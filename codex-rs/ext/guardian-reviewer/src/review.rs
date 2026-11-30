@@ -43,8 +43,14 @@ pub trait ReviewHost: Clone + Send + Sync + 'static {
     fn servicing_turn(&self) -> impl Future<Output = Option<(String, Arc<ModelInfo>)>> + Send;
     /// Returns the owning turn and optional target item after validating the action.
     fn validate_action(&self) -> Result<(&str, Option<&str>), ReviewDecision>;
-    /// Optionally observe a synchronous review without affecting the live decision.
-    fn start_shadow(&self, _approval_id: &str, _reason: GuardianReviewReason) {}
+    /// Return a live comparison sample only when a shadow review starts.
+    fn start_shadow(
+        &self,
+        _approval_id: &str,
+        _reason: GuardianReviewReason,
+    ) -> Option<crate::CohortSample> {
+        None
+    }
     /// Prepares evidence and accounting, with a client event only for supported actions.
     fn prepare(
         &self,
@@ -110,9 +116,11 @@ impl<H: ReviewHost> SynchronousApprovalReviewer for ReviewRequest<'_, H> {
                     &[("route", "required_sync"), ("reason", reason.into())],
                 );
             }
-            if !self.cancellation.is_cancelled() {
-                self.host.start_shadow(self.approval_id, reason);
-            }
+            let baseline = if self.cancellation.is_cancelled() {
+                None
+            } else {
+                self.host.start_shadow(self.approval_id, reason)
+            };
             let host_deadline = self.host_deadline;
             let deadline =
                 host_deadline.unwrap_or_else(|| ReviewDeadline::from_timeout(self.timeout));
@@ -122,10 +130,15 @@ impl<H: ReviewHost> SynchronousApprovalReviewer for ReviewRequest<'_, H> {
                 .await
             {
                 Ok(prepared) => prepared,
-                Err(_) if host_deadline.is_some_and(ReviewDeadline::is_elapsed) => {
-                    return Some(ReviewDecision::TimedOut);
+                Err(mut decision) => {
+                    if host_deadline.is_some_and(ReviewDeadline::is_elapsed) {
+                        decision = ReviewDecision::TimedOut;
+                    }
+                    if let Some(sample) = baseline {
+                        sample.preparation_failed(&decision, deadline);
+                    }
+                    return Some(decision);
                 }
-                Err(decision) => return Some(decision),
             };
             if let Some(event) = report.started_event() {
                 self.host.emit(EventMsg::GuardianAssessment(event)).await;
@@ -207,6 +220,9 @@ impl<H: ReviewHost> SynchronousApprovalReviewer for ReviewRequest<'_, H> {
             };
             let completed_at_ms = codex_analytics::now_unix_millis();
             let cached_approval = matches!(outcome, GuardianReviewOutcome::CachedApproval);
+            if let Some(sample) = baseline {
+                sample.finish(&outcome, &analytics);
+            }
             let (completed, elapsed) = report.complete(
                 outcome,
                 self.model,
