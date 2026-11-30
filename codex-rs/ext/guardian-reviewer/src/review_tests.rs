@@ -1,4 +1,4 @@
-//! Exercises async approval and recovered denials at the host boundary.
+//! Exercises async approval, recovered denials and shadow cancellation at the host boundary.
 
 use super::*;
 use crate::ReviewMetadata;
@@ -37,6 +37,7 @@ const SCORED: CachedApprovalContext = CachedApprovalContext {
 
 #[derive(Clone)]
 struct GatedHost {
+    shadow: Option<(CancellationToken, SessionTelemetry)>,
     started: Arc<Notify>,
     cleaning: Arc<Notify>,
     cleanup: Arc<Semaphore>,
@@ -58,6 +59,19 @@ impl ReviewHost for GatedHost {
     }
     fn validate_action(&self) -> Result<(&str, Option<&str>), ReviewDecision> {
         Ok(("turn", Some("call")))
+    }
+    fn start_shadow(
+        &self,
+        _: &str,
+        _: GuardianReviewReason,
+    ) -> Option<(DropGuard, crate::CohortSample)> {
+        let (cancel, telemetry) = self.shadow.as_ref()?;
+        let [live, _] = crate::CohortSample::start(
+            telemetry,
+            GuardianScope::Permissions,
+            std::time::Instant::now(),
+        );
+        Some((cancel.clone().drop_guard(), live))
     }
     async fn prepare(
         &self,
@@ -135,7 +149,10 @@ impl ReviewHost for GatedHost {
             ApprovalState::ContextChanged => *context += 1,
             ApprovalState::WorkerRevoked => current.user_message_revision += 1,
             ApprovalState::WorkerContextChanged => current.review_context_revision += 1,
-            ApprovalState::Current | ApprovalState::Cancelled | ApprovalState::RecoveredDenial => {}
+            ApprovalState::Current
+            | ApprovalState::Cancelled
+            | ApprovalState::ToolCancelledWithShadow
+            | ApprovalState::RecoveredDenial => {}
         }
         Some(current)
     }
@@ -157,6 +174,7 @@ enum ApprovalState {
     WorkerRevoked,
     WorkerContextChanged,
     Cancelled,
+    ToolCancelledWithShadow,
     RecoveredDenial,
 }
 
@@ -167,10 +185,12 @@ enum ApprovalState {
 #[test_case::test_case(ApprovalState::WorkerRevoked; "worker authorization changes after late low")]
 #[test_case::test_case(ApprovalState::WorkerContextChanged; "worker review context changes after late low")]
 #[test_case::test_case(ApprovalState::Cancelled; "cancelled action")]
+#[test_case::test_case(ApprovalState::ToolCancelledWithShadow; "tool cancellation stops the shadow during live cleanup")]
 #[test_case::test_case(ApprovalState::RecoveredDenial; "hosted timeout retains denial")]
 #[tokio::test(start_paused = true)]
 async fn review_handles_async_approval_and_timeout(state: ApprovalState) {
     let host = GatedHost {
+        shadow: None,
         started: Arc::new(Notify::new()),
         cleaning: Arc::new(Notify::new()),
         cleanup: Arc::new(Semaphore::new(/*permits*/ 0)),
@@ -242,6 +262,33 @@ async fn review_handles_async_approval_and_timeout(state: ApprovalState) {
         | ApprovalState::WorkerRevoked
         | ApprovalState::WorkerContextChanged
         | ApprovalState::Cancelled => ReviewDecision::Abort,
+        ApprovalState::ToolCancelledWithShadow => {
+            let turn = CancellationToken::new();
+            let shadow = CancellationToken::new();
+            let mut request = request;
+            request.cancellation = turn.child_token();
+            request.host.shadow = Some((shadow.clone(), telemetry.clone()));
+            let review = request.review(
+                GuardianReviewReason::FreshRequired,
+                /*async_approval*/ None,
+            );
+            tokio::pin!(review);
+            tokio::select! {
+                _ = &mut review => panic!("live review returned before cleanup was released"),
+                () = async {
+                    host.started.notified().await;
+                    assert!(!shadow.is_cancelled());
+                    request.cancellation.cancel();
+                    host.cleaning.notified().await;
+                } => {}
+            }
+            assert!(!turn.is_cancelled());
+            assert!(shadow.is_cancelled());
+            host.cleanup.add_permits(/*n*/ 1);
+            let _ = review.await;
+            assert!(host.cleaned.load(Ordering::SeqCst));
+            return;
+        }
         ApprovalState::RecoveredDenial => {
             let decision = request
                 .review(

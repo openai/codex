@@ -600,6 +600,9 @@ impl TurnLifecycleContributor for Host {
     }
 
     fn on_turn_abort<'a>(&'a self, input: TurnAbortInput<'a>) -> ExtensionFuture<'a, ()> {
+        if input.thread_store.get::<shadow::Actor>().is_some() {
+            ShadowReviewer::cancel_for_turn(input.turn_store);
+        }
         wake_worker(input.thread_store);
         Box::pin(std::future::ready(()))
     }

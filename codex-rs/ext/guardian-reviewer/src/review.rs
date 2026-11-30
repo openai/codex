@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::Ordering;
 use tokio_util::sync::CancellationToken;
+use tokio_util::sync::DropGuard;
 
 /// Operations bound to one immutable action and its issuing context.
 /// Hosts validate authority, publish supplied events and interrupt only the selected turn;
@@ -43,12 +44,12 @@ pub trait ReviewHost: Clone + Send + Sync + 'static {
     fn servicing_turn(&self) -> impl Future<Output = Option<(String, Arc<ModelInfo>)>> + Send;
     /// Returns the owning turn and optional target item after validating the action.
     fn validate_action(&self) -> Result<(&str, Option<&str>), ReviewDecision>;
-    /// Return a live comparison sample only when a shadow review starts.
+    /// Start a shadow and return a guard that cancels it if the live review is interrupted.
     fn start_shadow(
         &self,
         _approval_id: &str,
         _reason: GuardianReviewReason,
-    ) -> Option<crate::CohortSample> {
+    ) -> Option<(DropGuard, crate::CohortSample)> {
         None
     }
     /// Prepares evidence and accounting, with a client event only for supported actions.
@@ -90,6 +91,28 @@ pub trait ReviewHost: Clone + Send + Sync + 'static {
         warning: EventMsg,
         error: ErrorEvent,
     ) -> impl Future<Output = ()> + Send;
+}
+
+/// Cancel the shadow if the pending live review is interrupted or dropped.
+/// Once the live outcome is ready, let the shadow finish independently.
+async fn run_with_pending_shadow<F: Future>(
+    live: F,
+    cancellation: &CancellationToken,
+    guard: Option<DropGuard>,
+) -> F::Output {
+    tokio::pin!(live);
+    let Some(guard) = guard else {
+        return live.await;
+    };
+    let Some(result) = cancellation.run_until_cancelled(&mut live).await else {
+        drop(guard);
+        return live.await; // Finish the same live review's cleanup.
+    };
+    // The outcome and cancellation can become ready in the same poll.
+    if !cancellation.is_cancelled() {
+        guard.disarm();
+    }
+    result
 }
 
 struct EvaluatedReview<H: ReviewHost> {
@@ -224,21 +247,23 @@ impl<H: ReviewHost> SynchronousApprovalReviewer for ReviewRequest<'_, H> {
                     &[("route", "required_sync"), ("reason", reason.into())],
                 );
             }
-            let baseline = if self.cancellation.is_cancelled() {
+            let (guard, baseline) = if self.cancellation.is_cancelled() {
                 None
             } else {
                 self.host.start_shadow(self.approval_id, reason)
-            };
+            }
+            .unzip();
             let host_deadline = self.host_deadline;
             let deadline =
                 host_deadline.unwrap_or_else(|| ReviewDeadline::from_timeout(self.timeout));
+            let live = self.evaluate(reason, async_approval, deadline);
             let EvaluatedReview {
                 prepared,
                 report,
                 outcome,
                 analytics,
                 evidence,
-            } = match self.evaluate(reason, async_approval, deadline).await {
+            } = match run_with_pending_shadow(live, &self.cancellation, guard).await {
                 Ok(result) => result,
                 Err(mut decision) => {
                     if host_deadline.is_some_and(ReviewDeadline::is_elapsed) {

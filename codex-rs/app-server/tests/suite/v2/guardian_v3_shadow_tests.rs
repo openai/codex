@@ -28,20 +28,28 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
+    let expect_shadow = sensitive_action == Some(true) && enforce_budget.is_none();
+    let (stop_holds, stop_gates): (Vec<_>, Vec<_>) =
+        (0..4).map(|_| tokio::sync::oneshot::channel()).unzip();
     let (release, gate) = tokio::sync::oneshot::channel();
     let (hold, second_gate) = tokio::sync::oneshot::channel();
     let denial = assistant_response(r#"{"outcome":"deny","rationale":"shadow only"}"#)?;
-    let replies = [gate, second_gate].map(|gate| {
-        vec![StreamingSseChunk {
-            gate: Some(gate),
-            body: denial.clone(),
-        }]
-    });
-    let (stream, _completions) = start_streaming_sse_server(replies.into()).await;
+    let replies = stop_gates
+        .into_iter()
+        .chain([gate, second_gate])
+        .map(|gate| {
+            vec![StreamingSseChunk {
+                gate: Some(gate),
+                body: denial.clone(),
+            }]
+        });
+    let (stream, _completions) = start_streaming_sse_server(replies.collect()).await;
     let redirect = format!("{}/v1/responses", stream.uri());
     const STOP_INTAKE: &str = "Trigger a routing failure.";
+    const STOP_AFTER_APPROVAL: &str = "stop-after-approval";
     let next_call = Arc::new(Mutex::new(None::<&str>));
     let pending_call = Arc::clone(&next_call);
+    let live_reviews = AtomicUsize::new(0);
     let requests = responses::mount_response_handler(&server, move |request| {
         let body = request.body_json();
         let properties = &body["text"]["format"]["schema"]["properties"];
@@ -55,7 +63,10 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
             let count = input["sources"].as_array().expect("batch sources").len();
             json!({"descriptions":[{"channel":"task","description":"User task"}],"routes":vec![vec!["task"];count]}).to_string()
         } else if properties.get("outcome").is_some() {
-            if body["tools"].to_string().contains("guardian_board") {
+            // Allow the first MCP preflight, then hold its sensitive elicitation and shadow.
+            if body["tools"].to_string().contains("guardian_board")
+                || (expect_shadow && live_reviews.fetch_add(/*val*/ 1, Ordering::Relaxed) == 1)
+            {
                 return wiremock::ResponseTemplate::new(/*s*/ 307)
                     .insert_header("location", redirect.as_str());
             }
@@ -66,6 +77,14 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
                 responses::ev_function_call_with_namespace(id, &format!("mcp__{name}"), tool, &json!({"message": id}).to_string()),
                 responses::ev_completed(id),
             ]));
+        } else if request
+            .inputs_of_type("function_call_output")
+            .last()
+            .is_some_and(|item| item["call_id"] == STOP_AFTER_APPROVAL)
+        {
+            // Keep the parent turn active after the approved tool returns.
+            return wiremock::ResponseTemplate::new(/*s*/ 307)
+                .insert_header("location", redirect.as_str());
         } else {
             "Done.".to_string()
         };
@@ -115,7 +134,6 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
     // Ensure the action exercises an enrolled reviewer even when startup is slow.
     app.wait_for_json_log_event("guardian_v3.shadow_intake_started", TIMEOUT)
         .await?;
-    // Neither the tool nor the parent turn needs the held GV3 verdict.
     let turn = |text: &str| TurnStartParams {
         thread_id: thread.id.clone(),
         input: vec![UserInput::Text {
@@ -124,6 +142,47 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
         }],
         ..Default::default()
     };
+    if expect_shadow {
+        for (call, count, status) in [
+            ("interrupt", 2, GuardianApprovalReviewStatus::Aborted),
+            (
+                STOP_AFTER_APPROVAL,
+                4,
+                GuardianApprovalReviewStatus::Approved,
+            ),
+        ] {
+            *next_call.lock().unwrap() = Some(call);
+            let id = app.send_turn_start_request(turn(USER_CONTEXT)).await?;
+            let started: TurnStartResponse = timeout(TIMEOUT, app.read_response(id)).await??;
+            // Hold the shadow alongside GV2 on the first turn and the parent on the second.
+            timeout(TIMEOUT, stream.wait_for_request_count(count)).await?;
+            app.interrupt_turn_and_wait_for_aborted(thread.id.clone(), started.turn.id, TIMEOUT)
+                .await?;
+            let method = "item/autoApprovalReview/completed";
+            let preflight: ItemGuardianApprovalReviewCompletedNotification =
+                timeout(TIMEOUT, app.read_notification(method)).await??;
+            assert_eq!(
+                preflight.review.status,
+                GuardianApprovalReviewStatus::Approved
+            );
+            let review: ItemGuardianApprovalReviewCompletedNotification =
+                timeout(TIMEOUT, app.read_notification(method)).await??;
+            assert_eq!(review.review.status, status);
+            app.wait_for_matching_json_log_event(
+                "interrupted shadow cancelled",
+                |event| {
+                    event["fields"]["message"] == "Guardian shadow review cancelled"
+                        && event["fields"]["review_id"] == review.review_id.as_str()
+                },
+                TIMEOUT,
+            )
+            .await?;
+            app.clear_message_buffer();
+        }
+        drop(stop_holds);
+    }
+    let prior_requests = requests.requests().len();
+    // The next review can start a shadow, and normal completion leaves it running.
     let check = async |app: &mut TestAppServer, id: &'static str, prompt: &str| {
         *next_call.lock().unwrap() = Some(id);
         let completed = timeout(
@@ -162,17 +221,17 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
             .count(),
         expected_reviews
     );
-    if sensitive_action.is_none() || enforce_budget.is_some() {
+    if !expect_shadow {
         app.shutdown_gracefully().await?;
         assert!(stream.requests().await.is_empty());
         stream.shutdown().await;
         mcp.abort();
         return Ok(());
     }
-    timeout(TIMEOUT, stream.wait_for_request_count(/*count*/ 1)).await?;
-    let verdicts = requests
-        .requests()
-        .into_iter()
+    timeout(TIMEOUT, stream.wait_for_request_count(/*count*/ 5)).await?;
+    let calls = requests.requests();
+    let verdicts = calls[prior_requests..]
+        .iter()
         .filter(|r| {
             r.body_json()["text"]["format"]["schema"]["properties"]
                 .get("outcome")
@@ -181,10 +240,9 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
         .count();
     assert_eq!(verdicts, expected_reviews + 1);
 
-    let shadow = requests
-        .requests()
-        .into_iter()
-        .map(|r| r.body_json())
+    let shadow = calls[prior_requests..]
+        .iter()
+        .map(responses::ResponsesRequest::body_json)
         .find(|body| body["tools"].to_string().contains("guardian_board"))
         .expect("shadow reviewer request");
     let metadata = &shadow["client_metadata"];
@@ -199,7 +257,7 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
     check(&mut app, "busy", "Check while the reviewer is busy.").await?;
     app.wait_for_stderr_line("Guardian shadow reviewer busy", TIMEOUT)
         .await?;
-    assert_eq!(stream.requests().await.len(), 1);
+    assert_eq!(stream.requests().await.len(), 5);
 
     // GV2 already approved the action. Let GV3 finish its independent denial.
     release.send(()).expect("shadow is still running");
@@ -218,15 +276,24 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
     );
 
     // Fail intake only after the next shadow has started.
-    check(&mut app, "in-flight", "Check before intake stops.").await?;
-    timeout(TIMEOUT, stream.wait_for_request_count(/*count*/ 2)).await?;
+    let in_flight = check(&mut app, "in-flight", "Check before intake stops.").await?;
+    timeout(TIMEOUT, stream.wait_for_request_count(/*count*/ 6)).await?;
     app.start_turn_and_wait_for_completion(turn(STOP_INTAKE))
         .await?;
     app.wait_for_stderr_line("Guardian housekeeping stopped", TIMEOUT)
         .await?;
     // Cancellation must finish while the response is still held open.
-    app.wait_for_stderr_line("Guardian shadow review cancelled", TIMEOUT)
-        .await?;
+    app.wait_for_matching_json_log_event(
+        "in-flight shadow cancelled",
+        |event| {
+            event["fields"]["message"] == "Guardian shadow review cancelled"
+                && in_flight
+                    .iter()
+                    .any(|id| event["fields"]["review_id"] == id.as_str())
+        },
+        TIMEOUT,
+    )
+    .await?;
     drop(hold);
     check(&mut app, "next", "Check again.").await?;
     app.wait_for_stderr_line(
@@ -234,7 +301,7 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
         TIMEOUT,
     )
     .await?;
-    assert_eq!(stream.requests().await.len(), 2);
+    assert_eq!(stream.requests().await.len(), 6);
     app.shutdown_gracefully().await?;
     assert!(
         codex_core::find_thread_path_by_id_str(home.path(), shadow_id, /*state_db_ctx*/ None)

@@ -5,6 +5,7 @@ use crate::guardian::routes_approval_policy_to_guardian;
 use crate::guardian::runtime::ReviewRuntime;
 use crate::guardian_review::ShadowIntake;
 use crate::guardian_review::ShadowReviewer;
+use codex_extension_api::ExtensionData;
 use codex_features::Feature;
 use codex_guardian_reviewer::CohortSample;
 use codex_guardian_reviewer::GuardianReviewOutcome;
@@ -18,22 +19,37 @@ use codex_protocol::protocol::ReviewDecision;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+use tokio_util::sync::DropGuard;
 
 #[derive(Default)]
 struct ShadowSlot(Arc<Mutex<()>>);
+
+#[derive(Default)]
+struct ShadowTurn {
+    aborted: CancellationToken,
+}
+
+impl ShadowReviewer {
+    /// Cancel pending shadows and prevent later reviews from starting one for this turn.
+    pub fn cancel_for_turn(turn_store: &ExtensionData) {
+        turn_store.get_or_init(ShadowTurn::default).aborted.cancel();
+    }
+}
 
 pub(in crate::guardian) fn start(
     live: &ReviewRuntime,
     approval_id: &str,
     reason: GuardianReviewReason,
-) -> Option<CohortSample> {
+) -> Option<(DropGuard, CohortSample)> {
     // A fresh review cannot be cut short by a late async approval.
     if reason != GuardianReviewReason::FreshRequired {
         return None;
     }
     let store = &live.session.services.thread_extension_data;
     let intake = store.get::<ShadowIntake>()?;
-    let config = &live.context.turn().config;
+    let turn = live.context.turn();
+    let config = &turn.config;
     if live.attached_reviewer.is_some()
         || !config.features.enabled(Feature::GuardianV3Shadow)
         || !config.features.enabled(Feature::GuardianV2)
@@ -48,8 +64,12 @@ pub(in crate::guardian) fn start(
         return None;
     }
     let runtime = store.get::<ReviewerTasks>()?;
+    let shadow_turn = turn.extension_data.get_or_init(ShadowTurn::default);
     // The live decision already holds a tracker token until this dispatch completes.
-    if live.history_reset.is_cancelled() || runtime.cancellation.is_cancelled() {
+    if live.history_reset.is_cancelled()
+        || runtime.cancellation.is_cancelled()
+        || shadow_turn.aborted.is_cancelled()
+    {
         return None;
     }
     let telemetry = &live.context.turn().session_telemetry;
@@ -75,10 +95,10 @@ pub(in crate::guardian) fn start(
     shadow.attached_reviewer = Some(Arc::clone(&observer.reviewer));
     shadow.context.review_execution = None;
     let review_id = approval_id.to_owned();
-    let cancel =
-        crate::exec::cancel_when_either(observer.cancellation.clone(), live.history_reset.clone());
-    runtime.tasks.spawn(async move {
-        let _cancel_on_drop = cancel.clone().drop_guard();
+    let cancel = observer.cancellation.child_token();
+    let pending = cancel.clone().drop_guard();
+    let cancel_on_interrupt = cancel.clone().drop_guard();
+    let review = async move {
         let prepared = run_before_review_deadline(deadline, Some(&cancel), async {
             let (request, context) = shadow.approval_inputs().await?;
             shadow
@@ -110,6 +130,8 @@ pub(in crate::guardian) fn start(
         // Drive a single attempt to completion, including cancellation and draining the session.
         // A retry could observe instructions that arrived after the live decision.
         let (outcome, analytics, _evidence) = shadow.attempt(&prepared, deadline, &cancel).await;
+        drop(prepared);
+        drop(permit);
         // Retirement can surface as a transport error or arrive during usage recording
         // after the verdict was validated. Keep completed verdicts in the comparison.
         if cancel.is_cancelled() && matches!(&outcome, GuardianReviewOutcome::Error(_)) {
@@ -117,8 +139,6 @@ pub(in crate::guardian) fn start(
             return; // Dropping the sample records cancellation.
         }
         candidate.finish(&outcome, &analytics);
-        drop(prepared);
-        drop(permit);
         match outcome {
             GuardianReviewOutcome::Completed(assessment) => {
                 tracing::debug!(%review_id, outcome = ?assessment.outcome, "Guardian shadow verdict");
@@ -128,6 +148,19 @@ pub(in crate::guardian) fn start(
             }
             GuardianReviewOutcome::CachedApproval => {}
         }
+    };
+    let history_reset = live.history_reset.clone();
+    runtime.tasks.spawn(async move {
+        tokio::pin!(review);
+        // These signals still apply after GV2 releases its pending-review guard.
+        tokio::select! {
+            biased;
+            _ = shadow_turn.aborted.cancelled() => {}
+            _ = history_reset.cancelled() => {}
+            () = &mut review => return,
+        }
+        drop(cancel_on_interrupt);
+        review.await; // Drain the cancelled attempt before releasing the actor's slot.
     });
-    Some(baseline)
+    Some((pending, baseline))
 }

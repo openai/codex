@@ -17,6 +17,7 @@ use codex_guardian_reviewer::ReviewHost;
 use codex_protocol::approvals::GuardianReviewReason;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::protocol::ErrorEvent;
+use tokio_util::sync::DropGuard;
 
 type RootHistory = (codex_protocol::ThreadId, Option<[u8; 16]>, u64);
 
@@ -231,7 +232,7 @@ impl ReviewHost for ReviewRuntime {
         &self,
         approval_id: &str,
         reason: GuardianReviewReason,
-    ) -> Option<codex_guardian_reviewer::CohortSample> {
+    ) -> Option<(DropGuard, codex_guardian_reviewer::CohortSample)> {
         attached::shadow::start(self, approval_id, reason)
     }
 
