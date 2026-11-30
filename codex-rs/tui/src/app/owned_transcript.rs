@@ -272,7 +272,7 @@ impl App {
         changed || search_changed
     }
 
-    pub(super) fn render_owned_transcript(
+    pub(crate) fn render_owned_transcript(
         &mut self,
         tui: &mut tui::Tui,
         screen_size: Size,

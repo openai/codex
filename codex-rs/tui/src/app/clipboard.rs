@@ -1,4 +1,4 @@
-//! Dispatch clipboard key actions in order and apply completions to their selection owner.
+//! Dispatch widget key actions in order and apply clipboard completions to their selection owner.
 
 use super::*;
 use crate::chatwidget::KeyEventAction;
@@ -7,11 +7,7 @@ use crate::clipboard_copy::worker::PasteSource;
 use crate::clipboard_paste::PasteImageError;
 
 impl App {
-    pub(super) fn handle_clipboard_key_action(
-        &mut self,
-        tui: &mut tui::Tui,
-        action: KeyEventAction,
-    ) {
+    pub(super) fn handle_widget_key_action(&mut self, tui: &mut tui::Tui, action: KeyEventAction) {
         match action {
             KeyEventAction::None => {}
             KeyEventAction::CopyLastResponse(text) => {

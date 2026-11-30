@@ -1417,7 +1417,7 @@ impl App {
             tui.frame_requester().schedule_frame();
             return Ok(AppRunControl::Continue);
         }
-        if self.overlay.is_some() {
+        if self.overlay_owns_input() {
             let _ = self
                 .handle_backtrack_overlay_event(tui, app_server, event)
                 .await?;

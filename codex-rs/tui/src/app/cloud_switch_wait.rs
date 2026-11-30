@@ -96,7 +96,7 @@ fn handle_cloud_switch_event(
                     let action = app
                         .chat_widget
                         .handle_restricted_key(key, RestrictedInputMode::DraftHandoff);
-                    app.handle_clipboard_key_action(tui, action);
+                    app.handle_widget_key_action(tui, action);
                 }
             }
             show_cloud_switch_hint(app, progress);

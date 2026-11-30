@@ -453,7 +453,7 @@ impl App {
         app_server: &mut AppServerSession,
         key: KeyEvent,
     ) -> bool {
-        if self.overlay.is_none()
+        if !self.overlay_owns_input()
             && self.chat_widget.no_modal_or_popup_active()
             && self.chat_widget.composer_is_empty()
         {

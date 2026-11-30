@@ -206,27 +206,31 @@ impl App {
             return;
         }
         let _ = tui.enter_alt_screen();
-        self.overlay = Some(
-            Overlay::new_transcript(
-                self.transcript_cells.clone(),
-                self.keymap.pager.clone(),
-                self.local_settings.copy_on_select(),
-                self.local_settings
-                    .tui
-                    .mouse_scroll_speed
-                    .unwrap_or(/*default*/ 1.0),
-                tui.terminal.bidi_layout,
-            )
-            .with_copy_on_select_clear_selection(
-                self.local_settings.tui.copy_on_select_clear_selection,
-            ),
-        );
+        self.overlay = Some(self.new_transcript_reader(tui, self.transcript_cells.clone()));
         if self.scrollback_has_older_history
             && let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut()
         {
             overlay.set_history_state(TranscriptHistoryState::Partial);
         }
         tui.frame_requester().schedule_frame();
+    }
+
+    pub(crate) fn new_transcript_reader(
+        &self,
+        tui: &tui::Tui,
+        cells: Vec<Arc<dyn crate::history_cell::HistoryCell>>,
+    ) -> Overlay {
+        Overlay::new_transcript(
+            cells,
+            self.keymap.pager.clone(),
+            self.local_settings.copy_on_select(),
+            self.local_settings
+                .tui
+                .mouse_scroll_speed
+                .unwrap_or(/*default*/ 1.0),
+            tui.terminal.bidi_layout,
+        )
+        .with_copy_on_select_clear_selection(self.local_settings.tui.copy_on_select_clear_selection)
     }
 
     /// Close the current overlay and restore normal UI, retaining Analytics navigation state.
@@ -448,13 +452,13 @@ impl App {
                 }
             });
             // Refresh visible rows before selection captures this live revision.
-            let result = tui.with_shortcut_hud(hud, |tui| {
-                if input { t.draw(tui) } else { Ok(()) }.and_then(|()| t.handle_event(tui, event))
-            });
+            let completed_copy = t.prepare_event(tui, &event);
+            let result = tui.with_shortcut_hud(hud, |tui| t.draw(tui));
             if result.is_err() {
                 let _ = tui.set_mouse_capture(tui::MouseCapture::Inherit);
             }
-            let completed_copy = result?;
+            result?;
+            t.handle_input(tui, event);
             let thread_link = t.pending_thread_link.take();
             let close_overlay = t.is_done() || thread_link.is_some();
             let select_mode_closed = was_select_mode && (!t.is_select_mode() || close_overlay);

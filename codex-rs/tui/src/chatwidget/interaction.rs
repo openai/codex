@@ -697,6 +697,10 @@ impl ChatWidget {
         self.bottom_pane.is_in_paste_burst()
     }
 
+    pub(crate) fn flush_pending_composer_input(&mut self) {
+        self.bottom_pane.flush_pending_composer_input();
+    }
+
     // Returns true if caller should skip rendering this frame (a future frame is scheduled).
     pub(crate) fn handle_paste_burst_tick(&mut self, frame_requester: FrameRequester) -> bool {
         let flushed = self.bottom_pane.flush_paste_burst_if_due();

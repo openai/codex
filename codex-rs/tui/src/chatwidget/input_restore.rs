@@ -27,7 +27,7 @@ impl ChatWidget {
     }
 
     pub(crate) fn composer_draft_snapshot(&mut self) -> ComposerDraftSnapshot {
-        self.bottom_pane.flush_pending_composer_input();
+        self.flush_pending_composer_input();
         let mut draft = self.bottom_pane.composer_draft_snapshot();
         // This snapshot comes from an active host, where disabled shell commands
         // also mean a leading bang was entered literally.

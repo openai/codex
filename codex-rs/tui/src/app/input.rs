@@ -13,6 +13,10 @@ use crate::keymap::keymap_action_ids;
 mod select_mode;
 
 impl App {
+    pub(super) fn overlay_owns_input(&self) -> bool {
+        self.overlay.is_some()
+    }
+
     pub(super) fn should_recover_vim_insert_escape(
         &self,
         tui: &tui::Tui,
@@ -39,7 +43,7 @@ impl App {
         // bindings and either stroke of a chord win; inactive bindings do not consume input.
         cfg!(unix)
             && !self.enhanced_keys_supported
-            && self.overlay.is_none()
+            && !self.overlay_owns_input()
             && !self.transcript_view.is_search_editing()
             && insert_escape
             && matches!(key_event.code, KeyCode::Char(_))
@@ -811,7 +815,7 @@ impl App {
             let action = self
                 .chat_widget
                 .handle_restricted_key(key_event, RestrictedInputMode::DraftHandoff);
-            self.handle_clipboard_key_action(tui, action);
+            self.handle_widget_key_action(tui, action);
             return;
         }
 
@@ -839,7 +843,7 @@ impl App {
                 let action = self
                     .chat_widget
                     .handle_key_event_with_activation_key(key_event, activation_key);
-                self.handle_clipboard_key_action(tui, action);
+                self.handle_widget_key_action(tui, action);
             }
             return;
         }
@@ -876,7 +880,7 @@ impl App {
                 let action = self
                     .chat_widget
                     .handle_key_event_with_activation_key(key_event, activation_key);
-                self.handle_clipboard_key_action(tui, action);
+                self.handle_widget_key_action(tui, action);
             }
             _ => {
                 self.chat_widget

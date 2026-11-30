@@ -101,7 +101,7 @@ impl App {
                 PasteSource::Primary => tui.primary_selection_available(),
             };
         if (shortcut.is_none() && !tui.is_owned_screen())
-            || self.overlay.is_some()
+            || self.overlay_owns_input()
             || self.transcript_view.is_search_editing()
             || !allowed
         {
