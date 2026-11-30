@@ -40,6 +40,12 @@ pub(crate) fn host_child_uses_shared_service_tier(session: &Session) -> bool {
         && session.session_id() != SessionId::from(session.thread_id())
 }
 
+pub(crate) fn service_tier_override_rejection(session: &Session) -> Option<&'static str> {
+    host_child_uses_shared_service_tier(session).then_some(
+        "hosted children with a shared service tier provider cannot override the tier per turn",
+    )
+}
+
 pub(crate) async fn service_tier(
     session: &Session,
     configured_service_tier: Option<String>,

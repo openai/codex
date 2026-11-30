@@ -28,6 +28,7 @@ pub(crate) use service_tier::ServiceTierAcceptance;
 pub(crate) use service_tier::host_child_uses_shared_service_tier;
 pub(crate) use service_tier::propagate_config_update;
 pub(crate) use service_tier::service_tier;
+pub(crate) use service_tier::service_tier_override_rejection;
 pub use session_reader::AgentRef;
 pub use session_reader::AgentSessionReader;
 pub use types::HostThreadSpawnReservation;

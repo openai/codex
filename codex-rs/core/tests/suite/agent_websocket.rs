@@ -27,6 +27,8 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::ThreadSettingsOverrides;
+use codex_protocol::protocol::TurnSettingsUpdate;
+use codex_protocol::protocol::TurnSettingsUpdateOutcome;
 use codex_protocol::user_input::UserInput;
 use core_test_support::responses::WebSocketConnectionConfig;
 use core_test_support::responses::ev_assistant_message;
@@ -582,6 +584,10 @@ async fn detached_host_child_inherits_root_service_tier_at_prewarm_and_each_step
 
     let mut options = test.start_thread_options().await;
     options.session_source = Some(SessionSource::Custom("host".into()));
+    options
+        .config
+        .features
+        .enable(Feature::StepModelSwitching)?;
     options.config.service_tier = None;
     options.dynamic_tools = vec![DynamicToolSpec::Function(DynamicToolFunctionSpec {
         name: "hold_turn".into(),
@@ -635,7 +641,11 @@ async fn detached_host_child_inherits_root_service_tier_at_prewarm_and_each_step
         "{error:?}"
     );
 
-    child.thread.start_or_steer_turn(request).await?;
+    let TurnInputSubmission::Started { turn_id, .. } =
+        child.thread.start_or_steer_turn(request).await?
+    else {
+        anyhow::bail!("expected a new child turn");
+    };
     wait_for_event(
         &child.thread,
         |event| matches!(event, EventMsg::DynamicToolCallRequest(call) if call.call_id == "hold"),
@@ -655,6 +665,19 @@ async fn detached_host_child_inherits_root_service_tier_at_prewarm_and_each_step
     // The root has its acknowledgment. The child observes the change after host propagation.
     assert_eq!(tier.current().await.as_deref(), Some("priority"));
     tier.value.send_replace(accepted_tier);
+    let (reply, outcome) = oneshot::channel();
+    child
+        .thread
+        .submit(Op::TurnSettings {
+            turn_id,
+            update: TurnSettingsUpdate {
+                service_tier: Some(Some("default".into())),
+                ..Default::default()
+            },
+            reply,
+        })
+        .await?;
+    let outcome = outcome.await?;
     child
         .thread
         .submit(Op::DynamicToolResponse {
@@ -677,6 +700,10 @@ async fn detached_host_child_inherits_root_service_tier_at_prewarm_and_each_step
             second.body_json()["service_tier"].clone(),
         ],
         [json!("priority"), json!("flex")]
+    );
+    assert!(
+        matches!(&outcome, TurnSettingsUpdateOutcome::Rejected { reason } if reason.contains("shared service tier")),
+        "{outcome:?}"
     );
     child.thread.shutdown_and_wait().await?;
     root.thread.shutdown_and_wait().await?;
