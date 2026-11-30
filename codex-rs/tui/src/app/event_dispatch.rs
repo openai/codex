@@ -647,8 +647,11 @@ impl App {
                 let result = tui.copy_transcript_selection(&text, crate::clipboard_copy::CopyFormat::PlainText);
                 self.chat_widget.show_selection_copy_result(result);
             }
-            AppEvent::OpenTranscriptExportFilePrompt => {
-                self.chat_widget.show_transcript_export_file_prompt();
+            AppEvent::OpenTranscriptExportFilePrompt { alternative_to } => {
+                match alternative_to {
+                    Some(path) => self.chat_widget.show_transcript_checkpoint_prompt(&path),
+                    None => self.chat_widget.show_transcript_export_file_prompt(),
+                }
             }
             AppEvent::ExportTranscript { destination } => {
                 if let Err(error) = self.export_transcript(tui, app_server, destination).await {

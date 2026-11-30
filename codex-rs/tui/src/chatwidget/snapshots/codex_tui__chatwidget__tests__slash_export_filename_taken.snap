@@ -1,0 +1,19 @@
+---
+source: tui/src/chatwidget/tests/copy_export_picker_tests.rs
+expression: prompts
+---
+  File already exists
+  exports/notes.md
+
+
+› 1. Choose another name
+  2. Replace
+  3. Cancel
+
+  f3 select · f2 back
+
+  Save conversation
+
+› exports/notes-3.md
+
+  enter submit · esc back

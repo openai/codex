@@ -1,10 +1,14 @@
 //! Complete, Markdown-preserving conversation exports.
 
+use std::io;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use cap_fs_ext::DirExt;
+use cap_fs_ext::MetadataExt;
+use cap_std::fs::Dir;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::Turn;
@@ -53,13 +57,14 @@ impl App {
         )
         .await?;
         let markdown = render_markdown_transcript(&cells)?;
-        match destination {
+        let path = match destination {
             TranscriptExportDestination::Clipboard => {
                 let result = tui.copy_transcript_selection(
                     &markdown,
                     crate::clipboard_copy::CopyFormat::PlainText,
                 );
                 self.chat_widget.show_copy_result("conversation", result);
+                return Ok(());
             }
             TranscriptExportDestination::File(path) => {
                 let cwd = if self.app_server_target.uses_remote_workspace() {
@@ -67,13 +72,25 @@ impl App {
                 } else {
                     self.chat_widget.config_ref().cwd.as_path()
                 };
-                let path = write_transcript(cwd, &path, &markdown)?;
-                self.chat_widget.add_info_message(
-                    format!("Saved conversation to {}", path.display()),
-                    /*hint*/ None,
-                );
+                match write_transcript(cwd, &path, &markdown)? {
+                    SaveOutcome::Saved(path) => path,
+                    SaveOutcome::AlreadyExists(conflict) => {
+                        self.chat_widget.show_transcript_export_conflict(conflict);
+                        return Ok(());
+                    }
+                }
             }
-        }
+            TranscriptExportDestination::ReplaceFile(conflict) => {
+                conflict.replace(&markdown).map_err(|error| {
+                    format!("could not replace {}: {error}", conflict.path.display())
+                })?;
+                conflict.path
+            }
+        };
+        self.chat_widget.add_info_message(
+            format!("Saved conversation to {}", path.display()),
+            /*hint*/ None,
+        );
         Ok(())
     }
 }
@@ -297,7 +314,102 @@ fn render_markdown_transcript(cells: &[Arc<dyn HistoryCell>]) -> Result<String, 
     }
 }
 
-fn write_transcript(cwd: &Path, requested_path: &Path, markdown: &str) -> Result<PathBuf, String> {
+/// The resolved path and filesystem identities presented for overwrite confirmation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ExportConflict {
+    pub(crate) path: PathBuf,
+    directory: (u64, u64),
+    file: Option<(u64, u64)>,
+}
+
+// Open each component of an already resolved path without following new symlinks.
+fn open_export_directory(path: &Path) -> io::Result<Dir> {
+    let mut components = path.ancestors().collect::<Vec<_>>();
+    let root = components.pop().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut dir = Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+    for component in components.into_iter().rev() {
+        dir = dir.open_dir_nofollow(component.file_name().ok_or(io::ErrorKind::InvalidInput)?)?;
+    }
+    Ok(dir)
+}
+
+impl ExportConflict {
+    pub(crate) fn new(path: &Path) -> io::Result<Self> {
+        let parent = dunce::canonicalize(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let dir = open_export_directory(&parent)?;
+        let directory = dir.dir_metadata()?;
+        let file = dir.symlink_metadata(name)?;
+        Ok(Self {
+            path: parent.join(name),
+            directory: (directory.dev(), directory.ino()),
+            file: file.is_file().then(|| (file.dev(), file.ino())),
+        })
+    }
+
+    pub(crate) fn can_replace(&self) -> bool {
+        self.file.is_some()
+    }
+
+    fn replace(&self, markdown: &str) -> io::Result<()> {
+        let parent = self.path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let name = self.path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        // cap-std's Windows rename and cleanup strip the verbatim prefix, which
+        // would turn a UNC share into a relative path.
+        #[cfg(windows)]
+        if !matches!(parent.components().next(), Some(std::path::Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+        {
+            return Err(io::Error::other(
+                "cannot replace exports on network shares. Choose another name",
+            ));
+        }
+        let dir = open_export_directory(parent)?;
+        let directory = dir.dir_metadata()?;
+        if self.directory != (directory.dev(), directory.ino()) {
+            return Err(io::Error::other(
+                "export directory changed. Run /export again",
+            ));
+        }
+
+        // Keep staging, cleanup and the atomic rename relative to the same directory handle.
+        let temp = format!(".codex-export-{}", uuid::Uuid::new_v4());
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = dir.open_with(&temp, &options)?;
+        let result = (|| {
+            file.write_all(markdown.as_bytes())?;
+            let target = dir.symlink_metadata(name)?;
+            if !target.is_file() || self.file != Some((target.dev(), target.ino())) {
+                return Err(io::Error::other(
+                    "export destination changed. Run /export again",
+                ));
+            }
+            dir.rename(&temp, &dir, name)
+        })();
+        if result.is_err() {
+            let _ = dir.remove_file(&temp);
+        }
+        result
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum SaveOutcome {
+    Saved(PathBuf),
+    AlreadyExists(ExportConflict),
+}
+
+fn write_transcript(
+    cwd: &Path,
+    requested_path: &Path,
+    markdown: &str,
+) -> Result<SaveOutcome, String> {
     let path = if let Ok(relative) = requested_path.strip_prefix("~") {
         dirs::home_dir()
             .ok_or_else(|| "could not determine the home directory".to_string())?
@@ -307,13 +419,20 @@ fn write_transcript(cwd: &Path, requested_path: &Path, markdown: &str) -> Result
     } else {
         cwd.join(requested_path)
     };
-    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(cwd))
+    let parent = path.parent().unwrap_or(cwd);
+    let mut file = tempfile::NamedTempFile::new_in(parent)
         .map_err(|error| format!("could not create {}: {error}", path.display()))?;
     file.write_all(markdown.as_bytes())
         .map_err(|error| format!("could not write {}: {error}", path.display()))?;
-    file.persist_noclobber(&path)
-        .map_err(|error| format!("could not create {}: {error}", path.display()))?;
-    Ok(path)
+    match file.persist_noclobber(&path) {
+        Ok(_) => Ok(SaveOutcome::Saved(path)),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            ExportConflict::new(&path)
+                .map(SaveOutcome::AlreadyExists)
+                .map_err(|error| format!("could not inspect {}: {error}", path.display()))
+        }
+        Err(error) => Err(format!("could not create {}: {error}", path.display())),
+    }
 }
 
 #[cfg(test)]
