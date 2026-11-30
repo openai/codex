@@ -200,7 +200,7 @@ impl Session {
     }
 
     /// Applies client developer-message retention before queueing or recording items.
-    /// Returns the recorded history sequence, or zero for input queued into an active turn.
+    /// Returns the recorded history sequence, or zero for queued input.
     #[expect(
         clippy::await_holding_invalid_type,
         reason = "active turn checks and turn state updates must remain atomic"
@@ -210,12 +210,20 @@ impl Session {
         items: Vec<impl Into<ResponseItemEnvelope>>,
         turn_context: &TurnContext,
     ) -> u64 {
-        let items = items
+        let mut items = items
             .into_iter()
             .map(Into::into)
             .map(|item| self.annotate_client_response_item(item))
             .collect::<Vec<_>>();
         let mut active = self.active_turn.lock().await;
+        if turn_context.config.multi_agent_v2.disable_native_tools
+            && self
+                .input_queue
+                .try_enqueue_after_followup(&mut items)
+                .await
+        {
+            return 0;
+        }
         if let Some(active_turn) = active.as_mut().filter(|turn| turn.finishing.is_none()) {
             self.input_queue
                 .extend_pending_input_and_notify_for_turn_state(

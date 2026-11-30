@@ -170,7 +170,19 @@ pub(crate) struct InputQueue {
 pub(crate) struct PendingMailboxCommunication {
     pub(crate) communication: crate::PendingAgentMessage,
     start_options: TurnStartOptions,
+    injected_after: Vec<ResponseItemEnvelope>,
     _diagnostics_guard: GaugeGuard,
+}
+
+impl PendingMailboxCommunication {
+    fn new(communication: crate::PendingAgentMessage, start_options: TurnStartOptions) -> Self {
+        Self {
+            communication,
+            start_options,
+            injected_after: Vec::new(),
+            _diagnostics_guard: PENDING_MAILBOX_MESSAGES.track(),
+        }
+    }
 }
 
 impl InputQueue {
@@ -208,10 +220,8 @@ impl InputQueue {
                 control
                     .take_mailbox(*thread_id)
                     .into_iter()
-                    .map(|communication| PendingMailboxCommunication {
-                        communication,
-                        start_options: TurnStartOptions::default(),
-                        _diagnostics_guard: PENDING_MAILBOX_MESSAGES.track(),
+                    .map(|communication| {
+                        PendingMailboxCommunication::new(communication, TurnStartOptions::default())
                     }),
             );
         }
@@ -248,12 +258,41 @@ impl InputQueue {
         let mut pending = self.mailbox_pending_mails.lock().await;
         // Mail retained while unloaded precedes new submissions to the loaded session.
         self.read_mailbox(&mut pending);
-        pending.push_back(PendingMailboxCommunication {
+        pending.push_back(PendingMailboxCommunication::new(
             communication,
             start_options,
-            _diagnostics_guard: PENDING_MAILBOX_MESSAGES.track(),
-        });
+        ));
         self.activity_tx.send_replace(InputQueueActivity::Mailbox);
+    }
+
+    /// Turn-local input drains before the mailbox. Keep queue-only mail behind a
+    /// pending task, even if that task has to wait for the next turn.
+    pub(super) async fn try_enqueue_after_followup(
+        &self,
+        items: &mut Vec<ResponseItemEnvelope>,
+    ) -> bool {
+        let mut pending = self.mailbox_pending_mails.lock().await;
+        if pending.iter().any(|mail| mail.communication.trigger_turn)
+            && items.iter().all(|item| item.metadata.is_none())
+            && super::inject::plaintext_agent_messages(items.iter().map(|item| &item.item))
+                .is_some()
+            && let Some(tail) = pending.back_mut()
+        {
+            // Keep these as injected items so interruption and shutdown can save them.
+            tail.injected_after.append(items);
+            self.notify_mailbox();
+            return true;
+        }
+        false
+    }
+
+    pub(super) async fn take_injected_mail(&self) -> Vec<ResponseItemEnvelope> {
+        self.mailbox_pending_mails
+            .lock()
+            .await
+            .iter_mut()
+            .flat_map(|mail| std::mem::take(&mut mail.injected_after))
+            .collect()
     }
 
     pub(crate) async fn has_pending_mailbox_items(&self) -> bool {
@@ -356,7 +395,10 @@ impl InputQueue {
         let start_options = Self::trigger_turn_options(&pending_mails).unwrap_or_default();
         let items = pending_mails
             .drain(..)
-            .map(|mail| TurnInput::InterAgentCommunication(mail.communication))
+            .flat_map(|mail| {
+                std::iter::once(TurnInput::InterAgentCommunication(mail.communication))
+                    .chain(mail.injected_after.into_iter().map(TurnInput::ResponseItem))
+            })
             .collect();
         (items, start_options)
     }
@@ -422,11 +464,10 @@ impl InputQueue {
         if !results.is_empty() {
             let mut pending = self.mailbox_pending_mails.lock().await;
             for communication in results.into_iter().rev() {
-                pending.push_front(PendingMailboxCommunication {
+                pending.push_front(PendingMailboxCommunication::new(
                     communication,
-                    start_options: TurnStartOptions::default(),
-                    _diagnostics_guard: PENDING_MAILBOX_MESSAGES.track(),
-                });
+                    TurnStartOptions::default(),
+                ));
             }
         }
     }

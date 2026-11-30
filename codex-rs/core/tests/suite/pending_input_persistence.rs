@@ -6,6 +6,10 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use crate::suite::agent_control::HostRuntime;
+use codex_core::AgentRuntimeOwnership;
+use codex_core::AgentTurnAdmission;
+use codex_core::InheritedSessionId;
 use codex_core::TurnInput;
 use codex_core::TurnInputRequest;
 use codex_core::TurnInputSubmission;
@@ -21,8 +25,10 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::SandboxPolicy;
+use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadSettingsOverrides;
+use codex_protocol::protocol::ThreadSource;
 use codex_protocol::protocol::TurnSettingsUpdate;
 use codex_protocol::protocol::TurnSettingsUpdateOutcome;
 use codex_protocol::user_input::UserInput;
@@ -52,6 +58,7 @@ use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::start_streaming_sse_server;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
+use core_test_support::wait_for_successful_turn;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use test_case::test_case;
@@ -370,6 +377,135 @@ async fn steered_input_checkpoint_controls_next_request(
     .await;
     test.codex.shutdown_and_wait().await?;
     server.shutdown().await;
+    Ok(())
+}
+
+#[test_case(InferenceCompletion::Response; "next_turn")]
+#[test_case(InferenceCompletion::Interrupt; "interrupt_during_task_checkpoint")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hosted_corrections_stay_in_order_between_turns(
+    completion: InferenceCompletion,
+) -> anyhow::Result<()> {
+    let server = responses::start_mock_server().await;
+    let mut answer = responses::ev_assistant_message("answer", "Done.");
+    answer["item"]["phase"] = json!("final_answer");
+    let model = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse(vec![
+                responses::ev_response_created("first"),
+                answer,
+                responses::ev_completed("first"),
+            ]),
+            responses::sse_completed("second"),
+        ],
+    )
+    .await;
+    let (checkpoints, mut checkpoint_requests) = mpsc::unbounded_channel();
+    let store = Arc::new(GatedCheckpointStore {
+        inner: InMemoryThreadStore::default(),
+        policy: CheckpointPolicy::Synchronous,
+        armed: AtomicBool::new(false),
+        arm_on: None,
+        checkpoint_context: Some(PersistContext::SteeredUserInput),
+        checkpoints,
+        next_flush: Mutex::default(),
+    });
+    let test = test_codex()
+        .with_model("gpt-5.4")
+        .with_thread_store(store.clone())
+        .build_with_auto_env(&server)
+        .await?;
+    let mut options = test.start_thread_options().await;
+    options.config.features.enable(Feature::MultiAgentV2)?;
+    options.config.multi_agent_v2.disable_native_tools = true;
+    options.thread_source = Some(ThreadSource::Subagent);
+    options.session_source = Some(SessionSource::Custom("host".into()));
+    options
+        .thread_extension_init
+        .insert(AgentRuntimeOwnership::Host);
+    options
+        .thread_extension_init
+        .insert(Arc::new(HostRuntime) as Arc<dyn AgentTurnAdmission>);
+    options
+        .thread_extension_init
+        .insert(InheritedSessionId(test.session_configured.session_id));
+    let worker = test.thread_manager.start_thread(options).await?.thread;
+    let flush = Arc::new(Barrier::new(/*n*/ 2));
+    *store.next_flush.lock().await = Some(flush.clone());
+    worker
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "Work".into(),
+            text_elements: vec![],
+        }]))
+        .await?;
+    // The first flush follows the final answer while the turn is still active.
+    flush.wait().await;
+    assert!(worker.has_active_turn().await);
+    let mail = |text: &str| {
+        InterAgentCommunication::new(
+            AgentPath::root(),
+            AgentPath::try_from("/root/worker").expect("worker path"),
+            vec![],
+            text.into(),
+            /*trigger_turn*/ false,
+        )
+    };
+    let task = TurnInputRequest::new(TurnInput::InterAgentCommunication(mail("Check main")));
+    assert_eq!(
+        worker.start_or_steer_turn(task).await?,
+        TurnInputSubmission::Accepted
+    );
+    worker
+        .inject_response_items(vec![mail("Use release").to_model_input_item()])
+        .await?;
+    // Hold the terminal flush after the active turn clears, before the task starts.
+    *store.next_flush.lock().await = Some(flush.clone());
+    flush.wait().await;
+    flush.wait().await;
+    assert!(!worker.has_active_turn().await);
+    worker
+        .inject_response_items(vec![mail("Use stable").to_model_input_item()])
+        .await?;
+    store.armed.store(true, Ordering::SeqCst);
+    flush.wait().await;
+    wait_for_successful_turn(&worker).await;
+    let checkpoint = checkpoint_requests
+        .recv()
+        .await
+        .expect("follow-up checkpoint");
+    match completion {
+        InferenceCompletion::Response => checkpoint.complete.send(()).expect("release checkpoint"),
+        InferenceCompletion::Interrupt => {
+            // Hold the write past task cancellation, after the mailbox has drained.
+            worker.submit(Op::Interrupt).await?;
+            wait_for_event(&worker, |event| matches!(event, EventMsg::TurnAborted(_))).await;
+            drop(checkpoint);
+            worker
+                .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+                    text: "Continue".into(),
+                    text_elements: vec![],
+                }]))
+                .await?;
+        }
+    }
+    wait_for_successful_turn(&worker).await;
+    worker.shutdown_and_wait().await?;
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    let items = requests[1].inputs_of_type("agent_message");
+    let messages: Vec<_> = items
+        .iter()
+        .map(|item| item["content"][0]["text"].as_str().expect("message text"))
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "Message Type: NEW_TASK\nTask name: /root/worker\nSender: /root\nPayload:\nCheck main",
+            "Use release",
+            "Use stable",
+        ]
+    );
     Ok(())
 }
 

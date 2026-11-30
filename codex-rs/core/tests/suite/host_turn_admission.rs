@@ -4,17 +4,21 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::suite::agent_control::HostRuntime;
 use anyhow::Context;
 use anyhow::Result;
 use codex_core::AgentExecutionGuard;
 use codex_core::AgentRef;
+use codex_core::AgentRuntimeOwnership;
 use codex_core::AgentSessionReader;
 use codex_core::AgentTurnAdmission;
 use codex_core::AgentTurnAdmissionRequest;
 use codex_core::CodexThread;
+use codex_core::InheritedSessionId;
 use codex_core::SteerSubmission;
 use codex_core::SuspendTurnOutcome;
 use codex_core::TurnAdmissionState;
+use codex_core::TurnInput;
 use codex_core::TurnInputRequest;
 use codex_core::TurnInputSubmission;
 use codex_extension_api::ExtensionData;
@@ -24,6 +28,8 @@ use codex_extension_api::TurnStartInput;
 use codex_extension_api::TurnStartPhase;
 use codex_features::Feature;
 use codex_history::RolloutItem;
+use codex_protocol::AgentPath;
+use codex_protocol::ResponseItemId;
 use codex_protocol::dynamic_tools::DynamicToolFunctionSpec;
 use codex_protocol::dynamic_tools::DynamicToolResponse;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
@@ -36,10 +42,14 @@ use codex_protocol::models::input_text;
 use codex_protocol::protocol::AdditionalContextEntry;
 use codex_protocol::protocol::AdditionalContextKind;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ReviewRequest;
 use codex_protocol::protocol::ReviewTarget;
+use codex_protocol::protocol::SessionSource;
+use codex_protocol::protocol::SubAgentSource;
+use codex_protocol::protocol::ThreadSource;
 use codex_protocol::user_input::UserInput;
 use codex_thread_store::LoadThreadHistoryParams;
 use core_test_support::ThreadIdle;
@@ -56,6 +66,7 @@ use core_test_support::wait_for_successful_turn;
 use futures::future::BoxFuture;
 use pretty_assertions::assert_eq;
 use serde_json::json;
+use test_case::test_case;
 use tokio::sync::Notify;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
@@ -475,6 +486,217 @@ async fn interrupt_before_admission_skips_submit_hook_and_uninspected_prompt() -
     );
     assert!(input.iter().all(|text| !text.contains("<subagents>")));
     test.codex.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[test_case(false; "native")]
+#[test_case(true; "hosted")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn followup_task_then_send_message_reaches_worker_in_order(hosted: bool) -> Result<()> {
+    let server = responses::start_mock_server().await;
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse(vec![
+                responses::ev_response_created("work"),
+                responses::ev_function_call("hold", "hold_turn", "{}"),
+                responses::ev_completed("work"),
+            ]),
+            responses::sse_completed("done"),
+        ],
+    )
+    .await;
+    let test = test_codex()
+        .with_model("gpt-5.4")
+        .build_with_auto_env(&server)
+        .await?;
+    let worker = AgentPath::try_from("/root/worker").expect("valid path");
+    let mut options = test.start_thread_options().await;
+    options.config.features.enable(Feature::MultiAgentV2)?;
+    options.config.multi_agent_v2.disable_native_tools = hosted;
+    options.thread_source = Some(ThreadSource::Subagent);
+    options.session_source = Some(if hosted {
+        options
+            .thread_extension_init
+            .insert(AgentRuntimeOwnership::Host);
+        options
+            .thread_extension_init
+            .insert(Arc::new(HostRuntime) as Arc<dyn AgentTurnAdmission>);
+        options
+            .thread_extension_init
+            .insert(InheritedSessionId(test.session_configured.session_id));
+        SessionSource::Custom("host".into())
+    } else {
+        SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+            parent_thread_id: test.session_configured.thread_id,
+            depth: 1,
+            agent_path: Some(worker.clone()),
+            agent_nickname: None,
+            agent_role: None,
+        })
+    });
+    options.dynamic_tools = vec![hold_tool()];
+    let child = test.thread_manager.start_thread(options).await?.thread;
+    submit(&child, "Work").await?;
+    wait_for_event(
+        &child,
+        |event| matches!(event, EventMsg::DynamicToolCallRequest(call) if call.call_id == "hold"),
+    )
+    .await;
+
+    // Native delivery sends both through the mailbox. Hosts submit followup_task as
+    // typed turn input and inject send_message as an already formatted Responses item.
+    let task = InterAgentCommunication::new(
+        AgentPath::root(),
+        worker.clone(),
+        vec![],
+        "Check main".into(),
+        /*trigger_turn*/ true,
+    );
+    assert_eq!(
+        child
+            .start_or_steer_turn(TurnInputRequest::new(TurnInput::InterAgentCommunication(
+                task
+            )))
+            .await?,
+        TurnInputSubmission::Accepted
+    );
+    let mut correction = InterAgentCommunication::new(
+        AgentPath::root(),
+        worker,
+        vec![],
+        "Message Type: MESSAGE\nTask name: /root/worker\nSender: /root\nPayload:\nUse release instead".into(),
+        /*trigger_turn*/ false,
+    );
+    correction.id = Some(ResponseItemId::with_suffix("amsg", "correction"));
+    child
+        .inject_response_items(vec![correction.to_model_input_item()])
+        .await?;
+    child
+        .submit(Op::DynamicToolResponse {
+            id: "hold".into(),
+            response: DynamicToolResponse {
+                content_items: vec![],
+                success: true,
+            },
+        })
+        .await?;
+    wait_for_successful_turn(&child).await;
+    child.shutdown_and_wait().await?;
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 2);
+    let mail = requests[1].inputs_of_type("agent_message");
+    let order: Vec<_> = mail
+        .iter()
+        .map(|item| {
+            item["content"][0]["text"]
+                .as_str()
+                .expect("plaintext agent message")
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "Message Type: NEW_TASK\nTask name: /root/worker\nSender: /root\nPayload:\nCheck main",
+            correction.content.as_str(),
+        ]
+    );
+    assert_eq!(mail[1]["id"], "amsg_correction");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hosted_correction_survives_worker_shutdown_and_resume() -> Result<()> {
+    let server = responses::start_mock_server().await;
+    let model = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse(vec![
+                responses::ev_response_created("work"),
+                responses::ev_function_call("hold", "hold_turn", "{}"),
+                responses::ev_completed("work"),
+            ]),
+            responses::sse_completed("continued"),
+        ],
+    )
+    .await;
+    let test = test_codex()
+        .with_model("gpt-5.4")
+        .build_with_auto_env(&server)
+        .await?;
+    let worker_options = async || {
+        let mut options = test.start_thread_options().await;
+        options
+            .config
+            .features
+            .enable(Feature::MultiAgentV2)
+            .expect("enable multi-agent");
+        options.config.multi_agent_v2.disable_native_tools = true;
+        options.thread_source = Some(ThreadSource::Subagent);
+        options.session_source = Some(SessionSource::Custom("host".into()));
+        options
+            .thread_extension_init
+            .insert(AgentRuntimeOwnership::Host);
+        options
+            .thread_extension_init
+            .insert(Arc::new(HostRuntime) as Arc<dyn AgentTurnAdmission>);
+        options.dynamic_tools = vec![hold_tool()];
+        options
+    };
+    let mut options = worker_options().await;
+    options
+        .thread_extension_init
+        .insert(InheritedSessionId(test.session_configured.session_id));
+    let worker = test.thread_manager.start_thread(options).await?;
+    let task = |text: &str| {
+        TurnInputRequest::new(TurnInput::InterAgentCommunication(
+            InterAgentCommunication::new(
+                AgentPath::root(),
+                AgentPath::try_from("/root/worker").expect("worker path"),
+                vec![],
+                text.to_owned(),
+                /*trigger_turn*/ true,
+            ),
+        ))
+    };
+    worker.thread.start_or_steer_turn(task("Work")).await?;
+    wait_for_event(
+        &worker.thread,
+        |event| matches!(event, EventMsg::DynamicToolCallRequest(call) if call.call_id == "hold"),
+    )
+    .await;
+    assert_eq!(
+        worker
+            .thread
+            .start_or_steer_turn(task("Check main"))
+            .await?,
+        TurnInputSubmission::Accepted
+    );
+    let correction = json!({
+        "type": "agent_message", "id": "amsg_correction", "author": "/root", "recipient": "/root/worker",
+        "content": [{"type": "input_text", "text": "Use release instead"}]
+    });
+    worker
+        .thread
+        .inject_response_items(vec![serde_json::from_value(correction.clone())?])
+        .await?;
+    // Stop before the tool can return, then load the worker from durable history.
+    worker.thread.shutdown_and_wait().await?;
+    let path = worker.thread.rollout_path().expect("worker rollout");
+    test.thread_manager.remove_thread(&worker.thread_id).await;
+    let mut options = worker_options().await;
+    options.initial_history = codex_rollout::RolloutRecorder::get_rollout_history(&path).await?;
+    let resumed = test.thread_manager.start_thread(options).await?.thread;
+    resumed.start_or_steer_turn(task("Continue")).await?;
+    wait_for_successful_turn(&resumed).await;
+    resumed.shutdown_and_wait().await?;
+    let corrections: Vec<_> = model.requests()[1]
+        .inputs_of_type("agent_message")
+        .into_iter()
+        .filter(|item| item["id"] == "amsg_correction")
+        .map(responses::strip_metadata_from_json)
+        .collect();
+    assert_eq!(corrections, [correction]);
     Ok(())
 }
 

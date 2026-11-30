@@ -436,6 +436,14 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
     if let Some(reporting) = &sess.outcome_reporting {
         reporting.handoffs.wait().await;
     }
+    // No next turn will consume injections deferred behind a follow-up. Save
+    // them before draining native mail or closing the rollout writer.
+    let injected = sess.input_queue.take_injected_mail().await;
+    if !injected.is_empty() {
+        let context = sess.new_inject_items_context().await;
+        sess.record_annotated_conversation_items(&context, context.model_info(), injected)
+            .await;
+    }
     if runtime.suspension_root().is_some() {
         let pending: Vec<_> = sess
             .input_queue
