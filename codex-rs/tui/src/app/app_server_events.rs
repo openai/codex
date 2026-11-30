@@ -792,6 +792,10 @@ impl App {
             let reply = buffered_request.reply;
             let mut thread_start_params =
                 crate::app_server_session::thread_start_params_from_config(
+                    crate::app_server_session::LaunchOverrides::for_session(
+                        &self.config,
+                        app_server_client.thread_params_mode(),
+                    ),
                     &self.config,
                     app_server_client.thread_params_mode(),
                     app_server_client.remote_cwd_override(),

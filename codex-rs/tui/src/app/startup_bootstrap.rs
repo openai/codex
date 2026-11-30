@@ -26,19 +26,12 @@ pub(super) async fn bootstrap_server_owned_start(
     } else {
         app_server.bootstrap(config).await
     }?;
-    let previous = (config.model.clone(), config.model_reasoning_effort.clone());
     apply_managed_new_thread_defaults(
         config,
         app_server.managed_new_thread_defaults(),
         cli_kv_overrides,
         harness_overrides,
     );
-    if (config.model.clone(), config.model_reasoning_effort.clone()) != previous {
-        launch_choices.model = config.model.clone();
-        launch_choices.effort = config
-            .model_reasoning_effort
-            .as_ref()
-            .map(|effort| serde_json::json!(effort));
-    }
+    launch_choices.apply_model_defaults(app_server.managed_new_thread_defaults());
     Ok(bootstrap)
 }

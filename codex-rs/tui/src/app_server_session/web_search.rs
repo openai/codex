@@ -1,14 +1,13 @@
 //! Forward only winning launch search choices, preserving legacy precedence and embedded pins.
 
 use super::ThreadParamsMode;
-use crate::legacy_core::config::Config;
+use super::launch_overrides::is_launch_source;
 use codex_config::ConfigLayerMetadata;
-use codex_config::ConfigLayerSource;
 use codex_features::Feature;
 use std::collections::HashMap;
 
 pub(super) fn apply_launch_override(
-    config: &Config,
+    enabled: &codex_features::Features,
     thread_params_mode: ThreadParamsMode,
     effective: &toml::Value,
     origins: &HashMap<String, ConfigLayerMetadata>,
@@ -27,16 +26,9 @@ pub(super) fn apply_launch_override(
         }
     }
     let is_launch = |key: &str| {
-        origins.get(key).is_some_and(|origin| {
-            matches!(
-                origin.name,
-                ConfigLayerSource::SessionFlags
-                    | ConfigLayerSource::User {
-                        profile: Some(_),
-                        ..
-                    }
-            )
-        })
+        origins
+            .get(key)
+            .is_some_and(|origin| is_launch_source(&origin.name))
     };
     if is_launch("features.web_search_indexed_default") {
         overrides
@@ -59,8 +51,8 @@ pub(super) fn apply_launch_override(
     } else {
         "web_search"
     };
-    let cached = config.features.enabled(Feature::WebSearchCached);
-    let live = config.features.enabled(Feature::WebSearchRequest);
+    let cached = enabled.enabled(Feature::WebSearchCached);
+    let live = enabled.enabled(Feature::WebSearchRequest);
     let active = [("web_search_cached", "cached"), (request_key, "live")]
         .into_iter()
         .find(|(key, mode)| {
@@ -85,7 +77,7 @@ pub(super) fn apply_launch_override(
                 return;
             };
             let indexed_default_enabled = if thread_params_mode == ThreadParamsMode::Embedded {
-                config.features.enabled(Feature::WebSearchIndexedDefault)
+                enabled.enabled(Feature::WebSearchIndexedDefault)
             } else {
                 is_launch("features.web_search_indexed_default")
                     && features

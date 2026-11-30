@@ -391,20 +391,6 @@ impl App {
                 },
             );
         }
-        if matches!(&session_selection, SessionSelection::Fork(_)) {
-            // The app server resolves omitted overrides from the fork destination's config.
-            if harness_overrides.model.is_none()
-                && !super::new_session::has_launch_setting(&config, &cli_kv_overrides, "model")
-                && !super::new_session::has_launch_setting(
-                    &config,
-                    &cli_kv_overrides,
-                    "model_reasoning_effort",
-                )
-            {
-                config.model = None;
-                config.model_reasoning_effort = None;
-            }
-        }
         let resumed_cwd = match &session_selection {
             SessionSelection::Resume(target) => target.cwd.as_deref(),
             _ => None,
@@ -455,7 +441,17 @@ impl App {
             &cli_kv_overrides,
             &harness_overrides,
             &loader_overrides,
+            &config.config_layer_stack,
         );
+        if matches!(&session_selection, SessionSelection::Fork(_)) {
+            // Leave settings without a winning launch choice to the fork destination.
+            if launch_choices.model.is_none() {
+                config.model = None;
+            }
+            if launch_choices.effort.is_none() {
+                config.model_reasoning_effort = None;
+            }
+        }
         let bootstrap = match bootstrap {
             Some(bootstrap) => bootstrap,
             None => match startup_draft
@@ -483,6 +479,9 @@ impl App {
                 &defaults.config,
                 &cli_kv_overrides,
             );
+        }
+        if fresh_start {
+            launch_choices.apply_model_defaults(app_server.managed_new_thread_defaults());
         }
         launch_choices.apply_projectless_approval_policy(
             startup_defaults.approval_policy,
@@ -736,6 +735,7 @@ impl App {
                 let model_settings = config_persistence::resume_model_settings_for_overrides(
                     &config,
                     &harness_overrides,
+                    Some(&launch_choices),
                 );
                 let permissions = if confirm_preset {
                     crate::resume_permissions::ResumePermissions::PRESET
@@ -761,7 +761,7 @@ impl App {
                             &local_settings,
                             resume_config.clone(),
                             target_session.thread_id,
-                            model_settings,
+                            model_settings.clone(),
                             permissions,
                         ),
                     )
@@ -824,7 +824,7 @@ impl App {
                             local_settings: &local_settings,
                         },
                         &target_session,
-                        action,
+                        action.clone(),
                         resumed,
                         async || {
                             startup_draft.flush_pending_events(tui).await?;
@@ -928,7 +928,7 @@ impl App {
                         local_settings: &local_settings,
                     },
                     &target_session,
-                    action,
+                    action.clone(),
                     forked,
                     async || {
                         startup_draft.flush_pending_events(tui).await?;

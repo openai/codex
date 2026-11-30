@@ -998,7 +998,7 @@ impl App {
                         );
                         return Ok(AppRunControl::Continue);
                     }
-                    self.resume_model_settings()
+                    self.resume_model_settings(&resume_config)
                 }
                 codex_app_server_protocol::ThreadStatus::Idle
                 | codex_app_server_protocol::ThreadStatus::Active { .. }

@@ -306,20 +306,8 @@ async fn fresh_startup_uses_server_defaults_with_explicit_and_managed_precedence
         ("cli_effort", true, None, Some("low"), None),
         ("cli_provider", false, None, None, Some("openai")),
         ("kv_provider", false, None, None, Some("openai")),
-        (
-            "profile_model",
-            false,
-            Some("profile-model"),
-            Some("high"),
-            None,
-        ),
-        (
-            "profile_effort",
-            false,
-            Some("server-model"),
-            Some("low"),
-            None,
-        ),
+        ("profile_model", false, Some("profile-model"), None, None),
+        ("profile_effort", false, None, Some("low"), None),
         ("managed", true, Some("managed-model"), Some("medium"), None),
     ]
     .into_iter()
@@ -431,22 +419,23 @@ requires_openai_auth = false
             ),
             _ => (remote_target(), &server_home),
         };
-        let mut launch_choices = crate::app_server_session::StartupLaunchChoices::from_launch(
-            &cli_kv_overrides,
-            &harness_overrides,
-            &loader_overrides,
-        );
         let server_owned = crate::app::startup_bootstrap::uses_server_owned_fresh_bootstrap(
             &SessionSelection::StartFresh,
             &loader_overrides,
         );
         let mut config = ConfigBuilder::default()
             .codex_home(client_home.path().to_path_buf())
-            .loader_overrides(loader_overrides)
+            .loader_overrides(loader_overrides.clone())
             .cli_overrides(cli_kv_overrides.clone())
             .harness_overrides(harness_overrides.clone())
             .build()
             .await?;
+        let mut launch_choices = crate::app_server_session::StartupLaunchChoices::from_launch(
+            &cli_kv_overrides,
+            &harness_overrides,
+            &loader_overrides,
+            &config.config_layer_stack,
+        );
         let mut server_config = config.clone();
         server_config.codex_home = server_home.path().to_path_buf().abs();
         server_config.sqlite = SqliteConfig::new_for_testing(server_home.path().abs());

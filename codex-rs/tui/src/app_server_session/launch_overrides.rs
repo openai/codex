@@ -1,0 +1,132 @@
+//! Project winning invocation and profile choices before building thread request overrides.
+//! Other layers can shadow launch choices but must never supply request defaults.
+
+use super::ThreadParamsMode;
+use super::web_search;
+use codex_config::ConfigLayerSource;
+use codex_config::ConfigLayerStack;
+use codex_features::Features;
+
+use std::collections::HashMap;
+
+pub(super) fn is_launch_source(source: &ConfigLayerSource) -> bool {
+    matches!(
+        source,
+        ConfigLayerSource::SessionFlags
+            | ConfigLayerSource::User {
+                profile: Some(_),
+                ..
+            }
+    )
+}
+
+pub(crate) fn launch_value<'a>(layers: &'a ConfigLayerStack, key: &str) -> Option<&'a toml::Value> {
+    let layer = layers
+        .layers_high_to_low()
+        .find(|layer| layer.config.get(key).is_some())?;
+    is_launch_source(&layer.name).then(|| &layer.config[key])
+}
+
+pub(crate) struct LaunchOverrides {
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<serde_json::Value>,
+    overrides: HashMap<String, serde_json::Value>,
+}
+
+impl LaunchOverrides {
+    pub(super) fn capture(
+        layers: &ConfigLayerStack,
+        features: &Features,
+        thread_params_mode: ThreadParamsMode,
+    ) -> Self {
+        let mut session_config = toml::Value::Table(toml::Table::new());
+        for layer in layers.layers_low_to_high() {
+            if matches!(&layer.name, ConfigLayerSource::SessionFlags) {
+                codex_config::merge_toml_values(&mut session_config, &layer.config);
+            }
+        }
+        let mut overrides: HashMap<_, _> = session_config
+            .as_table()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| {
+                matches!(
+                    key.as_str(),
+                    "allow_login_shell"
+                        | "default_permissions"
+                        | "features"
+                        | "network"
+                        | "permissions"
+                        | "personality"
+                        | "sandbox_workspace_write"
+                        | "shell_environment_policy"
+                        | "suppress_unstable_features_warning"
+                )
+            })
+            .filter_map(|(key, value)| {
+                serde_json::to_value(value)
+                    .ok()
+                    .map(|value| (key.clone(), value))
+            })
+            .collect();
+        // Only winning launch choices may replace server defaults or saved thread settings.
+        let origins = layers.origins();
+        let effective = layers.effective_config();
+        web_search::apply_launch_override(
+            features,
+            thread_params_mode,
+            &effective,
+            &origins,
+            &mut overrides,
+        );
+        let is_launch = |key: &str| {
+            origins
+                .get(key)
+                .is_some_and(|origin| is_launch_source(&origin.name))
+        };
+        for key in ["model_reasoning_summary", "model_verbosity"] {
+            if is_launch(key) {
+                overrides.insert(key.to_string(), serde_json::json!(effective[key]));
+            }
+        }
+        if is_launch("features.concurrent_reasoning_summaries") {
+            overrides
+                .entry("features".to_string())
+                .or_insert_with(|| serde_json::json!({}))["concurrent_reasoning_summaries"] =
+                serde_json::json!(effective["features"]["concurrent_reasoning_summaries"]);
+        }
+        Self {
+            model: None,
+            effort: None,
+            overrides,
+        }
+    }
+
+    pub(super) fn into_request(mut self) -> Option<HashMap<String, serde_json::Value>> {
+        if let Some(effort) = self.effort {
+            self.overrides
+                .insert("model_reasoning_effort".into(), effort);
+        }
+        (!self.overrides.is_empty()).then_some(self.overrides)
+    }
+
+    // Lifecycle adapter for directory-specific launch layers and deliberate session settings.
+    // Fresh starts and cold resumes select model and effort independently before serialization.
+    pub(crate) fn for_session(
+        config: &crate::legacy_core::config::Config,
+        mode: ThreadParamsMode,
+    ) -> Self {
+        let mut launch = Self::capture(&config.config_layer_stack, config.features.get(), mode);
+        launch.model = config.model.clone();
+        launch.effort = config
+            .model_reasoning_effort
+            .as_ref()
+            .map(|effort| serde_json::json!(effort));
+        if config.bypass_hook_trust {
+            launch
+                .overrides
+                .insert("bypass_hook_trust".into(), true.into());
+        }
+        launch
+    }
+}

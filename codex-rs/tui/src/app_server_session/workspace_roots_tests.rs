@@ -265,12 +265,20 @@ async fn embedded_lifecycle_requests_preserve_explicit_workspace_roots() -> Resu
     let expected = Some(LegacyAppPathString::from_abs_paths(&config.workspace_roots));
     let thread_id = ThreadId::new();
     let start = thread_start_params_from_config(
+        crate::app_server_session::LaunchOverrides::for_session(
+            &config,
+            ThreadParamsMode::Embedded,
+        ),
         &config,
         ThreadParamsMode::Embedded,
         /*remote_cwd_override*/ None,
         /*session_start_source*/ None,
     );
     let resume = thread_resume_params_from_config(
+        crate::app_server_session::LaunchOverrides::for_session(
+            &config,
+            ThreadParamsMode::Embedded,
+        ),
         config.clone(),
         thread_id,
         ThreadParamsMode::Embedded,
@@ -279,6 +287,10 @@ async fn embedded_lifecycle_requests_preserve_explicit_workspace_roots() -> Resu
         crate::resume_permissions::ResumePermissions::CURRENT_CONFIG,
     );
     let fork = thread_fork_params_from_config(
+        crate::app_server_session::LaunchOverrides::for_session(
+            &config,
+            ThreadParamsMode::Embedded,
+        ),
         config,
         thread_id,
         ThreadParamsMode::Embedded,

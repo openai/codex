@@ -3081,7 +3081,7 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
             &app.local_settings,
             app.config.clone(),
             child_thread_ids[1],
-            app.resume_model_settings(),
+            app.resume_model_settings(&app.config),
         ))
         .await?;
         assert!(resumed.blocks_direct_input);
@@ -11792,7 +11792,10 @@ async fn prompt_edit_reverts_earlier_and_first_visible_prompts_in_place_scenario
             &local_settings,
             config.clone(),
             source_thread_id,
-            crate::app_server_session::ResumeModelSettings::OverrideFromCurrentConfig,
+            crate::app_server_session::ResumeModelSettings::Launch {
+                model: None,
+                effort: None,
+            },
         )
         .await?;
     assert!(app_server.has_older_history(source_thread_id));

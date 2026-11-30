@@ -242,6 +242,10 @@ supports_websockets = true
         .build()
         .await?;
     let template = thread_start_params_from_config(
+        crate::app_server_session::LaunchOverrides::for_session(
+            &config,
+            ThreadParamsMode::Embedded,
+        ),
         &config,
         ThreadParamsMode::Embedded,
         /*remote_cwd_override*/ None,

@@ -48,7 +48,10 @@ async fn starts_and_forks_use_server_provider_unless_explicitly_selected() -> Re
             &local_settings,
             client_config.clone(),
             parent,
-            ResumeModelSettings::OverrideFromCurrentConfig,
+            ResumeModelSettings::Launch {
+                model: None,
+                effort: None,
+            },
         )
         .await?;
     assert_eq!(resumed.session.model_provider_id, "server-provider");

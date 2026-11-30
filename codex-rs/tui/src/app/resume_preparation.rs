@@ -553,15 +553,7 @@ impl App {
             return Err(AppRunControl::Continue);
         }
         let permission_overrides = self.resume_permission_overrides(&resume_config);
-        let model_settings = match source {
-            ResumeSource::Active => self.resume_model_settings(),
-            ResumeSource::Backend(_) => {
-                super::config_persistence::resume_model_settings_for_overrides(
-                    &resume_config,
-                    &self.harness_overrides,
-                )
-            }
-        };
+        let model_settings = self.resume_model_settings(&resume_config);
 
         if let Some(history_mode) = target_session.history_mode {
             app_server.remember_thread_history_mode(target_session.thread_id, history_mode);

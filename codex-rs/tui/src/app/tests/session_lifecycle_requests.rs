@@ -3030,9 +3030,9 @@ async fn approve_for_me_updates_only_the_initially_resumed_thread() -> Result<()
     let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
     let first = create_history_rollout(&app.config, ThreadHistoryMode::Legacy, "first")?;
     let local = app.local_settings.clone();
-    let model = app.resume_model_settings();
+    let model = app.resume_model_settings(&app.config);
     let loaded = server
-        .resume_thread(&local, app.config.clone(), first, model)
+        .resume_thread(&local, app.config.clone(), first, model.clone())
         .await?;
     let permissions = |s: &ThreadSessionState| {
         (
@@ -3058,7 +3058,13 @@ async fn approve_for_me_updates_only_the_initially_resumed_thread() -> Result<()
     let overrides = ResumePermissions::PRESET;
     let resume = async |server: &mut AppServerSession, config| {
         server
-            .resume_thread_with_permission_overrides(&local, config, first, model, overrides)
+            .resume_thread_with_permission_overrides(
+                &local,
+                config,
+                first,
+                model.clone(),
+                overrides,
+            )
             .await
     };
 
@@ -3112,7 +3118,7 @@ async fn approve_for_me_updates_only_the_initially_resumed_thread() -> Result<()
     assert_eq!(permissions(fresh), defaults);
     let other = create_history_rollout(&app.config, ThreadHistoryMode::Legacy, "other")?;
     let other = server
-        .resume_thread(&local, app.config.clone(), other, model)
+        .resume_thread(&local, app.config.clone(), other, model.clone())
         .await?;
     assert_eq!(permissions(&other.session), defaults);
     server.shutdown().await?;
@@ -3163,7 +3169,7 @@ async fn first_prompt_counts_once_before_and_after_resume() -> Result<()> {
             &app.local_settings,
             app.config.clone(),
             saved,
-            app.resume_model_settings(),
+            app.resume_model_settings(&app.config),
         )
         .await?;
 
@@ -3243,7 +3249,7 @@ async fn read_only_history_hides_the_statusline_until_interactive_resume() -> Re
             &app.local_settings,
             app.config.clone(),
             thread_id,
-            app.resume_model_settings(),
+            app.resume_model_settings(&app.config),
         )
         .await?;
     assert_eq!(
@@ -3506,6 +3512,10 @@ fn spawn_approved_task_tool_call(
     let app_event_tx = app.app_event_tx.clone();
     let status_updates = app.dynamic_tool_status_updates.subscribe();
     let mut thread_start_params = crate::app_server_session::thread_start_params_from_config(
+        crate::app_server_session::LaunchOverrides::for_session(
+            &app.config,
+            app_server.thread_params_mode(),
+        ),
         &app.config,
         app_server.thread_params_mode(),
         app_server.remote_cwd_override(),
@@ -7668,7 +7678,7 @@ fn session_lifecycle_avoids_redundant_subagent_metadata_reads() -> Result<()> {
                         &app.local_settings,
                         app.config.clone(),
                         root_thread_id,
-                        app.resume_model_settings(),
+                        app.resume_model_settings(&app.config),
                     )
                     .await?;
                 app.enqueue_primary_thread_session(root.session, root.turns)
@@ -7678,7 +7688,7 @@ fn session_lifecycle_avoids_redundant_subagent_metadata_reads() -> Result<()> {
                         &app.local_settings,
                         app.config.clone(),
                         child_thread_id,
-                        app.resume_model_settings(),
+                        app.resume_model_settings(&app.config),
                     )
                     .await?;
                 let mut tui = crate::tui::test_support::make_test_tui()?;

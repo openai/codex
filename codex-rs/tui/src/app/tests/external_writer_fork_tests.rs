@@ -138,7 +138,7 @@ async fn external_writer_fork_opens_editable_thread_without_taking_source_lease(
             &app.local_settings,
             app.config.clone(),
             thread_id,
-            app.resume_model_settings(),
+            app.resume_model_settings(&app.config),
         )
         .await?;
     let (mut server, requests, proxy) = start_recording_app_server(
@@ -238,7 +238,7 @@ async fn external_writer_fork_opens_editable_thread_without_taking_source_lease(
             &app.local_settings,
             app.config.clone(),
             thread_id,
-            app.resume_model_settings(),
+            app.resume_model_settings(&app.config),
         )
         .await
         .expect_err("source still has its original writer");

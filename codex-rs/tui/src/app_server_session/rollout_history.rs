@@ -243,15 +243,19 @@ impl AppServerSession {
             self.session_config_with_effective_service_tier(&config)
         };
         let mut params = thread_resume_params_from_config(
+            crate::app_server_session::LaunchOverrides::for_session(
+                &session_config,
+                self.thread_params_mode(),
+            ),
             session_config,
             thread_id,
             self.thread_params_mode(),
             self.remote_cwd_override.as_deref(),
-            model_settings,
+            model_settings.clone(),
             permission_overrides,
         );
         if self.thread_params_mode().settings_owner() == ThreadSettingsOwner::Client
-            && model_settings == ResumeModelSettings::OverrideFromCurrentConfig
+            && matches!(model_settings, ResumeModelSettings::Launch { .. })
         {
             params.model_provider = self.explicit_model_provider(&config);
         }

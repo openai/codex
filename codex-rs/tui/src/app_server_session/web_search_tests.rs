@@ -1,10 +1,17 @@
+use super::super::LaunchOverrides;
 use super::super::ThreadParamsMode;
-use super::super::config_request_overrides_from_config;
 use crate::legacy_core::config::ConfigBuilder;
 use codex_protocol::config_types::WebSearchMode;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use color_eyre::Result;
 use pretty_assertions::assert_eq;
+
+fn request_overrides(
+    config: &crate::legacy_core::config::Config,
+    mode: ThreadParamsMode,
+) -> Option<std::collections::HashMap<String, serde_json::Value>> {
+    LaunchOverrides::capture(&config.config_layer_stack, config.features.get(), mode).into_request()
+}
 
 #[tokio::test]
 async fn legacy_search_overrides_respect_launch_origins() -> Result<()> {
@@ -33,8 +40,7 @@ async fn legacy_search_overrides_respect_launch_origins() -> Result<()> {
             .loader_overrides(codex_config::LoaderOverrides::without_managed_config_for_tests())
             .build()
             .await?;
-        let overrides = config_request_overrides_from_config(&config, ThreadParamsMode::Remote)
-            .expect("config overrides");
+        let overrides = request_overrides(&config, ThreadParamsMode::Remote).unwrap_or_default();
         assert_eq!(
             overrides
                 .get("web_search")
@@ -79,7 +85,7 @@ async fn web_search_overrides_preserve_explicit_legacy_choices() -> Result<()> {
             .build()
             .await?;
         assert_eq!(
-            config_request_overrides_from_config(&config, ThreadParamsMode::Remote),
+            request_overrides(&config, ThreadParamsMode::Remote),
             Some(std::collections::HashMap::from([(
                 "web_search".to_string(),
                 serde_json::json!(expected),
@@ -138,8 +144,7 @@ async fn embedded_legacy_search_honors_shared_feature_requirements() -> Result<(
             (ThreadParamsMode::Embedded, embedded_mode),
             (ThreadParamsMode::Remote, Some(remote_mode)),
         ] {
-            let overrides =
-                config_request_overrides_from_config(&config, mode).expect("config overrides");
+            let overrides = request_overrides(&config, mode).unwrap_or_default();
             assert_eq!(
                 overrides
                     .get("web_search")
@@ -183,8 +188,7 @@ async fn legacy_search_disables_keep_indexed_default_implicit() -> Result<()> {
                 .build()
                 .await?;
             for mode in [ThreadParamsMode::Embedded, ThreadParamsMode::Remote] {
-                let overrides =
-                    config_request_overrides_from_config(&config, mode).expect("config overrides");
+                let overrides = request_overrides(&config, mode).unwrap_or_default();
                 let forwarded = ConfigBuilder::default()
                     .codex_home(server_home.path().to_path_buf())
                     .cli_overrides(
@@ -230,8 +234,7 @@ async fn local_indexed_default_preserves_remote_legacy_search_disable() -> Resul
         .loader_overrides(codex_config::LoaderOverrides::without_managed_config_for_tests())
         .build()
         .await?;
-    let overrides = config_request_overrides_from_config(&config, ThreadParamsMode::Remote)
-        .expect("config overrides");
+    let overrides = request_overrides(&config, ThreadParamsMode::Remote).unwrap_or_default();
     assert_eq!(
         overrides,
         std::collections::HashMap::from([("web_search".to_string(), serde_json::json!("cached"))]),
@@ -270,8 +273,7 @@ async fn legacy_search_disables_preserve_server_policy_with_indexed_default() ->
             .loader_overrides(codex_config::LoaderOverrides::without_managed_config_for_tests())
             .build()
             .await?;
-        let overrides = config_request_overrides_from_config(&config, ThreadParamsMode::Remote)
-            .expect("config overrides");
+        let overrides = request_overrides(&config, ThreadParamsMode::Remote).unwrap_or_default();
         for (settings, requirements, expected, explicit) in [
             ("web_search = 'live'", "", WebSearchMode::Live, true),
             ("web_search = 'indexed'", "", WebSearchMode::Indexed, true),

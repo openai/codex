@@ -76,7 +76,7 @@ async fn check_fork_dispatch(mode: ThreadParamsMode) -> Result<()> {
             &app.local_settings,
             app.config.clone(),
             source_thread_id,
-            app.resume_model_settings(),
+            app.resume_model_settings(&app.config),
         )
         .await?;
     let expected_roots = vec![remote_cwd, server_root];
