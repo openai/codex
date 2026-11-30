@@ -513,7 +513,7 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
     }
     sess.stop_mcp_prewarm_worker().await;
     {
-        let _refresh = sess.mcp_refresh.acquire().await;
+        let _refresh = sess.mcp_refresh.acquire("shutdown").await;
         sess.mcp_refresh.close();
     }
     sess.wait_for_apps_tool_refresh().await;

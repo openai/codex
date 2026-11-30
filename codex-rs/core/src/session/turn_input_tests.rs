@@ -635,7 +635,7 @@ async fn automatic_admission_rechecks_plan_mode_without_committing_sparse_settin
     // rejection and its positive control inspect MCP's dirty state.
     let _mcp_refresh = session
         .mcp_refresh
-        .acquire()
+        .acquire("test")
         .await
         .expect("acquire MCP refresh gate");
     session.mcp_refresh.take_pending();

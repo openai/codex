@@ -5,6 +5,10 @@
 
 use super::*;
 use crate::McpRefreshReason;
+use codex_otel::current_span_w3c_trace_context;
+use codex_otel::set_parent_from_w3c_trace_context;
+use codex_protocol::protocol::W3cTraceContext;
+use tracing::Instrument;
 
 impl Session {
     pub(crate) fn reproject_mcp_on_next_turn(&self) {
@@ -31,27 +35,27 @@ impl Session {
 
     pub(super) fn start_mcp_prewarm_worker(
         self: &Arc<Self>,
-        requests: async_channel::Receiver<()>,
+        requests: async_channel::Receiver<Option<W3cTraceContext>>,
         mut auth_changes: tokio::sync::watch::Receiver<u64>,
     ) {
         let session = Arc::downgrade(self);
         let shutdown = self.mcp_prewarm_shutdown.clone();
         let worker = self.services.runtime_handle.spawn(async move {
             loop {
-                let auth_changed = tokio::select! {
+                let (auth_changed, parent_trace) = tokio::select! {
                     biased;
                     _ = shutdown.cancelled() => break,
                     request = requests.recv() => {
-                        if request.is_err() {
+                        let Ok(parent_trace) = request else {
                             break;
-                        }
-                        false
+                        };
+                        (false, parent_trace)
                     },
                     auth_change = auth_changes.changed() => {
                         if auth_change.is_err() {
                             break;
                         }
-                        true
+                        (true, None)
                     },
                 };
                 let Some(session) = session.upgrade() else {
@@ -60,10 +64,14 @@ impl Session {
                 if auth_changed {
                     session.mark_mcp_runtime_dirty(McpRefreshReason::AuthChangeNotification);
                 }
+                let span = tracing::info_span!("mcp.runtime.prewarm", auth_changed);
+                if let Some(parent_trace) = parent_trace {
+                    set_parent_from_w3c_trace_context(&span, &parent_trace);
+                }
                 tokio::select! {
                     biased;
                     _ = shutdown.cancelled() => break,
-                    _ = session.refresh_mcp_if_dirty() => {},
+                    _ = session.refresh_mcp_if_dirty().instrument(span) => {},
                 }
             }
         });
@@ -74,7 +82,9 @@ impl Session {
     }
 
     pub(super) fn schedule_mcp_prewarm(&self) {
-        let _ = self.mcp_prewarm_tx.try_send(());
+        let _ = self
+            .mcp_prewarm_tx
+            .try_send(current_span_w3c_trace_context());
     }
 
     pub(super) async fn stop_mcp_prewarm_worker(&self) {
