@@ -296,6 +296,7 @@ async fn execution_cancellation_respects_network_approval_boundary(
             approval.effective_approval_id(),
             Some(approval.turn_id),
             ReviewDecision::Abort,
+            /*submissions*/ None,
         )
         .await;
     assert!(session.active_turn.lock().await.is_some());

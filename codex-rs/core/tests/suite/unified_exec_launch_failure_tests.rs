@@ -70,8 +70,12 @@ impl TurnLifecycleContributor for PauseCommandCompletion {
     }
 }
 
+#[test_case::test_case(ReviewDecision::Abort; "cancel_prompt")]
+#[test_case::test_case(ReviewDecision::denied("declined"); "decline_then_stop")]
 #[tokio::test]
-async fn cancelling_approval_stops_running_sibling_and_preserves_completed_output() -> Result<()> {
+async fn interrupt_during_decline_stops_running_sibling_and_preserves_completed_output(
+    decision: ReviewDecision,
+) -> Result<()> {
     skip_if_no_network!(Ok(()));
     core_test_support::skip_if_target_windows!(Ok(()), "runs a POSIX sleep command");
 
@@ -114,7 +118,14 @@ async fn cancelling_approval_stops_running_sibling_and_preserves_completed_outpu
         .with_extensions(Arc::new(extensions.build()))
         .with_cloud_config_bundle(
             CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                "[features]\nunified_exec = false\nshell_tool = true\n",
+                r#"
+[features]
+unified_exec = false
+shell_tool = true
+[[rules.prefix_rules]]
+pattern = [{ token = "echo" }, { token = "pending" }]
+decision = "prompt"
+"#,
             ),
         )
         .with_config(|config| config.approvals_reviewer = ApprovalsReviewer::User)
@@ -133,11 +144,7 @@ async fn cancelling_approval_stops_running_sibling_and_preserves_completed_outpu
                     "finished",
                     &json!({"cmd": "echo sibling-output", "login": false}),
                 ),
-                responses::ev_exec_command_call_with_args(
-                    CALL_ID,
-                    &json!({"cmd": "echo pending", "sandbox_permissions": "require_escalated",
-                    "justification": "Run outside the sandbox?"}),
-                ),
+                responses::ev_exec_command_call_with_args(CALL_ID, &json!({"cmd": "echo pending"})),
                 responses::ev_completed("parallel"),
             ]),
             responses::sse(vec![responses::ev_completed("follow-up")]),
@@ -153,7 +160,7 @@ async fn cancelling_approval_stops_running_sibling_and_preserves_completed_outpu
             .with_thread_settings(
                 codex_protocol::protocol::ThreadSettingsOverrides {
                     approval_policy: Some(AskForApproval::OnRequest),
-                    permission_profile: Some(PermissionProfile::workspace_write()),
+                    permission_profile: Some(PermissionProfile::Disabled),
                     ..Default::default()
                 },
             ),
@@ -173,16 +180,20 @@ async fn cancelling_approval_stops_running_sibling_and_preserves_completed_outpu
             _ => {}
         }
     }
-    let prompt = prompt.unwrap();
+    let prompt = prompt.context("pending command approval")?;
+    let stop_after_decline = matches!(decision, ReviewDecision::Denied { .. });
     test.codex
         .submit(Op::ExecApproval {
             id: prompt.effective_approval_id(),
             turn_id: Some(prompt.turn_id),
-            decision: ReviewDecision::Abort,
+            decision,
         })
         .await?;
 
     gate.entered.notified().await;
+    if stop_after_decline {
+        test.codex.submit(Op::Interrupt).await?;
+    }
     // The sibling should stop even while history is waiting to record the decline.
     wait_for_event(
         &test.codex,

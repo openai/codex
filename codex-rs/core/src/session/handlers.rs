@@ -56,11 +56,16 @@ use codex_protocol::mcp::RequestId as ProtocolRequestId;
 use codex_protocol::protocol::AgentStatus;
 use codex_rmcp_client::ElicitationAction;
 use codex_rmcp_client::ElicitationResponse;
+use futures::StreamExt;
+use futures::stream::Peekable;
 use serde_json::Value;
+use std::pin::Pin;
 use std::sync::Arc;
 use tracing::debug;
 use tracing::info;
 use tracing::warn;
+
+type SubmissionQueue<'a> = Pin<&'a mut Peekable<Receiver<Box<Submission>>>>;
 
 pub async fn interrupt(sess: &Arc<Session>) {
     sess.interrupt_task(sess.active_turn.lock().await).await;
@@ -187,6 +192,7 @@ impl Session {
         approval_id: String,
         turn_id: Option<String>,
         decision: ReviewDecision,
+        submissions: Option<SubmissionQueue<'_>>,
     ) {
         let Some((mut pending, active_turn_id)) = self
             .take_pending_approval(&approval_id, turn_id.as_deref())
@@ -195,6 +201,42 @@ impl Session {
             return;
         };
         let decision = pending.validate(decision);
+        if matches!(decision, ReviewDecision::Denied { .. })
+            && let Some(active_turn_id) = active_turn_id.as_ref()
+            && let Some(mut submissions) = submissions
+        {
+            let publish = async move {
+                pending.resolve_command(&decision).await;
+                pending.reply(decision);
+            };
+            tokio::pin!(publish);
+            // Only the next Stop can interrupt this publication. Keep all other
+            // submissions queued, including a Stop if its serving turn has finished.
+            let next = tokio::select! {
+                biased;
+                () = &mut publish => return,
+                () = self.services.local_agent_runtime.shutdown.cancelled() => None,
+                sub = submissions.as_mut().peek() => sub,
+            };
+            let Some(stop) = next.filter(|sub| matches!(sub.op.as_protocol(), Some(Op::Interrupt)))
+            else {
+                return publish.await;
+            };
+            let span = submission_dispatch_span(stop);
+            if self
+                .abort_turn_if_active_with_publication(
+                    active_turn_id,
+                    TurnAbortReason::Interrupted,
+                    /*error*/ None,
+                    publish,
+                )
+                .instrument(span)
+                .await
+            {
+                submissions.next().await;
+            }
+            return;
+        }
         if decision == ReviewDecision::Abort {
             let turn_id = if pending.kind == ExecApprovalKind::HumanCommand {
                 Some(pending.turn_id.clone())
@@ -588,6 +630,8 @@ pub(super) async fn submission_loop(
     config: Arc<Config>,
     rx_sub: Receiver<Box<Submission>>,
 ) {
+    let submissions = rx_sub.clone().peekable();
+    tokio::pin!(submissions);
     // Session shutdown and tree shutdown both use the existing teardown handler.
     let mut shutdown_received = false;
     let mut admission_updates = sess.services.extensions.turn_start_admission_updates();
@@ -614,7 +658,7 @@ pub(super) async fn submission_loop(
                             rx_sub.close();
                         },
                         async {
-                            while let Ok(sub) = rx_sub.recv().await {
+                            while let Some(sub) = submissions.next().await {
                                 if let SubmissionOp::Protocol(op) = sub.op
                                     && let Op::InterAgentCommunication { communication, start_options } = *op
                                     && sub.message_delivery.as_ref().is_some_and(crate::agent_communication::MessageDelivery::awaits_result_write)
@@ -642,9 +686,9 @@ pub(super) async fn submission_loop(
                 }
                 continue;
             }
-            sub = rx_sub.recv() => match sub {
-                Ok(sub) => *sub,
-                Err(_) => break,
+            sub = submissions.next() => match sub {
+                Some(sub) => *sub,
+                None => break,
             },
             _ = sess.input_queue.pending_work_wake.notified() => {
                 sess.maybe_start_turn_for_pending_work().await;
@@ -917,7 +961,7 @@ pub(super) async fn submission_loop(
                     turn_id,
                     decision,
                 } => {
-                    sess.resolve_exec_approval(approval_id, turn_id, decision)
+                    sess.resolve_exec_approval(approval_id, turn_id, decision, Some(submissions.as_mut()))
                         .await;
                     false
                 }
