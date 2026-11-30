@@ -302,7 +302,7 @@ impl App {
             )
             .await
         };
-        let Some((config, local_settings)) =
+        let Some((config, local_settings, choices)) =
             loaded.map_err(|error| format!("Failed to read new session defaults: {error}"))?
         else {
             return Ok(());
@@ -319,8 +319,11 @@ impl App {
         };
         let start = destination
             .start_thread_with_environment(
-                &local_settings,
-                &config,
+                crate::session_start::SessionStartConfig {
+                    local_settings: &local_settings,
+                    config: &config,
+                },
+                Some(choices),
                 /*session_start_source*/ None,
                 /*remote_cwd_override*/ None,
                 /*selected_profile*/ None,

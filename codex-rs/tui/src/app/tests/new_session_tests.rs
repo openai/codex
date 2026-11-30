@@ -157,7 +157,6 @@ async fn new_and_resumed_sessions_use_quota_for_the_active_provider() -> Result<
         ("custom", &[("openai", true)]),
     ] {
         if app.chat_widget.config_ref().model_provider_id == "alt" {
-            // The task list uses the client default, which is also the next provider.
             Box::pin(app.archive_current_thread(&mut tui, &mut server)).await?;
             assert!(app.active_thread_id.is_none());
             app.handle_app_server_event(
@@ -467,10 +466,7 @@ async fn new_session_on_same_provider_preserves_quota_and_pending_recovery() -> 
         if from_task_list {
             Box::pin(app.archive_current_thread(&mut tui, &mut server)).await?;
             assert!(app.active_thread_id.is_none());
-            assert_eq!(
-                app.chat_widget.config_ref().model_provider_id,
-                "amazon-bedrock"
-            );
+            assert_eq!(app.chat_widget.config_ref().model_provider_id, "openai");
         }
         Box::pin(app.start_fresh_session(
             &mut tui,
@@ -826,6 +822,8 @@ async fn widget_replacement_preserves_mention_usage_with_history_disabled() -> R
 #[tokio::test]
 async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings() -> Result<()> {
     for (managed_effort, explicit, expected_model, expected_effort) in [
+        (None, "shadowed", "server-model", "high"),
+        (None, "shadowed_overview", "server-model", "high"),
         (None, "saved", "server-model", "high"),
         (Some("medium"), "model", "cli-model", "high"),
         (Some("medium"), "effort", "server-model", "low"),
@@ -850,11 +848,11 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
         let client_home = tempdir()?;
         std::fs::write(
             server_home.path().join("work.config.toml"),
-            "model = \"server-model\"\nmodel_reasoning_effort = \"high\"\n",
+            "model = \"server-model\"\nmodel_reasoning_effort = \"high\"\ndeveloper_instructions = 'server instructions'\n",
         )?;
         std::fs::write(
             client_home.path().join("config.toml"),
-            "model = \"stale-client-model\"\nmodel_reasoning_effort = \"low\"\nmodel_reasoning_summary = \"detailed\"\nfeatures.concurrent_reasoning_summaries = true\n",
+            "model = \"stale-client-model\"\nmodel_reasoning_effort = \"low\"\nmodel_reasoning_summary = \"detailed\"\nfeatures.concurrent_reasoning_summaries = true\nfeatures.terminal_visualization_instructions = true\ndeveloper_instructions = 'client instructions'\n",
         )?;
         if let Some(effort) = managed_effort {
             let effort = if effort.is_empty() {
@@ -870,12 +868,18 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
         let mut server_config = app.config.clone();
         server_config.codex_home = server_home.path().to_path_buf().abs();
         server_config.sqlite = SqliteConfig::new_for_testing(server_home.path().abs());
+        if explicit.starts_with("shadowed") {
+            let path = client_home.path().join("managed.toml");
+            std::fs::write(&path, "model_reasoning_effort = 'medium'")?;
+            app.loader_overrides.managed_config_path = Some(path);
+        }
+        let overview = explicit.starts_with("profile_summary") || explicit == "shadowed_overview";
         let (mut server, requests, proxy) = start_recording_app_server_with_history(
             &server_config,
             HistoryCapabilities::Current,
             /*blocked_thread_list*/ None,
             /*failed_thread_name*/ None,
-            if explicit.starts_with("profile_summary") {
+            if overview {
                 crate::app_server_session::ThreadParamsMode::Embedded
             } else {
                 crate::app_server_session::ThreadParamsMode::Remote
@@ -899,7 +903,7 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
             });
         match explicit {
             "model" => app.harness_overrides.model = Some("cli-model".to_string()),
-            "effort" => app.cli_kv_overrides.push((
+            "effort" | "shadowed" | "shadowed_overview" => app.cli_kv_overrides.push((
                 "model_reasoning_effort".to_string(),
                 TomlValue::String("low".to_string()),
             )),
@@ -937,7 +941,7 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
                 true.into(),
             ));
         }
-        if explicit.starts_with("profile_summary") {
+        if overview {
             app.app_server_target = AppServerTarget::LocalDaemon {
                 allow_embedded_fallback: true,
                 endpoint: crate::RemoteAppServerEndpoint::UnixSocket {
@@ -979,21 +983,29 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
                 &starts[0]["config"]["model_reasoning_effort"]
             ),
             (
-                &serde_json::json!(expected_model),
-                &serde_json::json!(expected_effort)
+                &serde_json::json!((expected_model != "server-model").then_some(expected_model)),
+                &serde_json::json!((expected_effort != "high").then_some(expected_effort))
             ),
         );
         assert_eq!(
             recorded_params(&requests, "config/read"),
-            vec![
-                serde_json::json!({"cwd": if explicit.starts_with("profile_summary") {
+            vec![serde_json::json!({"cwd": if overview {
                     client_home.path().display().to_string()
                 } else {
                     server_config.cwd.display().to_string()
-                }, "includeLayers": true})
-            ],
+                }, "includeLayers": true})],
         );
+        if explicit.starts_with("shadowed") {
+            assert!(starts[0]["config"].get("model_reasoning_effort").is_none());
+        }
         if explicit == "saved" {
+            assert_eq!(
+                starts[0]["developerInstructions"],
+                format!(
+                    "server instructions\n\n{}",
+                    crate::terminal_visualization_instructions::TERMINAL_VISUALIZATION_INSTRUCTIONS
+                )
+            );
             let rendered = render_bottom_popup(&app.chat_widget, /*width*/ 140)
                 .replace(&server_config.cwd.display().to_string(), "<PROJECT>");
             insta::assert_snapshot!(rendered, @"
@@ -1003,7 +1015,7 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
               ← for agents · ? for shortcuts
             ");
         }
-        if explicit.starts_with("profile_summary") {
+        if overview {
             // Opening the overview starts background RPCs. Let them finish before
             // closing the client so the proxy is not writing to a closed socket.
             loop {
@@ -1013,6 +1025,34 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
                 }
             }
         }
+        let Some(Op::UserTurn {
+            model,
+            effort,
+            summary,
+            ..
+        }) = app
+            .chat_widget
+            .submit_user_message_as_plain_user_turn("hello".into())
+        else {
+            panic!("expected a first turn for {explicit}");
+        };
+        assert_eq!(
+            (
+                model.as_str(),
+                effort.map(|e| e.to_string()),
+                serde_json::json!(summary)
+            ),
+            (
+                expected_model,
+                Some(expected_effort.to_owned()),
+                serde_json::json!(if explicit.starts_with("profile_summary") {
+                    "detailed"
+                } else {
+                    "auto"
+                })
+            ),
+            "{explicit}"
+        );
         server.shutdown().await?;
         proxy.await??;
     }
@@ -2005,12 +2045,18 @@ async fn replacement_preserves_remote_launch_paths_and_older_servers() -> Result
         (None, HistoryCapabilities::ConfigReadUnsupported(-32600)),
     ] {
         let (mut app, _events, _ops) = make_test_app_with_channels().await;
+        let model = matches!(
+            capabilities,
+            HistoryCapabilities::ConfigReadUnsupported(-32600)
+        )
+        .then_some("gpt-5.5");
+        app.harness_overrides.model = model.map(str::to_owned);
         let home = tempdir()?;
         app.config.codex_home = home.path().to_path_buf().abs();
         app.config.sqlite = SqliteConfig::new_for_testing(home.path().abs());
         std::fs::write(
             home.path().join("config.toml"),
-            "model = \"configured-model\"\n",
+            "model = \"configured-model\"\ndeveloper_instructions = 'server instructions'\nfeatures.terminal_visualization_instructions = true\n",
         )?;
         app.enqueue_primary_thread_session(
             ThreadSessionState {
@@ -2030,6 +2076,7 @@ async fn replacement_preserves_remote_launch_paths_and_older_servers() -> Result
         )
         .await?;
         let mut server = server.with_remote_cwd_override(remote_cwd.clone());
+        server.bootstrap(&app.config).await?;
         let mut tui = crate::tui::test_support::make_test_tui()?;
         app.start_fresh_session(
             &mut tui,
@@ -2047,12 +2094,23 @@ async fn replacement_preserves_remote_launch_paths_and_older_servers() -> Result
         assert_eq!(starts.len(), 1);
         assert_eq!(
             (&starts[0]["cwd"], &starts[0]["model"]),
-            (
-                &serde_json::json!(remote_cwd),
-                &serde_json::json!("configured-model")
-            ),
+            (&serde_json::json!(remote_cwd), &serde_json::json!(model)),
         );
-        assert_eq!(app.chat_widget.current_model(), "configured-model");
+        if matches!(capabilities, HistoryCapabilities::ConfigReadUnsupported(_)) {
+            assert!(starts[0].get("serviceTier").is_none());
+            assert_eq!(starts[0]["developerInstructions"], serde_json::Value::Null);
+        } else {
+            assert!(
+                starts[0]["developerInstructions"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("server instructions")
+            );
+        }
+        assert_eq!(
+            app.chat_widget.current_model(),
+            model.unwrap_or("configured-model")
+        );
         server.shutdown().await?;
         proxy.await??;
     }

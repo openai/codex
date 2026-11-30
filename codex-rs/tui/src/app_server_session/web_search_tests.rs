@@ -10,7 +10,13 @@ fn request_overrides(
     config: &crate::legacy_core::config::Config,
     mode: ThreadParamsMode,
 ) -> Option<std::collections::HashMap<String, serde_json::Value>> {
-    LaunchOverrides::capture(&config.config_layer_stack, config.features.get(), mode).into_request()
+    LaunchOverrides::capture(
+        &config.config_layer_stack,
+        config.features.get(),
+        mode,
+        config.bypass_hook_trust,
+    )
+    .into_request()
 }
 
 #[tokio::test]

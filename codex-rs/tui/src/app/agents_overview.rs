@@ -1346,7 +1346,12 @@ impl App {
         app_server: &mut AppServerSession,
         cwd: Option<PathBuf>,
         mut startup_draft: Option<&mut StartupDraftPump>,
-    ) -> Option<(Config, LocalSettings, Option<PathBuf>)> {
+    ) -> Option<(
+        Config,
+        LocalSettings,
+        Option<PathBuf>,
+        crate::app_server_session::StartupLaunchChoices,
+    )> {
         if self
             .chat_widget
             .thread_id()
@@ -1438,8 +1443,7 @@ impl App {
         if let Some(draft) = startup_draft.as_deref_mut() {
             draft.apply_settings(&local_settings, config.cwd.as_path());
         }
-        let mut server_model_cleared = false;
-        match StartupDraftPump::run_with_optional_draft(
+        let defaults = match StartupDraftPump::run_with_optional_draft(
             startup_draft,
             tui,
             crate::config_update::read_effective_config_if_supported(
@@ -1457,44 +1461,16 @@ impl App {
                     &self.environment_manager,
                     &defaults,
                 );
-                let defaults = defaults.config;
-                server_model_cleared = defaults.model.is_none();
-                let use_server_provider = matches!(
-                    app_server.thread_params_mode(),
-                    crate::app_server_session::ThreadParamsMode::Embedded
-                ) && self.harness_overrides.model.is_none()
-                    && !super::new_session::has_launch_setting(
-                        &config,
-                        &self.cli_kv_overrides,
-                        "model",
-                    )
-                    && self.harness_overrides.model_provider.is_none()
-                    && !super::new_session::has_launch_setting(
-                        &config,
-                        &self.cli_kv_overrides,
-                        "model_provider",
-                    );
-                super::new_session::overlay_new_session_defaults(
-                    &mut config,
-                    &defaults,
-                    &self.cli_kv_overrides,
-                    &self.harness_overrides,
-                );
-                // Embedded thread/start sends a provider ID alongside the selected model.
-                if use_server_provider {
-                    config.model_provider_id = defaults
-                        .model_provider
-                        .unwrap_or_else(|| "openai".to_string());
-                }
+                Some(defaults.config)
             }
-            Ok(None) => {}
+            Ok(None) => None,
             Err(error) => {
                 self.add_agents_overview_error(format!(
                     "Failed to load new session settings: {error}"
                 ));
                 return None;
             }
-        }
+        };
         // New sessions inherit explicit choices, not permissions restored from another task.
         if let Err(error) = self
             .apply_runtime_policy_overrides(&mut config, RuntimePolicyOverrideScope::ExplicitOnly)
@@ -1502,27 +1478,8 @@ impl App {
             self.add_agents_overview_error(format!("{error:#}"));
             return None;
         }
-        apply_managed_new_thread_defaults(
-            &mut config,
-            app_server.managed_new_thread_defaults(),
-            &self.cli_kv_overrides,
-            &self.harness_overrides,
-        );
-        if server_model_cleared
-            && config.model.is_none()
-            && (config.features.enabled(Feature::FastMode)
-                || config.features.enabled(Feature::UltrafastMode))
-        {
-            // Bootstrap's fallback model may be seeded from the client. Resolve tiers
-            // against the server catalog when config/read cleared the model.
-            let defaults = self.model_catalog.default_models();
-            config.model = defaults
-                .iter()
-                .find(|model| model.is_default)
-                .or_else(|| defaults.first())
-                .map(|model| model.model.clone());
-        }
-        Some((config, local_settings, remote_cwd))
+        let choices = self.new_session_execution(&mut config, app_server, defaults.as_ref());
+        Some((config, local_settings, remote_cwd, choices))
     }
 
     pub(super) async fn stop_agents_overview_thread(

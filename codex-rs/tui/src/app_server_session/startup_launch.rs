@@ -12,6 +12,8 @@ use std::collections::HashMap;
 
 #[derive(Clone, Default)]
 pub(crate) struct StartupLaunchChoices {
+    pub(crate) server_defaults_unavailable: bool,
+    pub(super) server_model_cleared: bool,
     pub(crate) service_tier: Option<Option<String>>,
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<serde_json::Value>,
@@ -116,6 +118,8 @@ impl StartupLaunchChoices {
                     .map(str::to_owned)
             }),
             selected_profile: false,
+            server_defaults_unavailable: false,
+            server_model_cleared: false,
             approval_policy,
             approvals_reviewer: StartupApprovalsReviewer::Invocation(
                 harness_overrides
@@ -139,6 +143,21 @@ impl StartupLaunchChoices {
                 .model_reasoning_effort
                 .as_ref()
                 .map(|effort| serde_json::json!(effort));
+        }
+    }
+
+    pub(crate) fn apply_tier_defaults(
+        &mut self,
+        managed: Option<&codex_app_server_protocol::NewThreadModelDefaults>,
+        defaults: Option<&codex_app_server_protocol::Config>,
+    ) {
+        self.server_model_cleared = defaults.is_some_and(|defaults| defaults.model.is_none());
+        if self.service_tier.is_none() {
+            self.service_tier = managed
+                .and_then(|d| d.service_tier.as_deref())
+                .or_else(|| defaults?.service_tier.as_deref())
+                .map(crate::service_tier_resolution::normalize_tier)
+                .map(Some);
         }
     }
 

@@ -74,6 +74,7 @@ impl ModelCatalog {
         self.provider == self.default_provider
     }
 
+    #[cfg(test)]
     pub(crate) fn default_models(&self) -> &[ModelPreset] {
         self.models_for(&self.default_provider)
     }

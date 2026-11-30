@@ -145,8 +145,11 @@ async fn cloud_starts_use_each_requests_host_project_without_caching() {
         session.thread_params_mode = mode;
         let result = session
             .start_thread_with_environment(
-                &local_settings,
-                &config,
+                crate::session_start::SessionStartConfig {
+                    local_settings: &local_settings,
+                    config: &config,
+                },
+                /*choices*/ None,
                 /*session_start_source*/ None,
                 /*remote_cwd_override*/ None,
                 /*selected_profile*/ None,

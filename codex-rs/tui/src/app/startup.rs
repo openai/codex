@@ -85,7 +85,7 @@ pub(super) fn prepare_fresh_startup_config(
     harness_overrides: &ConfigOverrides,
     environments: &EnvironmentManager,
 ) -> crate::projectless::AppliedDefaults {
-    super::new_session::overlay_new_session_defaults(
+    super::new_session::overlay_startup_defaults(
         config,
         &defaults.config,
         cli_kv_overrides,
@@ -482,14 +482,10 @@ impl App {
         }
         if fresh_start {
             launch_choices.apply_model_defaults(app_server.managed_new_thread_defaults());
-            if launch_choices.service_tier.is_none() {
-                launch_choices.service_tier = app_server
-                    .managed_new_thread_defaults()
-                    .and_then(|defaults| defaults.service_tier.as_deref())
-                    .or_else(|| startup_config.as_ref()?.config.service_tier.as_deref())
-                    .map(crate::service_tier_resolution::normalize_tier)
-                    .map(Some);
-            }
+            launch_choices.apply_tier_defaults(
+                app_server.managed_new_thread_defaults(),
+                startup_config.as_ref().map(|d| &d.config),
+            );
         }
         launch_choices.apply_projectless_approval_policy(
             startup_defaults.approval_policy,

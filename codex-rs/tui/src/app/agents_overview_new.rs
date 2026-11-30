@@ -113,7 +113,7 @@ impl App {
         }
         self.cancel_cloud_inventory_refresh(app_server).await;
         // Keep folder consent and config loading off the session-start stack frame.
-        let Some((config, local_settings, remote_cwd)) = Box::pin(
+        let Some((config, local_settings, remote_cwd, choices)) = Box::pin(
             self.agents_overview_session_config(tui, app_server, cwd, startup_draft.as_deref_mut()),
         )
         .await
@@ -152,13 +152,18 @@ impl App {
         let result = StartupDraftPump::run_with_optional_draft(
             startup_draft.as_deref_mut(),
             tui,
-            Box::pin(app_server.start_thread_with_session_start_source(
-                &local_settings,
-                &config,
+            Box::pin(app_server.start_thread_with_environment(
+                crate::session_start::SessionStartConfig {
+                    local_settings: &local_settings,
+                    config: &config,
+                },
+                Some(choices),
                 /*session_start_source*/ None,
                 remote_cwd.as_deref(),
                 selected_profile.as_ref(),
-                self.backend_preference_context.local_cwd.as_deref(),
+                crate::app_server_session::CloudThreadStart::Project(
+                    self.backend_preference_context.local_cwd.as_deref(),
+                ),
             )),
         )
         .await;
@@ -266,7 +271,7 @@ impl App {
             );
             return;
         }
-        let Some((config, _, _)) = self
+        let Some((config, ..)) = self
             .agents_overview_session_config(
                 tui,
                 app_server,

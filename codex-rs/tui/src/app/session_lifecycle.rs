@@ -1529,19 +1529,24 @@ impl App {
         app_server: &mut AppServerSession,
         session_start_source: Option<ThreadStartSource>,
     ) -> Result<PreparedFreshSession> {
-        let (config, local_settings) =
+        let (config, local_settings, choices) =
             crate::boxed_future!(self.load_new_session_config(app_server))
                 .await
                 .map_err(|err| {
                     color_eyre::eyre::eyre!("Failed to read new session defaults: {err}")
                 })?;
-        let started = crate::boxed_future!(app_server.start_thread_with_session_start_source(
-            &local_settings,
-            &config,
+        let started = crate::boxed_future!(app_server.start_thread_with_environment(
+            crate::session_start::SessionStartConfig {
+                local_settings: &local_settings,
+                config: &config
+            },
+            Some(choices),
             session_start_source,
             /*remote_cwd_override*/ None,
             /*selected_profile*/ None,
-            self.backend_preference_context.local_cwd.as_deref(),
+            crate::app_server_session::CloudThreadStart::Project(
+                self.backend_preference_context.local_cwd.as_deref()
+            ),
         ))
         .await
         .map_err(|err| {

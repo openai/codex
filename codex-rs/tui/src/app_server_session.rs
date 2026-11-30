@@ -1222,8 +1222,11 @@ impl AppServerSession {
         host_project_cwd: Option<&std::path::Path>,
     ) -> Result<AppServerStartedThread> {
         self.start_thread_with_environment(
-            local_settings,
-            config,
+            crate::session_start::SessionStartConfig {
+                local_settings,
+                config,
+            },
+            /*choices*/ None,
             session_start_source,
             remote_cwd_override,
             selected_profile,
@@ -1234,8 +1237,8 @@ impl AppServerSession {
 
     pub(crate) async fn start_thread_with_environment(
         &mut self,
-        local_settings: &LocalSettings,
-        config: &Config,
+        settings: crate::session_start::SessionStartConfig<'_>,
+        choices: Option<StartupLaunchChoices>,
         session_start_source: Option<ThreadStartSource>,
         remote_cwd_override: Option<&std::path::Path>,
         selected_profile: Option<&PermissionProfileSelection>,
@@ -1249,13 +1252,52 @@ impl AppServerSession {
             );
         }
         let request_id = self.next_request_id();
-        let mut launch = LaunchOverrides::for_session(config, self.thread_params_mode());
-        launch.service_tier = self.request_service_tier(
-            config.service_tier.as_deref(),
-            config.model.as_deref().or(self.default_model.as_deref()),
-            config.features.get(),
+        let crate::session_start::SessionStartConfig {
             local_settings,
-        );
+            config,
+        } = settings;
+        let mut launch = match choices.as_ref() {
+            Some(choices) => LaunchOverrides::for_launch(
+                &config.config_layer_stack,
+                config.features.get(),
+                self.thread_params_mode(),
+                config.bypass_hook_trust,
+                choices,
+            ),
+            None => LaunchOverrides::for_session(config, self.thread_params_mode()),
+        };
+        let defaults_unavailable = choices
+            .as_ref()
+            .is_some_and(|choices| choices.server_defaults_unavailable);
+        let tier_model = if defaults_unavailable && launch.service_tier.is_none() {
+            None
+        } else if choices
+            .as_ref()
+            .is_some_and(|choices| choices.server_model_cleared)
+        {
+            config.model.as_deref().or_else(|| {
+                self.available_models
+                    .iter()
+                    .find(|preset| preset.is_default)
+                    .or_else(|| self.available_models.first())
+                    .map(|preset| preset.model.as_str())
+            })
+        } else if choices.is_some() {
+            config.model.as_deref()
+        } else {
+            config.model.as_deref().or(self.default_model.as_deref())
+        };
+        if launch.service_tier != Some(None) {
+            launch.service_tier = self.request_service_tier(
+                launch
+                    .service_tier
+                    .as_ref()
+                    .and_then(|tier| tier.as_deref()),
+                tier_model,
+                config.features.get(),
+                local_settings,
+            );
+        }
         let mut params = thread_start_params_from_config(
             launch,
             config,
@@ -1263,6 +1305,10 @@ impl AppServerSession {
             remote_cwd_override.or(self.remote_cwd_override.as_deref()),
             session_start_source,
         );
+        // Visualization text alone would replace any instructions the server couldn't report.
+        if defaults_unavailable && config.developer_instructions.is_none() {
+            params.developer_instructions = None;
+        }
         apply_prewarm_reasoning_summary(&mut params, config, &self.request_handle);
         if self.thread_params_mode.settings_owner() == ThreadSettingsOwner::Client {
             params.model_provider = self
@@ -2516,14 +2562,18 @@ pub(crate) async fn start_thread_with_request_handle(
     launch_choices: StartupLaunchChoices,
 ) -> Result<AppServerStartedThread> {
     let request_id = RequestId::String(format!("startup-thread-start-{}", Uuid::new_v4()));
-    let mut launch = LaunchOverrides::for_session(&config, thread_params_mode);
+    let mut launch = LaunchOverrides::for_launch(
+        &config.config_layer_stack,
+        config.features.get(),
+        thread_params_mode,
+        config.bypass_hook_trust,
+        &launch_choices,
+    );
     launch.service_tier = service_tier_resolution::launch_service_tier(
-        launch_choices.service_tier.clone(),
+        launch.service_tier.take(),
         local_settings.notices.fast_default_opt_out,
         config.features.get(),
     );
-    launch.model.clone_from(&launch_choices.model);
-    launch.effort.clone_from(&launch_choices.effort);
     let mut params = thread_start_params_with_reviewer(
         launch,
         &config,
