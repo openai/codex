@@ -43,13 +43,13 @@ Scenario: A user requests the bundled statusline skill by name.
     description: Build and enable a custom MCP statusline for the Codex CLI. Use when someone wants a provider that displays information in the terminal footer.
     ---
 
-    <OMITTED 9 LINES; ~409 TOKENS; hash=9f5b7f7878d50218>
+    <OMITTED 39 LINES; ~1166 TOKENS; hash=eb08350f9af5ff46>
 
     ### Enable and verify
 
     Install the provider through an installed plugin or register the stdio command on the connected app-serv...l` on the connected app server, then restart the TUI. [hash=e0f5170a5aeda287]
 
-    Exercise `tools/list` and `resources/read` with a representative snapshot. After adding the server, star... file, restart its stdio process to load the changes. [hash=4d64fb913d86fc64]
+    Exercise `tools/list` and `resources/read` with a representative snapshot. After adding the server, star... file, restart its stdio process to load the changes. [hash=303220aff844fc0c]
 
     </skill>
 08:configuration_update:reasoning={"effort":"low"}

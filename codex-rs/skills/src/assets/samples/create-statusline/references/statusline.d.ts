@@ -150,6 +150,7 @@ export type ListElement = Extract<Element, { type: "list" }>;
 export type ListItemElement = Extract<Element, { type: "list-item" }>;
 export type BadgeElement = Extract<Element, { type: "badge" }>;
 export type IconElement = Extract<Element, { type: "icon" }>;
+/** If spacer support is unknown or absent for app.cli_version, return a literal string for the entire tree. */
 export type SpacerElement = Extract<Element, { type: "spacer" }>;
 export type CodeElement = Extract<Element, { type: "code" }>;
 type BoxColumnProps = ColProps & { [K in Exclude<keyof RowProps, keyof ColProps>]?: never };
