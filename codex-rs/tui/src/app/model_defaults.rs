@@ -166,8 +166,9 @@ impl App {
             params.service_tier = match service_tier.as_ref() {
                 Some(tier) => Some(Some(tier.clone())),
                 None => service_tier_resolution::service_tier_update_for_core(
-                    self.chat_widget.config_ref(),
-                    &self.local_settings.notices,
+                    self.chat_widget.config_ref().service_tier.as_deref(),
+                    self.local_settings.notices.fast_default_opt_out,
+                    self.chat_widget.config_ref().features.get(),
                     &model,
                     self.model_catalog.models(),
                 ),

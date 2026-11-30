@@ -232,22 +232,21 @@ impl AppServerSession {
                 .check_namespace(&self.request_handle, &config.cwd)
                 .await?;
         }
-        let session_config = if matches!(
-            model_settings,
+        let mut launch = super::LaunchOverrides::for_session(&config, self.thread_params_mode());
+        let model = match &model_settings {
+            ResumeModelSettings::Launch { model, .. } => model.as_deref(),
             ResumeModelSettings::RestoreFromThread
-                | ResumeModelSettings::PreserveExistingThread
-                | ResumeModelSettings::PreserveSideConversation
-        ) {
-            config.clone()
-        } else {
-            self.session_config_with_effective_service_tier(&config)
+            | ResumeModelSettings::PreserveExistingThread
+            | ResumeModelSettings::PreserveSideConversation => None,
         };
+        // A catalog default or Fast opt-out here would suppress restoration of the saved tier.
+        launch.service_tier = super::launch_overrides::launch_tier(&config.config_layer_stack)
+            .and_then(|tier| {
+                self.request_service_tier(Some(&tier), model, config.features.get(), local_settings)
+            });
         let mut params = thread_resume_params_from_config(
-            crate::app_server_session::LaunchOverrides::for_session(
-                &session_config,
-                self.thread_params_mode(),
-            ),
-            session_config,
+            launch,
+            config.clone(),
             thread_id,
             self.thread_params_mode(),
             self.remote_cwd_override.as_deref(),

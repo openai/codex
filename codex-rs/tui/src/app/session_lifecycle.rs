@@ -1536,7 +1536,7 @@ impl App {
                     color_eyre::eyre::eyre!("Failed to read new session defaults: {err}")
                 })?;
         let started = crate::boxed_future!(app_server.start_thread_with_session_start_source(
-            &self.local_settings,
+            &local_settings,
             &config,
             session_start_source,
             /*remote_cwd_override*/ None,

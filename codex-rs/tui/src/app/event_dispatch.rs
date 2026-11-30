@@ -869,6 +869,7 @@ impl App {
                     fork_config.daybreak_enabled = self.chat_widget.daybreak_enabled;
                     fork_config.model_provider_id.clone_from(&self.chat_widget.config_ref().model_provider_id);
                     fork_config.model = Some(self.chat_widget.current_model().to_string());
+                    fork_config.service_tier = self.chat_widget.configured_service_tier();
                     fork_config.model_reasoning_effort =
                         self.chat_widget.current_reasoning_effort();
                     let selected_profile = self.selected_server_profile(thread_id);

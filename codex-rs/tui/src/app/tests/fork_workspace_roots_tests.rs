@@ -71,6 +71,10 @@ async fn check_fork_dispatch(mode: ThreadParamsMode) -> Result<()> {
         )
         .expect("create source rollout"),
     )?;
+    app.local_settings.notices.fast_default_opt_out = Some(true);
+    if mode == ThreadParamsMode::Remote {
+        app.harness_overrides.model = Some("gpt-5.5".into());
+    }
     let started = server
         .resume_thread(
             &app.local_settings,
@@ -79,6 +83,11 @@ async fn check_fork_dispatch(mode: ThreadParamsMode) -> Result<()> {
             app.resume_model_settings(&app.config),
         )
         .await?;
+    assert!(
+        recorded_params(&requests, "thread/resume")[0]
+            .get("serviceTier")
+            .is_none()
+    );
     let expected_roots = vec![remote_cwd, server_root];
     assert_eq!(
         started.session.runtime_workspace_roots,
@@ -113,6 +122,7 @@ async fn check_fork_dispatch(mode: ThreadParamsMode) -> Result<()> {
     app.upsert_agent_picker_thread(
         child_id, /*agent_nickname*/ None, /*agent_role*/ None, /*is_closed*/ false,
     );
+    app.chat_widget.set_service_tier(Some("flex".into()));
     Box::pin(app.handle_event(
         &mut tui,
         &mut server,
@@ -122,6 +132,10 @@ async fn check_fork_dispatch(mode: ThreadParamsMode) -> Result<()> {
 
     assert_ne!(app.chat_widget.thread_id(), Some(source_thread_id));
     assert_eq!(app.chat_widget.config_ref().workspace_roots, expected_roots);
+    assert_eq!(
+        recorded_params(&requests, "thread/fork")[0]["serviceTier"],
+        "flex"
+    );
     let fork_roots: Vec<_> = recorded_params(&requests, "thread/fork")
         .into_iter()
         .map(|params| params["runtimeWorkspaceRoots"].clone())

@@ -27,8 +27,9 @@ impl ChatWidget {
 
     pub(crate) fn service_tier_update_for_core(&self) -> Option<Option<String>> {
         service_tier_resolution::service_tier_update_for_core(
-            &self.config,
-            &self.local_settings.notices,
+            self.config.service_tier.as_deref(),
+            self.local_settings.notices.fast_default_opt_out,
+            self.config.features.get(),
             self.current_model(),
             &self.model_catalog.try_list_models().unwrap_or_default(),
         )
@@ -150,8 +151,9 @@ impl ChatWidget {
             return;
         }
         self.effective_service_tier = service_tier_resolution::effective_service_tier(
-            &self.config,
-            &self.local_settings.notices,
+            self.config.service_tier.as_deref(),
+            self.local_settings.notices.fast_default_opt_out,
+            self.config.features.get(),
             self.selected_model(),
             &self.model_catalog.try_list_models().unwrap_or_default(),
         );

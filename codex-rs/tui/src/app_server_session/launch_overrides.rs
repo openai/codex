@@ -28,6 +28,7 @@ pub(crate) fn launch_value<'a>(layers: &'a ConfigLayerStack, key: &str) -> Optio
 }
 
 pub(crate) struct LaunchOverrides {
+    pub(super) service_tier: Option<Option<String>>,
     pub(super) model: Option<String>,
     pub(super) effort: Option<serde_json::Value>,
     overrides: HashMap<String, serde_json::Value>,
@@ -96,6 +97,7 @@ impl LaunchOverrides {
                 serde_json::json!(effective["features"]["concurrent_reasoning_summaries"]);
         }
         Self {
+            service_tier: None,
             model: None,
             effort: None,
             overrides,
@@ -117,6 +119,7 @@ impl LaunchOverrides {
         mode: ThreadParamsMode,
     ) -> Self {
         let mut launch = Self::capture(&config.config_layer_stack, config.features.get(), mode);
+        launch.service_tier = config.service_tier.clone().map(Some);
         launch.model = config.model.clone();
         launch.effort = config
             .model_reasoning_effort
@@ -129,4 +132,10 @@ impl LaunchOverrides {
         }
         launch
     }
+}
+
+pub(crate) fn launch_tier(layers: &ConfigLayerStack) -> Option<String> {
+    launch_value(layers, "service_tier")?
+        .as_str()
+        .map(crate::service_tier_resolution::normalize_tier)
 }

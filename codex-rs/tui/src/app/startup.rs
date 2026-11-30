@@ -482,6 +482,14 @@ impl App {
         }
         if fresh_start {
             launch_choices.apply_model_defaults(app_server.managed_new_thread_defaults());
+            if launch_choices.service_tier.is_none() {
+                launch_choices.service_tier = app_server
+                    .managed_new_thread_defaults()
+                    .and_then(|defaults| defaults.service_tier.as_deref())
+                    .or_else(|| startup_config.as_ref()?.config.service_tier.as_deref())
+                    .map(crate::service_tier_resolution::normalize_tier)
+                    .map(Some);
+            }
         }
         launch_choices.apply_projectless_approval_policy(
             startup_defaults.approval_policy,

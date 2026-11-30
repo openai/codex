@@ -144,7 +144,7 @@ async fn cli_fork_omits_implicit_model_and_effort() -> Result<()> {
     let home = tempdir()?;
     std::fs::write(
         home.path().join("config.toml"),
-        "model = \"gpt-5.5\"\nmodel_reasoning_effort = \"low\"\nfeatures.fast_mode = true\n",
+        "model = \"gpt-5.5\"\nmodel_reasoning_effort = \"low\"\nservice_tier = \"flex\"\nfeatures.fast_mode = true\n",
     )?;
     let config = ConfigBuilder::default()
         .codex_home(home.path().to_path_buf())
@@ -234,7 +234,7 @@ async fn cli_fork_omits_implicit_model_and_effort() -> Result<()> {
     assert_eq!(fork.len(), 1);
     assert_eq!(fork[0]["model"], serde_json::Value::Null);
     assert!(fork[0]["config"].get("model_reasoning_effort").is_none());
-    assert_eq!(fork[0]["serviceTier"], serde_json::Value::Null);
+    assert!(fork[0].get("serviceTier").is_none());
     assert_eq!(layered_config_read_count(&requests), 0);
     drop(run);
     proxy.abort();
@@ -291,6 +291,8 @@ async fn run_until_thread_start(
 async fn fresh_startup_uses_server_defaults_with_explicit_and_managed_precedence() -> Result<()> {
     for (choice, managed, expected_model, expected_effort, expected_provider) in [
         ("saved", false, None, None, None),
+        ("tier_reset", false, None, None, None),
+        ("disabled_fast", false, None, None, None),
         ("embedded_saved", false, None, None, None),
         ("typed_reviewer", false, None, None, None),
         ("kv_reviewer", false, None, None, None),
@@ -361,6 +363,12 @@ requires_openai_auth = false
         let mut cli_kv_overrides = Vec::new();
         let mut loader_overrides = LoaderOverrides::without_managed_config_for_tests();
         match choice {
+            "tier_reset" => harness_overrides.service_tier = Some(None),
+            "disabled_fast" => cli_kv_overrides.extend([
+                ("service_tier".into(), "fast".into()),
+                ("features.fast_mode".into(), false.into()),
+                ("notice.fast_default_opt_out".into(), true.into()),
+            ]),
             "cli_model" => harness_overrides.model = Some("cli-model".to_string()),
             "kv_model" => cli_kv_overrides.extend([
                 ("model".into(), "earlier-model".into()),
@@ -512,6 +520,14 @@ requires_openai_auth = false
         }
         let starts = recorded_params(&requests, "thread/start");
         assert_eq!(starts.len(), 1, "{choice}");
+        match choice {
+            "tier_reset" => {
+                assert_eq!(starts[0].get("serviceTier"), Some(&serde_json::Value::Null))
+            }
+            "disabled_fast" => assert_eq!(starts[0]["serviceTier"], "default"),
+            "saved" => assert!(starts[0].get("serviceTier").is_none()),
+            _ => {}
+        }
         let expected_reviewer = match choice {
             "kv_reviewer" | "profile_model" | "profile_effort" => Some("auto_review"),
             "typed_reviewer" => Some("user"),

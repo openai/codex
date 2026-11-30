@@ -85,8 +85,9 @@ impl App {
             effort: Some(effort.clone()),
             collaboration_mode: Some(mode.clone()),
             service_tier: service_tier_resolution::service_tier_update_for_core(
-                self.chat_widget.config_ref(),
-                &self.local_settings.notices,
+                self.chat_widget.config_ref().service_tier.as_deref(),
+                self.local_settings.notices.fast_default_opt_out,
+                self.chat_widget.config_ref().features.get(),
                 &target.model,
                 &self.model_catalog.try_list_models().unwrap_or_default(),
             ),

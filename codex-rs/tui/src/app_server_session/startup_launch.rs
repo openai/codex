@@ -12,6 +12,7 @@ use std::collections::HashMap;
 
 #[derive(Clone, Default)]
 pub(crate) struct StartupLaunchChoices {
+    pub(crate) service_tier: Option<Option<String>>,
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<serde_json::Value>,
     pub(crate) accepted_model_migration: bool,
@@ -43,6 +44,10 @@ impl StartupLaunchChoices {
         loader_overrides: &LoaderOverrides,
         layers: &codex_config::ConfigLayerStack,
     ) -> Self {
+        let service_tier = harness_overrides
+            .service_tier
+            .clone()
+            .or_else(|| super::launch_overrides::launch_tier(layers).map(Some));
         let model = harness_overrides.model.clone().or_else(|| {
             super::launch_value(layers, "model")?
                 .as_str()
@@ -52,6 +57,7 @@ impl StartupLaunchChoices {
             .map(|value| serde_json::json!(value));
         if loader_overrides.user_config_profile.is_some() {
             return Self {
+                service_tier,
                 model,
                 effort,
                 provider: harness_overrides.model_provider.clone(),
@@ -100,6 +106,7 @@ impl StartupLaunchChoices {
             StartupApprovalPolicy::Invocation(None)
         };
         Self {
+            service_tier,
             model,
             effort,
             accepted_model_migration: false,
