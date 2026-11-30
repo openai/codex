@@ -117,7 +117,7 @@ async fn native_agent_review_requires_openai_on_start_and_resume(
     Ok(())
 }
 
-#[cfg_attr(not(target_os = "windows"), test_case(None; "agent_reply"))]
+#[cfg_attr(not(target_os = "windows"), test_case(None; "agent_reply_and_pending_send_message"))]
 #[test_case(Some("functions"); "native_default_namespace")]
 #[test_case(Some("team"); "native_custom_namespace")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -207,7 +207,6 @@ async fn encrypted_parent_reply_survives_incremental_guardian_reviews(
                 Feature::Collab,
                 Feature::MultiAgentV2,
                 Feature::GuardianNativeMultiAgentHistory,
-                Feature::GuardianNativeActionFraming,
             ] {
                 config
                     .features
@@ -416,7 +415,7 @@ async fn encrypted_parent_reply_survives_incremental_guardian_reviews(
     } else if historical_call.is_some() {
         "A historical MAv2 send_message call and an encrypted parent reply reach both Guardian reviews exactly once, in order. Calls retain their original IDs, namespace and encryption metadata, with a paired evidence-only output. The second review appends to the first request. Ciphertext and decisions are mocked; this verifies transport, not backend decryption or authorization outcomes."
     } else {
-        "An encrypted parent reply is delivered as a native agent message. Both Guardian reviews contain it exactly once, in order, as agent evidence. Ciphertext and decisions are mocked; this scenario verifies transport, not backend decryption or authorization outcomes."
+        "Both Guardian reviews contain the encrypted parent reply exactly once. With native MAv2 reviews enabled, the second review frames the pending send_message and its paired output. The ciphertext and verdicts are mocked."
     };
     let mut snapshot = context_snapshot::format_request_history_snapshot(
         description,

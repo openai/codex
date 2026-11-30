@@ -30,19 +30,10 @@ use super::GuardianReviewContext;
 pub(super) use codex_guardian_reviewer::GUARDIAN_TRANSCRIPT_START;
 
 impl GuardianReviewContext {
-    fn native_agent_history_enabled(&self) -> bool {
+    pub(super) fn native_agent_history_enabled(&self) -> bool {
         let turn = self.turn();
         turn.config.guardian_native_multi_agent_history_enabled()
             && turn.multi_agent_version == codex_protocol::protocol::MultiAgentVersion::V2
-    }
-
-    pub(super) fn frame_native_agent_actions(&self) -> bool {
-        self.native_agent_history_enabled()
-            && self
-                .turn()
-                .config
-                .features
-                .enabled(codex_features::Feature::GuardianNativeActionFraming)
     }
 }
 
@@ -163,9 +154,10 @@ pub(super) async fn collect_guardian_prompt_items_with_parent_turn(
         });
     let mut profile = ContextProfile::synchronous();
     profile.transcript.entry_limits.node_repl_output_tokens = node_repl_result_token_limit;
-    profile.transcript.options.native_multi_agent_namespace = parent_context
-        .is_some_and(GuardianReviewContext::native_agent_history_enabled)
-        .then(|| {
+    let native_agent_history_enabled =
+        parent_context.is_some_and(GuardianReviewContext::native_agent_history_enabled);
+    profile.transcript.options.native_multi_agent_namespace =
+        native_agent_history_enabled.then(|| {
             config
                 .multi_agent_v2
                 .tool_namespace
@@ -173,8 +165,7 @@ pub(super) async fn collect_guardian_prompt_items_with_parent_turn(
                 .filter(|namespace| !namespace.is_empty())
                 .unwrap_or_else(|| "functions".to_owned())
         });
-    profile.transcript.options.frame_native_agent_actions =
-        parent_context.is_some_and(GuardianReviewContext::frame_native_agent_actions);
+    profile.transcript.options.frame_native_agent_actions = native_agent_history_enabled;
     profile.transcript_format = match parent_context {
         Some(context) => context.turn().config.guardian_transcript_mode,
         None => config.guardian_transcript_mode,

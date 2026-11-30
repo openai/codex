@@ -2,7 +2,7 @@
 source: core/tests/suite/scenarios_guardian_agent_messages_tests.rs
 expression: snapshot
 ---
-Scenario: An encrypted parent reply is delivered as a native agent message. Both Guardian reviews contain it exactly once, in order, as agent evidence. Ciphertext and decisions are mocked; this scenario verifies transport, not backend decryption or authorization outcomes.
+Scenario: Both Guardian reviews contain the encrypted parent reply exactly once. With native MAv2 reviews enabled, the second review frames the pending send_message and its paired output. The ciphertext and verdicts are mocked.
 
 ## Window 1
 -- request 1 (turn) --

@@ -475,7 +475,7 @@ pub enum Feature {
     GuardianRootHandoffContext,
     /// Review state-changing MAv2 calls and preserve native calls in Guardian history.
     GuardianNativeMultiAgentHistory,
-    /// Frame the current native agent call as a distinct Guardian approval request.
+    /// Removed compatibility flag. Native MAv2 reviews frame the pending call automatically.
     GuardianNativeActionFraming,
     /// Include the verified enclosing invocation in nested Guardian approvals.
     GuardianNestedApprovalContext,
@@ -2342,7 +2342,7 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::GuardianNativeActionFraming,
         key: "guardian_native_action_framing",
-        stage: Stage::UnderDevelopment,
+        stage: Stage::Removed,
         default_enabled: false,
     },
     FeatureSpec {
