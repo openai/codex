@@ -44,7 +44,6 @@ use crate::session::turn_context::TurnContext;
 use crate::state::ActiveTurn;
 use crate::state::RunningTask;
 use crate::state::TaskKind;
-use crate::state::TurnState;
 use crate::turn_diff_tracker::TurnDiffTracker;
 use codex_analytics::IncompleteReason;
 use codex_analytics::TurnProfileFact;
@@ -697,7 +696,7 @@ impl Session {
                 self.handle_task_abort(
                     task,
                     reason.clone(),
-                    &active_turn.turn_state,
+                    &active_turn,
                     /*error*/ None,
                     std::future::ready(()),
                 )
@@ -776,14 +775,8 @@ impl Session {
     ) {
         let task = active_turn.task.take();
         if let Some(task) = task {
-            self.handle_task_abort(
-                task,
-                reason.clone(),
-                &active_turn.turn_state,
-                error,
-                publication,
-            )
-            .await;
+            self.handle_task_abort(task, reason.clone(), &active_turn, error, publication)
+                .await;
         } else {
             publication.await;
         }
@@ -791,6 +784,9 @@ impl Session {
         // in-flight approval wait can surface as a model-visible rejection before TurnAborted.
         self.input_queue.clear_pending(&active_turn).await;
 
+        if active_turn.finishing.is_some() {
+            self.clear_taskless_turn(&active_turn.turn_state).await;
+        }
         if reason == TurnAbortReason::Interrupted {
             self.maybe_start_turn_for_pending_work().await;
         }
@@ -1105,18 +1101,7 @@ impl Session {
             self.send_event(turn_context.as_ref(), event.clone()).await;
         }
 
-        let cleared_active_turn = {
-            let mut active = self.active_turn.lock().await;
-            if let Some(active_turn) = active.as_ref()
-                && active_turn.task.is_none()
-                && Arc::ptr_eq(&active_turn.turn_state, &turn_state)
-            {
-                *active = None;
-                true
-            } else {
-                false
-            }
-        };
+        let cleared_active_turn = self.clear_taskless_turn(&turn_state).await;
         if saved_guardian_completion {
             // The parent can request another review as soon as it receives this event.
             self.send_event(turn_context.as_ref(), event).await;
@@ -1216,12 +1201,18 @@ impl Session {
         self: &Arc<Self>,
         task: RunningTask,
         reason: TurnAbortReason,
-        turn_state: &Mutex<TurnState>,
+        active_turn: &ActiveTurn,
         error: Option<ErrorEvent>,
         publication: impl Future<Output = ()>,
     ) {
+        let turn_state = active_turn.turn_state.as_ref();
+        let finish_recording = active_turn
+            .finishing
+            .clone()
+            .map(CancellationToken::drop_guard);
         let sub_id = task.turn_context.sub_id.clone();
         if task.cancellation_token.is_cancelled() {
+            drop(finish_recording);
             publication.await;
             self.emit_turn_abort_lifecycle(reason, task.turn_context.extension_data.as_ref())
                 .await;
@@ -1336,6 +1327,7 @@ impl Session {
                     .and_then(|error| error.codex_error_info.as_ref()),
             )
             .await;
+            drop(finish_recording);
             run_turn_interrupt_hooks(self, &task.turn_context, turn_state).await;
         }
 

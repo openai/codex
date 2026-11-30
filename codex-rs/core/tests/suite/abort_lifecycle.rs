@@ -1,4 +1,4 @@
-//! Verifies abort callbacks finish exactly once before the terminal event is published.
+//! Verifies abort callbacks finish exactly once and the terminal event precedes a mail wake.
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -10,9 +10,12 @@ use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::TurnAbortInput;
 use codex_extension_api::TurnLifecycleContributor;
+use codex_extension_items::sleep::SleepItem;
+use codex_protocol::AgentPath;
 use codex_protocol::dynamic_tools::DynamicToolFunctionSpec;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::TurnAbortReason;
 use codex_protocol::user_input::UserInput;
@@ -47,11 +50,13 @@ impl TurnLifecycleContributor for AbortGate {
 enum AbortOperation {
     Interrupt,
     ConditionalInterrupt,
+    HostedSleep,
     Shutdown,
 }
 
 #[test_case(AbortOperation::Interrupt; "interrupt")]
 #[test_case(AbortOperation::ConditionalInterrupt; "conditional_interrupt")]
+#[test_case(AbortOperation::HostedSleep; "hosted_mail_during_clock_abort")]
 #[test_case(AbortOperation::Shutdown; "shutdown")]
 #[tokio::test]
 async fn abort_lifecycle_finishes_before_terminal_event(
@@ -70,7 +75,13 @@ async fn abort_lifecycle_finishes_before_terminal_event(
     let gate = Arc::new(AbortGate::default());
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.turn_lifecycle_contributor(gate.clone());
-    let mut builder = test_codex().with_extensions(Arc::new(extensions.build()));
+    let hosted_sleep = matches!(operation, AbortOperation::HostedSleep);
+    let mut builder = test_codex();
+    if hosted_sleep {
+        extensions.thread_lifecycle_contributor(Arc::new(super::agent_control::HostRuntime));
+        builder = builder.with_config(|config| config.multi_agent_v2.disable_native_tools = true);
+    }
+    builder = builder.with_extensions(Arc::new(extensions.build()));
     let test = builder.build_with_auto_env(&server).await?;
     let thread = test
         .thread_manager
@@ -105,21 +116,37 @@ async fn abort_lifecycle_finishes_before_terminal_event(
         AbortOperation::Interrupt => {
             thread.submit(Op::Interrupt).await?;
         }
-        AbortOperation::ConditionalInterrupt => {
-            let (reply, received) = tokio::sync::oneshot::channel();
-            thread
-                .submit(Op::InterruptIfNoPendingInput {
-                    turn_id: call.turn_id.clone(),
-                    reply,
-                })
-                .await?;
-            assert!(received.await?);
+        AbortOperation::ConditionalInterrupt | AbortOperation::HostedSleep => {
+            if hosted_sleep {
+                thread.thread_extension_data().insert(SleepItem {
+                    id: call.call_id.clone(),
+                    duration_ms: 60_000,
+                });
+            }
+            assert!(thread.interrupt_if_no_pending_input(&call.turn_id).await?);
         }
         AbortOperation::Shutdown => {
             thread.submit(Op::Shutdown).await?;
         }
     }
     tokio::time::timeout(Duration::from_secs(10), gate.entered.notified()).await?;
+    let wake = if hosted_sleep {
+        let wake = responses::mount_sse_once(&server, responses::sse_completed("wake")).await;
+        let mail = InterAgentCommunication::new(
+            AgentPath::try_from("/root/worker").expect("worker path"),
+            AgentPath::root(),
+            Vec::new(),
+            "worker completed".to_string(),
+            /*trigger_turn*/ false,
+        );
+        thread
+            .inject_response_items(vec![mail.to_model_input_item()])
+            .await?;
+        assert_eq!(thread.current_turn_id().await, Some(call.turn_id.clone()));
+        Some(wake)
+    } else {
+        None
+    };
     // Keep the callback suspended: scheduling alone must not hide an early event.
     let early_event = tokio::time::timeout(
         Duration::from_millis(100),
@@ -138,6 +165,14 @@ async fn abort_lifecycle_finishes_before_terminal_event(
     };
     assert_eq!(aborted.turn_id, Some(call.turn_id.clone()));
     assert_eq!(aborted.reason, TurnAbortReason::Interrupted);
+    if let Some(wake) = wake {
+        wait_for_event(&thread, |event| matches!(event, EventMsg::TurnStarted(_))).await;
+        wait_for_event(&thread, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+        assert_eq!(
+            wake.single_request().inputs_of_type("agent_message").len(),
+            1
+        );
+    }
     if !matches!(operation, AbortOperation::Shutdown) {
         thread.submit(Op::Shutdown).await?;
     }

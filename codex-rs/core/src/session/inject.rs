@@ -4,9 +4,11 @@ use super::RealtimeRecord;
 use super::TurnInput as PendingTurnInput;
 use super::session::Session;
 use super::turn_context::TurnContext;
+use crate::agent::host::AgentRuntimeServices;
 use codex_features::Feature;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::AgentPath;
+use codex_protocol::SessionId;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::models::AgentMessageInputContent;
@@ -71,10 +73,18 @@ impl Session {
     ) -> std::io::Result<()> {
         self.try_ensure_rollout_materialized(PersistContext::ThreadPreparation)
             .await?;
-        if let Some(recorded_through) = recorded_mail.filter(|sequence| *sequence > 0)
-            && self.multi_agent_version() == Some(MultiAgentVersion::V2)
-            && !self.get_config().await.multi_agent_v2.disable_native_tools
-        {
+        if let Some(recorded_through) = recorded_mail.filter(|sequence| *sequence > 0) {
+            let eligible = if self.get_config().await.multi_agent_v2.disable_native_tools {
+                // Hosted children share the root's session ID without native lineage.
+                matches!(&self.agent_runtime, AgentRuntimeServices::Host(_))
+                    && self.session_id() == SessionId::from(self.thread_id())
+                    && self.has_outstanding_durable_sleep()
+            } else {
+                self.multi_agent_version() == Some(MultiAgentVersion::V2)
+            };
+            if !eligible {
+                return Ok(());
+            }
             {
                 let mut state = self.state.lock().await;
                 if state

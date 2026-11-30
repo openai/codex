@@ -520,6 +520,7 @@ impl codex_extension_api::ThreadLifecycleContributor<codex_core::config::Config>
 enum MailDelivery {
     Native,
     Injected,
+    HostedInjected,
     Persisted,
 }
 
@@ -529,6 +530,7 @@ enum MailDelivery {
 #[test_case(true, None, None, false, MailDelivery::Native; "reloaded_unknown")]
 #[test_case(false, Some("automation"), Some("original-parent"), true, MailDelivery::Native; "settings_while_asleep")]
 #[test_case(false, Some("automation"), None, false, MailDelivery::Injected; "injected_live_root")]
+#[test_case(false, Some("automation"), None, false, MailDelivery::HostedInjected; "hosted_injected_live_root")]
 #[test_case(true, Some("automation"), Some("original-parent"), false, MailDelivery::Injected; "injected_reloaded_root")]
 #[test_case(true, Some("automation"), Some("original-parent"), false, MailDelivery::Persisted; "persisted_reloaded_root")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -554,15 +556,20 @@ async fn queue_only_agent_mail_wakes_sleeping_root_with_previous_turn_context(
     let mut extensions =
         codex_extension_api::ExtensionRegistryBuilder::<codex_core::config::Config>::new();
     extensions.thread_lifecycle_contributor(Arc::new(SleepingRootExtension));
+    let hosted = matches!(delivery, MailDelivery::HostedInjected);
+    if hosted {
+        extensions.thread_lifecycle_contributor(Arc::new(super::agent_control::HostRuntime));
+    }
     let mut builder = test_codex()
         .with_model("gpt-5.4")
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_config(move |config| {
-            if matches!(delivery, MailDelivery::Injected | MailDelivery::Persisted) {
+            if !matches!(delivery, MailDelivery::Native) {
+                config.multi_agent_v2.disable_native_tools = hosted;
                 config
                     .features
                     .enable(Feature::MultiAgentV2)
-                    .expect("enable native mail");
+                    .expect("enable multi-agent V2");
                 config
                     .features
                     .disable(Feature::WakeOnAgentMessages)
@@ -618,7 +625,7 @@ async fn queue_only_agent_mail_wakes_sleeping_root_with_previous_turn_context(
         )
         .await?;
     }
-    if matches!(delivery, MailDelivery::Injected | MailDelivery::Persisted) {
+    if !matches!(delivery, MailDelivery::Native) {
         let items = vec![
             InterAgentCommunication::new(
                 AgentPath::try_from("/root/worker").expect("worker path"),
@@ -630,7 +637,9 @@ async fn queue_only_agent_mail_wakes_sleeping_root_with_previous_turn_context(
             .to_model_input_item(),
         ];
         match delivery {
-            MailDelivery::Injected => test.codex.inject_response_items(items).await?,
+            MailDelivery::Injected | MailDelivery::HostedInjected => {
+                test.codex.inject_response_items(items).await?
+            }
             MailDelivery::Persisted => {
                 test.codex
                     .inject_response_items_with_retention(items)

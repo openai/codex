@@ -1313,8 +1313,8 @@ impl CodexThread {
         self.inject_response_items_with_retention(items).await
     }
 
-    /// Inject Responses items with persisted retention policies. Ordinary native-root
-    /// agent mail can wake through the mailbox scheduler after the durable checkpoint.
+    /// Inject Responses items with persisted retention policies. After the durable checkpoint,
+    /// plaintext mail can wake native roots and hosted roots parked in durable sleep.
     pub async fn inject_response_items_with_retention(
         &self,
         items: Vec<impl Into<InjectedResponseItem>>,
