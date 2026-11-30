@@ -1667,7 +1667,7 @@ impl Session {
     }
 
     pub(crate) fn subscribe_elicitation_pause_state(&self) -> watch::Receiver<bool> {
-        self.services.elicitations.subscribe()
+        self.services.elicitations.tool_results.subscribe()
     }
 
     pub(crate) fn mark_interrupted(&self) {
@@ -3470,7 +3470,13 @@ impl Session {
     ) -> ReviewDecision {
         let (network_approval_context, turn_binding) = network_approval.unzip();
         let user_wait_owner = self.user_wait_timing_owner(turn_context, timing_call_id);
-        let _elicitation = self.services.elicitations.register();
+        let elicitations = &self.services.elicitations;
+        let _delivery = elicitations.tool_results.register();
+        let pause_timeouts = || elicitations.command_timeouts.register();
+        // An approval for a running process (e.g. network access) can block it
+        // throughout the request. A proposed command only needs the prompt's pause.
+        let proposing_command = command_approval.is_some();
+        let _execution_pause = (!proposing_command).then(pause_timeouts);
         //  command-level approvals use `call_id`.
         // `approval_id` identifies subcommand callbacks and stdin writes.
         let effective_approval_id = approval_id.clone().unwrap_or_else(|| call_id.clone());
@@ -3536,7 +3542,7 @@ impl Session {
             .as_deref_mut()
             .map(std::mem::take)
             .unwrap_or_default();
-        let serving_turn = if command_approval.is_some() && request.starts_command() {
+        let serving_turn = if proposing_command && request.starts_command() {
             let Some(state) = self
                 .active_turn
                 .lock()
@@ -3589,6 +3595,7 @@ impl Session {
                             turn_id: turn_context.sub_id.clone(),
                             command,
                         },
+                        proposing_command.then(pause_timeouts),
                     );
                     let prompt = ts.track_prompt(
                         request
@@ -3651,6 +3658,7 @@ impl Session {
                             turn_id: turn_context.sub_id.clone(),
                             command: Default::default(),
                         },
+                        /*timeout_pause*/ None,
                     )
                 }
                 None => None,

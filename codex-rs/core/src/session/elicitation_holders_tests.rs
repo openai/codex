@@ -16,6 +16,7 @@ use codex_protocol::request_permissions::RequestPermissionProfile;
 use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_protocol::request_user_input::RequestUserInputArgs;
 use codex_protocol::request_user_input::RequestUserInputResponse;
+use futures::FutureExt;
 use pretty_assertions::assert_eq;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -78,11 +79,12 @@ async fn command_approval_holds_an_elicitation_until_response(capture: bool, pro
     let (session, mut turn_context, events) = make_session_and_context_with_rx().await;
     let (timing, timing_start) = start_timing(&mut turn_context, capture);
     *session.active_turn.lock().await = Some(ActiveTurn::default());
-    let mut pause_state = session.subscribe_elicitation_pause_state();
+    let pause_state = session.subscribe_elicitation_pause_state();
+    let timeout_pause = session.services.elicitations.command_timeouts.subscribe();
     #[allow(deprecated)]
     let cwd = turn_context.cwd.clone();
 
-    let request = tokio::spawn({
+    let mut request = Box::pin({
         let prompt_id = prompt_id.to_owned();
         let session = session.clone();
         let turn_context = turn_context.clone();
@@ -113,11 +115,20 @@ async fn command_approval_holds_an_elicitation_until_response(capture: bool, pro
         }
     });
 
+    {
+        // Stop setup before it can register a prompt.
+        let _turn = session.active_turn.lock().await;
+        assert!(request.as_mut().now_or_never().is_none());
+        assert!(*pause_state.borrow());
+        assert!(!*timeout_pause.borrow());
+    }
+    let request = tokio::spawn(request);
     let start = events.recv().await.expect("command start");
     assert!(matches!(start.msg, EventMsg::ItemStarted(_)));
     let event = events.recv().await.expect("approval event");
     assert!(matches!(event.msg, EventMsg::ExecApprovalRequest(_)));
-    wait_until_held(&mut pause_state).await;
+    assert!(*pause_state.borrow());
+    assert!(*timeout_pause.borrow());
     session
         .notify_approval(prompt_id, ReviewDecision::Approved)
         .await;
@@ -125,7 +136,8 @@ async fn command_approval_holds_an_elicitation_until_response(capture: bool, pro
         request.await.expect("approval task"),
         ReviewDecision::Approved
     );
-    wait_until_released(&mut pause_state).await;
+    assert!(!*pause_state.borrow());
+    assert!(!*timeout_pause.borrow());
     assert_user_wait(&timing, timing_start, capture);
 
     let EventMsg::ItemCompleted(event) = events.recv().await.expect("command completion").msg

@@ -1,4 +1,4 @@
-//! Exercises interruption while a one-shot command's completion is waiting to reach history.
+//! Exercises interruption and sibling timeouts while a command completion is waiting to reach history.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,8 +36,10 @@ use codex_protocol::user_input::UserInput;
 use codex_rollout::RolloutRecorder;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
+use core_test_support::test_codex::TestCodexHarness;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
+use core_test_support::wait_for_event_match;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use tokio::sync::Notify;
@@ -470,5 +472,125 @@ async fn shutdown_during_launch_failure_preserves_the_failed_command() -> Result
         "session closed while failure publication was paused"
     );
     request.single_request();
+    Ok(())
+}
+
+#[test_case::test_case("exec sleep 60", 500, 124; "running shell times out")]
+#[test_case::test_case("exit 0", 30_000, 0; "exited shell retains terminal control")]
+#[tokio::test]
+async fn sibling_finishes_while_a_decline_is_being_recorded(
+    command: &str,
+    timeout_ms: u64,
+    expected_exit: i32,
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    core_test_support::skip_if_target_windows!(Ok(()), "runs a POSIX sleep command");
+
+    let gate = Arc::new(PauseCommandCompletion::default());
+    let mut extensions = ExtensionRegistryBuilder::<Config>::new();
+    extensions.turn_lifecycle_contributor(gate.clone());
+    let builder = test_codex()
+        .with_extensions(Arc::new(extensions.build()))
+        .with_cloud_config_bundle(
+            CloudConfigBundleFixture::loader_with_enterprise_requirement(
+                r#"
+[features]
+unified_exec = false
+shell_tool = true
+[[rules.prefix_rules]]
+pattern = [{ token = "echo" }]
+decision = "prompt"
+"#,
+            ),
+        )
+        .with_config(|config| {
+            config.approvals_reviewer = ApprovalsReviewer::User;
+            config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
+            config
+                .permissions
+                .set_permission_profile(PermissionProfile::Disabled)
+                .expect("disable sandboxing");
+        });
+    let harness = TestCodexHarness::with_auto_env_builder(builder).await?;
+    let codex = &harness.test().codex;
+    let requests = responses::mount_sse_sequence(
+        harness.server(),
+        vec![
+            responses::sse(vec![
+                responses::ev_exec_command_call_with_args(CALL_ID, &json!({"cmd": "echo pending"})),
+                responses::ev_exec_command_call_with_args(
+                    "sibling",
+                    &json!({
+                        "cmd": format!("while [ ! -f go ]; do sleep 0.01; done; {command}"),
+                        "timeout_ms": timeout_ms,
+                        "login": false
+                    }),
+                ),
+                responses::ev_completed("parallel"),
+            ]),
+            responses::sse(vec![responses::ev_completed("done")]),
+        ],
+    )
+    .await;
+
+    // Keep the sibling from timing out before the decline reaches the gate.
+    codex.increment_out_of_band_elicitation_count().await?;
+    codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "run the commands".into(),
+            text_elements: Vec::new(),
+        }]))
+        .await?;
+    let decision = wait_for_event_match(codex, |event| match event {
+        EventMsg::ExecApprovalRequest(prompt) if prompt.call_id == CALL_ID => {
+            Some(Op::ExecApproval {
+                id: prompt.effective_approval_id(),
+                turn_id: Some(prompt.turn_id.clone()),
+                decision: ReviewDecision::denied("declined"),
+            })
+        }
+        _ => None,
+    })
+    .await;
+    codex.submit(decision).await?;
+    gate.entered.notified().await;
+
+    let wait_for_terminals = async |count| {
+        timeout(Duration::from_secs(10), async {
+            loop {
+                let terminals = codex.list_background_terminals().await;
+                if terminals.len() == count {
+                    break terminals;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+    };
+    // Let the shell proceed once it has a terminal ID.
+    let terminal = wait_for_terminals(1)
+        .await?
+        .pop()
+        .context("expected the sibling's terminal")?;
+    harness.write_file("go", "").await?;
+    codex.decrement_out_of_band_elicitation_count().await?;
+
+    // Keep the ID addressable until the collector delivers its result.
+    wait_for_terminals(0).await?;
+    assert!(
+        codex
+            .terminate_background_terminal(terminal.process_id.parse()?)
+            .await
+    );
+    gate.release.notify_one();
+
+    wait_for_event(codex, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+    let output = requests.requests()[1]
+        .function_call_output_text("sibling")
+        .context("sibling command output")?;
+    assert!(
+        output.contains(&format!("Process exited with code {expected_exit}\n")),
+        "{output}"
+    );
     Ok(())
 }

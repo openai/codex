@@ -21,6 +21,7 @@ use tokio::sync::oneshot;
 
 use super::TurnTokenUsage;
 use crate::agent::types::AgentExecutionGuard;
+use crate::elicitation::PauseGuard;
 use crate::session::PendingUserInput;
 use crate::session::SamplingInterrupt;
 use crate::session::TurnInputQueue;
@@ -159,7 +160,12 @@ pub(crate) struct PendingRequestPermissions {
     pub(crate) turn_context: Arc<TurnContext>,
 }
 
-type PendingApprovals = SyncMutex<HashMap<String, PendingApproval>>;
+struct RegisteredApproval {
+    approval: PendingApproval,
+    _timeout_pause: Option<PauseGuard>,
+}
+
+type PendingApprovals = SyncMutex<HashMap<String, RegisteredApproval>>;
 
 /// Remove the pending approval from its original registry if the caller goes away.
 pub(crate) struct ApprovalPrompt<'a> {
@@ -178,7 +184,7 @@ impl Drop for ApprovalPrompt<'_> {
             // A retry can already have a live waiter under the same command ID.
             if approvals
                 .get(self.approval_id)
-                .is_some_and(|pending| pending.sender.is_closed())
+                .is_some_and(|entry| entry.approval.sender.is_closed())
             {
                 approvals.remove(self.approval_id);
             }
@@ -216,12 +222,20 @@ impl TurnState {
     pub(crate) fn insert_pending_approval(
         &mut self,
         key: String,
-        pending: PendingApproval,
+        approval: PendingApproval,
+        timeout_pause: Option<PauseGuard>,
     ) -> Option<PendingApproval> {
         self.pending_approvals
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, pending)
+            .insert(
+                key,
+                RegisteredApproval {
+                    approval,
+                    _timeout_pause: timeout_pause,
+                },
+            )
+            .map(|entry| entry.approval)
     }
 
     pub(crate) fn remove_pending_approval(
@@ -234,11 +248,11 @@ impl TurnState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if let Some(expected) = expected_turn_id
-            && approvals.get(key)?.turn_id != expected
+            && approvals.get(key)?.approval.turn_id != expected
         {
             return None;
         }
-        approvals.remove(key)
+        approvals.remove(key).map(|entry| entry.approval)
     }
 
     pub(crate) fn clear_pending_waiters(&mut self) {

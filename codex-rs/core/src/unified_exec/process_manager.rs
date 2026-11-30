@@ -701,21 +701,36 @@ impl UnifiedExecProcessManager {
         let deadline = start
             .checked_add(wait)
             .ok_or_else(|| UnifiedExecError::process_failed("timeout_ms is too large".into()))?;
-        let collected_output = Self::collect_output_until_deadline(
+        let elicitations = &context.session.services.elicitations;
+        let collect = Self::collect_output_until_deadline(
             process.output_handles(),
-            (!attribution_interrupted).then(|| context.session.subscribe_elicitation_pause_state()),
+            (!attribution_interrupted).then(|| elicitations.tool_results.subscribe()),
             deadline,
-        )
-        .await;
-        if let Some(completion) = completion.as_mut()
-            && !process.has_exited()
-        {
-            completion.timed_out = true;
-            process.mark_timed_out();
-            if let Err(err) = process.terminate_confirmed().await {
-                process.fail_and_terminate(err.to_string());
+        );
+        let collected_output = if let Some(completion) = completion.as_mut() {
+            // Keep the collector and terminal registered while result delivery is
+            // paused. A live one-shot still has its own execution deadline.
+            let pause = elicitations.command_timeouts.subscribe();
+            tokio::pin!(collect);
+            let output = tokio::select! {
+                biased;
+                output = &mut collect => Some(output),
+                true = Self::running_at_deadline(&process, pause, deadline) => None,
+            };
+            if !process.has_exited() {
+                completion.timed_out = true;
+                process.mark_timed_out();
+                if let Err(err) = process.terminate_confirmed().await {
+                    process.fail_and_terminate(err.to_string());
+                }
             }
-        }
+            match output {
+                Some(output) => output,
+                None => collect.await,
+            }
+        } else {
+            collect.await
+        };
         let wall_time = Instant::now().saturating_duration_since(start);
 
         let original_token_count = usize::try_from(approx_tokens_from_byte_count(
@@ -1638,12 +1653,13 @@ impl UnifiedExecProcessManager {
         let mut collected = HeadTailBuffer::default();
         let mut post_exit_deadline: Option<Instant> = None;
         let stop_reason = loop {
-            Self::extend_deadlines_while_paused(
-                &mut pause_state,
-                &mut deadline,
-                &mut post_exit_deadline,
-            )
-            .await;
+            if let Some(receiver) = pause_state.as_mut() {
+                let paused_for = Self::wait_while_paused(receiver).await;
+                deadline += paused_for;
+                if let Some(post_exit) = post_exit_deadline.as_mut() {
+                    *post_exit += paused_for;
+                }
+            }
             // Subscribe before draining. If closure races the drain, wake and
             // drain again so the last chunk cannot land between an empty read and exit.
             let notified = output_notify.notified();
@@ -1707,30 +1723,31 @@ impl UnifiedExecProcessManager {
         collected
     }
 
-    async fn extend_deadlines_while_paused(
-        pause_state: &mut Option<watch::Receiver<bool>>,
-        deadline: &mut Instant,
-        post_exit_deadline: &mut Option<Instant>,
-    ) {
-        let Some(receiver) = pause_state.as_mut() else {
-            return;
-        };
-        if !*receiver.borrow() {
-            return;
-        }
-
-        let paused_at = Instant::now();
-        while *receiver.borrow() {
-            if receiver.changed().await.is_err() {
-                break;
+    async fn running_at_deadline(
+        process: &UnifiedExecProcess,
+        mut pause: watch::Receiver<bool>,
+        mut deadline: Instant,
+    ) -> bool {
+        loop {
+            deadline += Self::wait_while_paused(&mut pause).await;
+            tokio::select! {
+                biased;
+                _ = pause.changed() => {}
+                _ = tokio::time::sleep_until(deadline) => break,
             }
         }
+        // A remote leader can report exit before its output finishes replaying.
+        // The collector's own deadline bounds that drain.
+        !process.has_exited() && !process.exit_reported()
+    }
 
-        let paused_for = paused_at.elapsed();
-        *deadline += paused_for;
-        if let Some(post_exit_deadline) = post_exit_deadline.as_mut() {
-            *post_exit_deadline += paused_for;
+    async fn wait_while_paused(receiver: &mut watch::Receiver<bool>) -> Duration {
+        if !*receiver.borrow_and_update() {
+            return Duration::ZERO;
         }
+        let paused_at = Instant::now();
+        let _ = receiver.wait_for(|paused| !*paused).await;
+        paused_at.elapsed()
     }
 
     async fn wait_for_pause_change(pause_state: Option<&watch::Receiver<bool>>) {

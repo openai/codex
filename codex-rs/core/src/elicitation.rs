@@ -3,13 +3,44 @@ use std::sync::Mutex;
 
 use tokio::sync::watch;
 
-/// Coordinates user elicitations that pause tool-result delivery for a session.
-///
-/// Registrations are counted so concurrent elicitations keep the session paused until all of them
-/// finish. Consumers can subscribe to pause timeout progress or wait before returning an already
-/// captured result.
+/// Most elicitations pause both result delivery and command timeouts. A command
+/// proposal holds delivery through setup and resolution. Its prompt pauses
+/// one-shot runtime limits while awaiting a decision.
 #[derive(Clone)]
 pub(crate) struct ElicitationService {
+    pub(crate) tool_results: Pause,
+    pub(crate) command_timeouts: Pause,
+}
+
+pub(crate) struct ElicitationRegistration {
+    _command_timeouts: PauseGuard,
+    _tool_results: PauseGuard,
+}
+
+impl ElicitationService {
+    pub(crate) fn new() -> Self {
+        Self {
+            tool_results: Pause::new(),
+            command_timeouts: Pause::new(),
+        }
+    }
+
+    pub(crate) fn register(&self) -> ElicitationRegistration {
+        ElicitationRegistration {
+            _tool_results: self.tool_results.register(),
+            _command_timeouts: self.command_timeouts.register(),
+        }
+    }
+
+    pub(crate) async fn wait_until_clear(&self) {
+        let mut paused = self.tool_results.subscribe();
+        let _ = paused.wait_for(|paused| !*paused).await;
+    }
+}
+
+/// Notifies subscribers only when the first registration arrives or the last one drops.
+#[derive(Clone)]
+pub(crate) struct Pause {
     inner: Arc<Inner>,
 }
 
@@ -23,12 +54,12 @@ struct State {
     outstanding: i64,
 }
 
-pub(crate) struct ElicitationRegistration {
-    service: ElicitationService,
+pub(crate) struct PauseGuard {
+    service: Pause,
 }
 
-impl ElicitationService {
-    pub(crate) fn new() -> Self {
+impl Pause {
+    fn new() -> Self {
         let (paused, _paused_rx) = watch::channel(false);
         Self {
             inner: Arc::new(Inner {
@@ -38,9 +69,9 @@ impl ElicitationService {
         }
     }
 
-    pub(crate) fn register(&self) -> ElicitationRegistration {
+    pub(crate) fn register(&self) -> PauseGuard {
         self.increment();
-        ElicitationRegistration {
+        PauseGuard {
             service: self.clone(),
         }
     }
@@ -67,11 +98,6 @@ impl ElicitationService {
         self.inner.paused.subscribe()
     }
 
-    pub(crate) async fn wait_until_clear(&self) {
-        let mut paused = self.subscribe();
-        let _ = paused.wait_for(|paused| !*paused).await;
-    }
-
     fn decrement(&self) {
         let mut state = self
             .inner
@@ -89,7 +115,7 @@ impl ElicitationService {
     }
 }
 
-impl Drop for ElicitationRegistration {
+impl Drop for PauseGuard {
     fn drop(&mut self) {
         self.service.decrement();
     }
