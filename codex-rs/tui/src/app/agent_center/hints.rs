@@ -152,6 +152,13 @@ impl AgentsOverviewView {
         let state = self.state();
         let mut hints = Vec::new();
         let help = state.help_top.is_some();
+        let hidden = !help && state.selection_offscreen;
+        if hidden
+            && let Some(hint) = self.center_list_hint(ListAction::Accept)
+            && self.editing_allows_hint(&state, hint)
+        {
+            hints.push((hint.display_label(), "show selection".into()));
+        }
         if !help
             && !state.editing_metadata()
             && ![KeyModifiers::NONE, KeyModifiers::SHIFT]
@@ -200,7 +207,7 @@ impl AgentsOverviewView {
                 hints.push((navigation, if help { "scroll" } else { "move" }.into()));
             }
         }
-        if help {
+        if help || hidden {
             return hints;
         }
         if let Some(hint) = self

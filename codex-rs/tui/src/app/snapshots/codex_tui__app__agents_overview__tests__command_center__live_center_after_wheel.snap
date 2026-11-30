@@ -1,0 +1,24 @@
+---
+source: tui/src/app/agent_center_tests.rs
+expression: "format!(\"{next_page}\\n\\n{short_page}\")"
+---
+  Agent command center  Group: Project  g
+   All 5   Needs you 0   Working 0           ›
+  ────────────────────────────────────────────
+  ↑   Tasks
+    ○ Paging task 01
+      Ready
+    ○ Paging task 02
+      Ready
+  ↓
+  enter show selection · ? help · ↑/↓ move
+
+  Agent command center  Group: Project  g
+   All 5   Needs you 0   Working 0           ›
+  ────────────────────────────────────────────
+  ↑   Tasks
+    ○ Paging task 02
+      Ready
+    ○ Paging task 03
+  ↓
+  enter show selection · ? help · ↑/↓ move

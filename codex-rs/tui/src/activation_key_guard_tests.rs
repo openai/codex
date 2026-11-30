@@ -12,6 +12,26 @@ fn suppresses_activation_until_release_and_bounds_legacy_presses() {
     assert!(guard.consume_at(key, KeyEventKind::Release, start));
     assert!(!guard.consume_at(key, KeyEventKind::Press, start));
 
+    // At the longest ordinary keyboard delay the first repeat arrives just after a second.
+    let repeat = start + Duration::from_millis(1_050);
+    for ignore_paired_release in [false, true] {
+        let mut guard = ActivationKeyGuard {
+            ignore_paired_release,
+            ..ActivationKeyGuard::for_task_action(key, start)
+        };
+        assert!(guard.consume_at(key, KeyEventKind::Press, repeat));
+        assert!(guard.consume_at(key, KeyEventKind::Release, repeat));
+        assert_eq!(
+            guard.consume_at(key, KeyEventKind::Press, repeat),
+            ignore_paired_release
+        );
+        assert!(!guard.consume_at(
+            key,
+            KeyEventKind::Press,
+            repeat + Duration::from_millis(1_001)
+        ));
+    }
+
     let mut guard = ActivationKeyGuard::new_at(key, start, /*reported_repeats_only*/ false);
     for elapsed in [900, 1_300] {
         assert!(guard.consume_at(

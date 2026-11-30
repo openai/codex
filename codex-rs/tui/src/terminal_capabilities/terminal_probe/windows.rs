@@ -1,4 +1,4 @@
-//! Probe visible Windows terminal colors without consuming startup typeahead.
+//! Inspect Windows console input and probe visible colors without consuming startup typeahead.
 
 use super::DefaultColors;
 use super::windows_replay::terminal_color_response_ranges;
@@ -19,6 +19,7 @@ use windows_sys::Win32::System::Console::GetNumberOfConsoleInputEvents;
 use windows_sys::Win32::System::Console::GetStdHandle;
 use windows_sys::Win32::System::Console::INPUT_RECORD;
 use windows_sys::Win32::System::Console::KEY_EVENT;
+use windows_sys::Win32::System::Console::PeekConsoleInputW;
 use windows_sys::Win32::System::Console::ReadConsoleInputW;
 use windows_sys::Win32::System::Console::STD_INPUT_HANDLE;
 use windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE;
@@ -28,6 +29,20 @@ use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
 
 const MAX_WINDOWS_PROBE_RECORDS: usize = 64 * 1_024;
 const WINDOWS_PROBE_READ_RECORDS: usize = 64;
+
+/// Peek at the console queue. If the peek fails, keep the held-key guard active.
+pub(crate) fn release_may_be_queued(input: HANDLE) -> bool {
+    let mut record = INPUT_RECORD::default();
+    let mut count = 0;
+    // SAFETY: Both output pointers have space for the single requested record and count.
+    if unsafe { PeekConsoleInputW(input, &mut record, 1, &mut count) } == 0 {
+        return true;
+    }
+    // SAFETY: EventType identifies the active member of the returned record.
+    count == 1
+        && record.EventType == KEY_EVENT as u16
+        && unsafe { record.Event.KeyEvent.bKeyDown == 0 }
+}
 
 /// Prefer OSC colors; use native colors only when the renderer shares the console palette.
 ///

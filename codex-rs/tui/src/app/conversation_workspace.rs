@@ -4,12 +4,14 @@
 use super::App;
 use super::agents_overview_view::AgentsOverviewView;
 use super::sidebar::PaneFocus;
+use crate::activation_key_guard::ActivationKeyGuard;
 use crate::activation_key_guard::ActivationKeySuppression;
 use crate::app_event::AppEvent;
 use crate::app_event::ExitMode;
 use crate::app_server_session::AppServerSession;
 use crate::bottom_pane::BottomPaneView;
 use crate::bottom_pane::CancellationEvent;
+use crate::chatwidget::ChatWidget;
 use crate::key_hint::KeyBinding;
 use crate::key_hint::KeyBindingListExt;
 use crate::render::renderable::Renderable;
@@ -25,6 +27,20 @@ use crossterm::event::MouseEventKind;
 use ratatui::layout::Constraint;
 use ratatui::layout::Layout;
 use ratatui::layout::Rect;
+
+pub(super) fn dispatch_docked_key(
+    view: &mut AgentsOverviewView,
+    widget: &mut ChatWidget,
+    key: KeyEvent,
+    activation: Option<KeyBinding>,
+) {
+    view.handle_task_key(key, || {
+        widget.set_view_transition_key_guard(ActivationKeyGuard::for_task_action(
+            activation.unwrap_or_else(|| KeyBinding::from_event(key)),
+            Instant::now(),
+        ));
+    });
+}
 
 const CENTER_WIDTH: u16 = 36;
 // One column for the divider and one for padding before the conversation.
@@ -55,6 +71,9 @@ impl Workspace {
 
     pub(super) fn focus_center(&mut self) {
         self.focus = Some(Pane::Center);
+        if let Some(view) = &self.view {
+            view.follow_keyboard_selection();
+        }
     }
 
     pub(super) fn replace_view(&mut self, mut view: AgentsOverviewView) {
@@ -185,7 +204,7 @@ impl App {
             .view
             .as_ref()
             .is_some_and(|view| !view.owns_nested_input())
-            && !self.agents_overview_binding_matches(key)
+            && !self.keymap.agents_binding_matches(key)
         {
             let bindings = &self.keymap.app;
             let main = bindings.focus_main_composer.is_pressed(key);
@@ -234,6 +253,7 @@ impl App {
                         .send(AppEvent::Exit(ExitMode::ShutdownFirst));
                 }
             } else {
+                let activation = self.routed_key_activation;
                 // The destination widget inherits this guard, including during a slow resume.
                 if self.keymap.list.action_for(key) == Some(crate::keymap::ListAction::Accept) {
                     let activation = self
@@ -246,7 +266,7 @@ impl App {
                         crate::activation_key_guard::ActivationKeySuppression::ReportedRepeats,
                     );
                 }
-                view.handle_key_event(key);
+                dispatch_docked_key(view, &mut self.chat_widget, key, activation);
             }
             if view.is_complete() {
                 self.agents_overview.workspace.focus = None;

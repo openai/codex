@@ -81,7 +81,12 @@ async fn run_lifecycle_modal<T>(
                         if let Some(key) = app.route_key_chord_event(tui, key) {
                             if dock_owns_input {
                                 if let Some(view) = &mut app.agents_overview.workspace.view {
-                                    view.handle_key_event(key);
+                                    super::conversation_workspace::dispatch_docked_key(
+                                        view,
+                                        &mut app.chat_widget,
+                                        key,
+                                        app.routed_key_activation,
+                                    );
                                 }
                             } else {
                                 app.chat_widget.handle_key_event_with_activation_key(key, app.routed_key_activation);

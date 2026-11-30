@@ -42,7 +42,19 @@ pub(super) fn visible_page(
         .position(|row| row.selection_index() == Some(selected_index))
         .unwrap_or_default();
     let height = usize::from(state.scroll_area.height).max(1);
-    let mut start = state.scroll.min(entries.len().saturating_sub(height));
+    let limit = entries.len().saturating_sub(height);
+    let mut start = state.scroll.min(limit);
+    if state.wheel_scrolled {
+        // Start a wheel page at a heading or title. A detail needs its title above it.
+        while matches!(
+            entries.get(start),
+            Some(TaskListRow::Context(_) | TaskListRow::Gap)
+        ) {
+            start += 1;
+        }
+        state.scroll = start.min(limit);
+        return (selected, start..(start + height).min(entries.len()));
+    }
     if selected <= start {
         start = selected;
         if height > 1 && selected > 0 && matches!(entries[selected - 1], TaskListRow::Group(_)) {
@@ -61,6 +73,15 @@ impl AgentsOverviewView {
         indices: &[usize],
         state: &AgentsOverviewViewState,
     ) -> Vec<TaskListRow> {
+        let mut rows = self.grouped_rows(indices, state);
+        // A heading or separator would occupy the only line and hide the task.
+        if state.scroll_area.height == 1 {
+            rows.retain(|row| !matches!(row, TaskListRow::Group(_) | TaskListRow::Gap));
+        }
+        rows
+    }
+
+    fn grouped_rows(&self, indices: &[usize], state: &AgentsOverviewViewState) -> Vec<TaskListRow> {
         let mut entries = Vec::new();
         let mut previous = None;
         for index in indices.iter().copied() {
@@ -104,7 +125,7 @@ impl AgentsOverviewView {
             return;
         }
         let indices = self.selectable_indices();
-        let entries = self.center_rows(&indices, &self.state());
+        let entries = self.grouped_rows(&indices, &self.state());
         let mut sections = Vec::new();
         let mut current = None;
         for row in entries {
@@ -132,26 +153,49 @@ impl AgentsOverviewView {
         }
     }
 
+    pub(in crate::app) fn follow_keyboard_selection(&self) {
+        self.state().wheel_scrolled = false;
+    }
+
     pub(in crate::app) fn scroll_mouse(&self, event: MouseEvent) -> bool {
         let mut state = self.state();
-        let Some(top) = state.help_top else {
-            return false;
-        };
         let Some(rows) = crate::bottom_pane::wheel_rows_in(event, state.scroll_area) else {
             return false;
         };
-        let height = state.scroll_area.height as isize;
-        let next = top
-            .saturating_add_signed(isize::from(rows).clamp(-height, height))
-            .min(state.scroll_limit);
-        state.help_top = Some(next);
-        next != top
+        if state.rename_target.is_some() || state.scroll_limit == 0 {
+            return false;
+        }
+        let top = state.help_top.unwrap_or(state.scroll);
+        let next = if state.help_top.is_none() && !state.short_page_starts.is_empty() {
+            let mut starts = state.short_page_starts.iter().copied();
+            if rows > 0 {
+                starts.find(|&start| start > top)
+            } else {
+                starts.rfind(|&start| start < top)
+            }
+            .unwrap_or(top)
+        } else {
+            let step = state.scroll_area.height as isize;
+            top.saturating_add_signed(isize::from(rows).clamp(-step, step))
+                .min(state.scroll_limit)
+        };
+        if next == top {
+            return false;
+        }
+        if state.help_top.is_some() {
+            state.help_top = Some(next);
+        } else {
+            state.wheel_scrolled = true;
+            state.scroll = next;
+        }
+        true
     }
 
     pub(super) fn select_filter(&mut self, filter: usize) {
         let mut state = self.state();
         state.status_filter = filter;
         state.scroll = 0;
+        state.wheel_scrolled = false;
         drop(state);
         self.reconcile_command_center_selection();
     }

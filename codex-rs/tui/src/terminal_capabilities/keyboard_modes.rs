@@ -79,6 +79,19 @@ fn parse_bool_env(value: Option<&str>) -> Option<bool> {
     }
 }
 
+/// Check immediately after a task activation press. With legacy VT input,
+/// ConPTY writes a down/up pair together for each repeated character.
+/// With Win32 input enabled, the physical release normally arrives later.
+/// A buffered tap can look like a pair, so keep the guard when ambiguous.
+pub(crate) fn activation_release_may_be_paired() -> bool {
+    #[cfg(windows)]
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        use std::os::windows::io::AsRawHandle;
+        return super::terminal_probe::release_may_be_queued(std::io::stdin().as_raw_handle());
+    }
+    false
+}
+
 pub(super) fn running_in_vscode_terminal() -> bool {
     detect_vscode_terminal() == VscodeDetection::VsCode
 }

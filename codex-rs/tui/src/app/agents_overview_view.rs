@@ -186,6 +186,9 @@ pub(super) struct AgentsOverviewViewState {
     scroll: usize,
     scroll_area: Rect,
     scroll_limit: usize,
+    short_page_starts: Vec<usize>,
+    wheel_scrolled: bool,
+    selection_offscreen: bool,
     list_width: u16,
     status_filter: usize,
     help_top: Option<usize>,
@@ -391,7 +394,9 @@ impl AgentsOverviewView {
             && self.visible_indices().contains(&index)
         {
             self.selected = index;
-            self.state().show_more_selected = false;
+            let mut state = self.state();
+            state.wheel_scrolled = false;
+            state.show_more_selected = false;
         }
     }
 
@@ -534,6 +539,7 @@ impl AgentsOverviewView {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let searching = state.searching;
         if searching {
+            state.wheel_scrolled = false;
             edit(&mut state.search);
             state.restart_history_search();
         }
@@ -726,6 +732,7 @@ impl BottomPaneView for AgentsOverviewView {
     fn on_ctrl_c(&mut self) -> CancellationEvent {
         let mut state = self.state();
         if state.editing_metadata() {
+            state.wheel_scrolled = false;
             let restore = state.searching.then_some(state.browse_selection);
             state.history = None;
             state.searching = false;
@@ -763,7 +770,13 @@ impl BottomPaneView for AgentsOverviewView {
         false
     }
 
-    fn handle_key_event(&mut self, mut key: KeyEvent) {
+    fn handle_key_event(&mut self, key: KeyEvent) {
+        self.handle_task_key(key, || {});
+    }
+}
+
+impl AgentsOverviewView {
+    pub(super) fn handle_task_key(&mut self, mut key: KeyEvent, on_reveal: impl FnOnce()) {
         // Terminals encode Shift-Tab as either BackTab or Tab with the shift modifier.
         if key.code == KeyCode::BackTab {
             key.code = KeyCode::Tab;
@@ -772,6 +785,7 @@ impl BottomPaneView for AgentsOverviewView {
         if key.kind == crossterm::event::KeyEventKind::Release {
             return;
         }
+        self.follow_keyboard_selection();
         if self.rename_key(key) || self.command_center_key(key) {
             return;
         }
@@ -819,10 +833,19 @@ impl BottomPaneView for AgentsOverviewView {
             return;
         }
 
-        if self.state().task_actions_blocked()
-            && self.keymap.action_for(key) != Some(ListAction::Cancel)
+        // A task shortcut after wheeling the highlight out of sight first reveals
+        // its target. Movement still follows the keyboard selection.
+        let hidden = self.state().selection_offscreen
+            && !self.agents_keymap.resume.is_pressed(key)
+            && !self.agents_keymap.toggle_grouping.is_pressed(key);
+        let list_action = self
+            .keymap
+            .action_for(key)
+            .filter(|_| !hidden || !self.editor_keymap.agents_binding_matches(key));
+        if (hidden || self.state().task_actions_blocked())
+            && list_action != Some(ListAction::Cancel)
         {
-            match self.keymap.action_for(key) {
+            match list_action {
                 Some(ListAction::MoveUp) => self.move_selection(/*forward*/ false),
                 Some(ListAction::MoveDown) => self.move_selection(/*forward*/ true),
                 Some(action @ (ListAction::PageUp | ListAction::PageDown)) => {
@@ -831,6 +854,7 @@ impl BottomPaneView for AgentsOverviewView {
                 Some(action @ (ListAction::JumpTop | ListAction::JumpBottom)) => {
                     self.jump_selection(action)
                 }
+                _ if hidden => on_reveal(),
                 _ => {}
             }
             return;
@@ -942,7 +966,7 @@ impl BottomPaneView for AgentsOverviewView {
             return;
         }
 
-        if let Some(action) = self.keymap.action_for(key) {
+        if let Some(action) = list_action {
             if self.state().rename_target.is_some()
                 && matches!(action, ListAction::JumpTop | ListAction::JumpBottom)
             {

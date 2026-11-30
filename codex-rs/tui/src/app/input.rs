@@ -174,7 +174,7 @@ impl App {
         let was_pending = self.key_chord_matcher.is_pending();
         if !was_pending
             && self.workspace_center_owns_input()
-            && self.agents_overview_binding_matches(key_event)
+            && self.keymap.agents_binding_matches(key_event)
         {
             return Some(key_event);
         }
@@ -313,15 +313,6 @@ impl App {
         } else {
             contexts
         }
-    }
-
-    pub(super) fn agents_overview_binding_matches(&self, key: KeyEvent) -> bool {
-        keymap_action_ids()
-            .filter(|id| id.context == crate::keymap::KeymapContext::Agents)
-            .any(|id| {
-                bindings_for_action(&self.keymap, id.context.config_name(), id.action)
-                    .is_some_and(|bindings| bindings.is_pressed(key))
-            })
     }
 
     pub(super) fn active_keymap_contexts(&self) -> crate::keymap::KeymapContextSet {

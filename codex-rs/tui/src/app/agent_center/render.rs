@@ -156,7 +156,6 @@ impl Renderable for AgentsOverviewView {
             self.layout_center_help(layout.body, top)
                 .render(layout.body, buf);
         }
-        let footer_hints = self.center_footer_hints();
         let mut state = self.state();
         state.row_hits.clear();
         let header_active = self.hint_focus.is_active() && !help;
@@ -317,6 +316,14 @@ impl Renderable for AgentsOverviewView {
         } else {
             None
         };
+        drop(state);
+        if !help {
+            self.render_center_rows(
+                layout.list,
+                buf,
+                /*progress_in_footer*/ progress.is_some(),
+            );
+        }
         if let Some((label, started_at)) = progress {
             let glyph = self.dock_motion.as_ref().map_or("", |(motion, frames)| {
                 loading_glyph_with_delay(started_at, LOADING_FRAME_INTERVAL, *motion, frames)
@@ -334,13 +341,13 @@ impl Renderable for AgentsOverviewView {
         } else if let Some(notice) = notice.filter(|_| !help) {
             line(notice.dim(), footer, buf);
         } else {
-            let hints = footer_hints
+            let hints = self
+                .center_footer_hints()
                 .into_iter()
                 .map(|(key, label)| Hint::key(key, label));
             let row = self.hint_focus.render_row(hints, footer.width);
             line(row.line, footer, buf);
         }
-        drop(state);
         if help {
             return;
         }
@@ -351,11 +358,6 @@ impl Renderable for AgentsOverviewView {
                     .set_style(Style::default().dim());
             }
         }
-        self.render_center_rows(
-            layout.list,
-            buf,
-            /*progress_in_footer*/ progress.is_some(),
-        );
         if !layout.details.is_empty() {
             self.render_details(layout.details, buf);
         }

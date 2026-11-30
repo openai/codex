@@ -120,8 +120,15 @@ impl ChatWidget {
     /// Held keys belong to the terminal input stream across conversation switches.
     pub(crate) fn inherit_view_transition_key_guard(&mut self, previous: &mut Self) {
         if let Some(guard) = previous.bottom_pane.view_transition_key_guard.take() {
-            self.bottom_pane.view_transition_key_guard = Some(guard);
+            self.set_view_transition_key_guard(guard);
         }
+    }
+
+    pub(crate) fn set_view_transition_key_guard(
+        &mut self,
+        guard: crate::activation_key_guard::ActivationKeyGuard,
+    ) {
+        self.bottom_pane.view_transition_key_guard = Some(guard);
     }
 
     pub(crate) fn protect_modal_from_held_activation_key(&mut self, now: Instant) {
