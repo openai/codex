@@ -283,6 +283,15 @@ impl App {
                 {
                     view.click_row(point);
                 }
+            }
+            if pressed
+                || self
+                    .agents_overview
+                    .workspace
+                    .view
+                    .as_ref()
+                    .is_some_and(|view| view.scroll_mouse(mouse))
+            {
                 tui.frame_requester().schedule_frame();
             }
             return true;

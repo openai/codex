@@ -24,11 +24,14 @@ fn mouse_at(view: &mut AnalyticsView, kind: MouseEventKind, area: Rect) {
 async fn mouse_routing_keeps_clipped_tabs_and_refresh_targets_account_scoped() {
     let mut view = fixture::view(models::AccountKind::Consumer);
     screen(&mut view, /*width*/ 100, /*height*/ 24);
-    let (_, tab) = view
-        .tab_hits
-        .iter()
-        .find(|(section, _)| *section == Section::Plugins)
-        .unwrap();
+    let plugins = |view: &AnalyticsView| {
+        view.tab_hits
+            .iter()
+            .find(|(section, _)| *section == Section::Plugins)
+            .unwrap()
+            .1
+    };
+    let tab = plugins(&view);
     let mut tui = crate::tui::test_support::make_test_tui().unwrap();
     view.handle_event(
         &mut tui,
@@ -42,9 +45,13 @@ async fn mouse_routing_keeps_clipped_tabs_and_refresh_targets_account_scoped() {
     .unwrap();
     assert_eq!(view.section, Section::Plugins);
     screen(&mut view, /*width*/ 20, /*height*/ 12);
-    let (_, tab) = view.tab_hits[0];
+    let tab = plugins(&view);
     mouse_at(&mut view, MouseEventKind::Down(MouseButton::Left), tab);
     assert_eq!(view.section, Section::Plugins);
+    screen(&mut view, /*width*/ 20, /*height*/ 12);
+    let (_, chevron) = view.tab_hits[0];
+    mouse_at(&mut view, MouseEventKind::Down(MouseButton::Left), chevron);
+    assert_eq!(view.section, Section::Activity);
 
     screen(&mut view, /*width*/ 100, /*height*/ 24);
     let targets = view.control_hits.clone();

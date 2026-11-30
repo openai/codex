@@ -10,7 +10,7 @@ expression: "screen(&view, width, height)"
 
   Navigate                 Tasks                      View
   ↑      Up                n          New             tab/⇧tab  Filter
-  ↓      Down              w          New worktree    f3        Search
+  ↓      Down              w          New worktree    /         Search
   enter  Open              o          Resume          g         Group
   pgup   Page up           f          Fork
   pgdn   Page down         r          Rename

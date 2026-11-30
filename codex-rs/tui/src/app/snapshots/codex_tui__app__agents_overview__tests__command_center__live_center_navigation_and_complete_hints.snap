@@ -24,5 +24,5 @@ expression: "screen(&view, width, height)"
   f          Fork
   r          Rename
   x          Stop
-  … resize to see all
-  esc back
+  a          Archive
+  esc back · ↑/↓ scroll

@@ -5,7 +5,7 @@ use ratatui::layout::Position;
 use ratatui::layout::Rect;
 
 /// An unmodified wheel tick moves three rows within the painted region.
-pub(super) fn wheel_rows_in(event: MouseEvent, area: Rect) -> Option<i16> {
+pub(crate) fn wheel_rows_in(event: MouseEvent, area: Rect) -> Option<i16> {
     if !event.modifiers.is_empty() || !area.contains(Position::new(event.column, event.row)) {
         return None;
     }
@@ -13,6 +13,22 @@ pub(super) fn wheel_rows_in(event: MouseEvent, area: Rect) -> Option<i16> {
         MouseEventKind::ScrollUp => Some(-3),
         MouseEventKind::ScrollDown => Some(3),
         _ => None,
+    }
+}
+
+/// Navigate a text viewport with the configured list keys, stopping at either end.
+pub(crate) fn scroll_offset(top: usize, limit: usize, height: usize, action: ListAction) -> usize {
+    let top = top.min(limit);
+    match action {
+        ListAction::MoveUp => top.saturating_sub(1),
+        ListAction::MoveDown => (top + 1).min(limit),
+        ListAction::PageUp => top.saturating_sub(height),
+        ListAction::PageDown => (top + height).min(limit),
+        ListAction::JumpTop => 0,
+        ListAction::JumpBottom => limit,
+        ListAction::MoveLeft | ListAction::MoveRight | ListAction::Accept | ListAction::Cancel => {
+            top
+        }
     }
 }
 

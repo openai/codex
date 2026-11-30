@@ -9,7 +9,7 @@ expression: "screen(&view, 100, 24)"
 
   Navigate                 Tasks                      View
   k      Up                n          New             tab/⇧tab  Filter
-  j      Down              w          New worktree    f3        Search
+  j      Down              w          New worktree    /         Search
   enter  Open              o          Resume          g         Group
   pgdn   Page down         f          Fork
   ⇧j     Next group        z r        Rename

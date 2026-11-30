@@ -594,16 +594,7 @@ pub(crate) fn file_path_key_available(keymap: &RuntimeKeymap) -> bool {
 pub(crate) fn scroll_file_path(body: Rect, path: &str, top: usize, action: ListAction) -> usize {
     let (path_rows, height) = file_path_layout(body, path);
     let limit = path_rows.len().saturating_sub(height);
-    let top = top.min(limit);
-    match action {
-        ListAction::MoveUp => top.saturating_sub(1),
-        ListAction::MoveDown => (top + 1).min(limit),
-        ListAction::PageUp => top.saturating_sub(height),
-        ListAction::PageDown => (top + height).min(limit),
-        ListAction::JumpTop => 0,
-        ListAction::JumpBottom => limit,
-        _ => top,
-    }
+    crate::bottom_pane::scroll_offset(top, limit, height, action)
 }
 
 pub(crate) fn file_path_areas(area: Rect) -> [Rect; 2] {

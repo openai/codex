@@ -46,6 +46,7 @@ fn visible_suffix(input: &str, available: usize) -> &str {
 
 struct CenterLayout {
     header: Rect,
+    body: Rect,
     list: Rect,
     gap: Rect,
     details: Rect,
@@ -80,12 +81,23 @@ impl AgentsOverviewView {
         );
         CenterLayout {
             header,
+            body,
             list,
             gap,
             details,
             search,
             footer,
         }
+    }
+
+    pub(super) fn layout_center_help(&self, area: Rect, top: usize) -> Paragraph<'static> {
+        let lines = self.center_help_lines(area.width);
+        let mut state = self.state();
+        state.scroll_area = area;
+        state.scroll_limit = lines.len().saturating_sub(usize::from(area.height));
+        let top = top.min(state.scroll_limit);
+        state.help_top = Some(top);
+        Paragraph::new(lines).scroll((top as u16, 0))
     }
 }
 
@@ -133,10 +145,21 @@ impl Renderable for AgentsOverviewView {
         let layout = self.center_layout(area);
         let inset =
             |area: Rect| area.inner(Margin::new(/*horizontal*/ 2, /*vertical*/ 0));
+        let help_top = {
+            let mut state = self.state();
+            state.list_area = layout.list;
+            state.help_area = layout.body;
+            state.help_top
+        };
+        let help = help_top.is_some();
+        if let Some(top) = help_top {
+            self.layout_center_help(layout.body, top)
+                .render(layout.body, buf);
+        }
         let footer_hints = self.center_footer_hints();
         let mut state = self.state();
         state.row_hits.clear();
-        let header_active = self.hint_focus.is_active() && !state.help;
+        let header_active = self.hint_focus.is_active() && !help;
         let filter_keys = if header_active && !state.editing_metadata() {
             self.center_filter_hint()
         } else {
@@ -186,7 +209,6 @@ impl Renderable for AgentsOverviewView {
             inset(layout.header),
             buf,
         );
-        let history = state.history.as_ref();
         let labels = TASK_FILTERS
             .iter()
             .map(|(label, group)| {
@@ -209,14 +231,17 @@ impl Renderable for AgentsOverviewView {
             );
             tabs.width = tabs.width.saturating_sub(hint_width + 2);
         }
-        let targets = render_filled_tab_bar(
+        state.filter_hits = render_filled_tab_bar(
             &labels.iter().map(String::as_str).collect::<Vec<_>>(),
             state.status_filter,
             tabs,
             buf,
         );
         if self.dock_focused == Some(false)
-            && let Some((_, tab)) = targets.iter().find(|(id, _)| *id == state.status_filter)
+            && let Some((_, tab)) = state
+                .filter_hits
+                .iter()
+                .find(|(id, _)| *id == state.status_filter)
         {
             buf.set_style(*tab, crate::style::quiet_workspace_style());
         }
@@ -249,6 +274,7 @@ impl Renderable for AgentsOverviewView {
                 );
             }
         }
+        let history = state.history.as_ref();
         let notice = state
             .connection_notice
             .map(str::to_owned)
@@ -273,7 +299,7 @@ impl Renderable for AgentsOverviewView {
             })
             .or_else(|| state.server_version_notice.clone());
         let footer = inset(layout.footer);
-        let progress = if state.help || state.connection_notice.is_some() || footer.is_empty() {
+        let progress = if help || state.connection_notice.is_some() || footer.is_empty() {
             None
         } else if let Some(opening) = state.opening_task {
             Some(("Opening task…", opening.started_at))
@@ -305,7 +331,7 @@ impl Renderable for AgentsOverviewView {
                 footer,
                 buf,
             );
-        } else if let Some(notice) = notice.filter(|_| !state.help) {
+        } else if let Some(notice) = notice.filter(|_| !help) {
             line(notice.dim(), footer, buf);
         } else {
             let hints = footer_hints
@@ -314,22 +340,8 @@ impl Renderable for AgentsOverviewView {
             let row = self.hint_focus.render_row(hints, footer.width);
             line(row.line, footer, buf);
         }
-        let help = state.help;
         drop(state);
         if help {
-            let body = row(
-                area,
-                layout.header.height,
-                layout.footer.y - layout.header.bottom(),
-            );
-            Clear.render(inset(body), buf);
-            let body = inset(body);
-            let mut lines = self.center_help_lines(body.width);
-            if lines.len() > usize::from(body.height) {
-                lines.truncate(usize::from(body.height.saturating_sub(/*rhs*/ 1)));
-                lines.push("… resize to see all".dim().into());
-            }
-            Paragraph::new(lines).render(body, buf);
             return;
         }
         for y in layout.gap.y..layout.gap.bottom() {

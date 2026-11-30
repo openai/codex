@@ -35,16 +35,17 @@ fn columns(area: Rect, widths: Option<(u16, u16)>) -> (Rect, Rect, Rect) {
     (title, status, updated)
 }
 
+pub(super) struct TaskListLayout {
+    area: Rect,
+    padding: u16,
+    heading: &'static str,
+    indices: Vec<usize>,
+}
+
 impl AgentsOverviewView {
-    pub(super) fn render_center_rows(
-        &self,
-        area: Rect,
-        buf: &mut Buffer,
-        progress_in_footer: bool,
-    ) {
-        let row_width = area.width;
+    pub(super) fn layout_task_viewport(&self, area: Rect) -> TaskListLayout {
         let area = Rect {
-            width: row_width.saturating_sub(/*rhs*/ 1),
+            width: area.width.saturating_sub(/*rhs*/ 1),
             ..area
         };
         let indices = self.selectable_indices();
@@ -52,8 +53,33 @@ impl AgentsOverviewView {
         let padding = u16::from(area.height >= 3);
         state.list_width = area.width;
         let top_padding = padding;
+        let heading = "Tasks";
         let viewport = row(area, top_padding, area.height - top_padding - padding);
-        state.page_height = usize::from(viewport.height);
+        state.scroll_area = viewport;
+        state.scroll_limit = 0;
+        TaskListLayout {
+            area,
+            padding,
+            heading,
+            indices,
+        }
+    }
+
+    pub(super) fn render_center_rows(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+        progress_in_footer: bool,
+    ) {
+        let row_width = area.width;
+        let TaskListLayout {
+            area,
+            padding,
+            heading,
+            indices,
+        } = self.layout_task_viewport(area);
+        let mut state = self.state();
+        let viewport = state.scroll_area;
         let entries = self.center_rows(&indices, &state);
         if area.is_empty() {
             return;
@@ -122,7 +148,6 @@ impl AgentsOverviewView {
         });
         if padding > 0 && self.dock_focused.is_none() {
             let (title, status, updated) = columns(row(area, /*offset*/ 0, /*height*/ 1), widths);
-            let heading = "Tasks";
             line(heading.dim(), title, buf);
             line("Status".dim(), status, buf);
             Line::from(sort.label().dim())

@@ -126,31 +126,35 @@ impl AgentsOverviewView {
             return false;
         }
         let mut state = self.state();
-        if state.help && self.keymap.action_for(key) == Some(ListAction::Cancel) {
-            state.help = false;
-            return true;
-        }
-        if state.help {
-            if key.code == KeyCode::Char('?')
-                && key.kind == KeyEventKind::Press
-                && !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-            {
-                state.help = false;
+        let toggle_help = key.code == KeyCode::Char('?')
+            && key.kind == KeyEventKind::Press
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        if let Some(top) = state.help_top {
+            let action = self.keymap.action_for(key);
+            if toggle_help || action == Some(ListAction::Cancel) {
+                state.help_top = None;
+                let area = state.list_area;
+                drop(state);
+                self.layout_task_viewport(area);
+            } else if let Some(action) = action {
+                state.help_top = Some(crate::bottom_pane::scroll_offset(
+                    top,
+                    state.scroll_limit,
+                    usize::from(state.help_area.height),
+                    action,
+                ));
             }
             return true;
         }
         if self.center_shortcut_keys.is_pressed(key) {
             return false;
         }
-        if key.code == KeyCode::Char('?')
-            && key.kind == KeyEventKind::Press
-            && !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
-            state.help = !state.help;
+        if toggle_help {
+            let area = state.help_area;
+            drop(state);
+            self.layout_center_help(area, /*top*/ 0);
             return true;
         }
         if key.code == KeyCode::Tab
@@ -163,10 +167,9 @@ impl AgentsOverviewView {
             } else {
                 1
             };
-            state.status_filter = (state.status_filter + step) % TASK_FILTERS.len();
-            state.scroll = 0;
+            let filter = (state.status_filter + step) % TASK_FILTERS.len();
             drop(state);
-            self.reconcile_command_center_selection();
+            self.select_filter(filter);
             return true;
         }
         false

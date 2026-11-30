@@ -227,6 +227,8 @@ pub(crate) use picker_option::picker_option_row;
 pub(crate) mod popup_consts;
 mod scroll_state;
 pub(crate) use scroll_state::ScrollState;
+pub(crate) use scroll_state::scroll_offset;
+pub(crate) use scroll_state::wheel_rows_in;
 mod selection_popup_common;
 pub(crate) use selection_popup_common::RenderedRows;
 pub(crate) use selection_popup_common::menu_surface_padding_height;

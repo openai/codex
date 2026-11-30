@@ -2,6 +2,7 @@
 //! Navigation clamps at either end of the visible list.
 
 use super::*;
+use crossterm::event::MouseEvent;
 use ratatui::layout::Position;
 use std::ops::Range;
 
@@ -40,7 +41,7 @@ pub(super) fn visible_page(
         .iter()
         .position(|row| row.selection_index() == Some(selected_index))
         .unwrap_or_default();
-    let height = state.page_height.max(1);
+    let height = usize::from(state.scroll_area.height).max(1);
     let mut start = state.scroll.min(entries.len().saturating_sub(height));
     if selected <= start {
         start = selected;
@@ -75,7 +76,7 @@ impl AgentsOverviewView {
                 entries.push(TaskListRow::Group(index));
             }
             entries.push(TaskListRow::Task(index));
-            if state.list_width < STATUS_COLUMNS_MIN_WIDTH && state.page_height > 1 {
+            if state.list_width < STATUS_COLUMNS_MIN_WIDTH && state.scroll_area.height > 1 {
                 entries.push(TaskListRow::Context(index));
             }
             previous = Some(index);
@@ -131,13 +132,47 @@ impl AgentsOverviewView {
         }
     }
 
+    pub(in crate::app) fn scroll_mouse(&self, event: MouseEvent) -> bool {
+        let mut state = self.state();
+        let Some(top) = state.help_top else {
+            return false;
+        };
+        let Some(rows) = crate::bottom_pane::wheel_rows_in(event, state.scroll_area) else {
+            return false;
+        };
+        let height = state.scroll_area.height as isize;
+        let next = top
+            .saturating_add_signed(isize::from(rows).clamp(-height, height))
+            .min(state.scroll_limit);
+        state.help_top = Some(next);
+        next != top
+    }
+
+    pub(super) fn select_filter(&mut self, filter: usize) {
+        let mut state = self.state();
+        state.status_filter = filter;
+        state.scroll = 0;
+        drop(state);
+        self.reconcile_command_center_selection();
+    }
+
     pub(in crate::app) fn click_row(&mut self, point: Position) {
         let state = self.state();
         if state.rename_target.is_some()
-            || state.help
+            || state.help_top.is_some()
             || state.removal.is_some()
             || state.creating_worktree
         {
+            return;
+        }
+        if !state.editing_metadata()
+            && let Some(&(filter, _)) = state
+                .filter_hits
+                .iter()
+                .find(|(_, rect)| rect.contains(point))
+        {
+            drop(state);
+            self.select_filter(filter);
             return;
         }
         let target = state
@@ -189,7 +224,7 @@ impl AgentsOverviewView {
             // Leave one row of overlap in case the destination needs its heading.
             let start = page
                 .start
-                .saturating_sub(state.page_height.saturating_sub(1));
+                .saturating_sub(usize::from(state.scroll_area.height.saturating_sub(1)));
             entries[start..selected]
                 .iter()
                 .rev()

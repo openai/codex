@@ -20,7 +20,7 @@ expression: "screen(&view, width, height)"
 
                            View
                            tab/⇧tab  Filter
-                           f3        Search
+                           /         Search
                            g         Group
 
 

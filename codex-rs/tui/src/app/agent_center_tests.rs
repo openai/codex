@@ -3,7 +3,17 @@
 use super::*;
 use crate::app::owned_transcript::tests::buffer_text;
 use assert_matches::assert_matches;
+use crossterm::event::MouseEvent;
+use crossterm::event::MouseEventKind::ScrollDown;
+use crossterm::event::MouseEventKind::ScrollUp;
 use pretty_assertions::assert_eq;
+
+const WHEEL_DOWN: MouseEvent = MouseEvent {
+    kind: ScrollDown,
+    column: 6,
+    row: 5,
+    modifiers: KeyModifiers::NONE,
+};
 
 fn painted_row(text: &str, label: &str) -> u16 {
     text.lines()
@@ -593,10 +603,19 @@ async fn live_center_pages_full_task_rows_and_restores_the_first_heading() {
     let mut view = app.agents_overview_view(threads, Some(ids[0]));
     let initial = screen(&view, /*width*/ 80, /*height*/ 16);
     view.handle_key_event(KeyCode::PageDown.into());
-    assert!(screen(&view, /*width*/ 80, /*height*/ 16).contains('↑'));
+    let second_page = screen(&view, /*width*/ 80, /*height*/ 16);
+    assert!(second_page.contains('↑'));
     view.handle_key_event(KeyCode::PageUp.into());
     assert_eq!(selected(&view), ids[0]);
     assert_eq!(screen(&view, /*width*/ 80, /*height*/ 16), initial);
+
+    // Resize in help, then page tasks before they have been painted at the new size.
+    screen(&view, /*width*/ 40, /*height*/ 12);
+    view.handle_key_event(KeyCode::Char('?').into());
+    screen(&view, /*width*/ 80, /*height*/ 16);
+    view.handle_key_event(KeyCode::Esc.into());
+    view.handle_key_event(KeyCode::PageDown.into());
+    assert_eq!(screen(&view, /*width*/ 80, /*height*/ 16), second_page);
 }
 
 #[tokio::test]
@@ -811,6 +830,24 @@ async fn live_center_navigation_and_complete_hints() {
         Some(ready),
     );
     let selected = |view: &AgentsOverviewView| view.rows[view.selected_index().unwrap()].thread_id;
+    // A narrow filter strip can reach the offscreen status using its chevron.
+    let click_filter = |view: &mut AgentsOverviewView, width, label: &str| {
+        let frame = screen(view, width, /*height*/ 12);
+        let row = frame.lines().nth(1).unwrap();
+        let x = row
+            .find(label)
+            .unwrap_or_else(|| panic!("missing {label} in {row}"));
+        view.click_row(ratatui::layout::Position::new(
+            row[..x].chars().count() as u16,
+            /*y*/ 1,
+        ));
+    };
+    click_filter(&mut view, /*width*/ 23, "›");
+    assert_eq!(selected(&view), needs_you);
+    click_filter(&mut view, /*width*/ 23, "‹");
+    click_filter(&mut view, /*width*/ 100, "Inactive");
+    assert_eq!(selected(&view), unloaded);
+    click_filter(&mut view, /*width*/ 100, "All");
     view.handle_key_event(KeyCode::Tab.into());
     assert_eq!(selected(&view), needs_you);
     view.handle_key_event(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
@@ -824,7 +861,11 @@ async fn live_center_navigation_and_complete_hints() {
 
     let repeat_help =
         KeyEvent::new_with_kind(KeyCode::Char('?'), KeyModifiers::NONE, KeyEventKind::Repeat);
+    screen(&view, /*width*/ 40, /*height*/ 24);
     view.handle_key_event(KeyCode::Char('?').into());
+    view.handle_key_event(KeyCode::End.into());
+    let first_open_end = screen(&view, /*width*/ 40, /*height*/ 24);
+    view.handle_key_event(KeyCode::Home.into());
     view.handle_key_event(repeat_help);
     for (name, width, height) in [
         ("live_center_help_three_columns", 100, 24),
@@ -834,6 +875,21 @@ async fn live_center_navigation_and_complete_hints() {
     ] {
         insta::assert_snapshot!(name, screen(&view, width, height));
     }
+    let top = screen(&view, /*width*/ 40, /*height*/ 24);
+    assert!(view.scroll_mouse(WHEEL_DOWN));
+    assert_ne!(screen(&view, /*width*/ 40, /*height*/ 24), top);
+    view.handle_key_event(KeyCode::PageDown.into());
+    let bottom = screen(&view, /*width*/ 40, /*height*/ 24);
+    assert!(bottom.contains("/         Search") && bottom.contains("g         Group"));
+    assert_eq!(first_open_end, bottom);
+    assert!(!view.scroll_mouse(WHEEL_DOWN));
+    assert!(view.scroll_mouse(MouseEvent {
+        kind: ScrollUp,
+        ..WHEEL_DOWN
+    }));
+    assert_ne!(screen(&view, /*width*/ 40, /*height*/ 24), bottom);
+    screen(&view, /*width*/ 100, /*height*/ 24);
+    assert_eq!(screen(&view, /*width*/ 40, /*height*/ 24), top);
     view.handle_key_event(KeyCode::Esc.into());
     view.handle_key_event(repeat_help);
     assert!(screen(&view, /*width*/ 40, /*height*/ 24).contains("Tasks"));

@@ -38,7 +38,7 @@ pub(super) fn render_tab_bar(
     render_filled_tab_bar(&labels, active_idx, area, buf);
 }
 
-/// Render a fixed-height tab strip and return the visible tab hit targets.
+/// Render a tab strip and map its labels and overflow arrows to destination indices.
 pub(crate) fn render_filled_tab_bar(
     labels: &[&str],
     active_idx: usize,
@@ -71,14 +71,14 @@ pub(crate) fn render_filled_tab_bar(
     let show_left = start > 0 && area.width >= 5;
     let show_right = end < labels.len() && area.width >= 7;
     let mut x = area.x;
+    let mut regions = Vec::new();
     if show_left {
-        Line::from("‹")
-            .dim()
-            .render(Rect::new(x, area.y, /*width*/ 1, /*height*/ 1), buf);
+        let tab = Rect::new(x, area.y, /*width*/ 1, /*height*/ 1);
+        Line::from("‹").dim().render(tab, buf);
+        regions.push((start - 1, tab));
         x += 2;
     }
     let right = area.right().saturating_sub(u16::from(show_right) * 2);
-    let mut regions = Vec::new();
     for idx in start..end {
         let width = widths[idx].min(usize::from(right.saturating_sub(x))) as u16;
         let line = Line::from(format!(" {} ", labels[idx]));
@@ -94,15 +94,14 @@ pub(crate) fn render_filled_tab_bar(
         x = x.saturating_add(width).saturating_add(/*rhs*/ 1);
     }
     if show_right {
-        Line::from("›").dim().render(
-            Rect::new(
-                area.right() - 1,
-                area.y,
-                /*width*/ 1,
-                /*height*/ 1,
-            ),
-            buf,
+        let tab = Rect::new(
+            area.right() - 1,
+            area.y,
+            /*width*/ 1,
+            /*height*/ 1,
         );
+        Line::from("›").dim().render(tab, buf);
+        regions.push((end, tab));
     }
     regions
 }

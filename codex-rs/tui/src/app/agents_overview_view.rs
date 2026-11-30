@@ -176,13 +176,19 @@ pub(super) struct OpeningTask {
 
 #[derive(Default)]
 pub(super) struct AgentsOverviewViewState {
+    filter_hits: Vec<(usize, Rect)>,
     workspace_groups: WorkspaceGroups,
     row_hits: Vec<(RowTarget, Rect)>,
+    // The two layout regions from the last frame. A key can switch views
+    // and another can page the destination before the next frame.
+    list_area: Rect,
+    help_area: Rect,
     scroll: usize,
-    page_height: usize,
+    scroll_area: Rect,
+    scroll_limit: usize,
     list_width: u16,
     status_filter: usize,
-    help: bool,
+    help_top: Option<usize>,
     pub(super) input: TextArea,
     pub(super) vim_enabled: bool,
     pub(super) creating_worktree: bool,
@@ -365,7 +371,10 @@ impl AgentsOverviewView {
 
     pub(super) fn owns_nested_input(&self) -> bool {
         let state = self.state();
-        state.editing_metadata() || state.help || state.removal.is_some() || state.creating_worktree
+        state.editing_metadata()
+            || state.help_top.is_some()
+            || state.removal.is_some()
+            || state.creating_worktree
     }
 
     /// Follow a newly displayed task once its row arrives. Ordinary refreshes keep the browse position.
