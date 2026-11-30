@@ -1,4 +1,4 @@
-//! Blocked backends leave UI work and teardown independent of clipboard progress.
+//! Clipboard delivery, cancellation, and isolation across TUI sessions.
 
 use super::*;
 use crate::clipboard_copy::CopyOutcome;
@@ -12,6 +12,40 @@ use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
 use pretty_assertions::assert_eq;
 use std::time::Duration;
+
+#[tokio::test]
+async fn test_tuis_paste_their_own_clipboard_and_primary_selections() {
+    let mut first = crate::tui::test_support::make_test_tui().unwrap();
+    let mut second = crate::tui::test_support::make_test_tui().unwrap();
+    let selection = crate::tui::SelectionCopy::on_select(
+        /*clipboard*/ true, /*primary*/ true, /*clear_selection*/ false,
+    );
+    for (tui, markdown, plain) in [
+        (&mut first, "**café**\n", "café\n"),
+        (&mut second, "**other**", "other"),
+    ] {
+        let mut redraws = crate::tui::test_support::record_frame_requests(tui);
+        let (result, _owner) = tui.copy_selection(markdown, CopyFormat::Markdown, selection, plain);
+        assert_eq!(result, Ok(CopyStatus::Pending(1)));
+        assert!(redraws.try_recv().expect("completion redraw") <= Instant::now());
+        assert_eq!(tui.clipboard.poll(), Some(&(1, Ok(CopyStatus::Confirmed))));
+    }
+    for (source, expected) in [
+        (PasteSource::Clipboard, "**café**\n"),
+        (PasteSource::Primary, "café\n"),
+    ] {
+        let _owner = first
+            .clipboard
+            .read_text(source, first.frame_requester())
+            .unwrap()
+            .unwrap();
+        first.clipboard.poll();
+        assert_eq!(
+            first.clipboard.take_text_result(),
+            Some(Ok(expected.into()))
+        );
+    }
+}
 
 #[tokio::test(start_paused = true)]
 async fn cloud_config_completion_does_not_wait_for_the_clipboard() {
@@ -285,7 +319,7 @@ fn drop_waits_for_response_channel_disconnect() {
     let (requests, _incoming) = mpsc::channel();
     let (outgoing, responses) = mpsc::sync_channel(/*bound*/ 0);
     let mut worker = ClipboardWorker::default();
-    worker.requests = Some(requests);
+    worker.backend = Backend::Thread(requests);
     worker.responses = Some(responses);
     worker
         .copy(
@@ -620,7 +654,7 @@ async fn cloud_handoff_keeps_an_owned_clipboard_read_until_completion_or_input()
         app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;
         tui.set_owned_screen(shortcut.is_none()).unwrap();
         let (requests, incoming) = mpsc::channel();
-        tui.clipboard.requests = Some(requests);
+        tui.clipboard.backend = Backend::Thread(requests);
 
         let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
         if shortcut.is_some() {
@@ -692,7 +726,7 @@ fn latest_primary_is_published_before_read_but_does_not_preempt_explicit_copy() 
     let (requests, incoming) = mpsc::channel();
     let (outgoing, responses) = mpsc::channel();
     let mut worker = ClipboardWorker::default();
-    worker.requests = Some(requests);
+    worker.backend = Backend::Thread(requests);
     worker.responses = Some(responses);
     let complete = || {
         outgoing
@@ -776,7 +810,7 @@ fn cancelling_owners_after_poll_drops_deferred_work_without_releasing_worker_ear
     let (requests, incoming) = mpsc::channel();
     let (outgoing, responses) = mpsc::channel();
     let mut worker = ClipboardWorker::default();
-    worker.requests = Some(requests);
+    worker.backend = Backend::Thread(requests);
     worker.responses = Some(responses);
     worker
         .copy("active".into(), CopyFormat::PlainText, frames.clone())

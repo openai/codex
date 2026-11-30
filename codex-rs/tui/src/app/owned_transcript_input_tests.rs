@@ -6,6 +6,7 @@ use crate::app::tests::make_test_app_with_channels;
 use crate::app_command::AppCommand as Op;
 use crate::chatwidget::tests::helpers::normalize_snapshot_paths;
 use crate::chatwidget::tests::helpers::render_bottom_popup;
+use crate::clipboard_copy::worker::PasteSource;
 use crate::history_cell::HistoryRenderMode;
 use crate::history_cell::PlainHistoryCell;
 use codex_app_server_protocol::ItemCompletedNotification;
@@ -473,7 +474,7 @@ async fn plan_menu_allows_transcript_selection_and_copy_but_respects_popup_bound
         TuiEvent::Key(KeyEvent::new(KeyCode::Insert, KeyModifiers::CONTROL)),
     )
     .await?;
-    assert!(tui.clipboard.is_busy());
+    assert_eq!(tui.clipboard.copied_text(PasteSource::Clipboard), selected);
     assert!(app.chat_widget.has_active_modal());
     app.render_owned_transcript(&mut tui, size)?;
     let buffer = crate::custom_terminal::test_support::last_rendered_buffer(&tui.terminal);

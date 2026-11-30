@@ -139,6 +139,7 @@ use crate::app_event::HistoryBatchEntryResponse;
 use crate::app_server_session::user_message_submission::ActiveTurnSteerRace;
 use crate::app_server_session::user_message_submission::active_turn_not_steerable_turn_error;
 use crate::app_server_session::user_message_submission::active_turn_steer_race;
+use crate::clipboard_copy::worker::PasteSource;
 use crate::test_support::boxed_future;
 use codex_app_server_protocol::ThreadItem;
 
@@ -5276,7 +5277,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
     }
     assert!(parent.view.has_selection_range());
     keys!(KeyEvent::new(KeyCode::Insert, KeyModifiers::CONTROL));
-    assert!(tui.clipboard.is_busy());
+    assert_eq!(tui.clipboard.copied_text(PasteSource::Clipboard), "Co");
     assert_eq!(app.current_displayed_thread_id(), Some(side_thread_id));
 
     // Open a sibling from the chooser, then revisit each retained conversation.

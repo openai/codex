@@ -7,6 +7,7 @@ use ratatui::layout::Size;
 
 use super::Tui;
 use super::terminal_stderr::TerminalStderrGuard;
+use crate::clipboard_copy::worker::ClipboardWorker;
 use crate::custom_terminal::Terminal;
 
 pub(crate) fn record_frame_requests(
@@ -29,9 +30,11 @@ pub(crate) fn make_test_tui_with_size(size: Size) -> io::Result<Tui> {
         Position { x: 0, y: 0 },
     );
     let stderr_guard = TerminalStderrGuard::install()?;
-    Ok(Tui::new(
+    let mut tui = Tui::new(
         terminal,
         /*enhanced_keys_supported*/ false,
         stderr_guard,
-    ))
+    );
+    tui.clipboard = ClipboardWorker::in_memory(tui.frame_requester());
+    Ok(tui)
 }

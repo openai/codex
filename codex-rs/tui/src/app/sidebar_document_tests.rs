@@ -6,6 +6,7 @@ use crate::app::owned_transcript::tests::attach_thread;
 use crate::app::test_support::enable_side_retention;
 use crate::app::test_support::side_frame;
 use crate::app::tests::make_test_app_with_channels;
+use crate::clipboard_copy::worker::PasteSource;
 use crate::history_cell::AgentMarkdownCell;
 use crate::keymap::KeymapContext;
 use codex_config::types::KeybindingSpec;
@@ -322,7 +323,6 @@ async fn document_preview_scenario() -> Result<()> {
         Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(copy))).await?,
         AppRunControl::Continue
     ));
-    assert!(tui.clipboard.is_busy());
     let pane = app.sidebar_mut();
     let document = match pane.visible_content().unwrap() {
         sidebar::SidebarContent::Document(id) => id,
@@ -339,16 +339,7 @@ async fn document_preview_scenario() -> Result<()> {
         sidebar::SidebarContent::Document(document),
         sidebar::PaneFocus::Main,
     );
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            if tui.clipboard.poll().is_some() {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("active copy completes");
+    tui.clipboard.poll();
     tui.clipboard.advance(tui.frame_requester());
     assert!(tui.clipboard.is_busy(), "visible preview publishes PRIMARY");
     let pane = app.sidebar_mut();
@@ -363,18 +354,12 @@ async fn document_preview_scenario() -> Result<()> {
         sidebar::SidebarContent::Chooser,
         sidebar::PaneFocus::Sidebar,
     );
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while tui.clipboard.is_busy() {
-            tui.clipboard.poll();
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("PRIMARY publication completes");
+    tui.clipboard.poll();
     tui.clipboard.advance(tui.frame_requester());
-    assert!(
-        !tui.clipboard.is_busy(),
-        "hidden preview must not publish PRIMARY"
+    assert_eq!(tui.clipboard.copied_text(PasteSource::Clipboard), "Mi");
+    assert_eq!(
+        tui.clipboard.copied_text(PasteSource::Primary),
+        "visible preview"
     );
     app.sidebar_mut().show(
         sidebar::SidebarContent::Document(document),

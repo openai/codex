@@ -90,6 +90,16 @@ pub(crate) enum CopyDestination {
     ClipboardAndPrimary(Arc<str>),
 }
 
+impl CopyDestination {
+    fn primary_text<'a>(&'a self, text: &'a Arc<str>) -> Option<&'a Arc<str>> {
+        match self {
+            Self::Clipboard => None,
+            Self::Primary => Some(text),
+            Self::ClipboardAndPrimary(plain_text) => Some(plain_text),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PasteSource {
     Clipboard,
@@ -126,8 +136,33 @@ struct Response {
 }
 
 #[derive(Default)]
+enum Backend {
+    #[default]
+    NotStarted,
+    Thread(mpsc::Sender<Request>),
+    #[cfg(test)]
+    InMemory(test_support::MemoryClipboard),
+}
+
+impl Backend {
+    fn send(&mut self, request: Request) -> Result<(), String> {
+        match self {
+            Self::NotStarted => Err("clipboard worker stopped".into()),
+            Self::Thread(requests) => requests
+                .send(request)
+                .map_err(|_| "clipboard worker stopped".to_string()),
+            #[cfg(test)]
+            Self::InMemory(clipboard) => {
+                clipboard.handle(request);
+                Ok(())
+            }
+        }
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct ClipboardWorker {
-    requests: Option<mpsc::Sender<Request>>,
+    backend: Backend,
     responses: Option<mpsc::Receiver<Response>>,
     pending: Option<(u64, Arc<CopySetup>)>,
     next_id: u64,
@@ -170,11 +205,7 @@ impl ClipboardWorker {
         frames: FrameRequester,
     ) -> (CopyResult, Arc<()>) {
         let owner = Arc::new(());
-        let primary = match &destination {
-            CopyDestination::Clipboard => None,
-            CopyDestination::Primary => Some(Arc::clone(&text)),
-            CopyDestination::ClipboardAndPrimary(plain_text) => Some(Arc::clone(plain_text)),
-        };
+        let primary = destination.primary_text(&text).cloned();
         self.primary = None;
         let scope = primary.as_ref().map(|_| Arc::downgrade(&owner));
         let result = self.copy_to(text, format, destination, frames, scope);
@@ -206,16 +237,12 @@ impl ClipboardWorker {
             frames: frames.clone(),
             owner,
         });
-        self.requests
-            .as_ref()
-            .ok_or("clipboard worker stopped")?
-            .send(Request::Copy {
-                text,
-                format,
-                destination,
-                setup: Arc::clone(&setup),
-            })
-            .map_err(|_| "clipboard worker stopped".to_string())?;
+        self.backend.send(Request::Copy {
+            text,
+            format,
+            destination,
+            setup: Arc::clone(&setup),
+        })?;
         self.pending = Some((id, setup));
         // Retain the last completion while a newer request runs so a temporarily hidden
         // view can still finish its feedback. Consumers already match request IDs.
@@ -225,15 +252,16 @@ impl ClipboardWorker {
 
     pub(crate) fn warm_text_reader(&mut self, frames: FrameRequester) -> Result<(), String> {
         self.ensure_started(frames)?;
-        self.requests
-            .as_ref()
-            .ok_or("clipboard worker stopped")?
-            .send(Request::WarmTextReader)
-            .map_err(|_| "clipboard worker stopped".to_string())
+        self.backend.send(Request::WarmTextReader)
     }
 
     fn ensure_started(&mut self, frames: FrameRequester) -> Result<(), String> {
-        if self.requests.is_none() {
+        #[cfg(test)]
+        if let Backend::InMemory(clipboard) = &mut self.backend {
+            clipboard.frames = frames;
+            return Ok(());
+        }
+        if matches!(self.backend, Backend::NotStarted) {
             self.start(
                 frames,
                 |text, format, setup| {
@@ -292,15 +320,11 @@ impl ClipboardWorker {
             .as_mut()
             .ok_or("no clipboard read pending")?;
         let (response, receiver) = mpsc::channel();
-        self.requests
-            .as_ref()
-            .ok_or("clipboard worker stopped")?
-            .send(Request::Read {
-                source: read.source,
-                deadline: read.deadline,
-                response,
-            })
-            .map_err(|_| "clipboard worker stopped".to_string())?;
+        self.backend.send(Request::Read {
+            source: read.source,
+            deadline: read.deadline,
+            response,
+        })?;
         read.response = Some(receiver);
         Ok(())
     }
@@ -402,14 +426,7 @@ impl ClipboardWorker {
                             destination,
                             setup,
                         } => {
-                            let plain_text = match &destination {
-                                CopyDestination::Clipboard => None,
-                                CopyDestination::Primary => Some(&text),
-                                CopyDestination::ClipboardAndPrimary(plain_text) => {
-                                    Some(plain_text)
-                                }
-                            };
-                            let primary = plain_text.map(|text| {
+                            let primary = destination.primary_text(&text).map(|text| {
                                 super::primary::copy(text, || setup.begin_delivery())
                                     .map(|outcome| outcome.store(&mut primary_lease))
                             });
@@ -453,7 +470,7 @@ impl ClipboardWorker {
                 drop(outgoing);
             })
             .map_err(|error| format!("could not start clipboard worker: {error}"))?;
-        self.requests = Some(requests);
+        self.backend = Backend::Thread(requests);
         self.responses = Some(responses);
         Ok(())
     }
@@ -539,7 +556,7 @@ impl ClipboardWorker {
 
 impl Drop for ClipboardWorker {
     fn drop(&mut self) {
-        self.requests.take();
+        self.backend = Backend::NotStarted;
         // A confirmed Linux copy needs time to hand ownership to the clipboard manager.
         // Keep this bounded: even dropping a native clipboard can stall on an X11 server.
         if let Some(responses) = &self.responses {
@@ -553,6 +570,10 @@ impl Drop for ClipboardWorker {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "worker_test_support.rs"]
+mod test_support;
 
 #[cfg(test)]
 #[path = "worker_tests.rs"]
