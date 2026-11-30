@@ -1,0 +1,42 @@
+---
+source: tui/src/chatwidget/tests/status_command_tests.rs
+expression: "format!(\"Open\\n{open}\\n\\nFirst j or ↓\\n{first}\\n\\nFirst k or ↑\\n{last}\")"
+---
+Open
+  >_ Session status                                                     vVERSION
+
+   Overview   Configuration   Session
+
+  Model:               GPT-5.5 (reasoning medium, summaries auto)
+  Token usage:         0 total  (0 input + 0 output)
+  Context window:      [███████░░░░░░░░░░░░░] 35% left (172K used / 258K)
+  Limits:              data not available yet
+
+
+  ←/→ tabs · ↑/↓/j/k select · c copy all · u usage settings · esc close
+
+First j or ↓
+  >_ Session status                                                     vVERSION
+
+   Overview   Configuration   Session
+
+› Model:               GPT-5.5 (reasoning medium, summaries auto)
+  Token usage:         0 total  (0 input + 0 output)
+  Context window:      [███████░░░░░░░░░░░░░] 35% left (172K used / 258K)
+  Limits:              data not available yet
+
+
+  ←/→ tabs · ↑/↓/j/k select · enter copy · c copy all · u usage · esc close
+
+First k or ↑
+  >_ Session status                                                     vVERSION
+
+   Overview   Configuration   Session
+
+  Model:               GPT-5.5 (reasoning medium, summaries auto)
+  Token usage:         0 total  (0 input + 0 output)
+  Context window:      [███████░░░░░░░░░░░░░] 35% left (172K used / 258K)
+› Limits:              data not available yet
+
+
+  ←/→ tabs · ↑/↓/j/k select · enter copy · c copy all · u usage · esc close

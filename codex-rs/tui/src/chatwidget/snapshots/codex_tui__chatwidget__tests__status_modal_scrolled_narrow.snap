@@ -1,0 +1,69 @@
+---
+source: tui/src/chatwidget/tests/status_command_tests.rs
+expression: "format!(\"Overview\\n{overview}\\n\\nSession\\n{tall}\\n\\nShort, top\\n{top}\\n\\nPage down\\n{middle}\\n\\nEnd\\n{bottom}\").replace(crate::version::CODEX_CLI_VERSION,\n\"VERSION\")"
+---
+Overview
+  >_ Session status     vVERSION
+
+   Overview   Configuration  ›
+
+  Model:      GPT-5.5
+              (reasoning
+              medium,
+              summaries auto)
+  Token usage:  0 total  (0
+              input + 0
+              output)
+  Limits:     data not
+              available yet
+
+
+  ←→ ↑/↓/j/k c all u usage esc
+
+Session
+  >_ Session status     vVERSION
+
+  ‹  Configuration   Session
+
+  Thread name:  Investigate
+              why the task
+              queue pauses
+              when a client
+              reconnects and
+              how to resume
+              pending work
+              without starting
+              duplicate jobs
+  Collaboration mode:  Default
+
+  ←→ ↑/↓/j/k c all u usage esc
+
+Short, top
+  >_ Session status     vVERSION
+
+  ‹  Configuration   Session
+› Thread name:  Investigate
+              why the task
+              queue pauses
+              when a client   ↓
+  ←→ ↑/↓/j/k enter c all u esc
+
+Page down
+  >_ Session status     vVERSION
+
+  ‹  Configuration   Session
+›             reconnects and  ↑
+              how to resume
+              pending work
+              without starting↓
+  ←→ ↑/↓/j/k enter c all u esc
+
+End
+  >_ Session status     vVERSION
+
+  ‹  Configuration   Session
+              pending work    ↑
+              without starting
+              duplicate jobs
+› Collaboration mode:  Default
+  ←→ ↑/↓/j/k enter c all u esc

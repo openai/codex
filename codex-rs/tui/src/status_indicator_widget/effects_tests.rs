@@ -108,11 +108,7 @@ fn shimmer_and_progress_are_independent_and_obey_master_switch() {
                     last_resume_at: start,
                     ..Default::default()
                 };
-                let lines = StatusIndicator {
-                    row: &row,
-                    timer: &timer,
-                }
-                .lines(/*width*/ 80);
+                let lines = row.with_timer(&timer).lines(/*width*/ 80);
                 let header = &lines[0];
                 // Omit the bullet's process-clock-driven styling from the snapshot.
                 let label_start = if animations && progress { 2 } else { 0 };

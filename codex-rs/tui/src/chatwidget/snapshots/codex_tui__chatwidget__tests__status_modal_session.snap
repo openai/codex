@@ -1,0 +1,15 @@
+---
+source: tui/src/chatwidget/tests/status_command_tests.rs
+expression: session
+---
+  >_ Session status                                                     vVERSION
+
+   Overview   Configuration   Session
+
+  Thread name:         Investigate request status
+  Collaboration mode:  Default
+  Session:             019fc8ab-1fb2-7000-8000-000000000001
+
+
+
+  ←/→ tabs · ↑/↓/j/k select · c copy all · u usage settings · esc close

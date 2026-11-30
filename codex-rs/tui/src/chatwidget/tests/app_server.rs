@@ -125,16 +125,10 @@ async fn permission_status_follows_the_displayed_thread() {
     let (mut chat, _rx, _ops) = make_chatwidget_manual(Some("gpt-5.2")).await;
     chat.local_settings.tui.status_line = Some(vec!["permissions".into(), "approval-mode".into()]);
     let rendered = |chat: &mut ChatWidget| {
-        chat.add_status_output(
-            /*refreshing_rate_limits*/ false, /*request_id*/ None,
-        );
-        let card = chat
-            .transcript
-            .last_status_copy_targets
-            .as_ref()
-            .unwrap()
-            .handle
-            .copy_text();
+        chat.show_status(/*quota_request*/ None);
+        chat.handle_key_event(KeyCode::Right.into());
+        let card = render_bottom_popup(chat, /*width*/ 120);
+        chat.handle_key_event(KeyCode::Esc.into());
         let permissions = card
             .lines()
             .find_map(|line| line.split_once("Permissions:"))
@@ -190,15 +184,10 @@ async fn session_and_settings_sync_server_provider_id() {
     chat.refresh_status_line();
     assert_eq!(status_line_text(&chat), None);
     let status = |chat: &mut ChatWidget| {
-        chat.add_status_output(
-            /*refreshing_rate_limits*/ false, /*request_id*/ None,
-        );
-        chat.transcript
-            .last_status_copy_targets
-            .as_ref()
-            .expect("status")
-            .handle
-            .copy_text()
+        chat.show_status(/*quota_request*/ None);
+        let report = chat.active_status.upgrade().expect("status").copy_text();
+        chat.handle_key_event(KeyCode::Esc.into());
+        report
     };
     assert!(!status(&mut chat).contains("Model provider:"));
 

@@ -135,6 +135,7 @@ impl ChatWidget {
             self.automatic_model_switch_state =
                 backend_banners::AutomaticModelSwitchState::default();
             self.review.recent_auto_review_denials = RecentAutoReviewDenials::default();
+            self.dismiss_status_view();
             self.clear_thread_usage_state();
         }
         let has_turn_history =

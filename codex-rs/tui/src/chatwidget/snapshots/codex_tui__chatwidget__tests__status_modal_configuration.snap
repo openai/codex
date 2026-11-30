@@ -1,0 +1,15 @@
+---
+source: tui/src/chatwidget/tests/status_command_tests.rs
+expression: "render(&chat, 80)"
+---
+  >_ Session status                                                     vVERSION
+
+   Overview   Configuration   Session
+
+  Model:               GPT-5.5 (reasoning medium, summaries auto)
+  Model provider:      openai
+  Directory:           /tmp/project
+  Permissions:         Unknown
+  Agents.md:           <none>
+
+  ←/→ tabs · ↑/↓/j/k select · c copy all · u usage settings · esc close

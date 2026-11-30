@@ -83,7 +83,9 @@ async fn backend_banner_fallback_updates_task_settings_and_keeps_notice() -> Res
             &mut server,
             AppEvent::RateLimitsLoaded {
                 request_id: 1,
-                origin: RateLimitRefreshOrigin::StatusCommand { request_id: 0 },
+                origin: RateLimitRefreshOrigin::StatusCommand {
+                    request_id: uuid::Uuid::new_v4(),
+                },
                 hard_stop_generation: generation,
                 result: Ok(response.clone()),
             },
@@ -201,7 +203,9 @@ async fn backend_banner_fallback_uses_current_task_and_accepted_generation() -> 
             &mut server,
             AppEvent::RateLimitsLoaded {
                 request_id: 1,
-                origin: RateLimitRefreshOrigin::StatusCommand { request_id: 0 },
+                origin: RateLimitRefreshOrigin::StatusCommand {
+                    request_id: uuid::Uuid::new_v4(),
+                },
                 hard_stop_generation: generation,
                 result: Ok(fallback_response()),
             },

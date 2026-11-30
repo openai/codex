@@ -90,7 +90,6 @@ impl ChatWidget {
     }
 
     pub(super) fn handle_service_tier_command_dispatch(&mut self, command: ServiceTierCommand) {
-        self.transcript.last_status_copy_targets = None;
         if self.active_side_conversation {
             self.add_error_message(format!(
                 "'/{}' is unavailable in side conversations. {SIDE_SLASH_COMMAND_UNAVAILABLE_HINT}",
@@ -253,9 +252,6 @@ impl ChatWidget {
         cmd: SlashCommand,
         source: SlashCommandDispatchSource,
     ) {
-        if cmd != SlashCommand::Copy {
-            self.transcript.last_status_copy_targets = None;
-        }
         if !self.ensure_slash_command_allowed_in_side_conversation(cmd) {
             return;
         }
@@ -582,18 +578,12 @@ impl ChatWidget {
             )),
             SlashCommand::Warnings => self.app_event_tx.send(AppEvent::OpenWarnings),
             SlashCommand::Status => {
-                if self.should_prefetch_rate_limits() {
-                    let request_id = self.next_status_refresh_request_id;
-                    self.next_status_refresh_request_id =
-                        self.next_status_refresh_request_id.wrapping_add(1);
-                    self.add_status_output(/*refreshing_rate_limits*/ true, Some(request_id));
+                let quota_request = self.should_prefetch_rate_limits().then(uuid::Uuid::new_v4);
+                self.show_status(quota_request);
+                if let Some(request_id) = quota_request {
                     self.app_event_tx.send(AppEvent::RefreshRateLimits {
                         origin: RateLimitRefreshOrigin::StatusCommand { request_id },
                     });
-                } else {
-                    self.add_status_output(
-                        /*refreshing_rate_limits*/ false, /*request_id*/ None,
-                    );
                 }
             }
             SlashCommand::Cd => {
@@ -716,9 +706,6 @@ impl ChatWidget {
         args: String,
         text_elements: Vec<TextElement>,
     ) {
-        if cmd != SlashCommand::Copy {
-            self.transcript.last_status_copy_targets = None;
-        }
         if !self.ensure_slash_command_allowed_in_side_conversation(cmd) {
             return;
         }
@@ -833,9 +820,6 @@ impl ChatWidget {
         cmd: SlashCommand,
         prepared: PreparedSlashCommandArgs,
     ) {
-        if cmd != SlashCommand::Copy {
-            self.transcript.last_status_copy_targets = None;
-        }
         let PreparedSlashCommandArgs {
             args,
             text_elements,
@@ -1363,7 +1347,10 @@ impl ChatWidget {
     }
 
     fn queued_command_drain_result(&self, cmd: SlashCommand) -> QueueDrain {
-        if self.is_user_turn_pending_or_running() || !self.bottom_pane.no_modal_or_popup_active() {
+        if self.is_user_turn_pending_or_running()
+            || (!self.bottom_pane.no_modal_or_popup_active()
+                && self.bottom_pane.active_view_id() != Some(crate::bottom_pane::STATUS_VIEW_ID))
+        {
             return QueueDrain::Stop;
         }
         match cmd {

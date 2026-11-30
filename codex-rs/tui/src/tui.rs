@@ -67,7 +67,6 @@ mod alternate_screen;
 mod event_stream;
 mod frame_rate_limiter;
 mod frame_requester;
-mod history_tail;
 mod input_boundary;
 #[cfg(unix)]
 mod job_control;
@@ -778,6 +777,14 @@ where
 }
 
 impl Tui {
+    #[cfg(test)]
+    pub(crate) fn pending_history_lines_for_test(&self) -> Vec<HyperlinkLine> {
+        self.pending_history_lines
+            .iter()
+            .flat_map(|batch| batch.lines.iter().cloned())
+            .collect()
+    }
+
     pub(crate) fn is_alt_screen_enabled(&self) -> bool {
         self.alt_screen_enabled
     }

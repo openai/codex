@@ -554,6 +554,8 @@ trust_level = "trusted"
             })
             .await
             .with_context(|| format!("daemon status timed out: {output}"))??;
+            // Dismiss the status modal before sending /quit to the composer.
+            session.writer_sender().send(b"\x03".to_vec()).await?;
         }
         if analytics {
             for reason in ["turn_start", "resize"] {

@@ -671,9 +671,9 @@ impl App {
                 }
                 tui.frame_requester().schedule_frame();
             }
-            AppEvent::CopySelection { text, label, format } => {
+            AppEvent::CopySelection { text, label, format, feedback } => {
                 let result = tui.clipboard.copy(text, format, tui.frame_requester());
-                self.chat_widget.show_copy_result(&label, result);
+                self.chat_widget.report_copy_result(&label, &result, feedback);
             }
             AppEvent::ClearUi { name } => {
                 if self.reject_pending_permission_root_switch() {
@@ -1121,9 +1121,6 @@ impl App {
                     self.transcript_view = Default::default();
                     self.scrollback_has_older_history = app_server.has_older_history(thread_id);
                     self.deferred_history_lines.clear();
-                    self.last_rendered_history_tail = None;
-                    self.last_thread_usage_status_cell = None;
-                    self.pending_thread_usage_history_refresh = false;
                     self.backtrack_render_pending = !tui.is_owned_screen();
                     // Input was blocked through the transcript reset. A queued Enter must
                     // not submit the prompt we just restored for editing.
@@ -2414,9 +2411,7 @@ impl App {
                             tui.frame_requester().schedule_frame();
                         }
                         RateLimitRefreshOrigin::StatusCommand { request_id } => {
-                            if self.chat_widget.finish_status_rate_limit_refresh(request_id, snapshots) {
-                                self.refresh_status_history(tui)?;
-                            }
+                            self.chat_widget.finish_status_rate_limit_refresh(request_id, snapshots);
                         }
                         RateLimitRefreshOrigin::UsageMenu { request_id } => {
                             self.chat_widget.finish_usage_menu_rate_limit_refresh(
@@ -2466,9 +2461,7 @@ impl App {
                             );
                         }
                         RateLimitRefreshOrigin::StatusCommand { request_id } => {
-                            if self.chat_widget.finish_status_rate_limit_refresh(request_id, Vec::new()) {
-                                self.refresh_status_history(tui)?;
-                            }
+                            self.chat_widget.finish_status_rate_limit_refresh(request_id, Vec::new());
                         }
                         RateLimitRefreshOrigin::UsageMenu { request_id } => {
                             self.chat_widget.finish_usage_menu_rate_limit_refresh(
@@ -2586,7 +2579,7 @@ impl App {
                 request_id,
                 result,
             } => {
-                self.finish_thread_usage_refresh(tui, thread_id, request_id, result)?;
+                self.chat_widget.finish_thread_usage_refresh(thread_id, request_id, result);
             }
             AppEvent::AgentsOverviewUsageLoaded { thread_id, request_id, result } => {
                 self.finish_agents_overview_usage(thread_id, request_id, result);

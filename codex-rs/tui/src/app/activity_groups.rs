@@ -45,7 +45,6 @@ impl App {
                 .chat_widget
                 .history_wrap_width(tui.terminal.last_known_screen_size.width);
             self.insert_history_cell_lines(tui, completed.as_ref(), width);
-            self.last_rendered_history_tail = None;
         }
         group.group.calls[member] = completed.group.calls.remove(0);
         self.replace_activity_group(index..index + 1, Arc::new(group));

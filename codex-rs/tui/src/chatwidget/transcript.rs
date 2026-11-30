@@ -3,7 +3,6 @@
 use super::HistoryCell;
 use super::HistoryRenderMode;
 use std::cell::Cell;
-use std::sync::Arc;
 
 /// Identifies the render state that determines an active cell's viewport height.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,11 +25,6 @@ pub(super) struct ActiveCellLayoutCache {
     pub(super) rendered_height: Option<usize>,
 }
 
-pub(super) struct StatusCopySource {
-    pub(super) handle: crate::status::StatusHistoryHandle,
-    pub(super) fields: Vec<(String, Arc<str>)>,
-}
-
 /// Completion status and observation order for each replayed assistant item in one turn.
 type ReplayedCloudItems = std::collections::HashMap<String, (bool, i64)>;
 
@@ -51,8 +45,6 @@ pub(super) struct TranscriptState {
     /// Original source of that response, before display sanitization, for exact block copying.
     pub(super) last_agent_source: Option<String>,
     pub(super) last_agent_copy_item: Option<(String, String)>,
-    /// Latest `/status` card and fields, retained across copying until a later turn or command.
-    pub(super) last_status_copy_targets: Option<StatusCopySource>,
     pub(super) last_completed_agent_message: Option<(String, String)>,
     /// Whether each assistant item projected from Cloud history was finished, keyed by turn.
     pub(super) replayed_cloud_text: Option<std::collections::HashMap<String, ReplayedCloudItems>>,
@@ -116,7 +108,6 @@ impl TranscriptState {
     }
 
     pub(super) fn record_agent_markdown(&mut self, markdown: String, source: String) {
-        self.last_status_copy_targets = None;
         self.last_agent_markdown =
             Some(crate::markdown_render::followup_labels(&markdown).into_owned());
         self.last_agent_source = Some(source);
@@ -129,7 +120,6 @@ impl TranscriptState {
     }
 
     pub(super) fn reset_copy_history(&mut self) {
-        self.last_status_copy_targets = None;
         self.last_agent_markdown = None;
         self.last_agent_source = None;
         self.last_agent_copy_item = None;

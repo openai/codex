@@ -5,6 +5,7 @@ use crate::app_event::AppEvent;
 use crate::chatwidget::ChatWidget;
 use crate::chatwidget::ReplayKind;
 use crate::chatwidget::tests::make_chatwidget_manual_with_sender;
+use crate::chatwidget::tests::render_bottom_popup;
 use crate::status::format_estimated_usd_micros;
 use crate::tui::FrameRequester;
 use codex_app_server_protocol::CodexErrorInfo;
@@ -112,11 +113,8 @@ async fn pending_status_card_uses_the_corrected_plan_for_its_usage_reply() {
         chat.thread_id = Some(thread);
         chat.has_codex_backend_auth = true;
         chat.plan_type = Some(original_plan);
-        let status_request = 1;
-        chat.add_status_output(/*refreshing_rate_limits*/ true, Some(status_request));
-        let AppEvent::InsertHistoryCell(card) = events.try_recv().unwrap() else {
-            panic!("expected a /status card");
-        };
+        let status_request = uuid::Uuid::new_v4();
+        chat.show_status(Some(status_request));
         let corrected_ent26 =
             serde_json::from_value(serde_json::json!({"planType": PlanType::Ent26})).unwrap();
         chat.finish_status_rate_limit_refresh(status_request, vec![corrected_ent26]);
@@ -134,10 +132,9 @@ async fn pending_status_card_uses_the_corrected_plan_for_its_usage_reply() {
             request,
             Ok(ThreadUsageOutcome::Available(usage))
         ));
-        let row = card
-            .display_lines(/*width*/ 90)
-            .into_iter()
-            .map(|line| line.to_string())
+        let row = render_bottom_popup(&chat, /*width*/ 90)
+            .lines()
+            .map(|line| line.trim_end().to_owned())
             .find(|line| line.contains("Thread usage:"))
             .unwrap();
         rows.push(format!("{original_plan:?} → Ent26: {}", row.trim()));
@@ -236,7 +233,7 @@ async fn temporary_thread_usage_failures_have_bounded_retries() {
 }
 
 #[tokio::test]
-async fn status_history_survives_exhausted_billing_retries() {
+async fn status_report_survives_exhausted_billing_retries() {
     let (mut chat, _sender, mut rx, _op_rx) = make_chatwidget_manual_with_sender().await;
     let thread_id = ThreadId::new();
     chat.thread_id = Some(thread_id);
@@ -246,13 +243,8 @@ async fn status_history_survives_exhausted_billing_retries() {
     chat.refresh_status_line();
     let mut request_id = thread_usage_request_id(&mut rx);
 
-    chat.add_status_output(
-        /*refreshing_rate_limits*/ false, /*request_id*/ None,
-    );
-    let first_status_cell = match rx.try_recv() {
-        Ok(AppEvent::InsertHistoryCell(cell)) => cell,
-        event => panic!("expected the first /status card, got {event:?}"),
-    };
+    chat.show_status(/*quota_request*/ None);
+    let first = chat.active_status.clone();
 
     for attempt in 0..=THREAD_USAGE_RETRY_DELAYS.len() {
         assert!(chat.finish_thread_usage_refresh(
@@ -260,7 +252,6 @@ async fn status_history_survives_exhausted_billing_retries() {
             request_id,
             Err("thread usage temporarily unavailable".to_string()),
         ));
-        assert_eq!(chat.thread_usage.status_history_handles.len(), 1);
 
         if attempt < THREAD_USAGE_RETRY_DELAYS.len() {
             chat.thread_usage.retry_due_at = Some(Instant::now());
@@ -270,13 +261,8 @@ async fn status_history_survives_exhausted_billing_retries() {
     }
 
     assert_eq!(chat.thread_usage.retry_due_at, None);
-    chat.add_status_output(
-        /*refreshing_rate_limits*/ false, /*request_id*/ None,
-    );
-    let retry_status_cell = match rx.try_recv() {
-        Ok(AppEvent::InsertHistoryCell(cell)) => cell,
-        event => panic!("expected a fresh /status card, got {event:?}"),
-    };
+    chat.show_status(/*quota_request*/ None);
+    assert!(first.upgrade().is_none());
     request_id = thread_usage_request_id(&mut rx);
     assert!(chat.finish_thread_usage_refresh(
         thread_id,
@@ -288,20 +274,11 @@ async fn status_history_survives_exhausted_billing_retries() {
         ))),
     ));
 
-    for status_cell in [&first_status_cell, &retry_status_cell] {
-        let rendered = status_cell
-            .display_lines(/*width*/ 90)
-            .into_iter()
-            .flat_map(|line| line.spans)
-            .map(|span| span.content.into_owned())
-            .collect::<String>();
-        assert!(rendered.contains("50 credits · ~$2.10"));
-    }
-    assert!(chat.thread_usage.status_history_handles.is_empty());
+    assert!(render_bottom_popup(&chat, /*width*/ 90).contains("50 credits · ~$2.10"));
 }
 
 #[tokio::test]
-async fn status_history_updates_again_after_billing_settles() {
+async fn status_report_updates_again_after_billing_settles() {
     for (selected_item, stale_credits_micros, stale_usd_micros) in [
         ("estimated-thread-cost", 40_000_000, 1_820_000),
         ("thread-credits", 50_000_000, 1_820_000),
@@ -327,13 +304,7 @@ async fn status_history_updates_again_after_billing_settles() {
 
         chat.refresh_thread_usage_after_turn();
         let request_id = thread_usage_request_id(&mut rx);
-        chat.add_status_output(
-            /*refreshing_rate_limits*/ false, /*request_id*/ None,
-        );
-        let status_cell = match rx.try_recv() {
-            Ok(AppEvent::InsertHistoryCell(cell)) => cell,
-            event => panic!("expected an immediate /status card, got {event:?}"),
-        };
+        chat.show_status(/*quota_request*/ None);
         assert!(chat.finish_thread_usage_refresh(
             thread_id,
             request_id,
@@ -343,7 +314,6 @@ async fn status_history_updates_again_after_billing_settles() {
                 Some(stale_usd_micros),
             ))),
         ));
-        assert_eq!(chat.thread_usage.status_history_handles.len(), 1);
 
         chat.thread_usage.settlement_refresh_due_at = Some(Instant::now());
         chat.refresh_thread_usage_if_settlement_due();
@@ -358,14 +328,7 @@ async fn status_history_updates_again_after_billing_settles() {
             ))),
         ));
 
-        let rendered = status_cell
-            .display_lines(/*width*/ 90)
-            .into_iter()
-            .flat_map(|line| line.spans)
-            .map(|span| span.content.into_owned())
-            .collect::<String>();
-        assert!(rendered.contains("50 credits · ~$2.10"));
-        assert!(chat.thread_usage.status_history_handles.is_empty());
+        assert!(render_bottom_popup(&chat, /*width*/ 90).contains("50 credits · ~$2.10"));
     }
 }
 
@@ -832,17 +795,10 @@ async fn billing_surfaces_render_for_every_supported_enterprise_plan() {
         if plan_type == PlanType::Ent26 {
             insta::assert_snapshot!(chat.status_line_text().unwrap(), @"~$0.75");
             insta::assert_snapshot!(chat.last_terminal_title.as_ref().unwrap(), @"~$0.75");
-            chat.add_status_output(
-                /*refreshing_rate_limits*/ false, /*request_id*/ None,
-            );
-            let status_cell = match rx.try_recv() {
-                Ok(AppEvent::InsertHistoryCell(cell)) => cell,
-                event => panic!("expected /status card, got {event:?}"),
-            };
-            let usage_row = status_cell
-                .display_lines(/*width*/ 90)
-                .into_iter()
-                .map(|line| line.to_string())
+            chat.show_status(/*quota_request*/ None);
+            let usage_row = render_bottom_popup(&chat, /*width*/ 90)
+                .lines()
+                .map(|line| line.trim_end().to_owned())
                 .find(|line| line.contains("Thread usage:"))
                 .unwrap();
             insta::assert_snapshot!(usage_row, @"  Thread usage:        ~$0.75");

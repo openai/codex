@@ -413,13 +413,7 @@ async fn assert_transcript_close_repaints_inline_draft(mut app: Box<App>) -> Res
     app.handle_tui_event(&mut tui, &mut app_server, TuiEvent::Draw)
         .await?;
     assert!(!app.transcript_reflow.has_pending_reflow());
-    assert_eq!(
-        app.last_rendered_history_tail
-            .as_ref()
-            .expect("inline history reflowed")
-            .lines,
-        deferred_history
-    );
+    assert!(app.deferred_history_lines.is_empty());
 
     insta::assert_snapshot!(
         "transcript_close_restores_inline_draft",

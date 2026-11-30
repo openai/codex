@@ -76,18 +76,11 @@ fn render_status_output(
     app_event_rx: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
 ) -> String {
     while app_event_rx.try_recv().is_ok() {}
-    app.chat_widget.add_status_output(
-        /*refreshing_rate_limits*/ false, /*request_id*/ None,
-    );
-    match app_event_rx.try_recv() {
-        Ok(AppEvent::InsertHistoryCell(cell)) => cell
-            .display_lines(/*width*/ 120)
-            .into_iter()
-            .map(|line| line.to_string())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        other => panic!("expected status output, got {other:?}"),
-    }
+    app.chat_widget.show_status(/*quota_request*/ None);
+    let popup = render_bottom_popup(&app.chat_widget, /*width*/ 120);
+    app.chat_widget
+        .handle_key_event(KeyEvent::from(KeyCode::Esc));
+    popup
 }
 
 fn deliver_usage_limit_error(app: &mut App) {
@@ -164,9 +157,8 @@ async fn accepted_rate_limit_read_updates_billing_after_its_status_card_is_gone(
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let mut server =
         crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref()).await?;
-    let card_id = 1;
-    app.chat_widget
-        .add_status_output(/*refreshing_rate_limits*/ true, Some(card_id));
+    let card_id = uuid::Uuid::new_v4();
+    app.chat_widget.show_status(Some(card_id));
     let origin = RateLimitRefreshOrigin::StatusCommand {
         request_id: card_id,
     };
@@ -300,9 +292,10 @@ async fn stale_rate_limit_reads_preserve_newer_workspace_hard_stop_for_every_ori
                 reset_hint_request_id: app.chat_widget.start_rate_limit_reset_startup_check(),
             },
             "status" => {
-                let request_id = 7;
+                let request_id = uuid::Uuid::new_v4();
+                app.chat_widget.show_status(Some(request_id));
                 app.chat_widget
-                    .add_status_output(/*refreshing_rate_limits*/ true, Some(request_id));
+                    .handle_key_event(KeyEvent::from(KeyCode::Esc));
                 RateLimitRefreshOrigin::StatusCommand { request_id }
             }
             "usage" => {
@@ -408,9 +401,10 @@ async fn stale_rate_limit_read_does_not_dismiss_visible_workspace_advisory() -> 
         app.chat_widget.config_ref(),
     ))
     .await?;
-    let request_id = 7;
+    let request_id = uuid::Uuid::new_v4();
+    app.chat_widget.show_status(Some(request_id));
     app.chat_widget
-        .add_status_output(/*refreshing_rate_limits*/ true, Some(request_id));
+        .handle_key_event(KeyEvent::from(KeyCode::Esc));
     let read_generation = app.rate_limit_hard_stop_generation;
 
     deliver_rolling_rate_limit_snapshot(
@@ -474,9 +468,10 @@ async fn post_hard_stop_rate_limit_read_clears_recovered_workspace_limit() -> Re
     )
     .await;
     let read_generation = app.rate_limit_hard_stop_generation;
-    let request_id = 7;
+    let request_id = uuid::Uuid::new_v4();
+    app.chat_widget.show_status(Some(request_id));
     app.chat_widget
-        .add_status_output(/*refreshing_rate_limits*/ true, Some(request_id));
+        .handle_key_event(KeyEvent::from(KeyCode::Esc));
 
     let control = Box::pin(app.handle_event(
         &mut tui,
@@ -533,9 +528,10 @@ async fn failed_rate_limit_read_preserves_visible_backend_banner() -> Result<()>
     app.chat_widget.update_backend_banner(&response);
     let before = render_bottom_popup(&app.chat_widget, /*width*/ 90);
     assert!(before.contains("Workspace needs credits"));
-    let request_id = 7;
+    let request_id = uuid::Uuid::new_v4();
+    app.chat_widget.show_status(Some(request_id));
     app.chat_widget
-        .add_status_output(/*refreshing_rate_limits*/ true, Some(request_id));
+        .handle_key_event(KeyEvent::from(KeyCode::Esc));
     let generation = app.rate_limit_hard_stop_generation;
     app.handle_event(
         &mut tui,
@@ -570,7 +566,9 @@ async fn backend_banner_reads_ignore_older_completions() -> Result<()> {
     for request_id in 1..=5 {
         app.rate_limit_refresh_state
             .start(
-                RateLimitRefreshOrigin::StatusCommand { request_id },
+                RateLimitRefreshOrigin::StatusCommand {
+                    request_id: uuid::Uuid::from_u128(request_id),
+                },
                 &mut app.rate_limit_hard_stop_generation,
             )
             .unwrap();
@@ -605,7 +603,9 @@ async fn backend_banner_reads_ignore_older_completions() -> Result<()> {
             &mut session,
             AppEvent::RateLimitsLoaded {
                 request_id: id,
-                origin: RateLimitRefreshOrigin::StatusCommand { request_id: id },
+                origin: RateLimitRefreshOrigin::StatusCommand {
+                    request_id: uuid::Uuid::from_u128(id.into()),
+                },
                 hard_stop_generation: generation,
                 result,
             },

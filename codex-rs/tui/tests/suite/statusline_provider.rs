@@ -117,6 +117,8 @@ async fn statusline_reads_the_selected_stdio_resource_on_the_displayed_thread() 
                 .context("missing displayed thread ID")?;
             terminal.wait_for_screen(&format!("Provider thread {thread}"))?;
             terminal.write_input(b"/status\r")?;
+            terminal.wait_for_screen("Session status")?;
+            terminal.write_input(b"\x1b[D")?;
             terminal.wait_for_screen("Session:")?;
             let status = terminal.screen_contents();
             let session = status
@@ -129,6 +131,8 @@ async fn statusline_reads_the_selected_stdio_resource_on_the_displayed_thread() 
             );
             if mode == Setup::Embedded {
                 assert_eq!(state["app"]["display_mode"], "raw");
+                terminal.write_input(b"\x1b")?;
+                terminal.wait_for_screen(&format!("Provider thread {thread}"))?;
                 terminal.write_input(b"/raw off\r")?;
                 terminal.wait_for_screen("Raw output mode off")?;
                 terminal.wait_for_screen(&format!("Provider thread {thread} (standard)"))?;

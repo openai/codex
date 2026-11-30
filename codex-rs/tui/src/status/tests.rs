@@ -1,6 +1,6 @@
+use super::StatusReport;
 use super::new_status_output;
 use super::new_status_output_with_rate_limits;
-use super::new_status_output_with_rate_limits_handle;
 use super::rate_limit_snapshot_display;
 use super::rate_limits::RateLimitSnapshotDisplay;
 use super::rate_limits::RateLimitWindowDisplay;
@@ -8,13 +8,9 @@ use super::rate_limits::SpendControlLimitSnapshotDisplay;
 use super::rate_limits::StatusRateLimitData;
 use super::rate_limits::compose_rate_limit_data_many;
 use crate::clock_format::ClockFormat;
-use crate::history_cell::HistoryCell;
-use crate::history_cell::PlainHistoryCell;
-use crate::keymap::RuntimeKeymap;
 use crate::legacy_core::config::Config;
 use crate::legacy_core::config::ConfigBuilder;
 use crate::legacy_core::config::PermissionProfileSnapshot;
-use crate::pager_overlay::TranscriptOverlay;
 use crate::status::StatusAccountDisplay;
 use crate::status::remote_connection::RemoteConnectionStatus;
 use crate::status::remote_connection::remote_connection_status_value;
@@ -65,6 +61,7 @@ use tempfile::TempDir;
 fn stale_monthly_limit_marks_fresh_rolling_snapshot_stale() {
     let now = Local::now();
     let snapshot = RateLimitSnapshotDisplay {
+        limit_id: "codex".to_string(),
         limit_name: "codex".to_string(),
         normal_model_slug: None,
         captured_at: now,
@@ -199,28 +196,6 @@ fn sanitize_directory(lines: Vec<String>) -> Vec<String> {
             }
         })
         .collect()
-}
-
-fn buffer_to_text(buffer: &Buffer, width: u16) -> String {
-    let lines = buffer
-        .content
-        .chunks(usize::from(width))
-        .map(|row| {
-            row.iter()
-                .map(|cell| {
-                    let symbol = cell.symbol();
-                    symbol
-                        .strip_prefix("\x1b]8;;")
-                        .and_then(|symbol| symbol.split_once('\x07'))
-                        .and_then(|(_, symbol)| symbol.strip_suffix("\x1b]8;;\x07"))
-                        .unwrap_or(symbol)
-                })
-                .collect::<String>()
-                .trim_end()
-                .to_string()
-        })
-        .collect::<Vec<_>>();
-    sanitize_directory(lines).join("\n")
 }
 
 fn reset_at_from(captured_at: &chrono::DateTime<chrono::Local>, seconds: i64) -> i64 {
@@ -794,8 +769,9 @@ async fn status_uses_server_provider_id_and_auth_requirement() {
     let model_slug = get_model_offline_for_tests(config.model.as_deref());
 
     config.model_provider.requires_openai_auth = true;
-    let (composite, _handle) = new_status_output_with_rate_limits_handle(
+    let composite = StatusReport::new(
         &config,
+        config.model.clone().unwrap_or_default(),
         /*confirmed_permissions*/ None,
         /*requires_openai_auth*/ false,
         Some("server-ollama"),
@@ -826,8 +802,9 @@ async fn status_uses_server_provider_id_and_auth_requirement() {
         requires_openai_auth: false,
         ..ModelProviderInfo::default()
     };
-    let (composite, _handle) = new_status_output_with_rate_limits_handle(
+    let composite = StatusReport::new(
         &config,
+        config.model.clone().unwrap_or_default(),
         /*confirmed_permissions*/ None,
         /*requires_openai_auth*/ true,
         Some("server-openai"),
@@ -851,33 +828,10 @@ async fn status_uses_server_provider_id_and_auth_requirement() {
         sanitize_directory(render_lines(&composite.display_lines(/*width*/ 120))).join("\n");
     assert_snapshot!("status_server_auth_required", rendered);
 
-    for width in [24, 42, 120] {
-        let lines = composite.display_hyperlink_lines(width);
-        let mut fragments = String::new();
-        let mut destinations = Vec::new();
-        for line in lines {
-            let visible = line.line.to_string();
-            for link in line.hyperlinks {
-                fragments.extend(
-                    visible
-                        .chars()
-                        .skip(link.columns.start)
-                        .take(link.columns.len()),
-                );
-                destinations.push(link.destination);
-            }
-        }
-        assert_eq!(
-            fragments, "https://chatgpt.com/settings/usage",
-            "width {width}"
-        );
-        assert!(!destinations.is_empty());
-        assert!(
-            destinations
-                .iter()
-                .all(|destination| destination == "https://chatgpt.com/settings/usage")
-        );
-    }
+    assert_eq!(
+        composite.usage_url(),
+        Some("https://chatgpt.com/settings/usage")
+    );
 }
 
 #[tokio::test]
@@ -1367,8 +1321,9 @@ async fn status_wraps_long_paths_and_session_ids_without_losing_text() {
     let session =
         ThreadId::from_string("00000000-0000-0000-0000-000000000123").expect("session id");
     let usage = TokenUsage::default();
-    let (status, handle) = new_status_output_with_rate_limits_handle(
+    let status = StatusReport::new(
         &config,
+        config.model.clone().unwrap_or_default(),
         /*confirmed_permissions*/ None,
         /*requires_openai_auth*/ true,
         /*model_provider_id*/ None,
@@ -1409,8 +1364,8 @@ async fn status_wraps_long_paths_and_session_ids_without_losing_text() {
             "session lost at width {width}: {joined}"
         );
     }
-    assert!(handle.copy_text().contains(directory.as_ref()));
-    assert!(handle.copy_text().contains(&session.to_string()));
+    assert!(status.copy_text().contains(directory.as_ref()));
+    assert!(status.copy_text().contains(&session.to_string()));
 }
 
 #[tokio::test]
@@ -1635,8 +1590,9 @@ async fn status_snapshot_uses_default_reasoning_when_config_empty() {
     ]) {
         let model_slug = get_model_offline_for_tests(config.model.as_deref());
         let token_info = token_info_for(&model_slug, &config, &usage);
-        let (composite, _) = new_status_output_with_rate_limits_handle(
+        let composite = StatusReport::new(
             &config,
+            config.model.clone().unwrap_or_default(),
             /*confirmed_permissions*/ None,
             /*requires_openai_auth*/ true,
             /*model_provider_id*/ None,
@@ -1734,95 +1690,6 @@ async fn status_snapshot_shows_refreshing_limits_notice() {
     }
     let sanitized = sanitize_directory(rendered_lines).join("\n");
     assert_snapshot!(sanitized);
-}
-
-#[tokio::test]
-async fn transcript_overlay_remeasures_status_after_rate_limit_refresh() {
-    let temp_home = TempDir::new().expect("temp home");
-    let mut config = test_config(&temp_home).await;
-    config.model = Some("gpt-5.1-codex-max".to_string());
-    set_workspace_cwd(&mut config, test_path_buf("/workspace/tests").abs());
-    let usage = TokenUsage::default();
-    let now = Local
-        .with_ymd_and_hms(2024, 6, 7, 8, 9, 10)
-        .single()
-        .expect("timestamp");
-    let model_slug = get_model_offline_for_tests(config.model.as_deref());
-
-    let (status, handle) = new_status_output_with_rate_limits_handle(
-        &config,
-        /*confirmed_permissions*/ None,
-        /*requires_openai_auth*/ true,
-        /*model_provider_id*/ None,
-        /*remote_connection*/ None,
-        /*account_display*/ None,
-        /*token_info*/ None,
-        &usage,
-        &None,
-        /*thread_name*/ None,
-        /*forked_from*/ None,
-        /*rate_limits*/ &[],
-        /*quota_plan*/ None,
-        now,
-        &model_slug,
-        /*collaboration_mode*/ None,
-        /*reasoning_effort_override*/ None,
-        "<none>".to_string(),
-        /*refreshing_rate_limits*/ true,
-    );
-    let mut overlay =
-        TranscriptOverlay::new(vec![Arc::new(status)], RuntimeKeymap::defaults().pager);
-    let area = Rect::new(
-        /*x*/ 0, /*y*/ 0, /*width*/ 80, /*height*/ 30,
-    );
-    let mut buffer = Buffer::empty(area);
-    overlay.render(area, &mut buffer);
-    let before = buffer_to_text(&buffer, area.width);
-
-    handle.finish_rate_limit_refresh(
-        &[RateLimitSnapshotDisplay {
-            limit_name: "spark".to_string(),
-            normal_model_slug: None,
-            captured_at: now,
-            primary: Some(RateLimitWindowDisplay {
-                used_percent: 45.0,
-                resets_at_unix: None,
-                resets_at: Some("soon".to_string()),
-                window_minutes: Some(300),
-            }),
-            secondary: Some(RateLimitWindowDisplay {
-                used_percent: 30.0,
-                resets_at_unix: None,
-                resets_at: Some("later".to_string()),
-                window_minutes: Some(10_080),
-            }),
-            credits: None,
-            individual_limit: None,
-        }],
-        /*quota_plan*/ None,
-        now,
-    );
-    overlay.insert_cell(Arc::new(PlainHistoryCell::new(vec!["next message".into()])));
-    buffer = Buffer::empty(area);
-    overlay.render(area, &mut buffer);
-    let after = buffer_to_text(&buffer, area.width);
-
-    assert!(
-        after.contains("spark limit"),
-        "status output was clipped: {after:?}"
-    );
-    assert!(
-        after.contains("5h limit"),
-        "status output was clipped: {after:?}"
-    );
-    assert!(
-        after.contains("Weekly limit"),
-        "status output was clipped: {after:?}"
-    );
-    insta::assert_snapshot!(
-        "transcript_overlay_status_rate_limit_refresh",
-        format!("before:\n{before}\n\nafter:\n{after}")
-    );
 }
 
 #[tokio::test]

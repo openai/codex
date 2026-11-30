@@ -141,8 +141,13 @@ async fn unavailable_thread_routes_local_and_recovery_commands() -> Result<()> {
         .restore_user_message_to_composer("/status".into());
     app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(KeyCode::Enter.into()))
         .await?;
-    let history = drain_history(&mut app, &mut tui, &mut session, &mut events).await?;
-    assert!(history.contains("Model:"), "{history}");
+    assert_eq!(
+        drain_history(&mut app, &mut tui, &mut session, &mut events).await?,
+        history
+    );
+    assert!(render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("Model:"));
+    app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(KeyCode::Esc.into()))
+        .await?;
     assert!(app.chat_widget.composer_is_empty());
     assert!(ops.try_recv().is_err());
 

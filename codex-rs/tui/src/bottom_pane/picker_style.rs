@@ -51,7 +51,7 @@ pub(crate) fn active_tab_style() -> Style {
 }
 
 /// Draw overflow hints against the background already painted beneath each cell.
-pub(super) fn render_scroll_indicators(area: Rect, buf: &mut Buffer, rendered: RenderedRows) {
+pub(crate) fn render_scroll_indicators(area: Rect, buf: &mut Buffer, rendered: RenderedRows) {
     if area.height < 3 || area.width == 0 {
         return;
     }

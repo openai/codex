@@ -55,6 +55,7 @@ use crate::render::renderable::RenderableItem;
 use crate::terminal_palette::effective_stdout_color_level;
 use crate::terminal_program_status::ProgramStatusKind;
 use crate::tui::FrameRequester;
+pub(crate) const STATUS_VIEW_ID: &str = "status";
 pub(crate) use bottom_pane_view::BottomPaneView;
 pub(crate) use bottom_pane_view::ViewCompletion;
 pub(crate) use bottom_pane_view::ViewPresentation;
@@ -171,6 +172,7 @@ mod picker_style;
 mod shortcut_hud;
 mod shortcut_overlay;
 pub(crate) use picker_style::active_tab_style;
+pub(crate) use picker_style::render_scroll_indicators;
 pub(crate) use picker_style::selection_style;
 pub(crate) use shortcut_hud::ShortcutHud;
 pub(crate) mod prompt_args;
@@ -224,7 +226,9 @@ pub(crate) use picker_option::picker_option_list;
 pub(crate) use picker_option::picker_option_row;
 pub(crate) mod popup_consts;
 mod scroll_state;
+pub(crate) use scroll_state::ScrollState;
 mod selection_popup_common;
+pub(crate) use selection_popup_common::RenderedRows;
 pub(crate) use selection_popup_common::menu_surface_padding_height;
 pub(crate) use selection_popup_common::render_menu_surface;
 mod selection_row_layout;
@@ -2569,11 +2573,27 @@ impl BottomPane {
             banner.visible.set(false);
         }
         if let Some(view) = views.last() {
-            if view.presentation() == ViewPresentation::Centered {
+            let panel = if view.presentation() == ViewPresentation::Centered {
                 RenderableItem::Owned(Box::new(view_stack::ViewStack(views)))
             } else {
                 RenderableItem::Borrowed(view.as_ref())
+            };
+            if let Some(status) = self.status_widget()
+                && view.view_id() == Some(STATUS_VIEW_ID)
+            {
+                let mut flex = FlexRenderable::new();
+                flex.push(
+                    /*flex*/ 0,
+                    RenderableItem::Owned(Box::new(
+                        status
+                            .with_timer(&self.status_timer)
+                            .without_interrupt_hint(),
+                    )),
+                );
+                flex.push(/*flex*/ 1, panel);
+                return RenderableItem::Owned(Box::new(flex));
             }
+            panel
         } else {
             let mut flex = FlexRenderable::new();
             if let Some(banner) = self

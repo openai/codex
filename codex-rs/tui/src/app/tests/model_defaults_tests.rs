@@ -553,10 +553,7 @@ async fn cloud_model_selection_waits_for_native_admission() -> Result<()> {
             while events.try_recv().is_ok() {}
             app.chat_widget
                 .dispatch_command(crate::slash_command::SlashCommand::Status);
-            let AppEvent::InsertHistoryCell(status) = events.try_recv()? else {
-                panic!("expected /status output");
-            };
-            let status = lines_to_single_string(&status.display_lines(/*width*/ 120));
+            let status = render_bottom_popup(&app.chat_widget, /*width*/ 120);
             let model = status
                 .lines()
                 .find_map(|line| line.split_once("Model:"))

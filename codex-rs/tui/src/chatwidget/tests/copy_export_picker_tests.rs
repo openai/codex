@@ -81,6 +81,7 @@ async fn copy_export_picker_custom_keys_preserve_payloads_and_composer_draft() {
             text,
             label,
             format,
+            ..
         } => Some((text.to_string(), label, format)),
         _ => None,
     });
@@ -137,7 +138,9 @@ async fn owned_copy_opens_transcript_selection() {
     chat.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;
     let markdown = "Latest **response**\n\n```sh\necho hello  \n```";
     chat.transcript.last_agent_markdown = Some(markdown.into());
-    chat.show_copy_picker();
+    chat.dispatch_command(SlashCommand::Status);
+    chat.handle_key_event(KeyCode::Esc.into());
+    chat.dispatch_command(SlashCommand::Copy);
     assert!(
         std::iter::from_fn(|| rx.try_recv().ok())
             .any(|event| matches!(event, AppEvent::SelectTranscriptCopy { .. }))

@@ -82,7 +82,7 @@ async fn disconnected_feedback_reveals_the_thread_id_from_older_history() -> Res
 }
 
 #[tokio::test]
-async fn settings_pickers_preserve_the_reading_anchor_through_open_and_close() -> Result<()> {
+async fn composer_modals_preserve_the_reading_anchor_through_open_and_close() -> Result<()> {
     let (mut app, mut events, _op_rx) = make_test_app_with_channels().await;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let mut server = start_config_write_test_app_server(&app).await?;
@@ -97,6 +97,7 @@ async fn settings_pickers_preserve_the_reading_anchor_through_open_and_close() -
 
     for (command, close) in [
         ("/model", KeyCode::Esc),
+        ("/status", KeyCode::Esc),
         ("/theme", KeyCode::Enter),
         ("/keymap", KeyCode::Esc),
         ("/memories", KeyCode::Esc),
@@ -414,7 +415,7 @@ async fn local_command_and_inline_error_reveal_their_history_output() -> Result<
             "/model",
             "Model selection is disabled until startup completes.",
         ),
-        ("/status", "/status"),
+        ("/pwd", "Current working directory:"),
         ("/keymap invalid", "Usage: /keymap [debug]"),
     ] {
         hold_older_history(&mut app, &mut tui);

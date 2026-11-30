@@ -8,7 +8,7 @@ use super::PlanType;
 use super::StatusLineItem;
 use super::TerminalTitleItem;
 use super::ThreadId;
-use crate::status::StatusHistoryHandle;
+use crate::status::StatusReport;
 use crate::status::thread_cost_micros;
 use codex_app_server_protocol::ThreadUsage;
 use uuid::Uuid;
@@ -43,7 +43,6 @@ pub(super) struct ThreadUsageState {
     pending_request_id: Option<Uuid>,
     requested: bool,
     feature_disabled: bool,
-    status_history_handles: Vec<StatusHistoryHandle>,
     status_requested: bool,
     retry_attempts: usize,
     retry_due_at: Option<Instant>,
@@ -66,11 +65,13 @@ impl ChatWidget {
         self.plan_type = plan;
         if !self.thread_usage_is_available() {
             self.clear_thread_usage_state();
-        } else if !previously_available {
-            // A pending /status can learn that the account is billable from its own quota read.
-            for (_, handle) in self.refreshing_status_outputs.clone() {
-                handle.reserve_thread_usage_label_width();
-                self.request_thread_usage_for_status(handle);
+        }
+        if let Some(report) = self.active_status.upgrade() {
+            if !previously_available && self.thread_usage_is_available() {
+                // Quota can establish billing eligibility after the modal opens.
+                self.request_thread_usage_for_status(&report);
+            } else {
+                report.set_thread_usage(self.thread_usage.estimate.clone(), plan);
             }
         }
     }
@@ -158,7 +159,7 @@ impl ChatWidget {
         self.request_thread_usage();
     }
 
-    pub(super) fn request_thread_usage_for_status(&mut self, handle: StatusHistoryHandle) {
+    pub(super) fn request_thread_usage_for_status(&mut self, report: &StatusReport) {
         if !self.thread_usage_is_available() {
             return;
         }
@@ -171,7 +172,8 @@ impl ChatWidget {
             self.thread_usage.thread_id = Some(thread_id);
         }
 
-        self.thread_usage.status_history_handles.push(handle);
+        report.reserve_thread_usage_label_width();
+        report.set_thread_usage(self.thread_usage.estimate.clone(), self.plan_type);
         self.thread_usage.status_requested = true;
         self.thread_usage.retry_attempts = 0;
         self.request_thread_usage();
@@ -286,7 +288,7 @@ impl ChatWidget {
                         };
                     } else {
                         let mut selected = self.selected_thread_usage();
-                        if !self.thread_usage.status_history_handles.is_empty() {
+                        if self.active_status.upgrade().is_some() {
                             selected.credits = self.plan_type != Some(PlanType::Ent26);
                             selected.estimated_cost |= self.plan_type == Some(PlanType::Ent26)
                                 || self.thread_usage.settlement_baseline_usd_micros.is_some()
@@ -316,17 +318,8 @@ impl ChatWidget {
                 self.schedule_thread_usage_retry();
             }
         }
-        if usage_updated && !self.thread_usage.status_history_handles.is_empty() {
-            for handle in &self.thread_usage.status_history_handles {
-                handle.set_thread_usage(self.thread_usage.estimate.clone(), self.plan_type);
-            }
-            if self
-                .thread_usage
-                .settlement_baseline_credits_micros
-                .is_none()
-            {
-                self.thread_usage.status_history_handles.clear();
-            }
+        if usage_updated && let Some(report) = self.active_status.upgrade() {
+            report.set_thread_usage(self.thread_usage.estimate.clone(), self.plan_type);
         }
         if self
             .thread_usage

@@ -276,6 +276,7 @@ impl ChatWidget {
         Some(match action {
             Action::Resume(owner) => AppEvent::ResumeSessionByIdOrName(owner.to_string()),
             Action::Copy(cwd) => AppEvent::CopySelection {
+                feedback: None,
                 text: cwd.to_str()?.into(),
                 label: "Worktree working directory".to_string(),
                 format: crate::clipboard_copy::CopyFormat::PlainText,

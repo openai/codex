@@ -250,8 +250,12 @@ impl StatusIndicatorWidget {
         self.interrupt_binding = binding;
     }
 
-    pub(crate) fn with_timer<'a>(&'a self, timer: &'a StatusTimer) -> impl Renderable + 'a {
-        StatusIndicator { row: self, timer }
+    pub(crate) fn with_timer<'a>(&'a self, timer: &'a StatusTimer) -> StatusIndicator<'a> {
+        StatusIndicator {
+            row: self,
+            timer,
+            show_interrupt_hint: self.show_interrupt_hint,
+        }
     }
 
     /// Wrap the details text into a fixed width and return the lines, truncating if necessary.
@@ -282,12 +286,18 @@ impl StatusIndicatorWidget {
     }
 }
 
-struct StatusIndicator<'a> {
+pub(crate) struct StatusIndicator<'a> {
+    show_interrupt_hint: bool,
     row: &'a StatusIndicatorWidget,
     timer: &'a StatusTimer,
 }
 
 impl StatusIndicator<'_> {
+    pub(crate) fn without_interrupt_hint(mut self) -> Self {
+        self.show_interrupt_hint = false;
+        self
+    }
+
     // Share width decisions between height measurement and rendering, including
     // wide Unicode characters, remapped interrupt hints, and elapsed-time text.
     fn lines(&self, width: u16) -> Vec<Line<'static>> {
@@ -312,7 +322,7 @@ impl StatusIndicator<'_> {
         if !spans.is_empty() {
             spans.push(" ".into());
         }
-        if row.show_interrupt_hint
+        if self.show_interrupt_hint
             && let Some(interrupt_binding) = row.interrupt_binding
         {
             spans.push(format!("({pretty_elapsed} • ").dim());

@@ -13,8 +13,12 @@ pub(crate) enum ClipboardPasteContext {
     DraftHandoff,
 }
 
+/// Per-modal clipboard results prevent a late completion from updating a new view.
+pub(crate) type CopyNotice = Option<(Instant, Line<'static>)>;
+pub(crate) type StatusCopyFeedback = tokio::sync::watch::Sender<CopyNotice>;
+
 pub(super) enum PendingCopy {
-    Message(u64, String),
+    Message(u64, String, Option<StatusCopyFeedback>),
     Selection(u64),
 }
 
@@ -105,21 +109,54 @@ impl ChatWidget {
             .show_footer_flash(line, Duration::from_secs(/*secs*/ 3));
     }
 
+    pub(crate) fn report_copy_result(
+        &mut self,
+        label: &str,
+        result: &CopyResult,
+        feedback: Option<StatusCopyFeedback>,
+    ) {
+        if let Ok(crate::clipboard_copy::CopyStatus::Pending(id)) = result {
+            self.pending_clipboard =
+                Some(PendingCopy::Message(*id, label.into(), feedback.clone()));
+        }
+        let message = match result {
+            // A status report exists only in the panel, so /export cannot recover its fields.
+            Ok(crate::clipboard_copy::CopyStatus::Unconfirmed) if feedback.is_some() => {
+                format!("Sent {label} · try pasting")
+            }
+            Ok(status) => status.message(label),
+            Err(error) => format!("Copy failed: {error}"),
+        };
+        if let Some(feedback) = feedback {
+            let line = if result.is_err() {
+                message.red()
+            } else {
+                message.dim()
+            };
+            let duration = Duration::from_secs(/*secs*/ 3);
+            let _ = feedback.send(Some((Instant::now() + duration, line.into())));
+        } else if result.is_err() {
+            self.add_error_message(message);
+        } else {
+            self.add_info_message(message, /*hint*/ None);
+        }
+        self.request_redraw();
+    }
+
     pub(crate) fn finish_clipboard(
         &mut self,
         completion: &(u64, CopyResult),
         composer_visible: bool,
     ) -> Option<usize> {
         let pending_id = match &self.pending_clipboard {
-            Some(PendingCopy::Message(id, _) | PendingCopy::Selection(id)) => Some(*id),
+            Some(PendingCopy::Message(id, ..) | PendingCopy::Selection(id)) => Some(*id),
             None => None,
         };
         if pending_id == Some(completion.0) {
             match self.pending_clipboard.take() {
-                Some(PendingCopy::Message(_, label)) => match &completion.1 {
-                    Ok(status) => self.add_info_message(status.message(&label), /*hint*/ None),
-                    Err(error) => self.add_error_message(format!("Copy failed: {error}")),
-                },
+                Some(PendingCopy::Message(_, label, feedback)) => {
+                    self.report_copy_result(&label, &completion.1, feedback);
+                }
                 Some(PendingCopy::Selection(_)) => self.show_clipboard_flash(&completion.1),
                 None => {}
             }

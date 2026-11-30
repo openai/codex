@@ -10,11 +10,13 @@ fn inbound_fallback_records_only_variant_names() {
     logger.open(path.clone()).expect("open session log");
     for event in [
         AppEvent::CopySelection {
+            feedback: None,
             text: Arc::from("private plan without parentheses"),
             label: "private label".to_string(),
             format: crate::clipboard_copy::CopyFormat::Markdown,
         },
         AppEvent::CopySelection {
+            feedback: None,
             text: Arc::from("private code(with parentheses)"),
             label: "private label".to_string(),
             format: crate::clipboard_copy::CopyFormat::PlainText,
