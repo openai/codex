@@ -266,47 +266,24 @@ fn truncates_rollout_from_start_before_nth_user_only() {
         assistant_msg("a4"),
     ];
 
-    let rollout: Vec<RolloutItem> = items.iter().cloned().map(response_item).collect();
+    let mut rollout: Vec<RolloutItem> = items.into_iter().map(response_item).collect();
 
-    let truncated = truncate_rollout_before_nth_user_message_from_start(
-        rollout.clone(),
-        /*n_from_start*/ 1,
-    );
-    let expected = vec![
-        response_item(items[0].clone()),
-        response_item(items[1].clone()),
-        response_item(items[2].clone()),
-    ];
-    assert_eq!(
-        serde_json::to_value(&truncated).unwrap(),
-        serde_json::to_value(&expected).unwrap()
-    );
+    assert_eq!(fork_prefix_len(&rollout, /*n*/ 1), 3);
 
-    let truncated2 = truncate_rollout_before_nth_user_message_from_start(
-        rollout.clone(),
-        /*n_from_start*/ 2,
-    );
-    assert_eq!(
-        serde_json::to_value(&truncated2).unwrap(),
-        serde_json::to_value(&rollout).unwrap()
-    );
+    rollout.push(turn_completed("turn-2"));
+    assert_eq!(fork_prefix_len(&rollout, /*n*/ 2), rollout.len());
 }
 
 #[test]
-fn truncation_max_keeps_full_rollout() {
+fn truncation_max_keeps_completed_rollout() {
     let rollout = vec![
         response_item(user_msg("u1")),
         response_item(assistant_msg("a1")),
         response_item(user_msg("u2")),
+        turn_completed("turn-2"),
     ];
 
-    let truncated =
-        truncate_rollout_before_nth_user_message_from_start(rollout.clone(), usize::MAX);
-
-    assert_eq!(
-        serde_json::to_value(&truncated).unwrap(),
-        serde_json::to_value(&rollout).unwrap()
-    );
+    assert_eq!(fork_prefix_len(&rollout, usize::MAX), rollout.len());
 }
 
 #[test]
@@ -327,15 +304,7 @@ fn truncates_rollout_from_start_applies_thread_rollback_markers() {
 
     // Effective user history after applying rollback(1) is: u1, u3, u4.
     // So n_from_start=2 should cut before u4 (not u3).
-    let truncated = truncate_rollout_before_nth_user_message_from_start(
-        rollout_items.clone(),
-        /*n_from_start*/ 2,
-    );
-    let expected = rollout_items[..7].to_vec();
-    assert_eq!(
-        serde_json::to_value(&truncated).unwrap(),
-        serde_json::to_value(&expected).unwrap()
-    );
+    assert_eq!(fork_prefix_len(&rollout_items, /*n*/ 2), 7);
 }
 
 #[tokio::test]
@@ -351,22 +320,11 @@ async fn ignores_session_prefix_messages_when_truncating_rollout_from_start() {
     let mut items = crate::context_manager::updates::merge_world_state_updates(updates);
     items.push(user_msg("feature request"));
     items.push(assistant_msg("ack"));
+    let second_user_index = items.len();
     items.push(user_msg("second question"));
     items.push(assistant_msg("answer"));
 
-    let rollout_items: Vec<RolloutItem> = items.iter().cloned().map(response_item).collect();
+    let rollout_items: Vec<RolloutItem> = items.into_iter().map(response_item).collect();
 
-    let truncated =
-        truncate_rollout_before_nth_user_message_from_start(rollout_items, /*n_from_start*/ 1);
-    let expected: Vec<RolloutItem> = vec![
-        response_item(items[0].clone()),
-        response_item(items[1].clone()),
-        response_item(items[2].clone()),
-        response_item(items[3].clone()),
-    ];
-
-    assert_eq!(
-        serde_json::to_value(&truncated).unwrap(),
-        serde_json::to_value(&expected).unwrap()
-    );
+    assert_eq!(fork_prefix_len(&rollout_items, /*n*/ 1), second_user_index);
 }

@@ -16,7 +16,6 @@ use crate::rollout::RolloutRecorder;
 use crate::session::session::SessionSettingsUpdate;
 use crate::session::step_context::StepContext;
 use crate::session::tests::build_world_state_from_turn_context;
-use crate::session::tests::make_session_and_context;
 use crate::tasks::InterruptedTurnHistoryMarker;
 use crate::tasks::interrupted_turn_history_marker;
 use crate::windows_sandbox::WindowsSandboxLevelExt;
@@ -36,7 +35,6 @@ use codex_history::InitialHistory;
 use codex_history::ResumedHistory;
 use codex_models_manager::manager::ModelCatalogSettings;
 use codex_models_manager::manager::RefreshStrategy;
-use codex_protocol::ResponseItemId;
 use codex_protocol::approvals::ExecPolicyAmendment;
 use codex_protocol::capabilities::CapabilityRootLocation;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
@@ -50,7 +48,6 @@ use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::InternalChatMessageMetadataPassthrough;
-use codex_protocol::models::ReasoningItemReasoningSummary;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ModelsResponse;
 use codex_protocol::protocol::AgentMessageEvent;
@@ -62,6 +59,8 @@ use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::ThreadSource;
 use codex_protocol::protocol::TokenUsage;
+use codex_protocol::protocol::TurnAbortReason;
+use codex_protocol::protocol::TurnAbortedEvent;
 use codex_protocol::protocol::TurnStartedEvent;
 use codex_protocol::protocol::UserMessageEvent;
 use codex_thread_store::InMemoryThreadStore;
@@ -1229,83 +1228,14 @@ fn effective_originator_prefers_thread_scoped_sources_before_env_originator() {
 }
 
 #[test]
-fn truncates_before_requested_user_message() {
-    let items = [
-        user_msg("u1"),
-        assistant_msg("a1"),
-        assistant_msg("a2"),
-        user_msg("u2"),
-        assistant_msg("a3"),
-        ResponseItem::Reasoning {
-            id: Some(ResponseItemId::with_suffix("rs", "1")),
-            summary: vec![ReasoningItemReasoningSummary::SummaryText {
-                text: "s".to_string(),
-            }],
-            content: None,
-            encrypted_content: None,
-            internal_chat_message_metadata_passthrough: None,
-        },
-        ResponseItem::FunctionCall {
-            status: None,
-            encrypted_content: None,
-            id: None,
-            call_id: "c1".to_string(),
-            name: "tool".to_string(),
-            namespace: None,
-            arguments: "{}".to_string(),
-            encrypted_function_args: None,
-            internal_chat_message_metadata_passthrough: None,
-        },
-        assistant_msg("a4"),
-    ];
-
-    let initial: Vec<RolloutItem> = items
-        .iter()
-        .cloned()
-        .map(|item| RolloutItem::ResponseItem(item.into()))
-        .collect();
-    let truncated = truncate_before_nth_user_message(
-        InitialHistory::Forked(initial),
-        /*n*/ 1,
-        &SnapshotTurnState {
-            ends_mid_turn: false,
-            active_turn_id: None,
-            active_turn_started_at: None,
-            active_turn_root_id: None,
-            active_turn_start_index: None,
-        },
+fn fork_before_first_user_message_with_empty_prefix_starts_new_history() {
+    let history = InitialHistory::Forked(vec![RolloutItem::ResponseItem(user_msg("hello").into())]);
+    let fork = fork_history_from_snapshot(
+        ForkSnapshot::TruncateBeforeNthUserMessage(0),
+        history,
+        InterruptedTurnHistoryMarker::Disabled,
     );
-    let got_items = truncated.get_rollout_items();
-    let expected_items = vec![
-        RolloutItem::ResponseItem(items[0].clone().into()),
-        RolloutItem::ResponseItem(items[1].clone().into()),
-        RolloutItem::ResponseItem(items[2].clone().into()),
-    ];
-    assert_eq!(
-        serde_json::to_value(got_items).unwrap(),
-        serde_json::to_value(&expected_items).unwrap()
-    );
-
-    let initial2: Vec<RolloutItem> = items
-        .iter()
-        .cloned()
-        .map(|item| RolloutItem::ResponseItem(item.into()))
-        .collect();
-    let truncated2 = truncate_before_nth_user_message(
-        InitialHistory::Forked(initial2.clone()),
-        /*n*/ 2,
-        &SnapshotTurnState {
-            ends_mid_turn: false,
-            active_turn_id: None,
-            active_turn_started_at: None,
-            active_turn_root_id: None,
-            active_turn_start_index: None,
-        },
-    );
-    assert_eq!(
-        serde_json::to_value(truncated2.get_rollout_items()).unwrap(),
-        serde_json::to_value(initial2).unwrap()
-    );
+    assert!(matches!(fork, InitialHistory::New), "{fork:?}");
 }
 
 #[test]
@@ -1317,16 +1247,10 @@ fn out_of_range_truncation_drops_only_unfinished_suffix_mid_turn() {
         RolloutItem::ResponseItem(assistant_msg("partial").into()),
     ];
 
-    let truncated = truncate_before_nth_user_message(
+    let truncated = fork_history_from_snapshot(
+        ForkSnapshot::TruncateBeforeNthUserMessage(usize::MAX),
         InitialHistory::Forked(items.clone()),
-        usize::MAX,
-        &SnapshotTurnState {
-            ends_mid_turn: true,
-            active_turn_id: None,
-            active_turn_started_at: None,
-            active_turn_root_id: None,
-            active_turn_start_index: None,
-        },
+        InterruptedTurnHistoryMarker::Disabled,
     );
 
     assert_eq!(
@@ -1367,75 +1291,15 @@ fn out_of_range_truncation_drops_pre_user_active_turn_prefix() {
         RolloutItem::ResponseItem(assistant_msg("partial").into()),
     ];
 
-    let snapshot_state = snapshot_turn_state(&InitialHistory::Forked(items.clone()));
-    assert_eq!(
-        snapshot_state,
-        SnapshotTurnState {
-            ends_mid_turn: true,
-            active_turn_id: Some("turn-2".to_string()),
-            active_turn_started_at: None,
-            active_turn_root_id: None,
-            active_turn_start_index: Some(2),
-        },
-    );
-
-    let truncated = truncate_before_nth_user_message(
+    let truncated = fork_history_from_snapshot(
+        ForkSnapshot::TruncateBeforeNthUserMessage(usize::MAX),
         InitialHistory::Forked(items.clone()),
-        usize::MAX,
-        &snapshot_state,
+        InterruptedTurnHistoryMarker::Disabled,
     );
 
     assert_eq!(
         serde_json::to_value(truncated.get_rollout_items()).unwrap(),
         serde_json::to_value(items[..2].to_vec()).unwrap()
-    );
-}
-
-#[tokio::test]
-async fn ignores_session_prefix_messages_when_truncating() {
-    let (session, turn_context) = make_session_and_context().await;
-    let turn_context = Arc::new(turn_context);
-    let world_state = build_world_state_from_turn_context(&session, &turn_context).await;
-    let step_context = StepContext::for_test(turn_context);
-    let updates = session
-        .build_initial_context_with_world_state(&step_context, &world_state)
-        .await
-        .0;
-    let mut items = crate::context_manager::updates::merge_world_state_updates(updates);
-    items.push(user_msg("feature request"));
-    items.push(assistant_msg("ack"));
-    items.push(user_msg("second question"));
-    items.push(assistant_msg("answer"));
-
-    let rollout_items: Vec<RolloutItem> = items
-        .iter()
-        .cloned()
-        .map(|item| RolloutItem::ResponseItem(item.into()))
-        .collect();
-
-    let truncated = truncate_before_nth_user_message(
-        InitialHistory::Forked(rollout_items),
-        /*n*/ 1,
-        &SnapshotTurnState {
-            ends_mid_turn: false,
-            active_turn_id: None,
-            active_turn_started_at: None,
-            active_turn_root_id: None,
-            active_turn_start_index: None,
-        },
-    );
-    let got_items = truncated.get_rollout_items();
-
-    let expected: Vec<RolloutItem> = vec![
-        RolloutItem::ResponseItem(items[0].clone().into()),
-        RolloutItem::ResponseItem(items[1].clone().into()),
-        RolloutItem::ResponseItem(items[2].clone().into()),
-        RolloutItem::ResponseItem(items[3].clone().into()),
-    ];
-
-    assert_eq!(
-        serde_json::to_value(got_items).unwrap(),
-        serde_json::to_value(&expected).unwrap()
     );
 }
 
@@ -3839,11 +3703,9 @@ fn interrupted_fork_snapshot_appends_interrupt_boundary() {
 
     assert_eq!(
         serde_json::to_value(
-            append_interrupted_boundary(
+            fork_history_from_snapshot(
+                ForkSnapshot::Interrupted,
                 committed_history,
-                /*turn_id*/ None,
-                /*root_turn_id*/ None,
-                /*started_at*/ None,
                 InterruptedTurnHistoryMarker::ContextualUser,
             )
             .get_rollout_items()
@@ -3864,32 +3726,6 @@ fn interrupted_fork_snapshot_appends_interrupt_boundary() {
         ])
         .expect("serialize expected interrupted fork history"),
     );
-    assert_eq!(
-        serde_json::to_value(
-            append_interrupted_boundary(
-                InitialHistory::New,
-                /*turn_id*/ None,
-                /*root_turn_id*/ None,
-                /*started_at*/ None,
-                InterruptedTurnHistoryMarker::ContextualUser,
-            )
-            .get_rollout_items()
-        )
-        .expect("serialize interrupted empty fork history"),
-        serde_json::to_value(vec![
-            RolloutItem::ResponseItem(contextual_user_interrupted_marker().into()),
-            RolloutItem::EventMsg(EventMsg::TurnAborted(TurnAbortedEvent {
-                root_turn_id: None,
-                turn_id: None,
-                started_at: None,
-                reason: TurnAbortReason::Interrupted,
-                error: None,
-                completed_at: None,
-                duration_ms: None,
-            })),
-        ])
-        .expect("serialize expected interrupted empty history"),
-    );
 }
 
 #[test]
@@ -3899,11 +3735,9 @@ fn disabled_interrupted_fork_snapshot_appends_only_interrupt_event() {
 
     assert_eq!(
         serde_json::to_value(
-            append_interrupted_boundary(
+            fork_history_from_snapshot(
+                ForkSnapshot::Interrupted,
                 committed_history,
-                /*turn_id*/ None,
-                /*root_turn_id*/ None,
-                /*started_at*/ None,
                 InterruptedTurnHistoryMarker::Disabled,
             )
             .get_rollout_items()
@@ -3923,31 +3757,25 @@ fn disabled_interrupted_fork_snapshot_appends_only_interrupt_event() {
         ])
         .expect("serialize expected disabled interrupted fork history"),
     );
-    assert_eq!(
-        serde_json::to_value(
-            append_interrupted_boundary(
-                InitialHistory::New,
-                /*turn_id*/ None,
-                /*root_turn_id*/ None,
-                /*started_at*/ None,
-                InterruptedTurnHistoryMarker::Disabled,
-            )
-            .get_rollout_items()
-        )
-        .expect("serialize disabled interrupted empty fork history"),
-        serde_json::to_value(vec![RolloutItem::EventMsg(EventMsg::TurnAborted(
-            TurnAbortedEvent {
-                root_turn_id: None,
-                turn_id: None,
-                started_at: None,
-                reason: TurnAbortReason::Interrupted,
-                error: None,
-                completed_at: None,
-                duration_ms: None,
-            },
-        ))])
-        .expect("serialize expected disabled interrupted empty fork history"),
-    );
+}
+
+#[test]
+fn interrupted_fork_preserves_empty_history_variants() {
+    for history in [
+        InitialHistory::New,
+        InitialHistory::Cleared,
+        InitialHistory::Forked(Vec::new()),
+    ] {
+        let fork = fork_history_from_snapshot(
+            ForkSnapshot::Interrupted,
+            history.clone(),
+            InterruptedTurnHistoryMarker::ContextualUser,
+        );
+        assert_eq!(
+            serde_json::to_value(fork).unwrap(),
+            serde_json::to_value(history).unwrap()
+        );
+    }
 }
 
 #[test]
@@ -3967,15 +3795,14 @@ fn interrupted_snapshot_is_not_mid_turn() {
         })),
     ]);
 
+    let fork = fork_history_from_snapshot(
+        ForkSnapshot::Interrupted,
+        interrupted_history.clone(),
+        InterruptedTurnHistoryMarker::ContextualUser,
+    );
     assert_eq!(
-        snapshot_turn_state(&interrupted_history),
-        SnapshotTurnState {
-            ends_mid_turn: false,
-            active_turn_id: None,
-            active_turn_started_at: None,
-            active_turn_root_id: None,
-            active_turn_start_index: None,
-        },
+        serde_json::to_value(fork).unwrap(),
+        serde_json::to_value(interrupted_history).unwrap()
     );
 }
 
@@ -4029,15 +3856,14 @@ fn completed_legacy_event_history_is_not_mid_turn() {
         })),
     ]);
 
+    let fork = fork_history_from_snapshot(
+        ForkSnapshot::Interrupted,
+        completed_history.clone(),
+        InterruptedTurnHistoryMarker::ContextualUser,
+    );
     assert_eq!(
-        snapshot_turn_state(&completed_history),
-        SnapshotTurnState {
-            ends_mid_turn: false,
-            active_turn_id: None,
-            active_turn_started_at: None,
-            active_turn_root_id: None,
-            active_turn_start_index: None,
-        },
+        serde_json::to_value(fork).unwrap(),
+        serde_json::to_value(completed_history).unwrap()
     );
 }
 
@@ -4055,16 +3881,21 @@ fn mixed_response_and_legacy_user_event_history_is_mid_turn() {
         })),
     ]);
 
-    assert_eq!(
-        snapshot_turn_state(&mixed_history),
-        SnapshotTurnState {
-            ends_mid_turn: true,
-            active_turn_id: None,
-            active_turn_started_at: None,
-            active_turn_root_id: None,
-            active_turn_start_index: None,
-        },
+    let fork = fork_history_from_snapshot(
+        ForkSnapshot::Interrupted,
+        mixed_history,
+        InterruptedTurnHistoryMarker::Disabled,
     );
+    assert!(matches!(
+        fork.get_rollout_items()
+            .last()
+            .and_then(RolloutItem::event_msg),
+        Some(EventMsg::TurnAborted(TurnAbortedEvent {
+            turn_id: None,
+            reason: TurnAbortReason::Interrupted,
+            ..
+        }))
+    ));
 }
 
 #[tokio::test]
@@ -4114,13 +3945,6 @@ async fn interrupted_fork_snapshot_does_not_synthesize_turn_id_for_legacy_histor
         .thread
         .rollout_path()
         .expect("source rollout path should exist");
-    let source_history = RolloutRecorder::get_rollout_history(&source_path)
-        .await
-        .expect("read source rollout history");
-    let source_snapshot_state = snapshot_turn_state(&source_history);
-    assert!(source_snapshot_state.ends_mid_turn);
-    let expected_turn_id = source_snapshot_state.active_turn_id.clone();
-    assert_eq!(expected_turn_id, None);
 
     let forked = manager
         .fork_legacy_thread(
@@ -4137,7 +3961,6 @@ async fn interrupted_fork_snapshot_does_not_synthesize_turn_id_for_legacy_histor
     let history = RolloutRecorder::get_rollout_history(&forked_path)
         .await
         .expect("read forked rollout history");
-    assert!(!snapshot_turn_state(&history).ends_mid_turn);
     let rollout_items: Vec<_> = history
         .get_rollout_items()
         .iter()
@@ -4150,7 +3973,7 @@ async fn interrupted_fork_snapshot_does_not_synthesize_turn_id_for_legacy_histor
     let interrupted_abort_json = serde_json::to_value(RolloutItem::EventMsg(
         EventMsg::TurnAborted(TurnAbortedEvent {
             root_turn_id: None,
-            turn_id: expected_turn_id,
+            turn_id: None,
             started_at: None,
             reason: TurnAbortReason::Interrupted,
             error: None,
@@ -4183,7 +4006,7 @@ async fn interrupted_fork_snapshot_does_not_synthesize_turn_id_for_legacy_histor
 }
 
 #[tokio::test]
-async fn interrupted_fork_snapshot_preserves_explicit_turn_id() {
+async fn interrupted_fork_snapshot_preserves_explicit_turn_metadata() {
     let temp_dir = tempdir().expect("tempdir");
     let mut config = test_config().await;
     config.codex_home = temp_dir.path().join("codex-home").abs();
@@ -4221,9 +4044,9 @@ async fn interrupted_fork_snapshot_preserves_explicit_turn_id() {
                 RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
                     turn_attribution: None,
                     turn_id: "turn-explicit".to_string(),
-                    root_turn_id: None,
+                    root_turn_id: Some("root-turn".to_string()),
                     trace_id: None,
-                    started_at: None,
+                    started_at: Some(100),
                     model_context_window: None,
                     collaboration_mode_kind: Default::default(),
                 })),
@@ -4238,20 +4061,6 @@ async fn interrupted_fork_snapshot_preserves_explicit_turn_id() {
         .thread
         .rollout_path()
         .expect("source rollout path should exist");
-    let source_history = RolloutRecorder::get_rollout_history(&source_path)
-        .await
-        .expect("read source rollout history");
-    let source_snapshot_state = snapshot_turn_state(&source_history);
-    assert_eq!(
-        source_snapshot_state,
-        SnapshotTurnState {
-            ends_mid_turn: true,
-            active_turn_id: Some("turn-explicit".to_string()),
-            active_turn_started_at: None,
-            active_turn_root_id: None,
-            active_turn_start_index: Some(1),
-        },
-    );
 
     let forked = manager
         .fork_legacy_thread(
@@ -4278,14 +4087,14 @@ async fn interrupted_fork_snapshot_preserves_explicit_turn_id() {
         matches!(
             item,
             RolloutItem::EventMsg { event: EventMsg::TurnAborted(TurnAbortedEvent {
-                root_turn_id: None,
+                root_turn_id: Some(root_turn_id),
                 turn_id: Some(turn_id),
-                started_at: None,
+                started_at: Some(100),
                 reason: TurnAbortReason::Interrupted,
                 error: None,
             completed_at: None,
             duration_ms: None,
-            }), .. } if turn_id == "turn-explicit"
+            }), .. } if turn_id == "turn-explicit" && root_turn_id == "root-turn"
         )
     }));
 }
@@ -4337,10 +4146,6 @@ async fn interrupted_fork_snapshot_uses_persisted_mid_turn_history_without_live_
         .thread
         .rollout_path()
         .expect("source rollout path should exist");
-    let source_history = RolloutRecorder::get_rollout_history(&source_path)
-        .await
-        .expect("read source rollout history");
-    assert!(snapshot_turn_state(&source_history).ends_mid_turn);
     manager.remove_thread(&source.thread_id).await;
 
     let forked = manager
@@ -4358,7 +4163,6 @@ async fn interrupted_fork_snapshot_uses_persisted_mid_turn_history_without_live_
     let history = RolloutRecorder::get_rollout_history(&forked_path)
         .await
         .expect("read forked rollout history");
-    assert!(!snapshot_turn_state(&history).ends_mid_turn);
 
     let forked_rollout_items: Vec<_> = history
         .get_rollout_items()

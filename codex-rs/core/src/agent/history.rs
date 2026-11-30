@@ -17,11 +17,10 @@ use crate::context::MultiAgentRoleInstructions;
 use crate::context::MultiAgentUsageHint;
 use crate::context::world_state::IncrementalToolsUpdate;
 use crate::context::world_state::PersistentModeState;
+use crate::rollout::truncation::unfinished_turn;
 use crate::session::multi_agents::resolve_usage_hints;
 use crate::tasks::InterruptedTurnHistoryMarker;
-use crate::thread_manager::ForkSnapshot;
 use crate::thread_manager::ThreadManagerState;
-use crate::thread_manager::fork_history_from_snapshot;
 use codex_context_fragments::set_annotated_content;
 use codex_context_fragments::to_annotated_content;
 use codex_history::CodexHarnessMetadata;
@@ -448,15 +447,11 @@ pub(super) async fn prepare_forked_history(
     let preserve_fork_prefix = multi_agent_version == MultiAgentVersion::V2
         && config.multi_agent_v2.preserve_fork_prefix
         && preserve_context_baselines;
-    if preserve_fork_prefix {
-        let InitialHistory::Forked(items) = fork_history_from_snapshot(
-            ForkSnapshot::Interrupted,
-            InitialHistory::Forked(forked_rollout_items),
+    if preserve_fork_prefix && let Some(turn) = unfinished_turn(&forked_rollout_items) {
+        turn.close(
+            &mut forked_rollout_items,
             InterruptedTurnHistoryMarker::Disabled,
-        ) else {
-            unreachable!("a forked snapshot remains forked");
-        };
-        forked_rollout_items = items;
+        );
     }
     let retain_forked_item = |envelope: &mut ResponseItemEnvelope, replaced: &mut bool| {
         let response_item = &mut envelope.item;
