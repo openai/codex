@@ -3,6 +3,8 @@ use crate::sandboxing::ExecOptions;
 use crate::tools::handlers::unified_exec::preparation::ExecCommandLifetime;
 use crate::tools::handlers::unified_exec::preparation::ParsedExecCommand;
 use crate::unified_exec::clamp_yield_time;
+use crate::unified_exec::process_tests::Cleanup;
+use crate::unified_exec::process_tests::remote_process_with_cleanup;
 use codex_exec_server::ExecOutputStream;
 use codex_network_proxy::ManagedNetworkSandboxContext;
 use codex_network_proxy::NetworkProxyConfig;
@@ -576,6 +578,69 @@ async fn late_network_denial_grace_observes_cancellation_after_exit() -> anyhow:
     }
 
     Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_a_registered_remote_process_uses_normal_termination() {
+    let (session, turn, _events) = crate::session::tests::make_session_and_context_with_rx().await;
+    let manager = &session.services.unified_exec_manager;
+    let context = UnifiedExecContext::new(
+        Arc::clone(&session),
+        crate::session::step_context::StepContext::for_test(Arc::clone(&turn)),
+        CancellationToken::new(),
+        "call".to_string(),
+    );
+    let environment = turn
+        .initial_environments
+        .primary()
+        .expect("primary environment");
+    let (process, mut observed) = remote_process_with_cleanup(
+        codex_exec_server::WriteStatus::StdinClosed,
+        /*terminate_error*/ None,
+        /*sandbox_type*/ None,
+    )
+    .await;
+    let process = Arc::new(process);
+    let process_id = manager.allocate_process_id().await;
+    start_streaming_output(&process, &context);
+    UnifiedExecProcessManager::handoff_to_exit_watcher(
+        Some(manager.process_store.lock().await),
+        /*pending_begin*/ None::<std::future::Ready<()>>,
+        Arc::clone(&process),
+        &context,
+        &["command".to_string()],
+        "command".to_string(),
+        environment.cwd().clone(),
+        environment.selection.environment_id.clone(),
+        super::super::TerminalPermissions::for_launch(
+            environment,
+            &turn,
+            super::super::TerminalSandboxSource::Native,
+            crate::sandboxing::SandboxPermissions::UseDefault,
+            /*additional_permissions*/ None,
+            /*internal_permissions*/ None,
+        ),
+        /*plugin_attribution*/ None,
+        Instant::now(),
+        process_id,
+        /*tty*/ false,
+        /*network_approval*/ None,
+        /*network_denial_monitor*/ None,
+        /*publication*/ None,
+        /*metrics_sidecar*/ None,
+        Arc::clone(&process.output_handles().output_buffer),
+        Arc::new(AtomicBool::new(false)),
+    );
+
+    // A rejected write ends collection without an exit report from the executor.
+    assert!(matches!(
+        process.write(b"input").await,
+        Err(UnifiedExecError::WriteToStdin)
+    ));
+    drop(process);
+    manager.release_process_id(process_id).await;
+    assert_eq!(observed.recv().await, Some(Cleanup::Terminate));
+    assert_eq!(observed.recv().await, None);
 }
 
 #[tokio::test]

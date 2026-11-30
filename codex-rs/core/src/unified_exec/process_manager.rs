@@ -545,7 +545,7 @@ impl UnifiedExecProcessManager {
         } = attempt;
         let process = Arc::new(process);
         if let Some(completion) = completion.as_ref() {
-            let _ = completion.process.set(Arc::clone(&process));
+            completion.publish_process(&process);
         }
         let network_denial_monitor = deferred_network_approval
             .as_ref()
@@ -1315,6 +1315,7 @@ impl UnifiedExecProcessManager {
         let pruned_entry = store.and_then(|mut store| {
             let pruned_entry = Self::prune_processes_if_needed(&mut store);
             store.processes.insert(process_id, entry);
+            process.mark_managed();
             pruned_entry
         });
         let watcher = exit_watcher(
