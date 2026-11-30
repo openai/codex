@@ -19,6 +19,7 @@ use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use pretty_assertions::assert_eq;
+use test_case::test_case;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
@@ -215,8 +216,12 @@ impl std::io::Write for AuditLogWriter {
     }
 }
 
+#[test_case(false; "before_start_response")]
+#[test_case(true; "after_start_response_with_lost_termination")]
 #[tokio::test]
-async fn abandoned_process_start_unregisters_and_cleans_up() {
+async fn abandoned_process_start_unregisters_and_cleans_up(
+    after_receipt: bool,
+) -> anyhow::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("listener should bind");
@@ -240,11 +245,27 @@ async fn abandoned_process_start_unregisters_and_cleans_up() {
             }),
         )
         .await;
-        let JSONRPCMessage::Request(terminate) = read_jsonrpc_websocket(&mut websocket).await
+        let JSONRPCMessage::Request(mut terminate) = read_jsonrpc_websocket(&mut websocket).await
         else {
             panic!("expected process terminate request");
         };
         assert_eq!(terminate.method, EXEC_TERMINATE_METHOD);
+        assert_eq!(
+            terminate.params,
+            Some(serde_json::json!({"processId": "pending-start"}))
+        );
+        if after_receipt {
+            drop(websocket);
+            websocket = accept_websocket(&listener).await;
+            complete_websocket_initialize(&mut websocket, "p", Some("p")).await;
+            let JSONRPCMessage::Request(retry) = read_jsonrpc_websocket(&mut websocket).await
+            else {
+                panic!("expected process terminate retry");
+            };
+            assert_eq!(retry.method, terminate.method);
+            assert_eq!(retry.params, terminate.params);
+            terminate = retry;
+        }
         write_jsonrpc_websocket(
             &mut websocket,
             JSONRPCMessage::Response(JSONRPCResponse {
@@ -284,7 +305,7 @@ async fn abandoned_process_start_unregisters_and_cleans_up() {
             network_proxy: None,
         };
         start_client
-            .start_process(params, /*network_policy_decider*/ None)
+            .start_process(params, crate::ExecStartOptions::default())
             .await
     });
     start_seen_rx.await.expect("start should be observed");
@@ -303,14 +324,24 @@ async fn abandoned_process_start_unregisters_and_cleans_up() {
             timeout: Duration::from_secs(30),
         })));
 
-    start.abort();
-    assert!(start.await.is_err_and(|error| error.is_cancelled()));
+    let pending_start = if after_receipt {
+        finish_start_tx.send(()).expect("start should be released");
+        start.await??.abandon_start().await;
+        None
+    } else {
+        start.abort();
+        assert!(start.await.is_err_and(|error| error.is_cancelled()));
+        Some(finish_start_tx)
+    };
     assert!(state.network_policy.cancelled.is_cancelled());
     assert!(client.inner.get_session(&process_id).is_none());
     assert!(decider_weak.upgrade().is_none());
 
-    finish_start_tx.send(()).expect("start should be released");
+    if let Some(pending_start) = pending_start {
+        pending_start.send(()).expect("start should be released");
+    }
     server.await.expect("server task should finish");
+    Ok(())
 }
 
 #[tokio::test]

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::function_tool::FunctionCallError;
 use crate::maybe_emit_implicit_skill_invocation;
 use crate::session::session::Session;
+use crate::tools::context::AbortedToolOutput;
 use crate::tools::context::ExecCommandToolOutput;
 use crate::tools::context::ToolEnvironments;
 use crate::tools::context::ToolInvocation;
@@ -130,6 +131,7 @@ impl ExecCommandHandler {
         &self,
         invocation: ToolInvocation,
     ) -> Result<Box<dyn crate::tools::context::ToolOutput>, FunctionCallError> {
+        let started = std::time::Instant::now();
         let ToolInvocation {
             environments,
             session,
@@ -215,6 +217,14 @@ impl ExecCommandHandler {
         )
         .await;
         // Preparation can be cancelled. Reserve a process only once it is done.
+        let aborted = || {
+            boxed_tool_output(AbortedToolOutput::exec_command(
+                started.elapsed().as_secs_f32().max(0.1),
+            ))
+        };
+        if prepared.completion_timeout.is_none() && context.cancellation_token.is_cancelled() {
+            return Ok(aborted());
+        }
         let process_id = manager.allocate_process_id().await;
         let hook_command = prepared.hook_command.clone();
         let tool_cwd =
@@ -246,6 +256,7 @@ impl ExecCommandHandler {
                 );
                 Ok(boxed_tool_output(response))
             }
+            Err(UnifiedExecError::Cancelled) => Ok(aborted()),
             Err(UnifiedExecError::SandboxDenied {
                 output,
                 original_token_count,

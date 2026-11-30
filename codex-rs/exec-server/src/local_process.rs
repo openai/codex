@@ -931,6 +931,10 @@ impl LocalExecProcess {
 }
 
 impl ExecProcess for LocalExecProcess {
+    fn exit_reported(&self) -> bool {
+        self.events.exit_reported()
+    }
+
     fn process_id(&self) -> &ProcessId {
         &self.process_id
     }
@@ -1112,6 +1116,7 @@ fn watch_exit(
             let mut processes = inner.processes.lock().await;
             match processes.get_mut(&process_id) {
                 Some(ProcessEntry::Running(process)) => {
+                    process.events.report_exit();
                     let sandboxed = process.sandbox != SandboxType::None;
                     if let Some(metrics) = process.metrics.take() {
                         metrics.finish(if process.termination_requested {

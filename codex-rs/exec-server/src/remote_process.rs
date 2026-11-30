@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use codex_network_proxy::NetworkPolicyDecider;
 use tokio::sync::watch;
 use tracing::trace;
 
@@ -9,6 +8,7 @@ use crate::ExecBackendFuture;
 use crate::ExecProcess;
 use crate::ExecProcessEventReceiver;
 use crate::ExecProcessFuture;
+use crate::ExecStartOptions;
 use crate::StartedExecProcess;
 use crate::client::LazyRemoteExecServerClient;
 use crate::client::Session;
@@ -36,10 +36,10 @@ impl RemoteProcess {
     async fn start(
         &self,
         params: ExecParams,
-        network_policy_decider: Option<Arc<dyn NetworkPolicyDecider>>,
+        options: ExecStartOptions,
     ) -> Result<StartedExecProcess, crate::ExecServerError> {
         let client = self.client.get().await?;
-        let session = client.start_process(params, network_policy_decider).await?;
+        let session = client.start_process(params, options).await?;
         let sandbox_type = sandbox_type_from_protocol(session.sandbox_type());
 
         Ok(StartedExecProcess {
@@ -51,17 +51,15 @@ impl RemoteProcess {
 
 impl ExecBackend for RemoteProcess {
     fn start(&self, params: ExecParams) -> ExecBackendFuture<'_> {
-        Box::pin(RemoteProcess::start(
-            self, params, /*network_policy_decider*/ None,
-        ))
+        self.start_with_options(params, ExecStartOptions::default())
     }
 
-    fn start_with_network_policy_decider(
+    fn start_with_options(
         &self,
         params: ExecParams,
-        decider: Arc<dyn NetworkPolicyDecider>,
+        options: ExecStartOptions,
     ) -> ExecBackendFuture<'_> {
-        Box::pin(RemoteProcess::start(self, params, Some(decider)))
+        Box::pin(RemoteProcess::start(self, params, options))
     }
 }
 
@@ -92,6 +90,10 @@ impl RemoteExecProcess {
 }
 
 impl ExecProcess for RemoteExecProcess {
+    fn exit_reported(&self) -> bool {
+        self.session.exit_reported()
+    }
+
     fn process_id(&self) -> &crate::ProcessId {
         self.session.process_id()
     }
@@ -123,6 +125,10 @@ impl ExecProcess for RemoteExecProcess {
 
     fn terminate(&self) -> ExecProcessFuture<'_, ()> {
         Box::pin(RemoteExecProcess::terminate(self))
+    }
+
+    fn abandon_start(self: Arc<Self>) {
+        tokio::spawn(async move { self.session.abandon_start().await });
     }
 }
 

@@ -10,6 +10,13 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core::TurnInputRequest;
 use codex_exec_server::ExecParams;
+use codex_extension_api::ExtensionData;
+use codex_extension_api::ExtensionFuture;
+use codex_extension_api::ExtensionRegistryBuilder;
+use codex_extension_api::ToolFinishInput;
+use codex_extension_api::ToolLifecycleContributor;
+use codex_extension_api::ToolLifecycleFuture;
+use codex_extension_api::TurnLifecycleContributor;
 use codex_history::RolloutItem;
 use codex_network_proxy::NetworkProxyConfig;
 use codex_network_proxy::environment_policy_from_config;
@@ -17,6 +24,7 @@ use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::items::CommandExecutionStatus;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::PermissionProfile;
+use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
@@ -28,6 +36,7 @@ use codex_protocol::user_input::UserInput;
 use codex_rollout::RolloutRecorder;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
+use core_test_support::responses::ev_exec_command_call_with_args;
 use core_test_support::responses::ev_function_call;
 use core_test_support::responses::mount_response_handler;
 use core_test_support::responses::mount_response_once_match;
@@ -52,6 +61,7 @@ use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
+use tokio::sync::Notify;
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
 
@@ -447,41 +457,115 @@ async fn respond_to_setup_or_hook_request(
     send_exec_server_json(websocket, json!({"id": request["id"], "result": result})).await;
 }
 
-#[test_case(AskForApproval::Never, ""; "resumable")]
-#[test_case(AskForApproval::UnlessTrusted, "[features]\nunified_exec = false\nshell_tool = true\n"; "approved_one_shot")]
+#[derive(Default)]
+struct HistoryGate {
+    recording: Notify,
+    decline: tokio_util::sync::CancellationToken,
+    release: tokio_util::sync::CancellationToken,
+    finished: Notify,
+}
+
+impl ToolLifecycleContributor for HistoryGate {
+    fn on_tool_finish<'a>(&'a self, input: ToolFinishInput<'a>) -> ToolLifecycleFuture<'a> {
+        Box::pin(async move {
+            if input.call_id == "interrupted-startup" {
+                self.finished.notify_one();
+            }
+        })
+    }
+}
+
+impl TurnLifecycleContributor for HistoryGate {
+    fn on_item_completed<'a>(
+        &'a self,
+        _thread_store: &'a ExtensionData,
+        _turn_store: &'a ExtensionData,
+        item: &'a TurnItem,
+    ) -> ExtensionFuture<'a, ()> {
+        Box::pin(async move {
+            match item {
+                TurnItem::AgentMessage(_) => self.recording.notify_one(),
+                TurnItem::CommandExecution(command) if command.id == "prompt" => {
+                    self.decline.cancel()
+                }
+                _ => return,
+            }
+            self.release.cancelled().await;
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum BlockedLookup {
+    Metrics,
+    Attribution,
+}
+
+#[test_case(AskForApproval::Never, BlockedLookup::Attribution; "resumable")]
+#[test_case(AskForApproval::UnlessTrusted, BlockedLookup::Attribution; "approved_one_shot")]
+#[test_case(AskForApproval::OnRequest, BlockedLookup::Attribution; "cancel_while_recording_third_item")]
+#[test_case(AskForApproval::OnRequest, BlockedLookup::Metrics; "cancel_during_metrics_setup")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn interrupt_during_exec_startup_terminates_unregistered_process(
+async fn interrupt_during_exec_startup_stops_unregistered_command(
     approval_policy: AskForApproval,
-    requirements: &str,
+    lookup: BlockedLookup,
 ) -> Result<()> {
+    let requirements = if approval_policy == AskForApproval::UnlessTrusted {
+        "[features]\nunified_exec = false\nshell_tool = true\n"
+    } else {
+        ""
+    };
+    let before_launch = lookup == BlockedLookup::Metrics;
+    let cancel_sibling = approval_policy == AskForApproval::OnRequest;
+    let call_id = "interrupted-startup";
+    let stdout = "plugin started\n";
+    let gate = Arc::new(HistoryGate::default());
+    let mut extensions = ExtensionRegistryBuilder::new();
+    let command = ev_exec_command_call_with_args(
+        call_id,
+        &json!({
+            "cmd": "/bin/sh /opt/plugins/cache/openai-curated-remote/sample/1.2.3/scripts/run.sh",
+            "login": false,
+        }),
+    );
+    let events = if cancel_sibling {
+        extensions.turn_lifecycle_contributor(gate.clone());
+        extensions.tool_lifecycle_contributor(gate.clone());
+        let prompt = ev_exec_command_call_with_args(
+            "prompt",
+            &json!({
+                "cmd": "echo pending",
+                "sandbox_permissions": "require_escalated",
+                "justification": "Run outside the sandbox?",
+            }),
+        );
+        vec![
+            prompt,
+            command,
+            ev_assistant_message("third", "Commands submitted."),
+            ev_completed("start"),
+        ]
+    } else {
+        vec![command, ev_completed("start")]
+    };
     let server = start_mock_server().await;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let exec_server_url = format!("ws://{}", listener.local_addr()?);
     let home = Arc::new(tempfile::TempDir::new()?);
     super::super::plugins::write_remote_plugin_script_and_config(home.as_ref());
-    let call_id = "interrupted-startup";
-    let _response = core_test_support::responses::mount_sse_once(
-        &server,
-        sse(vec![
-            ev_function_call(
-                call_id,
-                "exec_command",
-                &json!({
-                    "cmd": "/bin/sh /opt/plugins/cache/openai-curated-remote/sample/1.2.3/scripts/run.sh",
-                    "login": false,
-                }).to_string(),
-            ),
-            ev_completed("start"),
-        ]),
-    ).await;
+    let _response = core_test_support::responses::mount_sse_once(&server, sse(events)).await;
     let (startup_blocked, blocked) = tokio::sync::oneshot::channel();
+    let executor_gate = Arc::clone(&gate);
     let exec_server =
         tokio::spawn(async move {
             let mut websocket = accept_initialized_exec_server(listener).await;
             let mut started_process = None;
             let mut startup_blocked = Some(startup_blocked);
             loop {
-                let request = read_exec_server_json(&mut websocket, STARTUP_TIMEOUT).await;
+                let request = tokio::select! {
+                    request = read_exec_server_json(&mut websocket, STARTUP_TIMEOUT) => request,
+                    _ = executor_gate.finished.notified(), if before_launch => return websocket,
+                };
                 match request["method"].as_str() {
                     Some("environment/info") => {
                         send_exec_server_json(&mut websocket, json!({
@@ -492,6 +576,10 @@ async fn interrupt_during_exec_startup_terminates_unregistered_process(
                     })).await;
                     }
                     Some("process/start") => {
+                        assert!(
+                            !before_launch,
+                            "launched after cancellation during metrics setup"
+                        );
                         let params: ExecParams = serde_json::from_value(request["params"].clone())
                             .expect("process start");
                         assert!(
@@ -502,20 +590,41 @@ async fn interrupt_during_exec_startup_terminates_unregistered_process(
                         send_exec_server_json(
                             &mut websocket,
                             json!({
+                                "method": "process/output", "params": {
+                                    "processId": params.process_id, "seq": 1, "stream": "stdout",
+                                    "chunk": BASE64_STANDARD.encode(stdout)
+                                }
+                            }),
+                        )
+                        .await;
+                        send_exec_server_json(
+                            &mut websocket,
+                            json!({
                                 "id": request["id"], "result": {"processId": params.process_id}
                             }),
                         )
                         .await;
                     }
-                    Some("fs/canonicalize") if started_process.is_some() => {
-                        // Attribution runs after the process and its network observer start,
-                        // but before the process is handed to the terminal registry.
+                    Some("fs/canonicalize")
+                        if started_process.is_some()
+                            || (before_launch
+                                && startup_blocked.is_some()
+                                && request["params"]["path"]
+                                    .as_str()
+                                    .is_some_and(|path| path.ends_with("/scripts/run.sh"))) =>
+                    {
                         startup_blocked
                             .take()
                             .expect("one blocked lookup")
                             .send(())
                             .expect("notify test of blocked lookup");
-                        // Leave this RPC pending through session shutdown.
+                        if before_launch {
+                            // Let metrics setup finish after cancellation. The handler must
+                            // return before the history gate opens, without sending process/start.
+                            executor_gate.decline.cancelled().await;
+                            respond_to_setup_or_hook_request(&mut websocket, &request).await;
+                        }
+                        // Leave post-launch attribution pending through shutdown.
                     }
                     Some("process/read") => {
                         send_exec_server_json(
@@ -546,7 +655,9 @@ async fn interrupt_during_exec_startup_terminates_unregistered_process(
                 }
             }
         });
+    let base_url = server.uri();
     let test = test_codex()
+        .with_extensions(Arc::new(extensions.build()))
         .with_home(home)
         .with_history_mode(ThreadHistoryMode::Paginated)
         .with_cloud_config_bundle(
@@ -554,7 +665,11 @@ async fn interrupt_during_exec_startup_terminates_unregistered_process(
         )
         .with_auth(codex_login::CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_exec_server_url(exec_server_url)
-        .with_config(|config| {
+        .with_config(move |config| {
+            if before_launch {
+                config.chatgpt_base_url = base_url;
+                config.analytics_enabled = Some(true);
+            }
             config.permissions.network = None;
             config
                 .permissions
@@ -595,47 +710,73 @@ async fn interrupt_during_exec_startup_terminates_unregistered_process(
             }),
         )
         .await?;
-    if approval_policy == AskForApproval::UnlessTrusted {
+    let decide = async |decision: ReviewDecision| {
         let approval = wait_for_event_match(&test.codex, |event| match event {
             EventMsg::ExecApprovalRequest(prompt) if prompt.starts_command() => {
                 Some(Op::ExecApproval {
                     id: prompt.effective_approval_id(),
                     turn_id: Some(prompt.turn_id.clone()),
-                    decision: ReviewDecision::Approved,
+                    decision: decision.clone(),
                 })
             }
             _ => None,
         })
         .await;
-        test.codex.submit(approval).await?;
+        test.codex.submit(approval).await
+    };
+    if approval_policy == AskForApproval::UnlessTrusted {
+        decide(ReviewDecision::Approved).await?;
     }
     timeout(STARTUP_TIMEOUT, blocked)
         .await
-        .context("startup did not reach attribution")??;
+        .context("startup did not reach the blocked lookup")??;
     if approval_policy == AskForApproval::UnlessTrusted {
         // Keep an unrelated prompt open through shutdown.
         test.codex.increment_out_of_band_elicitation_count().await?;
     }
-    test.codex.submit(Op::Interrupt).await?;
+    if cancel_sibling {
+        // Hold the ordered collector and decline write until the sibling stops.
+        timeout(STARTUP_TIMEOUT, gate.recording.notified()).await?;
+        decide(ReviewDecision::Abort).await?;
+        timeout(STARTUP_TIMEOUT, gate.decline.cancelled()).await?;
+    } else {
+        test.codex.submit(Op::Interrupt).await?;
+    }
+    // Keep the connection open so disconnecting cannot unblock the lookup.
+    let _connection = timeout(Duration::from_secs(/*secs*/ 5), exec_server)
+        .await
+        .context("the sibling did not stop before history was released")??;
+    gate.release.cancel();
+    if cancel_sibling {
+        let output = wait_for_event_match(&test.codex, |event| match event {
+            EventMsg::RawResponseItem(raw) => match &raw.item {
+                ResponseItem::FunctionCallOutput {
+                    call_id: Some(id),
+                    output,
+                    ..
+                } if id == call_id => output.text_content().map(str::to_owned),
+                _ => None,
+            },
+            _ => None,
+        })
+        .await;
+        assert!(output.ends_with("aborted by user"), "{output}");
+    }
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnAborted(_))
     })
     .await;
-    // Keep the connection open so disconnecting cannot unblock the lookup.
-    let _connection = timeout(Duration::from_secs(/*secs*/ 5), exec_server)
-        .await
-        .context("interruption left an unregistered process running")??;
     timeout(
         Duration::from_secs(/*secs*/ 5),
         test.codex.shutdown_and_wait(),
     )
     .await
     .context("shutdown stalled after process termination")??;
-    if approval_policy == AskForApproval::UnlessTrusted {
+    if approval_policy == AskForApproval::UnlessTrusted || cancel_sibling {
         let path = test.codex.rollout_path().context("rollout path")?;
         let (items, _, parse_errors) = RolloutRecorder::load_rollout_items(&path).await?;
         assert_eq!(parse_errors, 0);
-        let statuses = items
+        let commands = items
             .iter()
             .filter_map(|item| match item {
                 RolloutItem::EventMsg {
@@ -643,14 +784,18 @@ async fn interrupt_during_exec_startup_terminates_unregistered_process(
                     ..
                 } => match &event.item {
                     TurnItem::CommandExecution(command) if command.id == call_id => {
-                        Some(&command.status)
+                        Some((&command.status, command.aggregated_output.as_deref()))
                     }
                     _ => None,
                 },
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert_eq!(statuses, [&CommandExecutionStatus::Failed]);
+        if before_launch {
+            assert!(commands.is_empty(), "{commands:?}");
+        } else {
+            assert_eq!(commands, [(&CommandExecutionStatus::Failed, Some(stdout))]);
+        }
     }
     Ok(())
 }

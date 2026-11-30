@@ -217,6 +217,16 @@ fn recovery_rejects_output_at_closed_sequence() {
     );
 }
 
+#[test]
+fn pending_close_reports_exit_before_replay() {
+    let state = SessionState::new(/*recoverable*/ true);
+    let published = state
+        .publish_ordered_event(ExecProcessEvent::Closed { seq: 4 })
+        .expect("close should be buffered while earlier events are missing");
+    assert!(!published);
+    assert!(state.events.exit_reported());
+}
+
 #[tokio::test]
 async fn recovery_adds_sandbox_denial_to_pending_exit_event() {
     let state = SessionState::new(/*recoverable*/ true);
@@ -229,6 +239,7 @@ async fn recovery_adds_sandbox_denial_to_pending_exit_event() {
             })
             .expect("pending exit should fit within reorder limits")
     );
+    assert!(state.events.exit_reported());
 
     state
         .recover_events(ReadResponse {

@@ -49,7 +49,7 @@ pub(super) async fn with_launch_failure_events(
         .session
         .services
         .unified_exec_manager
-        .launch_failure_writes;
+        .startup_publications;
     let write = writes.token();
     if writes.is_closed() {
         return result;

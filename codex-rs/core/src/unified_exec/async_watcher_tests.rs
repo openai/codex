@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::Buffer;
 use super::Emitter;
 use super::TRAILING_OUTPUT_GRACE;
-use super::spawn_exit_watcher;
+use super::exit_watcher;
 use super::start_streaming_output;
 use super::utf8_boundary;
 use crate::session::tests::make_session_and_context_with_rx;
@@ -99,7 +99,7 @@ async fn completed_output_preserves_bytes_before_subscription(
     start_streaming_output(&process, &context);
     #[allow(deprecated)]
     let cwd = context.step_context.turn.cwd.clone().into();
-    spawn_exit_watcher(
+    tokio::spawn(exit_watcher(
         Arc::clone(&process),
         &context,
         vec!["proof".to_string()],
@@ -111,7 +111,7 @@ async fn completed_output_preserves_bytes_before_subscription(
         /*network_denial_monitor*/ None,
         /*publication*/ None,
         /*plugin_metrics_sidecar*/ None,
-    );
+    ));
     stdout_tx.send(late_output.to_vec())?;
     drop(stdout_tx);
     exit_tx.send(0).expect("send exit");
@@ -316,7 +316,7 @@ async fn exit_watcher_waits_for_late_network_denial_before_classifying_end() -> 
         mode: codex_protocol::openai_models::TruncationMode::Bytes,
         limit: 4,
     };
-    spawn_exit_watcher(
+    tokio::spawn(exit_watcher(
         Arc::clone(&process),
         &context,
         vec!["proof".to_string()],
@@ -328,7 +328,7 @@ async fn exit_watcher_waits_for_late_network_denial_before_classifying_end() -> 
         Some(network_denial_monitor),
         /*publication*/ None,
         /*plugin_metrics_sidecar*/ None,
-    );
+    ));
 
     let exited_at = Instant::now();
     exit_tx.send(0).expect("send exit");

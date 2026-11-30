@@ -647,6 +647,9 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
                 .await
         }
         .map_err(ToolError::Codex)?;
+        if prepared.completion_timeout.is_none() && ctx.cancellation_token.is_cancelled() {
+            return Err(ToolError::Codex(CodexErr::TurnAborted));
+        }
         let process = self
             .manager
             .open_session_with_exec_env(
@@ -657,8 +660,7 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
                 req.exec_server_env_config.clone(),
                 req.shell_snapshot.clone(),
                 windows_sandbox_proxy_settings_mode,
-                prepared.tty,
-                prepared.turn_environment.environment().as_ref(),
+                prepared,
             )
             .await;
         let mut process =

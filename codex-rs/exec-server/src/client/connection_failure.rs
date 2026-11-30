@@ -36,7 +36,8 @@ impl ExecServerError {
             Self::WebSocketConnect { source, .. } => {
                 codex_websocket_client::network_policy_denial(source)
             }
-            Self::Spawn(_)
+            Self::StartCancelled
+            | Self::Spawn(_)
             | Self::WebSocketConnectTimeout { .. }
             | Self::WebSocketConfiguration(_)
             | Self::InitializeTimedOut { .. }

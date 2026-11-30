@@ -458,34 +458,29 @@ async fn registration_renewal_recovers_the_session_and_running_process() -> Resu
     let original = client.get().await?;
     let session_id = original.session_id();
     assert_eq!(environment.executor_session_id().await?, session_id);
-    let process =
-        original
-            .start_process(
-                crate::protocol::ExecParams {
-                    metadata: Default::default(),
-                    process_id: ProcessId::from("renewed-process"),
-                    argv: vec![
-                        "/bin/sh".to_owned(),
-                        "-c".to_owned(),
-                        "IFS= read line; printf 'from-stdin:%s\\n' \"$line\"".to_owned(),
-                    ],
-                    cwd: codex_utils_path_uri::PathUri::from_host_native_path(
-                        std::env::current_dir()?,
-                    )?,
-                    shell_snapshot: None,
-                    env_policy: None,
-                    env: Default::default(),
-                    tty: false,
-                    pipe_stdin: true,
-                    arg0: None,
-                    sandbox: None,
-                    enforce_managed_network: false,
-                    managed_network: None,
-                    network_proxy: None,
-                },
-                /*network_policy_decider*/ None,
-            )
-            .await?;
+    let mut params = crate::protocol::ExecParams {
+        metadata: Default::default(),
+        process_id: ProcessId::from("renewed-process"),
+        argv: vec![
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "IFS= read line; printf 'from-stdin:%s\\n' \"$line\"".to_owned(),
+        ],
+        cwd: codex_utils_path_uri::PathUri::from_host_native_path(std::env::current_dir()?)?,
+        shell_snapshot: None,
+        env_policy: None,
+        env: Default::default(),
+        tty: false,
+        pipe_stdin: true,
+        arg0: None,
+        sandbox: None,
+        enforce_managed_network: false,
+        managed_network: None,
+        network_proxy: None,
+    };
+    let process = original
+        .start_process(params.clone(), crate::ExecStartOptions::default())
+        .await?;
     let mut events = process.subscribe_events();
     *registry.target.lock().unwrap() = renewed.target.clone();
     disconnect(&original).await;
@@ -495,7 +490,30 @@ async fn registration_renewal_recovers_the_session_and_running_process() -> Resu
         Some(old.target.registration.clone())
     );
     old.detached.notified().await;
+    // Stop a sibling that's waiting for this same handshake to launch.
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    let sibling_id = ProcessId::from("cancelled-process");
+    params.process_id = sibling_id.clone();
+    let backend = environment.get_exec_backend();
+    let mut sibling = backend.start_with_options(
+        params,
+        crate::ExecStartOptions {
+            cancel_before_start: Some(cancellation.clone()),
+            ..Default::default()
+        },
+    );
+    assert!(futures::poll!(sibling.as_mut()).is_pending());
+    cancellation.cancel();
     validator.handshake.as_ref().unwrap().notify_one();
+    let sibling = sibling.await;
+    assert_eq!(
+        original
+            .write(&sibling_id, b"probe\n".to_vec(), "probe".to_owned())
+            .await?
+            .status,
+        crate::protocol::WriteStatus::UnknownProcess
+    );
+    assert!(matches!(sibling, Err(ExecServerError::StartCancelled)));
     original.inner.rpc_client().await?;
     assert_eq!(
         environment.cached_executor_registration_id(),
@@ -1019,7 +1037,7 @@ async fn retirement_rejects_pending_process_start_before_stream_cleanup() -> Res
                 managed_network: None,
                 network_proxy: None,
             },
-            /*network_policy_decider*/ None,
+            crate::ExecStartOptions::default(),
         );
         tokio::pin!(call);
         assert!(futures::poll!(call.as_mut()).is_pending());

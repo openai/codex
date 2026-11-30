@@ -109,6 +109,9 @@ impl SessionState {
             )));
         }
 
+        if exited {
+            self.events.report_exit();
+        }
         let target_seq = next_seq.saturating_sub(1);
         let published_closed = {
             let mut ordered_events = self

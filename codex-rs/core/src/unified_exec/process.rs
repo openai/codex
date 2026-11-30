@@ -211,6 +211,15 @@ impl UnifiedExecProcess {
         }
     }
 
+    pub(super) fn exit_reported(&self) -> bool {
+        match &self.process_handle {
+            ProcessHandle::Local(handle) => handle.has_exited(),
+            ProcessHandle::ExecServer(handle) => {
+                self.state_rx.borrow().exit_code.is_some() || handle.exit_reported()
+            }
+        }
+    }
+
     pub(super) fn mark_timed_out(&self) {
         self.timed_out.store(true, Ordering::Release);
     }
@@ -236,6 +245,14 @@ impl UnifiedExecProcess {
                     let _ = process_handle.terminate().await;
                 });
             }
+        }
+        self.finish_termination();
+    }
+
+    pub(super) fn abandon_start(&self) {
+        match &self.process_handle {
+            ProcessHandle::Local(handle) => handle.terminate(),
+            ProcessHandle::ExecServer(handle) => Arc::clone(handle).abandon_start(),
         }
         self.finish_termination();
     }

@@ -151,6 +151,7 @@ pub use process::ExecProcess;
 pub use process::ExecProcessEvent;
 pub use process::ExecProcessEventReceiver;
 pub use process::ExecProcessFuture;
+pub use process::ExecStartOptions;
 pub use process::StartedExecProcess;
 pub use protocol::ByteChunk;
 pub use protocol::CAPABILITIES_DISCOVER_V2_METHOD;

@@ -674,6 +674,8 @@ impl LazyRemoteExecServerClient {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExecServerError {
+    #[error("process start cancelled")]
+    StartCancelled,
     #[error("failed to spawn exec-server: {0}")]
     Spawn(#[source] std::io::Error),
     #[error("timed out connecting to exec-server websocket `{url}` after {timeout:?}")]
@@ -1162,7 +1164,7 @@ impl ExecServerClient {
     pub(crate) async fn start_process(
         &self,
         params: ExecParams,
-        network_policy_decider: Option<Arc<dyn NetworkPolicyDecider>>,
+        options: crate::ExecStartOptions,
     ) -> Result<Session, ExecServerError> {
         self.ensure_network_proxy_capabilities(&params).await?;
         let policy_decision_timeout_ms = params
@@ -1170,7 +1172,7 @@ impl ExecServerClient {
             .as_ref()
             .and_then(|launch| launch.policy_decision_timeout_ms);
         let network_policy_controller = match (
-            network_policy_decider.as_ref(),
+            options.network_policy_decider.as_ref(),
             policy_decision_timeout_ms,
         ) {
             (None, None) => None,
@@ -1229,6 +1231,15 @@ impl ExecServerClient {
             let (result_received_tx, result_received_rx) = tokio::sync::oneshot::channel();
             let process_start_task = async move {
                 let _active_start = active_start;
+                // The connection may have recovered while the caller was cancelling.
+                // Once dispatched, preserve the response and normal abandoned-start cleanup.
+                if options
+                    .cancel_before_start
+                    .is_some_and(|token| token.is_cancelled())
+                {
+                    let _ = result_tx.send(Err(ExecServerError::StartCancelled));
+                    return;
+                }
                 match client
                     .call_rpc::<_, ExecResponse>(&rpc_client, EXEC_METHOD, &params)
                     .await
@@ -1590,6 +1601,13 @@ impl SessionState {
             return Ok(false);
         }
 
+        // Closed is emitted after exit, but can arrive before the exit notification.
+        if matches!(
+            event,
+            ExecProcessEvent::Exited { .. } | ExecProcessEvent::Closed { .. }
+        ) {
+            self.events.report_exit();
+        }
         ordered_events.insert_pending(event)?;
         Ok(self.publish_ready(&mut ordered_events))
     }
@@ -1744,6 +1762,10 @@ impl Session {
         self.state.subscribe_events()
     }
 
+    pub(crate) fn exit_reported(&self) -> bool {
+        self.state.events.exit_reported()
+    }
+
     pub(crate) async fn read(
         &self,
         after_seq: Option<u64>,
@@ -1765,7 +1787,12 @@ impl Session {
                 })
                 .await
             {
-                Ok(response) => return Ok(response),
+                Ok(response) => {
+                    if response.exited {
+                        self.state.events.report_exit();
+                    }
+                    return Ok(response);
+                }
                 Err(error)
                     if is_transport_closed_error(&error) && !self.client.inner.is_failed() =>
                 {
@@ -1811,6 +1838,12 @@ impl Session {
         self.client.terminate(&self.process_id).await?;
         self.cancel_network_policy_decisions();
         Ok(())
+    }
+
+    pub(crate) async fn abandon_start(&self) {
+        self.cancel_network_policy_decisions();
+        self.state.recoverable.store(false, Ordering::Release);
+        cleanup_process_start(&self.client, &self.process_id, &self.state).await;
     }
 
     pub(crate) fn cancel_network_policy_decisions(&self) {
@@ -2230,7 +2263,7 @@ mod tests {
                     managed_network: None,
                     network_proxy: None,
                 },
-                /*network_policy_decider*/ None,
+                crate::ExecStartOptions::default(),
             )
             .instrument(parent_span)
             .await

@@ -515,7 +515,7 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
     // Cancelled prompts can still be appending their terminal items.
     sess.command_approval_publications.wait().await;
 
-    let writes = &sess.services.unified_exec_manager.launch_failure_writes;
+    let writes = &sess.services.unified_exec_manager.startup_publications;
     writes.close();
     writes.wait().await;
 

@@ -416,6 +416,14 @@ pub struct AbortedToolOutput {
     pub message: String,
 }
 
+impl AbortedToolOutput {
+    pub(crate) fn exec_command(secs: f32) -> Self {
+        Self {
+            message: format!("Wall time: {secs:.1} seconds\naborted by user"),
+        }
+    }
+}
+
 impl ToolOutput for AbortedToolOutput {
     fn was_aborted(&self) -> bool {
         true
