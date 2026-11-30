@@ -35,15 +35,16 @@ impl Handler {
     ) -> Result<Box<dyn crate::tools::context::ToolOutput>, FunctionCallError> {
         let arguments = function_arguments(invocation.payload.clone())?;
         let args: SendMessageArgs = parse_arguments(&arguments)?;
-        handle_message_string_tool(
-            invocation,
-            MessageDeliveryMode::QueueOnly,
-            args.target,
-            args.message,
-            analytics,
-        )
-        .await
-        .map(boxed_tool_output)
+        let mode = if invocation.turn.multi_agent_version
+            == codex_protocol::protocol::MultiAgentVersion::V3
+        {
+            MessageDeliveryMode::WakeWorker
+        } else {
+            MessageDeliveryMode::QueueOnly
+        };
+        handle_message_string_tool(invocation, mode, args.target, args.message, analytics)
+            .await
+            .map(boxed_tool_output)
     }
 }
 

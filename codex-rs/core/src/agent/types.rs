@@ -74,6 +74,8 @@ pub struct ResolvedMultiAgentV2UsageHints {
 pub enum MessageDeliveryMode {
     /// Deliver to the mailbox without starting an idle agent.
     QueueOnly,
+    /// Send an ordinary message, starting a turn for an idle worker.
+    WakeWorker,
     /// Deliver to the active turn or start work if the agent is idle.
     TriggerTurn,
 }

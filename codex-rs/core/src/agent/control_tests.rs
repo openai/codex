@@ -3316,6 +3316,7 @@ async fn spawn_agent_fork_strips_parent_usage_hints_from_compacted_history() {
     let turn_context = parent_thread.session.new_default_turn().await;
     let parent_spawn_call_id = "spawn-call-compacted-usage-hints".to_string();
     let catalog_role = |base: &str| MultiAgentRoleInstructions::Composed {
+        version: codex_protocol::protocol::MultiAgentVersion::V2,
         base: base.to_string(),
         omit_update_plan_instructions: false,
         max_concurrency: 2,
@@ -4506,12 +4507,10 @@ fn terminal_result_writes_require_confirmation_after_the_parent_claims_mail() {
     let count = Arc::new(std::sync::atomic::AtomicUsize::default());
     let publish = || {
         MessageDelivery::publish(
-            ThreadId::new(),
-            /*source_tool_call_id*/ None,
+            &AgentCommunicationContext::new(AgentCommunicationKind::Result, ThreadId::new()),
             &[],
             Some(&count),
         )
-        .unwrap()
     };
     let parent = ThreadId::new();
     drop(publish().consumed(parent));

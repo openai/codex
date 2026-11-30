@@ -25,6 +25,7 @@ pub enum MultiAgentRoleInstructions {
     Configured(String),
     /// Selected catalog or bundled text, composed with captured runtime guidance.
     Composed {
+        version: codex_protocol::protocol::MultiAgentVersion,
         base: String,
         omit_update_plan_instructions: bool,
         max_concurrency: usize,
@@ -66,6 +67,7 @@ impl ContextualUserFragment for MultiAgentRoleInstructions {
         input_text(match self {
             Self::Configured(text) => text.clone(),
             Self::Composed {
+                version,
                 base,
                 omit_update_plan_instructions,
                 max_concurrency,
@@ -82,7 +84,11 @@ impl ContextualUserFragment for MultiAgentRoleInstructions {
                 } else {
                     String::new()
                 };
-                let shared = DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT;
+                let shared = if *version == codex_protocol::protocol::MultiAgentVersion::V3 {
+                    "Agents share the working directory and can see each other's edits.\n"
+                } else {
+                    DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT
+                };
                 let concurrency = concurrency_guidance(*max_concurrency);
                 let mut text = format!("{base}\n{shared}\n{wait_agent_guidance}{concurrency}");
                 if *expose_model_overrides {

@@ -15,7 +15,13 @@ impl AgentMessage {
         recipient: AgentPath,
         mode: MessageDeliveryMode,
     ) -> InterAgentCommunication {
-        let trigger_turn = mode == MessageDeliveryMode::TriggerTurn;
+        let (trigger_turn, message_type) = match mode {
+            MessageDeliveryMode::QueueOnly => (false, InterAgentMessageType::Message),
+            MessageDeliveryMode::WakeWorker => {
+                (!recipient.is_root(), InterAgentMessageType::Message)
+            }
+            MessageDeliveryMode::TriggerTurn => (true, InterAgentMessageType::NewTask),
+        };
         match self {
             Self::Encrypted(message) => InterAgentCommunication::new_encrypted(
                 author,
@@ -25,10 +31,6 @@ impl AgentMessage {
                 trigger_turn,
             ),
             Self::Plaintext(message) => {
-                let message_type = match mode {
-                    MessageDeliveryMode::QueueOnly => InterAgentMessageType::Message,
-                    MessageDeliveryMode::TriggerTurn => InterAgentMessageType::NewTask,
-                };
                 let content = InterAgentMessage::new(
                     message_type,
                     recipient.clone(),

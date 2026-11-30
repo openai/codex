@@ -1,0 +1,122 @@
+---
+source: core/tests/suite/scenarios_agent_eviction_tests.rs
+expression: "format!(\"{history}\\n\\nResumed worker mailbox:\\n{mailbox}\")"
+---
+Scenario: A V3 parent spawns a worker, checks its status, and sends it an encrypted message after eviction. The same worker resumes with the original assignment and the new message. Complete model streams are grouped as parent, then worker.
+
+## Window 1
+-- request 1 (turn) --
+00:additional_tools/developer (2; hash=8fbc0ea9adcc0eaf):
+        - namespace/functions; hash=f33f647fee88e25e
+          - custom/exec
+          - function/wait
+          - function/request_user_input
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=e396a572e0f8acf4
+          - function/interrupt_agent
+          - function/list_agents
+          - function/send_message
+          - function/spawn_agent
+          - function/wait_agent
+01:message/developer:
+    <MODEL_INSTRUCTIONS>
+02:message/developer:
+    <PERMISSIONS_INSTRUCTIONS>
+03:message/developer:
+    <MULTI_AGENT_ROLE>
+04:message/developer:
+    <MULTI_AGENT_MODE>
+05:message/user:
+    <ENVIRONMENT_CONTEXT>
+06:message/user:
+    Run spawn_agent for the API migration.
+-- request 2 (turn) --
+07:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Check who owns the API migration.","task_name":"worker"}
+08:function_call_output:{"task_name":"/root/worker"}
+-- request 3 (turn) --
+09:message/user:
+    Run list_agents for the API migration.
+-- request 4 (turn) --
+10:function_call/collaboration.list_agents:{"path_prefix":"/root/worker"}
+11:function_call_output:{"agents":[{"agent_name":"/root/worker","agent_status":{"completed":"Mira owns the API migration."}}]}
+12:agent_message
+-- request 5 (turn) --
+13:message/user:
+    Run send_message for the API migration.
+-- request 6 (turn) --
+14:function_call/collaboration.send_message:{"message":"Continue the migration using the new API.","target":"worker"}
+15:function_call_output:
+
+## Window 2 (after request 6: input diverged at item 03)
+-- request 7 (turn) --
+00:additional_tools/developer (2; hash=8fbc0ea9adcc0eaf):
+        - namespace/functions; hash=f33f647fee88e25e
+          - custom/exec
+          - function/wait
+          - function/request_user_input
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=e396a572e0f8acf4
+          - function/interrupt_agent
+          - function/list_agents
+          - function/send_message
+          - function/spawn_agent
+          - function/wait_agent
+01:message/developer:
+    <MODEL_INSTRUCTIONS>
+02:message/developer:
+    <PERMISSIONS_INSTRUCTIONS>
+03:message/developer:
+    <MULTI_AGENT_ROLE>
+04:message/developer:
+    <MULTI_AGENT_MODE>
+05:message/user:
+    <ENVIRONMENT_CONTEXT>
+06:agent_message
+-- request 8 (turn) --
+07:function_call/client_echo:{"message":"Mira owns the API migration."}
+08:function_call_output:Mira owns the API migration.
+09:message/user:
+    <ENVIRONMENT_CONTEXT>
+-- request 9 (turn) --
+10:message/assistant:
+    Mira owns the API migration.
+11:message/user:
+    <ENVIRONMENT_CONTEXT>
+12:agent_message
+-- request 10 (turn) --
+13:function_call/client_echo:{"message":"I will continue with Mira using the new API."}
+14:function_call_output:I will continue with Mira using the new API.
+15:message/user:
+    <ENVIRONMENT_CONTEXT>
+
+Resumed worker mailbox:
+[
+  {
+    "author": "/root",
+    "content": [
+      {
+        "text": "Message Type: NEW_TASK\nTask name: /root/worker\nSender: /root\nPayload:\n",
+        "type": "input_text"
+      },
+      {
+        "encrypted_content": "Check who owns the API migration.",
+        "type": "encrypted_content"
+      }
+    ],
+    "recipient": "/root/worker",
+    "type": "agent_message"
+  },
+  {
+    "author": "/root",
+    "content": [
+      {
+        "text": "Message Type: MESSAGE\nTask name: /root/worker\nSender: /root\nPayload:\n",
+        "type": "input_text"
+      },
+      {
+        "encrypted_content": "Continue the migration using the new API.",
+        "type": "encrypted_content"
+      }
+    ],
+    "recipient": "/root/worker",
+    "type": "agent_message"
+  }
+]

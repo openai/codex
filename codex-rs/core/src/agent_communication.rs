@@ -5,6 +5,7 @@ use codex_extension_api::ExtensionData;
 use codex_extension_api::MessageLifecycleContributor;
 use codex_extension_api::MessageLifecycleInput;
 use codex_protocol::ThreadId;
+use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::InterAgentCommunication;
 use codex_tool_call_id::ToolCallId;
 use serde::Deserialize;
@@ -147,6 +148,18 @@ impl PendingAgentMessage {
         }
     }
 
+    pub(crate) fn to_model_input_item(&self) -> ResponseItem {
+        if self
+            .delivery
+            .as_ref()
+            .is_some_and(|delivery| delivery.kind == AgentCommunicationKind::Message)
+        {
+            self.communication.to_model_input_item_as_message()
+        } else {
+            self.communication.to_model_input_item()
+        }
+    }
+
     pub(crate) fn is_terminal_result(&self) -> bool {
         self.delivery
             .as_ref()
@@ -178,25 +191,27 @@ struct MessagePublication {
 /// Clones follow one logical delivery through queues and share its consumption state.
 #[derive(Clone)]
 pub(crate) struct MessageDelivery {
+    kind: AgentCommunicationKind,
     pub(crate) source_tool_call_id: Option<ToolCallId>,
     publication: Option<Arc<Mutex<Option<MessagePublication>>>>,
 }
 
 impl MessageDelivery {
     pub(crate) fn publish(
-        sender: ThreadId,
-        source_tool_call_id: Option<ToolCallId>,
+        context: &AgentCommunicationContext,
         observers: &[Arc<dyn MessageLifecycleContributor>],
         unconfirmed_results: Option<&Arc<AtomicUsize>>,
-    ) -> Option<Self> {
+    ) -> Self {
+        let mut delivery = Self {
+            kind: context.kind,
+            source_tool_call_id: context.source_tool_call_id.clone(),
+            publication: None,
+        };
         if observers.is_empty() && unconfirmed_results.is_none() {
-            return source_tool_call_id.map(|id| Self {
-                source_tool_call_id: Some(id),
-                publication: None,
-            });
+            return delivery;
         }
         let input = MessageLifecycleInput {
-            sender,
+            sender: context.sender_thread_id,
             data: ExtensionData::new(uuid::Uuid::now_v7().to_string()),
         };
         for observer in observers {
@@ -211,10 +226,8 @@ impl MessageDelivery {
             observers: observers.into(),
             result_write,
         };
-        Some(Self {
-            source_tool_call_id,
-            publication: Some(Arc::new(Mutex::new(Some(publication)))),
-        })
+        delivery.publication = Some(Arc::new(Mutex::new(Some(publication))));
+        delivery
     }
 
     pub(crate) fn awaits_result_write(&self) -> bool {

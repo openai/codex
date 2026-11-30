@@ -2,7 +2,9 @@
 //! Consumers own role assembly, suppression, and effort-dependent mode selection.
 
 use super::ResolvedMessage;
+use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::MultiAgentMessages;
+use codex_protocol::protocol::MultiAgentVersion;
 
 const DEFAULT_MULTI_AGENT_V2_ROOT_AGENT_USAGE_HINT_TEXT: &str = r#"You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
 
@@ -49,6 +51,7 @@ const PROACTIVE_MULTI_AGENT_MODE_TEXT: &str = "Proactive multi-agent delegation 
 /// Model-only role bases and mode alternatives for runtime selection.
 #[derive(Debug, Clone, Copy)]
 pub struct ResolvedMultiAgentMessages<'a> {
+    pub role_version: MultiAgentVersion,
     pub root: ResolvedMessage<'a>,
     pub subagent: ResolvedMessage<'a>,
     pub explicit: ResolvedMessage<'a>,
@@ -58,17 +61,40 @@ pub struct ResolvedMultiAgentMessages<'a> {
 }
 
 impl<'a> ResolvedMultiAgentMessages<'a> {
-    pub(crate) fn new(messages: Option<&'a MultiAgentMessages>) -> Self {
+    /// A model inheriting V3 needs roles that describe the tree's tools.
+    pub fn for_roles(version: MultiAgentVersion, model: Option<&'a ModelInfo>) -> Self {
+        let messages = model
+            .filter(|model| {
+                version != MultiAgentVersion::V3 || model.multi_agent_version == Some(version)
+            })
+            .and_then(|model| model.model_messages.as_ref())
+            .and_then(|messages| messages.multi_agent.as_ref());
+        Self::new(messages, version)
+    }
+
+    pub(crate) fn new(
+        messages: Option<&'a MultiAgentMessages>,
+        role_version: MultiAgentVersion,
+    ) -> Self {
         let role = messages.and_then(|messages| messages.role.as_ref());
         let mode = messages.and_then(|messages| messages.mode.as_ref());
-        Self {
-            root: ResolvedMessage::new(
-                role.and_then(|role| role.root.as_deref()),
+        let (root, subagent) = if role_version == MultiAgentVersion::V3 {
+            (
+                "You are `/root`. Use `spawn_agent` to delegate work. Use `send_message` to give a worker more input, including after it stops.",
+                "You are a worker. Use `send_message` to communicate with your parent or other workers. A message to an idle worker resumes its conversation.",
+            )
+        } else {
+            (
                 DEFAULT_MULTI_AGENT_V2_ROOT_AGENT_USAGE_HINT_TEXT,
-            ),
+                DEFAULT_MULTI_AGENT_V2_SUBAGENT_USAGE_HINT_TEXT,
+            )
+        };
+        Self {
+            role_version,
+            root: ResolvedMessage::new(role.and_then(|role| role.root.as_deref()), root),
             subagent: ResolvedMessage::new(
                 role.and_then(|role| role.subagent.as_deref()),
-                DEFAULT_MULTI_AGENT_V2_SUBAGENT_USAGE_HINT_TEXT,
+                subagent,
             ),
             explicit: ResolvedMessage::new(
                 mode.and_then(|mode| mode.explicit.as_deref()),

@@ -273,12 +273,11 @@ impl LocalAgentControl {
     ) -> CodexResult<String> {
         let terminal_result = context.kind == AgentCommunicationKind::Result;
         let publish = || {
-            MessageDelivery::publish(
-                context.sender_thread_id,
-                context.source_tool_call_id.clone(),
+            Some(MessageDelivery::publish(
+                &context,
                 state.extensions.message_lifecycle_contributors(),
                 terminal_result.then_some(&self.runtime.unconfirmed_results),
-            )
+            ))
         };
         let log_content = crate::agent_communication::send_log_content(&communication);
         let (thread, guard) = {

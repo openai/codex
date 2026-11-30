@@ -1,4 +1,4 @@
-//! Exercises read overlap, ordered identities, and revision-aware history on cold V2 resumes.
+//! Exercises read overlap, ordered identities, and revision-aware history on cold agent resumes.
 
 use super::ROLE_MODEL;
 use super::ROLE_NAME;
@@ -15,6 +15,7 @@ use codex_protocol::ThreadId;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_thread_store::AppendThreadItemsParams;
 use codex_thread_store::ArchiveThreadParams;
@@ -209,12 +210,19 @@ impl ThreadStore for GatedChildMetadataStore {
     }
 }
 
+#[test_case::test_case(MultiAgentVersion::V2, "followup_task"; "v2")]
+#[test_case::test_case(MultiAgentVersion::V3, "send_message"; "v3")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cold_root_resume_overlaps_child_reads_and_applies_identities_in_graph_order() -> Result<()>
-{
+async fn cold_root_resume_overlaps_child_reads_and_applies_identities_in_graph_order(
+    version: MultiAgentVersion,
+    followup_tool: &'static str,
+) -> Result<()> {
     let server = start_mock_server().await;
     let initial_url = format!("{}/v1", server.uri());
     let initial = test_codex()
+        .with_model_info_override("gpt-5.5", move |model| {
+            model.multi_agent_version = Some(version)
+        })
         .with_config(move |config| {
             configure_multi_agent_v2_with_role(config, &initial_url);
             config
@@ -334,6 +342,7 @@ async fn cold_root_resume_overlaps_child_reads_and_applies_identities_in_graph_o
         .context("child metadata reads should overlap")?
     })?;
 
+    assert_eq!(resumed.codex.multi_agent_version(), Some(version));
     assert_eq!(resumed.thread_manager.list_thread_ids().await, vec![root]);
     for child_id in [last, failed] {
         assert!(matches!(
@@ -346,6 +355,7 @@ async fn cold_root_resume_overlaps_child_reads_and_applies_identities_in_graph_o
         .ensure_multi_agent_v2_child_loaded(first)
         .await?;
     let first_child = resumed.thread_manager.get_thread(first).await?;
+    assert_eq!(first_child.multi_agent_version(), Some(version));
     assert!(resumed.thread_manager.get_thread(last).await.is_err());
     assert!(resumed.thread_manager.get_thread(failed).await.is_err());
 
@@ -353,7 +363,7 @@ async fn cold_root_resume_overlaps_child_reads_and_applies_identities_in_graph_o
         &server,
         "continue restored child",
         "resume-child",
-        "followup_task",
+        followup_tool,
         &json!({ "target": first.to_string(), "message": "continue after resume" }).to_string(),
     )
     .await;

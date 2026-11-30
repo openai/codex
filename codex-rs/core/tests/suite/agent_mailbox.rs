@@ -1,4 +1,4 @@
-//! Child history survives interruption and pending mail survives eviction.
+//! Exercises retained child history and message delivery across interruption and eviction.
 
 use super::*;
 use crate::suite::settings_commits::COMMITTED_MODEL;
@@ -9,6 +9,7 @@ use codex_extension_api::MessageLifecycleContributor;
 use codex_extension_api::MessageLifecycleInput;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::AgentStatus;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::TurnAbortReason;
 use core_test_support::ThreadIdle;
@@ -185,6 +186,115 @@ async fn interrupt_retains_one_sampled_item(mut done: serde_json::Value) -> Resu
             .any(|item| item.to_string().contains("Discard this."))
     );
     server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v3_message_wakes_require_a_slot_only_for_idle_workers() -> Result<()> {
+    const BLOCKED: &str = "This attempt should be rejected";
+    const ACTIVE: &str = "Finish the current task";
+    const RETRY: &str = "Continue the original task";
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let mut extensions = ExtensionRegistryBuilder::<Config>::new();
+    extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
+    let test = test_codex()
+        .with_extensions(Arc::new(extensions.build()))
+        .with_model_info_override("gpt-5.6-sol", |model| {
+            model.multi_agent_version = Some(MultiAgentVersion::V3);
+            model.tool_mode = Some(codex_protocol::openai_models::ToolMode::Direct);
+        })
+        .with_config(|config| {
+            config
+                .features
+                .enable(Feature::MultiAgentV2)
+                .expect("configure agent tools");
+            config
+                .features
+                .disable(Feature::WakeOnAgentMessages)
+                .expect("configure agent tools");
+            config.multi_agent_v2.max_concurrent_threads_per_session = 2;
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    let mut created = test.thread_manager.subscribe_thread_created();
+    let call = async |id, tool, args| {
+        let mock = mount_root_collaboration_call(&server, id, id, tool, args).await;
+        test.submit_turn(id).await?;
+        ThreadIdle::wait(&test.codex).await;
+        mock.function_call_output_text(id)
+            .context("parent tool output")
+    };
+    let spawn = async |id, name: &str, task: &str| {
+        call(
+            id,
+            "spawn_agent",
+            json!({"task_name": name, "message": task, "fork_turns": "none"}),
+        )
+        .await
+    };
+    let send = async |id, target: &str, message: &str| {
+        call(
+            id,
+            "send_message",
+            json!({"target": target, "message": message}),
+        )
+        .await
+    };
+
+    mount_completed_worker(&server, FIRST_TASK, "spawn-first").await;
+    spawn("spawn-first", "first", FIRST_TASK).await?;
+    let first = created.recv().await?;
+    ThreadIdle::wait(test.thread_manager.get_thread(first).await?.as_ref()).await;
+
+    // The second worker owns the only worker slot until a message ends its wait.
+    mount_sse_once_match(
+        &server,
+        |request: &wiremock::Request| {
+            body_contains(request, SECOND_TASK)
+                && !has_function_call_output(request, "spawn-second")
+        },
+        sse(vec![
+            ev_function_call_with_namespace(
+                "waiting",
+                MULTI_AGENT_V2_NAMESPACE,
+                "wait_agent",
+                "{}",
+            ),
+            ev_completed("waiting"),
+        ]),
+    )
+    .await;
+    spawn("spawn-second", "second", SECOND_TASK).await?;
+    let second = test
+        .thread_manager
+        .get_thread(created.recv().await?)
+        .await?;
+    wait_for_event(
+        &second,
+        |event| matches!(event, EventMsg::ItemStarted(item) if item.item.id() == "waiting"),
+    )
+    .await;
+    assert_eq!(
+        send("blocked-wake", "first", BLOCKED).await?,
+        "collab tool failed: agent thread limit reached"
+    );
+    let active = mount_completed_worker(&server, ACTIVE, "send-active").await;
+    assert_eq!(send("send-active", "second", ACTIVE).await?, "");
+    ThreadIdle::wait(&second).await;
+    assert!(active.function_call_output_text("waiting").is_some());
+
+    let retry = mount_completed_worker(&server, RETRY, "retry-wake").await;
+    assert_eq!(send("retry-wake", "first", RETRY).await?, "");
+    ThreadIdle::wait(test.thread_manager.get_thread(first).await?.as_ref()).await;
+    let request = retry
+        .requests()
+        .into_iter()
+        .find(|r| r.body_contains_text(RETRY) && !r.has_function_call("retry-wake"))
+        .context("retried worker request")?;
+    assert!(request.body_contains_text(FIRST_TASK));
+    assert!(!request.body_contains_text(BLOCKED));
+    test.codex.shutdown_and_wait().await?;
     Ok(())
 }
 

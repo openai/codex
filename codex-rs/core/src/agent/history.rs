@@ -27,7 +27,7 @@ use codex_history::CodexHarnessMetadata;
 use codex_history::InitialHistory;
 use codex_history::ResponseItemEnvelope;
 use codex_history::RolloutItem;
-use codex_prompts::ResolvedModelMessages;
+use codex_prompts::ResolvedMultiAgentMessages;
 use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
 use codex_protocol::error::CodexErr;
@@ -420,7 +420,7 @@ pub(super) async fn prepare_forked_history(
             let parent_config = parent_thread.session.get_config().await;
             let parent_usage_hints = resolve_usage_hints(
                 &parent_config.multi_agent_v2,
-                ResolvedModelMessages::bundled().multi_agent(),
+                ResolvedMultiAgentMessages::for_roles(multi_agent_version, /*model*/ None),
                 !parent_config.update_plan_enabled,
             );
             [parent_usage_hints.root, parent_usage_hints.subagent]
@@ -566,7 +566,7 @@ pub(super) async fn prepare_forked_history(
             .unwrap_or_else(|| {
                 resolve_usage_hints(
                     &config.multi_agent_v2,
-                    ResolvedModelMessages::bundled().multi_agent(),
+                    ResolvedMultiAgentMessages::for_roles(multi_agent_version, /*model*/ None),
                     !config.update_plan_enabled,
                 )
                 .subagent

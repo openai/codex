@@ -764,6 +764,8 @@ fn required_child_management_tool_names(
             turn_context.config.multi_agent_v2.tool_namespace.as_deref(),
             if turn_context.config.multi_agent_v2.disable_direct_message {
                 &["interrupt_agent", "list_agents"]
+            } else if turn_context.multi_agent_version == MultiAgentVersion::V3 {
+                &["send_message", "interrupt_agent", "list_agents"]
             } else {
                 &[
                     "send_message",
@@ -1487,26 +1489,36 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                 native_review,
             );
             if !turn_context.config.multi_agent_v2.disable_direct_message {
+                let v3 = turn_context.multi_agent_version == MultiAgentVersion::V3;
+                let send_message_description = if v3 {
+                    Some(
+                        "Send a message to an agent. An idle worker starts a new turn in its existing conversation. Messages to /root follow its wake policy.",
+                    )
+                } else {
+                    model_messages.multi_agent_tool_description_override("send_message")
+                };
                 registry.register_trusted_with_native_review(
                     multi_agent_v2_handler(
                         SendMessageHandlerV2,
                         tool_namespace,
-                        model_messages.multi_agent_tool_description_override("send_message"),
+                        send_message_description,
                         model_messages.multi_agent_tool_parameters_override("send_message"),
                     ),
                     exposure,
                     native_review,
                 );
-                registry.register_trusted_with_native_review(
-                    multi_agent_v2_handler(
-                        FollowupTaskHandlerV2,
-                        tool_namespace,
-                        model_messages.multi_agent_tool_description_override("followup_task"),
-                        model_messages.multi_agent_tool_parameters_override("followup_task"),
-                    ),
-                    exposure,
-                    native_review,
-                );
+                if !v3 {
+                    registry.register_trusted_with_native_review(
+                        multi_agent_v2_handler(
+                            FollowupTaskHandlerV2,
+                            tool_namespace,
+                            model_messages.multi_agent_tool_description_override("followup_task"),
+                            model_messages.multi_agent_tool_parameters_override("followup_task"),
+                        ),
+                        exposure,
+                        native_review,
+                    );
+                }
             }
             if turn_context.config.multi_agent_v2.wait_agent_enabled {
                 registry.register_trusted_with_exposure(
