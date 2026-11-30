@@ -46,6 +46,7 @@ rust_binary(
     srcs = ["tests/common/mod.rs"],
     crate_root = "tests/common/mod.rs",
     edition = "2024",
+    tags = ["manual"],
     target_compatible_with = ["@llvm//constraints/libc:musl"],
     deps = [
         ":exec-server",

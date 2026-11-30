@@ -19,7 +19,7 @@ fn request_with_maximum(
 ) -> grpc::CompleteToolCallRequest {
     let reply = result.and_then(|result| {
         let (value, format) = match result {
-            CodeModeToolResult::Json(value) => (value, grpc::ToolResultFormat::Json),
+            CodeModeToolResult::Json(value) => (value, grpc::ToolResultFormat::JsonOrUnspecified),
             CodeModeToolResult::McpCallToolResult(value) => {
                 (value, grpc::ToolResultFormat::McpCallToolResult)
             }

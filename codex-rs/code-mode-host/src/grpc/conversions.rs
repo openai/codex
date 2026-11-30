@@ -96,7 +96,7 @@ pub(super) fn tool_result(result: &proto::ToolCallSucceeded) -> Result<CodeModeT
         Status::invalid_argument(format!("invalid code-mode tool output JSON: {error}"))
     })?;
     Ok(match result.result_format() {
-        proto::ToolResultFormat::Json => CodeModeToolResult::Json(value),
+        proto::ToolResultFormat::JsonOrUnspecified => CodeModeToolResult::Json(value),
         proto::ToolResultFormat::McpCallToolResult => CodeModeToolResult::McpCallToolResult(value),
     })
 }
