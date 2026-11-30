@@ -94,6 +94,7 @@ use codex_feedback::CodexFeedback;
 use codex_goal_extension::GoalService;
 use codex_home::CodexHomeUserInstructionsProvider;
 use codex_login::AuthManager;
+use codex_mcp::ParentMcpBindings;
 use codex_models_manager::manager::ModelCatalogSettings;
 use codex_otel::auth_storage::AuthStorageOriginator;
 use codex_protocol::ThreadId;
@@ -424,6 +425,12 @@ impl MessageProcessor {
                 None,
             )
             .with_guardian_policy_loader(Arc::new(config_manager.clone()));
+            let manager = match rpc_transport {
+                AppServerRpcTransport::Stdio => {
+                    manager.with_parent_mcp_bindings(ParentMcpBindings::from_launcher())
+                }
+                AppServerRpcTransport::Websocket | AppServerRpcTransport::InProcess => manager,
+            };
             match code_mode_session_provider {
                 Some(provider) => manager.with_code_mode_session_provider(provider),
                 None => manager,

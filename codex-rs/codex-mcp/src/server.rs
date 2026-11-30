@@ -42,6 +42,7 @@ pub(crate) enum McpCredentialPolicy {
 /// MCP server after runtime additions have been applied.
 #[derive(Debug, Clone)]
 pub struct EffectiveMcpServer {
+    pub(crate) parent_socket: Option<codex_rmcp_client::ParentSocket>,
     config: McpServerConfig,
     request_auth_provider: Option<McpRequestAuthSession>,
     credential_policy: McpCredentialPolicy,
@@ -63,6 +64,7 @@ impl EffectiveMcpServer {
             config,
             request_auth_provider: None,
             credential_policy,
+            parent_socket: None,
             agent_plugin: false,
             requires_read_only_mcp_tools: false,
         }
@@ -131,6 +133,14 @@ impl EffectiveMcpServer {
         mode.stdio_mode(version.map(OsStr::new)).ok()
     }
 
+    pub(crate) fn with_parent_socket(
+        mut self,
+        socket: Option<codex_rmcp_client::ParentSocket>,
+    ) -> Self {
+        self.parent_socket = socket;
+        self
+    }
+
     pub fn enabled(&self) -> bool {
         self.config.enabled
     }
@@ -185,6 +195,7 @@ pub(crate) struct McpServerConnectionIdentity {
     transport: McpServerTransportConfig,
     environment_id: String,
     host_plugin_root: Option<PathUri>,
+    parent_socket: Option<codex_rmcp_client::ParentSocket>,
     oauth_store: Option<(OAuthCredentialsStoreMode, AuthKeyringBackendKind)>,
     oauth_refresh_mode: Option<McpOAuthRefreshMode>,
     oauth_config: Option<McpServerOAuthConfig>,
@@ -319,6 +330,7 @@ impl McpServerConnectionIdentity {
             transport: config.transport.clone(),
             environment_id: config.environment_id.clone(),
             host_plugin_root: host_plugin_root.cloned(),
+            parent_socket: server.parent_socket.clone(),
             oauth_store: stored_oauth_url
                 .is_some()
                 .then_some((store_mode, keyring_backend_kind)),
@@ -366,6 +378,7 @@ impl McpServerConnectionIdentity {
             && self.transport == other.transport
             && self.environment_id == other.environment_id
             && self.host_plugin_root == other.host_plugin_root
+            && self.parent_socket == other.parent_socket
             && self.oauth_store == other.oauth_store
             && self.oauth_refresh_mode == other.oauth_refresh_mode
             // Callback settings only affect a future login, not the live connection.

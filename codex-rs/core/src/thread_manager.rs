@@ -77,6 +77,7 @@ use codex_login::AuthManager;
 use codex_login::CodexAuth;
 use codex_login::default_client::CODEX_INTERNAL_ORIGINATOR_OVERRIDE_ENV_VAR;
 use codex_login::default_client::originator;
+use codex_mcp::ParentMcpBindings;
 use codex_model_provider::ModelCatalogFactory;
 use codex_model_provider::ProviderAuthContext;
 use codex_model_provider_info::ModelProviderInfo;
@@ -784,6 +785,15 @@ impl ThreadManager {
             unreachable!("Guardian policy loader must be set before the thread manager is shared");
         };
         state.guardian_policy_loader = Some(loader);
+        self
+    }
+
+    /// Attach launcher endpoints before sharing the manager. Isolated sessions use their own manager.
+    pub fn with_parent_mcp_bindings(mut self, bindings: ParentMcpBindings) -> Self {
+        let Some(state) = Arc::get_mut(&mut self.state) else {
+            unreachable!("MCP bindings must be set before the thread manager is shared");
+        };
+        Arc::make_mut(&mut state.mcp_manager).parent_bindings = bindings;
         self
     }
 

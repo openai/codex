@@ -32,6 +32,7 @@ use codex_mcp::McpEnvironmentAuthority;
 use codex_mcp::McpPluginAttribution;
 use codex_mcp::McpServerRegistration;
 use codex_mcp::McpToolCatalogCache;
+use codex_mcp::ParentMcpBindings;
 use codex_mcp::ToolInfo;
 use codex_mcp::codex_apps_mcp_server_config;
 use codex_mcp::configured_mcp_servers;
@@ -112,6 +113,7 @@ enum OrderedMcpOverlay {
 
 #[derive(Clone)]
 pub struct McpManager {
+    pub(crate) parent_bindings: ParentMcpBindings,
     connection_pool: codex_mcp::McpConnectionPool,
     plugins_manager: Arc<PluginsManager>,
     extensions: Arc<ExtensionRegistry<Config>>,
@@ -137,6 +139,7 @@ impl McpManager {
         codex_apps_tools_cache: ConnectorRuntimeManager<ToolInfo>,
     ) -> Self {
         Self {
+            parent_bindings: Default::default(),
             connection_pool: codex_mcp::McpConnectionPool::default(),
             plugins_manager,
             extensions,
@@ -153,6 +156,7 @@ impl McpManager {
             Arc::clone(&self.extensions),
             ConnectorRuntimeManager::default(),
         );
+        manager.parent_bindings = self.parent_bindings.clone();
         manager.connection_pool = self.connection_pool.clone();
         manager
     }
@@ -537,6 +541,7 @@ impl McpManager {
             !selected_plugins.is_empty() || !loaded_plugins.capability_summaries().is_empty();
         let mut mcp_config = config
             .to_mcp_config_with_loaded_plugins(&loaded_plugins, selected_plugin_registrations);
+        mcp_config.parent_bindings = self.parent_bindings.clone();
         mcp_config.ema_state = Arc::clone(&self.ema_state);
         let mut catalog = mcp_config.mcp_server_catalog.to_builder();
         // Isolated sessions do not inherit the implicit Apps connection.

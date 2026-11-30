@@ -226,6 +226,7 @@ pub(crate) fn test_mcp_config(codex_home: PathBuf) -> McpConfig {
         codex_home,
         mcp_enterprise_managed_auth: None,
         ema_state: Default::default(),
+        parent_bindings: Default::default(),
         mcp_ema_cancellation: codex_config::McpEmaCancellation::default(),
         xaa_enabled: false,
         mcp_oauth_credentials_store_mode: OAuthCredentialsStoreMode::default(),

@@ -41,7 +41,7 @@ impl RmcpClient {
     ) -> Result<Arc<ReadySession>> {
         let timeout = initialize_context.timeout;
         let should_retry = match &initial_transport {
-            PendingTransport::InProcess { .. } | PendingTransport::Stdio { .. } => false,
+            PendingTransport::ByteStream { .. } | PendingTransport::Stdio { .. } => false,
             PendingTransport::StreamableHttp { .. }
             | PendingTransport::StreamableHttpWithOAuth { .. }
             | PendingTransport::StreamableHttpWithAccessTokenOnly { .. } => true,

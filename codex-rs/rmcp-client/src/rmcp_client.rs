@@ -153,9 +153,16 @@ impl InitializeMode {
     }
 }
 
+/// Streams that carry MCP without an associated child process.
+pub(crate) trait ByteStream:
+    tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin
+{
+}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> ByteStream for T {}
+
 enum PendingTransport {
-    InProcess {
-        transport: tokio::io::DuplexStream,
+    ByteStream {
+        transport: Box<dyn ByteStream>,
     },
     Stdio {
         transport: Box<StdioServerTransport>,
@@ -210,6 +217,7 @@ pub enum StreamableHttpBearerToken {
 
 #[derive(Clone)]
 enum TransportRecipe {
+    ParentSocket(crate::ParentSocket),
     InProcess {
         factory: Arc<dyn InProcessTransportFactory>,
     },
@@ -553,7 +561,25 @@ impl RmcpClient {
     pub async fn new_in_process_client(
         factory: Arc<dyn InProcessTransportFactory>,
     ) -> io::Result<Self> {
-        let transport_recipe = TransportRecipe::InProcess { factory };
+        Self::new_byte_stream_client(
+            TransportRecipe::InProcess { factory },
+            McpProtocolMode::Legacy,
+        )
+        .await
+    }
+
+    /// Opens the launch host's socket using the same MCP wire protocol as stdio.
+    pub async fn new_parent_socket_client(
+        socket: crate::ParentSocket,
+        protocol_mode: McpProtocolMode,
+    ) -> io::Result<Self> {
+        Self::new_byte_stream_client(TransportRecipe::ParentSocket(socket), protocol_mode).await
+    }
+
+    async fn new_byte_stream_client(
+        transport_recipe: TransportRecipe,
+        protocol_mode: McpProtocolMode,
+    ) -> io::Result<Self> {
         let transport = Self::create_pending_transport(&transport_recipe)
             .await
             .map_err(io::Error::other)?;
@@ -564,7 +590,7 @@ impl RmcpClient {
             }),
             stdio_process: None,
             transport_recipe,
-            protocol_mode: McpProtocolMode::Legacy,
+            protocol_mode,
             requires_read_only_tools: false,
             initialize_context: Mutex::new(None),
             session_recovery_lock: Semaphore::new(/*permits*/ 1),
@@ -628,7 +654,7 @@ impl RmcpClient {
             .map_err(io::Error::other)?;
         let stdio_process = match &transport {
             PendingTransport::Stdio { transport } => Some(transport.process_slot()),
-            PendingTransport::InProcess { .. }
+            PendingTransport::ByteStream { .. }
             | PendingTransport::StreamableHttp { .. }
             | PendingTransport::StreamableHttpWithOAuth { .. }
             | PendingTransport::StreamableHttpWithAccessTokenOnly { .. } => None,
@@ -1517,8 +1543,13 @@ impl RmcpClient {
         match transport_recipe {
             TransportRecipe::InProcess { factory } => {
                 let transport = factory.open().await?;
-                Ok(PendingTransport::InProcess { transport })
+                Ok(PendingTransport::ByteStream {
+                    transport: Box::new(transport),
+                })
             }
+            TransportRecipe::ParentSocket(socket) => Ok(PendingTransport::ByteStream {
+                transport: socket.connect().await?,
+            }),
             TransportRecipe::Stdio { command, launcher } => {
                 let transport = launcher.launch(command.clone()).await?;
                 Ok(PendingTransport::Stdio {
@@ -1740,7 +1771,9 @@ impl RmcpClient {
                     deadline: Arc::clone(initialize_deadline),
                 })
             }
-            TransportRecipe::InProcess { .. } | TransportRecipe::Stdio { .. } => None,
+            TransportRecipe::InProcess { .. }
+            | TransportRecipe::ParentSocket(_)
+            | TransportRecipe::Stdio { .. } => None,
         };
         let lifecycle = self.protocol_mode.client_lifecycle();
         let session_expired = CancellationToken::new();
@@ -1757,7 +1790,7 @@ impl RmcpClient {
         };
         let mut discovery = None;
         let (transport, oauth_runtime, handshake_cleanup) = match pending_transport {
-            PendingTransport::InProcess { transport } => (
+            PendingTransport::ByteStream { transport } => (
                 client_service()
                     .serve_with_lifecycle(
                         track_tool_list_changes(

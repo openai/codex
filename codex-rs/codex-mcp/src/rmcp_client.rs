@@ -1641,6 +1641,14 @@ pub(crate) async fn make_rmcp_client(
             env_vars,
             cwd,
         } => {
+            if let Some(socket) = server.parent_socket.as_ref() {
+                let mode = server.stdio_protocol_mode(protocol_mode).ok_or_else(|| {
+                    StartupOutcomeError::from(anyhow!("invalid parent socket protocol mode"))
+                })?;
+                return RmcpClient::new_parent_socket_client(socket.clone(), mode)
+                    .await
+                    .map_err(|err| StartupOutcomeError::from(anyhow!(err)));
+            }
             let command_os: OsString = command.into();
             let args_os: Vec<OsString> = args.into_iter().map(Into::into).collect();
             let env_os = env.map(|env| {
