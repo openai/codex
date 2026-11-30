@@ -369,8 +369,10 @@ mod tests {
         .with_metrics_without_metadata_tags(metrics)
     }
 
-    #[test]
-    fn shadow_comparison_reports_each_sample_once() {
+    #[test_case(1, "true"; "shadow validated earlier")]
+    #[test_case(2, "true"; "simultaneous verdicts")]
+    #[test_case(3, "false"; "shadow validated later")]
+    fn shadow_comparison_reports_each_sample_once(shadow_ms: u64, expected_ready: &str) {
         use crate::CohortSample;
         use crate::GuardianReviewOutcome;
         use crate::ReviewDeadline;
@@ -387,10 +389,11 @@ mod tests {
         );
         let [live, shadow] = CohortSample::start(&telemetry, GuardianScope::Mcp, started);
         let mut analytics = GuardianReviewAnalyticsResult::without_session();
-        analytics.verdict_validated_at = Some(started);
-        shadow.finish(&allow, &analytics);
+        analytics.verdict_validated_at = Some(started + Duration::from_millis(shadow_ms));
+        shadow.finish(&deny, &analytics);
+        analytics.verdict_validated_at = Some(started + Duration::from_millis(2));
         analytics.context_changed = true;
-        live.finish(&deny, &analytics);
+        live.finish(&allow, &analytics);
 
         let [live, shadow] = CohortSample::start(&telemetry, GuardianScope::Mcp, started);
         live.preparation_failed(&ReviewDecision::TimedOut, ReviewDeadline::Unlimited);
@@ -399,8 +402,9 @@ mod tests {
         let snapshot = telemetry.snapshot_metrics().unwrap();
         let (pair, count) = counter_point(&snapshot, "codex.guardian_v3.shadow.pair");
         assert_eq!(count, 1);
-        assert_eq!(pair["v2_outcome"], "deny");
-        assert_eq!(pair["v3_outcome"], "allow");
+        assert_eq!(pair["v2_outcome"], "allow");
+        assert_eq!(pair["v3_outcome"], "deny");
+        assert_eq!(pair["v3_ready"], expected_ready);
         assert_eq!(pair["context_changed"], "true");
 
         let reviews = find_metric(&snapshot, "codex.guardian_v3.shadow.review");

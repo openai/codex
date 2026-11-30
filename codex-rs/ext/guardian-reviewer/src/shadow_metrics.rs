@@ -155,10 +155,11 @@ impl Comparison {
         // GV2 may retry with new evidence after GV3 finishes. Disagreement rates
         // should use only pairs with context_changed=false.
         let changed = ("context_changed", bool_tag(live.context_changed));
+        let ready = ("v3_ready", bool_tag(shadow.elapsed <= live.elapsed));
         self.telemetry.counter(
             "codex.guardian_v3.shadow.pair",
             /*inc*/ 1,
-            &[scope, v2, v3, changed],
+            &[scope, v2, v3, changed, ready],
         );
         for side in [live, shadow] {
             self.telemetry.record_duration(
