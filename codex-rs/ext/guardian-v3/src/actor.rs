@@ -29,6 +29,10 @@ use crate::host::RootWorker;
 use crate::host::TreeDelivery;
 use crate::inbox::ActorInbox;
 
+#[cfg(test)]
+#[path = "actor_tests.rs"]
+mod tests;
+
 pub struct ActorReviewer {
     manager: Weak<ThreadManager>,
     root: ThreadId,
@@ -44,6 +48,11 @@ pub struct ActorReviewer {
 struct ActorDelivery {
     tree: Arc<TreeDelivery>,
     binding: Option<LiveRetrievalBinding>,
+}
+
+pub(super) enum Shutdown {
+    ThreadStop,
+    ShadowRetirement,
 }
 
 pub struct PreparedReviewer {
@@ -94,14 +103,21 @@ impl ActorReviewer {
         }
     }
 
-    pub(super) async fn shutdown(&self) {
+    pub(super) async fn shutdown(&self, reason: Shutdown) {
         self.lifetime.cancellation.cancel();
         self.lifetime.tasks.close();
         self.lifetime.tasks.wait().await;
-        // A loaded child may keep its cancelled registration until its next
-        // turn. Release the retired conversation and its board handles now.
-        if let Ok(mut slot) = self.slot.try_lock() {
-            slot.take();
+        match reason {
+            Shutdown::ThreadStop => {
+                if let Ok(mut slot) = self.slot.try_lock() {
+                    slot.take();
+                }
+            }
+            Shutdown::ShadowRetirement => {
+                // A reservation outlives its tracked preparation. Wait in the background
+                // so finish() cannot restore a retired board on a still-loaded child.
+                self.slot.lock().await.take();
+            }
         }
         let delivery = self
             .delivery

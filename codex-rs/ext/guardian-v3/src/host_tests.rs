@@ -518,6 +518,7 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
     use codex_core::config::Config;
     use codex_core::config::LoaderOverrides;
     use codex_core::guardian_review::AttachedReviewer;
+    use codex_core::guardian_review::ShadowIntake;
     use codex_core::guardian_review::ShadowReviewer;
     use codex_extension_api::ExtensionData;
     use codex_extension_api::ExtensionRegistryBuilder;
@@ -674,7 +675,6 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
         assert_eq!(thread.get::<crate::host::RootWorker>().is_some(), expected);
         assert!(thread.get::<Arc<dyn AttachedReviewer>>().is_none());
     }
-    let old_worker = thread.get::<super::RootWorker>().context("first board")?;
     let old_reviewer = thread.get::<ShadowReviewer>().context("first reviewer")?;
     let mut options = test.start_thread_options().await;
     options
@@ -784,10 +784,11 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
         append(/*order*/ 2, message_kib).await?;
         tokio::time::timeout(
             Duration::from_secs(10),
-            old_reviewer.intake_stopped.cancelled(),
+            old_reviewer.cancellation.cancelled(),
         )
         .await?;
-        assert!(child_reviewer.intake_stopped.is_cancelled());
+        let intake = child_store.get::<ShadowIntake>().context("child intake")?;
+        assert!(intake.is_stopped());
         assert_eq!(route.requests().len(), expected_calls);
         // Channel summaries include post counts and the last message ID.
         assert_eq!(board.list_channels(root, query).await?, before);
@@ -802,23 +803,9 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
         return Ok(());
     }
 
-    // A terminal capture error closes admission for the whole board, even without metrics.
-    test.thread_store
-        .append_items(AppendThreadItemsParams {
-            thread_id: root,
-            items: vec![RolloutItem::ResponseItem(ResponseItemEnvelope::new(
-                user_message_item("Missing provenance"),
-            ))],
-        })
-        .await?;
-    test.thread_store.flush_thread(root).await?;
-    super::wake_worker(thread);
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        old_reviewer.intake_stopped.cancelled(),
-    )
-    .await?;
-    assert!(child_reviewer.intake_stopped.is_cancelled());
+    let enrollment = thread
+        .get::<super::shadow::Enrollment>()
+        .context("enrollment")?;
     assert!(!old_reviewer.cancellation.is_cancelled());
     assert!(!child_reviewer.cancellation.is_cancelled());
 
@@ -857,9 +844,6 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
     test.thread_store
         .persist_thread(root, PersistContext::Standard)
         .await?;
-    let enrollment = thread
-        .get::<super::shadow::Enrollment>()
-        .context("enrollment")?;
     let disabled = test.codex.config().await;
     let settings = &registry.config_contributors()[0];
     // A delayed Auto Review notification must not override the root's live settings.
@@ -887,10 +871,89 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
     enrollment.drain().await;
     let new_worker = thread.get::<super::RootWorker>().context("fresh board")?;
     let new_reviewer = thread.get::<ShadowReviewer>().context("fresh reviewer")?;
-    assert!(!Arc::ptr_eq(&old_worker.reader, &new_worker.reader));
     assert!(!Arc::ptr_eq(&old_reviewer.reviewer, &new_reviewer.reviewer));
     assert!(!new_reviewer.cancellation.is_cancelled());
-    assert!(!new_reviewer.intake_stopped.is_cancelled());
+
+    // The same child rejoins the fresh board on its next turn.
+    turns
+        .on_turn_start(codex_extension_api::TurnStartInput {
+            thread_store: child_store,
+            ..start()
+        })
+        .await;
+    let new_child = child_store
+        .get::<ShadowReviewer>()
+        .context("fresh child reviewer")?;
+    assert!(!new_child.cancellation.is_cancelled());
+    let reader = Arc::downgrade(&new_worker.reader);
+    let binding = child_store
+        .get::<crate::ActorReviewer>()
+        .context("child actor")?
+        .binding(Arc::clone(&new_worker.reader))?;
+    let inbox = Arc::downgrade(&binding.inbox);
+    drop(binding);
+    drop(new_worker);
+
+    // A terminal capture error retires the board while the root and child stay loaded.
+    test.thread_store
+        .append_items(AppendThreadItemsParams {
+            thread_id: root,
+            items: vec![RolloutItem::ResponseItem(ResponseItemEnvelope::new(
+                user_message_item("Missing provenance"),
+            ))],
+        })
+        .await?;
+    test.thread_store.flush_thread(root).await?;
+    super::wake_worker(thread);
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        new_reviewer.cancellation.cancelled(),
+    )
+    .await?;
+    turns.on_turn_start(start()).await;
+    enrollment.drain().await;
+    assert!(new_reviewer.cancellation.is_cancelled());
+    assert!(new_child.cancellation.is_cancelled());
+    assert!(thread.get::<super::RootWorker>().is_none());
+    assert!(reader.upgrade().is_none());
+    assert!(inbox.upgrade().is_none());
+
+    // Both a surviving actor and one that never had a reviewer report the root's failure.
+    turns
+        .on_turn_start(codex_extension_api::TurnStartInput {
+            thread_store: child_store,
+            ..start()
+        })
+        .await;
+    let late_child = ExtensionData::new(codex_protocol::ThreadId::new().to_string());
+    lifecycle
+        .on_thread_ready(ThreadReadyInput {
+            config: &config,
+            session_source: &source,
+            history_initialization: HistoryInitialization::WarmFork,
+            history_mode: ThreadHistoryMode::Paginated,
+            session_store: &session,
+            thread_store: &late_child,
+        })
+        .await;
+    let actors = [thread, child_store, &late_child];
+    for actor in actors {
+        assert!(actor.get::<ShadowReviewer>().is_none());
+        assert!(actor.get::<crate::ActorReviewer>().is_none());
+        let intake = actor.get::<ShadowIntake>().context("intake status")?;
+        assert!(intake.is_stopped());
+    }
+
+    // Re-enroll after failure so thread shutdown still exercises a running board.
+    settings.on_config_changed(&session, thread, &config, &disabled);
+    for actor in actors {
+        let intake = actor.get::<ShadowIntake>().context("intake status")?;
+        assert!(!intake.is_stopped());
+    }
+    settings.on_config_changed(&session, thread, &disabled, &config);
+    turns.on_turn_start(start()).await;
+    enrollment.drain().await;
+    assert!(thread.get::<super::RootWorker>().is_some());
     lifecycle
         .on_thread_stop(ThreadStopInput {
             thread_store: thread,

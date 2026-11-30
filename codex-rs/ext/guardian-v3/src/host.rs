@@ -14,6 +14,7 @@ use codex_core::config::Config;
 use codex_core::guardian_review::PreserveReviewWrites;
 use codex_core::guardian_review::ReviewPreparationError;
 use codex_core::guardian_review::ReviewRetrieval;
+use codex_core::guardian_review::ShadowIntake;
 use codex_core::guardian_review::ShadowReviewer;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionFuture;
@@ -65,9 +66,11 @@ pub fn install(
     board_host: impl Fn(ThreadId) -> Arc<dyn MessageBoardHost> + Send + Sync + 'static,
 ) {
     let host = Arc::new(Host {
-        live: Some(Arc::new(BoardSettings::live(config))),
+        roots: Arc::new(Roots::Live {
+            settings: BoardSettings::live(config),
+            deliveries: Mutex::default(),
+        }),
         manager,
-        deliveries: Arc::default(),
         board_host: Arc::new(board_host),
     });
     registry.thread_lifecycle_contributor(host.clone());
@@ -81,9 +84,8 @@ pub fn install_shadow(
     board_host: impl Fn(ThreadId) -> Arc<dyn MessageBoardHost> + Send + Sync + 'static,
 ) {
     let host = Arc::new(Host {
-        live: None,
+        roots: Arc::new(Roots::Shadow(Mutex::default())),
         manager,
-        deliveries: Arc::default(),
         board_host: Arc::new(board_host),
     });
     registry.thread_lifecycle_contributor(host.clone());
@@ -93,7 +95,7 @@ pub fn install_shadow(
 
 impl Host {
     fn enabled(&self, config: &Config) -> bool {
-        self.live.is_some()
+        matches!(*self.roots, Roots::Live { .. })
             || (config
                 .features
                 .enabled(codex_features::Feature::GuardianV3Shadow)
@@ -168,16 +170,22 @@ pub(super) struct PublishedBoard {
 pub(super) struct TreeDelivery {
     pub(super) board: OnceLock<PublishedBoard>,
     stop: CancellationToken,
-    shadow_intake_stopped: CancellationToken,
     actors: Mutex<Vec<Weak<ActorReviewer>>>,
+}
+
+enum Roots {
+    // Live settings come from server startup. Each shadow root supplies its own.
+    Live {
+        settings: BoardSettings,
+        deliveries: Mutex<HashMap<ThreadId, Weak<TreeDelivery>>>,
+    },
+    Shadow(Mutex<HashMap<ThreadId, Weak<shadow::Enrollment>>>),
 }
 
 #[derive(Clone)]
 struct Host {
-    // Live settings come from server startup. Shadow settings come from each root.
-    live: Option<Arc<BoardSettings>>,
+    roots: Arc<Roots>,
     manager: Weak<ThreadManager>,
-    deliveries: Arc<Mutex<HashMap<ThreadId, Weak<TreeDelivery>>>>,
     board_host: Arc<dyn Fn(ThreadId) -> Arc<dyn MessageBoardHost> + Send + Sync>,
 }
 
@@ -206,11 +214,11 @@ pub async fn route_pending_history(root: Arc<CodexThread>) -> Result<(), ReviewP
 }
 
 impl Host {
-    fn tree_delivery(&self, root: ThreadId) -> Arc<TreeDelivery> {
-        let mut deliveries = self
-            .deliveries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+    fn tree_delivery(
+        deliveries: &Mutex<HashMap<ThreadId, Weak<TreeDelivery>>>,
+        root: ThreadId,
+    ) -> Arc<TreeDelivery> {
+        let mut deliveries = deliveries.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(tree) = deliveries.get(&root).and_then(Weak::upgrade)
             && !tree.stop.is_cancelled()
         {
@@ -243,10 +251,11 @@ impl Host {
     async fn activate(
         &self,
         root: ThreadId,
-        tree: &TreeDelivery,
+        tree: &Arc<TreeDelivery>,
         thread: &ExtensionData,
         start: IntakeStart,
         settings: &BoardSettings,
+        shadow_root: Option<Weak<CodexThread>>,
     ) -> anyhow::Result<()> {
         let history = self
             .manager
@@ -314,8 +323,11 @@ impl Host {
         {
             let _ = wake.try_send(None);
         }
-        let shadow = self.live.is_none();
-        let intake_guard = shadow.then(|| tree.shadow_intake_stopped.clone().drop_guard());
+        let shadow = shadow_root.is_some();
+        let intake_guard = shadow_root.map(|root| shadow::IntakeGuard {
+            root,
+            tree: Arc::clone(tree),
+        });
         let metrics = thread.get::<ShadowMetrics>();
         let manager = self.manager.clone();
         let config = Arc::clone(&settings.config);
@@ -411,9 +423,10 @@ impl Host {
                 anyhow::Ok(())
             };
             let result = work.await;
+            let stopping = cancellation.is_cancelled();
             drop(intake_guard);
             if let Err(error) = result
-                && !cancellation.is_cancelled()
+                && !stopping
             {
                 if let Some(metrics) = metrics {
                     metrics.stopped(if error.is::<PayloadLimit>() {
@@ -448,7 +461,7 @@ impl ThreadLifecycleContributor<Config> for Host {
             && !input.session_source.is_internal()
             && input.thread_store.level_id() == input.session_store.level_id()
         {
-            if self.live.is_none() {
+            if matches!(*self.roots, Roots::Shadow(_)) {
                 // Observe settings changes even before the root is ready.
                 input.thread_store.insert(shadow::Enrollment::default());
                 if let Some(metrics) = input.extension_metrics {
@@ -488,7 +501,11 @@ impl ThreadLifecycleContributor<Config> for Host {
                 return;
             };
             let identity = shadow::Actor { root, actor, path };
-            let Some(settings) = &self.live else {
+            let Roots::Live {
+                settings,
+                deliveries,
+            } = self.roots.as_ref()
+            else {
                 // Only the root supplies history. Children can inherit context and share its board.
                 if actor == root
                     && (input.history_mode
@@ -501,7 +518,7 @@ impl ThreadLifecycleContributor<Config> for Host {
                 self.start_shadow_if_needed(input.thread_store);
                 return;
             };
-            let tree = self.tree_delivery(root);
+            let tree = Self::tree_delivery(deliveries, root);
             // The authoritative reviewer must stay attached even if intake fails.
             let reviewer = self.reviewer(
                 &identity,
@@ -517,7 +534,14 @@ impl ThreadLifecycleContributor<Config> for Host {
             }
             let start = IntakeStart::Initial(input.history_mode, input.history_initialization);
             if let Err(error) = self
-                .activate(root, &tree, input.thread_store, start, settings)
+                .activate(
+                    root,
+                    &tree,
+                    input.thread_store,
+                    start,
+                    settings,
+                    /*shadow_root*/ None,
+                )
                 .await
             {
                 tracing::warn!(%root, error = %error, "Guardian intake unavailable");
@@ -539,8 +563,9 @@ impl ThreadLifecycleContributor<Config> for Host {
                 enrollment.drain().await;
             }
             input.thread_store.remove::<ShadowReviewer>();
+            input.thread_store.remove::<ShadowIntake>();
             if let Some(actor) = input.thread_store.remove::<ActorReviewer>() {
-                actor.shutdown().await;
+                actor.shutdown(crate::actor::Shutdown::ThreadStop).await;
             }
             if let Some(worker) = input.thread_store.remove::<RootWorker>() {
                 worker.lifetime.cancellation.cancel();

@@ -58,12 +58,28 @@ pub fn reviewer_headers(config: &crate::config::Config) -> crate::CodexResponses
     }
 }
 
+/// Shared by the root and its actors solely to count skipped reviews after intake fails.
+/// Reviewer cancellation and board cleanup do not depend on this flag.
+#[derive(Default)]
+pub struct ShadowIntake {
+    stopped: std::sync::atomic::AtomicBool,
+}
+
+impl ShadowIntake {
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn set_stopped(&self, stopped: bool) {
+        self.stopped
+            .store(stopped, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Kept out of the authoritative reviewer slot so routing and prewarming stay unchanged.
 pub struct ShadowReviewer {
     pub reviewer: std::sync::Arc<dyn AttachedReviewer>,
-    /// Blocks new shadow reviews after intake exits. Never cancels an admitted verdict.
-    pub intake_stopped: tokio_util::sync::CancellationToken,
-    /// Stops this actor when it shuts down or the root leaves Auto Review.
+    /// Cancels in-flight shadows on intake failure, shutdown or leaving Auto Review.
     pub cancellation: tokio_util::sync::CancellationToken,
 }
 

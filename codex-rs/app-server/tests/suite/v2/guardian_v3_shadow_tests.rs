@@ -29,11 +29,15 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
     let (release, gate) = tokio::sync::oneshot::channel();
-    let (stream, mut completions) = start_streaming_sse_server(vec![vec![StreamingSseChunk {
-        gate: Some(gate),
-        body: assistant_response(r#"{"outcome":"deny","rationale":"shadow only"}"#)?,
-    }]])
-    .await;
+    let (hold, second_gate) = tokio::sync::oneshot::channel();
+    let denial = assistant_response(r#"{"outcome":"deny","rationale":"shadow only"}"#)?;
+    let replies = [gate, second_gate].map(|gate| {
+        vec![StreamingSseChunk {
+            gate: Some(gate),
+            body: denial.clone(),
+        }]
+    });
+    let (stream, _completions) = start_streaming_sse_server(replies.into()).await;
     let redirect = format!("{}/v1/responses", stream.uri());
     const STOP_INTAKE: &str = "Trigger a routing failure.";
     let next_call = Arc::new(Mutex::new(None::<&str>));
@@ -197,14 +201,8 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
         .await?;
     assert_eq!(stream.requests().await.len(), 1);
 
-    // Fail routing with a GV3 verdict in flight.
-    app.start_turn_and_wait_for_completion(turn(STOP_INTAKE))
-        .await?;
-    app.wait_for_stderr_line("Guardian housekeeping stopped", TIMEOUT)
-        .await?;
+    // GV2 already approved the action. Let GV3 finish its independent denial.
     release.send(()).expect("shadow is still running");
-    timeout(TIMEOUT, completions.remove(0)).await??;
-    // The completed verdict releases the slot, so "busy" cannot explain the skip.
     let verdict = app
         .wait_for_matching_json_log_event(
             "completed shadow verdict",
@@ -218,13 +216,25 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
             .iter()
             .any(|id| verdict["fields"]["review_id"] == id.as_str())
     );
+
+    // Fail intake only after the next shadow has started.
+    check(&mut app, "in-flight", "Check before intake stops.").await?;
+    timeout(TIMEOUT, stream.wait_for_request_count(/*count*/ 2)).await?;
+    app.start_turn_and_wait_for_completion(turn(STOP_INTAKE))
+        .await?;
+    app.wait_for_stderr_line("Guardian housekeeping stopped", TIMEOUT)
+        .await?;
+    // Cancellation must finish while the response is still held open.
+    app.wait_for_stderr_line("Guardian shadow review cancelled", TIMEOUT)
+        .await?;
+    drop(hold);
     check(&mut app, "next", "Check again.").await?;
     app.wait_for_stderr_line(
         "Guardian shadow review skipped after intake stopped",
         TIMEOUT,
     )
     .await?;
-    assert_eq!(stream.requests().await.len(), 1);
+    assert_eq!(stream.requests().await.len(), 2);
     app.shutdown_gracefully().await?;
     assert!(
         codex_core::find_thread_path_by_id_str(home.path(), shadow_id, /*state_db_ctx*/ None)
