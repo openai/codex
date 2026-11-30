@@ -40,6 +40,7 @@ fn server(url: &str) -> McpServerConfig {
             http_headers: None,
             env_http_headers: None,
             http_headers_helper: None,
+            http_headers_helper_env_vars: None,
         },
         environment_id: DEFAULT_MCP_SERVER_ENVIRONMENT_ID.to_string(),
         enabled: true,

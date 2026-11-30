@@ -3140,7 +3140,7 @@ fn tool_catalog_cache_bypasses_http_headers_helpers() {
     else {
         unreachable!("expected HTTP transport");
     };
-    *http_headers_helper = Some("auth-cli headers".to_string());
+    *http_headers_helper = Some(codex_config::McpHttpHeadersHelper::new("auth-cli headers"));
     let identity = reusable_server_identity("docs", &config, &runtime_context);
     assert!(context(&config, &identity).is_none());
 }
@@ -5458,6 +5458,7 @@ async fn no_local_runtime_fails_local_stdio_but_keeps_local_http_server() {
                     http_headers: None,
                     env_http_headers: None,
                     http_headers_helper: None,
+                    http_headers_helper_env_vars: None,
                 },
                 environment_id: codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID.to_string(),
                 enabled: true,
@@ -5575,6 +5576,7 @@ fn mcp_init_error_display_prompts_for_github_pat() {
             http_headers: None,
             env_http_headers: None,
             http_headers_helper: None,
+            http_headers_helper_env_vars: None,
         },
         environment_id: codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID.to_string(),
         enabled: true,
@@ -5743,6 +5745,7 @@ fn mcp_init_error_display_reports_generic_errors() {
             http_headers: None,
             env_http_headers: None,
             http_headers_helper: None,
+            http_headers_helper_env_vars: None,
         },
         environment_id: codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID.to_string(),
         enabled: true,
@@ -5824,6 +5827,7 @@ fn reusable_server_config(url: &str) -> McpServerConfig {
             http_headers: None,
             env_http_headers: None,
             http_headers_helper: None,
+            http_headers_helper_env_vars: None,
         },
         environment_id: codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID.to_string(),
         enabled: true,
@@ -6784,6 +6788,7 @@ fn connection_identity_uses_effective_authorization_headers() {
             env_http_headers: environment_header
                 .map(|value| HashMap::from([("aUtHoRiZaTiOn".to_string(), value.to_string())])),
             http_headers_helper: None,
+            http_headers_helper_env_vars: None,
         };
         let server = EffectiveMcpServer::from_host_config(config);
         let identity = |keyring_backend_kind, oauth_refresh_mode| {
@@ -7249,23 +7254,37 @@ async fn reconciliation_replaces_closed_connections() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn reconciliation_reconnects_when_connection_identity_changes() {
-    let runtime_context = reusable_server_runtime_context();
-    let previous_config = reusable_server_config("http://127.0.0.1:1");
-    let previous = manager_with_reusable_ready_server(
-        &previous_config,
-        &runtime_context,
-        vec![create_test_tool("docs", "search")],
-    )
-    .await;
-
-    let reconciled = reconcile_reusable_server(
-        &previous,
-        reusable_server_config("http://127.0.0.1:2"),
-        runtime_context,
-    )
-    .await;
-
-    assert!(!previous.shares_test_connection_with(&reconciled, "docs"));
+    let config = reusable_server_config("http://127.0.0.1:1");
+    let with_helper = |granted| {
+        let mut server = config.clone();
+        let McpServerTransportConfig::StreamableHttp {
+            http_headers_helper,
+            ..
+        } = &mut server.transport
+        else {
+            unreachable!()
+        };
+        let mut helper = codex_config::McpHttpHeadersHelper::new("helper");
+        if granted {
+            helper.env_vars = Some(vec!["HTTPS_PROXY".to_string().into()]);
+        }
+        *http_headers_helper = Some(helper);
+        server
+    };
+    for (previous_config, next_config) in [
+        (config.clone(), reusable_server_config("http://127.0.0.1:2")),
+        (with_helper(true), with_helper(false)),
+    ] {
+        let runtime_context = reusable_server_runtime_context();
+        let previous = manager_with_reusable_ready_server(
+            &previous_config,
+            &runtime_context,
+            vec![create_test_tool("docs", "search")],
+        )
+        .await;
+        let reconciled = reconcile_reusable_server(&previous, next_config, runtime_context).await;
+        assert!(!previous.shares_test_connection_with(&reconciled, "docs"));
+    }
 }
 
 #[tokio::test]

@@ -103,6 +103,46 @@ async fn isolated_test_home(test_name: &str) -> anyhow::Result<Option<PathBuf>> 
     Ok(None)
 }
 
+#[tokio::test]
+async fn unrelated_edits_leave_admin_helper_grants_in_system_config() -> anyhow::Result<()> {
+    let Some(home) =
+        isolated_test_home("unrelated_edits_leave_admin_helper_grants_in_system_config").await?
+    else {
+        return Ok(());
+    };
+    let system_config = home.join("system.toml");
+    let helper = home.join("header helper");
+    let admin = toml::toml! {
+        [mcp_servers.gateway]
+        url = "https://example.com/mcp"
+        http_headers_helper = (helper.to_str().unwrap())
+        http_headers_helper_env_vars = ["HTTPS_PROXY"]
+    };
+    std::fs::write(&system_config, toml::to_string(&admin)?)?;
+    let overrides = codex_core::config::LoaderOverrides {
+        system_config_path: Some(system_config),
+        ..codex_core::config::LoaderOverrides::without_managed_config_for_tests()
+    };
+    let user_config = home.join("config.toml");
+    // The user owns just the enabled flag. The URL, helper and grant come from the system layer.
+    let user = toml::toml! { [mcp_servers.gateway] enabled = true };
+    std::fs::write(&user_config, toml::to_string(&user)?)?;
+    for args in [
+        &["mcp", "add", "docs", "--", "echo", "hello"][..],
+        &["mcp", "remove", "docs"][..],
+    ] {
+        McpCli::try_parse_from(args.iter().copied())?
+            .run(overrides.clone())
+            .await?;
+        let saved: toml::Table = toml::from_str(&std::fs::read_to_string(&user_config)?)?;
+        assert_eq!(
+            saved["mcp_servers"]["gateway"],
+            user["mcp_servers"]["gateway"]
+        );
+    }
+    Ok(())
+}
+
 async fn config_with_application_network(
     home: &std::path::Path,
     requirements: &str,

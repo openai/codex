@@ -2,6 +2,7 @@ use crate::CONFIG_TOML_FILE;
 use crate::config_requirements::ConfigRequirements;
 use crate::config_requirements::ConfigRequirementsToml;
 use crate::format_config_layer_source;
+use crate::mcp_header_helper::validate_http_headers_helper_grants;
 
 use super::fingerprint::record_origins;
 use super::fingerprint::version_for_toml;
@@ -905,6 +906,7 @@ pub(crate) fn validate_enabled_config_layers<'a>(
     layers: impl IntoIterator<Item = &'a ConfigLayerEntry>,
 ) -> std::io::Result<()> {
     for layer in layers.into_iter().filter(|layer| !layer.is_disabled()) {
+        validate_http_headers_helper_grants(layer)?;
         validate_shell_environment_policy_filter_config(&layer.config).map_err(|error| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,

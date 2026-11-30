@@ -12,13 +12,40 @@ async fn reserved_header_errors_do_not_echo_secrets() {
     } else {
         "cat headers.json"
     };
-    let error = run_helper(command, dir.path())
+    let error = run_helper(&McpHttpHeadersHelper::new(command), dir.path())
         .await
         .expect_err("reserved header");
     assert_eq!(
         error.to_string(),
         "MCP HTTP headers helper returned a reserved header"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ungranted_helper_runs_an_absolute_script_without_a_shebang() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir()?;
+    let script = dir.path().join("headers.sh");
+    std::fs::write(&script, r#"printf '%s' '{"X-Gateway":"token"}'"#)?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
+
+    let helper = McpHttpHeadersHelper::new(script.to_str().expect("UTF-8 script path"));
+    let headers = run_helper(&helper, dir.path()).await?;
+    assert_eq!(headers["x-gateway"], HeaderValue::from_static("token"));
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn granted_helper_requires_an_explicit_exe_at_startup() {
+    let mut helper = McpHttpHeadersHelper::new(r"C:\Tools\helper.cmd");
+    helper.env_vars = Some(vec!["HTTPS_PROXY".to_string().into()]);
+    let error = HttpHeadersProvider::new("https://example.com", &helper, PathBuf::new())
+        .err()
+        .expect("invalid granted helper");
+    assert!(error.to_string().contains("absolute .exe path"));
 }
 
 #[cfg(unix)]
@@ -35,14 +62,14 @@ async fn helper_attempt_is_shared_after_cancellation() {
     let cancelled_finished = cwd.join("cancelled-helper-finished");
     let cancelled = HttpHeadersProvider::new(
         "https://example.com",
-        &format!(
+        &McpHttpHeadersHelper::new(format!(
             "test \"$(pwd)\" = '{0}'; test -n \"$HOME\"; test -n \"$PATH\"; \
              printf x >> '{1}'; sleep 0.2; printf x > '{2}'; \
              printf '{{\"X-Gateway\":\"token\"}}'",
             cwd.display(),
             cancelled_invocations.display(),
             cancelled_finished.display(),
-        ),
+        )),
         cwd.clone(),
     )
     .expect("cancelled provider");
@@ -94,11 +121,11 @@ async fn helper_attempt_is_shared_after_cancellation() {
     let dropped_finished = cwd.join("dropped-helper-finished");
     let dropped = HttpHeadersProvider::new(
         "https://example.com",
-        &format!(
+        &McpHttpHeadersHelper::new(format!(
             "sleep 0.6; printf '%s\\n' \"$$\" > '{}'; sleep 30; printf x > '{}'",
             dropped_started.display(),
             dropped_finished.display(),
-        ),
+        )),
         cwd,
     )
     .expect("dropped provider");
@@ -165,7 +192,7 @@ async fn nonzero_helper_exit_is_cached() {
     };
     let failed = HttpHeadersProvider::new(
         "https://example.com/mcp",
-        &command,
+        &McpHttpHeadersHelper::new(command),
         temp.path().to_path_buf(),
     )
     .expect("failed provider");
@@ -189,7 +216,7 @@ async fn failed_refresh_is_shared_without_replacing_credentials() {
     );
     let provider = HttpHeadersProvider::new(
         "https://example.com/mcp",
-        &command,
+        &McpHttpHeadersHelper::new(command),
         temp.path().to_path_buf(),
     )
     .expect("headers provider");
@@ -266,8 +293,13 @@ async fn connection_headers_are_cached_and_origin_bound() {
     let inner: Arc<dyn HttpClient> = Arc::new(RouteAwareHttpClient::new(HttpClientFactory::new(
         OutboundProxyPolicy::ReqwestDefault,
     )));
-    let client = with_http_headers_helper(inner, &url, &command, temp.path().to_path_buf())
-        .expect("headers helper client");
+    let client = with_http_headers_helper(
+        inner,
+        &url,
+        &McpHttpHeadersHelper::new(&command),
+        temp.path().to_path_buf(),
+    )
+    .expect("headers helper client");
     let request = |session: &str| HttpRequestParams {
         method: "POST".to_string(),
         url: url.clone(),
@@ -370,8 +402,13 @@ async fn concurrent_rejected_posts_share_one_headers_refresh() {
         let inner: Arc<dyn HttpClient> = Arc::new(RouteAwareHttpClient::new(
             HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
         ));
-        let client = with_http_headers_helper(inner, &url, &command, temp.path().to_path_buf())
-            .expect("headers helper client");
+        let client = with_http_headers_helper(
+            inner,
+            &url,
+            &McpHttpHeadersHelper::new(&command),
+            temp.path().to_path_buf(),
+        )
+        .expect("headers helper client");
         let request = |request_id: &str| HttpRequestParams {
             method: "POST".to_string(),
             url: url.clone(),
@@ -463,8 +500,13 @@ async fn helper_refresh_preserves_oauth_challenges_and_retries_at_most_once() {
             let inner: Arc<dyn HttpClient> = Arc::new(RouteAwareHttpClient::new(
                 HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
             ));
-            let client = with_http_headers_helper(inner, &url, &command, temp.path().to_path_buf())
-                .expect("headers helper client");
+            let client = with_http_headers_helper(
+                inner,
+                &url,
+                &McpHttpHeadersHelper::new(&command),
+                temp.path().to_path_buf(),
+            )
+            .expect("headers helper client");
             let params = HttpRequestParams {
                 method: "POST".to_string(),
                 url: url.clone(),
@@ -526,7 +568,7 @@ async fn refresh_retry_rechecks_deadline_and_redirects() {
         ))),
         provider: HttpHeadersProvider::new(
             "http://example.com/mcp",
-            command,
+            &McpHttpHeadersHelper::new(command),
             temp.path().to_path_buf(),
         )
         .expect("provider"),

@@ -39,6 +39,8 @@ impl Drop for HelperProcess {
     }
 }
 
+pub use codex_utils_process::background_command as executable_command;
+
 /// Builds a background shell command using the platform's command interpreter.
 pub fn shell_command(command: &str) -> Command {
     #[cfg(windows)]

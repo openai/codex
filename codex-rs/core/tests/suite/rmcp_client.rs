@@ -1734,6 +1734,7 @@ async fn apps_enabled_turn_skips_pending_optional_mcp_without_cached_tools() -> 
                     http_headers: None,
                     env_http_headers: None,
                     http_headers_helper: None,
+                    http_headers_helper_env_vars: None,
                 },
                 TestMcpServerOptions::default(),
             );
@@ -1805,6 +1806,7 @@ async fn shutdown_cancels_startup_prewarm_waiting_for_mcp_startup() -> anyhow::R
                     http_headers: None,
                     env_http_headers: None,
                     http_headers_helper: None,
+                    http_headers_helper_env_vars: None,
                 },
                 TestMcpServerOptions::default(),
             );
@@ -2101,6 +2103,7 @@ async fn interrupt_during_mcp_startup_preserves_user_input_in_history(
                     http_headers: None,
                     env_http_headers: None,
                     http_headers_helper: None,
+                    http_headers_helper_env_vars: None,
                 },
                 TestMcpServerOptions::default(),
             );
@@ -4282,7 +4285,9 @@ async fn streamable_http_tool_call_round_trip(mode: HeadersHelperMode) -> anyhow
                     bearer_token_env_var: None,
                     http_headers: None,
                     env_http_headers: None,
-                    http_headers_helper,
+                    http_headers_helper_env_vars: None,
+                    http_headers_helper: http_headers_helper
+                        .map(codex_config::McpHttpHeadersHelper::new),
                 },
                 TestMcpServerOptions {
                     environment_id: remote_aware_environment_id(),
@@ -4411,6 +4416,7 @@ async fn streamable_http_configured_auth_precedes_chatgpt_auth() -> anyhow::Resu
                     )])),
                     env_http_headers: None,
                     http_headers_helper: None,
+                    http_headers_helper_env_vars: None,
                 },
                 TestMcpServerOptions {
                     environment_id: remote_aware_environment_id(),
@@ -4452,6 +4458,7 @@ async fn streamable_http_chatgpt_auth_is_not_sent_to_configured_origin() -> anyh
                     http_headers: None,
                     env_http_headers: None,
                     http_headers_helper: None,
+                    http_headers_helper_env_vars: None,
                 },
                 TestMcpServerOptions {
                     auth: McpServerAuth::ChatGpt,
@@ -4713,6 +4720,7 @@ async fn streamable_http_with_oauth_round_trip_impl() -> anyhow::Result<()> {
                         unset_authorization_env_var,
                     )])),
                     http_headers_helper: None,
+                    http_headers_helper_env_vars: None,
                 },
                 TestMcpServerOptions {
                     environment_id,

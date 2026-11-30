@@ -24,10 +24,16 @@ pub async fn load_global_mcp_servers(
 
     ensure_no_inline_bearer_tokens(servers_value)?;
 
-    servers_value
+    let mut servers: BTreeMap<String, McpServerConfig> = servers_value
         .clone()
         .try_into()
-        .map_err(|err| std::io::Error::new(ErrorKind::InvalidData, err))
+        .map_err(|err| std::io::Error::new(ErrorKind::InvalidData, err))?;
+    let file = crate::AbsolutePathBuf::from_absolute_path(std::path::absolute(config_path)?)?;
+    let stack = crate::ConfigLayerStack::default().with_user_config(&file, parsed)?;
+    for (name, server) in &mut servers {
+        crate::resolve_http_headers_helper_env(&stack, name, server);
+    }
+    Ok(servers)
 }
 
 fn ensure_no_inline_bearer_tokens(value: &TomlValue) -> std::io::Result<()> {

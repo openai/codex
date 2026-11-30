@@ -239,7 +239,7 @@ impl McpServerConnectionIdentity {
                     bearer_token_env_var: None,
                     http_headers,
                     env_http_headers,
-                    http_headers_helper: _,
+                    ..
                 } if !http_headers.as_ref().is_some_and(|headers| {
                     headers.iter().any(|(name, value)| {
                         name.eq_ignore_ascii_case("authorization") && valid_http_header_value(value)

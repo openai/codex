@@ -257,7 +257,7 @@ async fn https_redirects_preserve_configured_and_helper_proxy_authorization() ->
             with_http_headers_helper(
                 inner,
                 url,
-                PROXY_HEADERS_HELPER,
+                &codex_config::McpHttpHeadersHelper::new(PROXY_HEADERS_HELPER),
                 directory.path().to_path_buf(),
             )?
         } else {
@@ -317,7 +317,7 @@ async fn plaintext_helper_redirects_block_mcp_but_preserve_oauth_stop() -> anyho
         let helper = with_http_headers_helper(
             Environment::default_for_tests().get_http_client(),
             &url,
-            PROXY_HEADERS_HELPER,
+            &codex_config::McpHttpHeadersHelper::new(PROXY_HEADERS_HELPER),
             directory.path().to_path_buf(),
         )?;
         let client = SameOriginRedirectHttpClient::new(helper);

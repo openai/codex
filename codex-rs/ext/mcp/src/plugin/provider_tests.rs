@@ -221,6 +221,7 @@ async fn reads_declared_config_only_through_executor_file_system() {
                         http_headers: None,
                         env_http_headers: None,
                         http_headers_helper: None,
+                        http_headers_helper_env_vars: None,
                     },
                     environment_id: "executor-test".to_string(),
                     enabled: true,

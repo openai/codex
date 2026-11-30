@@ -4634,7 +4634,15 @@
           "type": "object"
         },
         "http_headers_helper": {
+          "description": "Local shell command that prints a JSON object of HTTP headers. If the same entry sets http_headers_helper_env_vars (even to []), use an unquoted absolute executable path instead (ending in .exe on Windows).",
           "type": "string"
+        },
+        "http_headers_helper_env_vars": {
+          "description": "Extra host environment variables to pass to the helper. A nonempty list requires the URL and absolute helper path in the same user or administrator entry. Set an empty list to clear an inherited grant. Revocation applies to new sessions and to open threads after a successful MCP configuration reload.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "name": {
           "default": null,

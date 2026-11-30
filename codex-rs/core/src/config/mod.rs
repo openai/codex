@@ -2563,10 +2563,14 @@ pub async fn load_global_mcp_servers(
 
     ensure_no_inline_bearer_tokens(servers_value)?;
 
-    servers_value
+    let mut servers: BTreeMap<String, McpServerConfig> = servers_value
         .clone()
         .try_into()
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    for (name, server) in &mut servers {
+        codex_config::resolve_http_headers_helper_env(&config_layer_stack, name, server);
+    }
+    Ok(servers)
 }
 
 /// We briefly allowed plain text bearer_token fields in MCP server configs.
@@ -4645,7 +4649,11 @@ impl Config {
         let web_search_mode_was_explicit =
             cfg.web_search == Some(constrained_web_search_mode.value());
 
-        let mcp_servers = constrain_mcp_servers(cfg.mcp_servers.clone(), mcp_servers.as_ref())
+        let mut configured_servers = cfg.mcp_servers.clone();
+        for (name, server) in &mut configured_servers {
+            codex_config::resolve_http_headers_helper_env(&config_layer_stack, name, server);
+        }
+        let mcp_servers = constrain_mcp_servers(configured_servers, mcp_servers.as_ref())
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{e}")))?;
 
         let network_permission_profile = constrained_permission_profile.get().clone();

@@ -476,6 +476,8 @@ fn list_and_get_redact_http_headers_helper() -> Result<()> {
     let codex_home = TempDir::new()?;
     let marker = codex_home.path().join("helper-ran");
     let helper = toml::Value::String(format!("echo invoked > \"{}\"", marker.display()));
+    let path = codex_home.path().join("private-helper.exe");
+    let granted_helper = toml::Value::String(path.to_str().unwrap().to_owned());
     std::fs::write(
         codex_home.path().join("config.toml"),
         format!(
@@ -485,18 +487,33 @@ fn list_and_get_redact_http_headers_helper() -> Result<()> {
              [mcp_servers.authenticated]\n\
              url = \"https://example.com/mcp\"\n\
              http_headers = {{ Authorization = \"Bearer static\" }}\n\
-             http_headers_helper = {helper}\n"
+             http_headers_helper = {granted_helper}\n\
+             http_headers_helper_env_vars = [\"MCP_TEST_PROXY\"]\n"
         ),
     )?;
 
     let list_output = codex_command(codex_home.path())?
+        .env("MCP_TEST_PROXY", "private-value")
         .args(["mcp", "list", "--json"])
         .output()?;
     assert!(list_output.status.success());
     let stdout = String::from_utf8(list_output.stdout)?;
-    assert!(stdout.contains("http_headers_helper"));
+    assert!(!stdout.contains("private-helper"));
+    assert!(!stdout.contains("private-value"));
     assert!(stdout.contains("<redacted>"));
     let entries: Vec<JsonValue> = serde_json::from_str(&stdout)?;
+    let assert_grant = |entry: &JsonValue| {
+        assert_eq!(
+            entry["transport"]["http_headers_helper_env_vars"],
+            serde_json::json!(["MCP_TEST_PROXY"])
+        );
+    };
+    assert_grant(
+        entries
+            .iter()
+            .find(|e| e["name"] == "authenticated")
+            .unwrap(),
+    );
     let auth_statuses = entries
         .into_iter()
         .map(|entry| {
@@ -519,15 +536,23 @@ fn list_and_get_redact_http_headers_helper() -> Result<()> {
     assert!(!marker.exists());
 
     for args in [
-        &["mcp", "get", "docs", "--json"][..],
-        &["mcp", "get", "docs"][..],
+        &["mcp", "get", "authenticated", "--json"][..],
+        &["mcp", "get", "authenticated"][..],
     ] {
-        let output = codex_command(codex_home.path())?.args(args).output()?;
+        let output = codex_command(codex_home.path())?
+            .env("MCP_TEST_PROXY", "private-value")
+            .args(args)
+            .output()?;
         assert!(output.status.success());
         let stdout = String::from_utf8(output.stdout)?;
-        assert!(stdout.contains("http_headers_helper"));
+        assert!(!stdout.contains("private-helper"));
+        assert!(!stdout.contains("private-value"));
         assert!(stdout.contains("<redacted>"));
-        assert!(!stdout.contains("helper-ran"));
+        if args.contains(&"--json") {
+            assert_grant(&serde_json::from_str(&stdout)?);
+        } else {
+            assert!(stdout.contains("http_headers_helper_env_vars: MCP_TEST_PROXY"));
+        }
         assert!(!marker.exists());
     }
 

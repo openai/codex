@@ -1241,7 +1241,7 @@ pub(crate) fn apply_http_headers_helper_at(
     }
     let codex_config::McpServerTransportConfig::StreamableHttp {
         url,
-        http_headers_helper: Some(command),
+        http_headers_helper: Some(helper),
         ..
     } = &config.transport
     else {
@@ -1250,7 +1250,7 @@ pub(crate) fn apply_http_headers_helper_at(
     if !config.is_local_environment() {
         return Err("HTTP headers helpers can only run in the local environment".to_string());
     }
-    with_http_headers_helper(client, wire_url.unwrap_or(url), command, local_process_cwd)
+    with_http_headers_helper(client, wire_url.unwrap_or(url), helper, local_process_cwd)
         .map_err(|error| error.to_string())
 }
 
@@ -1610,6 +1610,7 @@ mod tests {
                 http_headers: None,
                 env_http_headers: None,
                 http_headers_helper: None,
+                http_headers_helper_env_vars: None,
             },
             environment_id: environment_id.to_string(),
             ..stdio_server(environment_id)
@@ -1738,7 +1739,9 @@ mod tests {
         else {
             unreachable!("HTTP helper should build streamable HTTP transport");
         };
-        *http_headers_helper = Some("helper-that-must-not-run".to_string());
+        *http_headers_helper = Some(codex_config::McpHttpHeadersHelper::new(
+            "helper-that-must-not-run",
+        ));
         let error = match runtime_context.resolve_http_client("http", &remote_http_with_helper) {
             Ok(_) => panic!("remote HTTP helper should be rejected"),
             Err(error) => error,

@@ -19,7 +19,6 @@ use codex_core::config::ConfigBuilder;
 use codex_core::config::LoaderOverrides;
 use codex_core::config::edit::ConfigEditsBuilder;
 use codex_core::config::find_codex_home;
-use codex_core::config::load_global_mcp_servers;
 use codex_core::plugins_manager_for_config;
 use codex_exec_server::EnvironmentManager;
 use codex_exec_server::HttpClient;
@@ -353,6 +352,7 @@ async fn run_add(config: &Config, add_args: AddArgs) -> Result<()> {
                     http_headers: None,
                     env_http_headers: None,
                     http_headers_helper: None,
+                    http_headers_helper_env_vars: None,
                 },
                 oauth_client_id,
                 oauth_client_secret,
@@ -445,14 +445,9 @@ async fn run_add(config: &Config, add_args: AddArgs) -> Result<()> {
         tools: HashMap::new(),
     };
 
-    let mut servers = load_global_mcp_servers(codex_home)
-        .await
-        .with_context(|| format!("failed to load MCP servers from {}", codex_home.display()))?;
     let credential_name = new_entry.oauth_credential_name(&name);
-    servers.insert(name.clone(), new_entry);
-
     ConfigEditsBuilder::new(codex_home)
-        .replace_mcp_servers(&servers)
+        .set_mcp_server(&name, &new_entry)?
         .apply()
         .await
         .with_context(|| format!("failed to write MCP servers to {}", codex_home.display()))?;
@@ -477,7 +472,7 @@ async fn run_add(config: &Config, add_args: AddArgs) -> Result<()> {
                 oauth_config.http_headers,
                 oauth_config.env_http_headers,
                 &resolved_scopes,
-                servers[&name].oauth.as_ref(),
+                new_entry.oauth.as_ref(),
                 client_registration,
                 oauth_resource.as_deref(),
                 config.mcp_oauth_callback_port,
@@ -510,19 +505,11 @@ async fn run_remove(config_overrides: &CliConfigOverrides, remove_args: RemoveAr
     validate_server_name(&name)?;
 
     let codex_home = find_codex_home().context("failed to resolve CODEX_HOME")?;
-    let mut servers = load_global_mcp_servers(&codex_home)
+    let removed = ConfigEditsBuilder::new(&codex_home)
+        .remove_mcp_server(&name)
+        .apply_and_report_change()
         .await
-        .with_context(|| format!("failed to load MCP servers from {}", codex_home.display()))?;
-
-    let removed = servers.remove(&name).is_some();
-
-    if removed {
-        ConfigEditsBuilder::new(&codex_home)
-            .replace_mcp_servers(&servers)
-            .apply()
-            .await
-            .with_context(|| format!("failed to write MCP servers to {}", codex_home.display()))?;
-    }
+        .with_context(|| format!("failed to write MCP servers to {}", codex_home.display()))?;
 
     if removed {
         println!("Removed global MCP server '{name}'.");
@@ -736,40 +723,7 @@ async fn run_list(config: &Config, list_args: ListArgs) -> Result<()> {
                     .get(name.as_str())
                     .map(|entry| McpAuthStatus::from(entry.auth_state))
                     .unwrap_or(McpAuthStatus::Unsupported);
-                let transport = match &cfg.transport {
-                    McpServerTransportConfig::Stdio {
-                        command,
-                        args,
-                        env,
-                        env_vars,
-                        cwd,
-                    } => serde_json::json!({
-                        "type": "stdio",
-                        "command": command,
-                        "args": args,
-                        "env": env,
-                        "env_vars": env_vars,
-                        "cwd": cwd,
-                    }),
-                    McpServerTransportConfig::StreamableHttp {
-                        url,
-                        bearer_token_env_var,
-                        http_headers,
-                        env_http_headers,
-                        http_headers_helper,
-                    } => {
-                        serde_json::json!({
-                            "type": "streamable_http",
-                            "url": url,
-                            "bearer_token_env_var": bearer_token_env_var,
-                            "http_headers": http_headers,
-                            "env_http_headers": env_http_headers,
-                            "http_headers_helper": http_headers_helper
-                                .as_ref()
-                                .map(|_| "<redacted>"),
-                        })
-                    }
-                };
+                let transport = transport_json(&cfg.transport);
 
                 serde_json::json!({
                     "name": name,
@@ -966,6 +920,52 @@ async fn run_list(config: &Config, list_args: ListArgs) -> Result<()> {
     Ok(())
 }
 
+fn helper_env_names(helper: Option<&codex_config::McpHttpHeadersHelper>) -> Vec<&str> {
+    helper
+        .and_then(|helper| helper.env_vars.as_deref())
+        .unwrap_or_default()
+        .iter()
+        .map(codex_config::McpServerEnvVar::name)
+        .collect()
+}
+
+fn transport_json(transport: &McpServerTransportConfig) -> serde_json::Value {
+    match transport {
+        McpServerTransportConfig::Stdio {
+            command,
+            args,
+            env,
+            env_vars,
+            cwd,
+        } => serde_json::json!({
+            "type": "stdio",
+            "command": command,
+            "args": args,
+            "env": env,
+            "env_vars": env_vars,
+            "cwd": cwd,
+        }),
+        McpServerTransportConfig::StreamableHttp {
+            url,
+            bearer_token_env_var,
+            http_headers,
+            env_http_headers,
+            http_headers_helper,
+            ..
+        } => serde_json::json!({
+            "type": "streamable_http",
+            "url": url,
+            "bearer_token_env_var": bearer_token_env_var,
+            "http_headers": http_headers,
+            "env_http_headers": env_http_headers,
+            "http_headers_helper_env_vars": helper_env_names(http_headers_helper.as_ref()),
+            "http_headers_helper": http_headers_helper
+                .as_ref()
+                .map(|_| "<redacted>"),
+        }),
+    }
+}
+
 async fn run_get(config: &Config, get_args: GetArgs) -> Result<()> {
     let mcp_manager = load_mcp_manager(config).await?;
     let mcp_servers = mcp_manager.configured_servers(config).await;
@@ -975,38 +975,7 @@ async fn run_get(config: &Config, get_args: GetArgs) -> Result<()> {
     };
 
     if get_args.json {
-        let transport = match &server.transport {
-            McpServerTransportConfig::Stdio {
-                command,
-                args,
-                env,
-                env_vars,
-                cwd,
-            } => serde_json::json!({
-                "type": "stdio",
-                "command": command,
-                "args": args,
-                "env": env,
-                "env_vars": env_vars,
-                "cwd": cwd,
-            }),
-            McpServerTransportConfig::StreamableHttp {
-                url,
-                bearer_token_env_var,
-                http_headers,
-                env_http_headers,
-                http_headers_helper,
-            } => serde_json::json!({
-                "type": "streamable_http",
-                "url": url,
-                "bearer_token_env_var": bearer_token_env_var,
-                "http_headers": http_headers,
-                "env_http_headers": env_http_headers,
-                "http_headers_helper": http_headers_helper
-                    .as_ref()
-                    .map(|_| "<redacted>"),
-            }),
-        };
+        let transport = transport_json(&server.transport);
         let output = serde_json::to_string_pretty(&serde_json::json!({
             "name": get_args.name,
             "enabled": server.enabled,
@@ -1082,6 +1051,7 @@ async fn run_get(config: &Config, get_args: GetArgs) -> Result<()> {
             http_headers,
             env_http_headers,
             http_headers_helper,
+            ..
         } => {
             println!("  transport: streamable_http");
             println!("  url: {url}");
@@ -1115,6 +1085,17 @@ async fn run_get(config: &Config, get_args: GetArgs) -> Result<()> {
             println!("  env_http_headers: {env_headers_display}");
             let helper_display = http_headers_helper.as_ref().map_or("-", |_| "<redacted>");
             println!("  http_headers_helper: {helper_display}");
+            if let Some(helper) = http_headers_helper {
+                let names = helper_env_names(Some(helper));
+                println!(
+                    "  http_headers_helper_env_vars: {}",
+                    if names.is_empty() {
+                        "-".to_string()
+                    } else {
+                        names.join(", ")
+                    }
+                );
+            }
         }
     }
     if let Some(timeout) = server.startup_timeout_sec {

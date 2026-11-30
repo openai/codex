@@ -588,14 +588,17 @@ async fn assert_expired_token_refresh(
         command.env(CHILD_CONFIDENTIAL_CLIENT_ID_ENV, "test-client-id");
     }
     if with_headers_helper {
-        command.env(
-            CHILD_HELPER_COMMAND_ENV,
-            format!(
-                "\"{}\" --http-headers-helper \"{}\"",
-                cargo_bin("test_streamable_http_server")?.display(),
-                helper_invocations.display(),
-            ),
-        );
+        let executable = helper_directory
+            .path()
+            .join(format!("header helper{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(cargo_bin("test_streamable_http_server")?, &executable)?;
+        command
+            .env(CHILD_HELPER_COMMAND_ENV, executable)
+            .env("MCP_TEST_HELPER_GRANT", "granted")
+            .env(
+                "MCP_TEST_GRANT_ENABLED",
+                if same_origin_gateway { "yes" } else { "no" },
+            );
     }
     let status = command.status().await?;
     assert!(status.success(), "OAuth startup child failed: {status}");
@@ -606,7 +609,7 @@ async fn assert_expired_token_refresh(
     if with_headers_helper {
         assert_eq!(
             std::fs::read_to_string(helper_invocations)?,
-            if same_origin_gateway { "xx" } else { "x" }
+            if same_origin_gateway { "gg" } else { "x" }
         );
         let requests = server.received_requests().await.unwrap_or_default();
         assert!(requests.iter().all(|request| {
@@ -1076,12 +1079,44 @@ async fn oauth_startup_child() -> anyhow::Result<()> {
     // persisted OAuth credentials and the startup refresh under test.
     let mut http_client = Environment::default_for_tests().get_http_client();
     if let Ok(helper_command) = std::env::var(CHILD_HELPER_COMMAND_ENV) {
-        http_client = with_http_headers_helper(
-            http_client,
-            &server_url,
-            &helper_command,
-            std::env::current_dir()?,
+        let file = codex_config::AbsolutePathBuf::from_absolute_path(
+            std::env::current_dir()?.join("config.toml"),
         )?;
+        let mut layers = vec![codex_config::ConfigLayerEntry::new(
+            codex_config::ConfigLayerSource::System { file: file.clone() },
+            serde_json::from_value(json!({"mcp_servers": {SERVER_NAME: {
+                "url": server_url,
+                "http_headers_helper": helper_command,
+                "http_headers_helper_env_vars": ["MCP_TEST_HELPER_GRANT"]
+            }}}))?,
+        )];
+        if std::env::var("MCP_TEST_GRANT_ENABLED")? == "no" {
+            layers.push(codex_config::ConfigLayerEntry::new(
+                codex_config::ConfigLayerSource::User {
+                    file,
+                    profile: None,
+                },
+                serde_json::from_value(json!({"mcp_servers": {SERVER_NAME: {
+                    "http_headers_helper_env_vars": []
+                }}}))?,
+            ));
+        }
+        let stack =
+            codex_config::ConfigLayerStack::new(layers, Default::default(), Default::default())?;
+        let mut server = stack.effective_config()["mcp_servers"][SERVER_NAME]
+            .clone()
+            .try_into()?;
+        codex_config::resolve_http_headers_helper_env(&stack, SERVER_NAME, &mut server);
+        let codex_config::McpServerTransportConfig::StreamableHttp {
+            http_headers_helper: Some(helper),
+            ..
+        } = server.transport
+        else {
+            panic!("expected HTTP headers helper");
+        };
+        assert_eq!(helper.command, helper_command);
+        http_client =
+            with_http_headers_helper(http_client, &server_url, &helper, std::env::current_dir()?)?;
     }
     let oauth_config = std::env::var(CHILD_CONFIDENTIAL_CLIENT_ID_ENV)
         .ok()

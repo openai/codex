@@ -414,7 +414,15 @@ pub struct RawMcpServerConfig {
     #[schemars(skip)]
     pub bearer_token: Option<String>,
     pub bearer_token_env_var: Option<String>,
+    /// Local shell command that prints a JSON object of HTTP headers. If the same entry
+    /// sets http_headers_helper_env_vars (even to []), use an unquoted absolute
+    /// executable path instead (ending in .exe on Windows).
     pub http_headers_helper: Option<String>,
+    /// Extra host environment variables to pass to the helper. A nonempty list requires
+    /// the URL and absolute helper path in the same user or administrator entry.
+    /// Set an empty list to clear an inherited grant. Revocation applies to new sessions
+    /// and to open threads after a successful MCP configuration reload.
+    pub http_headers_helper_env_vars: Option<Vec<String>>,
 
     // shared
     #[serde(default)]
@@ -480,6 +488,7 @@ impl TryFrom<RawMcpServerConfig> for McpServerConfig {
             bearer_token,
             bearer_token_env_var,
             http_headers_helper,
+            http_headers_helper_env_vars,
             environment_id,
             auth,
             startup_timeout_sec,
@@ -562,12 +571,14 @@ impl TryFrom<RawMcpServerConfig> for McpServerConfig {
                     "http_headers_helper is only supported for local MCP servers".to_string(),
                 );
             }
+            let http_headers_helper = http_headers_helper.map(McpHttpHeadersHelper::new);
             McpServerTransportConfig::StreamableHttp {
                 url,
                 bearer_token_env_var,
                 http_headers,
                 env_http_headers,
                 http_headers_helper,
+                http_headers_helper_env_vars,
             }
         } else {
             return Err("invalid transport".to_string());
@@ -653,6 +664,26 @@ const fn default_enabled() -> bool {
     true
 }
 
+/// Launch settings for the local MCP HTTP header helper.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
+#[serde(transparent)]
+pub struct McpHttpHeadersHelper {
+    pub command: String,
+    /// None selects shell syntax. Some selects direct execution with the resolved grant,
+    /// which can be empty after revocation.
+    #[serde(skip)]
+    pub env_vars: Option<Vec<McpServerEnvVar>>,
+}
+
+impl McpHttpHeadersHelper {
+    pub fn new(command: impl Into<String>) -> Self {
+        Self {
+            command: command.into(),
+            env_vars: None,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
 #[serde(untagged, deny_unknown_fields, rename_all = "snake_case")]
 pub enum McpServerTransportConfig {
@@ -682,10 +713,13 @@ pub enum McpServerTransportConfig {
         /// HTTP headers where the value is sourced from an environment variable.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         env_http_headers: Option<HashMap<String, String>>,
-        /// Local-only shell command that prints a JSON object of dynamic HTTP headers.
+        /// Local-only helper that prints a JSON object of dynamic HTTP headers.
         /// The command may be visible to local process inspection; do not embed credentials.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        http_headers_helper: Option<String>,
+        http_headers_helper: Option<McpHttpHeadersHelper>,
+        /// Declared names for config reads and edits. Launches use the resolved names on the helper.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        http_headers_helper_env_vars: Option<Vec<String>>,
     },
 }
 

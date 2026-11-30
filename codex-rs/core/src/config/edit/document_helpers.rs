@@ -47,7 +47,7 @@ pub(super) fn ensure_table_for_read(item: &mut TomlItem) -> Option<&mut TomlTabl
     }
 }
 
-fn serialize_mcp_server_table(config: &McpServerConfig) -> anyhow::Result<TomlTable> {
+pub(super) fn serialize_mcp_server_table(config: &McpServerConfig) -> anyhow::Result<TomlTable> {
     let mut entry = TomlTable::new();
     entry.set_implicit(false);
 
@@ -81,6 +81,7 @@ fn serialize_mcp_server_table(config: &McpServerConfig) -> anyhow::Result<TomlTa
             http_headers,
             env_http_headers,
             http_headers_helper,
+            http_headers_helper_env_vars,
         } => {
             entry["url"] = value(url.clone());
             if let Some(env_var) = bearer_token_env_var {
@@ -96,8 +97,11 @@ fn serialize_mcp_server_table(config: &McpServerConfig) -> anyhow::Result<TomlTa
             {
                 entry["env_http_headers"] = table_from_pairs(headers.iter());
             }
-            if let Some(command) = http_headers_helper {
-                entry["http_headers_helper"] = value(command.clone());
+            if let Some(helper) = http_headers_helper {
+                entry["http_headers_helper"] = value(helper.command.clone());
+            }
+            if let Some(names) = http_headers_helper_env_vars {
+                entry["http_headers_helper_env_vars"] = array_from_iter(names.iter().cloned());
             }
         }
     }
@@ -223,15 +227,23 @@ fn serialize_mcp_server_tool(config: &McpServerToolConfig) -> anyhow::Result<Tom
     Ok(TomlItem::Table(entry))
 }
 
-pub(super) fn serialize_mcp_server(config: &McpServerConfig) -> anyhow::Result<TomlItem> {
-    Ok(TomlItem::Table(serialize_mcp_server_table(config)?))
+pub(super) fn set_mcp_server_entry(
+    table: &mut dyn toml_edit::TableLike,
+    name: &str,
+    entry: TomlTable,
+) {
+    if let Some(existing) = table.get_mut(name) {
+        if let Some(inline) = existing.as_inline_table_mut() {
+            merge_inline_table(inline, entry.into_inline_table());
+        } else {
+            *existing = TomlItem::Table(entry);
+        }
+    } else {
+        table.insert(name, TomlItem::Table(entry));
+    }
 }
 
-pub(super) fn serialize_mcp_server_inline(config: &McpServerConfig) -> anyhow::Result<InlineTable> {
-    Ok(serialize_mcp_server_table(config)?.into_inline_table())
-}
-
-pub(super) fn merge_inline_table(existing: &mut InlineTable, replacement: InlineTable) {
+fn merge_inline_table(existing: &mut InlineTable, replacement: InlineTable) {
     existing.retain(|key, _| replacement.get(key).is_some());
 
     for (key, value) in replacement.iter() {

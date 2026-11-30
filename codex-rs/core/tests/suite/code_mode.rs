@@ -2687,11 +2687,12 @@ impl ResultBodyCase {
                 )]))
             }
             Self::AppsHeaderHelper => {
-                *http_headers_helper = Some(if cfg!(windows) {
-                    r#"echo {"Authorization":"Bearer apps"}"#.into()
+                let command = if cfg!(windows) {
+                    r#"echo {"Authorization":"Bearer apps"}"#
                 } else {
-                    r#"printf '{"Authorization":"Bearer apps"}'"#.into()
-                })
+                    r#"printf '{"Authorization":"Bearer apps"}'"#
+                };
+                *http_headers_helper = Some(codex_config::McpHttpHeadersHelper::new(command));
             }
             Self::Ungranted | Self::Shared(_) | Self::ModelBearer | Self::FeatureOff(_) => {
                 return None;

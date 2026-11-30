@@ -1561,6 +1561,7 @@ pub(crate) async fn make_rmcp_client(
             McpServerTransportConfig::StreamableHttp {
                 env_http_headers,
                 http_headers_helper: None,
+                http_headers_helper_env_vars: None,
                 ..
             } if env_http_headers.as_ref().is_none_or(HashMap::is_empty)
         );
@@ -1683,7 +1684,7 @@ pub(crate) async fn make_rmcp_client(
             http_headers,
             env_http_headers,
             bearer_token_env_var,
-            http_headers_helper: _,
+            ..
         } => {
             let (runtime_auth_provider, runtime_context) = match runtime_auth_provider {
                 Some(provider) => {

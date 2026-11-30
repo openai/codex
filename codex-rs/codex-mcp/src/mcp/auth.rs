@@ -368,6 +368,7 @@ async fn compute_auth_status(
             http_headers,
             env_http_headers,
             http_headers_helper,
+            ..
         } => {
             if http_headers_helper.is_some() {
                 // Status inspection must not execute an arbitrary local helper. Existing

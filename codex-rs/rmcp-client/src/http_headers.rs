@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use anyhow::anyhow;
+use codex_config::McpHttpHeadersHelper;
 use codex_exec_server::ExecServerError;
 use codex_exec_server::HttpClient;
 use codex_exec_server::HttpHeader;
@@ -29,7 +30,7 @@ type CachedHeaders = Shared<BoxFuture<'static, std::result::Result<Arc<HeaderMap
 
 struct HttpHeadersProvider {
     server_origin: Origin,
-    command: String,
+    helper: McpHttpHeadersHelper,
     cwd: PathBuf,
     cache: Mutex<HeadersCache>,
 }
@@ -53,12 +54,22 @@ struct HttpHeadersClient {
 }
 
 impl HttpHeadersProvider {
-    fn new(server_url: &str, command: &str, cwd: PathBuf) -> Result<Self> {
-        let command = command.to_string();
-        let cached = Self::helper_attempt(command.clone(), cwd.clone());
+    fn new(server_url: &str, helper: &McpHttpHeadersHelper, cwd: PathBuf) -> Result<Self> {
+        if helper.env_vars.is_some() {
+            anyhow::ensure!(
+                is_absolute_helper_executable(&helper.command),
+                "MCP HTTP headers helper with http_headers_helper_env_vars requires {}",
+                if cfg!(windows) {
+                    "an absolute .exe path on Windows"
+                } else {
+                    "an absolute executable path"
+                }
+            );
+        }
+        let cached = Self::helper_attempt(helper.clone(), cwd.clone());
         Ok(Self {
             server_origin: Url::parse(server_url)?.origin(),
-            command,
+            helper: helper.clone(),
             cwd,
             cache: Mutex::new(HeadersCache {
                 refresh_epoch: 0,
@@ -68,12 +79,12 @@ impl HttpHeadersProvider {
         })
     }
 
-    fn helper_attempt(command: String, cwd: PathBuf) -> CachedHeaders {
+    fn helper_attempt(helper: McpHttpHeadersHelper, cwd: PathBuf) -> CachedHeaders {
         async move {
             // Keep helper cleanup running after caller cancellation; dropping the set aborts it.
             let mut tasks = tokio::task::JoinSet::new();
             tasks.spawn(async move {
-                run_helper(&command, &cwd)
+                run_helper(&helper, &cwd)
                     .await
                     .map(Arc::new)
                     .map_err(|error| Arc::<str>::from(error.to_string()))
@@ -111,7 +122,7 @@ impl HttpHeadersProvider {
                 cache
                     .refresh
                     .get_or_insert_with(|| {
-                        Self::helper_attempt(self.command.clone(), self.cwd.clone())
+                        Self::helper_attempt(self.helper.clone(), self.cwd.clone())
                     })
                     .clone()
             }
@@ -141,10 +152,10 @@ impl HttpHeadersProvider {
 pub fn with_http_headers_helper(
     inner: Arc<dyn HttpClient>,
     server_url: &str,
-    command: &str,
+    helper: &McpHttpHeadersHelper,
     cwd: PathBuf,
 ) -> Result<Arc<dyn HttpClient>> {
-    let provider = HttpHeadersProvider::new(server_url, command, cwd)?;
+    let provider = HttpHeadersProvider::new(server_url, helper, cwd)?;
     Ok(Arc::new(HttpHeadersClient { inner, provider }))
 }
 
@@ -349,12 +360,29 @@ impl HttpClient for HttpHeadersClient {
     }
 }
 
-async fn run_helper(command: &str, cwd: &Path) -> Result<HeaderMap> {
-    let mut process = codex_http_headers_helper::shell_command(command);
+fn is_absolute_helper_executable(command: &str) -> bool {
+    // Match the literal suffix checked by Rust's Windows process launcher.
+    Path::new(command).is_absolute()
+        && (!cfg!(windows)
+            || command
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("exe")))
+}
+
+async fn run_helper(helper: &McpHttpHeadersHelper, cwd: &Path) -> Result<HeaderMap> {
+    let command = helper.command.as_str();
+    let mut process = if helper.env_vars.is_some() {
+        codex_http_headers_helper::executable_command(command)
+    } else {
+        codex_http_headers_helper::shell_command(command)
+    };
     process
         .current_dir(cwd)
         .env_clear()
-        .envs(create_env_for_mcp_server(/*extra_env*/ None, &[])?);
+        .envs(create_env_for_mcp_server(
+            /*extra_env*/ None,
+            helper.env_vars.as_deref().unwrap_or_default(),
+        )?);
     let headers = codex_http_headers_helper::run(process)
         .await
         .map_err(|err| anyhow!("MCP HTTP {err}"))?;

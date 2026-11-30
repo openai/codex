@@ -113,29 +113,39 @@ struct EchoArgs {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    match args.next().as_deref() {
-        Some(value) if value == std::ffi::OsStr::new("--http-headers-helper") => {
-            if std::env::var_os("MCP_TEST_AMBIENT_SECRET").is_some() {
-                return Err("helper inherited ambient secret".into());
-            }
-            if let Some(invocations) = args.next() {
-                let count = fs::read_to_string(&invocations).unwrap_or_default().len() + 1;
-                fs::write(invocations, "x".repeat(count))?;
-                let header =
-                    if args.next().as_deref() == Some(std::ffi::OsStr::new("--authorization")) {
-                        "Authorization"
-                    } else {
-                        "Proxy-Authorization"
-                    };
-                println!(
-                    r#"{{"{header}":"Bearer gateway-token","X-Helper-Generation":"{count}"}}"#
-                );
-            } else {
-                println!(r#"{{"Proxy-Authorization":"Bearer gateway-token"}}"#);
-            }
-            return Ok(());
+    let executable = std::env::current_exe()?;
+    let path_only_helper = executable.file_stem() == Some(std::ffi::OsStr::new("header helper"));
+    if path_only_helper
+        || args.next().as_deref() == Some(std::ffi::OsStr::new("--http-headers-helper"))
+    {
+        if std::env::var_os("MCP_TEST_AMBIENT_SECRET").is_some() {
+            return Err("helper inherited ambient secret".into());
         }
-        _ => {}
+        let invocations = if path_only_helper {
+            Some(executable.with_file_name("helper-invocations"))
+        } else {
+            args.next().map(std::path::PathBuf::from)
+        };
+        if let Some(invocations) = invocations {
+            let mut log = fs::read_to_string(&invocations).unwrap_or_default();
+            log.push(match std::env::var_os("MCP_TEST_HELPER_GRANT") {
+                Some(value) if value == "granted" => 'g',
+                Some(_) => return Err("unexpected helper grant value".into()),
+                None => 'x',
+            });
+            let count = log.len();
+            fs::write(invocations, log)?;
+            let header = if args.next().as_deref() == Some(std::ffi::OsStr::new("--authorization"))
+            {
+                "Authorization"
+            } else {
+                "Proxy-Authorization"
+            };
+            println!(r#"{{"{header}":"Bearer gateway-token","X-Helper-Generation":"{count}"}}"#);
+        } else {
+            println!(r#"{{"Proxy-Authorization":"Bearer gateway-token"}}"#);
+        }
+        return Ok(());
     }
     let bind_addr = parse_bind_addr()?;
     let post_failure_state = PostFailureState::default();

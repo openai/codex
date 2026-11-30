@@ -119,6 +119,7 @@ impl<C: Sync> McpServerContributor<C> for McpBoards {
                         http_headers: Some([("Authorization".into(), authorization.into())].into()),
                         env_http_headers: None,
                         http_headers_helper: None,
+                        http_headers_helper_env_vars: None,
                     },
                     auth: Default::default(),
                     environment_id: DEFAULT_MCP_SERVER_ENVIRONMENT_ID.into(),

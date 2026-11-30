@@ -745,6 +745,7 @@ fn mcp_server_config_for_url(
             http_headers: Some(http_headers),
             env_http_headers,
             http_headers_helper: None,
+            http_headers_helper_env_vars: None,
         },
         auth: auth_mode,
         environment_id: codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID.to_string(),
