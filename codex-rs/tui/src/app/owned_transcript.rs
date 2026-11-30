@@ -1322,12 +1322,13 @@ impl App {
         if !tui.is_owned_screen() || self.overlay.is_some() {
             return Ok(false);
         }
-        if matches!(event, TuiEvent::FocusLost) {
-            self.chat_widget
+        if matches!(event, TuiEvent::FocusLost)
+            && self
+                .chat_widget
                 .empty_state_animation
                 .borrow_mut()
-                .cancel_replay();
-            // Show the static, faded decoration immediately when the terminal loses focus.
+                .cancel_replay()
+        {
             tui.frame_requester().schedule_frame();
         }
         if self.transcript_view.history == TranscriptHistoryState::Idle {

@@ -85,10 +85,12 @@ impl EmptyStateAnimation {
         self.cancel_replay();
     }
 
-    pub(crate) fn cancel_replay(&mut self) {
+    /// Returns whether an active replay was cancelled.
+    pub(crate) fn cancel_replay(&mut self) -> bool {
         self.stage = None;
-        self.replaying = false;
+        let was_replaying = std::mem::take(&mut self.replaying);
         self.pause_clock();
+        was_replaying
     }
 
     /// Replay only on the drawn blossom; unrelated gestures keep their normal owner.
