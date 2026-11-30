@@ -7,6 +7,7 @@ use crate::catalog::SkillAuthority;
 use crate::catalog::SkillCatalog;
 use crate::catalog::SkillCatalogEntry;
 use crate::catalog::SkillPackageId;
+use crate::catalog::SkillSourceLocation;
 
 const SKILL_PATH_PREFIX: &str = "skill://";
 
@@ -21,20 +22,19 @@ const SKILL_PATH_PREFIX: &str = "skill://";
 pub(crate) fn collect_explicit_skill_mentions(
     inputs: &[UserInput],
     catalog: &SkillCatalog,
-) -> Vec<SkillCatalogEntry> {
-    let mut selected = Vec::new();
-    let mut seen = HashSet::new();
+) -> Vec<(SkillCatalogEntry, SkillSourceLocation)> {
+    let mut choices = Vec::new();
     let mut blocked_plain_names = HashSet::new();
 
     for input in inputs {
         match input {
             UserInput::Skill { name, path } => {
                 blocked_plain_names.insert(name.clone());
-                select_by_path(catalog, &path.to_string_lossy(), &mut seen, &mut selected);
+                select_by_path(catalog, &path.to_string_lossy(), &mut choices);
             }
             UserInput::Mention { name, path } if path_is_skill(path) => {
                 blocked_plain_names.insert(name.clone());
-                select_by_path(catalog, path, &mut seen, &mut selected);
+                select_by_path(catalog, path, &mut choices);
             }
             UserInput::Text { .. }
             | UserInput::Image { .. }
@@ -54,12 +54,7 @@ pub(crate) fn collect_explicit_skill_mentions(
         let mentions = extract_tool_mentions(text);
         for path in mentions.paths() {
             if path_is_skill(path) {
-                select_by_path(
-                    catalog,
-                    normalize_skill_path(path),
-                    &mut seen,
-                    &mut selected,
-                );
+                select_by_path(catalog, path, &mut choices);
             }
         }
         for name in mentions.plain_names() {
@@ -71,49 +66,67 @@ pub(crate) fn collect_explicit_skill_mentions(
                 .iter()
                 .find(|entry| entry.enabled && entry.name == name)
             {
-                push_selected(entry, &mut seen, &mut selected);
+                choices.push((entry, None));
             }
         }
     }
 
+    // Only use a skill's default if no mention chose a specific copy, regardless of order.
+    let mut chosen_skills: HashSet<_> = choices
+        .iter()
+        .filter(|(_, source)| source.is_some())
+        .map(|(entry, _)| (&entry.authority, &entry.id))
+        .collect();
+    let mut seen = HashSet::new();
+    let mut selected = Vec::new();
+    for (entry, source) in choices {
+        if source.is_none() && !chosen_skills.insert((&entry.authority, &entry.id)) {
+            continue;
+        }
+        let source = source.unwrap_or_else(|| entry.primary_source());
+        if seen.insert(SkillCatalogEntryKey::from(&source)) {
+            selected.push((entry.clone(), source));
+        }
+    }
     selected
 }
 
-fn select_by_path(
-    catalog: &SkillCatalog,
+fn select_by_path<'a>(
+    catalog: &'a SkillCatalog,
     path: &str,
-    seen: &mut HashSet<SkillCatalogEntryKey>,
-    selected: &mut Vec<SkillCatalogEntry>,
+    choices: &mut Vec<(&'a SkillCatalogEntry, Option<SkillSourceLocation>)>,
 ) {
     let normalized_path = normalize_skill_path(path);
-    for entry in catalog.entries.iter().filter(|entry| entry.enabled) {
-        if entry_matches_path(entry, normalized_path) {
-            push_selected(entry, seen, selected);
-        }
+    let mut matches = catalog
+        .entries
+        .iter()
+        .filter(|entry| entry.enabled)
+        .flat_map(|entry| {
+            entry
+                .source_locations()
+                .filter(move |source| {
+                    source.enabled
+                        && [
+                            Some(source.main_prompt.as_str()),
+                            Some(source.package.0.as_str()),
+                            source.display_path.as_deref(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .any(|path| normalize_skill_path(path) == normalized_path)
+                })
+                .map(move |source| (entry, source))
+        })
+        .peekable();
+    let Some((entry, source)) = matches.next() else {
+        return;
+    };
+    if matches.peek().is_none() {
+        choices.push((entry, Some(source)));
+    } else {
+        choices.push((entry, None));
+        choices.extend(matches.map(|(entry, _)| (entry, None)));
     }
-}
-
-fn push_selected(
-    entry: &SkillCatalogEntry,
-    seen: &mut HashSet<SkillCatalogEntryKey>,
-    selected: &mut Vec<SkillCatalogEntry>,
-) {
-    let key = SkillCatalogEntryKey::from(entry);
-    if seen.insert(key) {
-        selected.push(entry.clone());
-    }
-}
-
-fn entry_matches_path(entry: &SkillCatalogEntry, path: &str) -> bool {
-    entry.source_locations().any(|source| {
-        source.enabled
-            && (source.main_prompt.as_str() == path
-                || source.package.0 == path
-                || source
-                    .display_path
-                    .as_deref()
-                    .is_some_and(|display_path| normalize_skill_path(display_path) == path))
-    })
 }
 
 fn path_is_skill(path: &str) -> bool {
@@ -132,13 +145,15 @@ fn normalize_skill_path(path: &str) -> &str {
 struct SkillCatalogEntryKey {
     authority: SkillAuthority,
     package: SkillPackageId,
+    environment_id: Option<String>,
 }
 
-impl From<&SkillCatalogEntry> for SkillCatalogEntryKey {
-    fn from(entry: &SkillCatalogEntry) -> Self {
+impl From<&SkillSourceLocation> for SkillCatalogEntryKey {
+    fn from(source: &SkillSourceLocation) -> Self {
         Self {
-            authority: entry.authority.clone(),
-            package: entry.id.clone(),
+            authority: source.authority.clone(),
+            package: source.package.clone(),
+            environment_id: source.main_prompt.environment_id().map(str::to_owned),
         }
     }
 }

@@ -29,9 +29,9 @@ use codex_protocol::openai_models::ModelInfo;
 
 use crate::SkillsExtensionConfig;
 use crate::catalog::SkillCatalog;
-use crate::catalog::SkillCatalogEntry;
 use crate::catalog::SkillReadResult;
 use crate::catalog::SkillSourceKind;
+use crate::catalog::SkillSourceLocation;
 use crate::fragments::AvailableSkillsInstructions;
 use crate::fragments::SkillInstructions;
 use crate::fragments::SkillResourceAccess;
@@ -385,10 +385,10 @@ where
 
             let mut injected_host_skill_prompts = InjectedHostSkillPrompts::default();
             let analytics = SkillAnalytics::from_stores(session_store, thread_store);
-            for entry in &selected_entries {
+            for (entry, source) in &selected_entries {
                 match self
                     .read_main_prompt(
-                        entry,
+                        source,
                         host_snapshot.clone(),
                         mcp_resources.clone(),
                         &thread_state,
@@ -413,29 +413,32 @@ where
                         let fragment = SkillInstructions {
                             name: truncate_utf8_to_bytes(&entry.name, MAX_SKILL_NAME_BYTES).0,
                             path: truncate_utf8_to_bytes(
-                                entry.rendered_path(),
+                                source
+                                    .display_path
+                                    .as_deref()
+                                    .unwrap_or(source.main_prompt.as_str()),
                                 MAX_SKILL_PATH_BYTES,
                             )
                             .0,
                             contents,
-                            resource_access: (!entry.prompt_visible)
-                                .then_some(&entry.authority)
+                            resource_access: (!source.prompt_visible)
+                                .then_some(&source.authority)
                                 .and_then(SkillToolAuthority::from_authority)
                                 .map(|authority| SkillResourceAccess {
                                     authority,
-                                    package: entry.id.0.clone(),
-                                    main_resource: entry.main_prompt.as_str().to_string(),
+                                    package: source.package.0.clone(),
+                                    main_resource: source.main_prompt.as_str().to_string(),
                                 }),
                         };
                         fragments.push(Box::new(fragment));
-                        if entry.authority.kind == SkillSourceKind::Host {
-                            injected_host_skill_prompts.insert_path(entry.main_prompt.as_str());
+                        if source.authority.kind == SkillSourceKind::Host {
+                            injected_host_skill_prompts.insert_path(source.main_prompt.as_str());
                         } else if let Some(analytics) = analytics.as_ref()
                             && let Some(model_info) = thread_store.get::<ModelInfo>()
                         {
                             analytics.track_skill_invocation(
                                 entry,
-                                &entry.primary_source(),
+                                source,
                                 model_info.slug.clone(),
                                 input.turn_id.clone(),
                                 InvocationType::Explicit,
@@ -454,9 +457,9 @@ where
             }
 
             if let Some(host_snapshot) = &host_snapshot {
-                for entry in selected_entries
+                for (entry, _) in selected_entries
                     .iter()
-                    .filter(|entry| entry.authority.kind != SkillSourceKind::Host)
+                    .filter(|(_, source)| source.authority.kind != SkillSourceKind::Host)
                 {
                     for host_skill in host_snapshot
                         .outcome()
@@ -481,16 +484,16 @@ where
 }
 
 impl<C> SkillsExtension<C> {
-    #[tracing::instrument(level = "trace", skip_all, fields(skill = %entry.name))]
+    #[tracing::instrument(level = "trace", skip_all, fields(package = %source.package.0))]
     async fn read_main_prompt(
         &self,
-        entry: &SkillCatalogEntry,
+        source: &SkillSourceLocation,
         host_snapshot: Option<Arc<HostSkillsSnapshot>>,
         mcp_resources: Option<Arc<McpResourceClient>>,
         thread_state: &SkillsThreadState,
         input: &TurnInputContext<'_>,
     ) -> Result<SkillReadResult, String> {
-        let context = match entry.authority.kind {
+        let context = match source.authority.kind {
             SkillSourceKind::Cloud => SkillReadContext::Cloud { mcp_resources },
             SkillSourceKind::Custom(_) => SkillReadContext::Custom { mcp_resources },
             SkillSourceKind::Host => SkillReadContext::Host {
@@ -502,7 +505,7 @@ impl<C> SkillsExtension<C> {
                     .collect(),
             },
             SkillSourceKind::Executor => {
-                let fs = entry
+                let fs = source
                     .main_prompt
                     .environment_path()
                     .and_then(|(id, _)| {
@@ -522,9 +525,9 @@ impl<C> SkillsExtension<C> {
             .read_skill(
                 &self.providers,
                 SkillReadRequest {
-                    authority: entry.authority.clone(),
-                    package: entry.id.clone(),
-                    resource: entry.main_prompt.clone(),
+                    authority: source.authority.clone(),
+                    package: source.package.clone(),
+                    resource: source.main_prompt.clone(),
                     context,
                 },
             )

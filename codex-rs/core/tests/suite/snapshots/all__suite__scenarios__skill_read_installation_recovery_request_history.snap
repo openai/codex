@@ -1,8 +1,8 @@
 ---
 source: core/tests/suite/scenarios.rs
-expression: "context_snapshot::format_context_snapshot(\"Astra reads Cloud instructions, discovers an omitted deployment installation, and reads its instructions from env-04.\",\n&bodies.iter().map(SnapshotEntry::body).collect::<Vec<_>>(),\n&ContextSnapshotOptions::default().rewrite_known_segments(),)"
+expression: "context_snapshot::format_context_snapshot(\"Astra loads the explicitly selected env-04 skill, reads Cloud instructions, discovers an omitted installation, and reads env-04 again.\",\n&bodies.iter().map(SnapshotEntry::body).collect::<Vec<_>>(),\n&ContextSnapshotOptions::default().rewrite_known_segments(),)"
 ---
-Scenario: Astra reads Cloud instructions, discovers an omitted deployment installation, and reads its instructions from env-04.
+Scenario: Astra loads the explicitly selected env-04 skill, reads Cloud instructions, discovers an omitted installation, and reads env-04 again.
 
 ## Window 1
 -- request 1 (request) --
@@ -33,11 +33,18 @@ Scenario: Astra reads Cloud instructions, discovers an omitted deployment instal
 05:message/user:
     <ENVIRONMENT_CONTEXT>
 06:message/user:
-    Read the review and deployment instructions, find all deployment installations, then read the instructions from env-04.
-07:configuration_update:reasoning={"effort":"low"}
+    Follow [$deploy](skill://executor-04/deploy/SKILL.md). Read the review and deployment instructions, find...nstallations, then read the instructions from env-04. [hash=4a1e6a02ee134811]
+07:message/user:
+    <skill>
+    <name>deploy</name>
+    <path>skill://executor-04/deploy/SKILL.md</path>
+    # Deployment in env-04
+    Run scripts/check.py from this installation.
+    </skill>
+08:configuration_update:reasoning={"effort":"low"}
 -- request 2 (request) --
-08:function_call/skills.read:{"package":"skill://executor-00/review","source":{"kind":"cloud"}}
-09:function_call_output:{
+09:function_call/skills.read:{"package":"skill://executor-00/review","source":{"kind":"cloud"}}
+10:function_call_output:{
       "contents": "# Deployment\\nRun scripts/check.py from an available installation.",
       "installations": [
         {
@@ -57,8 +64,8 @@ Scenario: Astra reads Cloud instructions, discovers an omitted deployment instal
       "resource": "skill://deployment/review/SKILL.md"
     }
 -- request 3 (request) --
-10:function_call/skills.read:{"package":"skill://deployment/deploy"}
-11:function_call_output:{
+11:function_call/skills.read:{"package":"skill://deployment/deploy"}
+12:function_call_output:{
       "contents": "# Deployment\\nRun scripts/check.py from an available installation.",
       "installations": [
         {
@@ -76,8 +83,8 @@ Scenario: Astra reads Cloud instructions, discovers an omitted deployment instal
       "resource": "skill://deployment/deploy/SKILL.md"
     }
 -- request 4 (request) --
-12:function_call/skills.installations:{"package":"skill://deployment/deploy"}
-13:function_call_output:{
+13:function_call/skills.installations:{"package":"skill://deployment/deploy"}
+14:function_call_output:{
       "installations": [
         {
           "package": "skill://deployment/deploy",
@@ -95,8 +102,8 @@ Scenario: Astra reads Cloud instructions, discovers an omitted deployment instal
       "next_cursor": null
     }
 -- request 5 (request) --
-14:function_call/skills.read:{"package":"skill://deployment/deploy","source":{"environment_id":"env-04","kind":"executor"}}
-15:function_call_output:{
+15:function_call/skills.read:{"package":"skill://deployment/deploy","source":{"environment_id":"env-04","kind":"executor"}}
+16:function_call_output:{
       "contents": "# Deployment in env-04\\nRun scripts/check.py from this installation.",
       "installations": [
         {
