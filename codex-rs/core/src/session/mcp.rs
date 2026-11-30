@@ -1134,13 +1134,14 @@ async fn review_guardian_mcp_elicitation(
         (None, GuardianScope::for_mcp_server(&request.server_name))
     };
 
-    let require_synchronous_review = matches!(
-        request
-            .elicitation
-            .meta()
-            .and_then(|meta| meta.get(MCP_ELICITATION_SENSITIVE_ACTION_KEY)),
-        Some(Value::Bool(true))
-    );
+    let require_synchronous_review = approval_context.is_none()
+        || matches!(
+            request
+                .elicitation
+                .meta()
+                .and_then(|meta| meta.get(MCP_ELICITATION_SENSITIVE_ACTION_KEY)),
+            Some(Value::Bool(true))
+        );
 
     // Use the issuing step, or the active turn's captured policy when there is no invocation.
     let mut review_context = approval_context

@@ -149,8 +149,9 @@ pub(crate) fn decide_approval(
                 .get::<Arc<dyn crate::guardian_review::AttachedReviewer>>()
                 .map(|reviewer| Arc::clone(reviewer.as_ref()))
         };
-        let mut require_synchronous_review =
-            options.require_synchronous_review || attached_reviewer.is_some();
+        let mut require_synchronous_review = options.require_synchronous_review
+            || context.hook_rewrote_input
+            || attached_reviewer.is_some();
         let host_deadline = session.host_guardian_context().map(|_| {
             codex_guardian_reviewer::ReviewDeadline::from_timeout(
                 turn.config.guardian_review_timeout,

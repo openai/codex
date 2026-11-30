@@ -58,6 +58,7 @@ use core_test_support::TestTargetOs;
 use core_test_support::fs_wait;
 use core_test_support::hooks::mount_hook_mcp;
 use core_test_support::hooks::trust_discovered_hooks;
+pub(super) use core_test_support::hooks::write_updating_pre_tool_use_hook;
 use core_test_support::responses;
 use core_test_support::responses::ev_apply_patch_custom_tool_call;
 use core_test_support::responses::ev_assistant_message;
@@ -549,54 +550,6 @@ elif mode == "exit_2":
     });
 
     fs::write(&script_path, script).context("write pre tool use hook script")?;
-    fs::write(home.join("hooks.json"), hooks.to_string()).context("write hooks.json")?;
-    Ok(())
-}
-
-pub(super) fn write_updating_pre_tool_use_hook(
-    home: &Path,
-    matcher: &str,
-    updated_input: &Value,
-) -> Result<()> {
-    let script_path = home.join("pre_tool_use_hook.py");
-    let log_path = home.join("pre_tool_use_hook_log.jsonl");
-    let updated_input_json =
-        serde_json::to_string(updated_input).context("serialize updated pre tool input")?;
-    let script = format!(
-        r#"import json
-from pathlib import Path
-import sys
-
-payload = json.load(sys.stdin)
-
-with Path(r"{log_path}").open("a", encoding="utf-8") as handle:
-    handle.write(json.dumps(payload) + "\n")
-
-print(json.dumps({{
-    "hookSpecificOutput": {{
-        "hookEventName": "PreToolUse",
-        "permissionDecision": "allow",
-        "updatedInput": {updated_input_json}
-    }}
-}}))
-"#,
-        log_path = log_path.display(),
-        updated_input_json = updated_input_json,
-    );
-    let hooks = serde_json::json!({
-        "hooks": {
-            "PreToolUse": [{
-                "matcher": matcher,
-                "hooks": [{
-                    "type": "command",
-                    "command": format!("python3 {}", script_path.display()),
-                    "statusMessage": "rewriting pre tool input",
-                }]
-            }]
-        }
-    });
-
-    fs::write(&script_path, script).context("write updating pre tool use hook script")?;
     fs::write(home.join("hooks.json"), hooks.to_string()).context("write hooks.json")?;
     Ok(())
 }

@@ -172,15 +172,15 @@ pub(crate) trait CoreToolRuntime: ToolExecutor<ToolInvocation> {
         Ok(None)
     }
 
-    /// Rebuilds a tool invocation from hook-facing `tool_input`.
+    /// Rebuilds a tool payload from hook-facing `tool_input`.
     ///
     /// Tools that opt into input-rewriting hooks should invert the same stable
     /// hook contract they expose from `pre_tool_use_payload`.
     fn with_updated_hook_input(
         &self,
-        invocation: ToolInvocation,
+        invocation: &ToolInvocation,
         updated_input: Value,
-    ) -> Result<ToolInvocation, FunctionCallError> {
+    ) -> Result<ToolPayload, FunctionCallError> {
         with_updated_function_input(invocation, updated_input)
     }
 
@@ -191,9 +191,9 @@ pub(crate) trait CoreToolRuntime: ToolExecutor<ToolInvocation> {
 }
 
 pub(super) fn with_updated_function_input(
-    invocation: ToolInvocation,
+    invocation: &ToolInvocation,
     mut updated_input: Value,
-) -> Result<ToolInvocation, FunctionCallError> {
+) -> Result<ToolPayload, FunctionCallError> {
     let ToolPayload::Function { arguments } = &invocation.payload else {
         return Err(FunctionCallError::RespondToModel(
             "hook input rewrite received unsupported function tool payload".to_string(),
@@ -257,10 +257,7 @@ pub(super) fn with_updated_function_input(
             flat_tool_name(&invocation.tool_name)
         ))
     })?;
-    Ok(ToolInvocation {
-        payload: ToolPayload::Function { arguments },
-        ..invocation
-    })
+    Ok(ToolPayload::Function { arguments })
 }
 
 /// A rewrite may omit the selector or repeat its original value.
@@ -1237,14 +1234,14 @@ pub(crate) async fn apply_pre_tool_use(
         PreToolUseHookResult::Continue {
             updated_input: Some(input),
         } => {
-            let mut updated = tool
-                .with_updated_hook_input(invocation.clone(), input)
+            let updated = tool
+                .with_updated_hook_input(invocation, input)
                 .map_err(PreToolUseError::Failed)?;
-            if updated.payload != invocation.payload {
-                Arc::make_mut(&mut updated.step_context).serving_assessment = None;
-                Arc::make_mut(&mut updated.step_context).guardian_probe = None;
+            if updated == invocation.payload {
+                return Ok(());
             }
-            *invocation = updated;
+            invocation.payload = updated;
+            Arc::make_mut(&mut invocation.step_context).mark_hook_input_rewritten();
             Ok(())
         }
     }

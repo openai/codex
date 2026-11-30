@@ -103,6 +103,7 @@ pub(crate) struct GuardianReviewContext {
     pub(crate) serving_assessment: Option<Arc<ServingAssessment>>,
     /// Observational serving probe; never an approval decision.
     pub(crate) guardian_probe: Option<bool>,
+    hook_rewrote_input: bool,
     /// The latest response ID and its connection affinity when review was requested.
     pub(crate) parent_response: Option<Arc<ParentResponse>>,
     /// A host-verified, still-running tool invocation that requested this nested review.
@@ -156,6 +157,7 @@ impl GuardianReviewContext {
             request_country: settings.request_country().clone(),
             serving_assessment: None,
             guardian_probe: None,
+            hook_rewrote_input: false,
             review_execution: None,
             root_evidence: None,
             enclosing_invocation_id: None,
@@ -187,6 +189,7 @@ impl From<&Arc<StepContext>> for GuardianReviewContext {
             request_country: step.settings.request_country().clone(),
             serving_assessment: step.serving_assessment.clone(),
             guardian_probe: step.guardian_probe,
+            hook_rewrote_input: step.hook_rewrote_input,
             review_execution: None,
             root_evidence: None,
             enclosing_invocation_id: None,
@@ -211,6 +214,7 @@ impl From<Arc<TurnContext>> for GuardianReviewContext {
             request_country: turn.initial_settings.request_country().clone(),
             serving_assessment: None,
             guardian_probe: None,
+            hook_rewrote_input: false,
             review_execution: None,
             root_evidence: None,
             enclosing_invocation_id: None,

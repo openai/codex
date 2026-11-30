@@ -33,6 +33,7 @@ pub(crate) struct StepContext {
     pub(crate) serving_assessment: Option<Arc<crate::guardian::ServingAssessment>>,
     /// Existing serving review flag, retained only for shadow logging.
     pub(crate) guardian_probe: Option<bool>,
+    pub(crate) hook_rewrote_input: bool,
     pub(crate) turn: Arc<TurnContext>,
     /// Cancels work owned by this turn, independently of steers or session shutdown.
     pub(crate) turn_cancellation: CancellationToken,
@@ -64,6 +65,13 @@ pub(crate) struct StepContext {
 }
 
 impl StepContext {
+    /// A hook rewrite retains the call ID, so even later scores for that ID cover the old action.
+    pub(crate) fn mark_hook_input_rewritten(&mut self) {
+        self.serving_assessment = None;
+        self.guardian_probe = None;
+        self.hook_rewrote_input = true;
+    }
+
     /// Feature that selects the tool layout of new windows on this route.
     pub(crate) fn incremental_tools_feature(&self) -> Option<Feature> {
         if self.settings.model_info.use_responses_lite {

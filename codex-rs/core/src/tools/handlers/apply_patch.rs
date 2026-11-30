@@ -373,9 +373,9 @@ impl CoreToolRuntime for ApplyPatchHandler {
 
     fn with_updated_hook_input(
         &self,
-        mut invocation: ToolInvocation,
+        invocation: &ToolInvocation,
         updated_input: serde_json::Value,
-    ) -> Result<ToolInvocation, FunctionCallError> {
+    ) -> Result<ToolPayload, FunctionCallError> {
         let patch = updated_hook_command(&updated_input)?;
         let args = codex_apply_patch::parse_patch(patch).map_err(|err| {
             FunctionCallError::RespondToModel(format!("apply_patch verification failed: {err}"))
@@ -388,13 +388,12 @@ impl CoreToolRuntime for ApplyPatchHandler {
                 "PreToolUse hook cannot change the tool environment".to_string(),
             ));
         }
-        invocation.payload = match invocation.payload {
+        Ok(match &invocation.payload {
             ToolPayload::Custom { .. } => ToolPayload::Custom {
                 input: patch.to_string(),
             },
-            payload => payload,
-        };
-        Ok(invocation)
+            payload => payload.clone(),
+        })
     }
 
     fn post_tool_use_payload(

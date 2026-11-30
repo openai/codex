@@ -377,23 +377,22 @@ impl CoreToolRuntime for ExecCommandHandler {
 
     fn with_updated_hook_input(
         &self,
-        mut invocation: ToolInvocation,
+        invocation: &ToolInvocation,
         updated_input: serde_json::Value,
-    ) -> Result<ToolInvocation, FunctionCallError> {
-        let ToolPayload::Function { arguments } = invocation.payload else {
+    ) -> Result<ToolPayload, FunctionCallError> {
+        let ToolPayload::Function { arguments } = &invocation.payload else {
             return Err(FunctionCallError::RespondToModel(
                 "hook input rewrite received unsupported exec_command payload".to_string(),
             ));
         };
-        invocation.payload = ToolPayload::Function {
+        Ok(ToolPayload::Function {
             arguments: rewrite_function_string_argument(
-                &arguments,
+                arguments,
                 "exec_command",
                 "cmd",
                 updated_hook_command(&updated_input)?,
             )?,
-        };
-        Ok(invocation)
+        })
     }
 
     fn post_tool_use_payload(

@@ -164,9 +164,9 @@ impl CoreToolRuntime for RequestPermissionsHandler {
 
     fn with_updated_hook_input(
         &self,
-        invocation: ToolInvocation,
+        invocation: &ToolInvocation,
         mut updated_input: Value,
-    ) -> Result<ToolInvocation, FunctionCallError> {
+    ) -> Result<ToolPayload, FunctionCallError> {
         // The public permission tool accepts either spelling of this selector.
         if let Some(args) = updated_input.as_object_mut()
             && let Some(alias) = args.remove("environmentId")

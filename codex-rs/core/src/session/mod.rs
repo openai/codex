@@ -4948,6 +4948,7 @@ impl Session {
             sampled_through_sequence: None,
             serving_assessment: None,
             guardian_probe: None,
+            hook_rewrote_input: false,
             turn_cancellation: cancellation_token.clone(),
             preempt: turn_context
                 .config

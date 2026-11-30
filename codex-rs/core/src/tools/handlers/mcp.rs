@@ -557,10 +557,10 @@ impl CoreToolRuntime for McpHandler {
 
     fn with_updated_hook_input(
         &self,
-        mut invocation: ToolInvocation,
+        invocation: &ToolInvocation,
         updated_input: Value,
-    ) -> Result<ToolInvocation, FunctionCallError> {
-        invocation.payload = match invocation.payload {
+    ) -> Result<ToolPayload, FunctionCallError> {
+        Ok(match &invocation.payload {
             ToolPayload::Function { .. } => ToolPayload::Function {
                 arguments: serde_json::to_string(&updated_input).map_err(|err| {
                     FunctionCallError::RespondToModel(format!(
@@ -574,8 +574,7 @@ impl CoreToolRuntime for McpHandler {
                     self.tool_name()
                 )));
             }
-        };
-        Ok(invocation)
+        })
     }
     fn post_tool_use_payload(
         &self,
@@ -802,9 +801,9 @@ mod tests {
         let handler = McpHandler::new(tool_info("foo", "mcp__foo", "exec_command"))
             .expect("MCP tool spec should build");
 
-        let invocation = handler
+        let payload = handler
             .with_updated_hook_input(
-                ToolInvocation {
+                &ToolInvocation {
                     session: session.into(),
                     step_context: StepContext::for_test(Arc::clone(&turn)),
                     turn,
@@ -821,7 +820,7 @@ mod tests {
             )
             .expect("MCP rewrite should succeed");
 
-        let ToolPayload::Function { arguments } = invocation.payload else {
+        let ToolPayload::Function { arguments } = payload else {
             panic!("builtin-like MCP tool should stay function-shaped");
         };
         assert_eq!(arguments, json!({ "message": "rewritten" }).to_string());
