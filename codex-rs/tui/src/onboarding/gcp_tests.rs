@@ -7,6 +7,7 @@ use codex_app_server_protocol::ConfigBatchWriteParams;
 use codex_app_server_protocol::ConfigEdit;
 use codex_app_server_protocol::ConfigWriteResponse;
 use codex_app_server_protocol::MergeStrategy;
+use codex_features::Feature;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyModifiers;
 use pretty_assertions::assert_eq;
@@ -40,7 +41,7 @@ async fn gcp_menu_gating_and_setup_flow() {
     );
 
     let press = |key| KeyEvent::new(key, KeyModifiers::NONE);
-    widget.gcp_setup_enabled = true;
+    widget.gcp_setup_enabled = Feature::GcpSetupWizard.default_enabled();
     widget.handle_key_event(press(KeyCode::Char('3')));
     assert_eq!(
         widget.displayed_sign_in_options(),

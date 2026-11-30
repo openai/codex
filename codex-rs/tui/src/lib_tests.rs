@@ -114,7 +114,7 @@ async fn provider_setup_wizards_require_eligible_onboarding() -> color_eyre::Res
         ),
         (
             "only custom gateway enabled",
-            "[features]\nbedrock_setup_wizard = false\ngateway_setup_wizard = true\n",
+            "[features]\nbedrock_setup_wizard = false\ngcp_setup_wizard = false\ngateway_setup_wizard = true\n",
             LoginStatus::NotAuthenticated,
             AppServerTarget::Embedded,
             [false, false, true],
