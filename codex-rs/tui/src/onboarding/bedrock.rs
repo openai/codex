@@ -17,6 +17,7 @@ use codex_app_server_protocol::BedrockCheckGovCloudRequirementsResponse;
 use codex_app_server_protocol::BedrockDiscoverParams;
 use codex_app_server_protocol::BedrockDiscoverResponse;
 use codex_app_server_protocol::BedrockEnvironmentCredential;
+use codex_app_server_protocol::BedrockProviderId;
 use codex_app_server_protocol::BedrockSetupParams;
 use codex_app_server_protocol::BedrockSetupResponse;
 use codex_app_server_protocol::ClientRequest;
@@ -755,6 +756,7 @@ impl AuthModeWidget {
         let request_handle = self.app_server_request_handle.clone();
         let active_request_id = request_id.clone();
         let request = async move {
+            let provider_id = Some(BedrockProviderId::AmazonBedrockRuntime);
             let result = match credential {
                 BedrockCredential::ApiKey(api_key) => request_handle
                     .request_typed::<LoginAccountResponse>(ClientRequest::LoginAccount {
@@ -762,7 +764,7 @@ impl AuthModeWidget {
                         params: LoginAccountParams::AmazonBedrock {
                             api_key,
                             region,
-                            provider_id: None,
+                            provider_id,
                         },
                     })
                     .await
@@ -779,7 +781,7 @@ impl AuthModeWidget {
                         params: BedrockSetupParams::Profile {
                             profile,
                             region,
-                            provider_id: None,
+                            provider_id,
                         },
                     })
                     .await
@@ -790,7 +792,7 @@ impl AuthModeWidget {
                         request_id,
                         params: BedrockSetupParams::Environment {
                             region,
-                            provider_id: None,
+                            provider_id,
                         },
                     })
                     .await
@@ -808,7 +810,7 @@ impl AuthModeWidget {
                             secret_access_key,
                             session_token,
                             region,
-                            provider_id: None,
+                            provider_id,
                         },
                     })
                     .await

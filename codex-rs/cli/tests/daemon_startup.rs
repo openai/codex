@@ -160,7 +160,7 @@ async fn restrictive_launcher_uses_embedded_if_daemon_cannot_start() -> Result<(
 
 #[tokio::test]
 #[cfg(unix)]
-async fn bedrock_onboarding_discovers_credentials_on_the_running_daemon() -> Result<()> {
+async fn bedrock_onboarding_starts_runtime_thread_with_running_daemon_credentials() -> Result<()> {
     daemon_startup("bedrock-running").await
 }
 
@@ -200,7 +200,7 @@ async fn daemon_startup(command: &str) -> Result<()> {
     fs::write(
         home.path().join("config.toml"),
         format!(
-            "model = \"gpt-5.6-terra\"\n\
+            "{}\n\
          cli_auth_credentials_store = \"file\"\n\
          suppress_unstable_features_warning = true\nanalytics.enabled = false\n\
          windows.sandbox = \"unelevated\"\n\
@@ -208,6 +208,12 @@ async fn daemon_startup(command: &str) -> Result<()> {
          {}\n\
          notice.model_migrations.\"gpt-5.6-terra\" = \"gpt-6-sol\"\n\
          [projects.{}]\n{}\n",
+            if command == "bedrock-running" {
+                // Let the first thread use the model from the selected provider's catalog.
+                "tui.status_line=[\"provider\"]"
+            } else {
+                "model = \"gpt-5.6-terra\""
+            },
             if command == "discovered" {
                 "tui.status_line=[\"model\",\"thread-id\",\"thread-name\"]\nfeatures.daemon_auto_start=false"
             } else if bedrock_onboarding {
@@ -305,6 +311,7 @@ async fn daemon_startup(command: &str) -> Result<()> {
                 env.insert("AWS_SHARED_CREDENTIALS_FILE".into(), "/dev/null".into());
                 env.remove("AWS_ACCESS_KEY_ID");
                 env.remove("AWS_SECRET_ACCESS_KEY");
+                env.insert("AWS_REGION".into(), "us-west-2".into());
                 env.insert("AWS_BEARER_TOKEN_BEDROCK".into(), "daemon-only-test-token".into());
             }
             let started = Command::new(&codex)
@@ -396,7 +403,8 @@ async fn daemon_startup(command: &str) -> Result<()> {
             env.remove("AWS_BEARER_TOKEN_BEDROCK");
             steps.push_back(("UseanAPIkeyoranotherprovider", b"3"));
             steps.push_back(("UseAmazonBedrock", b"2"));
-            "Continuewithdetectedcredentials"
+            steps.push_back(("Continuewithdetectedcredentials", b"\r"));
+            "provider:amazon-bedrock-runtime"
         } else if bedrock_onboarding {
             // With GCP disabled, only Bedrock makes the sign-in menu advertise another provider.
             "UseanAPIkeyoranotherprovider"
