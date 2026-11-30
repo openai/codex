@@ -9,6 +9,8 @@ use std::time::UNIX_EPOCH;
 use codex_analytics::IncompleteReason;
 use codex_analytics::TurnProfile;
 use codex_direct_tool_timing::DirectToolTimings;
+use codex_otel::SessionTelemetry;
+use codex_otel::TURN_PRE_SAMPLING_DURATION_METRIC;
 use codex_otel::TURN_TTFM_DURATION_METRIC;
 use codex_protocol::ThreadId;
 use codex_protocol::items::TurnItem;
@@ -243,12 +245,27 @@ impl TurnTimingState {
             .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
     }
 
-    pub(crate) fn begin_sampling(self: &Arc<Self>) -> TurnProfileTimingGuard {
-        let active = self.profile_state().begin_sampling(Instant::now());
+    pub(crate) fn begin_sampling(
+        self: &Arc<Self>,
+        telemetry: &SessionTelemetry,
+    ) -> TurnProfileTimingGuard {
+        let pre_sampling = self.profile_state().begin_sampling(Instant::now());
+        if let Some((is_first_sampling_request, duration)) = pre_sampling {
+            let label_value = if is_first_sampling_request {
+                "true"
+            } else {
+                "false"
+            };
+            telemetry.record_duration(
+                TURN_PRE_SAMPLING_DURATION_METRIC,
+                duration,
+                &[("is_first_sampling_request", label_value)],
+            );
+        }
         TurnProfileTimingGuard {
             timing: Arc::clone(self),
             phase: TurnProfilePhase::Sampling,
-            active,
+            active: pre_sampling.is_some(),
             tool_batch: None,
         }
     }
@@ -356,21 +373,26 @@ impl TurnProfileState {
         };
     }
 
-    fn begin_sampling(&mut self, now: Instant) -> bool {
+    fn begin_sampling(&mut self, now: Instant) -> Option<(bool, Duration)> {
         if self.completed_profile.is_some()
             || self.started_at.is_none()
             || self.active_phase.is_some()
         {
-            return false;
+            return None;
         }
         self.advance(now);
-        if self.seen_sampling {
-            self.between_sampling_overhead += std::mem::take(&mut self.pending_idle_after_sampling);
-        }
+        let is_first_sampling_request = !self.seen_sampling;
+        let pre_sampling = if is_first_sampling_request {
+            self.before_first_sampling
+        } else {
+            let overhead = std::mem::take(&mut self.pending_idle_after_sampling);
+            self.between_sampling_overhead += overhead;
+            overhead
+        };
         self.seen_sampling = true;
         self.active_phase = Some(TurnProfilePhase::Sampling);
         self.sampling_request_count = self.sampling_request_count.saturating_add(1);
-        true
+        Some((is_first_sampling_request, pre_sampling))
     }
 
     fn record_sampling_retry(&mut self) {

@@ -46,7 +46,10 @@ async fn interrupt_with_warning_exports_turn_profile_under_caller_span() -> anyh
     turn.turn_timing_state
         .mark_turn_started(std::time::Instant::now())
         .await;
-    drop(turn.turn_timing_state.begin_sampling());
+    drop(
+        turn.turn_timing_state
+            .begin_sampling(&turn.session_telemetry),
+    );
     turn.turn_timing_state.record_sampling_retry();
     // Guardian uses this detached abort path rather than submitting Op::Interrupt.
     session

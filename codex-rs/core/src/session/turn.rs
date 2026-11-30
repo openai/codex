@@ -3194,7 +3194,9 @@ async fn try_run_sampling_request(
     let effort = sess
         .reasoning_effort_for_request(&step_context.settings, super::RequestEffortUsage::Sampling)
         .await;
-    let sampling_timing_guard = turn_context.turn_timing_state.begin_sampling();
+    let sampling_timing_guard = turn_context
+        .turn_timing_state
+        .begin_sampling(&step_context.session_telemetry);
     let mut response_id_for_assessment = None;
     let mut answer_moderation: Option<codex_protocol::protocol::TargetedAnswerModeration> = None;
     let mut pending_assessment: Option<codex_api::GuardianAssessment> = None;
