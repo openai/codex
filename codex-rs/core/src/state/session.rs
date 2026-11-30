@@ -23,6 +23,7 @@ use crate::session::PreviousTurnSettings;
 use crate::session::session::SessionConfiguration;
 use crate::session::startup_prewarm::SessionStartupPrewarmHandle;
 use crate::session::time_reminder::CurrentTimeReminderState;
+use crate::session::turn_context::TurnContext;
 use codex_history::ResponseItemEnvelope;
 use codex_history::TurnAttribution;
 use codex_protocol::SessionId;
@@ -261,16 +262,16 @@ impl SessionState {
     pub(crate) fn record_token_usage(
         &mut self,
         thread_id: ThreadId,
-        turn_id: &str,
+        turn: &TurnContext,
         session_id: SessionId,
-        root_turn_id: String,
         response_id: String,
+        sampling_model: Option<&str>,
         usage: &TokenUsage,
     ) -> TokenUsageRecord {
         let mut turn_token_usage = self
             .latest_token_usage_record
             .as_ref()
-            .filter(|record| record.turn_id == turn_id)
+            .filter(|record| record.turn_id == turn.sub_id)
             .map_or_else(TokenUsage::default, |record| {
                 record.turn_token_usage.clone()
             });
@@ -284,10 +285,15 @@ impl SessionState {
         thread_token_usage.add_assign(usage);
         let record = TokenUsageRecord {
             thread_id,
-            turn_id: turn_id.to_string(),
+            turn_id: turn.sub_id.clone(),
             session_id,
-            root_turn_id,
+            root_turn_id: turn.root_turn_id(),
             response_id,
+            model: Some(
+                sampling_model
+                    .unwrap_or(&turn.turn_metadata_state.turn_model)
+                    .to_owned(),
+            ),
             usage: usage.clone(),
             turn_token_usage,
             thread_token_usage,

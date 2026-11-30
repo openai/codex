@@ -6022,13 +6022,14 @@ impl Session {
     pub(crate) async fn record_incomplete_response_usage(
         &self,
         turn_context: &TurnContext,
-        settings: &ResolvedStepSettings,
+        sampling_settings: Option<&ResolvedStepSettings>,
         incomplete: &ResponseIncompleteError,
         charge: crate::client_common::SamplingCharge,
     ) {
         if let Some(response_id) = &incomplete.response_id {
             self.record_response_token_usage(
                 turn_context,
+                sampling_settings,
                 response_id,
                 incomplete.token_usage.as_ref(),
             )
@@ -6038,7 +6039,7 @@ impl Session {
         let _ = self
             .record_token_usage_info(
                 turn_context,
-                settings,
+                sampling_settings.unwrap_or(&turn_context.initial_settings),
                 crate::client_common::SamplingUsage {
                     provider: incomplete.token_usage.clone(),
                     charge,
@@ -6072,6 +6073,7 @@ impl Session {
     pub(crate) async fn record_observed_response_completed(
         &self,
         turn_context: &TurnContext,
+        sampling_settings: Option<&ResolvedStepSettings>,
         response_id: &str,
         usage: Option<&TokenUsage>,
         usage_metadata: Option<&ResponseUsageMetadata>,
@@ -6085,13 +6087,14 @@ impl Session {
             }),
         )
         .await;
-        self.record_response_token_usage(turn_context, response_id, usage)
+        self.record_response_token_usage(turn_context, sampling_settings, response_id, usage)
             .await;
     }
 
     pub(crate) async fn record_response_token_usage(
         &self,
         turn_context: &TurnContext,
+        sampling_settings: Option<&ResolvedStepSettings>,
         response_id: &str,
         usage: Option<&TokenUsage>,
     ) {
@@ -6100,13 +6103,10 @@ impl Session {
         };
         let record = self.state.lock().await.record_token_usage(
             self.thread_id,
-            &turn_context.sub_id,
+            turn_context,
             self.session_id(),
-            turn_context
-                .turn_metadata_state
-                .root_turn_id()
-                .unwrap_or_else(|| turn_context.sub_id.clone()),
             response_id.to_string(),
+            sampling_settings.map(|settings| settings.model_info.slug.as_str()),
             usage,
         );
         self.persist_rollout_items(&[RolloutItem::TokenUsageRecord(record)])

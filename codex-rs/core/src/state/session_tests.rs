@@ -19,32 +19,43 @@ async fn record_token_usage_continues_restored_totals() {
         ..TokenUsage::default()
     };
     let mut restored = SessionState::new(make_session_configuration_for_tests().await);
+    let (session, turn) = crate::session::tests::make_session_and_context().await;
+    turn.turn_metadata_state
+        .set_root_turn_id("root-turn".to_string());
     restored.latest_token_usage_record = Some(TokenUsageRecord {
         thread_id,
-        turn_id: "turn-b".to_string(),
+        turn_id: turn.sub_id.clone(),
         session_id,
         root_turn_id: "root-turn".to_string(),
         response_id: "response-c".to_string(),
+        model: None,
         usage: usage(30),
         turn_token_usage: usage(30),
         thread_token_usage: usage(230),
     });
+    let compaction = turn
+        .with_model(
+            "compaction-model".to_string(),
+            &session.services.models_manager,
+        )
+        .await;
     let after_resume = restored.record_token_usage(
         thread_id,
-        "turn-b",
+        &compaction,
         session_id,
-        "root-turn".to_string(),
         "response-d".to_string(),
+        /*sampling_model*/ None,
         &usage(20),
     );
     assert_eq!(
         after_resume,
         TokenUsageRecord {
             thread_id,
-            turn_id: "turn-b".to_string(),
+            turn_id: turn.sub_id.clone(),
             session_id,
             root_turn_id: "root-turn".to_string(),
             response_id: "response-d".to_string(),
+            model: Some(turn.model_info().slug.clone()),
             usage: usage(20),
             turn_token_usage: usage(50),
             thread_token_usage: usage(250),

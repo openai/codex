@@ -479,7 +479,7 @@ async fn collect_compaction_output(
                         CompactionRequestKind::Foreground(_) => {
                             sess.record_incomplete_response_usage(
                                 turn_context,
-                                &turn_context.initial_settings,
+                                /*sampling_settings*/ None,
                                 incomplete,
                                 hook_output,
                             )
@@ -514,6 +514,7 @@ async fn collect_compaction_output(
                 if matches!(request_kind, CompactionRequestKind::Foreground(_)) {
                     sess.record_observed_response_completed(
                         turn_context,
+                        /*sampling_settings*/ None,
                         &response_id,
                         usage.provider.as_ref(),
                         usage_metadata.as_ref(),

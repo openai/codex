@@ -944,6 +944,7 @@ async fn drain_to_completed(
                 }
                 sess.record_observed_response_completed(
                     turn_context,
+                    /*sampling_settings*/ None,
                     &response_id,
                     token_usage.as_ref(),
                     usage_metadata.as_ref(),
@@ -968,7 +969,7 @@ async fn drain_to_completed(
                 if let CodexErrorDetails::ResponseIncomplete(incomplete) = e.details() {
                     sess.record_incomplete_response_usage(
                         turn_context,
-                        &turn_context.initial_settings,
+                        /*sampling_settings*/ None,
                         incomplete,
                         hook_output,
                     )

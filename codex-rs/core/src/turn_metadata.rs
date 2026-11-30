@@ -184,6 +184,7 @@ pub(crate) struct TurnMetadataState {
     thread_source: Option<ThreadSource>,
     turn_trigger: OnceLock<String>,
     turn_id: String,
+    pub(crate) turn_model: String,
     // TODO(anp): Derive this cached tag from TurnEnvironment::sandbox_context
     // so metadata reflects the selected environment's backend.
     pub(crate) sandbox_tags: SandboxTags,
@@ -271,6 +272,7 @@ impl TurnMetadataState {
             thread_source,
             turn_trigger: OnceLock::new(),
             turn_id,
+            turn_model: model_info.slug.clone(),
             sandbox_tags,
             auto_review_enabled,
             node_repl_auto_review_required: model_info.computer_use_review_required(),

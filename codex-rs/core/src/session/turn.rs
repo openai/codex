@@ -3401,7 +3401,7 @@ async fn try_run_sampling_request(
                 if let CodexErrorDetails::ResponseIncomplete(incomplete) = err.details() {
                     sess.record_incomplete_response_usage(
                         &turn_context,
-                        &step_context.settings,
+                        Some(&step_context.settings),
                         incomplete,
                         hook_output,
                     )
@@ -3811,6 +3811,7 @@ async fn try_run_sampling_request(
                 .await;
                 sess.record_observed_response_completed(
                     &turn_context,
+                    Some(&step_context.settings),
                     &response_id,
                     token_usage.as_ref(),
                     usage_metadata.as_ref(),

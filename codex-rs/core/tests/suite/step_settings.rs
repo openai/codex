@@ -87,6 +87,7 @@ use core_test_support::apps_test_server::recorded_apps_tool_calls;
 use core_test_support::responses::ResponsesRequest;
 use core_test_support::responses::ev_apply_patch_custom_tool_call;
 use core_test_support::responses::ev_completed;
+use core_test_support::responses::ev_completed_with_tokens;
 use core_test_support::responses::ev_custom_tool_call;
 use core_test_support::responses::ev_function_call;
 use core_test_support::responses::ev_function_call_with_namespace;
@@ -754,19 +755,32 @@ enum SettingsTarget {
     Turn,
 }
 
-#[test_case(SettingsTarget::Thread; "thread updates stay next-turn-only with the feature enabled")]
-#[test_case(SettingsTarget::Turn; "turn updates leave future settings unchanged")]
+#[test_case(SettingsTarget::Thread, false; "thread updates stay next-turn-only with the feature enabled")]
+#[test_case(SettingsTarget::Turn, false; "turn updates leave future settings unchanged")]
+#[test_case(SettingsTarget::Turn, true; "incomplete response uses the switched model")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn settings_updates_preserve_turn_identity_and_target(target: SettingsTarget) -> Result<()> {
+async fn settings_updates_preserve_turn_identity_and_target(
+    target: SettingsTarget,
+    incomplete: bool,
+) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
+    let mut second_response = ev_completed_with_tokens("resp-2", /*total_tokens*/ 40);
+    if incomplete {
+        second_response["type"] = json!("response.incomplete");
+        second_response["response"]["incomplete_details"] = json!({"reason": "max_output_tokens"});
+    }
     let server = start_mock_server().await;
     let response_mock = mount_response_sequence(
         &server,
         vec![
-            sse_response(paused_response("resp-1", "pause-turn"))
-                .insert_header(TURN_STATE_HEADER, "original-turn-state"),
-            sse_response(sse_completed("resp-2")),
+            sse_response(sse(vec![
+                ev_response_created("resp-1"),
+                pause_call("pause-turn"),
+                ev_completed_with_tokens("resp-1", /*total_tokens*/ 100),
+            ]))
+            .insert_header(TURN_STATE_HEADER, "original-turn-state"),
+            sse_response(sse(vec![ev_response_created("resp-2"), second_response])),
             sse_response(sse_completed("resp-3")),
         ],
     )
@@ -811,6 +825,7 @@ async fn settings_updates_preserve_turn_identity_and_target(target: SettingsTarg
     answer_paused_turn(&test.codex, &request.turn_id).await?;
     let mut settings_events = Vec::new();
     let mut new_turns = Vec::new();
+    let mut saw_output_limit = false;
     let completion = wait_for_event(&test.codex, |event| match event {
         EventMsg::ThreadSettingsApplied(event) => {
             settings_events.push(event.thread_settings.clone());
@@ -818,6 +833,10 @@ async fn settings_updates_preserve_turn_identity_and_target(target: SettingsTarg
         }
         EventMsg::TurnStarted(event) => {
             new_turns.push(event.turn_id.clone());
+            false
+        }
+        EventMsg::Error(error) if incomplete && error.message.contains("max_output_tokens") => {
+            saw_output_limit = true;
             false
         }
         EventMsg::Error(error) => panic!("settings activation failed: {}", error.message),
@@ -828,6 +847,7 @@ async fn settings_updates_preserve_turn_identity_and_target(target: SettingsTarg
     let EventMsg::TurnComplete(completion) = completion else {
         unreachable!("waited for turn completion")
     };
+    assert_eq!(saw_output_limit, incomplete);
     assert_eq!(completion.turn_id, request.turn_id);
     assert_eq!(new_turns, Vec::<String>::new());
 
@@ -854,6 +874,28 @@ async fn settings_updates_preserve_turn_identity_and_target(target: SettingsTarg
     assert_eq!(
         test.codex.thread_settings_snapshot().await,
         expected_future_settings
+    );
+    test.codex.flush_rollout().await?;
+    let history = test.codex.load_history(/*include_archived*/ false).await?;
+    let usage = history
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            RolloutItem::TokenUsageRecord(record) => Some((
+                record.model.as_deref(),
+                record.usage.total_tokens,
+                record.turn_token_usage.total_tokens,
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let second_model = match target {
+        SettingsTarget::Thread => MODEL_A,
+        SettingsTarget::Turn => MODEL_B,
+    };
+    assert_eq!(
+        usage,
+        [(Some(MODEL_A), 100, 100), (Some(second_model), 40, 140)]
     );
     test.submit_text_turn("start the next turn").await?;
 
