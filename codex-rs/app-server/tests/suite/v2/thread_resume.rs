@@ -2328,6 +2328,13 @@ async fn cold_resume_permission_overrides_win_over_persisted_profile() -> Result
     AppSandboxPolicy::ReadOnly { network_access: false };
     "saved read-only wins before incompatible default validation"
 )]
+#[cfg_attr(unix, test_case(
+    SandboxMode::ReadOnly,
+    "scoped",
+    "",
+    AppSandboxPolicy::ReadOnly { network_access: false };
+    "repeated resume under scoped writable default"
+))]
 #[tokio::test]
 async fn cold_resume_without_active_permission_profile_restores_base_permissions(
     saved_sandbox: SandboxMode,
@@ -2338,8 +2345,8 @@ async fn cold_resume_without_active_permission_profile_restores_base_permissions
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let codex_home = TempDir::new()?;
     mock_responses_config(&server.uri()).write(codex_home.path())?;
-    // Only deny-read names a path on the app-server host.
-    let local = requirements.contains("deny_read");
+    // Deny-read and scoped permissions use paths on the app-server host.
+    let local = requirements.contains("deny_read") || configured_default == "scoped";
     let thread_id = {
         let mut builder = TestAppServer::builder()
             .with_codex_home(codex_home.path())
@@ -2376,29 +2383,40 @@ async fn cold_resume_without_active_permission_profile_restores_base_permissions
         thread.id
     };
 
-    MockResponsesConfig::new(&server.uri())
+    let mut config = MockResponsesConfig::new(&server.uri())
         .with_approval_policy("on-request")
-        .with_root_config(&format!("default_permissions = \"{configured_default}\""))
-        .write(codex_home.path())?;
-    std::fs::write(codex_home.path().join("requirements.toml"), requirements)?;
-    let mut builder = TestAppServer::builder().with_codex_home(codex_home.path());
-    if local {
-        builder = builder.without_auto_env();
+        .with_root_config(&format!("default_permissions = \"{configured_default}\""));
+    if configured_default == "scoped" {
+        config = config.with_extra_config(
+            r#"[permissions.scoped.filesystem]
+":minimal" = "read"
+":workspace_roots" = "write"
+"#,
+        );
     }
-    let mut mcp = builder.build_initialized().await?;
-    let resume_id = mcp
-        .send_thread_resume_request(ThreadResumeParams {
-            thread_id,
-            ..Default::default()
-        })
-        .await?;
-    let response: ThreadResumeResponse =
-        timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(resume_id)).await??;
-    assert_eq!(
-        (response.sandbox, response.approval_policy),
-        (expected, AskForApproval::Never),
-        "requirements: {requirements}"
-    );
+    config.write(codex_home.path())?;
+    std::fs::write(codex_home.path().join("requirements.toml"), requirements)?;
+    for _ in 0..2 {
+        let mut builder = TestAppServer::builder().with_codex_home(codex_home.path());
+        if local {
+            builder = builder.without_auto_env();
+        }
+        let mut mcp = builder.build_initialized().await?;
+        let resume_id = mcp
+            .send_thread_resume_request(ThreadResumeParams {
+                thread_id: thread_id.clone(),
+                ..Default::default()
+            })
+            .await?;
+        let response: ThreadResumeResponse =
+            timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(resume_id)).await??;
+        assert_eq!(
+            (&response.sandbox, response.approval_policy),
+            (&expected, AskForApproval::Never),
+            "requirements: {requirements}"
+        );
+        timeout(DEFAULT_READ_TIMEOUT, mcp.shutdown_gracefully()).await??;
+    }
     Ok(())
 }
 

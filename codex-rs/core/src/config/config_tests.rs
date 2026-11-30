@@ -100,6 +100,7 @@ use codex_protocol::permissions::FileSystemSandboxEntry;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::permissions::FileSystemSpecialPath;
 use codex_protocol::permissions::NetworkSandboxPolicy;
+use codex_protocol::permissions::ReadDenyMatcher;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol_test_support::ContentItemTestExt;
@@ -2978,27 +2979,57 @@ async fn permission_profile_override_populates_runtime_permissions() -> std::io:
     Ok(())
 }
 
+#[test_case::test_case(false, None, "", None; "canonical")]
+#[test_case::test_case(true, None, "", None; "materialized")]
+#[test_case::test_case(true, Some(8), "glob_scan_max_depth = 2\n'~/**/*.key' = 'deny'", Some(8); "saved glob depth wins")]
+#[test_case::test_case(true, Some(2), "glob_scan_max_depth = 8\n'~/**/*.key' = 'deny'", Some(8); "configured glob depth wins")]
+#[test_case::test_case(true, None, "glob_scan_max_depth = 2\n'~/**/*.key' = 'deny'", None; "saved globs stay unbounded")]
+#[test_case::test_case(true, Some(8), "'~/**/*.key' = 'deny'", None; "configured globs stay unbounded")]
+#[test_case::test_case(true, Some(8), "", Some(8); "saved depth survives absent configured globs")]
+#[test_case::test_case(true, Some(8), "glob_scan_max_depth = 2", Some(8); "ignore depth without configured globs")]
 #[tokio::test]
-async fn persisted_read_only_respects_read_allowlist_and_drops_default_proxy() -> anyhow::Result<()>
-{
+async fn persisted_read_only_respects_read_allowlist_and_drops_default_proxy(
+    materialized: bool,
+    saved_glob_depth: Option<usize>,
+    configured_filesystem: &str,
+    expected_glob_depth: Option<usize>,
+) -> anyhow::Result<()> {
     let codex_home = TempDir::new()?;
     let cwd = TempDir::new()?;
-    let config_toml = toml::from_str(
+    let private = cwd.abs().join("private");
+    let saved = if materialized {
+        let mut file_system = FileSystemSandboxPolicy::restricted(vec![
+            FileSystemSandboxEntry::new(codex_home.abs().into(), FileSystemAccessMode::Read),
+            FileSystemSandboxEntry::new(private.clone().into(), FileSystemAccessMode::Deny),
+            FileSystemSandboxEntry::new(
+                FileSystemPath::GlobPattern {
+                    pattern: format!("{}/**/.env", cwd.path().display()),
+                },
+                FileSystemAccessMode::Deny,
+            ),
+        ]);
+        file_system.glob_scan_max_depth = saved_glob_depth;
+        PermissionProfile::from_runtime_permissions(&file_system, NetworkSandboxPolicy::Restricted)
+    } else {
+        PermissionProfile::read_only()
+    };
+    let config_toml = toml::from_str(&format!(
         r#"
 default_permissions = "dev"
 
 [permissions.dev.filesystem]
 ":workspace_roots" = "write"
+{configured_filesystem}
 
 [permissions.dev.network]
 enabled = true
 "#,
-    )?;
+    ))?;
     let config = Config::load_from_base_config_with_overrides(
         config_toml,
         ConfigOverrides {
             cwd: Some(cwd.path().to_path_buf()),
-            persisted_permission_profile: Some(PermissionProfile::read_only()),
+            persisted_permission_profile: Some(saved),
             ..Default::default()
         },
         codex_home.abs(),
@@ -3009,14 +3040,28 @@ enabled = true
         .effective_permission_profile()
         .to_runtime_permissions();
     let cwd = cwd.path();
+    let denied_reads =
+        ReadDenyMatcher::try_new_for_local_paths(&file_system, cwd).map_err(anyhow::Error::msg)?;
     assert_eq!(
         (
             file_system.can_read_local_path_with_cwd(cwd, cwd),
             file_system.can_write_local_path_with_cwd(cwd, cwd),
             file_system.can_read_local_path_with_cwd(codex_home.path(), cwd),
+            file_system.can_read_local_path_with_cwd(private.as_path(), cwd),
+            denied_reads
+                .is_some_and(|matcher| matcher.is_local_path_read_denied(&cwd.join("a/b/c/.env"))),
+            file_system.glob_scan_max_depth,
             network,
         ),
-        (true, false, false, NetworkSandboxPolicy::Restricted)
+        (
+            true,
+            false,
+            false,
+            !materialized,
+            materialized,
+            expected_glob_depth,
+            NetworkSandboxPolicy::Restricted
+        )
     );
     assert!(config.permissions.network.is_none());
     Ok(())
