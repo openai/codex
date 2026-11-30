@@ -284,6 +284,7 @@ mod tests {
     use crossterm::event::KeyEvent;
     use crossterm::event::KeyEventKind;
     use crossterm::event::KeyModifiers;
+    use itertools::Itertools;
     use pretty_assertions::assert_eq;
     use ratatui::Terminal;
     use std::path::PathBuf;
@@ -356,6 +357,8 @@ mod tests {
     #[test]
     fn renders_snapshot_for_git_repo() {
         let mut widget = widget(/*error*/ None);
+        widget.cwd = PathBuf::from(r"C:\Example\Project");
+        widget.trust_target = widget.cwd.clone();
         widget.show_windows_create_sandbox_hint = true;
 
         let mut terminal =
@@ -364,7 +367,27 @@ mod tests {
             .draw(|f| (&widget).render_ref(f.area(), f.buffer_mut()))
             .expect("draw");
 
-        insta::assert_snapshot!(terminal.backend());
+        let screen = terminal.backend().to_string();
+        insta::assert_snapshot!(screen.lines().map(str::trim_end).join("\n"));
+    }
+
+    #[test]
+    fn distinct_trust_targets_remain_visible() {
+        for (cwd, target) in [
+            (r"C:\Example\Project\nested", r"c:\example\project"),
+            (r"C:\Example\Project", r"c:\example\project"),
+            ("/workspace/Project", "/workspace/project"),
+        ] {
+            let mut widget = widget(/*error*/ None);
+            widget.cwd = cwd.into();
+            widget.trust_target = target.into();
+            let mut terminal =
+                Terminal::new(VT100Backend::new(/*width*/ 70, /*height*/ 18)).expect("terminal");
+            terminal
+                .draw(|f| (&widget).render_ref(f.area(), f.buffer_mut()))
+                .expect("draw");
+            assert!(terminal.backend().to_string().contains(target));
+        }
     }
 
     #[test]

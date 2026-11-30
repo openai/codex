@@ -92,8 +92,8 @@ pub(crate) async fn check_directory_trust(
                 "Folder trust changed. Reopen the destination with its restricted settings."
             );
         }
-        let remote_trust_key =
-            connected.then(|| project.trust_target.to_string_lossy().into_owned());
+        let remote_trust_key = (connected || project.trust_target != Path::new(&project.trust_key))
+            .then_some(project.trust_key);
         if let Some(draft) = startup_draft.as_deref_mut() {
             draft.flush_pending_events(tui).await?;
         }

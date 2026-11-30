@@ -152,7 +152,7 @@ impl OnboardingScreen {
         let cwd = config.cwd.to_path_buf();
         let remote_trust_key = remote_project_trust
             .as_ref()
-            .map(|project| project.trust_target.to_string_lossy().into_owned());
+            .map(|project| project.trust_key.clone());
         let auth_config = config.auth_config();
         let mut steps: Vec<Step> = Vec::new();
         steps.push(Step::Welcome(WelcomeWidget::new(

@@ -51,6 +51,7 @@ pub(crate) struct RemoteProjectTrust {
     pub trust_level: Option<TrustLevel>,
     pub cwd: PathBuf,
     pub trust_target: PathBuf,
+    pub trust_key: String,
 }
 
 pub(crate) fn replace_config_value(key_path: impl Into<String>, value: JsonValue) -> ConfigEdit {
@@ -290,6 +291,7 @@ pub(crate) async fn read_remote_project_trust(
             })
     };
     let mut projectless = false;
+    let mut git_trust_root = None;
     let local_roots = if host == ProjectTrustHost::Local && project_layers.is_empty() {
         let cwd = AbsolutePathBuf::from_absolute_path(&cwd)?;
         let markers = serde_json::from_value::<Option<Vec<String>>>(
@@ -297,14 +299,16 @@ pub(crate) async fn read_remote_project_trust(
         )?
         .unwrap_or_else(default_project_root_markers);
         let project_root = discover_project_root(LOCAL_FS.as_ref(), &cwd, &markers).await?;
-        let git_root = resolve_root_git_project_for_trust(LOCAL_FS.as_ref(), &cwd).await;
+        git_trust_root = resolve_root_git_project_for_trust(LOCAL_FS.as_ref(), &cwd).await;
         projectless = project_root.is_none()
             && discover_project_root(LOCAL_FS.as_ref(), &cwd, &default_project_root_markers())
                 .await?
                 .is_none();
         Some((
             normalized_project_trust_keys(project_root.as_ref().unwrap_or(&cwd).as_path()),
-            git_root.map(|root| normalized_project_trust_keys(root.as_path())),
+            git_trust_root
+                .as_ref()
+                .map(|root| normalized_project_trust_keys(root.as_path())),
         ))
     } else {
         None
@@ -393,6 +397,31 @@ pub(crate) async fn read_remote_project_trust(
         ));
     }
 
+    // A folded trust key may name the worktree instead of the main checkout.
+    // Keep the original Git root for display and the selected key for persistence.
+    let mut display_target = PathBuf::from(trust_target);
+    if host == ProjectTrustHost::Local
+        && LegacyAppPathString::from_string(trust_target)
+            .to_inferred_path_uri()
+            .as_ref()
+            == Some(&cwd_uri)
+    {
+        if local_roots.is_none() {
+            git_trust_root = resolve_root_git_project_for_trust(
+                LOCAL_FS.as_ref(),
+                &AbsolutePathBuf::from_absolute_path(&cwd)?,
+            )
+            .await;
+        }
+        if let Some(root) = git_trust_root
+            && PathUri::from_abs_path(&root) == cwd_uri
+            && (root.as_path() != Path::new(&cwd)
+                || codex_utils_path::paths_match_after_normalization(&cwd, trust_target))
+        {
+            display_target = root.into();
+        }
+    }
+
     Ok(Some(RemoteProjectTrust {
         trust_level: if explicitly_untrusted {
             Some(TrustLevel::Untrusted)
@@ -400,7 +429,8 @@ pub(crate) async fn read_remote_project_trust(
             trust_level
         },
         cwd: PathBuf::from(&cwd),
-        trust_target: PathBuf::from(trust_target),
+        trust_target: display_target,
+        trust_key: trust_target.to_owned(),
     }))
 }
 
