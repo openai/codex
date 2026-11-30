@@ -31,6 +31,7 @@ impl ComposedContext {
     /// The host supplies the reference its model will receive (for example, after resizing)
     /// and may normalize detail or reject an image. The original payload stays unchanged.
     /// Only admitted history proves delivery; images kept here are not committed yet.
+    /// Returns the number of images retained in the prompt.
     pub fn retain_new_images<'a>(
         &mut self,
         history: impl IntoIterator<Item = &'a ResponseItem>,
@@ -38,7 +39,7 @@ impl ComposedContext {
             &'image ImageReference,
             &mut Option<ImageDetail>,
         ) -> Option<Cow<'image, ImageReference>>,
-    ) {
+    ) -> usize {
         // Collect references only when an image needs checking; avoid hashing screenshot bytes.
         let retained_images = LazyCell::new(|| {
             let mut images = Vec::new();
@@ -54,6 +55,7 @@ impl ComposedContext {
             }
             images
         });
+        let mut image_count = 0;
         for section in &mut self.sections {
             let SectionDelivery::UserContent(items) = &mut section.delivery else {
                 continue;
@@ -73,9 +75,12 @@ impl ComposedContext {
                     });
                     return false;
                 };
-                !retained_images.contains(&prepared.as_ref())
+                let retain = !retained_images.contains(&prepared.as_ref());
+                image_count += usize::from(retain);
+                retain
             });
         }
+        image_count
     }
 }
 

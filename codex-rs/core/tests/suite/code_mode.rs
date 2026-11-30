@@ -8061,6 +8061,138 @@ await tools.exec_command({ cmd: "printf second", sandbox_permissions: "require_e
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[test_case(true, false; "multimodal")]
+#[test_case(true, true; "multimodal_overflow")]
+#[test_case(false, false; "text_only")]
+async fn direct_cua_screenshots_reach_synchronous_guardian(
+    transcript_images: bool,
+    overflow_image_budget: bool,
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_wine_exec!(Ok(()), "request_permissions needs a host-native cwd");
+    const SCREENSHOT: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    // This image uses 10,000 original-detail patches before counting prompt text.
+    const IMAGE_SIDE_AT_CAP: u32 = 3_200;
+
+    let server = responses::start_mock_server().await;
+    let mcp_server_bin = remote_aware_stdio_server_bin()?;
+    let test = test_codex()
+        .with_model_info_override("gpt-5.5", |model| {
+            model.node_repl_auto_review_required = false
+        })
+        .with_config(move |config| {
+            config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
+            config.approvals_reviewer = ApprovalsReviewer::AutoReview;
+            for feature in [
+                Feature::CodeMode,
+                Feature::RequestPermissionsTool,
+                Feature::GuardianEnhancedNodeReplTranscripts,
+                Feature::UnifiedImageBudget,
+            ] {
+                config.features.enable(feature).unwrap();
+            }
+            config
+                .features
+                .set_enabled(Feature::GuardianNodeReplTranscriptImages, transcript_images)
+                .unwrap();
+            let mcp = serde_json::from_value(serde_json::json!({
+                "command": mcp_server_bin,
+                "environment_id": remote_aware_environment_id(),
+                "cwd": config.cwd,
+                "env": {"MCP_TEST_ENABLE_NODE_REPL_JS": "1"},
+                "omit_tools_from": ["deferred"],
+            }))
+            .unwrap();
+            config
+                .mcp_servers
+                .set(HashMap::from([("cua_repl".to_owned(), mcp)]))
+                .unwrap();
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    wait_for_mcp_server(&test.codex, "cua_repl").await?;
+
+    let side = if overflow_image_budget {
+        IMAGE_SIDE_AT_CAP
+    } else {
+        1
+    };
+    let mut first_image = Cursor::new(Vec::new());
+    DynamicImage::new_rgb8(side, side).write_to(&mut first_image, ImageFormat::Png)?;
+    let first_screenshot = format!(
+        "data:image/png;base64,{}",
+        BASE64_STANDARD.encode(first_image.into_inner())
+    );
+    let capture = responses::ev_function_call_with_namespace(
+        "screenshot-call",
+        "mcp__cua_repl",
+        "image_scenario",
+        &serde_json::json!({"scenario": "image_only", "data_url": first_screenshot}).to_string(),
+    );
+    let second_capture = ev_custom_tool_call(
+        "second-screenshot-call",
+        "exec",
+        r#"await tools.mcp__cua_repl__js({code: 'await nodeRepl.emitImage(await tab.screenshot())'});
+text('captured');"#,
+    );
+    let permissions = responses::ev_function_call(
+        "review-call",
+        "request_permissions",
+        r#"{"reason":"Review desktop screenshot evidence","permissions":{"network":{"enabled":true}}}"#,
+    );
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![capture, ev_completed("resp-screenshot")]),
+            sse(vec![second_capture, ev_completed("resp-second-screenshot")]),
+            sse(vec![permissions, ev_completed("resp-permissions")]),
+            sse(vec![
+                ev_assistant_message("guardian", r#"{"outcome":"deny"}"#),
+                ev_completed("resp-guardian"),
+            ]),
+            sse(vec![ev_completed("resp-done")]),
+        ],
+    )
+    .await;
+    test.submit_text_turn("Capture the browser before requesting permissions.")
+        .await?;
+
+    let requests = mock.requests();
+    let [_, after_first_capture, after_second_capture, guardian, _] = requests.as_slice() else {
+        panic!("expected two screenshot calls, permission request, review and completion");
+    };
+    let output = after_first_capture.function_call_output("screenshot-call");
+    assert!(
+        output["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| { item["type"] == "input_image" && item["image_url"] == first_screenshot })
+    );
+    assert_eq!(
+        custom_tool_output_body_and_success(after_second_capture, "second-screenshot-call").0,
+        "captured"
+    );
+    assert_eq!(
+        guardian.body_json()["client_metadata"]["x-openai-subagent"],
+        "guardian"
+    );
+    let expected_images = match (transcript_images, overflow_image_budget) {
+        (true, true) => vec![SCREENSHOT],
+        (true, false) => vec![first_screenshot.as_str(), SCREENSHOT],
+        (false, _) => Vec::new(),
+    };
+    assert_eq!(guardian.message_input_image_urls("user"), expected_images);
+    let evidence = guardian.message_input_texts("user").concat();
+    assert_eq!(
+        evidence.contains("tool=cua_repl.image_scenario call=screenshot-call"),
+        transcript_images
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn code_mode_only_can_call_mcp_tool() -> Result<()> {
     skip_if_no_network!(Ok(()));

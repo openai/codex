@@ -158,6 +158,59 @@ fn evidence_preserves_tail_text_after_oversized_image_response() {
 }
 
 #[test]
+fn direct_screenshots_keep_response_order_and_have_their_own_retention_budget() {
+    const RESPONSE_OVERHEAD_BYTES: usize = 1_024;
+    let evidence = NodeReplReviewEvidence::default();
+    let first = image_input("data:image/png;base64,YQ==");
+    let nested = image_input("data:image/png;base64,Yg==");
+    let second = image_input("data:image/png;base64,Yw==");
+    evidence.record_direct_images("cua_repl.js", "first", vec![first.clone()]);
+    evidence.record("node_repl.js", "cell", "nested", vec![nested.clone()]);
+    evidence.record_direct_images("cua_repl.js", "second", vec![second.clone()]);
+
+    let snapshot_items = |reviewed_sequence| {
+        let snapshot = evidence.snapshot_since(reviewed_sequence).unwrap();
+        let items = snapshot
+            .responses
+            .iter()
+            .flat_map(|response| &response.items)
+            .cloned()
+            .collect::<Vec<_>>();
+        (items, snapshot.omitted_responses)
+    };
+    let (items, omitted_responses) = snapshot_items(/*reviewed_sequence*/ 0);
+    assert_eq!(items, vec![first, nested.clone(), second.clone()]);
+    assert_eq!(omitted_responses, 0);
+    assert_eq!(
+        snapshot_items(/*reviewed_sequence*/ 1).0,
+        vec![nested.clone(), second]
+    );
+
+    let image_bytes = NodeReplReviewEvidence::MAX_RETAINED_BYTES - RESPONSE_OVERHEAD_BYTES;
+    let large = |fill: &str| {
+        image_input(&format!(
+            "data:image/png;base64,{}",
+            fill.repeat(image_bytes)
+        ))
+    };
+    evidence.record_direct_images("cua_repl.js", "large", vec![large("a")]);
+    let latest = large("b");
+    evidence.record_direct_images("cua_repl.js", "latest", vec![latest.clone()]);
+    let (items, _) = snapshot_items(/*reviewed_sequence*/ 0);
+    assert_eq!(items, vec![nested, latest]);
+
+    assert_eq!(
+        evidence.images(),
+        vec![codex_protocol::models::ContentItem::InputImage {
+            image: ImageReference::Inline {
+                image_url: "data:image/png;base64,Yg==".into()
+            },
+            detail: None,
+        }]
+    );
+}
+
+#[test]
 fn file_backed_images_are_retained_but_omitted_from_guardian_views() {
     let evidence = NodeReplReviewEvidence::default();
     let file_id = format!("file_{}", "x".repeat(4_096));
@@ -212,7 +265,7 @@ fn evidence_evicts_complete_oldest_responses_and_rejects_oversized_items() {
     for expected in ["earlier", "recent", "oversized text"] {
         assert!(body.contains(expected));
     }
-    assert!(evidence.0.lock().unwrap().retained_bytes <= max);
+    assert!(evidence.0.lock().unwrap().code_mode.retained_bytes <= max);
     assert!(retained.responses.iter().all(|response| {
         response
             .items

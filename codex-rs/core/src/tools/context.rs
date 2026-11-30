@@ -224,6 +224,10 @@ impl ToolOutput for McpToolOutput {
         self.result.code_mode_result(payload)
     }
 
+    fn mcp_result(&self) -> Option<&CallToolResult> {
+        Some(&self.result)
+    }
+
     fn tool_result_metadata(&self) -> ToolResultMetadata {
         if !self.result_metadata_capture_allowed {
             return ToolResultMetadata::default();

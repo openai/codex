@@ -551,14 +551,15 @@ fn image_accounting_preserves_later_eviction_policy() {
         detail: Some(codex_protocol::models::ImageDetail::High),
     }])];
     // A host-prepared reference matches delivered history even when source detail differs.
-    context.retain_new_images(&delivered, |image, _| match image {
+    let image_count = context.retain_new_images(&delivered, |image, _| match image {
         ImageReference::Inline { .. } => Some(Cow::Owned(ImageReference::Inline {
             image_url: "prepared-image".to_owned(),
         })),
         ImageReference::File { .. } => Some(Cow::Borrowed(image)),
     });
+    assert_eq!(image_count, 1);
     let mut rejected = context.clone();
-    rejected.retain_new_images(&[], |_, _| None);
+    assert_eq!(rejected.retain_new_images(&[], |_, _| None), 0);
     assert_eq!(rejected.truncations.len(), 1);
     let mut continued = context.clone();
     let completed = context.clone().into_messages();

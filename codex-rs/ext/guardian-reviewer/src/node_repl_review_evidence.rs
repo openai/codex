@@ -56,15 +56,26 @@ fn discard_images(response: &mut NodeReplResponse) -> usize {
     before.saturating_sub(retained_bytes(response))
 }
 
+enum ReplResponseSource {
+    CodeMode,
+    Direct,
+}
+
+#[derive(Debug, Default)]
+struct RetainedResponses {
+    responses: VecDeque<Arc<NodeReplResponse>>,
+    retained_bytes: usize,
+}
+
 #[derive(Debug, Default)]
 struct NodeReplReviewEvidenceState {
-    responses: VecDeque<Arc<NodeReplResponse>>,
+    code_mode: RetainedResponses,
+    direct: RetainedResponses,
     next_sequence: u64,
-    retained_bytes: usize,
     image_capture_enabled: bool,
 }
 
-/// Bounded, thread-scoped evidence collected from nested `node_repl` or `cua_repl` calls.
+/// Bounded, thread-scoped evidence collected from `node_repl` or `cua_repl` calls.
 #[derive(Debug, Default)]
 pub struct NodeReplReviewEvidence(Mutex<NodeReplReviewEvidenceState>);
 
@@ -86,11 +97,12 @@ impl NodeReplReviewEvidence {
             .image_capture_enabled
     }
 
-    /// Returns the screenshots currently retained for this thread, oldest first.
+    /// Supplements direct tool history for the async scorer with Code Mode images, oldest first.
     pub fn images(&self) -> Vec<ContentItem> {
         let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let mut seen_images = HashSet::new();
         state
+            .code_mode
             .responses
             .iter()
             .flat_map(|response| &response.items)
@@ -156,20 +168,45 @@ impl NodeReplReviewEvidence {
             }
         }
 
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        state.next_sequence = state.next_sequence.saturating_add(1);
-        let mut response = Arc::new(NodeReplResponse {
-            sequence: state.next_sequence,
-            provenance: format!(
+        self.record_response(
+            ReplResponseSource::CodeMode,
+            format!(
                 "tool={} cell={} call={}",
                 bounded_provenance(tool_name),
                 bounded_provenance(cell_id),
                 bounded_provenance(call_id)
             ),
-            items: bounded_items,
-        });
+            bounded_items,
+        );
+    }
+
+    /// Retains screenshots from an accepted direct result for synchronous reviews.
+    pub fn record_direct_images(&self, tool_name: &str, call_id: &str, images: Vec<UserInput>) {
+        let tool_name = bounded_provenance(tool_name);
+        let call_id = bounded_provenance(call_id);
+        let provenance = format!("tool={tool_name} call={call_id}");
+        self.record_response(ReplResponseSource::Direct, provenance, images);
+    }
+
+    fn record_response(
+        &self,
+        source: ReplResponseSource,
+        provenance: String,
+        items: Vec<UserInput>,
+    ) {
+        let mut evidence = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        evidence.next_sequence = evidence.next_sequence.saturating_add(1);
+        let mut response = NodeReplResponse {
+            sequence: evidence.next_sequence,
+            provenance,
+            items,
+        };
+        let state = match source {
+            ReplResponseSource::CodeMode => &mut evidence.code_mode,
+            ReplResponseSource::Direct => &mut evidence.direct,
+        };
         if retained_bytes(&response) > Self::MAX_RETAINED_BYTES {
-            discard_images(Arc::make_mut(&mut response));
+            discard_images(&mut response);
             if response.items.is_empty() {
                 return;
             }
@@ -196,7 +233,7 @@ impl NodeReplReviewEvidence {
                     })
                     .map_or(0, |retained| discard_images(Arc::make_mut(retained)));
                 state.retained_bytes = state.retained_bytes.saturating_sub(reclaimed);
-                if reclaimed > 0 || discard_images(Arc::make_mut(&mut response)) > 0 {
+                if reclaimed > 0 || discard_images(&mut response) > 0 {
                     if response.items.is_empty() {
                         return;
                     }
@@ -213,7 +250,7 @@ impl NodeReplReviewEvidence {
         state.retained_bytes = state
             .retained_bytes
             .saturating_add(retained_bytes(&response));
-        state.responses.push_back(response);
+        state.responses.push_back(Arc::new(response));
     }
 
     pub fn snapshot_since(&self, reviewed_sequence: u64) -> Option<NodeReplReviewEvidenceSnapshot> {
@@ -222,12 +259,15 @@ impl NodeReplReviewEvidence {
             return None;
         }
 
-        let responses = state
+        let mut responses = state
+            .code_mode
             .responses
             .iter()
+            .chain(&state.direct.responses)
             .filter(|response| response.sequence > reviewed_sequence)
             .cloned()
             .collect::<Vec<_>>();
+        responses.sort_unstable_by_key(|response| response.sequence);
         let retained_since_review = u64::try_from(responses.len()).unwrap_or(u64::MAX);
 
         Some(NodeReplReviewEvidenceSnapshot {

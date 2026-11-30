@@ -413,7 +413,8 @@ pub(crate) fn answer_fits(bytes: usize) -> bool {
 
 const GUARDIAN_MAX_IMAGE_ITEM_TOKENS: i64 = 10_000;
 
-/// Prepares new images and applies the existing prompt cap and remaining model headroom.
+/// Prepares new images and applies the prompt cap and remaining model headroom.
+/// In Fixed mode, overflow leaves only the last image in prompt order if it fits.
 pub async fn prepare_sync_images<'a, HistoryCost>(
     context: &mut ComposedContext,
     history: impl IntoIterator<Item = &'a ResponseItem>,
@@ -434,20 +435,30 @@ pub async fn prepare_sync_images<'a, HistoryCost>(
     }
     let mut image_budget = None;
     if let Some(context_window) = context_window {
-        context.retain_new_images(history, prepare_image);
-        // Budget for replay even if a later delivery attempt deduplicates the call.
-        let mut estimate = context.clone();
-        if estimate.frame_native_agent_actions {
-            estimate.frame_native_agent_action();
-        }
-        let prompt_tokens = estimate
-            .into_messages()
-            .iter()
-            .map(estimate_tokens)
-            .fold(0i64, i64::saturating_add);
+        let mut images_remaining = context.retain_new_images(history, prepare_image);
+        let estimate_prompt_tokens = |context: &ComposedContext| {
+            // Budget for replay even if a later delivery attempt deduplicates the call.
+            let mut estimate = context.clone();
+            if estimate.frame_native_agent_actions {
+                estimate.frame_native_agent_action();
+            }
+            estimate
+                .into_messages()
+                .iter()
+                .map(estimate_tokens)
+                .fold(0i64, i64::saturating_add)
+        };
+        let mut prompt_tokens = estimate_prompt_tokens(context);
         let history_tokens = measure_history_tokens().await;
         let max_prompt_tokens =
             GUARDIAN_MAX_IMAGE_ITEM_TOKENS.min(context_window.saturating_sub(history_tokens));
+        if prompt_tokens > max_prompt_tokens && images_remaining > 1 {
+            context.retain_images(|_, _| {
+                images_remaining -= 1;
+                images_remaining == 0
+            });
+            prompt_tokens = estimate_prompt_tokens(context);
+        }
         if prompt_tokens <= max_prompt_tokens {
             image_budget = Some(FixedImageBudget {
                 max_prompt_tokens,

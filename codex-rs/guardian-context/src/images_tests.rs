@@ -277,9 +277,11 @@ fn file_images_are_selected_from_history_sources() {
 
 #[test]
 fn fixed_screenshot_admission_accounts_for_required_and_optional_calls() {
+    const IMAGE_PROMPT_CAP: i64 = 10_000;
+    const ROOMY_CONTEXT_WINDOW: i64 = 20_000;
     let estimate =
         |item: &ResponseItem| i64::try_from(serde_json::to_vec(item).unwrap().len()).unwrap();
-    let prepare = |kind, action: &PlannedActionKind, context_window, screenshot: &str| {
+    let prepare = |kind, action: &PlannedActionKind, context_window, screenshots: &[&str]| {
         let mut profile = ContextProfile::synchronous();
         profile.transcript.options.frame_native_agent_actions =
             matches!(action, PlannedActionKind::ToolCall(_));
@@ -295,7 +297,7 @@ fn fixed_screenshot_admission_accounts_for_required_and_optional_calls() {
                     }],
                 },
                 ContextSection::TranscriptImages(TranscriptImages {
-                    images: vec![image(screenshot)],
+                    images: screenshots.iter().copied().map(image).collect(),
                     omitted_bytes: 0,
                 }),
                 ContextSection::PlannedAction(PlannedAction {
@@ -342,12 +344,7 @@ fn fixed_screenshot_admission_accounts_for_required_and_optional_calls() {
         enclosing_invocation_id: "active-wrapper".into(),
         enclosing_call: None,
     };
-    let baseline = prepare(
-        ordinary(),
-        &nested,
-        /*context_window*/ 10_000,
-        "screenshot",
-    );
+    let baseline = prepare(ordinary(), &nested, IMAGE_PROMPT_CAP, &["screenshot"]);
     assert_eq!(
         baseline
             .section_costs()
@@ -357,12 +354,7 @@ fn fixed_screenshot_admission_accounts_for_required_and_optional_calls() {
     );
     let screenshot_window = baseline.clone().into_messages().iter().map(estimate).sum();
     let max_input_tokens = baseline.estimated_tokens();
-    let context = prepare(
-        enclosing(),
-        &nested,
-        /*context_window*/ 10_000,
-        "screenshot",
-    );
+    let context = prepare(enclosing(), &nested, IMAGE_PROMPT_CAP, &["screenshot"]);
     let finalize = |context: crate::ComposedContext, max_input_tokens| {
         context
             .enforce_budget(
@@ -386,16 +378,22 @@ fn fixed_screenshot_admission_accounts_for_required_and_optional_calls() {
             .contains("Enclosing call for this review:")
     );
 
-    // The image prompt can be full even when the aggregate budget has room.
-    let screenshot =
-        "x".repeat(10_000 - usize::try_from(screenshot_window).unwrap() + "screenshot".len());
+    // An older screenshot can overflow the image cap even with aggregate budget left.
+    let screenshot = "x".repeat(
+        usize::try_from(IMAGE_PROMPT_CAP - screenshot_window).unwrap() + "screenshot".len(),
+    );
     for (window, cap, screenshot) in [
-        (20_000, 10_000, screenshot.as_str()),
+        (ROOMY_CONTEXT_WINDOW, IMAGE_PROMPT_CAP, screenshot.as_str()),
         (screenshot_window, screenshot_window, "screenshot"),
     ] {
-        let baseline = prepare(ordinary(), &nested, window, screenshot).into_messages();
+        let baseline = prepare(ordinary(), &nested, window, &[screenshot]).into_messages();
         assert_eq!(baseline.iter().map(estimate).sum::<i64>(), cap);
-        let context = prepare(enclosing(), &nested, window, screenshot);
+        let context = prepare(
+            enclosing(),
+            &nested,
+            window,
+            &["older screenshot", screenshot],
+        );
         let roomy_budget = context.estimated_tokens() + 1_000;
         assert_eq!(finalize(context, roomy_budget), baseline);
     }
@@ -408,16 +406,16 @@ fn fixed_screenshot_admission_accounts_for_required_and_optional_calls() {
         }))
         .unwrap(),
     ));
-    let mut framed = prepare(ordinary(), &send, /*context_window*/ 20_000, "x");
+    let mut framed = prepare(ordinary(), &send, ROOMY_CONTEXT_WINDOW, &["x"]);
     crate::prepare_sync_delivery(&mut framed, &[]).unwrap();
     let cost: i64 = framed.into_messages().iter().map(estimate).sum();
-    let at_cap = 1 + usize::try_from(10_000 - cost).unwrap();
+    let at_cap = 1 + usize::try_from(IMAGE_PROMPT_CAP - cost).unwrap();
     for (size, expected_images) in [(at_cap, 1), (at_cap + 1, 0)] {
         let context = prepare(
             ordinary(),
             &send,
-            /*context_window*/ 20_000,
-            &"x".repeat(size),
+            ROOMY_CONTEXT_WINDOW,
+            &["older screenshot", &"x".repeat(size)],
         );
         assert_eq!(
             context

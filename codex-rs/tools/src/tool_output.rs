@@ -1,4 +1,5 @@
 use codex_code_mode::CodeModeToolResult;
+use codex_protocol::mcp::CallToolResult;
 use codex_protocol::models::AudioReference;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
@@ -48,6 +49,11 @@ pub trait ToolOutput: Send {
     }
 
     fn to_response_item(&self, call_id: &str, payload: &ToolPayload) -> ResponseInputItem;
+
+    /// Borrows the underlying MCP result when it has not been replaced by another output.
+    fn mcp_result(&self) -> Option<&CallToolResult> {
+        None
+    }
 
     /// Returns the tool call id exposed to `PostToolUse` hooks for this output.
     fn post_tool_use_id(&self, call_id: &str) -> String {
@@ -141,6 +147,10 @@ where
 
     fn post_tool_use_input(&self, payload: &ToolPayload) -> Option<JsonValue> {
         (**self).post_tool_use_input(payload)
+    }
+
+    fn mcp_result(&self) -> Option<&CallToolResult> {
+        (**self).mcp_result()
     }
 
     fn post_tool_use_response(&self, call_id: &str, payload: &ToolPayload) -> Option<JsonValue> {
