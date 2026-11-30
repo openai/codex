@@ -3922,6 +3922,7 @@ async fn compact_filesystem_context(per_environment: bool, snapshot_name: &str) 
 
 #[test_case::test_case(PermissionPathScenario::OmittedPaths; "omitted_paths")]
 #[test_case::test_case(PermissionPathScenario::DeniedReads; "denied_reads")]
+#[test_case::test_case(PermissionPathScenario::EmptyWritableRoots; "empty_writable_roots")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn catalog_permission_paths_follow_selected_model(
     scenario: PermissionPathScenario,
@@ -3969,6 +3970,10 @@ async fn catalog_permission_paths_follow_selected_model(
         PermissionPathScenario::DeniedReads => (
             "catalog_denied_reads_follow_selected_model",
             "Catalog denied-read wording follows the selected model, appending changed permissions once while preserving prior input, denial facts, and mandatory policy warnings.",
+        ),
+        PermissionPathScenario::EmptyWritableRoots => (
+            "catalog_empty_writable_roots_follow_selected_model",
+            "Switching to empty root overrides appends permissions without the root sentence once, preserving automatic review, the ten-root filesystem profile, and earlier history.",
         ),
     };
     insta::assert_snapshot!(

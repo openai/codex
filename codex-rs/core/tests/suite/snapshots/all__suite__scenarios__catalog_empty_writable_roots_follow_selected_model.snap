@@ -1,0 +1,134 @@
+---
+source: core/tests/suite/scenarios.rs
+expression: "context_snapshot::format_context_snapshot(description, &entries,\n&ContextSnapshotOptions::default().include_request_settings(),)"
+---
+Scenario: Switching to empty root overrides appends permissions without the root sentence once, preserving automatic review, the ten-root filesystem profile, and earlier history.
+
+## Window 1
+Settings:
+  include: ["reasoning.encrypted_content"]
+  model: "catalog-writable-roots-a"
+  parallel_tool_calls: false
+  prompt_cache_key: "<PROMPT_CACHE_KEY 1>"
+  reasoning: {"context":"all_turns","summary":"auto"}
+  store: false
+  stream: true
+  stream_options: {"reasoning_summary_delivery":"sequential_cutoff"}
+  tool_choice: "auto"
+-- request 1 (request) --
+00:additional_tools/developer (2; hash=ba09b4f2f05f1575):
+        - namespace/functions; hash=3fd5e7004553e7b9
+          - function/exec_command
+          - function/write_stdin
+          - function/request_user_input
+          - function/view_image
+        - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=c826e5b07fd2820f
+          - function/close_agent
+          - function/resume_agent
+          - function/send_input
+          - function/spawn_agent
+          - function/wait_agent
+01:message/developer:
+    Help with the workspace.
+02:message/developer:
+    <permissions instructions>
+    Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `workspace-write`: T...ctories requires approval. Network access is enabled. [hash=4bea877c3f99797a]
+    # Escalation Requests
+
+    Commands are run outside the sandbox if they are approved by the user, or match an existing rule that al...hell control operators, including but not limited to: [hash=d24ebf5fa4e4b9bb]
+
+    - Pipes: |
+    - Logical operators: &&, ||
+    <OMITTED 48 LINES; ~819 TOKENS; hash=25364fc2ae19f565>
+    - ["npm", "run", "dev"]
+    - ["gh", "pr", "check"]
+    - ["cargo", "test"]
+
+
+    `approvals_reviewer` is `auto_review`: Sandbox escalations with require_escalated will be reviewed for c...he risk and send a final message to ask for approval. [hash=c592d119d24cd2d6]
+    Model A roots: <BOUNDED_ROOT_LIST>.
+    </permissions instructions>
+03:message/user:
+    <environment_context>
+      <cwd><CWD></cwd>
+      <shell><HOST_SHELL></shell>
+      <current_date><CURRENT_DATE></current_date>
+      <timezone><HOST_TIMEZONE></timezone>
+      <filesystem><LARGE_PERMISSION_PATH_FIXTURE/></filesystem>
+    </environment_context>
+04:message/user:
+    Inspect the writable workspace.
+
+## Window 2 (after request 1)
+Settings: relative to window 1
+  model: "catalog-writable-roots-b"
+-- request 2 (request) --
+00:additional_tools/developer (2; hash=ba09b4f2f05f1575):
+        - namespace/functions; hash=3fd5e7004553e7b9
+          - function/exec_command
+          - function/write_stdin
+          - function/request_user_input
+          - function/view_image
+        - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=c826e5b07fd2820f
+          - function/close_agent
+          - function/resume_agent
+          - function/send_input
+          - function/spawn_agent
+          - function/wait_agent
+01:message/developer:
+    Help with the workspace.
+02:message/developer:
+    <permissions instructions>
+    Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `workspace-write`: T...ctories requires approval. Network access is enabled. [hash=4bea877c3f99797a]
+    # Escalation Requests
+
+    Commands are run outside the sandbox if they are approved by the user, or match an existing rule that al...hell control operators, including but not limited to: [hash=d24ebf5fa4e4b9bb]
+
+    - Pipes: |
+    - Logical operators: &&, ||
+    <OMITTED 48 LINES; ~819 TOKENS; hash=25364fc2ae19f565>
+    - ["npm", "run", "dev"]
+    - ["gh", "pr", "check"]
+    - ["cargo", "test"]
+
+
+    `approvals_reviewer` is `auto_review`: Sandbox escalations with require_escalated will be reviewed for c...he risk and send a final message to ask for approval. [hash=c592d119d24cd2d6]
+    Model A roots: <BOUNDED_ROOT_LIST>.
+    </permissions instructions>
+03:message/user:
+    <environment_context>
+      <cwd><CWD></cwd>
+      <shell><HOST_SHELL></shell>
+      <current_date><CURRENT_DATE></current_date>
+      <timezone><HOST_TIMEZONE></timezone>
+      <filesystem><LARGE_PERMISSION_PATH_FIXTURE/></filesystem>
+    </environment_context>
+04:message/user:
+    Inspect the writable workspace.
+05:message/developer:
+    <model_instructions>
+    The current model is catalog-writable-roots-b.
+    </model_instructions>
+06:message/developer:
+    <permissions instructions>
+    Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `workspace-write`: T...ctories requires approval. Network access is enabled. [hash=4bea877c3f99797a]
+    # Escalation Requests
+
+    Commands are run outside the sandbox if they are approved by the user, or match an existing rule that al...hell control operators, including but not limited to: [hash=d24ebf5fa4e4b9bb]
+
+    - Pipes: |
+    - Logical operators: &&, ||
+    <OMITTED 47 LINES; ~812 TOKENS; hash=035ff6687b0303fa>
+    Good examples of prefixes:
+    - ["npm", "run", "dev"]
+    - ["gh", "pr", "check"]
+    - ["cargo", "test"]
+
+
+    `approvals_reviewer` is `auto_review`: Sandbox escalations with require_escalated will be reviewed for c...he risk and send a final message to ask for approval. [hash=c592d119d24cd2d6]
+    </permissions instructions>
+07:message/user:
+    Continue with the selected model.
+-- request 3 (request) --
+08:message/user:
+    Continue without changing permissions.

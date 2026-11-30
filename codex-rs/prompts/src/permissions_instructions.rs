@@ -126,25 +126,56 @@ impl PermissionsInstructions {
         let mut remaining_path_bytes =
             MAX_PERMISSION_PATH_BYTES - OMITTED_PERMISSION_PATHS.len() - 1;
         let mut paths_omitted = false;
-        let mut bounded_paths = |paths: &[String]| {
-            paths
-                .iter()
-                .filter(|path| {
-                    // Reserve up to ten bytes for each entry's label, quoting, and separator.
-                    if let Some(remaining) = remaining_path_bytes.checked_sub(path.len() + 10) {
-                        remaining_path_bytes = remaining;
-                        true
-                    } else {
-                        paths_omitted = true;
-                        false
-                    }
-                })
-                .cloned()
-                .collect::<Vec<_>>()
+        let bounded_paths =
+            |paths: &[String], remaining_path_bytes: &mut usize, paths_omitted: &mut bool| {
+                paths
+                    .iter()
+                    .filter(|path| {
+                        // Reserve up to ten bytes for each entry's label, quoting, and separator.
+                        if let Some(remaining) = remaining_path_bytes.checked_sub(path.len() + 10) {
+                            *remaining_path_bytes = remaining;
+                            true
+                        } else {
+                            *paths_omitted = true;
+                            false
+                        }
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+        let initial_path_bytes = remaining_path_bytes;
+        let writable_roots = bounded_paths(
+            context.writable_roots,
+            &mut remaining_path_bytes,
+            &mut paths_omitted,
+        );
+        let writable_roots_text =
+            writable_roots_text(&writable_roots, approval_context.permission_messages);
+        let path_messages = approval_context.permission_messages;
+        let roots_suppressed = match writable_roots.len() {
+            0 => match context.writable_roots.len() {
+                1 => path_messages.writable_root.catalog_override() == Some(""),
+                2.. => path_messages.writable_roots.catalog_override() == Some(""),
+                _ => false,
+            },
+            _ => writable_roots_text.is_none(),
         };
-        let writable_roots = bounded_paths(context.writable_roots);
-        let denied_read_paths = bounded_paths(context.denied_read_paths);
-        let denied_read_globs = bounded_paths(context.denied_read_globs);
+        if roots_suppressed {
+            // An empty catalog override suppresses the selected sentence, so its paths
+            // do not consume the budget shared with the visible denied-read entries.
+            remaining_path_bytes = initial_path_bytes;
+            paths_omitted = false;
+        }
+        let denied_read_paths = bounded_paths(
+            context.denied_read_paths,
+            &mut remaining_path_bytes,
+            &mut paths_omitted,
+        );
+        let denied_read_globs = bounded_paths(
+            context.denied_read_globs,
+            &mut remaining_path_bytes,
+            &mut paths_omitted,
+        );
         let mut text = String::new();
         let sandbox = sandbox_text(
             context.sandbox_mode,
@@ -164,12 +195,9 @@ impl PermissionsInstructions {
                 context.request_permissions_tool_enabled,
             ),
         );
-        if let Some(writable_roots) =
-            writable_roots_text(&writable_roots, approval_context.permission_messages)
-        {
+        if let Some(writable_roots) = writable_roots_text {
             append_section(&mut text, &writable_roots);
         }
-        let path_messages = approval_context.permission_messages;
         if let Some(denied_reads) =
             denied_reads_text(&denied_read_paths, &denied_read_globs, path_messages)
         {

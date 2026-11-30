@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Checks bounded catalog wording without interpreting or truncating runtime paths.
 
 use super::*;
@@ -8,7 +10,6 @@ use pretty_assertions::assert_eq;
 fn unusable_templates_fall_back_without_losing_roots() {
     let roots = vec!["/a".to_string(), "/b".to_string()];
     for template in [
-        "",
         "  ",
         "No placeholder",
         "{{roots}}",
@@ -40,6 +41,37 @@ fn unusable_templates_fall_back_without_losing_roots() {
             Some(" The writable root is `/a`.".into())
         );
         assert_eq!(writable_roots_text(&[], resolved), None);
+    }
+}
+
+#[test]
+fn empty_catalog_templates_suppress_root_sentences() {
+    let roots = vec!["/a".to_string(), "/b".to_string()];
+    let messages = PermissionMessages {
+        writable_root: Some("".into()),
+        writable_roots: Some("".into()),
+        ..PermissionMessages::default()
+    };
+    let resolved = ResolvedPermissionMessages::new(Some(&messages));
+
+    assert_eq!(writable_roots_text(&roots[..1], resolved), None);
+    assert_eq!(writable_roots_text(&roots, resolved), None);
+}
+
+#[test]
+fn missing_catalog_templates_preserve_bundled_root_sentences() {
+    let roots = vec!["/a".to_string(), "/b".to_string()];
+    let messages = PermissionMessages::default();
+    for catalog in [None, Some(&messages)] {
+        let resolved = ResolvedPermissionMessages::new(catalog);
+        assert_eq!(
+            writable_roots_text(&roots[..1], resolved),
+            Some(" The writable root is `/a`.".into()),
+        );
+        assert_eq!(
+            writable_roots_text(&roots, resolved),
+            Some(" The writable roots are `/a`, `/b`.".into()),
+        );
     }
 }
 

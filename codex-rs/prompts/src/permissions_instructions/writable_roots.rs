@@ -1,5 +1,6 @@
 //! Renders bounded catalog wording around an already bounded list of writable roots.
-//! Validate template text before inserting paths once; unusable overrides retain legacy bytes.
+//! Empty overrides omit the sentence; unusable nonempty overrides retain legacy bytes.
+//! Validate template text before inserting paths once.
 
 use super::MAX_PERMISSION_PATH_BYTES;
 use super::PermissionsInstructions;
@@ -24,6 +25,9 @@ pub(super) fn writable_roots_text(
         1 => (messages.writable_root, WRITABLE_ROOT_TEMPLATE),
         _ => (messages.writable_roots, WRITABLE_ROOTS_TEMPLATE),
     };
+    if selected.catalog_override() == Some("") {
+        return None;
+    }
     let roots_list = roots
         .iter()
         .map(|root| format!("`{root}`"))

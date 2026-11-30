@@ -992,6 +992,56 @@ fn catalog_writable_roots_select_displayed_count_after_truncation() {
 }
 
 #[test]
+fn suppressed_writable_roots_leave_the_path_budget_for_denied_reads() {
+    let messages = PermissionMessages {
+        writable_roots: Some("".into()),
+        ..PermissionMessages::default()
+    };
+    let roots = ["r".repeat(16_000), "s".repeat(16_000)];
+    let denied = [format!("/private/{}", "d".repeat(1_000))];
+    let globs = ["/secret/**".to_string()];
+    let instructions = PermissionsInstructions::from_resolved(
+        PermissionsRenderContext {
+            writable_roots: &roots,
+            denied_read_paths: &denied,
+            denied_read_globs: &globs,
+            ..WORKSPACE_CONTEXT
+        },
+        ApprovalPromptContext {
+            permission_messages: ResolvedPermissionMessages::new(Some(&messages)),
+            ..user_approval_context()
+        },
+    );
+    assert!(instructions.text.contains(&denied[0]));
+    assert!(instructions.text.contains(&globs[0]));
+    assert!(!instructions.text.contains("writable root"));
+    assert!(!instructions.text.contains(OMITTED_PERMISSION_PATHS));
+}
+
+#[test]
+fn suppressed_oversized_root_does_not_report_omitted_paths() {
+    let messages = PermissionMessages {
+        writable_root: Some("".into()),
+        ..Default::default()
+    };
+    let roots = ["x".repeat(33_000)];
+    let denied = ["/private".to_string()];
+    let instructions = PermissionsInstructions::from_resolved(
+        PermissionsRenderContext {
+            writable_roots: &roots,
+            denied_read_paths: &denied,
+            ..WORKSPACE_CONTEXT
+        },
+        ApprovalPromptContext {
+            permission_messages: ResolvedPermissionMessages::new(Some(&messages)),
+            ..user_approval_context()
+        },
+    );
+    assert!(instructions.text.contains(&denied[0]));
+    assert!(!instructions.text.contains(OMITTED_PERMISSION_PATHS));
+}
+
+#[test]
 fn catalog_path_warnings_preserve_facts_selection_and_default_bytes() {
     let messages = PermissionMessages {
         denied_reads: Some("Catalog denials:\n{{ denied_reads }}\nEnd denials.".into()),

@@ -909,11 +909,13 @@ pub struct PermissionMessages {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_command_prefix_saved: Option<CodexCachedStr>,
     /// Single writable-root sentence with exactly one `{{ roots }}` placeholder.
-    /// Missing, null, empty, invalid, or oversized templates use the bundled sentence.
+    /// An empty string suppresses the sentence. Missing, null, invalid, or oversized
+    /// templates use the bundled sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writable_root: Option<CodexCachedStr>,
     /// Multiple writable-roots sentence with exactly one `{{ roots }}` placeholder.
-    /// Missing, null, empty, invalid, or oversized templates use the bundled sentence.
+    /// An empty string suppresses the sentence. Missing, null, invalid, or oversized
+    /// templates use the bundled sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writable_roots: Option<CodexCachedStr>,
     /// Optional presentation before the harness-owned omission and no-bypass warning.
