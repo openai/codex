@@ -26,6 +26,7 @@ use crate::StoredThread;
 use crate::StoredThreadHistory;
 use crate::ThreadMetadataPatch;
 use crate::ThreadStore;
+use crate::ThreadStoreCreatePreparation;
 use crate::ThreadStoreError;
 use crate::ThreadStoreFuture;
 use crate::ThreadStoreResult;
@@ -139,6 +140,22 @@ impl LiveThread {
         thread_store: Arc<dyn ThreadStore>,
         params: CreateThreadParams,
     ) -> ThreadStoreResult<Self> {
+        Self::create_inner(thread_store, params, /*preparation*/ None).await
+    }
+
+    pub async fn create_with_preparation(
+        thread_store: Arc<dyn ThreadStore>,
+        params: CreateThreadParams,
+        preparation: ThreadStoreCreatePreparation,
+    ) -> ThreadStoreResult<Self> {
+        Self::create_inner(thread_store, params, Some(preparation)).await
+    }
+
+    async fn create_inner(
+        thread_store: Arc<dyn ThreadStore>,
+        params: CreateThreadParams,
+        preparation: Option<ThreadStoreCreatePreparation>,
+    ) -> ThreadStoreResult<Self> {
         let thread_id = params.thread_id;
         let history_mode = params.history_mode;
         let inherited_preview = if params.forked_from_id.is_some() {
@@ -151,7 +168,14 @@ impl LiveThread {
         };
         let metadata_sync =
             ThreadMetadataSync::for_create(&params, inherited_preview.as_deref()).await;
-        thread_store.create_thread(params).await?;
+        match preparation {
+            Some(preparation) => {
+                thread_store
+                    .create_thread_with_preparation(params, preparation)
+                    .await?;
+            }
+            None => thread_store.create_thread(params).await?,
+        }
         Ok(Self {
             thread_id,
             history_mode,
@@ -169,6 +193,7 @@ impl LiveThread {
         thread_store: Arc<dyn ThreadStore>,
         mut params: CreateThreadParams,
         inherited_model_context: &[RolloutItem],
+        create_preparation: Option<ThreadStoreCreatePreparation>,
         guard: &mut LiveThreadInitGuard,
     ) -> ThreadStoreResult<Self> {
         let persisted_prefix_item_count = inherited_model_context
@@ -185,7 +210,18 @@ impl LiveThread {
                     message: "inherited model context is too large".to_string(),
                 })?,
         );
-        let live_thread = guard.acquire(Self::create(thread_store, params)).await?;
+        let live_thread = match create_preparation {
+            Some(preparation) => {
+                guard
+                    .acquire(Self::create_with_preparation(
+                        thread_store,
+                        params,
+                        preparation,
+                    ))
+                    .await?
+            }
+            None => guard.acquire(Self::create(thread_store, params)).await?,
+        };
         live_thread
             .persist_appended_items(inherited_model_context)
             .await?;

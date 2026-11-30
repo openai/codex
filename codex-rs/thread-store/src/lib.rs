@@ -68,6 +68,7 @@ pub use store::PendingDaybreakPreference;
 pub use store::PersistContext;
 pub use store::ThreadSearchObserver;
 pub use store::ThreadStore;
+pub use store::ThreadStoreCreatePreparation;
 pub use store::ThreadStoreFuture;
 pub use store::ThreadStoreResumePreparation;
 pub use thread_attachments::AddThreadAttachmentParams;

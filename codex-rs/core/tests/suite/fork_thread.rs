@@ -20,6 +20,7 @@ use codex_protocol::user_input::UserInput;
 use codex_thread_store::InMemoryThreadStore;
 use codex_thread_store::InheritedHistoryVisibility;
 use codex_thread_store::PreparedFork;
+use codex_thread_store::ThreadStoreCreatePreparation;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::sse;
@@ -63,6 +64,40 @@ async fn prepared_fork_passes_inherited_history_visibility_to_store() -> anyhow:
         )),
         Ok(_) => anyhow::bail!("expected local thread store to reject hidden inherited history"),
     }
+    Ok(())
+}
+
+/// A supplied creation preparation must select the prepared store path instead of silently
+/// repeating ordinary thread creation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prepared_fork_uses_prepared_store_creation() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = MockServer::start().await;
+    let test = test_codex().build_with_auto_env(&server).await?;
+    let prepared = PreparedFork::with_source_revalidation(
+        test.session_configured.thread_id,
+        /*history_base*/ None,
+        Arc::new(Vec::new()),
+    );
+    let mut options = test.start_thread_options().await;
+    options.create_preparation = Some(ThreadStoreCreatePreparation::new(()));
+
+    let Err(error) = test
+        .thread_manager
+        .fork_prepared_thread(options, prepared, InheritedHistoryVisibility::Full)
+        .await
+    else {
+        anyhow::bail!("prepared fork unexpectedly used ordinary thread creation");
+    };
+    assert!(
+        matches!(
+            error.details(),
+            CodexErrorDetails::UnsupportedOperation(message)
+                if message == "create_thread_with_preparation is not supported yet"
+        ),
+        "unexpected prepared fork error: {error}"
+    );
     Ok(())
 }
 

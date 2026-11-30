@@ -111,6 +111,37 @@ impl fmt::Debug for ThreadStoreResumePreparation {
     }
 }
 
+/// Data a [`ThreadStore`] has prepared before Core creates a thread.
+///
+/// Core does not inspect this value. It gives the value back to the store when creating the
+/// thread, allowing the store to reuse work started before Core startup. The value can only be
+/// used once because it may own resources that cannot be copied.
+pub struct ThreadStoreCreatePreparation {
+    state: Box<dyn Any + Send>,
+}
+
+impl ThreadStoreCreatePreparation {
+    pub fn new<T: Any + Send>(state: T) -> Self {
+        Self {
+            state: Box::new(state),
+        }
+    }
+
+    pub fn downcast<T: Any + Send>(self) -> Result<T, Self> {
+        match self.state.downcast::<T>() {
+            Ok(state) => Ok(*state),
+            Err(state) => Err(Self { state }),
+        }
+    }
+}
+
+impl fmt::Debug for ThreadStoreCreatePreparation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ThreadStoreCreatePreparation")
+            .finish_non_exhaustive()
+    }
+}
+
 /// Why thread persistence is being requested.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PersistContext {
@@ -174,6 +205,22 @@ pub trait ThreadStore: Any + Send + Sync {
 
     /// Creates a new live thread.
     fn create_thread(&self, params: CreateThreadParams) -> ThreadStoreFuture<'_, ()>;
+
+    /// Creates a thread using implementation-owned state prepared before Core startup.
+    ///
+    /// Stores should only override this when they also produce the preparation. Creation and
+    /// failure cleanup guarantees are the same as [`Self::create_thread`].
+    fn create_thread_with_preparation(
+        &self,
+        _params: CreateThreadParams,
+        _preparation: ThreadStoreCreatePreparation,
+    ) -> ThreadStoreFuture<'_, ()> {
+        Box::pin(async {
+            Err(ThreadStoreError::Unsupported {
+                operation: "create_thread_with_preparation",
+            })
+        })
+    }
 
     /// Stages host-owned metadata for a thread ID reserved before Core starts the thread.
     ///
