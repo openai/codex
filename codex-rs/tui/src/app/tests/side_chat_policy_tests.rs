@@ -111,6 +111,96 @@ async fn temporary_side_chat_sends_policy_on_its_first_request() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn temporary_side_archive_warns_about_queued_input_and_keeps_chat_on_failure() -> Result<()> {
+    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    let primary = server.start_thread(&app.config).await?;
+    let parent = primary.session.thread_id;
+    app.enqueue_primary_thread_session(primary.session, primary.turns)
+        .await?;
+    // The client still has the tab, but the server cannot interrupt this thread.
+    let child = ThreadId::new();
+    let channel = ThreadEventChannel::new(/*capacity*/ 1);
+    channel.store.lock().await.set_session(
+        test_thread_session(child, app.config.cwd.to_path_buf()),
+        Vec::new(),
+    );
+    app.thread_event_channels.insert(child, channel);
+    app.side_threads.insert(child, SideThreadState::new(parent));
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    app.select_agent_thread(&mut tui, &mut server, child)
+        .await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    app.chat_widget
+        .set_queue_autosend_suppressed(/*suppressed*/ true);
+    assert!(app.chat_widget.queue_user_message_with_options(
+        "queued follow-up".into(),
+        crate::bottom_pane::QueuedInputAction::Plain,
+        Vec::new(),
+    ));
+    app.chat_widget.insert_str("/archive");
+    boxed_future!(app.handle_tui_event(
+        &mut tui,
+        &mut server,
+        TuiEvent::Key(KeyCode::Enter.into())
+    ))
+    .await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    // Isolate the wrapped warning from the queued message behind the dialog.
+    let dialog = app.chat_widget.centered_dialog().expect("archive dialog");
+    let area = Rect::new(
+        /*x*/ 0,
+        /*y*/ 0,
+        /*width*/ 80,
+        dialog.desired_height(/*width*/ 80),
+    );
+    let mut buffer = Buffer::empty(area);
+    dialog.render(area, &mut buffer);
+    let warning = buffer_text(&buffer)
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| !line.starts_with("This will "))
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ");
+    insta::assert_snapshot!(warning, @"This will discard unsent input and lose this temporary chat’s history.");
+    app.chat_widget.handle_key_event(KeyCode::Down.into());
+    app.chat_widget.handle_key_event(KeyCode::Enter.into());
+    loop {
+        let event = time::timeout(Duration::from_secs(/*secs*/ 5), events.recv())
+            .await?
+            .expect("cleanup result");
+        let finished =
+            matches!(&event, AppEvent::SideChatRemovalFinished { target, .. } if *target == child);
+        if let AppEvent::SideChatRemovalFinished { result, .. } = &event {
+            assert!(result.as_ref().unwrap_err().contains("Failed to interrupt"));
+        }
+        boxed_future!(app.handle_event(&mut tui, &mut server, event)).await?;
+        if finished {
+            break;
+        }
+    }
+    assert_eq!(app.current_displayed_thread_id(), Some(parent));
+    assert!(app.side_threads[&child].close_request.is_none());
+    assert!(!app.abandoned_side_threads.contains(&child));
+    assert!(
+        app.thread_event_channels[&child]
+            .store
+            .lock()
+            .await
+            .input_state
+            .as_ref()
+            .unwrap()
+            .has_unsent_input()
+    );
+    app.select_agent_thread(&mut tui, &mut server, child)
+        .await?;
+    assert_eq!(app.current_displayed_thread_id(), Some(child));
+    server.shutdown().await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn saved_side_chat_title_uses_only_its_first_direct_input() -> Result<()> {
     let question = "Why is CI failing on Windows?";

@@ -42,6 +42,40 @@ const RAW_USAGE: &str = "Usage: /raw [on|off]";
 const USAGE_CHATGPT_LOGIN_REQUIRED: &str = "Sign in with ChatGPT to use /usage.";
 
 impl ChatWidget {
+    pub(crate) fn show_archive_confirmation(
+        &mut self,
+        side_thread_id: Option<ThreadId>,
+        warning: String,
+    ) {
+        self.bottom_pane.show_selection_view(SelectionViewParams {
+            title: Some("Archive this session?".to_string()),
+            subtitle: Some(warning),
+            footer_hint: Some(standard_popup_hint_line()),
+            items: vec![
+                SelectionItem {
+                    name: "No, don't archive".to_string(),
+                    description: Some("Return to the current session".to_string()),
+                    dismiss_on_select: true,
+                    ..Default::default()
+                },
+                SelectionItem {
+                    name: "Yes, archive".to_string(),
+                    description: Some("Archive this session now".to_string()),
+                    actions: vec![Box::new(move |tx| {
+                        tx.send(match side_thread_id {
+                            Some(thread_id) => AppEvent::ArchiveSideThread(thread_id),
+                            None => AppEvent::ArchiveCurrentThread,
+                        });
+                    })],
+                    dismiss_on_select: true,
+                    ..Default::default()
+                },
+            ],
+            ..SelectionViewParams::confirmation()
+        });
+        self.request_redraw();
+    }
+
     /// Dispatch a bare slash command and record its staged local-history entry.
     ///
     /// The composer stages history before returning `InputResult::Command`; this wrapper commits
@@ -289,37 +323,18 @@ impl ChatWidget {
                 self.show_session_checkout_picker(ManagedWorktreeMode::New, /*name*/ None);
             }
             SlashCommand::Archive => {
-                self.bottom_pane.show_selection_view(SelectionViewParams {
-                    title: Some("Archive this session?".to_string()),
-                    subtitle: Some(
-                        if self.bottom_pane.is_task_running() {
-                            "This will stop the current turn and archive the session."
-                        } else {
-                            "Are you sure? This will archive the current session"
-                        }
-                        .to_string(),
-                    ),
-                    footer_hint: Some(standard_popup_hint_line()),
-                    items: vec![
-                        SelectionItem {
-                            name: "No, don't archive".to_string(),
-                            description: Some("Return to the current session".to_string()),
-                            dismiss_on_select: true,
-                            ..Default::default()
-                        },
-                        SelectionItem {
-                            name: "Yes, archive".to_string(),
-                            description: Some("Archive this session now".to_string()),
-                            actions: vec![Box::new(|tx| {
-                                tx.send(AppEvent::ArchiveCurrentThread);
-                            })],
-                            dismiss_on_select: true,
-                            ..Default::default()
-                        },
-                    ],
-                    ..SelectionViewParams::confirmation()
-                });
-                self.request_redraw();
+                if self.active_side_conversation {
+                    if let Some(target) = self.thread_id {
+                        self.app_event_tx.send(AppEvent::RequestSideArchive(target));
+                    }
+                    return;
+                }
+                let warning = if self.bottom_pane.is_task_running() {
+                    "This will stop the current turn and archive the session."
+                } else {
+                    "Are you sure? This will archive the current session"
+                };
+                self.show_archive_confirmation(/*side_thread_id*/ None, warning.to_string());
             }
             SlashCommand::Delete => {
                 self.bottom_pane.show_selection_view(SelectionViewParams {

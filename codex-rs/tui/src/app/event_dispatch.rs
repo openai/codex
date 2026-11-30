@@ -792,6 +792,14 @@ impl App {
             AppEvent::ArchiveCurrentThread => {
                 return self.archive_current_thread(tui, app_server).await;
             }
+            AppEvent::RequestSideArchive(target) => {
+                sidebar_close::confirm_archive(self, target).await;
+            }
+            AppEvent::ArchiveSideThread(target) => {
+                if self.current_displayed_thread_id() == Some(target) {
+                    crate::boxed_future!(sidebar_close::execute(self, tui, app_server, target, sidebar_close::Action::Archive)).await?;
+                }
+            }
             AppEvent::ArchiveFinished { backend_id, thread_id, result } => {
                 if self.agents_overview.pending_archives.remove(&thread_id).is_some() {
                     match result {

@@ -873,6 +873,10 @@ pub(crate) enum AppEvent {
 
     /// Archive the current active main thread and return to the command center.
     ArchiveCurrentThread,
+    /// Show the loss warning for the displayed side chat before archiving.
+    RequestSideArchive(ThreadId),
+    /// Archive the confirmed side chat, provided it is still displayed.
+    ArchiveSideThread(ThreadId),
     ArchiveFinished {
         backend_id: crate::backend_id::BackendId,
         thread_id: ThreadId,

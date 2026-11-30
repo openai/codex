@@ -3896,7 +3896,10 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
         .unwrap_or_else(|| panic!("expected the archive confirmation in {frame}"));
     insta::assert_snapshot!(prompt, @"This will remove it from Side chats. Archive “New name”?");
     let enter = TuiEvent::Key(KeyCode::Enter.into());
-    boxed_future!(app.handle_tui_event(&mut tui, &mut server, enter)).await?;
+    boxed_future!(app.handle_tui_event(&mut tui, &mut server, enter.clone())).await?;
+    let mut release = KeyEvent::from(KeyCode::Enter);
+    release.kind = KeyEventKind::Release;
+    boxed_future!(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(release))).await?;
     assert_eq!(app.current_displayed_thread_id(), Some(child));
     let rollout = server
         .thread_read(child, /*include_turns*/ false)
@@ -3910,9 +3913,19 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
         .join(rollout.file_name().unwrap());
     std::fs::create_dir_all(&destination)?;
     for blocked in [true, false] {
-        boxed_future!(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(archive))).await?;
-        side_frame(&mut app, &mut tui, size)?;
-        for key in [KeyCode::Right.into(), KeyCode::Enter.into()] {
+        app.chat_widget.insert_str("/archive");
+        boxed_future!(app.handle_tui_event(&mut tui, &mut server, enter.clone())).await?;
+        drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+        let frame = side_frame(&mut app, &mut tui, size)?;
+        let warning = frame
+            .lines()
+            .find_map(|line| line.split_once("This will ").map(|(_, rest)| rest))
+            .expect("archive warning");
+        let warning = warning.split("  ").next().unwrap().trim();
+        if blocked {
+            insta::assert_snapshot!(warning, @"remove it from Side chats.");
+        }
+        for key in [KeyCode::Down, KeyCode::F(5), KeyCode::Char('g')].map(Into::into) {
             boxed_future!(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(key))).await?;
         }
         loop {

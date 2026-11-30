@@ -68,19 +68,12 @@ impl Confirmation {
     }
 }
 
-pub(super) async fn request(
-    app: &mut App,
-    tui: &mut tui::Tui,
-    server: &mut AppServerSession,
+async fn removal_losses(
+    app: &App,
     target: ThreadId,
+    side: &SideThreadState,
     action: Action,
-) -> Result<()> {
-    let Some(side) = app.side_threads.get(&target) else {
-        return Ok(());
-    };
-    if side.close_request.is_some() {
-        return Ok(());
-    }
+) -> Vec<&'static str> {
     let displayed = app.current_displayed_thread_id() == Some(target);
     let mut losses = Vec::new();
     if app.active_turn_id_for_thread(target).await.is_some()
@@ -107,10 +100,43 @@ pub(super) async fn request(
     }
     if side.storage == SideChatStorage::Temporary {
         losses.push("lose this temporary chat’s history");
-    }
-    if action == Action::Archive {
+    } else if action == Action::Archive {
         losses.push("remove it from Side chats");
     }
+    losses
+}
+
+/// The slash command uses the composer popup even when the sidebar is hidden.
+pub(super) async fn confirm_archive(app: &mut App, target: ThreadId) {
+    if app.current_displayed_thread_id() != Some(target) {
+        return;
+    }
+    let Some(side) = app
+        .side_threads
+        .get(&target)
+        .filter(|s| s.close_request.is_none())
+    else {
+        return;
+    };
+    let losses = removal_losses(app, target, side, Action::Archive).await;
+    app.chat_widget
+        .show_archive_confirmation(Some(target), format!("This will {}.", losses.join(" and ")));
+}
+
+pub(super) async fn request(
+    app: &mut App,
+    tui: &mut tui::Tui,
+    server: &mut AppServerSession,
+    target: ThreadId,
+    action: Action,
+) -> Result<()> {
+    let Some(side) = app.side_threads.get(&target) else {
+        return Ok(());
+    };
+    if side.close_request.is_some() {
+        return Ok(());
+    }
+    let losses = removal_losses(app, target, side, action).await;
     if losses.is_empty() {
         return execute(app, tui, server, target, action).await;
     }
@@ -215,7 +241,7 @@ pub(super) async fn handle(
     true
 }
 
-async fn execute(
+pub(super) async fn execute(
     app: &mut App,
     tui: &mut tui::Tui,
     server: &mut AppServerSession,
@@ -256,6 +282,13 @@ async fn execute(
     if side.close_request.is_some() {
         return Ok(());
     }
+    // Both storage types return to the parent on /archive. Only saved chats
+    // have a rollout to archive. Keep temporary state until cleanup succeeds.
+    let action = if side.storage == SideChatStorage::Temporary {
+        Action::CloseTab
+    } else {
+        action
+    };
     let request = uuid::Uuid::new_v4();
     side.close_request = Some(request);
     let turn = app.active_turn_id_for_thread(target).await;

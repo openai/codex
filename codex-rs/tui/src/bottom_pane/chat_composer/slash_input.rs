@@ -635,7 +635,7 @@ mod tests {
     fn unavailable_side_conversation_command_still_opens_popup() {
         let mut composer = test_composer();
         composer.set_side_conversation_active(/*active*/ true);
-        composer.draft.textarea.set_text_clearing_elements("/arch");
+        composer.draft.textarea.set_text_clearing_elements("/comp");
         composer.draft.textarea.set_cursor(/*pos*/ 5);
         composer.sync_popups();
 
@@ -651,7 +651,7 @@ mod tests {
         composer.sync_popups();
 
         assert_eq!(press(&mut composer, KeyCode::Tab), InputResult::None);
-        assert_eq!(composer.draft.textarea.text(), "/agents ");
+        assert_eq!(composer.draft.textarea.text(), "/archive ");
     }
 
     #[test]
@@ -659,12 +659,12 @@ mod tests {
         let mut composer = test_composer();
         composer.set_side_conversation_active(/*active*/ true);
         composer.set_task_running(/*running*/ true);
-        composer.draft.textarea.set_text_clearing_elements("/arch");
+        composer.draft.textarea.set_text_clearing_elements("/comp");
         composer.draft.textarea.set_cursor(/*pos*/ 5);
         composer.sync_popups();
 
         assert_eq!(press(&mut composer, KeyCode::Tab), InputResult::None);
-        assert_eq!(composer.draft.textarea.text(), "/arch");
+        assert_eq!(composer.draft.textarea.text(), "/comp");
     }
 
     #[test]
