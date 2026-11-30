@@ -726,7 +726,7 @@ pub(crate) fn tool_suggest_enabled(turn_context: &TurnContext) -> bool {
 }
 
 fn multi_agent_v2_enabled(turn_context: &TurnContext) -> bool {
-    turn_context.multi_agent_version == MultiAgentVersion::V2
+    turn_context.multi_agent_version.uses_v2_runtime()
 }
 
 fn collab_tools_enabled(turn_context: &TurnContext, model_info: &ModelInfo) -> bool {
@@ -739,7 +739,9 @@ fn collab_tools_enabled(turn_context: &TurnContext, model_info: &ModelInfo) -> b
         MultiAgentVersion::V2 => {
             !turn_context.config.multi_agent_v2.disable_native_tools
                 && (turn_context.session_source.get_agent_path().is_none()
-                    || model_info.multi_agent_version == Some(MultiAgentVersion::V2))
+                    || model_info
+                        .multi_agent_version
+                        .is_some_and(MultiAgentVersion::uses_v2_runtime))
         }
     }
 }

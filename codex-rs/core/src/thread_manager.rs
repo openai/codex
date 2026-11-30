@@ -2858,7 +2858,9 @@ impl ThreadManagerState {
         };
         // Both resume entry points must restore identities before children can be loaded lazily.
         if let InitialHistory::Resumed(resumed) = &initial_history
-            && initial_history.get_multi_agent_version() == Some(MultiAgentVersion::V2)
+            && initial_history
+                .get_multi_agent_version()
+                .is_some_and(MultiAgentVersion::uses_v2_runtime)
             && !session_source.is_non_root_agent()
             && let AgentControlInit::Local(control) = &agent_control
         {

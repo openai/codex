@@ -2903,7 +2903,7 @@ impl Session {
             return;
         }
 
-        let notify_native_parent = turn_context.multi_agent_version == MultiAgentVersion::V2
+        let notify_native_parent = turn_context.multi_agent_version.uses_v2_runtime()
             && matches!(
                 &turn_context.session_source,
                 SessionSource::SubAgent(SubAgentSource::ThreadSpawn {

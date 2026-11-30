@@ -328,7 +328,9 @@ fn touch_resident(residents: &mut VecDeque<ThreadId>, thread_id: ThreadId) {
 }
 
 fn is_resident_candidate(thread: &CodexThread) -> bool {
-    thread.multi_agent_version() == Some(MultiAgentVersion::V2)
+    thread
+        .multi_agent_version()
+        .is_some_and(MultiAgentVersion::uses_v2_runtime)
         && is_v2_resident_session_source(&thread.session_source)
 }
 

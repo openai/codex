@@ -12,7 +12,10 @@ use codex_protocol::protocol::TokenCountEvent;
 impl Session {
     /// Only MultiAgent V2 workers use a separate root history for review.
     pub(crate) async fn guardian_root_history_version(&self) -> Option<(ThreadId, u64)> {
-        if self.multi_agent_version() != Some(MultiAgentVersion::V2) {
+        if !self
+            .multi_agent_version()
+            .is_some_and(MultiAgentVersion::uses_v2_runtime)
+        {
             return None;
         }
         let version = self.state.lock().await.history.reset_version;

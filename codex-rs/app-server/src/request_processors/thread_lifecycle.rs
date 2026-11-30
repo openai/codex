@@ -218,7 +218,9 @@ pub(super) async fn attach_created_thread_listener(
             continue;
         }
         if connection_ids.is_empty()
-            && (thread.multi_agent_version() != Some(MultiAgentVersion::V2)
+            && (!thread
+                .multi_agent_version()
+                .is_some_and(MultiAgentVersion::uses_v2_runtime)
                 || config_snapshot.ephemeral)
         {
             return;
@@ -351,7 +353,9 @@ async fn start_listener(
             &environments,
         )
         .await;
-    let is_v2_child = conversation.multi_agent_version() == Some(MultiAgentVersion::V2)
+    let is_v2_child = conversation
+        .multi_agent_version()
+        .is_some_and(MultiAgentVersion::uses_v2_runtime)
         && matches!(config_snapshot.session_source, SessionSource::SubAgent(_));
     let thread_settings_baseline = thread_settings_from_config_snapshot(&config_snapshot).ok();
     let thread_state = Arc::clone(listener_state.state());

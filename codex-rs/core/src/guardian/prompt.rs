@@ -33,7 +33,7 @@ impl GuardianReviewContext {
     pub(super) fn native_agent_history_enabled(&self) -> bool {
         let turn = self.turn();
         turn.config.guardian_native_multi_agent_history_enabled()
-            && turn.multi_agent_version == codex_protocol::protocol::MultiAgentVersion::V2
+            && turn.multi_agent_version.uses_v2_runtime()
     }
 }
 

@@ -16,7 +16,6 @@ use crate::thread_spawn::ThreadSpawnResult;
 use crate::tools::context::ToolInvocation;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
-use codex_protocol::protocol::MultiAgentVersion;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::future::Future;
@@ -111,7 +110,7 @@ impl InvocationReservation {
         turn: &TurnContext,
         call_id: &str,
     ) -> Result<(), FunctionCallError> {
-        if turn.multi_agent_version != MultiAgentVersion::V2
+        if !turn.multi_agent_version.uses_v2_runtime()
             || session
                 .services
                 .thread_extension_data

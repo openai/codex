@@ -1291,7 +1291,8 @@ impl CodexThread {
                     self.selected_model_info().await.as_ref(),
                     &config,
                 ),
-            } == MultiAgentVersion::V2
+            }
+            .uses_v2_runtime()
         {
             // Keep capacity eviction out between individual submissions. Each
             // submission retains its own pin through dispatch after this batch returns.

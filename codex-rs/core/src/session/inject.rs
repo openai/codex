@@ -80,7 +80,8 @@ impl Session {
                     && self.session_id() == SessionId::from(self.thread_id())
                     && self.has_outstanding_durable_sleep()
             } else {
-                self.multi_agent_version() == Some(MultiAgentVersion::V2)
+                self.multi_agent_version()
+                    .is_some_and(MultiAgentVersion::uses_v2_runtime)
             };
             if !eligible {
                 return Ok(());

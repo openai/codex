@@ -6,7 +6,6 @@ use crate::state::ActiveTurn;
 use codex_features::Feature;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
-use codex_protocol::protocol::MultiAgentVersion;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -26,7 +25,7 @@ impl Drop for SamplingInterrupt {
 impl SamplingInterrupt {
     pub(crate) fn enabled(turn: &TurnContext) -> bool {
         turn.config.multi_agent_v2.interrupt_at_item_boundary
-            && turn.multi_agent_version == MultiAgentVersion::V2
+            && turn.multi_agent_version.uses_v2_runtime()
             && turn.parent_thread_id.is_some()
     }
 

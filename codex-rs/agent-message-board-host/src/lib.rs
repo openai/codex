@@ -277,7 +277,9 @@ impl MessageBoardHost for LocalBoardHost {
             }
             match self.notification_route {
                 NotificationRoute::Injection
-                    if recipient.multi_agent_version() == Some(MultiAgentVersion::V2)
+                    if recipient
+                        .multi_agent_version()
+                        .is_some_and(MultiAgentVersion::uses_v2_runtime)
                         && !recipient.config().await.multi_agent_v2.disable_native_tools =>
                 {
                     recipient

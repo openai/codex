@@ -26,7 +26,11 @@ impl LocalAgentControl {
         child_id: ThreadId,
     ) -> CodexResult<LoadedSuspendedAgent> {
         let root_id = root.startup_metadata().thread_id;
-        if child_id == root_id || root.multi_agent_version() != Some(MultiAgentVersion::V2) {
+        if child_id == root_id
+            || !root
+                .multi_agent_version()
+                .is_some_and(MultiAgentVersion::uses_v2_runtime)
+        {
             return Err(CodexErr::InvalidRequest(
                 "expected a named V2 descendant".to_owned(),
             ));

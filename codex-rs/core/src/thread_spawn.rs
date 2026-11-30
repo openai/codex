@@ -24,7 +24,6 @@ use codex_prompts::ResolvedModelMessages;
 use codex_protocol::AgentPath;
 use codex_protocol::error::CodexErr;
 use codex_protocol::openai_models::ReasoningEffort;
-use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_tool_call_id::ToolCallId;
@@ -188,7 +187,7 @@ pub(crate) async fn prepare(
         agent_role: prepared.role_name,
     });
     let multi_agent_v2_usage_hints = if matches!(fork_mode, Some(SpawnAgentForkMode::FullHistory))
-        && turn.multi_agent_version == MultiAgentVersion::V2
+        && turn.multi_agent_version.uses_v2_runtime()
     {
         let child_model_info = match config.model.as_deref() {
             Some(model) if model != turn.model_info().slug => Some(

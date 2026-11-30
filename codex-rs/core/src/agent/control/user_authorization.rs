@@ -260,7 +260,10 @@ impl LocalAgentControl {
         }
         let manager = self.runtime.upgrade().ok()?;
         let root_thread = manager.get_thread(root_thread_id).await.ok()?;
-        if root_thread.multi_agent_version() != Some(MultiAgentVersion::V2) {
+        if !root_thread
+            .multi_agent_version()
+            .is_some_and(MultiAgentVersion::uses_v2_runtime)
+        {
             return None;
         }
 

@@ -109,7 +109,7 @@ impl InterruptedTurnHistoryMarker {
         if !config.agent_interrupt_message_enabled {
             return Self::Disabled;
         }
-        if multi_agent_version == MultiAgentVersion::V2 {
+        if multi_agent_version.uses_v2_runtime() {
             Self::Developer
         } else {
             Self::ContextualUser
@@ -383,7 +383,7 @@ impl Session {
             .as_ref()
             .filter(|reporting| {
                 reporting.reporter.is_some()
-                    || turn_context.multi_agent_version == MultiAgentVersion::V2
+                    || turn_context.multi_agent_version.uses_v2_runtime()
                         && (!turn_context.session_source.is_non_root_agent()
                             || turn_context.session_source.get_agent_path().is_some())
             })

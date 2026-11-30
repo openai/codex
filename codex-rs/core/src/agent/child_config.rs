@@ -26,7 +26,7 @@ pub(crate) fn model_supports_multi_agent_backend(
     model: &ModelPreset,
     multi_agent_version: MultiAgentVersion,
 ) -> bool {
-    multi_agent_version != MultiAgentVersion::V2
+    !multi_agent_version.uses_v2_runtime()
         || model.multi_agent_version != Some(MultiAgentVersion::Disabled)
 }
 
@@ -193,7 +193,7 @@ fn build_agent_shared_config(turn: &TurnContext) -> Result<Config, String> {
 }
 
 pub(crate) fn inherited_developer_instructions(turn: &TurnContext) -> Option<String> {
-    if turn.multi_agent_version == MultiAgentVersion::V2
+    if turn.multi_agent_version.uses_v2_runtime()
         && let Some(instructions) = &turn.config.multi_agent_v2.subagent_developer_instructions
     {
         return Some(instructions.clone());

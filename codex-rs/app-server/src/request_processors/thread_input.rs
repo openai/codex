@@ -13,7 +13,7 @@ pub(super) fn can_accept_direct_input(
     multi_agent_version: Option<MultiAgentVersion>,
     session_source: &SessionSource,
 ) -> bool {
-    multi_agent_version != Some(MultiAgentVersion::V2)
+    !multi_agent_version.is_some_and(MultiAgentVersion::uses_v2_runtime)
         || !matches!(
             session_source,
             SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })

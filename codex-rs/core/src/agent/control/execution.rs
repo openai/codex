@@ -83,8 +83,7 @@ fn is_execution_limited(
     multi_agent_version: MultiAgentVersion,
     session_source: &SessionSource,
 ) -> bool {
-    multi_agent_version == MultiAgentVersion::V2
-        && matches!(session_source, SessionSource::SubAgent(_))
+    multi_agent_version.uses_v2_runtime() && matches!(session_source, SessionSource::SubAgent(_))
 }
 
 #[cfg(test)]

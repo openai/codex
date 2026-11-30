@@ -129,7 +129,9 @@ pub(super) async fn stop_tree_member(session: &Arc<Session>) -> bool {
     if let Some(root) = runtime.suspension_root()
         && session.live_thread().is_some()
         && (root == session.thread_id
-            || session.multi_agent_version() == Some(MultiAgentVersion::V2)
+            || session
+                .multi_agent_version()
+                .is_some_and(MultiAgentVersion::uses_v2_runtime)
                 && session
                     .state
                     .lock()

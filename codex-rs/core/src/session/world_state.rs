@@ -87,7 +87,7 @@ impl Session {
         turn_context: &TurnContext,
     ) -> Option<&Arc<dyn AgentSessionReader>> {
         if turn_context.config.include_environment_context
-            && turn_context.multi_agent_version == MultiAgentVersion::V2
+            && turn_context.multi_agent_version.uses_v2_runtime()
             && let AgentRuntimeServices::Host(services) = &self.agent_runtime
         {
             services.session_reader.as_ref()
