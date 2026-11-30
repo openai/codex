@@ -119,6 +119,7 @@ pub(super) enum IdleReconnect {
     Offered(Arc<str>),
     Opening(Arc<str>),
     Connected(Arc<str>),
+    CaughtUp(Arc<str>),
 }
 
 #[derive(Clone)]
@@ -237,7 +238,7 @@ impl CloudClient {
             }
             if let AppServerEvent::ThreadStreamReconnected(id) = &event
                 && !self.handle.reconnect.send_if_modified(|state| {
-                    if matches!(state, IdleReconnect::Connected(root) if root.as_ref() == id) {
+                    if matches!(state, IdleReconnect::Connected(root) | IdleReconnect::CaughtUp(root) if root.as_ref() == id) {
                         *state = IdleReconnect::Inactive;
                         return true;
                     }

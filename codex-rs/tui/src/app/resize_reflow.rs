@@ -115,6 +115,14 @@ impl App {
             return;
         }
         let display = self.display_lines_for_history_insert(cell, width);
+        self.insert_rendered_history_lines(tui, display);
+    }
+
+    pub(super) fn insert_rendered_history_lines(
+        &mut self,
+        tui: &mut tui::Tui,
+        display: Vec<HyperlinkLine>,
+    ) {
         if display.is_empty() {
             return;
         }

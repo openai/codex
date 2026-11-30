@@ -433,6 +433,7 @@ async fn restore_thread_input_state_restores_pending_steers_without_downgrading_
             queued_user_messages,
             queued_user_message_history_records: VecDeque::new(),
             recovered_queue: false,
+            recovered_answers: false,
             reconnect_pending: false,
             user_turn_pending_start: false,
             pending_user_message_client_id: None,
@@ -1052,6 +1053,46 @@ async fn manual_interrupt_restores_pending_steers_before_queued_messages() {
         chat.bottom_pane.composer_text(),
         "pending steer
 queued draft"
+    );
+    assert_no_submit_op(&mut op_rx);
+}
+
+#[tokio::test]
+async fn live_interruption_during_reconnect_leaves_outage_queue_intact() {
+    let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.thread_id = Some(ThreadId::new());
+    handle_turn_started(&mut chat, "turn-1");
+    chat.input_queue.pending_steers.extend([
+        PendingSteer {
+            admitted_turn_id: Some("turn-1".into()),
+            ..pending_steer("interrupted steer")
+        },
+        PendingSteer {
+            admitted_turn_id: Some("other-turn".into()),
+            ..pending_steer("other steer")
+        },
+    ]);
+    chat.input_queue
+        .queued_user_messages
+        .push_back(UserMessage::from("outage follow-up").into());
+    chat.thread_stream_disconnected = true;
+    chat.apply_external_edit("keep this draft".into());
+    chat.input_queue.submit_pending_steers_after_interrupt = true;
+
+    handle_turn_interrupted(&mut chat, "turn-1");
+
+    insta::assert_snapshot!(chat.bottom_pane.composer_text(), @"
+    interrupted steer
+    keep this draft
+    ");
+    assert_eq!(chat.queued_user_message_texts(), ["outage follow-up"]);
+    assert_eq!(
+        chat.input_queue
+            .pending_steers
+            .iter()
+            .map(|steer| steer.user_message.text.as_str())
+            .collect::<Vec<_>>(),
+        ["other steer"],
     );
     assert_no_submit_op(&mut op_rx);
 }

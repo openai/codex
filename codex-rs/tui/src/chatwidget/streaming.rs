@@ -695,6 +695,7 @@ impl ChatWidget {
             if correcting {
                 self.app_event_tx
                     .send(AppEvent::CorrectFlushedAgentMessage {
+                        preserve_scrollback: self.thread_stream_disconnected,
                         item: key.clone(),
                         cell,
                     });

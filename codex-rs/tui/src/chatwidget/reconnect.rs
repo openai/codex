@@ -156,7 +156,7 @@ impl ChatWidget {
         self.update_task_running_state();
     }
 
-    pub(super) fn reconcile_recovered_messages(&mut self, confirmed_message_ids: &[String]) {
+    pub(crate) fn reconcile_recovered_messages(&mut self, confirmed_message_ids: &[String]) {
         super::user_messages::remove_confirmed_queued_messages(
             &mut self.input_queue.queued_user_messages,
             &mut self.input_queue.queued_user_message_history_records,

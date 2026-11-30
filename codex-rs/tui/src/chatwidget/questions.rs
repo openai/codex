@@ -6,6 +6,12 @@ use crate::bottom_pane::QuestionSubmission;
 use crate::tui::MouseCapture;
 use codex_protocol::items::AsyncUserInputQuestion;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecoveredAnswers {
+    PruneSettled,
+    ReviewUnresolved,
+}
+
 impl ChatWidget {
     pub(crate) fn mouse_capture(&self, owned_screen: bool) -> MouseCapture {
         if owned_screen
@@ -40,7 +46,7 @@ impl ChatWidget {
             || self.has_queued_question_answer()
     }
 
-    fn has_queued_question_answer(&self) -> bool {
+    pub(super) fn has_queued_question_answer(&self) -> bool {
         self.input_queue
             .queued_user_messages
             .iter()
@@ -49,6 +55,93 @@ impl ChatWidget {
                 .input_queue
                 .rejected_steer_sources
                 .contains(&UserMessageSource::QuestionAnswer)
+    }
+
+    pub(crate) fn prepare_automatic_question_recovery(&mut self, turns: &[Turn]) {
+        let confirmed: Vec<_> = turns
+            .iter()
+            .flat_map(Turn::item_payloads)
+            .filter_map(|item| match item {
+                ThreadItemPayload::UserMessage { content, .. } => {
+                    crate::async_question_reply::parse_input(content)
+                }
+                _ => None,
+            })
+            .flatten()
+            .map(|answer| answer.question_item_id)
+            .collect();
+        if turns.iter().any(|turn| {
+            Some(turn.id.as_str()) == self.last_turn_id()
+                && turn.status != codex_app_server_protocol::TurnStatus::InProgress
+        }) && let Some(drafts) = self.take_question_drafts()
+        {
+            self.bottom_pane.append_question_drafts(&drafts);
+        }
+        self.bottom_pane
+            .question_editor()
+            .resolve_answers(&confirmed);
+        self.prune_recovered_answers();
+    }
+
+    pub(super) fn prune_recovered_answers(&mut self) {
+        self.reconcile_recovered_answers(RecoveredAnswers::PruneSettled);
+    }
+
+    pub(crate) fn review_recovered_question_answers(&mut self) {
+        if self.input_queue.recovered_answers {
+            self.reconcile_recovered_answers(RecoveredAnswers::ReviewUnresolved);
+        }
+    }
+
+    fn reconcile_recovered_answers(&mut self, disposition: RecoveredAnswers) {
+        let questions = self.bottom_pane.question_editor();
+        let settled = |message: &UserMessage| {
+            crate::async_question_reply::parse(&message.text).is_some_and(|answers| {
+                answers
+                    .iter()
+                    .all(|answer| questions.is_answered(&answer.question_item_id))
+            })
+        };
+        let mut drafts = Vec::new();
+        let review = disposition == RecoveredAnswers::ReviewUnresolved;
+        let queue = &mut self.input_queue;
+        for index in (0..queue.queued_user_messages.len()).rev() {
+            let row = &queue.queued_user_messages[index];
+            if row.source != UserMessageSource::QuestionAnswer
+                || row.delivery != MessageDelivery::Unsent
+            {
+                continue;
+            }
+            let answered = settled(row);
+            if (answered || review)
+                && let Some(message) = queue.queued_user_messages.remove(index)
+            {
+                let history = queue.queued_user_message_history_records.remove(index);
+                if !answered {
+                    drafts.push(user_message_preview_text(&message, history.as_ref()));
+                }
+            }
+        }
+        for index in (0..queue.rejected_steers_queue.len()).rev() {
+            if queue.rejected_steer_sources.get(index) != Some(&UserMessageSource::QuestionAnswer) {
+                continue;
+            }
+            let answered = settled(&queue.rejected_steers_queue[index]);
+            if (answered || review)
+                && let Some(message) = queue.rejected_steers_queue.remove(index)
+            {
+                let history = queue.rejected_steer_history_records.remove(index);
+                queue.rejected_steer_sources.remove(index);
+                if !answered {
+                    drafts.push(user_message_preview_text(&message, history.as_ref()));
+                }
+            }
+        }
+        // Preserve queue order in the draft, with previously rejected steers first.
+        drafts.reverse();
+        self.bottom_pane.append_question_drafts(&drafts);
+        self.input_queue.recovered_answers = self.has_queued_question_answer();
+        self.refresh_pending_input_preview();
     }
 
     pub(super) fn add_async_questions(
@@ -168,6 +261,7 @@ impl ChatWidget {
                 }
                 let main = self.bottom_pane.composer_draft_snapshot();
                 let accepted = if queued
+                    || self.thread_stream_disconnected
                     || self.input_queue.submissions_paused()
                     || self.is_plan_streaming_in_tui()
                     || self.input_queue.user_turn_pending_start
@@ -190,6 +284,7 @@ impl ChatWidget {
                     .0
                 };
                 if accepted {
+                    self.input_queue.recovered_answers |= self.thread_stream_disconnected;
                     if let Some(questions) = &mut self.bottom_pane.questions {
                         questions.accept_answer();
                     }

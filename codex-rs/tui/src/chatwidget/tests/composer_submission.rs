@@ -2313,6 +2313,7 @@ async fn restore_thread_input_state_applies_running_state_policy() {
         queued_user_messages: VecDeque::from([UserMessage::from("already queued").into()]),
         queued_user_message_history_records: VecDeque::from([queued_history.clone()]),
         recovered_queue: false,
+        recovered_answers: false,
         reconnect_pending: false,
         user_turn_pending_start: true,
         pending_user_message_client_id: None,
@@ -3057,6 +3058,28 @@ async fn image_submission_is_portable_for_new_turns_and_steers() {
             if omit_media {
                 receipt.retain(|item| !matches!(item, UserInput::Image { .. }));
             }
+            chat.replay_idle_recovery(
+                vec![Turn {
+                    id: "turn".into(),
+                    root_turn_id: None,
+                    items_view: codex_app_server_protocol::TurnItemsView::Full,
+                    items: vec![codex_app_server_protocol::ThreadItem::untimed(
+                        ThreadItemPayload::UserMessage {
+                            id: "recovered-user".into(),
+                            client_id: echo_client_id.then(|| client_user_message_id.clone()),
+                            content: receipt.clone(),
+                        },
+                    )],
+                    status: TurnStatus::Completed,
+                    error: None,
+                    started_at: None,
+                    completed_at: None,
+                    duration_ms: None,
+                }],
+                Some("turn"),
+                &Default::default(),
+                &Default::default(),
+            );
             for _ in 0..2 {
                 chat.on_committed_user_message(
                     &receipt,

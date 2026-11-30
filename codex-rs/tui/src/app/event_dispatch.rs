@@ -1296,7 +1296,7 @@ impl App {
                 self.chat_widget.note_stream_consolidation_completed();
                 self.insert_pending_usage_output_after_stream_shutdown(tui);
             }
-            AppEvent::CorrectFlushedAgentMessage { item, cell } => {
+            AppEvent::CorrectFlushedAgentMessage { item, cell, preserve_scrollback } => {
                 let belongs_to_item = |cell: &Arc<dyn HistoryCell>| {
                     cell.as_any().downcast_ref::<history_cell::AgentMarkdownCell>().is_some_and(|cell| cell.interrupted_item.as_ref() == Some(&item))
                         || cell.as_any().downcast_ref::<history_cell::PendingAgentMessageCell>().is_some_and(|cell| cell.0 == item)
@@ -1313,10 +1313,28 @@ impl App {
                             overlay.replace_cells(self.transcript_cells.clone());
                         }
                     }
+                    // Replaying native scrollback would erase shell output from before Codex started.
+                    let passive = preserve_scrollback && !tui.is_owned_screen();
                     if hidden {
-                        self.finish_required_stream_reflow(tui)?;
+                        if !passive {
+                            self.finish_required_stream_reflow(tui)?;
+                        }
                     } else {
-                        self.replace_agent_message(tui, index..index + 1, /*fragments*/ 1, cell, crate::app_event::ConsolidationScrollbackReflow::Required)?;
+                        use crate::app_event::ConsolidationScrollbackReflow;
+                        let old = &self.transcript_cells[index];
+                        if passive && !self.native_history.contains(old) {
+                            let width = self.chat_widget.history_wrap_width(tui.terminal.last_known_screen_size.width);
+                            let mode = self.chat_widget.history_render_mode();
+                            let before = old.scrollback_lines(width, mode);
+                            let after = cell.scrollback_lines(width, mode);
+                            if let Some(tail) = after.strip_prefix(before.as_slice()) {
+                                self.insert_rendered_history_lines(tui, tail.to_vec());
+                            } else {
+                                self.insert_history_cell_lines(tui, &cell, width);
+                            }
+                        }
+                        let reflow = if passive { ConsolidationScrollbackReflow::IfResizeReflowRan } else { ConsolidationScrollbackReflow::Required };
+                        self.replace_agent_message(tui, index..index + 1, /*fragments*/ 1, cell, reflow)?;
                     }
                     let previous = self.transcript_cells.iter().rev().find(|cell| {
                         (cell.as_any().is::<history_cell::AgentMarkdownCell>() && !cell.raw_lines().is_empty())

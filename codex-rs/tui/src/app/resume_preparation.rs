@@ -81,11 +81,22 @@ pub(super) type CloudResumeOutcome = Result<(
     Box<(
         AppServerStartedThread,
         crate::app_server_session::AttachmentMetadata,
+        std::collections::HashSet<String>,
     )>,
     Option<CloudRecoveryRelease>,
 )>;
 
 impl App {
+    fn interrupted_replies(&self) -> impl Iterator<Item = ((&str, &str), &str)> {
+        self.transcript_cells.iter().filter_map(|cell| {
+            let agent = cell
+                .as_any()
+                .downcast_ref::<history_cell::AgentMarkdownCell>()?;
+            let (turn, id) = agent.interrupted_item.as_ref()?;
+            Some(((turn.as_str(), id.as_str()), cell.copy_source()?))
+        })
+    }
+
     pub(super) fn start_cloud_resume(&mut self, app_server: &AppServerSession) {
         let backend_id = app_server.backend_id();
         let Some(thread_id) = self.current_displayed_thread_id() else {
@@ -103,9 +114,11 @@ impl App {
         if self.chat_widget.is_user_turn_pending_or_running() {
             return;
         }
-        if self.chat_widget.needs_question_answer_history() {
-            return;
-        }
+        let partials = self
+            .interrupted_replies()
+            .map(|((_, id), _)| (id.to_owned(), None))
+            .collect::<HashMap<_, _>>();
+        let require_history = self.chat_widget.needs_question_answer_history();
         let mut view = app_server.attachment_view(thread_id);
         let config = self.config.clone();
         let local_settings = self.local_settings.clone();
@@ -117,7 +130,7 @@ impl App {
             _input_hold: self.chat_widget.pause_input_for_resume_handoff(),
             phase: ResumePhase::Preparing,
             task: AbortOnDropHandle::new(tokio::spawn(async move {
-                let (session, latest, terminal, anchor, evidence) = {
+                let (session, latest, terminal, seen, anchor, evidence) = {
                     let store = tokio::time::timeout(CLOUD_REQUEST_TIMEOUT, store.lock())
                         .await
                         .map_err(|_| CloudHistoryCheck::LockTimedOut)?;
@@ -126,6 +139,7 @@ impl App {
                             (
                                 item.id(),
                                 Some(item),
+                                true,
                                 item.completed_at_ms.is_some()
                                     || (item.started_at_ms.is_none()
                                         && turn.status == TurnStatus::Completed),
@@ -137,25 +151,38 @@ impl App {
                             return None;
                         };
                         match event.as_ref() {
-                            ServerNotification::ItemStarted(n) => {
-                                Some((n.item.id(), Some(&n.item), false))
-                            }
+                            ServerNotification::ItemStarted(n) => Some((
+                                n.item.id(),
+                                Some(&n.item),
+                                !matches!(&n.item.payload, ThreadItemPayload::UserMessage { .. }),
+                                false,
+                            )),
                             ServerNotification::ItemCompleted(n) => {
-                                Some((n.item.id(), Some(&n.item), true))
+                                Some((n.item.id(), Some(&n.item), true, true))
                             }
                             ServerNotification::AgentMessageDelta(n) => {
-                                Some((n.item_id.as_str(), None, false))
+                                Some((n.item_id.as_str(), None, true, false))
                             }
                             _ => None,
                         }
                     });
                     let mut order = HashMap::new();
-                    let mut evidence = HashMap::new();
+                    let mut seen = std::collections::HashSet::new();
+                    let mut evidence = partials;
                     let mut anchor = None;
-                    for (id, item, finished) in saved.chain(live) {
+                    for (id, item, rendered, finished) in saved.chain(live) {
+                        if rendered {
+                            seen.insert(id.to_owned());
+                        }
                         let next = order.len();
                         let rank = *order.entry(id.to_owned()).or_insert(next);
-                        let Some(item) = item else { continue };
+                        let Some(item) = item else {
+                            // The cell insertion may still be queued behind the disconnect.
+                            if store.active_turn_id.is_none() {
+                                evidence.entry(id.to_owned()).or_insert(None);
+                            }
+                            continue;
+                        };
                         let reply = matches!(&item.payload, ThreadItemPayload::AgentMessage { .. });
                         if reply || rank == next {
                             anchor = anchor.max(Some((reply, rank, id)));
@@ -175,6 +202,7 @@ impl App {
                             .ok_or_else(|| color_eyre::eyre::eyre!(REOPEN_CLOUD_THREAD))?,
                         store.latest_turn_id.clone(),
                         store.active_turn_id.is_none(),
+                        seen,
                         anchor.map(|(_, _, id)| id.to_owned()),
                         evidence,
                     )
@@ -182,7 +210,7 @@ impl App {
                 let (response, release) = handle
                     .resume_disconnected_thread(
                         thread_id.to_string(),
-                        /*require_history*/ false,
+                        require_history,
                         CLOUD_REQUEST_TIMEOUT,
                     )
                     .await?;
@@ -258,7 +286,7 @@ impl App {
                         turns: thread.turns,
                         task_tools_available: view.task_tools_available(thread_id),
                     };
-                    let resume = (started, view.take_attachment_metadata(thread_id));
+                    let resume = (started, view.take_attachment_metadata(thread_id), seen);
                     return Ok((Box::new(resume), Some(release)));
                 }
                 Err(CloudHistoryCheck::Unavailable.into())
@@ -349,9 +377,59 @@ impl App {
             }
             return Ok(AppRunControl::Continue);
         }
-        let (thread, metadata) = result?;
+        let (mut thread, metadata, seen) = result?;
+        self.chat_widget.awaiting_cloud_turn = false;
         app_server
             .install_attachment_metadata(thread_id, metadata, /*observed_receipt*/ false);
+        if !self.chat_widget.is_user_turn_pending_or_running() {
+            // A flushed reply can outlive its deltas. Preserve a longer visible
+            // prefix in the store, or replay a longer final to correct its cell.
+            let partials: HashMap<_, _> = self.interrupted_replies().collect();
+            let mut corrected = std::collections::HashSet::new();
+            for turn in &mut thread.turns {
+                for item in &mut turn.items {
+                    if let ThreadItemPayload::AgentMessage { id, text, .. } = &mut item.payload
+                        && let Some(&prior) = partials.get(&(turn.id.as_str(), id.as_str()))
+                    {
+                        if item.completed_at_ms.is_none() && prior.starts_with(text.as_str()) {
+                            *text = prior.to_owned();
+                        } else if text.as_str() != prior
+                            && (item.completed_at_ms.is_some()
+                                || (item.started_at_ms.is_none()
+                                    && turn.status != TurnStatus::InProgress))
+                        {
+                            corrected.insert(id.clone());
+                        }
+                    }
+                }
+            }
+            let channel = self.ensure_thread_channel(thread_id);
+            channel.mark_live();
+            channel.recovered_cloud_history = true;
+            channel.history_may_be_incomplete = false;
+            let (latest, turns) = {
+                let mut store = channel.store.lock().await;
+                let latest = store.latest_turn_id.clone();
+                store.set_turns(thread.turns);
+                store.rebase_buffer_after_session_refresh();
+                (latest, store.snapshot().turns)
+            };
+            self.chat_widget
+                .set_task_mentions_enabled(thread.task_tools_available);
+            if thread.blocks_direct_input {
+                self.chat_widget.set_parent_owned_thread();
+            }
+            self.chat_widget.reconcile_recovered_messages(
+                &super::thread_events::confirmed_user_message_ids(&turns, std::iter::empty()),
+            );
+            self.chat_widget.prepare_automatic_question_recovery(&turns);
+            self.chat_widget
+                .replay_idle_recovery(turns, latest.as_deref(), &seen, &corrected);
+            // ThreadStreamReconnected follows the held events and opens the input gate.
+            return Ok(AppRunControl::Continue);
+        }
+        self.chat_widget
+            .prepare_automatic_question_recovery(&thread.turns);
         let accepted_model = self.chat_widget.cloud_picker_selection.clone();
         let service_tier = self.chat_widget.configured_service_tier();
         let control = self

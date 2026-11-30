@@ -152,6 +152,17 @@ impl AsyncQuestions {
         }
     }
 
+    pub(crate) fn is_answered(&self, id: &str) -> bool {
+        !id.is_empty()
+            && (self.state.answered_ids.contains(id)
+                || serde_json::from_str::<(String, String, usize)>(id).is_ok_and(
+                    |(tool, source, _)| {
+                        tool == "request_user_input_async"
+                            && self.state.answered_ids.contains(&source)
+                    },
+                ))
+    }
+
     /// Return whether resolving these answers changed the expanded question's input target.
     pub(crate) fn resolve_answers(&mut self, question_ids: &[String]) -> bool {
         // History can arrive before live questions or before restoring local drafts.

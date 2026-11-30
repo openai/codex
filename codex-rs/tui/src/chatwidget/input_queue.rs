@@ -57,6 +57,7 @@ pub(super) struct InputQueueState {
     pub(super) rate_limit_recovery_pending: bool,
     /// Pause for user recovery (for example an image or permission failure), independent of delivery.
     pub(super) recovered_queue: bool,
+    pub(super) recovered_answers: bool,
 }
 
 impl InputQueueState {
@@ -87,6 +88,7 @@ impl InputQueueState {
     pub(super) fn clear(&mut self) {
         self.startup_submission = None;
         self.recovered_queue = false;
+        self.recovered_answers = false;
         self.queued_user_messages.clear();
         self.queued_user_message_history_records.clear();
         self.user_turn_pending_start = false;

@@ -48,7 +48,7 @@ fn voice_snapshot_directory_keeps_header_width_for_windows_paths() {
     );
 }
 
-fn test_agent_message(id: &str, text: &str) -> ThreadItemPayload {
+pub(super) fn test_agent_message(id: &str, text: &str) -> ThreadItemPayload {
     ThreadItemPayload::AgentMessage {
         moderation: None,
         id: id.into(),
@@ -60,7 +60,7 @@ fn test_agent_message(id: &str, text: &str) -> ThreadItemPayload {
     }
 }
 
-fn test_user_message(id: &str, text: &str) -> ThreadItemPayload {
+pub(super) fn test_user_message(id: &str, text: &str) -> ThreadItemPayload {
     ThreadItemPayload::UserMessage {
         id: id.into(),
         client_id: None,

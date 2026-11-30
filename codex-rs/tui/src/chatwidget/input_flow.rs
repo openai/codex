@@ -251,12 +251,14 @@ impl ChatWidget {
     /// If idle and there are queued inputs, submit exactly one to start the next turn.
     pub(crate) fn maybe_send_next_queued_input(&mut self) -> bool {
         if self.thread_stream_disconnected
+            || self.awaiting_cloud_turn
             || !self.is_session_configured()
             || self.fork_in_progress
             || self.has_misalignment_policy_violation()
             || self.input_queue.submissions_paused()
             || self.input_queue.rate_limit_recovery_pending
             || self.input_queue.recovered_queue
+            || self.input_queue.recovered_answers
             || self.input_queue.has_unconfirmed_messages()
         {
             return false;
@@ -377,6 +379,9 @@ impl ChatWidget {
 
     /// Rebuild and update the bottom-pane pending-input preview.
     pub(super) fn refresh_pending_input_preview(&mut self) {
+        if self.input_queue.recovered_answers && !self.has_queued_question_answer() {
+            self.input_queue.recovered_answers = false;
+        }
         let has_queued = self.has_queued_follow_up_messages();
         if let Some(questions) = &mut self.bottom_pane.questions {
             questions.has_queued_messages = has_queued;

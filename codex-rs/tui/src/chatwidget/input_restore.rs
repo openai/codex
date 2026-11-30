@@ -459,7 +459,7 @@ impl ChatWidget {
             return;
         }
         if self.interrupted_turn_notice_mode != InterruptedTurnNoticeMode::Suppress {
-            if send_pending_steers_immediately {
+            if send_pending_steers_immediately && !self.thread_stream_disconnected {
                 self.add_to_history(history_cell::new_info_event(
                     "Model interrupted to submit steer instructions.".to_owned(),
                     /*hint*/ None,
@@ -481,7 +481,25 @@ impl ChatWidget {
         // The server has already discarded pending input by the time the
         // interrupted turn reaches the UI, so any unacknowledged steers still
         // tracked here must be restored locally instead of waiting for a later commit.
-        if send_pending_steers_immediately {
+        if self.thread_stream_disconnected && self.thread_usage.replaying_turn_completion {
+            // Input queued during the outage belongs to the next turn.
+            return;
+        }
+        if self.thread_stream_disconnected {
+            // A live interruption in the catch-up stream only settles steers for its
+            // turn. Leave outage-queued follow-ups for the reconnect marker.
+            if !self.input_queue.pending_steers.is_empty() {
+                let interrupted = self
+                    .input_queue
+                    .pending_steers
+                    .drain(..)
+                    .map(|steer| {
+                        user_message_for_restore(steer.user_message, &steer.history_record)
+                    })
+                    .collect();
+                self.restore_user_message_to_composer(merge_user_messages(interrupted));
+            }
+        } else if send_pending_steers_immediately {
             let resume_handoff = self.input_queue.resume_handoff.strong_count() > 0;
             let pending_steers = self
                 .input_queue
@@ -765,6 +783,7 @@ impl ChatWidget {
                 .queued_user_message_history_records
                 .clone(),
             recovered_queue: self.input_queue.recovered_queue,
+            recovered_answers: self.input_queue.recovered_answers,
             reconnect_pending: false,
             user_turn_pending_start: self.input_queue.user_turn_pending_start,
             pending_user_message_client_id: self.input_queue.pending_user_message_client_id.clone(),
@@ -826,6 +845,7 @@ impl ChatWidget {
                 ]));
             }
             self.input_queue.recovered_queue = input_state.recovered_queue;
+            self.input_queue.recovered_answers = input_state.recovered_answers;
             self.current_collaboration_mode = input_state.current_collaboration_mode;
             self.active_collaboration_mask = input_state.active_collaboration_mask;
             self.config.plan_mode_reasoning_effort = input_state.plan_mode_reasoning_effort;

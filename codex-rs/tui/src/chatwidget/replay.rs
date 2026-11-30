@@ -134,6 +134,46 @@ impl ChatWidget {
         self.flush_active_cell();
     }
 
+    pub(crate) fn replay_idle_recovery(
+        &mut self,
+        mut turns: Vec<Turn>,
+        latest: Option<&str>,
+        seen: &std::collections::HashSet<String>,
+        corrected: &std::collections::HashSet<String>,
+    ) {
+        // The store snapshot already filters private items. Replay new items and corrections
+        // without repeating the completion (or interruption) of a turn the user already saw.
+        if let Some(last) = turns.iter().position(|t| Some(t.id.as_str()) == latest) {
+            for (index, turn) in turns.drain(..=last).enumerate() {
+                for entry in turn.items {
+                    if corrected.contains(entry.id())
+                        || (index == last && !seen.contains(entry.id()))
+                    {
+                        self.transcript.recording_finished_cloud_text =
+                            entry.completed_at_ms.is_some() || entry.started_at_ms.is_none();
+                        if matches!(&entry.payload, ThreadItemPayload::UserMessage { .. }) {
+                            // A started user item was not rendered. Use receipt reconciliation
+                            // so an optimistic local submission still appears only once.
+                            self.handle_thread_item(
+                                entry.payload,
+                                turn.id.clone(),
+                                ThreadItemRenderSource::Live,
+                            );
+                        } else {
+                            self.replay_thread_item(
+                                entry.payload,
+                                turn.id.clone(),
+                                ReplayKind::ThreadSnapshot,
+                            );
+                        }
+                        self.transcript.recording_finished_cloud_text = false;
+                    }
+                }
+            }
+        }
+        self.replay_thread_turns(turns, ReplayKind::ThreadSnapshot);
+    }
+
     pub(crate) fn replay_backend_thread_turns(
         &mut self,
         turns: Vec<Turn>,
@@ -223,6 +263,17 @@ impl ChatWidget {
                     && matches!(item, ThreadItemPayload::UserMessage { .. })
                 {
                     continue;
+                }
+                if self.thread_stream_disconnected
+                    && (entry.completed_at_ms.is_some() || entry.started_at_ms.is_none())
+                    && status == TurnStatus::InProgress
+                    && let ThreadItemPayload::AgentMessage {
+                        id,
+                        questions: Some(questions),
+                        ..
+                    } = &item
+                {
+                    self.bottom_pane.push_async_questions(id, questions);
                 }
                 if trailing_reasoning_id.as_deref() == Some(item.id())
                     && let ThreadItemPayload::Reasoning {
@@ -338,6 +389,7 @@ impl ChatWidget {
             ThreadItemPayload::UserMessage {
                 content, client_id, ..
             } => {
+                let held = !from_replay && self.input_queue.recovered_answers;
                 if let Some(replies) = crate::async_question_reply::parse_input(&content) {
                     let ids = replies
                         .into_iter()
@@ -345,6 +397,9 @@ impl ChatWidget {
                         .collect::<Vec<_>>();
                     let displayed_answer_changed =
                         self.bottom_pane.question_editor().resolve_answers(&ids);
+                    if held {
+                        self.prune_recovered_answers();
+                    }
                     if displayed_answer_changed && !self.bottom_pane.has_active_view() {
                         self.bottom_pane.key_chord_reset_requested = true;
                     }
@@ -357,6 +412,9 @@ impl ChatWidget {
                     from_replay,
                     &turn_id,
                 );
+                if held && !self.input_queue.recovered_answers {
+                    self.maybe_send_next_queued_input();
+                }
             }
             ThreadItemPayload::AgentMessage {
                 id,

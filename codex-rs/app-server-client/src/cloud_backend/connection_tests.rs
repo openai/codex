@@ -233,13 +233,7 @@ async fn failed_archive_loaded_list_tracks_attachment_not_cached_metadata() -> R
     let AppServerEvent::ThreadStreamDisconnected(error) = notifications.try_recv()? else {
         panic!("expected the existing stream-loss recovery notification");
     };
-    assert_eq!(
-        *error,
-        cloud_error(
-            "t",
-            "Cloud stream ended. Reopen the conversation to reconnect."
-        )
-    );
+    assert_eq!((error.thread_id.as_str(), error.will_retry), ("t", true));
     assert!(notifications.try_recv().is_err());
     let login = idle::Login {
         storage,
@@ -261,9 +255,11 @@ async fn failed_archive_loaded_list_tracks_attachment_not_cached_metadata() -> R
         Box::pin(async move {
             let idle: &[u8] = b"\x1a\x09\x12\x07\x0a\x02\x12\x00\x12\x01t";
             Some(idle::Opened {
-                stream: stream::iter([Ok(cloud::Event::Notification(idle.into()))])
-                    .chain(stream::pending())
-                    .boxed(),
+                stream: stream::iter(
+                    (0..12).map(move |_| Ok(cloud::Event::Notification(idle.into()))),
+                )
+                .chain(stream::pending())
+                .boxed(),
                 first: Some(cloud::Event::ServerRequest(Default::default())),
                 ack,
             })
@@ -280,7 +276,18 @@ async fn failed_archive_loaded_list_tracks_attachment_not_cached_metadata() -> R
         *notification,
         protocol::ServerNotification::Warning(_)
     ));
-    replies.next_event(&output).await;
+    while replies.catching_up {
+        replies.next_event(&output).await;
+    }
+    for _ in 0..12 {
+        assert!(matches!(
+            notifications.try_recv()?,
+            AppServerEvent::CloudInventoryChanged(Some(_))
+        ));
+    }
+    assert!(
+        matches!(notifications.try_recv()?,AppServerEvent::ThreadStreamReconnected(id) if id=="t")
+    );
     assert_eq!(replies.thread_status("t"), Some(&cloud::ThreadStatus::Idle));
     // Installation must not erase a warning already emitted by the refreshed history.
     let (commands, receiver) = mpsc::channel(1);
@@ -926,11 +933,8 @@ async fn successful_reopen_supersedes_only_earlier_losses_for_that_thread() -> R
             panic!("expected a thread stream disconnect");
         };
         assert_eq!(
-            *error,
-            cloud_error(
-                expected,
-                "Cloud stream ended. Reopen the conversation to reconnect."
-            )
+            (error.thread_id.as_str(), error.will_retry),
+            (expected, true)
         );
     }
     assert!(client.next_event().await.is_none());
@@ -993,6 +997,25 @@ async fn accepted_idle_reconnect_reports_changed_login() -> Result<()> {
             "Your cloud sign-in changed or expired. Sign in again to access this conversation."
         )
     );
+
+    Arc::make_mut(&mut replies.idle.as_mut().unwrap().login).mode =
+        codex_protocol::auth::AuthMode::PersonalAccessToken;
+    replies.active = Some(Attachment {
+        thread_id: "t".into(),
+        stream: stream::empty().boxed(),
+    });
+    replies.forward_next(&output).await;
+    let Some(AppServerEvent::ThreadStreamDisconnected(error)) = client.next_event().await else {
+        panic!("expected the PAT stream loss");
+    };
+    assert_eq!(
+        *error,
+        cloud_error(
+            "t",
+            "Cloud stream ended. Reopen the conversation to reconnect."
+        )
+    );
+    assert!(!handle.reconnect_idle_thread("t"));
     Ok(())
 }
 

@@ -1734,7 +1734,7 @@ impl App {
         .await
     }
 
-    async fn drain_outgoing_thread_events(&mut self, reattached: Option<ThreadId>) {
+    pub(super) async fn drain_outgoing_thread_events(&mut self, reattached: Option<ThreadId>) {
         while let Some(receiver) = self.active_thread_rx_mut()
             && let Ok(event) = receiver.try_recv()
         {
@@ -2211,6 +2211,9 @@ impl App {
                 let channel = self.ensure_thread_channel(resumed_thread_id);
                 channel.history_may_be_incomplete = false;
                 channel.recovered_cloud_history = origin == ResumeOrigin::CloudRecovery;
+                if origin == ResumeOrigin::CloudRecovery {
+                    self.chat_widget.thread_stream_disconnected = true;
+                }
                 self.remember_attached_host_project(app_server);
                 if !read_only && self.scrollback_side_chats_enabled() {
                     self.refresh_saved_chats(app_server, resumed_thread_id);

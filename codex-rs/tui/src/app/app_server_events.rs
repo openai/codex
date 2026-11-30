@@ -71,7 +71,30 @@ impl App {
     ) {
         match event {
             AppServerEvent::CloudInventoryChanged(lifecycle) => {
-                self.invalidate_cloud_inventory(app_server_client, lifecycle.as_deref())
+                self.invalidate_cloud_inventory(app_server_client, lifecycle.as_deref());
+                if let Some(ServerNotification::ThreadStatusChanged(status)) = lifecycle.as_deref()
+                    && let Ok(id) = ThreadId::from_string(&status.thread_id)
+                    && self.chat_widget.thread_id() == Some(id)
+                    && self.current_displayed_thread_id() == Some(id)
+                    && self.thread_event_channels.get(&id).is_some_and(|c| {
+                        c.recovered_cloud_history
+                            && c.backend_id
+                                .or_else(|| self.backend_registry.owner(id))
+                                .is_none_or(|owner| owner == app_server_client.backend_id())
+                    })
+                {
+                    if self.chat_widget.thread_stream_disconnected
+                        && matches!(status.status, ThreadStatus::Active { .. })
+                    {
+                        self.drain_outgoing_thread_events(/*reattached*/ None).await;
+                        self.chat_widget.awaiting_cloud_turn = true;
+                    } else if matches!(status.status, ThreadStatus::Idle)
+                        && std::mem::take(&mut self.chat_widget.awaiting_cloud_turn)
+                    {
+                        self.drain_outgoing_thread_events(/*reattached*/ None).await;
+                        self.chat_widget.maybe_send_next_queued_input();
+                    }
+                }
             }
             AppServerEvent::Lagged { skipped } => {
                 tracing::warn!(
@@ -140,19 +163,27 @@ impl App {
                     && self.current_displayed_thread_id() == Some(id)
                     && self.chat_widget.thread_id() == Some(id)
                     && self.chat_widget.thread_stream_disconnected
+                    && self.reconnect.cloud_resume.is_none()
                     && let Some(channel) = self.thread_event_channels.get_mut(&id)
                     && channel
                         .backend_id
                         .is_none_or(|owner| owner == app_server_client.backend_id())
                 {
-                    channel.history_may_be_incomplete = true;
+                    if !channel.recovered_cloud_history
+                        && self.chat_widget.needs_question_answer_history()
+                    {
+                        return;
+                    }
+                    channel.history_may_be_incomplete = !channel.recovered_cloud_history;
+                    self.drain_outgoing_thread_events(/*reattached*/ None).await;
+                    self.chat_widget.review_recovered_question_answers();
                     self.chat_widget.thread_stream_disconnected = false;
                     if self.active_turn_id_for_thread(id).await.is_none() {
                         self.chat_widget.maybe_send_next_queued_input();
                     }
                 }
             }
-            AppServerEvent::ThreadStreamDisconnected(error) => {
+            AppServerEvent::ThreadStreamDisconnected(mut error) => {
                 if let Ok(id) = ThreadId::from_string(&error.thread_id)
                     && self.current_displayed_thread_id() == Some(id)
                     && self.chat_widget.thread_id() == Some(id)
@@ -161,15 +192,23 @@ impl App {
                             .backend_id
                             .is_none_or(|owner| owner == app_server_client.backend_id())
                     })
-                    && let AppServerRequestHandle::Cloud(handle) =
-                        app_server_client.request_handle()
+                    && let AppServerRequestHandle::Cloud(_) = app_server_client.request_handle()
                 {
                     self.chat_widget.thread_stream_disconnected = true;
-                    if !self.chat_widget.is_user_turn_pending_or_running()
-                        && handle.reconnect_idle_thread(&error.thread_id)
-                    {
+                    self.drain_outgoing_thread_events(/*reattached*/ None).await;
+                    if error.will_retry && !self.chat_widget.is_user_turn_pending_or_running() {
+                        self.start_cloud_resume(app_server_client);
                         return;
                     }
+                }
+                // Active and startup streams continue through the ordered notification path.
+                if error.will_retry
+                    && matches!(
+                        app_server_client.request_handle(),
+                        AppServerRequestHandle::Cloud(_)
+                    )
+                {
+                    error.will_retry = false;
                 }
                 self.handle_server_notification_event(
                     app_server_client,
