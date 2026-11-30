@@ -1856,9 +1856,17 @@ impl Config {
             && reviewer_provider_id == OPENAI_PROVIDER_ID
     }
 
-    pub(crate) fn multi_agent_version_override(&self) -> Option<MultiAgentVersion> {
+    pub(crate) fn multi_agent_version_override(
+        &self,
+        selected: Option<MultiAgentVersion>,
+    ) -> Option<MultiAgentVersion> {
         if self.features.enabled(Feature::MultiAgentV2) {
-            Some(MultiAgentVersion::V2)
+            // This feature enables the shared runtime. Honor a more specific tool version.
+            Some(
+                selected
+                    .filter(|version| version.uses_v2_runtime())
+                    .unwrap_or(MultiAgentVersion::V2),
+            )
         } else if !self.agents_enabled {
             Some(MultiAgentVersion::Disabled)
         } else {
@@ -1867,20 +1875,21 @@ impl Config {
     }
 
     pub(crate) fn multi_agent_version_from_features(&self) -> MultiAgentVersion {
-        self.multi_agent_version_override().unwrap_or_else(|| {
-            if self.features.enabled(Feature::Collab) {
-                MultiAgentVersion::V1
-            } else {
-                MultiAgentVersion::Disabled
-            }
-        })
+        self.multi_agent_version_override(/*selected*/ None)
+            .unwrap_or_else(|| {
+                if self.features.enabled(Feature::Collab) {
+                    MultiAgentVersion::V1
+                } else {
+                    MultiAgentVersion::Disabled
+                }
+            })
     }
 
     pub(crate) fn multi_agent_version_for_model(
         &self,
         model_multi_agent_version: Option<MultiAgentVersion>,
     ) -> MultiAgentVersion {
-        self.multi_agent_version_override()
+        self.multi_agent_version_override(model_multi_agent_version)
             .or(model_multi_agent_version)
             .unwrap_or_else(|| self.multi_agent_version_from_features())
     }
@@ -1890,7 +1899,7 @@ impl Config {
         multi_agent_version: MultiAgentVersion,
     ) -> Option<usize> {
         match multi_agent_version {
-            MultiAgentVersion::V2 => Some(
+            MultiAgentVersion::V2 | MultiAgentVersion::V3 => Some(
                 self.multi_agent_v2
                     .max_concurrent_threads_per_session
                     .saturating_sub(1),

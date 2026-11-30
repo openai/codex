@@ -1935,7 +1935,7 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
     let codex_home = TempDir::new()?;
     let config = MockResponsesConfig::new(&server.uri());
     let (config, expected_marker_role, thread_source) = match multi_agent_version {
-        MultiAgentVersion::V2 => (
+        MultiAgentVersion::V2 | MultiAgentVersion::V3 => (
             config.enable_feature(Feature::MultiAgentV2),
             "developer",
             Some(ThreadSource::Subagent),

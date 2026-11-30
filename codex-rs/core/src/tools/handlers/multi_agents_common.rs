@@ -101,6 +101,7 @@ pub(crate) fn record_collab_spawn_failure(
         MultiAgentVersion::Disabled => "disabled",
         MultiAgentVersion::V1 => "v1",
         MultiAgentVersion::V2 => "v2",
+        MultiAgentVersion::V3 => "v3",
     };
     telemetry
         .clone()

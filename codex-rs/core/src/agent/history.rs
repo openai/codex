@@ -381,7 +381,7 @@ pub(super) async fn prepare_forked_history(
             .subagent_developer_instructions
             .as_ref(),
     ) {
-        (MultiAgentVersion::V2, override_instructions)
+        (MultiAgentVersion::V2 | MultiAgentVersion::V3, override_instructions)
             if override_instructions.is_some() || session_source.get_agent_role().is_some() =>
         {
             let parent_developer_instructions = match parent_thread
@@ -399,9 +399,8 @@ pub(super) async fn prepare_forked_history(
                 parent_developer_instructions,
             )
         }
-        (MultiAgentVersion::Disabled | MultiAgentVersion::V1, _) | (MultiAgentVersion::V2, _) => {
-            (None, None)
-        }
+        (MultiAgentVersion::Disabled | MultiAgentVersion::V1, _)
+        | (MultiAgentVersion::V2 | MultiAgentVersion::V3, _) => (None, None),
     };
     let parent_history_mode = parent_thread.config_snapshot().await.history_mode;
     // `record_conversation_items` only queues persistence writes asynchronously.

@@ -3,7 +3,6 @@ use super::*;
 use crate::agent::api::AgentTarget;
 use crate::tools::handlers::multi_agents_spec::create_interrupt_agent_tool_v2;
 use codex_otel::SubagentStopAction;
-use codex_protocol::protocol::MultiAgentVersion;
 use codex_tools::ToolSpec;
 
 pub(crate) struct Handler;
@@ -49,7 +48,7 @@ async fn handle_interrupt_agent(
         .interrupt(
             session.thread_id,
             AgentTarget::Id(agent_id),
-            MultiAgentVersion::V2,
+            turn.multi_agent_version,
         )
         .await
         .map_err(|err| collab_v2_agent_error(agent_id, err))?;

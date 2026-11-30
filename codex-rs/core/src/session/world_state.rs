@@ -193,7 +193,7 @@ impl Session {
             && matches!(self.agent_runtime, AgentRuntimeServices::Controller)
         {
             match turn_context.multi_agent_version {
-                MultiAgentVersion::V2 => format_agent_paths(
+                MultiAgentVersion::V2 | MultiAgentVersion::V3 => format_agent_paths(
                     self.services
                         .agent_control
                         .child_agent_paths(self.thread_id)
@@ -532,7 +532,7 @@ impl Session {
                 Some(MULTI_AGENT_V1_NAMESPACE.to_string()),
                 "spawn_agent",
             )),
-            MultiAgentVersion::V2 => turn_context
+            MultiAgentVersion::V2 | MultiAgentVersion::V3 => turn_context
                 .config
                 .multi_agent_v2
                 .expose_spawn_agent_model_overrides
@@ -562,7 +562,7 @@ impl Session {
             .with_namespace(match turn_context.multi_agent_version {
                 MultiAgentVersion::Disabled => None,
                 MultiAgentVersion::V1 => Some(ContentItemNamespace::MultiAgentV1),
-                MultiAgentVersion::V2 => Some(v2_namespace),
+                MultiAgentVersion::V2 | MultiAgentVersion::V3 => Some(v2_namespace),
             }),
         );
         if !crate::guardian::is_basic_session_source(&turn_context.session_source) {

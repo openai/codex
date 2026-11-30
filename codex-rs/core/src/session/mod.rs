@@ -957,9 +957,20 @@ impl Session {
             token_budget::apply_model_defaults(Arc::make_mut(&mut config), &model_info);
         }
         let configured_config = Arc::clone(&config);
-        let multi_agent_version = config.multi_agent_version_override().or_else(|| {
-            resolve_multi_agent_version(&conversation_history, inherited_multi_agent_version)
-        });
+        let inherited =
+            resolve_multi_agent_version(&conversation_history, inherited_multi_agent_version);
+        // The feature selects the shared runtime. A fresh root's first turn selects
+        // its tool version, which may differ from the startup model's preference.
+        let multi_agent_version = if inherited.is_none()
+            && !session_source.is_non_root_agent()
+            && config.features.enabled(Feature::MultiAgentV2)
+        {
+            None
+        } else {
+            config
+                .multi_agent_version_override(inherited.or(model_info.multi_agent_version))
+                .or(inherited)
+        };
         let history_mode = conversation_history.get_history_mode(
             requested_history_mode.unwrap_or_else(|| thread_store.default_history_mode()),
         );

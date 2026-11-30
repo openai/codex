@@ -37,6 +37,7 @@ pub(super) fn record_spawn_success(
         MultiAgentVersion::Disabled => "disabled",
         MultiAgentVersion::V1 => "v1",
         MultiAgentVersion::V2 => "v2",
+        MultiAgentVersion::V3 => "v3",
     };
     let record_phase = |phase, duration| {
         telemetry.record_multi_agent_spawn_phase(

@@ -375,7 +375,7 @@ pub(super) async fn model_catalog_refresh_requests(
     let body = request.body_json();
     let namespace = match multi_agent_version {
         MultiAgentVersion::V1 => MULTI_AGENT_V1_NAMESPACE,
-        MultiAgentVersion::V2 => MULTI_AGENT_V2_NAMESPACE,
+        MultiAgentVersion::V2 | MultiAgentVersion::V3 => MULTI_AGENT_V2_NAMESPACE,
         MultiAgentVersion::Disabled => unreachable!("this scenario requires spawning"),
     };
     let description = spawn_agent_description(&body, namespace)

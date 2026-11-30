@@ -228,6 +228,7 @@ pub(crate) async fn prepare(
         let (exec_policy, exec_policy_source_requirements) =
             thread.session.services.exec_policy.snapshot();
         Ok(PreparedChildContext {
+            multi_agent_version: turn.multi_agent_version,
             originator: turn.originator.clone(),
             base_instructions: thread.session.get_base_instructions().await,
             developer_instructions: inherited_developer_instructions(turn),

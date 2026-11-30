@@ -10,7 +10,6 @@ use crate::tools::handlers::multi_agents_spec::create_spawn_agent_tool_v2;
 use crate::tools::handlers::multi_agents_v2::message_tool::message_content;
 use crate::turn_timing::now_unix_timestamp_ms;
 use codex_protocol::ThreadId;
-use codex_protocol::protocol::MultiAgentVersion;
 use codex_tools::ToolSpec;
 use std::num::NonZeroUsize;
 
@@ -143,7 +142,7 @@ async fn handle_spawn_agent(
                 &call_id,
                 &turn.sub_id,
                 fork_mode.as_ref(),
-                MultiAgentVersion::V2,
+                turn.multi_agent_version,
             );
             collab_spawn_error(err)
         }

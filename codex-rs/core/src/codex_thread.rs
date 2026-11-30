@@ -1651,8 +1651,14 @@ impl CodexThread {
         (Arc::new(mcp_config), runtime_context)
     }
 
+    /// Returns the selected version, or V2 when configuration enables its runtime
+    /// and the first turn has yet to select a tool version.
     pub fn multi_agent_version(&self) -> Option<MultiAgentVersion> {
-        self.session.multi_agent_version()
+        self.session.multi_agent_version().or_else(|| {
+            self.session
+                .enabled(Feature::MultiAgentV2)
+                .then_some(MultiAgentVersion::V2)
+        })
     }
 
     /// Shares an immutable view of the live parent model context and retained host facts.

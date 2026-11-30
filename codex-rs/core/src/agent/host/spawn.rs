@@ -25,7 +25,6 @@ use codex_protocol::SessionId;
 use codex_protocol::error::AgentErrorContext;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result;
-use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::ThreadSource;
 use std::sync::Arc;
 
@@ -50,15 +49,16 @@ async fn prepare_spawn_inputs(
     let snapshot = options.environments.as_ref().ok_or_else(|| {
         CodexErr::InvalidRequest("prepared spawn requires captured environments".into())
     })?;
+    let version = parent
+        .multi_agent_version()
+        .ok_or_else(|| CodexErr::InvalidRequest("missing invoking agent version".into()))?;
     let (initial_history, history_mode, dynamic_tools) = if options.fork_mode.is_some() {
-        let (history, mode) =
-            prepare_forked_history(&state, &source, &options, &config, MultiAgentVersion::V2)
-                .await
-                .map_err(|error| error.with_agent_context(AgentErrorContext::ForkHistory))?;
+        let (history, mode) = prepare_forked_history(&state, &source, &options, &config, version)
+            .await
+            .map_err(|error| error.with_agent_context(AgentErrorContext::ForkHistory))?;
         (history, mode, Vec::new())
     } else {
-        let (mode, tools) =
-            fresh_child_history_and_tools(parent, &config, MultiAgentVersion::V2).await;
+        let (mode, tools) = fresh_child_history_and_tools(parent, &config, version).await;
         (InitialHistory::New, mode, tools)
     };
     if !std::ptr::eq(state.get_thread(caller).await?.as_ref(), parent) {
@@ -66,6 +66,7 @@ async fn prepare_spawn_inputs(
     }
     let exec_policy = inherited_exec_policy_for_parent(parent, &config).await;
     let mut thread_options = StartThreadOptions {
+        inherited_multi_agent_version: Some(version),
         request_country: options.request_country,
         session_source: Some(source),
         thread_source: Some(ThreadSource::Subagent),

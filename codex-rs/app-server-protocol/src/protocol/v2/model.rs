@@ -27,14 +27,36 @@ v2_enum_from_core!(
     }
 );
 
-v2_enum_from_core!(
-    /// Multi-agent runtime supported by a model.
-    pub enum MultiAgentVersion from CoreMultiAgentVersion {
-        Disabled,
-        V1,
-        V2
+/// Multi-agent runtime supported by a model.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub enum MultiAgentVersion {
+    Disabled,
+    V1,
+    V2,
+}
+
+impl From<CoreMultiAgentVersion> for MultiAgentVersion {
+    fn from(value: CoreMultiAgentVersion) -> Self {
+        match value {
+            CoreMultiAgentVersion::Disabled => Self::Disabled,
+            CoreMultiAgentVersion::V1 => Self::V1,
+            // V3 selects a different set of tools on the V2 runtime.
+            CoreMultiAgentVersion::V2 | CoreMultiAgentVersion::V3 => Self::V2,
+        }
     }
-);
+}
+
+impl MultiAgentVersion {
+    pub fn to_core(self) -> CoreMultiAgentVersion {
+        match self {
+            Self::Disabled => CoreMultiAgentVersion::Disabled,
+            Self::V1 => CoreMultiAgentVersion::V1,
+            Self::V2 => CoreMultiAgentVersion::V2,
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]

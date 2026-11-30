@@ -536,15 +536,23 @@ async fn migrating_only_the_project_agent_setting_preserves_v1_tools() -> Result
     Ok(())
 }
 
+#[test_case::test_case(MultiAgentVersion::V1, MultiAgentVersion::V2, false; "v2")]
+#[test_case::test_case(MultiAgentVersion::V1, MultiAgentVersion::V3, false; "v3")]
+#[test_case::test_case(MultiAgentVersion::V2, MultiAgentVersion::V3, true; "v2_feature_selects_v3")]
+#[test_case::test_case(MultiAgentVersion::V3, MultiAgentVersion::V2, true; "v2_feature_selects_v2")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_multi_agent_selector_uses_model_selected_before_first_turn() -> Result<()> {
+async fn remote_multi_agent_selector_uses_model_selected_before_first_turn(
+    initial_version: MultiAgentVersion,
+    version: MultiAgentVersion,
+    enable_v2: bool,
+) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = wiremock::MockServer::start().await;
     let mut initial_model = remote_model(ROOT_MODEL);
-    initial_model.multi_agent_version = Some(MultiAgentVersion::V1);
+    initial_model.multi_agent_version = Some(initial_version);
     let mut selected_model = remote_model(CHILD_MODEL);
-    selected_model.multi_agent_version = Some(MultiAgentVersion::V2);
+    selected_model.multi_agent_version = Some(version);
     let models_mock = mount_models_once(
         &server,
         ModelsResponse {
@@ -564,16 +572,23 @@ async fn remote_multi_agent_selector_uses_model_selected_before_first_turn() -> 
 
     let mut builder = test_codex()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
-        .with_config(|config| {
+        .with_config(move |config| {
             config.model = Some(ROOT_MODEL.to_string());
+            if enable_v2 {
+                config
+                    .features
+                    .enable(Feature::MultiAgentV2)
+                    .expect("enable shared runtime");
+            }
         });
     let test = builder.build(&server).await?;
+    let before_turn = enable_v2.then_some(MultiAgentVersion::V2);
     assert_eq!(
         (
             models_mock.requests().len(),
             test.codex.multi_agent_version(),
         ),
-        (1, None)
+        (1, before_turn)
     );
 
     submit_thread_settings(
@@ -584,7 +599,7 @@ async fn remote_multi_agent_selector_uses_model_selected_before_first_turn() -> 
         },
     )
     .await?;
-    assert_eq!(test.codex.multi_agent_version(), None);
+    assert_eq!(test.codex.multi_agent_version(), before_turn);
 
     test.codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
@@ -609,7 +624,7 @@ async fn remote_multi_agent_selector_uses_model_selected_before_first_turn() -> 
             )
             .contains(&MULTI_AGENT_V2_NAMESPACE.to_string()),
         ),
-        (1, Some(MultiAgentVersion::V2), true)
+        (1, Some(version), true)
     );
 
     Ok(())

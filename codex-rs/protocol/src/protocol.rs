@@ -3504,12 +3504,13 @@ pub enum MultiAgentVersion {
     Disabled,
     V1,
     V2,
+    V3,
 }
 
 impl MultiAgentVersion {
     /// Whether this version uses path-addressed workers with turn-scoped execution slots.
     pub fn uses_v2_runtime(self) -> bool {
-        matches!(self, Self::V2)
+        matches!(self, Self::V2 | Self::V3)
     }
 }
 
