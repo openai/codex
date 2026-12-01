@@ -11,7 +11,7 @@
 )]
 
 use crate::DbTelemetry;
-use crate::migrations::repair_legacy_recency_migration_version;
+use crate::migrations::run_migrations;
 use crate::runtime::recovery::RuntimeDbInitError;
 use crate::telemetry;
 use crate::telemetry::DbKind;
@@ -427,26 +427,17 @@ impl SqliteConfig {
             RuntimeDbInitError::new(spec.label, "open", path.as_path(), source)
         })?;
         let started = Instant::now();
-        let migrate_result = async {
-            if matches!(spec.kind, DbKind::State) {
-                repair_legacy_recency_migration_version(&pool, migrator).await?;
+        // SQLx's SQLite migration lock is a no-op. Keep version checks and changes in
+        // one transaction, retrying from a fresh snapshot after a concurrent migration.
+        // A current schema needs only a read lock, including when opened on NFS.
+        let migrate_result = retry_on_busy(|| async {
+            let mut transaction = pool.begin().await?;
+            if let Err(error) = run_migrations(&mut transaction, migrator, spec.kind).await {
+                transaction.rollback().await?;
+                return Err(error.into());
             }
-            // SQLx's SQLite migration lock is a no-op. Keep version checks and changes in
-            // one transaction, retrying from a fresh snapshot after a concurrent migration.
-            // A current schema needs only a read lock, including when opened on NFS.
-            retry_on_busy(|| async {
-                let mut transaction = pool.begin().await?;
-                if let Err(error) = migrator
-                    .run_direct(/*target*/ None, &mut *transaction, /*skip*/ false)
-                    .await
-                {
-                    transaction.rollback().await?;
-                    return Err(error.into());
-                }
-                transaction.commit().await.map_err(anyhow::Error::from)
-            })
-            .await
-        }
+            transaction.commit().await.map_err(anyhow::Error::from)
+        })
         .await;
         telemetry::record_init_result(
             telemetry_override,
