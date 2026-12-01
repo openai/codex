@@ -261,7 +261,8 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
         );
         app.app_server_backend_id = Some(session.backend_id());
         app.backend_registry.connect(&session);
-        let parked = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+        let parked =
+            crate::boxed_future!(crate::start_embedded_app_server_for_picker(&app.config)).await?;
         let parked_owner = parked.backend_id();
         app.backend_registry.connect(&parked);
         app.backend_registry.observe(session.backend_id(), added);
@@ -350,6 +351,7 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
         )
         .await?;
         let old_event_tx = app.app_event_tx.app_event_tx.clone();
+        app.agents_overview.active_refresh = Some((Uuid::new_v4(), parked_owner));
         crate::boxed_future!(app.finish_reconnect(
             &mut tui,
             &mut session,
@@ -403,6 +405,7 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
             Ok::<_, color_eyre::Report>(())
         })
         .await??;
+        assert!(app.agents_overview.initialized.contains(&parked_owner));
         assert!(
             app.backend_registry
                 .request_handle(session.backend_id())

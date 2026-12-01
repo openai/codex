@@ -1630,11 +1630,9 @@ See the Codex keymap documentation for supported actions and examples."
                     .chat_widget
                     .rate_limit_refresh_interval()
                     .and_then(|interval| app.rate_limit_refresh_state.poll_deadline(interval));
-                let cloud_owner = (backends.is_listening(displayed_owner)
-                    && backends.session_at(displayed_session).thread_params_mode()
-                        == crate::ThreadParamsMode::Cloud
-                    && app.cloud_inventory_visible(displayed_owner))
-                .then_some(displayed_owner);
+                let cloud_owner = app
+                    .visible_cloud_inventory_owner()
+                    .filter(|&owner| backends.is_listening(owner));
                 if cloud_inventory_owner != cloud_owner {
                     cloud_inventory_owner = cloud_owner;
                     cloud_inventory_poll.reset();
@@ -1956,8 +1954,9 @@ See the Codex keymap documentation for supported actions and examples."
                         AppRunControl::Continue
                     }
                     _ = cloud_inventory_poll.tick(), if cloud_owner.is_some() => {
-                        let session = backends.session_at(displayed_session);
-                        if let AppServerRequestHandle::Cloud(handle) = session.request_handle() {
+                        if let Some(session) = cloud_owner.and_then(|owner| backends.session(owner))
+                            && let AppServerRequestHandle::Cloud(handle) = session.request_handle()
+                        {
                             app.poll_cloud_inventory(session, handle.has_attachment());
                         }
                         AppRunControl::Continue

@@ -532,13 +532,7 @@ impl App {
         self.reconnect = Default::default();
         if let Ok(mut state) = self.agents_overview.view_state.lock() {
             state.connection_notice = None;
-            state.has_more = self
-                .agents_overview
-                .has_more_for(&self.backend_registry, destination.backend_id());
-            state.refresh_failed = self
-                .agents_overview
-                .refresh_failed_backends
-                .contains(&destination.backend_id());
+            state.has_more = self.agents_overview.has_more(&self.backend_registry);
             state.restart_history_search();
         }
         self.rate_limit_hard_stop_generation = self.rate_limit_hard_stop_generation.wrapping_add(1);

@@ -117,16 +117,10 @@ impl AgentsOverviewState {
             .unwrap_or_default()
     }
 
-    pub(super) fn has_more_for(
-        &self,
-        registry: &super::backend_registry::BackendRegistry,
-        owner: BackendId,
-    ) -> bool {
-        registry.request_handle(owner).is_some()
-            && self
-                .discovery
-                .get(&owner)
-                .is_some_and(AgentsOverviewDiscovery::has_more)
+    pub(super) fn has_more(&self, registry: &super::backend_registry::BackendRegistry) -> bool {
+        self.discovery.iter().any(|(owner, discovery)| {
+            registry.request_handle(*owner).is_some() && discovery.has_more()
+        })
     }
 }
 
@@ -187,8 +181,15 @@ impl App {
             state.finish_loading();
             state.connection_notice = Some(self.offline_overview_notice());
         }
-        if app_server.thread_params_mode() == crate::app_server_session::ThreadParamsMode::Cloud {
-            let owner = app_server.backend_id();
+        let connected: Vec<_> = self
+            .backend_registry
+            .connected_backends()
+            .filter(|owner| *owner != app_server.backend_id())
+            .collect();
+        self.agents_overview
+            .refresh_recent_backends
+            .extend(connected.iter().copied());
+        if let Some(owner) = self.backend_registry.connected_cloud_owner() {
             if self.agents_overview.cloud_refresh_pending(owner) {
                 self.cancel_agents_overview_refresh(owner);
             }
@@ -199,11 +200,16 @@ impl App {
             self.agents_overview.refresh_recent_backends.insert(owner);
         }
         self.refresh_agents_overview_threads(app_server);
+        for owner in connected {
+            if let Some(handle) = self.backend_registry.request_handle(owner) {
+                self.start_agents_overview_refresh_for_backend(owner, handle);
+            }
+        }
     }
 
     pub(super) fn apply_agents_overview_thread_refresh(
         &mut self,
-        app_server: &AppServerSession,
+        _app_server: &AppServerSession,
         request_id: Uuid,
         result: Result<AgentsOverviewThreadRefresh, String>,
     ) {
@@ -240,10 +246,7 @@ impl App {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.finish_loading();
-            state.refresh_failed = self
-                .agents_overview
-                .refresh_failed_backends
-                .contains(&app_server.backend_id());
+            state.refresh_failed = !self.agents_overview.refresh_failed_backends.is_empty();
         }
         match result {
             Ok(mut refresh) => {
@@ -290,14 +293,6 @@ impl App {
                     self.agents_overview
                         .discovery
                         .insert(refresh_backend_id, discovery);
-                    let has_more = self
-                        .agents_overview
-                        .has_more_for(&self.backend_registry, app_server.backend_id());
-                    self.agents_overview
-                        .view_state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .has_more = has_more;
                 }
                 for (thread_id, thread) in refresh.threads {
                     if self.agents_overview.removed_threads.contains(&thread_id) {
@@ -352,6 +347,11 @@ impl App {
                 }
             }
             Err(error) => {
+                // Keep a failed initial seed available for Show more to retry from the start.
+                self.agents_overview
+                    .discovery
+                    .entry(refresh_backend_id)
+                    .or_default();
                 tracing::warn!(%error, "failed to refresh agents overview");
             }
         }
@@ -383,10 +383,14 @@ impl App {
             }
         }
         let overview = &mut self.agents_overview;
+        overview
+            .view_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .has_more = overview.has_more(&self.backend_registry);
         if refill_succeeded {
             for (&owner, discovery) in &overview.discovery {
-                if owner == app_server.backend_id()
-                    && discovery.has_more()
+                if discovery.has_more()
                     && (overview.refill_count(owner) > 0
                         || overview.show_more_backends.contains(&owner))
                     && !overview.pending_refresh_backends.contains(&owner)
@@ -400,7 +404,7 @@ impl App {
     }
 
     pub(super) fn drain_agents_overview_refresh_queue(&mut self) {
-        if self.agents_overview.active_refresh.is_some() || self.reconnect.offline {
+        if self.agents_overview.active_refresh.is_some() {
             return;
         }
         let visible = self.overview_selected_index().is_some();
@@ -410,8 +414,10 @@ impl App {
             .iter()
             .copied()
             .filter(|&backend_id| {
-                self.app_server_backend_id
-                    .is_none_or(|owner| owner == backend_id)
+                (!self.reconnect.offline
+                    || self
+                        .app_server_backend_id
+                        .is_some_and(|owner| owner != backend_id))
                     && (visible || !self.agents_overview.initialized.contains(&backend_id))
             })
             .find_map(|backend_id| {
@@ -436,9 +442,7 @@ impl App {
             .view_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .has_more = self
-            .app_server_backend_id
-            .is_some_and(|owner| overview.has_more_for(&self.backend_registry, owner));
+            .has_more = overview.has_more(&self.backend_registry);
     }
 
     pub(super) fn cancel_agents_overview_refresh(
@@ -491,15 +495,8 @@ impl App {
                 .view_state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.has_more = self.app_server_backend_id.is_some_and(|owner| {
-                self.agents_overview
-                    .has_more_for(&self.backend_registry, owner)
-            });
-            state.refresh_failed = self.app_server_backend_id.is_some_and(|owner| {
-                self.agents_overview
-                    .refresh_failed_backends
-                    .contains(&owner)
-            });
+            state.has_more = self.agents_overview.has_more(&self.backend_registry);
+            state.refresh_failed = !self.agents_overview.refresh_failed_backends.is_empty();
         }
         self.repaint_agents_overview();
         canceled

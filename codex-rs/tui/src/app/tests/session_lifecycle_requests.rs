@@ -6122,8 +6122,7 @@ async fn agents_overview_seeds_loaded_threads_when_recent_listing_is_unavailable
                 !initial_list_failed
             );
             assert_eq!(
-                app.agents_overview
-                    .has_more_for(&app.backend_registry, app_server.backend_id()),
+                app.agents_overview.has_more(&app.backend_registry),
                 initial_list_failed
             );
             if attempt == 0 {

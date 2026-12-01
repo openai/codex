@@ -66,6 +66,16 @@ impl BackendRegistry {
         self.connections.remove(&owner);
     }
 
+    pub(super) fn connected_backends(&self) -> impl Iterator<Item = BackendId> + '_ {
+        self.connections.keys().copied()
+    }
+
+    pub(super) fn connected_cloud_owner(&self) -> Option<BackendId> {
+        self.connections.iter().find_map(|(&owner, handle)| {
+            matches!(handle, AppServerRequestHandle::Cloud(_)).then_some(owner)
+        })
+    }
+
     pub(super) fn thread_path_convention(&self, thread_id: ThreadId) -> Option<PathConvention> {
         let handle = self.connections.get(&self.owner(thread_id)?)?;
         Platform::from_platform_os(handle.platform_os()).path_convention()

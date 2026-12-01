@@ -389,8 +389,6 @@ async fn queued_overview_page_survives_a_focus_change() -> Result<()> {
     app.show_more_agents_overview(&session);
 
     app.app_server_backend_id = Some(other);
-    app.chat_widget
-        .dismiss_provider_view(AGENTS_OVERVIEW_VIEW_ID);
     app.agents_overview.active_refresh = None;
     app.handle_polled_backend_event(
         &session,
@@ -402,20 +400,15 @@ async fn queued_overview_page_survives_a_focus_change() -> Result<()> {
         },
     )
     .await;
-    assert!(app.agents_overview.refresh_recent_backends.contains(&owner));
-    app.drain_agents_overview_refresh_queue();
-    assert_eq!(
-        app.agents_overview.pending_refresh_backends.front(),
-        Some(&owner)
-    );
-    assert!(app.agents_overview.active_refresh.is_none());
+    // The dock stays visible, so the parked backend starts its queued page.
+    let (page, page_owner) = app.agents_overview.active_refresh.unwrap();
+    assert_eq!(page_owner, owner);
 
     app.app_server_backend_id = Some(owner);
     let mut tui = crate::tui::test_support::make_test_tui()?;
     app.focus_workspace_composer(&mut tui);
     app.drain_agents_overview_refresh_queue();
-    let (page, page_owner) = app.agents_overview.active_refresh.unwrap();
-    assert_eq!(page_owner, owner);
+    assert_eq!(app.agents_overview.active_refresh, Some((page, owner)));
     assert_eq!(
         app.agents_overview.pending_refresh_backends.front(),
         Some(&owner)
@@ -459,7 +452,7 @@ async fn cloud_inventory_polls_when_visible_and_detached() {
     let owner = BackendId::new();
     let (session, _commands, _events) = overview_session_stub(owner, ThreadParamsMode::Cloud);
     app.backend_registry.connect(&session);
-    app.app_server_backend_id = Some(owner);
+    app.app_server_backend_id = Some(BackendId::new());
     app.agents_overview.initialized.insert(owner);
     app.poll_cloud_inventory(&session, /*attached*/ false);
     assert!(app.agents_overview.active_refresh.is_none());
@@ -658,6 +651,71 @@ async fn overview_keeps_rows_and_routes_actions_to_the_owner() -> Result<()> {
 }
 
 #[tokio::test]
+async fn overview_show_more_schedules_both_backends() {
+    let mut app = make_test_app().await;
+    let [
+        (first, _first_commands, _first_events),
+        (second, _second_commands, _second_events),
+    ] = [(); 2].map(|()| overview_session_stub(BackendId::new(), ThreadParamsMode::Cloud));
+    for session in [&first, &second] {
+        let owner = session.backend_id();
+        app.backend_registry.connect(session);
+        app.agents_overview.initialized.insert(owner);
+        app.agents_overview
+            .discovery
+            .insert(owner, Default::default());
+    }
+    let view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
+    app.chat_widget.show_bottom_pane_view(Box::new(view));
+
+    app.show_more_agents_overview(&first);
+
+    assert!(app.agents_overview.active_refresh.is_some());
+    assert_eq!(app.agents_overview.pending_refresh_backends.len(), 1);
+    assert_eq!(app.agents_overview.show_more_backends.len(), 1);
+    let owner = app.agents_overview.active_refresh.unwrap().1;
+    let original_request = app.agents_overview.active_refresh;
+    let removed = ThreadId::new();
+    app.backend_registry.observe(owner, removed);
+    app.agents_overview.removed_threads.insert(removed);
+    app.agents_overview
+        .active_refresh_thread_ids
+        .insert(removed);
+    let (active, waiting) = if first.backend_id() == owner {
+        (&first, &second)
+    } else {
+        (&second, &first)
+    };
+    // A pin on the waiting backend preserves the active read. A pin on the active
+    // backend restarts its read without requeueing an already removed thread.
+    for displayed in [waiting, active] {
+        let pin = Uuid::new_v4();
+        app.agents_overview.pending_pin_change = Some((pin, displayed.backend_id()));
+        app.complete_agents_overview_pin(
+            displayed,
+            displayed.backend_id(),
+            pin,
+            ThreadId::new(),
+            /*pinned*/ true,
+            Ok(()),
+        );
+        let overview = &app.agents_overview;
+        if displayed.backend_id() != owner {
+            assert_eq!(overview.active_refresh, original_request);
+        } else {
+            assert_ne!(overview.active_refresh, original_request);
+            assert!(!overview.active_refresh_thread_ids.contains(&removed));
+        }
+        assert!(!overview.refresh_thread_ids.contains(&removed));
+        assert!(overview.refresh_show_more);
+        let waiting = &overview.show_more_backends;
+        assert_eq!(waiting.len(), 1);
+        let queued = &overview.pending_refresh_backends;
+        assert!(waiting.iter().all(|id| queued.contains(id)));
+    }
+}
+
+#[tokio::test]
 async fn overview_hides_show_more_when_only_paginated_backend_disconnects() {
     let mut app = make_test_app().await;
     let (client, _commands, _events) = CloudClient::channel(/*capacity*/ 1);
@@ -679,10 +737,7 @@ async fn overview_hides_show_more_when_only_paginated_backend_disconnects() {
     app.open_agents_overview(&session);
 
     assert!(app.backend_registry.request_handle(owner).is_none());
-    assert!(
-        !app.agents_overview
-            .has_more_for(&app.backend_registry, owner)
-    );
+    assert!(!app.agents_overview.has_more(&app.backend_registry));
     assert!(!app.agents_overview.view_state.lock().unwrap().has_more);
     app.show_more_agents_overview(&session);
     assert!(app.agents_overview.active_refresh.is_none());
@@ -1253,7 +1308,7 @@ async fn shared_overview_seeds_once_and_retains_locally_resumed_history() -> Res
     assert!(
         restarted
             .agents_overview
-            .has_more_for(&restarted.backend_registry, app_server.backend_id())
+            .has_more(&restarted.backend_registry)
     );
     // Opening starts a metadata refresh; Show more queues behind it.
     restarted.show_more_agents_overview(&app_server);
@@ -1271,7 +1326,7 @@ async fn shared_overview_seeds_once_and_retains_locally_resumed_history() -> Res
     assert!(
         !restarted
             .agents_overview
-            .has_more_for(&restarted.backend_registry, app_server.backend_id())
+            .has_more(&restarted.backend_registry)
     );
     app_server.shutdown().await?;
     Ok(())

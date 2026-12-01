@@ -81,19 +81,20 @@ impl App {
         }
     }
 
-    pub(super) fn show_more_agents_overview(&mut self, app_server: &AppServerSession) {
-        let owner = app_server.backend_id();
-        if self
+    pub(super) fn show_more_agents_overview(&mut self, _app_server: &AppServerSession) {
+        let owners: Vec<_> = self
             .agents_overview
             .discovery
-            .get(&owner)
-            .is_some_and(AgentsOverviewDiscovery::has_more)
-            && let Some(handle) = self.backend_registry.request_handle(owner)
-        {
-            if self.agents_overview.refill_count(owner) == 0 {
-                self.agents_overview.show_more_backends.insert(owner);
+            .iter()
+            .filter_map(|(owner, discovery)| discovery.has_more().then_some(*owner))
+            .collect();
+        for owner in owners {
+            if let Some(handle) = self.backend_registry.request_handle(owner) {
+                if self.agents_overview.refill_count(owner) == 0 {
+                    self.agents_overview.show_more_backends.insert(owner);
+                }
+                self.start_agents_overview_refresh_for_backend(owner, handle);
             }
-            self.start_agents_overview_refresh_for_backend(owner, handle);
         }
     }
 
@@ -288,16 +289,27 @@ impl App {
     }
 
     fn start_agents_overview_refresh(&mut self, app_server: &AppServerSession) {
-        let backend_id = app_server.backend_id();
-        if self.reconnect.offline
-            || self
-                .app_server_backend_id
-                .is_some_and(|owner| owner != backend_id)
-        {
-            return;
+        if !self.reconnect.offline {
+            self.backend_registry.connect(app_server);
         }
-        self.backend_registry.connect(app_server);
-        self.start_agents_overview_refresh_for_backend(backend_id, app_server.request_handle());
+        let backend_id = app_server.backend_id();
+        if let Some(handle) = self.backend_registry.request_handle(backend_id) {
+            self.start_agents_overview_refresh_for_backend(backend_id, handle);
+        }
+        let owners: HashSet<_> = self
+            .agents_overview
+            .refresh_thread_ids
+            .iter()
+            .filter_map(|id| self.backend_registry.owner(*id))
+            .chain(self.agents_overview.show_more_backends.iter().copied())
+            .collect();
+        for owner in owners {
+            if owner != backend_id
+                && let Some(handle) = self.backend_registry.request_handle(owner)
+            {
+                self.start_agents_overview_refresh_for_backend(owner, handle);
+            }
+        }
     }
 
     pub(super) fn start_agents_overview_refresh_for_backend(
@@ -330,7 +342,8 @@ impl App {
         }
         let cloud = matches!(&request_handle, AppServerRequestHandle::Cloud(_));
         let refill = overview.refill_count(backend_id);
-        let page_requested = source_has_more
+        let page_requested = initialized
+            && source_has_more
             && !overview.refresh_failed_backends.contains(&backend_id)
             && (refill > 0 || overview.show_more_backends.contains(&backend_id));
         let refresh_recent =
@@ -382,8 +395,7 @@ impl App {
             && source_has_more
             && self.agents_overview.show_more_backends.remove(&backend_id);
         self.agents_overview.refresh_show_more = show_more;
-        let fresh_cloud_list = cloud && (refresh_recent || !initialized);
-        self.agents_overview.active_refresh_recent = fresh_cloud_list;
+        self.agents_overview.active_refresh_recent = refresh_recent || (cloud && !initialized);
         let discover =
             refresh_recent || !initialized || show_more || (refill > 0 && source_has_more);
         let limit = if !refresh_recent && initialized && refill > 0 {

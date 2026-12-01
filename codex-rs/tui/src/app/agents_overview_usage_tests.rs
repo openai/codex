@@ -162,8 +162,10 @@ async fn selected_usage_is_cached_and_account_changes_discard_old_results() -> R
     other_usage.estimate = Some(expected.clone());
     other_usage.tokens = Some(tokens.clone());
     let foreign = ThreadId::new();
-    app.backend_registry
-        .observe(crate::backend_id::BackendId::new(), foreign);
+    let (remote, _commands, _events) =
+        overview_session_stub(BackendId::new(), ThreadParamsMode::Cloud);
+    app.backend_registry.connect(&remote);
+    app.backend_registry.observe(remote.backend_id(), foreign);
     let foreign_thread = overview_thread(
         foreign,
         /*parent_thread_id*/ None,

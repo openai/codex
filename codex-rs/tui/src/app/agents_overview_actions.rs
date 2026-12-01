@@ -196,6 +196,9 @@ impl App {
         self.cancel_agents_overview_refresh(backend_id);
         if backend_id == app_server.backend_id() {
             self.refresh_agents_overview_threads(app_server);
+        } else if let Some(handle) = self.backend_registry.request_handle(backend_id) {
+            self.agents_overview.pin_refresh_requested = true;
+            self.start_agents_overview_refresh_for_backend(backend_id, handle);
         }
 
         self.repaint_agents_overview();

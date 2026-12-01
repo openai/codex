@@ -120,9 +120,17 @@ pub(super) fn supports_shared_pinning(source: &SessionSource) -> bool {
 }
 
 #[derive(Clone, Debug)]
+struct FirstPage {
+    newest: i64,
+    oldest: i64,
+    continuation: Option<(String, String)>,
+}
+
+#[derive(Clone, Debug)]
 struct SourcePage {
     cursor: Option<String>,
     rows: VecDeque<(Thread, bool)>,
+    first_page: Option<FirstPage>,
     exhausted: bool,
     sort_key: ThreadSortKey,
     page_size: u32,
@@ -133,6 +141,7 @@ impl Default for SourcePage {
         Self {
             cursor: None,
             rows: VecDeque::new(),
+            first_page: None,
             exhausted: false,
             sort_key: ThreadSortKey::RecencyAt,
             page_size: PAGE_SIZE,
@@ -216,7 +225,46 @@ impl AgentsOverviewDiscovery {
         refresh_recent: bool,
     ) -> (Vec<(Thread, bool)>, bool) {
         if !matches!(handle, AppServerRequestHandle::Cloud(_)) {
-            return self.next_batch(handle, limit, /*search_sort*/ None).await;
+            if !refresh_recent {
+                let (mut rows, complete) =
+                    self.next_batch(handle, limit, /*search_sort*/ None).await;
+                let mut seen = HashSet::new();
+                rows.retain(|(thread, _)| {
+                    ThreadId::from_string(&thread.id).is_ok_and(|id| seen.insert(id))
+                });
+                return (rows, complete);
+            }
+            let mut recent = Self::default();
+            // Deliver both first pages, including new rows from the less active source.
+            let count = recent.sources.len() * PAGE_SIZE as usize;
+            let (rows, complete) = recent.next_batch(handle, count, /*search_sort*/ None).await;
+            for (saved, fresh) in self.sources.iter_mut().zip(recent.sources) {
+                if fresh.cursor.is_none() && !fresh.exhausted {
+                    continue; // This source failed. Keep its saved position.
+                }
+                // An unchanged continuation also handles ties in second-resolution timestamps.
+                let overlaps = saved.sort_key == fresh.sort_key
+                    && saved
+                        .first_page
+                        .as_ref()
+                        .zip(fresh.first_page.as_ref())
+                        .is_some_and(|(old, new)| {
+                            new.oldest < old.newest
+                                || (new.oldest == old.oldest
+                                    && new.continuation.is_some()
+                                    && new.continuation == old.continuation)
+                        });
+                if overlaps && !fresh.exhausted {
+                    saved
+                        .rows
+                        .retain(|(thread, _)| !rows.iter().any(|(row, _)| row.id == thread.id));
+                    saved.first_page = fresh.first_page;
+                } else {
+                    // Without overlap, the fresh cursor can reach tasks ahead of saved history.
+                    *saved = fresh;
+                }
+            }
+            return (rows, complete);
         }
         // Cloud has one source. Fetch only what we can show, even for a partial refill.
         self.sources[1].exhausted = true;
@@ -322,6 +370,26 @@ impl SourcePage {
                 Ok(page) => {
                     if page.next_cursor.is_some() && page.next_cursor == self.cursor {
                         return false;
+                    }
+                    if self.cursor.is_none()
+                        && !matches!(handle, AppServerRequestHandle::Cloud(_))
+                        && let Some((first, last)) = page.data.first().zip(page.data.last())
+                    {
+                        let timestamp = |row: &Thread| match self.sort_key {
+                            ThreadSortKey::RecencyAt => row.recency_at.unwrap_or(row.updated_at),
+                            ThreadSortKey::UpdatedAt | ThreadSortKey::SectionPosition => {
+                                row.updated_at
+                            }
+                            ThreadSortKey::CreatedAt => row.created_at,
+                        };
+                        self.first_page = Some(FirstPage {
+                            newest: timestamp(first),
+                            oldest: timestamp(last),
+                            continuation: page
+                                .next_cursor
+                                .clone()
+                                .map(|cursor| (cursor, last.id.clone())),
+                        });
                     }
                     self.exhausted = page.next_cursor.is_none();
                     self.cursor = page.next_cursor.clone();

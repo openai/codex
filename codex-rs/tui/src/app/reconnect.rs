@@ -553,7 +553,9 @@ impl App {
             cancellation.cancel();
         }
         self.agents_overview.dispatched_requests.clear();
-        if let Some((_, owner)) = self.agents_overview.active_refresh {
+        let interrupted_overview_owner =
+            self.agents_overview.active_refresh.map(|(_, owner)| owner);
+        if let Some(owner) = interrupted_overview_owner {
             self.cancel_agents_overview_refresh(owner);
         }
         for input in self.agents_overview.input_states.values_mut() {
@@ -719,6 +721,12 @@ impl App {
             || self.reconnect.presentation == ReconnectPresentation::Overview
         {
             self.refresh_agents_overview_threads(app_server);
+        }
+        if let Some(owner) = interrupted_overview_owner
+            && owner != app_server.backend_id()
+            && let Some(handle) = self.backend_registry.request_handle(owner)
+        {
+            self.start_agents_overview_refresh_for_backend(owner, handle);
         }
         self.chat_widget.forget_inherited_quota_provider();
         self.chat_widget.statusline_disconnected = false;

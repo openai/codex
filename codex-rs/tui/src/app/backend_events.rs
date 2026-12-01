@@ -2,7 +2,6 @@
 //! Connection-wide lifecycle and account events may only update the displayed conversation's UI.
 
 use super::App;
-use super::agents_overview::AGENTS_OVERVIEW_VIEW_ID;
 use super::app_server_event_targets::ServerNotificationThreadTarget;
 use super::app_server_event_targets::server_notification_thread_target;
 use crate::app_server_session::AppServerSession;
@@ -30,22 +29,29 @@ impl App {
                 self.invalidate_cloud_inventory(app_server, lifecycle.as_deref());
                 return;
             }
-            let invalidates_discovery = match &event.event {
-                AppServerEvent::Lagged { .. } | AppServerEvent::Disconnected { .. } => true,
-                AppServerEvent::ServerNotification(notification) => matches!(
-                    notification.as_ref(),
-                    ServerNotification::AccountUpdated(_)
-                        | ServerNotification::ThreadArchived(_)
+            let notification = match &event.event {
+                AppServerEvent::ServerNotification(notification) => Some(notification.as_ref()),
+                _ => None,
+            };
+            let lifecycle_changed = matches!(
+                notification,
+                Some(
+                    ServerNotification::ThreadArchived(_)
                         | ServerNotification::ThreadDeleted(_)
                         | ServerNotification::ThreadUnarchived(_)
-                ),
-                _ => false,
-            };
-            if invalidates_discovery {
+                )
+            );
+            let inventory_invalidated =
+                matches!(notification, Some(ServerNotification::AccountUpdated(_)))
+                    || matches!(&event.event, AppServerEvent::Lagged { .. });
+            if lifecycle_changed
+                || inventory_invalidated
+                || matches!(&event.event, AppServerEvent::Disconnected { .. })
+            {
                 self.cancel_agents_overview_refresh(event.backend_id);
                 self.reset_agents_overview_discovery(event.backend_id);
             }
-            if let AppServerEvent::ServerNotification(notification) = &event.event
+            if let Some(notification) = notification
                 && let ServerNotificationThreadTarget::Thread(thread_id) =
                     server_notification_thread_target(notification)
             {
@@ -57,17 +63,13 @@ impl App {
                 ) {
                     parked_inputs.remove(&thread_id);
                 }
-                if matches!(
-                    notification.as_ref(),
-                    ServerNotification::ThreadArchived(_)
-                        | ServerNotification::ThreadDeleted(_)
-                        | ServerNotification::ThreadUnarchived(_)
-                ) && self.backend_registry.owner(thread_id) == Some(event.backend_id)
+                if lifecycle_changed
+                    && self.backend_registry.owner(thread_id) == Some(event.backend_id)
                 {
                     self.track_agents_overview_notification(notification);
                     self.repaint_agents_overview();
                 }
-                if let ServerNotification::ThreadSettingsUpdated(settings) = notification.as_ref()
+                if let ServerNotification::ThreadSettingsUpdated(settings) = notification
                     && self.backend_registry.owner(thread_id) == Some(event.backend_id)
                     && self
                         .update_retained_blank_settings(thread_id, settings)
@@ -79,6 +81,14 @@ impl App {
                 if self.voice_owner_thread_id() == Some(thread_id) {
                     self.deliver_background_voice_notification(thread_id, notification);
                 }
+            }
+            if lifecycle_changed {
+                self.refresh_changed_agents_overview_threads(app_server);
+            } else if inventory_invalidated
+                && self.overview_selected_index().is_some()
+                && let Some(handle) = self.backend_registry.request_handle(event.backend_id)
+            {
+                self.start_agents_overview_refresh_for_backend(event.backend_id, handle);
             }
             return;
         }
@@ -116,23 +126,23 @@ impl App {
         }
         self.agents_overview.cloud_inventory_dirty.remove(&owner);
         self.agents_overview.refresh_recent_backends.insert(owner);
-        if self.cloud_inventory_visible(owner) {
+        if self.visible_cloud_inventory_owner() == Some(owner) {
             self.start_agents_overview_refresh_for_backend(owner, app_server.request_handle());
         }
     }
 
-    pub(super) fn cloud_inventory_visible(&self, owner: BackendId) -> bool {
-        self.app_server_backend_id == Some(owner)
-            && !self.reconnect.offline
-            && self
-                .chat_widget
-                .selected_index_for_present_view(AGENTS_OVERVIEW_VIEW_ID)
-                .is_some()
+    pub(super) fn visible_cloud_inventory_owner(&self) -> Option<BackendId> {
+        let owner = self.backend_registry.connected_cloud_owner()?;
+        ((self.app_server_backend_id != Some(owner) || !self.reconnect.offline)
+            && self.overview_selected_index().is_some())
+        .then_some(owner)
     }
 
     pub(super) fn poll_cloud_inventory(&mut self, app_server: &AppServerSession, attached: bool) {
         let owner = app_server.backend_id();
-        if self.agents_overview.active_refresh.is_some() || !self.cloud_inventory_visible(owner) {
+        if self.agents_overview.active_refresh.is_some()
+            || self.visible_cloud_inventory_owner() != Some(owner)
+        {
             return;
         }
         let overview = &mut self.agents_overview;
