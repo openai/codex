@@ -15,8 +15,8 @@ use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 
-use super::mention_usage::MentionUsage;
 use super::picker_rows::render_rows_single_line;
+use super::picker_usage::SelectionHistory;
 use super::popup_consts::MAX_POPUP_ROWS;
 use super::scroll_state::ScrollState;
 use super::selection_popup_common::GenericDisplayRow;
@@ -110,7 +110,7 @@ impl SkillPopup {
         }
     }
 
-    pub(super) fn with_frequencies(mut self, usage: &MentionUsage) -> Self {
+    pub(super) fn with_frequencies(mut self, usage: &SelectionHistory) -> Self {
         if let Some(home) = usage.codex_home() {
             let root = home.join(PLUGINS_CACHE_DIR);
             // Skill discovery returns canonical paths rendered for the app server API.

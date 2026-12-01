@@ -163,17 +163,17 @@ mod file_search_popup;
 mod footer;
 mod list_selection_view;
 mod memories_settings_view;
-mod mention_usage;
-pub(crate) use mention_usage::MentionUsage;
 mod mentions_v2;
 mod picker_presets;
 mod picker_rows;
 mod picker_style;
+mod picker_usage;
 mod shortcut_hud;
 mod shortcut_overlay;
 pub(crate) use picker_style::active_tab_style;
 pub(crate) use picker_style::render_scroll_indicators;
 pub(crate) use picker_style::selection_style;
+pub(crate) use picker_usage::PickerUsage;
 pub(crate) use shortcut_hud::ShortcutHud;
 pub(crate) mod prompt_args;
 mod selection_picker_layout;
@@ -373,16 +373,16 @@ pub(crate) struct BottomPaneParams {
 }
 
 impl BottomPane {
-    pub(crate) fn set_mention_usage_home(
+    pub(crate) fn set_picker_usage_home(
         &mut self,
         codex_home: &std::path::Path,
         persistence: codex_config::types::HistoryPersistence,
     ) {
-        self.composer.mention_usage = MentionUsage::load(codex_home, persistence);
+        self.composer.picker_usage = PickerUsage::load(codex_home, persistence);
     }
 
-    pub(crate) fn mention_usage_mut(&mut self) -> &mut MentionUsage {
-        &mut self.composer.mention_usage
+    pub(crate) fn picker_usage_mut(&mut self) -> &mut PickerUsage {
+        &mut self.composer.picker_usage
     }
 
     pub fn new(params: BottomPaneParams) -> Self {

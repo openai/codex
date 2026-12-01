@@ -230,6 +230,37 @@ async fn slash_recap_requests_generation_for_current_thread() {
 }
 
 #[tokio::test]
+async fn queued_and_offline_dispatches_rank_the_next_slash_menu() {
+    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.bottom_pane
+        .set_composer_text("/config".into(), vec![], vec![]);
+    chat.handle_restricted_key(
+        KeyCode::Enter.into(),
+        crate::bottom_pane::RestrictedInputMode::Disconnected,
+    );
+    chat.handle_key_event(KeyCode::Esc.into());
+    let select = |chat: &mut ChatWidget, input: &str| {
+        chat.bottom_pane
+            .set_composer_text(input.into(), vec![], vec![]);
+        chat.bottom_pane.handle_key_event(KeyCode::Enter.into())
+    };
+    assert_eq!(
+        select(&mut chat, "/"),
+        InputResult::Command(SlashCommand::Config)
+    );
+    for _ in 0..2 {
+        chat.submit_queued_slash_prompt(UserMessage::from("/statusline model").into());
+    }
+    for (input, expected) in [
+        ("/", SlashCommand::Statusline),
+        ("/sta", SlashCommand::Statusline),
+        ("/status", SlashCommand::Status),
+    ] {
+        assert_eq!(select(&mut chat, input), InputResult::Command(expected));
+    }
+}
+
+#[tokio::test]
 async fn queued_slash_compact_dispatches_after_active_turn() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());

@@ -99,6 +99,7 @@ impl ChatWidget {
             self.bottom_pane.record_pending_slash_command_history();
             return;
         }
+        self.picker_usage_mut().record_command(&command.name);
         self.toggle_service_tier_from_ui(command);
         self.bottom_pane.record_pending_slash_command_history();
     }
@@ -272,6 +273,10 @@ impl ChatWidget {
             return;
         }
 
+        // Bare /cd delegates to the inline argument dispatcher.
+        if cmd != SlashCommand::Cd {
+            self.picker_usage_mut().record_command(cmd.command());
+        }
         if source == SlashCommandDispatchSource::Live && cmd.requires_dispatch_validation() {
             self.bottom_pane
                 .set_composer_text(String::new(), Vec::new(), Vec::new());
@@ -834,6 +839,7 @@ impl ChatWidget {
             self.dispatch_command_from_source(cmd, source);
             return;
         }
+        self.picker_usage_mut().record_command(cmd.command());
         match cmd {
             SlashCommand::Rc => self.add_error_message(
                 "Open /rc and choose Disable to turn off remote control.".into(),

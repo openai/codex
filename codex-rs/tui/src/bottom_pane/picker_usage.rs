@@ -1,4 +1,4 @@
-//! Locally remembers a bounded window of confirmed `$` picker selections.
+//! Locally remembers separate bounded windows of confirmed mentions and slash commands.
 //!
 //! The active composer updates its window immediately and carries it across compatible widget
 //! replacements. Background workers serialize writes, and a bounded file-lock wait merges
@@ -22,7 +22,7 @@ use tokio::task::JoinHandle;
 
 const HISTORY_LIMIT: usize = 50;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
-const FILE_NAME: &str = "mention_usage.json";
+const MENTION_FILE: &str = "mention_usage.json";
 const LOCK_TIMEOUT: Duration = Duration::from_millis(100);
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
@@ -34,19 +34,49 @@ struct Storage {
 }
 
 #[derive(Default)]
-pub(crate) struct MentionUsage {
+pub(crate) struct PickerUsage {
+    pub(super) mentions: SelectionHistory,
+    pub(super) commands: SelectionHistory,
+}
+
+impl PickerUsage {
+    pub(crate) fn record_command(&mut self, name: &str) {
+        self.commands.record(name);
+    }
+
+    pub(super) fn load(codex_home: &Path, persistence: HistoryPersistence) -> Self {
+        Self {
+            mentions: SelectionHistory::load(codex_home.join(MENTION_FILE), persistence),
+            commands: SelectionHistory::load(
+                codex_home.join("slash_command_usage.json"),
+                persistence,
+            ),
+        }
+    }
+
+    pub(crate) fn inherit(&mut self, previous: &mut Self) {
+        self.mentions.inherit(&mut previous.mentions);
+        self.commands.inherit(&mut previous.commands);
+    }
+
+    pub(crate) async fn flush(&mut self) {
+        tokio::join!(self.mentions.flush(), self.commands.flush());
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SelectionHistory {
     recent: VecDeque<String>,
     storage: Option<Storage>,
     writer: Option<mpsc::Sender<String>>,
     workers: Vec<JoinHandle<()>>,
 }
 
-impl MentionUsage {
-    pub(super) fn load(codex_home: &Path, persistence: HistoryPersistence) -> Self {
-        let path = codex_home.join(FILE_NAME);
+impl SelectionHistory {
+    fn load(path: PathBuf, persistence: HistoryPersistence) -> Self {
         let recent = match persistence {
             HistoryPersistence::SaveAll => read_recent(&path).unwrap_or_else(|error| {
-                tracing::debug!(%error, "could not load mention preferences");
+                tracing::debug!(%error, "could not load picker preferences");
                 VecDeque::new()
             }),
             HistoryPersistence::None => VecDeque::new(),
@@ -75,7 +105,7 @@ impl MentionUsage {
         let drain = async {
             for worker in &mut workers {
                 if let Err(error) = worker.await {
-                    tracing::debug!(%error, "mention preference writer stopped");
+                    tracing::debug!(%error, "picker preference writer stopped");
                 }
             }
         };
@@ -83,7 +113,7 @@ impl MentionUsage {
             for worker in workers {
                 worker.abort();
             }
-            tracing::debug!("timed out saving mention preferences");
+            tracing::debug!("timed out saving picker preferences");
         }
     }
 
@@ -124,10 +154,10 @@ impl MentionUsage {
                     {
                         Ok(Ok(())) => {}
                         Ok(Err(error)) => {
-                            tracing::debug!(%error, "could not save mention preferences");
+                            tracing::debug!(%error, "could not save picker preferences");
                         }
                         Err(error) => {
-                            tracing::debug!(%error, "mention preference writer stopped");
+                            tracing::debug!(%error, "picker preference writer stopped");
                         }
                     }
                 }
@@ -135,7 +165,7 @@ impl MentionUsage {
             sender
         });
         if writer.try_send(identity.to_owned()).is_err() {
-            tracing::debug!("could not queue mention preference update");
+            tracing::debug!("could not queue picker preference update");
         }
     }
 }
@@ -154,7 +184,7 @@ fn read_recent(path: &Path) -> io::Result<VecDeque<String>> {
         Err(error) => return Err(error),
     };
     if file.metadata()?.len() > MAX_FILE_BYTES {
-        return Err(io::Error::other("mention preferences exceed size limit"));
+        return Err(io::Error::other("picker preferences exceed size limit"));
     }
     let mut recent: VecDeque<String> = match serde_json::from_reader(file) {
         Ok(recent) => recent,
@@ -185,11 +215,11 @@ fn persist_selection(path: &Path, identity: String) -> io::Result<()> {
     append_recent(&mut recent, identity);
     let contents = serde_json::to_string(&recent)?;
     if contents.len() as u64 > MAX_FILE_BYTES {
-        return Err(io::Error::other("mention preferences exceed size limit"));
+        return Err(io::Error::other("picker preferences exceed size limit"));
     }
     write_atomically(path, &contents)
 }
 
 #[cfg(test)]
-#[path = "mention_usage_tests.rs"]
+#[path = "picker_usage_tests.rs"]
 mod tests;

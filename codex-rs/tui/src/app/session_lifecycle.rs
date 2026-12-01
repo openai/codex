@@ -684,8 +684,8 @@ impl App {
             chat_widget.inherit_security_setup(&mut self.chat_widget);
         }
         chat_widget
-            .mention_usage_mut()
-            .inherit(self.chat_widget.mention_usage_mut());
+            .picker_usage_mut()
+            .inherit(self.chat_widget.picker_usage_mut());
         for (thread_id, entry) in self.agent_navigation.ordered_threads() {
             chat_widget.set_collab_agent_metadata(
                 thread_id,

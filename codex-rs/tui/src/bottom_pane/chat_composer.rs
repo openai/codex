@@ -37,7 +37,8 @@
 //! By default, `@` lists plugins, filesystem entries, and skills. Skills are hidden when their
 //! owning plugin is listed. `$` lists individual skills and apps, but not plugins.
 //! Disabling `mentions_v2` restores file-only `@` search and adds plugins back to `$`.
-//! Confirmed `$` picker selections inform future ordering within each match tier.
+//! Confirmed `$` selections and dispatched slash commands rank future matches within each
+//! tier using separate rolling usage windows.
 //! A cached plugin skill keeps its ranking when its installed version changes.
 //!
 //! Ordinary prompt undo records the complete draft before each edit. Contiguous typing shares a
@@ -389,11 +390,11 @@ use super::footer::render_footer_line;
 use super::footer::reset_mode_after_activity;
 use super::footer::side_conversation_context_line;
 use super::footer::toggle_shortcut_mode;
-use super::mention_usage::MentionUsage;
 use super::mentions_v2::MentionV2Popup;
 use super::mentions_v2::MentionV2Selection;
 use super::paste_burst::CharDecision;
 use super::paste_burst::PasteBurst;
+use super::picker_usage::PickerUsage;
 use super::prompt_args::parse_slash_name;
 use super::prompt_args::slash_args_elements;
 use super::skill_popup::MentionItem;
@@ -657,7 +658,7 @@ impl ChatComposerConfig {
 pub(crate) struct ChatComposer {
     draft: DraftState,
     popups: PopupState,
-    pub(super) mention_usage: MentionUsage,
+    pub(super) picker_usage: PickerUsage,
     app_event_tx: AppEventSender,
     history: ChatComposerHistory,
     pub(super) command_center_enabled: bool,
@@ -803,7 +804,7 @@ impl ChatComposer {
         let mut this = Self {
             draft: DraftState::new(),
             popups: PopupState::default(),
-            mention_usage: MentionUsage::default(),
+            picker_usage: PickerUsage::default(),
             app_event_tx,
             history: ChatComposerHistory::new(),
             command_center_enabled: false,
@@ -2410,7 +2411,7 @@ impl ChatComposer {
             {
                 self.insert_selected_mention(target.range, &insert_text, path.as_deref());
                 if let Some(path) = path {
-                    self.mention_usage.record(&path);
+                    self.picker_usage.mentions.record(&path);
                 }
             }
             self.popups.active = ActivePopup::None;
@@ -4250,9 +4251,11 @@ impl ChatComposer {
                 if is_editing_slash_command_name
                     && let Some(command_filter_text) = command_filter_text.as_deref()
                 {
-                    let command_popup = self
-                        .slash_input()
-                        .command_popup(command_filter_text, disconnected);
+                    let command_popup = self.slash_input().command_popup(
+                        command_filter_text,
+                        disconnected,
+                        &self.picker_usage.commands,
+                    );
                     self.popups.active = ActivePopup::Command(command_popup);
                 }
             }
@@ -4332,7 +4335,8 @@ impl ChatComposer {
                 popup.set_mentions(mentions);
             }
             _ => {
-                let mut popup = SkillPopup::new(mentions).with_frequencies(&self.mention_usage);
+                let mut popup =
+                    SkillPopup::new(mentions).with_frequencies(&self.picker_usage.mentions);
                 popup.set_query(&query);
                 self.popups.active = ActivePopup::Skill(popup);
             }
@@ -7291,7 +7295,7 @@ mod tests {
             "skill_popup_prefers_confirmed_selections_within_match_tier",
             /*enhanced_keys_supported*/ false,
             |composer| {
-                composer.mention_usage = MentionUsage::load(
+                composer.picker_usage = PickerUsage::load(
                     home.path(),
                     codex_config::types::HistoryPersistence::SaveAll,
                 );
