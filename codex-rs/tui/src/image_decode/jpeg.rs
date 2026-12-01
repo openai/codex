@@ -1,7 +1,7 @@
-//! One-eighth-scale fallback for sidebar JPEGs above the pixel budget.
+//! One-eighth-scale fallback for JPEGs above the pixel budget.
 //! Each DC coefficient gives the average of an 8×8 block (T.81 F.2).
 //! Keep only these coefficients, including progressive refinements,
-//! and let the image crate resize their color samples to fit the sidebar.
+//! and let the image crate resize their color samples to fit the preview.
 
 mod entropy;
 
@@ -15,16 +15,14 @@ use image::Rgb;
 use image::metadata::Orientation;
 
 use super::MAX_PREVIEW_EDGE;
+use super::Preview;
 
 fn word(bytes: &mut &[u8]) -> Option<u16> {
     Some(u16::from_be_bytes(bytes.split_off(..2)?.try_into().ok()?))
 }
 
 /// Return None to retain the original allocation error when a preview is unavailable.
-pub(super) fn decode_scaled(
-    mut bytes: &[u8],
-    mut limits: Limits,
-) -> Option<(DynamicImage, (u32, u32))> {
+pub(crate) fn decode_scaled(mut bytes: &[u8], mut limits: Limits) -> Option<Preview> {
     bytes = bytes.strip_prefix(&[0xff, 0xd8])?;
     let mut decoder = Decoder::default();
     let mut orientation = None;
@@ -95,7 +93,7 @@ pub(super) fn decode_scaled(
     if orientation.to_exif() >= 5 {
         size = (size.1, size.0);
     }
-    Some((image, size))
+    Some(Preview { image, size })
 }
 
 #[derive(Default)]

@@ -4850,6 +4850,14 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
                     Some(image_path),
                 )));
             app.transcript_view.jump_to_latest();
+            app.app_server_backend_id = Some(app_server.backend_id());
+            app.backend_registry.connect(&app_server);
+            let mut requests = crate::tui::test_support::record_frame_requests(&mut tui);
+            side_frame(&mut app, &mut tui, wide)?;
+            while tui.retained_images.is_empty() {
+                requests.recv().await.unwrap();
+                side_frame(&mut app, &mut tui, wide)?;
+            }
         }
         side_frame(&mut app, &mut tui, wide)?;
         let divider = divider_at(&tui, 0);

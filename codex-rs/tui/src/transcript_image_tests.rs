@@ -24,14 +24,15 @@ fn sixel_output_fits_wide_images_within_the_original_encoding_budget() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("image.png");
     let load = |columns| {
-        TranscriptImage::load_for_cells(
-            &path,
+        PreparedImage::load_for_cells(
+            &local::ImageFile::at(&path).unwrap(),
             columns,
             ImageProtocol::Sixel,
             PreviewKind::Generated,
             /*cell_size*/ Some((10, 20)),
         )
         .unwrap()
+        .image
     };
     let source = RgbaImage::from_fn(
         /*width*/ 300,

@@ -353,6 +353,7 @@ fn thumbnails_fit_after_basic_footer_rows_and_before_extra_status() {
     let previews = crate::transcript_image::composer::ComposerImages::for_terminal(
         crate::pets::ImageProtocol::Kitty,
         /*previous*/ None,
+        &crate::tui::FrameRequester::test_dummy(),
     )
     .unwrap();
     let mut frames = Vec::new();

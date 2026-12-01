@@ -6,9 +6,10 @@ use crate::history_cell::HistoryCell;
 use crate::pets::ImageProtocol;
 use crate::terminal_hyperlinks::project_hyperlink_columns;
 use crate::terminal_hyperlinks::source_text_width;
+use crate::transcript_image::PreviewKind;
 use crate::transcript_image::TranscriptImage;
-use crate::transcript_view::markdown_images::MarkdownImages;
-use crate::transcript_view::markdown_images::Request;
+use crate::transcript_view::image_requests::Request;
+use crate::transcript_view::image_requests::TranscriptImages;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -35,7 +36,7 @@ pub(in crate::transcript_view) fn attach(
     reply: &Arc<dyn HistoryCell>,
     protocol: ImageProtocol,
     cell_size: Option<(u32, u32)>,
-    cache: &MarkdownImages,
+    cache: &mut TranscriptImages,
 ) {
     let mut images: Vec<InlineImage> = Vec::new();
     for ((start, source), line) in layout.logical_sources().zip(&layout.logical) {
@@ -52,16 +53,18 @@ pub(in crate::transcript_view) fn attach(
                 last.label.end = label.end;
                 continue;
             }
+            let columns = available_width(line, layout.width);
             let request = Request {
                 reply: Arc::downgrade(reply),
                 path: Arc::clone(&marker.path),
-                columns: available_width(line, layout.width),
+                columns,
+                kind: PreviewKind::Inline,
                 protocol,
                 cell_size,
             };
             images.push(InlineImage {
                 label,
-                image: cache.get(&request).cloned().flatten(),
+                image: cache.fitted(&request, columns),
                 request,
                 region: None,
             });
@@ -87,6 +90,7 @@ pub(in crate::transcript_view) fn visible_requests(
         .iter()
         .take_while(move |image| image.label.start <= end)
         .map(|image| &image.request)
+        .chain(layout.tool_image.as_deref())
 }
 
 pub(in crate::transcript_view) fn regions(

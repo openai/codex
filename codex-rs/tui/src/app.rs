@@ -1586,7 +1586,8 @@ impl App {
             !self.app_server_target.uses_remote_workspace()
                 && crate::projectless::has_only_local_environments(&self.environment_manager)
         });
-        self.chat_widget.prepare_composer_images(protocol);
+        self.chat_widget
+            .prepare_composer_images(protocol, &tui.frame_requester());
         protocol
     }
 

@@ -1,32 +1,27 @@
 //! Decode a workspace image once and reuse the transcript's terminal image lifecycle.
 
-use std::io::Cursor;
 use std::sync::Arc;
 
 use color_eyre::eyre::OptionExt;
 use color_eyre::eyre::Result;
 use image::DynamicImage;
-use image::ImageError;
 use image::ImageFormat;
-use image::error::LimitErrorKind;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
 use ratatui::widgets::Widget;
 
+use crate::image_decode;
+use crate::image_decode::MAX_PREVIEW_EDGE;
 use crate::pets::ImageProtocol;
 use crate::transcript_image::ImagePlacement;
 use crate::transcript_image::TranscriptImage;
 use crate::transcript_image::terminal_cell_size;
 
-mod jpeg;
-
 #[cfg(test)]
 #[path = "sidebar_image_tests.rs"]
 mod tests;
-
-const MAX_PREVIEW_EDGE: u32 = 768;
 
 #[derive(Debug)]
 pub(crate) enum DocumentContent {
@@ -64,27 +59,13 @@ fn supported_format(format: ImageFormat) -> bool {
 
 impl SidebarImage {
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
-        let reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-        let format = reader
-            .format()
+        let format = image::guess_format(bytes)
+            .ok()
             .filter(|format| supported_format(*format))
             .ok_or_eyre("Unsupported image format")?;
-        let mut limits = image::Limits::default();
-        limits.max_alloc = Some(32 * 1024 * 1024);
-        let (image, (width, height)) =
-            match crate::image_decode::decode_oriented(reader, limits.clone()) {
-                Ok(image) => {
-                    let size = (image.width(), image.height());
-                    (image, size)
-                }
-                Err(ImageError::Limits(error))
-                    if format == ImageFormat::Jpeg
-                        && error.kind() == LimitErrorKind::InsufficientMemory =>
-                {
-                    jpeg::decode_scaled(bytes, limits).ok_or(ImageError::Limits(error))?
-                }
-                Err(error) => return Err(error.into()),
-            };
+        let preview = image_decode::decode_preview(bytes, format)?;
+        let (width, height) = preview.size;
+        let image = preview.image;
         Ok(Self {
             label: format!(
                 "{} · {width} × {height}",

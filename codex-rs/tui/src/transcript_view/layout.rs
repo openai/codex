@@ -68,7 +68,7 @@ fn cell_content_layout(
     presentation: CellPresentation,
     shortcut: Option<ShortcutHint>,
 ) -> TextLayout {
-    let mut layout = if presentation.disclosure {
+    if presentation.disclosure {
         activity_layout(
             ActivityTranscriptLines {
                 activity: if presentation.expanded {
@@ -92,25 +92,7 @@ fn cell_content_layout(
             mode,
         );
         TextLayout::new(bidi::session_lines(lines, presentation.bidi_layout), width)
-    };
-    if let Some(protocol) = presentation.image_protocol
-        && let Some(path) = cell.image_path()
-    {
-        use crate::transcript_image::PreviewKind;
-        let kind = if cell
-            .as_any()
-            .is::<crate::history_cell::ImageGenerationHistoryCell>()
-        {
-            PreviewKind::Generated
-        } else {
-            PreviewKind::Inspected
-        };
-        layout.image =
-            crate::transcript_image::TranscriptImage::load(path.as_path(), width, protocol, kind)
-                .map(Arc::new);
-        layout.image_left_aligned = kind == PreviewKind::Generated;
     }
-    layout
 }
 
 fn is_rich_user_prompt(cell: &dyn HistoryCell, mode: HistoryRenderMode) -> bool {
@@ -119,7 +101,7 @@ fn is_rich_user_prompt(cell: &dyn HistoryCell, mode: HistoryRenderMode) -> bool 
 
 #[derive(Default)]
 pub(super) struct LayoutCache {
-    pub(super) images: markdown_images::MarkdownImages,
+    pub(super) images: image_requests::TranscriptImages,
     entries: Vec<CachedLayout>,
     viewport_height: u16,
     document_resize_preview: bool,
@@ -200,6 +182,9 @@ impl TranscriptView {
         }
         let key = self.entry_key(cells, index);
         if let Some(layout) = self.search.match_layout(key) {
+            if self.selection.is_none() && layout.tool_image.is_some() && layout.image.is_none() {
+                return self.entry_layout(cells, index, /*full_content*/ true);
+            }
             return Some(layout);
         }
         self.base_layout(cells, index)
@@ -217,7 +202,10 @@ impl TranscriptView {
             .snapshot()
             .and_then(|snapshot| snapshot.pinned.get(&key))
             // Refresh previews after selection releases the pinned text layout.
-            .filter(|layout| self.selection.is_some() || !layout.has_markdown_images)
+            .filter(|layout| {
+                self.selection.is_some()
+                    || (!layout.has_markdown_images && layout.tool_image.is_none())
+            })
         {
             return Some(Arc::clone(layout));
         }
@@ -375,8 +363,8 @@ impl LayoutCache {
             self.entries.clear();
             self.render_state = Some(state);
         }
-        if let Some(reply) = self.images.poll() {
-            self.entries.retain(|entry| !entry.source.ptr_eq(&reply));
+        if let Some(source) = self.images.poll() {
+            self.entries.retain(|entry| !entry.source.ptr_eq(&source));
         }
     }
 
@@ -416,11 +404,39 @@ impl LayoutCache {
             return layout;
         }
         let mut layout = render();
+        if !presentation.summarized
+            && let Some(protocol) = presentation.image_protocol
+            && width > 2
+            && (protocol != crate::pets::ImageProtocol::Sixel || self.cell_size().is_some())
+            && let Some(path) = cell.image_path()
+        {
+            use crate::transcript_image::PreviewKind;
+            let kind = if cell
+                .as_any()
+                .is::<crate::history_cell::ImageGenerationHistoryCell>()
+            {
+                PreviewKind::Generated
+            } else {
+                PreviewKind::Inspected
+            };
+            let request = image_requests::Request {
+                reply: source.clone(),
+                path: path.as_path().into(),
+                // Refit the widest useful tool preview across viewport changes.
+                columns: u16::MAX,
+                kind,
+                protocol,
+                cell_size: self.cell_size(),
+            };
+            layout.image = self.images.fitted(&request, width - 2);
+            layout.tool_image = Some(Box::new(request));
+            layout.image_left_aligned = kind == PreviewKind::Generated;
+        }
         if let Some(protocol) = presentation.image_protocol
             && cell.as_any().is::<crate::history_cell::AgentMarkdownCell>()
         {
             let size = self.cell_size();
-            images::attach(&mut layout, cell, protocol, size, &self.images);
+            images::attach(&mut layout, cell, protocol, size, &mut self.images);
         }
         let layout = if presentation.separated {
             layout.with_leading_separator()

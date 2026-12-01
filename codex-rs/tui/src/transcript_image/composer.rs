@@ -3,8 +3,6 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::Path;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use image::Rgba;
@@ -17,46 +15,60 @@ use ratatui::widgets::Wrap;
 
 use super::ImagePlacement;
 use super::TranscriptImage;
+use super::background::ImageLoader;
+use super::local::ImageFile;
 use super::terminal_cell_size;
 use crate::bottom_pane::LocalImageAttachment;
 use crate::bottom_pane::TextArea;
+use crate::image_decode::Preview;
 use crate::pets::ImageProtocol;
+use crate::tui::FrameRequester;
 
 // Six columns by three rows is square with typical 8 × 16 pixel cells.
 const WIDTH: u16 = 6;
 const HEIGHT: u16 = 3;
 
-#[derive(Hash, PartialEq, Eq)]
-struct TileKey {
-    path: PathBuf,
-    version: Option<(u64, std::time::SystemTime)>,
-}
-
-pub(crate) struct ComposerImages {
+#[derive(Clone, Copy, PartialEq)]
+struct TileStyle {
     protocol: ImageProtocol,
     cell_size: (u32, u32),
     background: (u8, u8, u8),
-    cache: RefCell<HashMap<TileKey, Option<Arc<TranscriptImage>>>>,
+}
+
+type Tile = Option<Arc<TranscriptImage>>;
+
+pub(crate) struct ComposerImages {
+    style: TileStyle,
+    frames: FrameRequester,
+    loading: RefCell<ImageLoader<(ImageFile, TileStyle, Tile)>>,
+    cache: RefCell<HashMap<ImageFile, Tile>>,
     pub(crate) placements: RefCell<Vec<ImagePlacement>>,
 }
 
 impl ComposerImages {
-    pub(crate) fn for_terminal(protocol: ImageProtocol, previous: Option<Self>) -> Option<Self> {
+    pub(crate) fn for_terminal(
+        protocol: ImageProtocol,
+        previous: Option<Self>,
+        frames: &FrameRequester,
+    ) -> Option<Self> {
         // Kitty can scale a nominal raster into its cell placement. Sixel needs physical pixels.
         let cell_size = terminal_cell_size()
             .or_else(|| (protocol != ImageProtocol::Sixel).then_some((8, 16)))?;
         let background = crate::terminal_palette::default_bg()
             .map(crate::style::user_message_bg_rgb)
             .unwrap_or((48, 48, 48));
-        if previous.as_ref().is_some_and(|old| {
-            (old.protocol, old.cell_size, old.background) == (protocol, cell_size, background)
-        }) {
-            return previous;
-        }
-        Some(Self {
+        let style = TileStyle {
             protocol,
             cell_size,
             background,
+        };
+        if previous.as_ref().is_some_and(|old| old.style == style) {
+            return previous;
+        }
+        Some(Self {
+            style,
+            frames: frames.clone(),
+            loading: previous.map(|old| old.loading).unwrap_or_default(),
             cache: RefCell::default(),
             placements: RefCell::default(),
         })
@@ -84,6 +96,12 @@ impl ComposerImages {
         let (visible, hidden) = visible_thumbnails(area.width, attachments.len());
         let mut cache = self.cache.borrow_mut();
         let mut previous = std::mem::take(&mut *cache);
+        let mut loading = self.loading.borrow_mut();
+        if let Some((file, style, tile)) = loading.poll()
+            && style == self.style
+        {
+            previous.insert(file, tile);
+        }
         let mut placements = self.placements.borrow_mut();
         placements.clear();
         let style = crate::style::secondary_text_style();
@@ -104,24 +122,29 @@ impl ComposerImages {
                     .unwrap_or(usize::MAX)
             });
         }
+        let size = self.style.tile_size();
         for attachment in ordered.into_iter().take(visible) {
-            let path = &attachment.path;
-            let key = TileKey {
-                path: path.clone(),
-                version: path
-                    .metadata()
-                    .ok()
-                    .and_then(|m| Some((m.len(), m.modified().ok()?))),
-            };
-            let image = cache.entry(key).or_insert_with_key(|key| {
-                previous
-                    .remove(key)
-                    .unwrap_or_else(|| self.load_tile(path).map(Arc::new))
+            let image = ImageFile::at(&attachment.path).and_then(|file| {
+                if let Some(tile) = previous.remove(&file) {
+                    cache.insert(file.clone(), tile);
+                }
+                if let Some(tile) = cache.get(&file) {
+                    return tile.clone();
+                }
+                let size = size?;
+                let style = self.style;
+                loading.start(&self.frames, async { true }, move || {
+                    let tile = file
+                        .read()
+                        .map(|preview| Arc::new(style.make_tile(&preview, size)));
+                    (file, style, tile)
+                });
+                None
             });
             let tile = Rect::new(x, area.y, WIDTH, HEIGHT);
             if let Some(image) = image {
                 placements.push(ImagePlacement {
-                    image: image.clone(),
+                    image,
                     area: tile,
                     first_row: 0,
                     file: None,
@@ -139,8 +162,10 @@ impl ComposerImages {
             buf.set_string(x, area.y, format!("+{hidden}"), style);
         }
     }
+}
 
-    fn load_tile(&self, path: &Path) -> Option<TranscriptImage> {
+impl TileStyle {
+    fn tile_size(&self) -> Option<(u32, u32)> {
         let (cell_width, cell_height) = self.cell_size;
         let width = u32::from(WIDTH) * cell_width;
         let height = u32::from(HEIGHT) * cell_height;
@@ -149,9 +174,12 @@ impl ComposerImages {
         if scale > 1 && self.protocol == ImageProtocol::Sixel {
             return None;
         }
-        let width = (width / scale).max(3);
-        let height = (height / scale).max(3);
-        let pixels = TranscriptImage::load_pixels(path, width - 2, height - 2)?;
+        Some(((width / scale).max(3), (height / scale).max(3)))
+    }
+
+    fn make_tile(&self, preview: &Preview, (width, height): (u32, u32)) -> TranscriptImage {
+        let (cell_width, cell_height) = self.cell_size;
+        let pixels = preview.thumbnail(width - 2, height - 2).into_rgba8();
         let (r, g, b) = self.background;
         let contrast = if crate::color::is_light(self.background) {
             0
@@ -177,14 +205,14 @@ impl ComposerImages {
             i64::from((width - pixels.width()) / 2),
             i64::from((height - pixels.height()) / 2),
         );
-        Some(TranscriptImage {
+        TranscriptImage {
             protocol: self.protocol,
             columns: WIDTH,
             rows: HEIGHT,
             pixels: tile,
             cell_width,
             cell_height,
-        })
+        }
     }
 }
 

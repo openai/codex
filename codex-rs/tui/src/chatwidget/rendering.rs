@@ -219,7 +219,11 @@ impl BlockedThreadNotice<'_> {
 }
 
 impl ChatWidget {
-    pub(crate) fn prepare_composer_images(&mut self, protocol: Option<crate::pets::ImageProtocol>) {
+    pub(crate) fn prepare_composer_images(
+        &mut self,
+        protocol: Option<crate::pets::ImageProtocol>,
+        frames: &crate::tui::FrameRequester,
+    ) {
         self.composer_images = protocol
             .filter(|_| {
                 !self.bottom_pane.composer_local_images().is_empty()
@@ -229,6 +233,7 @@ impl ChatWidget {
                 crate::transcript_image::composer::ComposerImages::for_terminal(
                     protocol,
                     self.composer_images.take(),
+                    frames,
                 )
             });
     }

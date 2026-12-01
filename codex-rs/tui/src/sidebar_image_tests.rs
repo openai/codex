@@ -32,7 +32,7 @@ fn split_progressive_preview_requires_intact_scans_and_enough_memory() {
     let decode = |input: &[u8], budget| {
         let mut limits = image::Limits::default();
         limits.max_alloc = Some(budget);
-        super::jpeg::decode_scaled(input, limits)
+        crate::image_decode::scaled_jpeg(input, limits).map(|preview| (preview.image, preview.size))
     };
     let required = 3 * 4 * 6 * 2 + 5 * 7 * 3; // padded 4:2:0 DC blocks + RGB pixels
     assert!(decode(&bytes, required - 1).is_none());

@@ -651,15 +651,15 @@ async fn owned_details_keep_the_composer_cursor_and_screen() -> Result<()> {
     let path = dir.path().join("preview.png");
     image::RgbaImage::from_pixel(8, 16, image::Rgba([80, 30, 20, 255])).save(&path)?;
     let protocol = crate::pets::ImageProtocol::KittyLocalFile;
-    let image = Arc::new(
-        crate::transcript_image::TranscriptImage::load(
-            &path,
-            area.width,
-            protocol,
-            crate::transcript_image::PreviewKind::Inspected,
-        )
-        .unwrap(),
-    );
+    let image = crate::transcript_image::PreparedImage::load_for_cells(
+        &crate::transcript_image::local::ImageFile::at(&path).unwrap(),
+        area.width.saturating_sub(2),
+        protocol,
+        crate::transcript_image::PreviewKind::Inspected,
+        /*cell_size*/ None,
+    )
+    .unwrap()
+    .image;
     let neighbor = Rect::new(/*x*/ 4, /*y*/ 9, image.columns, image.rows);
     let presented = |tui: &tui::Tui| {
         tui.retained_images
@@ -779,8 +779,17 @@ async fn owned_details_keep_the_composer_cursor_and_screen() -> Result<()> {
             Some("Preview".to_string()),
             Some(AbsolutePathBuf::try_from(path)?),
         )));
-    app.handle_tui_event(&mut tui, &mut server, TuiEvent::Draw)
-        .await?;
+    app.app_server_backend_id = Some(server.backend_id());
+    app.backend_registry.connect(&server);
+    let mut requests = crate::tui::test_support::record_frame_requests(&mut tui);
+    loop {
+        app.handle_tui_event(&mut tui, &mut server, TuiEvent::Draw)
+            .await?;
+        if tui.retained_images.len() > 1 {
+            break;
+        }
+        requests.recv().await.unwrap();
+    }
     let images = presented(&tui);
     assert_eq!(images.len(), 2);
     assert_eq!(images[0], neighbor);
@@ -2294,6 +2303,9 @@ async fn composer_thumbnails_follow_draft_deletion_and_resize() -> Result<()> {
     let portrait = dir.path().join("portrait.png");
     let red = image::Rgba([255, 0, 0, 255]);
     image::RgbaImage::from_pixel(/*width*/ 400, /*height*/ 1, red).save(&banner)?;
+    // The replacement JPEG needs 36 MiB of RGB pixels at full resolution.
+    let replacement = dir.path().join("photo.jpg");
+    image::RgbImage::from_pixel(4096, 3072, image::Rgb([64; 3])).save(&replacement)?;
 
     for owned in [false, true] {
         image::RgbaImage::new(/*width*/ 4, /*height*/ 400).save(&portrait)?;
@@ -2312,7 +2324,12 @@ async fn composer_thumbnails_follow_draft_deletion_and_resize() -> Result<()> {
             .attach_image(banner.clone(), ClipboardPasteContext::Composer);
 
         let narrow = Size::new(/*width*/ 20, /*height*/ 24);
+        let mut frames = crate::tui::test_support::record_frame_requests(&mut tui);
         app.render_chat_widget_frame(&mut tui, narrow)?;
+        while tui.retained_images.len() < 2 {
+            frames.recv().await.unwrap();
+            app.render_chat_widget_frame(&mut tui, narrow)?;
+        }
         let placements = &tui.retained_images;
         assert_eq!(placements.len(), 2);
         let pixels = &placements[0].image.pixels;
@@ -2361,10 +2378,26 @@ async fn composer_thumbnails_follow_draft_deletion_and_resize() -> Result<()> {
         assert_eq!(tui.retained_images.len(), 2);
         assert_eq!(tui.retained_images[0].image.pixels, portrait_image.pixels);
         // A draft submits the current file, even if it was replaced since attachment.
-        image::RgbaImage::from_pixel(/*width*/ 2, /*height*/ 2, red).save(&portrait)?;
+        std::fs::copy(&replacement, &portrait)?;
         app.render_chat_widget_frame(&mut tui, wide)?;
+        assert_eq!(tui.retained_images.len(), 1);
+        while tui.retained_images.len() < 2 {
+            frames.recv().await.unwrap();
+            app.render_chat_widget_frame(&mut tui, wide)?;
+        }
         let updated = &tui.retained_images[0].image.pixels;
-        assert!(updated.pixels().any(|pixel| *pixel == red));
+        assert_eq!(
+            *updated.get_pixel(updated.width() / 2, updated.height() / 2),
+            image::Rgba([64, 64, 64, 255])
+        );
+        // A cached tile still observes the independent encoded-file limit.
+        std::fs::File::options()
+            .write(true)
+            .open(&portrait)?
+            .set_len(32 * 1024 * 1024 + 1)?;
+        assert!(crate::transcript_image::local::ImageFile::at(&portrait).is_none());
+        app.render_chat_widget_frame(&mut tui, wide)?;
+        assert_eq!(tui.retained_images.len(), 1);
         // Both insufficient height and an unsupported terminal leave the references editable.
         for (height, support) in [
             (5, PetImageSupport::Supported(ImageProtocol::Kitty)),
