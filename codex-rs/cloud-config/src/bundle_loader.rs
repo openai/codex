@@ -39,7 +39,7 @@ pub async fn managed_config_auth_manager(
     .map(Some)
 }
 
-/// How to sign in when the config server has no saved OAuth grant.
+/// How to authorize with the config server.
 pub enum ConfigServerLoginMethod {
     Browser,
     DeviceCode { present: fn(&OAuthDeviceCodePrompt) },
@@ -67,6 +67,14 @@ pub(crate) async fn ensure_config_server_login_with_manager(
     let Some(attempt) = manager.start_login_if_required().await? else {
         return Ok(());
     };
+    sign_in(manager, attempt, method).await
+}
+
+pub(crate) async fn sign_in(
+    manager: &OAuthSessionManager,
+    attempt: codex_login::OAuthLoginAttempt<'_>,
+    method: ConfigServerLoginMethod,
+) -> std::io::Result<()> {
     match method {
         ConfigServerLoginMethod::Browser => attempt.login(CONFIG_SERVER_LOGIN_FAILURE).await,
         ConfigServerLoginMethod::DeviceCode { present } => {

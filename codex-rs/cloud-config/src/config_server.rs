@@ -52,6 +52,60 @@ pub async fn config_server_bundle_loader(
     }
 }
 
+/// Replace credentials only after the caller applies policy for the new grant.
+pub async fn login_to_config_server<T>(
+    auth: codex_login::AuthConfig,
+    config: &ConfigServer,
+    method: crate::ConfigServerLoginMethod,
+    before_fetch: impl AsyncFnOnce(&ConfigServerResolution) -> std::io::Result<()>,
+    apply_policy: impl AsyncFnOnce(CloudConfigBundleLoader) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let (service, resolution) = create_config_server_service(
+        config,
+        &auth.codex_home,
+        &auth.auth_route_config,
+        /*previous*/ None,
+    )
+    .await
+    .map_err(std::io::Error::other)?;
+    let before_fetch_resolution = resolution.clone();
+    service
+        .login(
+            method,
+            async || before_fetch(&before_fetch_resolution).await,
+            async |loader: CloudConfigBundleLoader| {
+                apply_policy(loader.with_config_server_resolution(resolution)).await
+            },
+        )
+        .await
+}
+
+impl CloudConfigBundleService<ConfigServerSource> {
+    async fn login<T>(
+        mut self,
+        method: crate::ConfigServerLoginMethod,
+        before_fetch: impl AsyncFnOnce() -> std::io::Result<()>,
+        apply_policy: impl AsyncFnOnce(CloudConfigBundleLoader) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        let Some(manager) = self.source.auth.take() else {
+            before_fetch().await?;
+            return apply_policy(managed_config_bundle_loader_for_service(self).0).await;
+        };
+        let mut attempt = manager.try_start_login()?;
+        let (config, publish_cache) = attempt
+            .replace_login(async |candidate, attempt| {
+                crate::bundle_loader::sign_in(candidate, attempt, method).await?;
+                before_fetch().await?;
+                self.source.auth = Some(candidate.clone());
+                let (loader, publish_cache) = Box::pin(self.load_for_login()).await?;
+                Ok((apply_policy(loader).await?, publish_cache))
+            })
+            .await?;
+        publish_cache.await;
+        Ok(config)
+    }
+}
+
 /// Git must apply the same policy as Codex without opening the OS keyring.
 /// Use the checked resolution directly so a second discovery cannot select OAuth.
 pub async fn anonymous_config_server_bundle_loader(

@@ -52,7 +52,7 @@ enum CachedBundleLookup {
 }
 
 pub(crate) struct CloudConfigBundleService<S: BundleSource> {
-    source: S,
+    pub(crate) source: S,
     cache: CloudConfigBundleCache,
     cache_enabled: bool,
     codex_home: AbsolutePathBuf,
@@ -100,6 +100,36 @@ impl<S: BundleSource + 'static> CloudConfigBundleService<S> {
     pub(crate) fn without_cache(mut self) -> Self {
         self.cache_enabled = false;
         self
+    }
+
+    /// Fetch once without reading or replacing the previous grant's cached policy.
+    pub(crate) async fn load_for_login(
+        mut self,
+    ) -> std::io::Result<(
+        codex_config::CloudConfigBundleLoader,
+        impl Future<Output = ()>,
+    )> {
+        let cache_enabled = self.cache_enabled;
+        self.cache_enabled = false;
+        let snapshot = self.get_latest_snapshot().await;
+        let bundle = snapshot
+            .bundle
+            .clone()
+            .map_err(std::io::Error::other)?
+            .unwrap_or_default();
+        let auth = self.source.auth().await.map_err(std::io::Error::other)?;
+        let publish_cache = async move {
+            if cache_enabled
+                && let Some(auth) = auth
+                && let Some(revision) = self.policy.observe_remote_bundle(&bundle)
+            {
+                self.cache_bundle(&auth, bundle, revision).await;
+            }
+        };
+        Ok((
+            codex_config::CloudConfigBundleLoader::from_snapshot(snapshot),
+            publish_cache,
+        ))
     }
 
     pub(crate) async fn get_latest(
@@ -378,21 +408,10 @@ impl<S: BundleSource + 'static> CloudConfigBundleService<S> {
             return Err(err);
         }
 
-        let (chatgpt_user_id, account_id) = self.source.identity(auth);
         if self.cache_enabled
             && let Some(revision) = revision
         {
-            let result = match self
-                .cache
-                .prepare(chatgpt_user_id, account_id, bundle.clone())
-                .await
-            {
-                Ok(staged) => staged.publish_if_current(revision).await,
-                Err(err) => Err(err),
-            };
-            if let Err(err) = result {
-                tracing::warn!(error = %err, "Failed to write cloud config bundle cache");
-            }
+            self.cache_bundle(auth, bundle.clone(), revision).await;
         }
 
         emit_fetch_final_metric(
@@ -404,6 +423,26 @@ impl<S: BundleSource + 'static> CloudConfigBundleService<S> {
             Some(&bundle),
         );
         Ok(optional_bundle(bundle))
+    }
+
+    async fn cache_bundle(
+        &self,
+        auth: &S::Auth,
+        bundle: CloudConfigBundle,
+        revision: codex_config::CloudConfigBundlePolicyRevision,
+    ) {
+        let (chatgpt_user_id, account_id) = self.source.identity(auth);
+        let result = match self
+            .cache
+            .prepare(chatgpt_user_id, account_id, bundle)
+            .await
+        {
+            Ok(staged) => staged.publish_if_current(revision).await,
+            Err(err) => Err(err),
+        };
+        if let Err(err) = result {
+            tracing::warn!(error = %err, "Failed to write cloud config bundle cache");
+        }
     }
 
     async fn retry_after_request_failure(

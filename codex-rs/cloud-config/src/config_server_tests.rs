@@ -192,20 +192,31 @@ async fn policy_fetch_uses_replacement_config_server_credentials() {
             "expires_in": 60,
             "interval": 1,
         })))
-        .expect(1)
+        .expect(6)
         .mount(&server)
         .await;
-    let sign_in = AtomicUsize::new(0);
+    let sign_ins = AtomicUsize::new(0);
     Mock::given(method("POST"))
         .and(path("/token"))
         .and(form_has_field(resource_field))
-        .respond_with(move |_: &wiremock::Request| {
+        .respond_with(move |request: &wiremock::Request| {
+            if request
+                .body
+                .split(|byte| *byte == b'&')
+                .any(|field| field == b"grant_type=refresh_token")
+            {
+                return ResponseTemplate::new(400).set_body_json(json!({"error": "invalid_grant"}));
+            }
+            let sign_in = sign_ins.fetch_add(1, Ordering::Relaxed);
+            if sign_in == 1 {
+                return ResponseTemplate::new(400).set_body_json(json!({"error": "access_denied"}));
+            }
             ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": format!("account-{}", sign_in.fetch_add(1, Ordering::Relaxed)),
+                "access_token": format!("account-{sign_in}"),
+                "refresh_token": format!("refresh-{sign_in}"),
                 "token_type": "Bearer", "expires_in": 3600,
             }))
         })
-        .expect(2)
         .mount(&server)
         .await;
     let policies = ["never", "on-request"].map(|approval| {
@@ -214,17 +225,45 @@ async fn policy_fetch_uses_replacement_config_server_credentials() {
         ))
         .into_bundle()
     });
-    for (account, policy) in policies.iter().enumerate() {
+    let conflicting_policy =
+        CloudConfigBundleFixture::enterprise_config("forced_login_method = 'chatgpt'")
+            .into_bundle();
+    for (account, policy) in [
+        (0, &policies[0]),
+        (3, &conflicting_policy),
+        (4, &policies[1]),
+        (5, &policies[0]),
+    ] {
         Mock::given(path("/settings/codex/config/bundle"))
             .and(header("authorization", format!("Bearer account-{account}")))
             .respond_with(ResponseTemplate::new(200).set_body_json(policy))
             .mount(&server)
             .await;
     }
+    Mock::given(path("/settings/codex/config/bundle"))
+        .and(header("authorization", "Bearer account-2"))
+        .respond_with(ResponseTemplate::new(403))
+        .expect(1..)
+        .mount(&server)
+        .await;
+    Mock::given(path("/settings/codex/config/bundle"))
+        .and(header("authorization", "Bearer account-6"))
+        .respond_with(ResponseTemplate::new(403))
+        .expect(0)
+        .mount(&server)
+        .await;
     let home = tempdir().unwrap();
+    let requirements_path = home.path().join("requirements.toml");
+    std::fs::write(&requirements_path, "allowed_login_methods = ['api']").unwrap();
+    let network = codex_http_client::NetworkPolicyController::default();
+    assert!(network.publish(
+        network.policy().revision(),
+        codex_http_client::DestinationPolicy::Unrestricted,
+    ));
     let factory = transport_default_auth_route_config()
         .http_client_factory()
-        .clone();
+        .clone()
+        .with_network_policy(network.policy());
     let oauth = OAuthSessionConfig {
         device_authorization_url: Some(format!("{}/oauth/device", server.uri())),
         resource: Some(resource.into()),
@@ -251,7 +290,7 @@ async fn policy_fetch_uses_replacement_config_server_credentials() {
     .await
     .expect("device sign-in should complete")
     .unwrap();
-    let source = ConfigServerSource {
+    let source = || ConfigServerSource {
         cache_namespace: "test".into(),
         client: BackendClient::for_config_endpoint(
             format!("{}/settings", server.uri()),
@@ -259,14 +298,76 @@ async fn policy_fetch_uses_replacement_config_server_credentials() {
         ),
         auth: Some(manager().without_interactive_login()),
     };
-    let service = CloudConfigBundleService::from_source(
-        source,
-        home.path().to_path_buf(),
-        CLOUD_CONFIG_BUNDLE_TIMEOUT,
-    );
+    let new_service = || {
+        CloudConfigBundleService::from_source(
+            source(),
+            home.path().to_path_buf(),
+            CLOUD_CONFIG_BUNDLE_TIMEOUT,
+        )
+    };
+    let service = new_service();
+    let saved_grant = auth.authorization_id().await.unwrap();
+    let device = || ConfigServerLoginMethod::DeviceCode {
+        present: |prompt| assert_eq!(prompt.user_code, "ABCD-EFGH"),
+    };
     assert_eq!(
         service.load_startup_bundle_with_timeout().await.unwrap(),
         Some(policies[0].clone())
+    );
+    ensure_config_server_login_with_manager(&manager(), device())
+        .await
+        .unwrap();
+    let login = async || {
+        new_service()
+            .login(
+                device(),
+                async || Ok(()),
+                async |loader| loader.get().await.map_err(std::io::Error::other),
+            )
+            .await
+    };
+    for _ in 0..2 {
+        assert!(login().await.is_err());
+        assert_eq!(manager().authorization_id().await.unwrap(), saved_grant);
+    }
+    let rejected = new_service()
+        .login(
+            device(),
+            async || Ok(()),
+            async |loader| {
+                let loaded = codex_core::config::ConfigBuilder::default()
+                    .codex_home(home.path().to_path_buf())
+                    .loader_overrides(codex_config::LoaderOverrides {
+                        system_requirements_path: Some(requirements_path.clone()),
+                        ignore_project_config: true,
+                        ..codex_config::LoaderOverrides::without_managed_config_for_tests()
+                    })
+                    .cloud_config_bundle(loader)
+                    .build()
+                    .await?;
+                assert_eq!(manager().authorization_id().await.unwrap(), saved_grant);
+                loaded.validate_windows_mxc_requirement()?;
+                loaded.auth_config().validate()
+            },
+        )
+        .await;
+    assert_eq!(
+        rejected.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(manager().resolve_access_token().await.unwrap(), "account-0");
+    assert_eq!(
+        new_service().get_latest().await.unwrap(),
+        Some(policies[0].clone())
+    );
+    assert!(auth.refresh_access_token("account-0").await.is_err());
+    assert_eq!(login().await.unwrap(), Some(policies[1].clone()));
+    let restarted = manager();
+    assert_ne!(restarted.authorization_id().await.unwrap(), saved_grant);
+    assert_eq!(restarted.resolve_access_token().await.unwrap(), "account-4");
+    assert_eq!(
+        new_service().get_latest().await.unwrap(),
+        Some(policies[1].clone())
     );
 
     auth.login_with_browser(std::future::pending(), complete_browser_authorization)
@@ -275,8 +376,26 @@ async fn policy_fetch_uses_replacement_config_server_credentials() {
     // The old access token is still valid, so this must detect the changed grant.
     assert_eq!(
         service.load_startup_bundle_with_timeout().await.unwrap(),
-        Some(policies[1].clone())
+        Some(policies[0].clone())
     );
+    let saved_grant = manager().authorization_id().await.unwrap();
+    let denied = new_service()
+        .login(
+            device(),
+            async || {
+                assert!(network.publish(
+                    network.policy().revision(),
+                    codex_http_client::DestinationPolicy::Restricted {
+                        allowed_hosts: Default::default(),
+                    },
+                ));
+                Ok(())
+            },
+            async |loader| loader.get().await.map_err(std::io::Error::other),
+        )
+        .await;
+    assert!(denied.is_err());
+    assert_eq!(manager().authorization_id().await.unwrap(), saved_grant);
     server.verify().await;
 }
 

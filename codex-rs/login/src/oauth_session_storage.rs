@@ -74,6 +74,7 @@ pub(super) async fn lock_credentials(codex_home: &Path) -> io::Result<File> {
 pub(super) enum OAuthSessionStorage {
     Keyring(SecretsManager),
     File(PathBuf),
+    InMemory(std::sync::Mutex<Option<StoredToken>>),
 }
 
 impl OAuthSessionStorage {
@@ -105,6 +106,10 @@ impl OAuthSessionStorage {
                 .map(|value| serde_json::from_str(&value).map_err(invalid_credentials))
                 .transpose(),
             Self::File(path) => Ok(read_tokens(path)?.remove(credential_id)),
+            Self::InMemory(token) => Ok(token
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()),
         }
     }
 
@@ -120,6 +125,12 @@ impl OAuthSessionStorage {
                 let mut tokens = read_tokens(path)?;
                 tokens.insert(credential_id.to_owned(), token.clone());
                 write_atomically(path, &serde_json::to_string(&tokens)?)
+            }
+            Self::InMemory(saved) => {
+                *saved
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(token.clone());
+                Ok(())
             }
         }
     }
@@ -137,6 +148,11 @@ impl OAuthSessionStorage {
                 }
                 Ok(removed)
             }
+            Self::InMemory(token) => Ok(token
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+                .is_some()),
         }
     }
 }

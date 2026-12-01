@@ -26,3 +26,4 @@ pub use bundle_loader::managed_config_bundle_loader_for_storage;
 pub use config_server::anonymous_config_server_bundle_loader;
 pub use config_server::config_server_auth_manager;
 pub use config_server::config_server_bundle_loader;
+pub use config_server::login_to_config_server;

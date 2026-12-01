@@ -215,6 +215,32 @@ fn finish_login(result: std::io::Result<()>) -> ! {
     }
 }
 
+async fn ensure_config_server_resolution_current(
+    cli_config_overrides: &CliConfigOverrides,
+    resolution: &codex_config::ConfigServerResolution,
+) -> std::io::Result<()> {
+    let overrides = cli_config_overrides
+        .parse_overrides()
+        .map_err(std::io::Error::other)?;
+    let current = Config::load_with_cli_overrides(overrides).await?;
+    let routes = current.auth_route_config();
+    let factory = routes.bootstrap_http_client_factory();
+    if current
+        .config_layer_stack
+        .requirements_toml()
+        .config_server
+        .as_ref()
+        != Some(&resolution.configured)
+        || factory.outbound_proxy_policy() != resolution.outbound_proxy_policy
+        || factory.allows_system_proxy_fallback() != resolution.system_proxy_fallback
+    {
+        return Err(std::io::Error::other(
+            "Config server settings changed during sign-in. Run codex login again.",
+        ));
+    }
+    Ok(())
+}
+
 async fn run_interactive_login<F>(
     cli_config_overrides: CliConfigOverrides,
     config_server_login_method: ConfigServerLoginMethod,
@@ -223,24 +249,51 @@ async fn run_interactive_login<F>(
 where
     F: std::future::Future<Output = std::io::Result<()>>,
 {
-    let mut config = load_config_or_exit(cli_config_overrides.clone()).await;
-    if !config
+    let config = load_config_or_exit(cli_config_overrides.clone()).await;
+    let Some(server) = config
         .config_layer_stack
         .requirements_toml()
-        .requires_remote_config()
-    {
+        .config_server
+        .as_ref()
+    else {
         let _login_log_guard = init_login_file_logging(&config);
         finish_login(chatgpt_login(config).await);
-    }
+    };
 
-    let result = sign_in_to_config_server_and_reload_config(
-        &mut config,
-        &cli_config_overrides,
-        config_server_login_method,
+    let network = codex_app_server::in_process::EmbeddedNetworkPolicy::load(
+        &codex_config::LoaderOverrides::default(),
     )
     .await;
-    let _login_log_guard = init_login_file_logging(&config);
-    finish_login(result)
+    let result = codex_cloud_config::login_to_config_server(
+        network.bind_bootstrap_auth(config.auth_config()),
+        server,
+        config_server_login_method,
+        async |resolution| {
+            ensure_config_server_resolution_current(&cli_config_overrides, resolution).await?;
+            network.refresh_local(&Default::default()).await
+        },
+        async |loader| {
+            let resolution = loader.config_server_resolution().cloned().ok_or_else(|| {
+                std::io::Error::other("Config server resolution missing during sign-in")
+            })?;
+            let overrides = cli_config_overrides
+                .parse_overrides()
+                .map_err(std::io::Error::other)?;
+            let loaded = codex_core::config::ConfigBuilder::default()
+                .codex_home(config.codex_home.to_path_buf())
+                .cli_overrides(overrides)
+                .cloud_config_bundle(loader)
+                .build_with_validation(|_, _, stack| stack.ensure_config_server_applied())
+                .await?;
+            loaded.validate_windows_mxc_requirement()?;
+            loaded.auth_config().validate()?;
+            ensure_config_server_resolution_current(&cli_config_overrides, &resolution).await?;
+            Ok(loaded)
+        },
+    )
+    .await;
+    let _login_log_guard = init_login_file_logging(result.as_ref().unwrap_or(&config));
+    finish_login(result.map(|_| ()))
 }
 
 pub async fn run_login_with_browser(cli_config_overrides: CliConfigOverrides) -> ! {
@@ -598,7 +651,10 @@ async fn logout_config_server(
     )
     .await?
     {
-        Some((_, Some(manager))) => manager.logout().await,
+        Some((_, Some(manager))) => {
+            let _attempt = manager.try_start_login()?;
+            manager.logout().await
+        }
         Some((_, None)) | None => Ok(false),
     }
 }
@@ -615,6 +671,15 @@ pub async fn run_logout(cli_config_overrides: CliConfigOverrides) -> ! {
     } else {
         Ok(false)
     };
+    if let Err(error) = &config_server_logout
+        && error
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<codex_login::OAuthSessionError>())
+            == Some(&codex_login::OAuthSessionError::LoginInProgress)
+    {
+        eprintln!("Error logging out: {error}");
+        std::process::exit(1);
+    }
 
     // Cleanup is independent of the current feature gate. Retain the grant lock
     // through account removal so another process cannot commit a late login.
@@ -779,6 +844,47 @@ mod tests {
             user_code: "ABCD-EFGH".into(),
         };
         insta::assert_snapshot!(config_server_device_code_message(&prompt), @"To sign in to the config server, open https://login.example/device and enter code ABCD-EFGH.");
+    }
+
+    #[tokio::test]
+    async fn logout_config_server_rejects_an_in_progress_first_login() -> anyhow::Result<()> {
+        let home = tempdir()?;
+        let requirements_path = home.path().join("requirements.toml");
+        std::fs::write(
+            &requirements_path,
+            r#"
+[config_server]
+base_url = "https://config.example.test"
+[config_server.oauth]
+authorization_url = "https://login.example.test/authorize"
+token_url = "https://login.example.test/token"
+client_id = "cli"
+"#,
+        )?;
+        let overrides = LoaderOverrides {
+            system_requirements_path: Some(requirements_path),
+            ignore_project_config: true,
+            ..LoaderOverrides::without_managed_config_for_tests()
+        };
+        let config = ConfigBuilder::default()
+            .codex_home(home.path().to_path_buf())
+            .loader_overrides(overrides.clone())
+            .build()
+            .await?;
+        let network = codex_app_server::in_process::EmbeddedNetworkPolicy::load(&overrides).await;
+        let (_, manager) = codex_cloud_config::managed_config_auth_manager(
+            network.bind_bootstrap_auth(config.auth_config()),
+            config.config_layer_stack.requirements_toml(),
+        )
+        .await?
+        .expect("config server");
+        let _attempt = manager.as_ref().unwrap().try_start_login()?;
+
+        let error = logout_config_server(&config, &overrides)
+            .await
+            .expect_err("first login still owns the grant reservation");
+        assert_eq!(error.kind(), ErrorKind::WouldBlock);
+        Ok(())
     }
 
     #[tokio::test]

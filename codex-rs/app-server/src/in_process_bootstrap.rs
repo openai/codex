@@ -20,24 +20,29 @@ impl EmbeddedNetworkPolicy {
     /// Loads the local rules for cloud bootstrap; all other traffic starts unavailable.
     pub async fn load(overrides: &codex_config::LoaderOverrides) -> Self {
         let policy = Self::default();
-        let local = async {
-            codex_config::loader::load_local_application_requirements(
-                codex_exec_server::LOCAL_FS.as_ref(),
-                overrides,
-            )
-            .await?
-            .compose(Default::default())
-        }
-        .await;
-        if let Ok(application) = local {
-            policy.local.publish(
-                policy.local.policy().revision(),
-                crate::config_manager::application_network::destination_policy(
-                    application.as_ref(),
-                ),
-            );
-        }
+        let _ = policy.refresh_local(overrides).await;
         policy
+    }
+
+    /// Updates bootstrap clients with the current local administrator network rules.
+    pub async fn refresh_local(&self, overrides: &codex_config::LoaderOverrides) -> IoResult<()> {
+        let revision = self.local.policy().revision();
+        let application = codex_config::loader::load_local_application_requirements(
+            codex_exec_server::LOCAL_FS.as_ref(),
+            overrides,
+        )
+        .await
+        .and_then(|sources| sources.compose(Default::default()))
+        .inspect_err(|_| self.local.unavailable(revision))?;
+        if !self.local.publish(
+            revision,
+            crate::config_manager::application_network::destination_policy(application.as_ref()),
+        ) {
+            return Err(IoError::other(
+                codex_http_client::NetworkPolicyDenied::Revoked,
+            ));
+        }
+        Ok(())
     }
 
     /// Attaches the live application policy before an environment can start connecting.
