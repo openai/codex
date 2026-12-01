@@ -93,6 +93,9 @@ mod updates;
 mod windows_dev_drive;
 
 #[cfg(test)]
+#[path = "doctor/auth_tests.rs"]
+mod auth_tests;
+#[cfg(test)]
 #[path = "doctor/desktop_tests.rs"]
 mod desktop_tests;
 
@@ -445,7 +448,7 @@ async fn build_report(
                 },
                 async {
                     run_sync_check("auth", progress.clone(), || match &auth_manager_result {
-                        Ok(_) => auth_check(config),
+                        Ok(manager) => auth_check(config, manager.is_workload_identity_selected()),
                         Err(error) => DoctorCheck::new(
                             "auth.load",
                             "auth",
@@ -1227,7 +1230,7 @@ fn config_toml_details(config: &Config, details: &mut Vec<String>) {
     }
 }
 
-fn auth_check(config: &Config) -> DoctorCheck {
+fn auth_check(config: &Config, workload_identity_authenticated: bool) -> DoctorCheck {
     let mut details = Vec::new();
     let auth_path = config.codex_home.join("auth.json");
     details.push(format!(
@@ -1258,6 +1261,17 @@ fn auth_check(config: &Config) -> DoctorCheck {
         env_var_present,
     ) {
         return check;
+    }
+
+    if workload_identity_authenticated {
+        return DoctorCheck::new(
+            "auth.credentials",
+            "auth",
+            CheckStatus::Ok,
+            "authenticated using workload identity",
+        )
+        .details(details)
+        .detail("Run codex login status to check the current login.");
     }
 
     match load_auth_dot_json(
