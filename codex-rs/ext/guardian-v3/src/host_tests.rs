@@ -587,15 +587,10 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
         })
         .with_history_mode(ThreadHistoryMode::Paginated);
     if overflow.is_some() {
-        builder = builder
-            .with_config(|config| {
-                Arc::make_mut(config.guardian_v3.get_or_insert_with(Arc::default))
-                    .shadow_board_limit_mib = std::num::NonZeroU32::new(1);
-            })
-            .with_model_info_override("gpt-5.6-luna", |model| {
-                model.truncation_policy =
-                    codex_protocol::openai_models::TruncationPolicyConfig::bytes(64 * 1024);
-            });
+        builder = builder.with_config(|config| {
+            Arc::make_mut(config.guardian_v3.get_or_insert_with(Arc::default))
+                .shadow_board_limit_mib = std::num::NonZeroU32::new(1);
+        });
     }
     let test = builder.build_with_auto_env(&server).await?;
     let root = test.session_configured.thread_id;

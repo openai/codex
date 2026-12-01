@@ -2572,9 +2572,43 @@
       },
       "type": "object"
     },
+    "GuardianV3HousekeeperBatchLimit": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Estimated tokens in the serialized channel catalog and new evidence.",
+          "properties": {
+            "limit": {
+              "format": "uint32",
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "mode": {
+              "enum": [
+                "tokens"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "limit",
+            "mode"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "GuardianV3HousekeeperConfigToml": {
       "additionalProperties": false,
       "properties": {
+        "batch_limit": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/GuardianV3HousekeeperBatchLimit"
+            }
+          ],
+          "description": "Size limit for one routing batch. Defaults to 100,000 estimated tokens."
+        },
         "batch_timeout_ms": {
           "description": "Time budget for routing one batch, in milliseconds. Defaults to 90,000.",
           "format": "uint32",

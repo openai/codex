@@ -1,5 +1,5 @@
 //! Serial routing and description updates over the existing board operations.
-//! Batches keep whole originals within the model's tool-output and context budgets.
+//! Batches keep whole originals within the configured batch limit and model context window.
 //! Progress is process-local. Any error stops the pass; partial writes are not repaired.
 
 use crate::EvidenceCursor;
@@ -10,6 +10,7 @@ use crate::inbox::LiveDelivery;
 use crate::sampling::context_input;
 use anyhow::ensure;
 use codex_core::CodexThread;
+use codex_features::GuardianV3HousekeeperBatchLimit;
 use codex_features::GuardianV3HousekeeperConfigToml;
 use codex_guardian_reviewer::ReviewDeadline;
 use codex_guardian_reviewer::run_before_review_deadline;
@@ -23,6 +24,7 @@ use codex_message_board::SortDirection;
 use codex_message_board::UpsertChannelRequest;
 use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
+use codex_protocol::protocol::TruncationPolicy;
 use codex_utils_string::to_json_string_bounded;
 use serde::Deserialize;
 use serde::Serialize;
@@ -61,6 +63,7 @@ pub struct Housekeeper {
     board: Arc<dyn AgentMessageBoard>,
     owner: ThreadId,
     sampler: HousekeeperSampler,
+    batch_limit: Option<GuardianV3HousekeeperBatchLimit>,
     batch_timeout: Duration,
     stopped: bool,
     pub(super) shadow_size: Option<crate::shadow_metrics::BoardSize>,
@@ -91,6 +94,7 @@ impl Housekeeper {
                 settings.routing_instructions.as_deref(),
             )
             .await?,
+            batch_limit: settings.batch_limit,
             batch_timeout: settings
                 .batch_timeout_ms
                 .map_or(Duration::from_secs(90), |ms| {
@@ -163,7 +167,11 @@ impl Housekeeper {
                     break;
                 }
             }
-            let policy = self.sampler.input_policy();
+            let token_limit = match self.batch_limit {
+                None => 100_000,
+                Some(GuardianV3HousekeeperBatchLimit::Tokens(limit)) => limit.get() as usize,
+            };
+            let policy = TruncationPolicy::Tokens(token_limit.min(self.sampler.input_limit));
             let input_budget = policy.byte_budget();
             let empty_input = RoutingInput {
                 catalog: &catalog,
@@ -191,7 +199,7 @@ impl Housekeeper {
             }
             ensure!(
                 !texts.is_empty(),
-                "housekeeper catalog and original exceed the model's tool-output budget"
+                "housekeeper catalog and original exceed the routing input budget of {input_budget} bytes"
             );
             let (source_count, output, batch) = run_before_review_deadline(
                 deadline,

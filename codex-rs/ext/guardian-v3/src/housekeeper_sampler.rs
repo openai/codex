@@ -42,7 +42,7 @@ pub(super) struct HousekeeperSampler {
     instructions: ResponseItem,
     instruction_bytes: usize,
     history: Vec<ResponseItem>,
-    input_limit: usize,
+    pub(super) input_limit: usize,
     batches: VecDeque<RetainedBatch>,
     retained_tokens: usize,
 }
@@ -131,10 +131,6 @@ impl HousekeeperSampler {
                 }
             }
         }
-    }
-
-    pub(super) fn input_policy(&self) -> TruncationPolicy {
-        self.model.truncation_policy.into()
     }
 
     pub(super) async fn sample(

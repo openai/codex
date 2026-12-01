@@ -21,6 +21,7 @@ use codex_extension_api::ThreadStopInput;
 use codex_extension_api::TurnLifecycleContributor;
 use codex_extension_api::TurnStopInput;
 use codex_features::Feature;
+use codex_features::GuardianV3HousekeeperBatchLimit;
 use codex_features::GuardianV3HousekeeperConfigToml;
 use codex_guardian_reviewer::GUARDIAN_FOLLOWUP_REVIEW_REMINDER;
 use codex_guardian_reviewer::SessionDisposition;
@@ -47,7 +48,6 @@ use codex_protocol::ThreadId;
 use codex_protocol::approvals::GuardianAssessmentStatus;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::models::ResponseItem;
-use codex_protocol::openai_models::TruncationPolicyConfig;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::SessionSource;
@@ -92,6 +92,7 @@ use board_host::board_host;
 
 enum RoutingCase {
     Success,
+    DefaultBatchLimit,
     RetryExhausted,
     WindowPressure,
     InstructionsExceedWindow,
@@ -106,6 +107,7 @@ enum RoutingCase {
 }
 
 #[test_case::test_case(RoutingCase::Success; "transient_failures_route_each_original_once")]
+#[test_case::test_case(RoutingCase::DefaultBatchLimit; "default_token_limit_groups_large_originals")]
 #[test_case::test_case(RoutingCase::RetryExhausted; "exhausted_retries_leave_the_batch_pending")]
 #[test_case::test_case(RoutingCase::WindowPressure; "splits_batches_to_fit_routing_instructions_and_evicts_completed_batches")]
 #[test_case::test_case(RoutingCase::InstructionsExceedWindow; "budgets_configured_routing_instructions")]
@@ -124,13 +126,10 @@ async fn routes_captured_originals_and_updates_descriptions(
     core_test_support::skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
     let window_pressure = matches!(case, RoutingCase::WindowPressure);
-    let input_policy =
-        TruncationPolicyConfig::bytes(if window_pressure { 16 * 1024 } else { 1024 });
     let small_window = window_pressure || matches!(case, RoutingCase::InstructionsExceedWindow);
     let test = test_codex()
         .with_history_mode(ThreadHistoryMode::Paginated)
         .with_model_info_override("gpt-5.6-luna", move |model| {
-            model.truncation_policy = input_policy;
             if small_window {
                 model.context_window = Some(4096);
             }
@@ -169,10 +168,23 @@ async fn routes_captured_originals_and_updates_descriptions(
     test.thread_store.flush_thread(owner).await?;
     let snapshot = cursor.capture(test.thread_store.as_ref()).await?;
     assert_eq!(snapshot.records().len(), 1);
-    let first_batch_size = if window_pressure { 2 } else { 1 };
+    let (first_batch_size, later_text, batch_limit) = match case {
+        // Eight 44 KiB originals fit the default 400,000-byte batch. The ninth starts another.
+        RoutingCase::DefaultBatchLimit => (8, "x".repeat(44 * 1024), None),
+        RoutingCase::WindowPressure => (
+            2,
+            "The later message is outside this capture.".repeat(50),
+            None,
+        ),
+        _ => (
+            1,
+            "The later message is outside this capture.".repeat(8),
+            Some(GuardianV3HousekeeperBatchLimit::Tokens(
+                NonZeroU32::new(256).expect("positive limit"),
+            )),
+        ),
+    };
     let later_count = first_batch_size + 1;
-    let later_text =
-        "The later message is outside this capture.".repeat(if window_pressure { 50 } else { 8 });
     for user_input_order in (2..).take(later_count) {
         let later = ResponseItemEnvelope {
             item: serde_json::from_value(
@@ -220,7 +232,10 @@ async fn routes_captured_originals_and_updates_descriptions(
         .await?;
     let board_handle: Arc<dyn AgentMessageBoard> = board.clone();
     let custom_strategy = "Route approvals and revocations to the same topic.";
-    let mut settings = GuardianV3HousekeeperConfigToml::default();
+    let mut settings = GuardianV3HousekeeperConfigToml {
+        batch_limit,
+        ..Default::default()
+    };
     if window_pressure {
         // Leave room for two of the three later originals in the model window.
         settings.routing_instructions = Some(custom_strategy.repeat(160));
@@ -254,6 +269,7 @@ async fn routes_captured_originals_and_updates_descriptions(
         RoutingCase::EmptyRoute => r#"{"routes":[[]],"descriptions":[]}"#,
         RoutingCase::InvalidResponse => r#"{"private-evidence-canary":true}"#,
         RoutingCase::Success
+        | RoutingCase::DefaultBatchLimit
         | RoutingCase::RetryExhausted
         | RoutingCase::WindowPressure
         | RoutingCase::InstructionsExceedWindow
@@ -367,7 +383,10 @@ async fn routes_captured_originals_and_updates_descriptions(
     );
     if !matches!(
         case,
-        RoutingCase::Success | RoutingCase::WindowPressure | RoutingCase::DuplicateDestination
+        RoutingCase::Success
+            | RoutingCase::DefaultBatchLimit
+            | RoutingCase::WindowPressure
+            | RoutingCase::DuplicateDestination
     ) {
         let error = routed.expect_err("routing should fail");
         if matches!(case, RoutingCase::InvalidResponse) {
@@ -499,15 +518,7 @@ async fn routes_captured_originals_and_updates_descriptions(
             serde_json::to_value(&snapshot.records()[0])?
         );
     }
-    // Under window pressure all three originals fit the tool budget, but the prompt
-    // leaves room for only two. The other cases keep the smaller tool budget.
     let catalog = json!({"release":"Release policy","_audit":""});
-    let combined_input =
-        serde_json::to_string(&json!({"catalog":catalog,"sources":next.records()}))?;
-    assert_eq!(
-        combined_input.len() <= input_policy.limit as usize,
-        window_pressure
-    );
     let (first, last) = next.records().split_at(first_batch_size);
     // Omission preserves the description. A redundant echo is harmless too.
     let first_reply =
@@ -561,7 +572,6 @@ async fn routes_captured_originals_and_updates_descriptions(
         let input = input.last().expect("latest operation input")["output"]
             .as_str()
             .expect("operation input");
-        assert!(input.len() <= input_policy.limit as usize);
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(input)?,
             json!({"catalog":catalog,"sources":sources})
