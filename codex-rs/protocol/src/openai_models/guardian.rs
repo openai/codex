@@ -138,7 +138,7 @@ impl GuardianScope {
         }
     }
 
-    /// Classifies state-changing MAv2 calls in the configured namespace.
+    /// Classifies state-changing multi-agent calls in the configured namespace.
     /// An absent namespace accepts the default namespace spellings; callers gate this lookup.
     pub fn for_multi_agent_tool(tool: &ToolName, namespace: Option<&str>) -> Option<Self> {
         let matches_namespace = match namespace {
@@ -148,7 +148,7 @@ impl GuardianScope {
         if matches_namespace
             && matches!(
                 tool.name.as_str(),
-                "spawn_agent" | "send_message" | "followup_task" | "interrupt_agent"
+                "spawn_agent" | "send_message" | "followup_task" | "interrupt_agent" | "stop_agent"
             )
         {
             Some(Self::NativeTool)

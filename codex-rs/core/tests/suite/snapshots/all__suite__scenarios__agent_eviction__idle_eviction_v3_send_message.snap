@@ -6,16 +6,16 @@ Scenario: A V3 parent spawns a worker, checks its status, and sends it an encryp
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=8fbc0ea9adcc0eaf):
+00:additional_tools/developer (2; hash=e4ca971ebcca4486):
         - namespace/functions; hash=f33f647fee88e25e
           - custom/exec
           - function/wait
           - function/request_user_input
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=e396a572e0f8acf4
-          - function/interrupt_agent
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=170d28937de769cb
           - function/list_agents
           - function/send_message
           - function/spawn_agent
+          - function/stop_agent
           - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
@@ -48,16 +48,16 @@ Scenario: A V3 parent spawns a worker, checks its status, and sends it an encryp
 
 ## Window 2 (after request 6: input diverged at item 03)
 -- request 7 (turn) --
-00:additional_tools/developer (2; hash=8fbc0ea9adcc0eaf):
+00:additional_tools/developer (2; hash=e4ca971ebcca4486):
         - namespace/functions; hash=f33f647fee88e25e
           - custom/exec
           - function/wait
           - function/request_user_input
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=e396a572e0f8acf4
-          - function/interrupt_agent
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=170d28937de769cb
           - function/list_agents
           - function/send_message
           - function/spawn_agent
+          - function/stop_agent
           - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>

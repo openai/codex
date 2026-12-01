@@ -355,24 +355,25 @@ async fn v3_message_wakes_require_a_slot_only_for_idle_workers() -> Result<()> {
     let first = created.recv().await?;
     ThreadIdle::wait(test.thread_manager.get_thread(first).await?.as_ref()).await;
 
-    // The second worker owns the only worker slot until a message ends its wait.
-    mount_sse_once_match(
-        &server,
-        |request: &wiremock::Request| {
-            body_contains(request, SECOND_TASK)
-                && !has_function_call_output(request, "spawn-second")
-        },
-        sse(vec![
-            ev_function_call_with_namespace(
-                "waiting",
-                MULTI_AGENT_V2_NAMESPACE,
-                "wait_agent",
-                "{}",
-            ),
-            ev_completed("waiting"),
-        ]),
-    )
-    .await;
+    let wait = async |task: &'static str, parent_call: &'static str| {
+        mount_sse_once_match(
+            &server,
+            move |r: &wiremock::Request| {
+                body_contains(r, task) && !has_function_call_output(r, parent_call)
+            },
+            sse(vec![
+                ev_function_call_with_namespace(
+                    "waiting",
+                    MULTI_AGENT_V2_NAMESPACE,
+                    "wait_agent",
+                    "{}",
+                ),
+                ev_completed("waiting"),
+            ]),
+        )
+        .await
+    };
+    wait(SECOND_TASK, "spawn-second").await;
     spawn("spawn-second", "second", SECOND_TASK).await?;
     let second = test
         .thread_manager
@@ -391,7 +392,7 @@ async fn v3_message_wakes_require_a_slot_only_for_idle_workers() -> Result<()> {
         ev_function_call_with_namespace(
             id,
             MULTI_AGENT_V2_NAMESPACE,
-            "interrupt_agent",
+            "stop_agent",
             r#"{"target":"/root/second"}"#,
         )
     };
@@ -448,6 +449,10 @@ async fn v3_message_wakes_require_a_slot_only_for_idle_workers() -> Result<()> {
         correction.function_call_output_text("send-full").as_deref(),
         Some("collab tool failed: agent thread limit reached")
     );
+    assert_eq!(
+        correction.function_call_output_text("stop-self").as_deref(),
+        Some("")
+    );
     let requests = server.received_requests().await.unwrap();
     assert!(
         !requests
@@ -455,10 +460,20 @@ async fn v3_message_wakes_require_a_slot_only_for_idle_workers() -> Result<()> {
             .any(|r| has_function_call_output(r, "finish"))
     );
 
-    // The second worker stopped itself, freeing the only slot for the first.
-    let retry = mount_completed_worker(&server, RETRY, "retry-wake").await;
+    // Self-stop freed the only slot. The parent can now wake and stop the first worker.
+    let retry = wait(RETRY, "retry-wake").await;
     assert_eq!(send("retry-wake", "first", RETRY).await?, "");
-    ThreadIdle::wait(test.thread_manager.get_thread(first).await?.as_ref()).await;
+    let first = test.thread_manager.get_thread(first).await?;
+    wait_for_event(
+        &first,
+        |event| matches!(event, EventMsg::ItemStarted(item) if item.item.id() == "waiting"),
+    )
+    .await;
+    assert_eq!(
+        call("stop-first", "stop_agent", json!({"target":"first"})).await?,
+        ""
+    );
+    assert_eq!(first.agent_status().await, AgentStatus::Interrupted);
     let request = retry
         .requests()
         .into_iter()

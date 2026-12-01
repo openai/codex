@@ -48,6 +48,7 @@ use crate::tools::handlers::multi_agents_v2::InterruptAgentHandler;
 use crate::tools::handlers::multi_agents_v2::ListAgentsHandler as ListAgentsHandlerV2;
 use crate::tools::handlers::multi_agents_v2::SendMessageHandler as SendMessageHandlerV2;
 use crate::tools::handlers::multi_agents_v2::SpawnAgentHandler as SpawnAgentHandlerV2;
+use crate::tools::handlers::multi_agents_v2::StopAgentHandler;
 use crate::tools::handlers::multi_agents_v2::WaitAgentHandler as WaitAgentHandlerV2;
 use crate::tools::handlers::tool_search_spec::ToolSearchSourceListing;
 use crate::tools::handlers::view_image_spec::ViewImageToolOptions;
@@ -760,12 +761,18 @@ fn required_child_management_tool_names(
             Some(MULTI_AGENT_V1_NAMESPACE),
             &["send_input", "wait_agent", "resume_agent", "close_agent"],
         ),
-        MultiAgentVersion::V2 | MultiAgentVersion::V3 => (
+        MultiAgentVersion::V3 => (
+            turn_context.config.multi_agent_v2.tool_namespace.as_deref(),
+            if turn_context.config.multi_agent_v2.disable_direct_message {
+                &["stop_agent", "list_agents"]
+            } else {
+                &["send_message", "stop_agent", "list_agents"]
+            },
+        ),
+        MultiAgentVersion::V2 => (
             turn_context.config.multi_agent_v2.tool_namespace.as_deref(),
             if turn_context.config.multi_agent_v2.disable_direct_message {
                 &["interrupt_agent", "list_agents"]
-            } else if turn_context.multi_agent_version == MultiAgentVersion::V3 {
-                &["send_message", "interrupt_agent", "list_agents"]
             } else {
                 &[
                     "send_message",
@@ -1538,12 +1545,17 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                     exposure,
                 );
             }
+            let stop = if turn_context.multi_agent_version == MultiAgentVersion::V3 {
+                StopAgentHandler
+            } else {
+                InterruptAgentHandler
+            };
             registry.register_trusted_with_native_review(
                 multi_agent_v2_handler(
-                    InterruptAgentHandler,
+                    stop,
                     tool_namespace,
-                    model_messages.multi_agent_tool_description_override("interrupt_agent"),
-                    model_messages.multi_agent_tool_parameters_override("interrupt_agent"),
+                    model_messages.multi_agent_tool_description_override(stop.name()),
+                    model_messages.multi_agent_tool_parameters_override(stop.name()),
                 ),
                 exposure,
                 native_review,

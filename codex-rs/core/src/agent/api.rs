@@ -88,8 +88,11 @@ pub trait AgentControl: Send + Sync {
     /// authority. Success makes the child available for attachment through its thread manager.
     fn ensure_child_loaded(&self, parent: ThreadId, child: ThreadId) -> BoxFuture<'_, Result<()>>;
 
-    /// Stop current work and return the pre-interrupt snapshot. V2 rejects root/self
-    /// targets and tolerates known unloaded agents; other modes retain direct-ID interruption.
+    /// Stop current work and return the pre-interrupt snapshot.
+    /// V2 and V3 reject root and self targets and treat known unloaded workers as
+    /// already stopped. Other modes interrupt by ID.
+    /// For a loaded worker, V3 waits for the interrupted turn to release its execution
+    /// slot. Queued work can reclaim the slot immediately.
     fn interrupt(
         &self,
         caller: ThreadId,

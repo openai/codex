@@ -98,7 +98,7 @@ fn direct_path_incomplete_reasons(
             &[CodeModeUnsupported]
         }
         "send_input" | "close_agent" | "resume_agent" | "list_agents" | "followup_task"
-        | "interrupt_agent" | "send_message" => &[UnsupportedOperation],
+        | "interrupt_agent" | "stop_agent" | "send_message" => &[UnsupportedOperation],
         _ => &[],
     };
     let trusted = registered_tool.is_some_and(|tool| tool.is_trusted);

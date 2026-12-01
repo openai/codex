@@ -234,7 +234,7 @@ impl AgentControl for LocalAgentControl {
                     Ok(snapshot)
                 }
                 MultiAgentVersion::V2 | MultiAgentVersion::V3 => {
-                    self.interrupt_spawned_agent(caller, target).await
+                    self.interrupt_spawned_agent(caller, target, version).await
                 }
             }
         })

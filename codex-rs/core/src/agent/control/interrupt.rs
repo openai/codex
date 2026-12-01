@@ -1,7 +1,6 @@
-//! Applies V2 interruption rules to a registered agent without loading its runtime.
+//! Applies external interruption and stop requests to a registered agent without loading its runtime.
 //!
-//! Root and self targets are rejected. An unloaded or already-dead runtime is a successful
-//! interruption; this operation never reloads it.
+//! An evicted worker is already idle. V3 reports a dead worker as an error.
 
 use super::LocalAgentControl;
 use crate::agent::api::AgentInfo;
@@ -10,6 +9,7 @@ use codex_protocol::ThreadId;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
 
 impl LocalAgentControl {
@@ -18,6 +18,7 @@ impl LocalAgentControl {
         &self,
         caller: ThreadId,
         target: ThreadId,
+        version: MultiAgentVersion,
     ) -> CodexResult<AgentInfo> {
         let receiver_agent = self.runtime.ensure_agent_known(target)?;
         if receiver_agent
@@ -39,15 +40,32 @@ impl LocalAgentControl {
             CodexErr::UnsupportedOperation("target agent is missing an agent_path".to_string())
         })?;
         let snapshot = self.inspect_agent(target).await?;
-        match self.interrupt_agent(target, Op::InterruptAgent).await {
-            Ok(_) => {}
+        let result = if version == MultiAgentVersion::V3 {
+            self.stop_spawned_worker(target).await
+        } else {
+            self.interrupt_agent(target, Op::InterruptAgent)
+                .await
+                .map(drop)
+        };
+        match result {
+            Ok(()) => {}
+            Err(err) if matches!(err.details(), CodexErrorDetails::ThreadNotFound(_)) => {}
             Err(err)
-                if matches!(
-                    err.details(),
-                    CodexErrorDetails::ThreadNotFound(_) | CodexErrorDetails::InternalAgentDied
-                ) => {}
+                if version == MultiAgentVersion::V2
+                    && matches!(err.details(), CodexErrorDetails::InternalAgentDied) => {}
             Err(err) => return Err(err),
         }
         Ok(snapshot)
+    }
+
+    async fn stop_spawned_worker(&self, target: ThreadId) -> CodexResult<()> {
+        let state = self.runtime.upgrade()?;
+        let thread = state.get_thread(target).await?;
+        // Pin the registered worker through acknowledgement and dead-thread cleanup.
+        // If eviction won, pinning returns ThreadNotFound and the worker is already idle.
+        let _resident = self.runtime.pin_v2_residency(&thread).await?;
+        let result = thread.stop_worker().await;
+        self.handle_thread_request_result(target, &state, result)
+            .await
     }
 }

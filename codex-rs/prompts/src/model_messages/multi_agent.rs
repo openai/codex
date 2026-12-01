@@ -80,8 +80,8 @@ impl<'a> ResolvedMultiAgentMessages<'a> {
         let mode = messages.and_then(|messages| messages.mode.as_ref());
         let (root, subagent) = if role_version == MultiAgentVersion::V3 {
             (
-                "You are `/root`. Use `spawn_agent` to delegate work. Use `send_message` to give a worker more input, including after it stops.",
-                "You are a worker. Use `send_message` to communicate with your parent or other workers. A message to an idle worker resumes its conversation.",
+                "You are `/root`. Use `spawn_agent` to delegate work. Use `send_message` to give a worker more input, including after it stops. Use `stop_agent` to stop a worker when its work is no longer needed.",
+                "You are a worker. Use `send_message` to communicate with your parent or other workers. Call `stop_agent` with your own canonical path to release your slot. A later message resumes your conversation.",
             )
         } else {
             (

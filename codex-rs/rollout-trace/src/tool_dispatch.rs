@@ -242,7 +242,7 @@ fn dispatched_tool_kind(tool_name: &str, _payload: &ToolDispatchPayload) -> Tool
         "send_message" => ToolCallKind::SendMessage,
         "followup_task" | "assign_task" => ToolCallKind::AssignAgentTask,
         "wait_agent" => ToolCallKind::WaitAgent,
-        "close_agent" | "interrupt_agent" => ToolCallKind::CloseAgent,
+        "close_agent" | "interrupt_agent" | "stop_agent" => ToolCallKind::CloseAgent,
         other => ToolCallKind::Other {
             name: other.to_string(),
         },
