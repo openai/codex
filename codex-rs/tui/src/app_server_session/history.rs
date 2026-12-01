@@ -37,7 +37,7 @@ pub(crate) const HISTORY_ITEM_SCAN_LIMIT: usize = 4 * HISTORY_ITEM_PAGE_LIMIT as
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HistoryHydrationScope<'a> {
     Initial,
-    CloudRecovery,
+    CloudRecovery(Option<&'a str>),
     Complete,
     /// Include older turns that have no items.
     FullTranscript,
@@ -59,7 +59,7 @@ impl HistoryLoadBudget {
         use HistoryHydrationScope::CloudRecovery;
 
         let transcript_mode = local_settings.map(|settings| settings.transcript_mode);
-        if scope == CloudRecovery
+        if matches!(scope, CloudRecovery(_))
             || (scope == HistoryHydrationScope::Initial
                 && transcript_mode.is_some_and(crate::transcript_mode::TranscriptMode::is_owned))
         {
@@ -74,7 +74,7 @@ impl HistoryLoadBudget {
             .and_then(|settings| resize_reflow_max_rows(settings.terminal_resize_reflow()));
         let items = match (scope, local_settings, rows) {
             (HistoryHydrationScope::Complete | HistoryHydrationScope::FullTranscript, _, _)
-            | (HistoryHydrationScope::ThroughTurn(_) | CloudRecovery, _, _)
+            | (HistoryHydrationScope::ThroughTurn(_) | CloudRecovery(_), _, _)
             | (HistoryHydrationScope::Initial, Some(_), None) => None,
             (HistoryHydrationScope::Initial, Some(_), Some(max_rows)) => {
                 Some(max_rows.saturating_add(HISTORY_ITEM_SCAN_LIMIT))
@@ -280,6 +280,48 @@ impl AppServerSession {
             .and_then(|page| page.next_item_cursor.as_deref())
     }
 
+    /// Reading further back to verify a reconnect doesn't render those older rows.
+    /// Keep the existing pager. Return true when trimming a complete snapshot, so the
+    /// caller doesn't merge back obsolete saved turns that aren't on the server.
+    pub(crate) fn preserve_rendered_history_boundary(
+        &self,
+        id: ThreadId,
+        saved: &[Turn],
+        seen: &HashSet<String>,
+        fresh: &mut [Turn],
+        metadata: &mut super::AttachmentMetadata,
+    ) -> bool {
+        let (Some(new), Some(page)) = (&mut metadata.pagination, self.history_pagination.get(&id))
+        else {
+            return false;
+        };
+        let boundary = saved
+            .iter()
+            .find_map(|turn| turn.items.first().map(|item| (&turn.id, item.id())));
+        let Some((index, offset)) = fresh.iter().enumerate().find_map(|(i, turn)| {
+            turn.items
+                .iter()
+                .position(|item| match boundary {
+                    Some(saved) => (&turn.id, item.id()) == saved,
+                    None => seen.contains(item.id()),
+                })
+                .map(|offset| (i, offset))
+        }) else {
+            return false;
+        };
+        if offset == 0 && fresh[..index].iter().all(|turn| turn.items.is_empty()) {
+            return false;
+        }
+        for turn in &mut fresh[..index] {
+            turn.items.clear();
+            turn.items_view = TurnItemsView::NotLoaded;
+        }
+        fresh[index].items.drain(..offset);
+        let exhausted = new.next_item_cursor.is_none();
+        new.clone_from(page);
+        exhausted
+    }
+
     pub(crate) fn begin_older_history_page(&mut self, thread_id: ThreadId) -> Option<String> {
         let page = self.history_pagination.get_mut(&thread_id)?;
         if page.loading_older {
@@ -324,7 +366,7 @@ impl AppServerSession {
             return Ok(Vec::new());
         };
         let items = self
-            .merge_thread_item_page(thread_id, page, &mut state, turns)
+            .merge_thread_item_page(thread_id, page, &mut state, turns, usize::MAX)
             .await?;
         mark_loaded_interruptions(turns, state.next_item_cursor.as_deref());
         state.loading_older = false;
@@ -377,6 +419,7 @@ impl AppServerSession {
         page: ThreadItemsListResponse,
         state: &mut ThreadHistoryPagination,
         turns: &mut Vec<Turn>,
+        max_pages: usize,
     ) -> Result<Vec<(String, ThreadItemPayload)>> {
         state.next_item_cursor = recovery_cursor(
             state.next_item_cursor.as_deref(),
@@ -392,13 +435,20 @@ impl AppServerSession {
             .collect::<HashSet<_>>();
         let mut items = Vec::new();
         for entry in page.data {
-            while !turns.iter().any(|turn| turn.id == entry.turn_id) {
+            while !turns.iter().any(|turn| turn.id == entry.turn_id)
+                && state.seen_turn_cursors.len() < max_pages
+            {
                 let Some(cursor) = state.next_turn_cursor.take() else {
                     break;
                 };
                 // Fetch only the remaining item-backed turns so metadata does not run ahead
                 // of this page. Empty turns between them may require another bounded request.
-                let limit = missing_turn_ids.len().min(HISTORY_ITEM_PAGE_LIMIT as usize) as u32;
+                let limit = if max_pages == usize::MAX {
+                    missing_turn_ids.len().min(HISTORY_ITEM_PAGE_LIMIT as usize) as u32
+                } else {
+                    // Recovery limits the request count, so cross itemless gaps in batches.
+                    HISTORY_TURN_PAGE_LIMIT
+                };
                 let page = self
                     .thread_turns_page(thread_id, Some(cursor.clone()), limit)
                     .await?;
@@ -475,6 +525,12 @@ impl AppServerSession {
         let (width, height) = crossterm::terminal::size().unwrap_or(/*default*/ (80, 24));
         let width = width.max(/*other*/ 1);
         let budget = HistoryLoadBudget::new(scope, local_settings, height);
+        // Share the recovery budget across item-backed and metadata-only turn lookups.
+        let max_pages = if matches!(scope, HistoryHydrationScope::CloudRecovery(_)) {
+            HISTORY_ITEM_SCAN_LIMIT.div_ceil(HISTORY_TURN_PAGE_LIMIT as usize)
+        } else {
+            usize::MAX
+        };
         let mut scanned_items = 0;
         let mut rendered_rows = 0;
         while let Some(limit) = budget.next_page_size(rendered_rows, scanned_items) {
@@ -510,7 +566,7 @@ impl AppServerSession {
             }
             scanned_items = scanned_items.saturating_add(page.data.len());
             let items = self
-                .merge_thread_item_page(thread_id, page, &mut state, &mut thread.turns)
+                .merge_thread_item_page(thread_id, page, &mut state, &mut thread.turns, max_pages)
                 .await?;
             // Finish the anchor turn so prompt editing can detect earlier steers,
             // but do not scan history older than the displayed transcript.
@@ -543,10 +599,12 @@ impl AppServerSession {
             }
         }
         // A failed Cloud turn may have only an error and no items.
-        if self.thread_params_mode() == super::ThreadParamsMode::Cloud
-            && scope == HistoryHydrationScope::FullTranscript
-        {
-            while let Some(cursor) = state.next_turn_cursor.take() {
+        if self.thread_params_mode() == super::ThreadParamsMode::Cloud {
+            while (scope == HistoryHydrationScope::FullTranscript
+                || matches!(scope, HistoryHydrationScope::CloudRecovery(Some(id)) if !thread.turns.iter().any(|turn| turn.id == id)))
+                && state.seen_turn_cursors.len() < max_pages
+                && let Some(cursor) = state.next_turn_cursor.take()
+            {
                 let page = self
                     .thread_turns_page(thread_id, Some(cursor.clone()), HISTORY_TURN_PAGE_LIMIT)
                     .await?;
@@ -559,7 +617,7 @@ impl AppServerSession {
                 prepend_older_turns(&mut thread.turns, page.data);
             }
         }
-        if matches!(scope, HistoryHydrationScope::CloudRecovery) && state.incomplete {
+        if matches!(scope, HistoryHydrationScope::CloudRecovery(_)) && state.incomplete {
             // Keep incomplete history ineligible even where an older item cursor would suffice.
             state.next_item_cursor = None;
         }

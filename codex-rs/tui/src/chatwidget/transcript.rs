@@ -25,7 +25,7 @@ pub(super) struct ActiveCellLayoutCache {
     pub(super) rendered_height: Option<usize>,
 }
 
-/// Completion status and observation order for each replayed assistant item in one turn.
+/// Completion status and reply order within a turn. Live prompts have no reply order.
 type ReplayedCloudItems = std::collections::HashMap<String, (bool, i64)>;
 
 #[derive(Default)]
@@ -46,7 +46,7 @@ pub(super) struct TranscriptState {
     pub(super) last_agent_source: Option<String>,
     pub(super) last_agent_copy_item: Option<(String, String)>,
     pub(super) last_completed_agent_message: Option<(String, String)>,
-    /// Whether each assistant item projected from Cloud history was finished, keyed by turn.
+    /// Cloud replies and committed live prompts, keyed by turn and item ID.
     pub(super) replayed_cloud_text: Option<std::collections::HashMap<String, ReplayedCloudItems>>,
     pub(super) recording_finished_cloud_text: bool,
     /// Turn and item IDs for the agent message currently supplying streamed deltas.

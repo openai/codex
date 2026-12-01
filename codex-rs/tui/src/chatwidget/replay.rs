@@ -7,6 +7,10 @@
 use super::*;
 
 impl ChatWidget {
+    pub(crate) fn has_rendered_cloud_text(&self, turn_id: &str, item_id: &str) -> bool {
+        self.transcript.has_replayed_cloud_text(turn_id, item_id)
+    }
+
     /// Record replies newest-to-oldest before the loaded response window, without replay effects.
     pub(crate) fn remember_older_cloud_reply(
         &mut self,
@@ -387,8 +391,15 @@ impl ChatWidget {
         let replay_kind = render_source.replay_kind();
         match item {
             ThreadItemPayload::UserMessage {
-                content, client_id, ..
+                id,
+                content,
+                client_id,
             } => {
+                if !from_replay && let Some(seen) = &mut self.transcript.replayed_cloud_text {
+                    seen.entry(turn_id.clone())
+                        .or_default()
+                        .insert(id, (true, 0));
+                }
                 let held = !from_replay && self.input_queue.recovered_answers;
                 if let Some(replies) = crate::async_question_reply::parse_input(&content) {
                     let ids = replies

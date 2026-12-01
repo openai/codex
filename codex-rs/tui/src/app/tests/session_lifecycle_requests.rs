@@ -375,7 +375,7 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
     }
     const LONGER: &str = "Finished before sleep and after";
     use HistoryCase::*;
-    for (case, started_user) in [
+    for (case, partial, wider, started_user) in [
         Unchanged,
         SwitchThread,
         Changed,
@@ -395,9 +395,14 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
         LockedStore,
     ]
     .into_iter()
-    .map(|case| (case, false))
-    .chain([(FinishedLive, true)])
-    {
+    .map(|case| (case, false, false, false))
+    .chain([
+        (FinishedLive, false, false, true),
+        (FinishedLive, true, false, false),
+        (MissingLive, true, false, false),
+        (FinishedLive, true, true, false),
+        (FinishedLive, false, true, false),
+    ]) {
         let destination = (case == SwitchThread).then(ThreadId::new);
         let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
         let id = ThreadId::new();
@@ -405,9 +410,15 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
         if case == ScanLimit {
             app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Terminal;
         }
+        if partial || wider {
+            app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;
+        }
         let interrupted = matches!(case, Interrupted(_));
         let later = case == Interrupted(Some(LONGER));
         let tail = test_agent_message("tail", "Later item");
+        let early_prompt = test_user_message("early-prompt", "Ready?");
+        let early_reply = test_agent_message("early-reply", "Checking");
+        let ended = partial && !wider && case == FinishedLive;
         let live = interrupted || matches!(case, FinishedLive | MissingLive);
         let status = if interrupted {
             TurnStatus::Interrupted
@@ -419,7 +430,11 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
                 test_user_message("old-prompt", "Build status?"),
                 test_agent_message("old-reply", "Passed"),
             ];
-            vec![test_turn("saved", TurnStatus::Completed, items)]
+            let mut saved = test_turn("saved", TurnStatus::Completed, items);
+            if ended {
+                saved.status = TurnStatus::InProgress;
+            }
+            vec![saved]
         } else if matches!(case, PersistentEmpty | ScanLimit) {
             vec![test_turn("already-seen", TurnStatus::Completed, Vec::new())]
         } else {
@@ -437,6 +452,25 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
             codex_app_server_client::AppServerClient::Cloud(client),
             crate::ThreadParamsMode::Cloud,
         );
+        let old_reply = test_agent_message("before-resize", "Before the visible window");
+        let evicted = test_user_message("evicted", "Earlier prompt");
+        if wider {
+            // Seed a pre-disconnect item cursor using the existing paginated response.
+            use crate::app::agents_overview::tests::overview_thread;
+            let thread = overview_thread(
+                id,
+                /*parent_thread_id*/ None,
+                "Current",
+                ThreadStatus::Idle,
+            );
+            let (revert, ()) = tokio::join!(server.revert_thread(id, "discarded".into()), async {
+                let read = commands.recv().await.unwrap();
+                read.response.send(Ok(Ok(serde_json::json!({"thread":thread,"itemsBackwardsCursor":"before-resize","turnsBackwardsCursor":null})))).unwrap();
+            });
+            server
+                .refresh_reverted_history(id, &revert?, &mut [])
+                .await?;
+        }
         let prefix = "Finished before sleep";
         let reply = test_agent_message("live-reply", prefix);
         let question = test_user_message("live-prompt", "Can we ship?");
@@ -444,6 +478,14 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
         if live {
             // Startup also requests background terminals, outside this recovery mock.
             while events.try_recv().is_ok() {}
+            if wider {
+                // The next four events evict this prompt without removing its visible cell.
+                app.ensure_thread_channel(id).store.lock().await.capacity = 4;
+                app.enqueue_thread_notification(id, completed_item(id, "saved", evicted.clone()))
+                    .await?;
+                app.drain_outgoing_thread_events(/*reattached*/ None).await;
+                drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+            }
             let mut notifications = vec![
                 turn_started_notification(id, "missed"),
                 if started_user {
@@ -469,6 +511,19 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
                     completed_item(id, "later", tail.clone()),
                     turn_completed_notification(id, "later", TurnStatus::Completed),
                 ]);
+            }
+            if ended {
+                notifications.splice(
+                    1..1,
+                    [
+                        completed_item(id, "missed", early_prompt.clone()),
+                        completed_item(id, "missed", early_reply.clone()),
+                    ],
+                );
+                notifications.insert(
+                    0,
+                    turn_completed_notification(id, "saved", TurnStatus::Completed),
+                );
             }
             for notification in notifications {
                 app.enqueue_thread_notification(id, notification).await?;
@@ -543,24 +598,31 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
                     let codex_app_server_client::CloudOperation::Request(request) = read.operation else {
                         panic!("expected paginated recovery history");
                     };
+                    // The remote turn becomes visible between the first two reads.
+                    let changed = case == Changed && !reads.is_empty();
                     let response = match *request {
                         ClientRequest::ThreadTurnsList { .. } if case == ScanLimit => {
                             reads.push("turns");
                             serde_json::json!({"data": saved_turns, "nextCursor": null})
                         }
+                        ClientRequest::ThreadTurnsList { params, .. } if ended && params.cursor.is_some() => {
+                            let turns = (reads.iter().filter(|p| **p == "turns").count() != 2).then(|| test_turn("saved", TurnStatus::Completed, vec![]));
+                            serde_json::json!({"data": turns.into_iter().collect::<Vec<_>>(), "nextCursor": null})
+                        }
                         ClientRequest::ThreadTurnsList { .. } => {
                             reads.push("turns");
                             let turn = test_turn("missed", status.clone(), Vec::new());
-                            let mut turns: Vec<_> = (case == Changed || live).then_some(turn).into_iter().collect();
+                            let mut turns: Vec<_> = (changed || live).then_some(turn).into_iter().collect();
                             if later {
                                 turns.insert(0,test_turn("later",TurnStatus::Completed,Vec::new()));
                             }
-                            if live {
+                            if live && !ended {
                                 turns.push(test_turn("saved", TurnStatus::Completed, Vec::new()));
+                                if partial && case == MissingLive { turns.push(test_turn("older", TurnStatus::Completed, Vec::new())); }
                             }
                             serde_json::json!({
                                 "data": turns,
-                                "nextCursor": (case == DelayedHistory && reads.len() == 1).then_some("projection-not-ready"),
+                                "nextCursor": (ended || (case == DelayedHistory && reads.len() == 1)).then_some("next-turn"),
                             })
                         }
                         ClientRequest::ThreadItemsList { params, .. } if case == ScanLimit => {
@@ -569,7 +631,7 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
                             scanned += params.limit.unwrap() as usize;
                             serde_json::json!({"data": [], "nextCursor": scanned.to_string()})
                         }
-                        ClientRequest::ThreadItemsList { .. } => {
+                        ClientRequest::ThreadItemsList { params, .. } => {
                             reads.push("items");
                             let answer = ThreadItemPayload::UserMessage {
                                 id: "new-user-message".into(),
@@ -577,7 +639,7 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
                                 content: vec![UserInput::Text { text: "Remote follow-up".into(), text_elements: Vec::new() }],
                             };
                             let row = serde_json::json!({"turnId":"missed","item":if live { &reply } else { &answer }});
-                            let mut rows: Vec<_> = matches!(case, Changed | FinishedLive).then_some(row).into_iter().collect();
+                            let mut rows: Vec<_> = (changed || case == FinishedLive || partial).then_some(row).into_iter().collect();
                             if let Interrupted(Some(text)) = case {
                                 rows.push(serde_json::json!({"turnId":"missed","item":test_agent_message("live-reply", text)}));
                             }
@@ -586,12 +648,24 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
                                 rows.insert(0, serde_json::json!({"turnId":turn,"item":tail}));
                             }
                             if live {
-                                rows.push(serde_json::json!({"turnId":"missed","item":question}));
-                                rows.extend(saved_turns[0].items.iter().rev().map(|item| serde_json::json!({"turnId":"saved","item":item})));
+                                // The first sample has a hole. Later windows start after the early exchange.
+                                if !partial || case != FinishedLive || reads.iter().filter(|p| **p == "turns").count() > 1 {
+                                    rows.push(serde_json::json!({"turnId":"missed","item":question}));
+                                } else if ended {
+                                    rows.push(serde_json::json!({"turnId":"missed","item":early_reply}));
+                                }
+                                if !partial || wider {
+                                    rows.extend(saved_turns[0].items.iter().rev().map(|item| serde_json::json!({"turnId":"saved","item":item})));
+                                    if wider {rows.push(serde_json::json!({"turnId":"saved","item": old_reply}));}
+                                } else if case == MissingLive {
+                                    // The older row proves that the page spans the missing saved exchange.
+                                    rows.push(serde_json::json!({"turnId":"older","item":answer}));
+                                }
                             }
+                            if partial && params.cursor.is_some() { rows.clear(); }
                             serde_json::json!({
                                 "data": rows,
-                                "nextCursor": (case == RepeatedCursor).then_some("same-page"),
+                                "nextCursor": if partial { Some(reads.len().to_string()) } else { (case == RepeatedCursor).then(||"same-page".to_string()) },
                             })
                         }
                         _ => panic!("expected paginated recovery history"),
@@ -620,6 +694,10 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
                 assert_eq!(scanned, crate::app_server_session::HISTORY_ITEM_SCAN_LIMIT);
                 assert_eq!(reads.iter().filter(|&&read| read == "turns").count(), 1);
             }
+            FinishedLive | MissingLive if partial => assert_eq!(
+                reads.iter().filter(|page| **page == "turns").count(),
+                if wider { 2 } else { 3 }
+            ),
             RepeatedCursor => assert_eq!(reads, ["turns", "items", "items"].repeat(3)),
             PersistentEmpty | MissingLive | Interrupted(None) => {
                 assert_eq!(reads, ["turns", "items"].repeat(3))
@@ -627,8 +705,8 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
             SignInChanged | GenericServer | InvalidRequest | NetworkBlocked => {
                 assert_eq!(reads, ["turns"]);
             }
-            DelayedHistory => assert_eq!(reads, ["turns", "items", "turns", "items"]),
-            Unchanged | SwitchThread | Changed | FinishedLive | Interrupted(Some(_)) => {
+            DelayedHistory | Changed => assert_eq!(reads, ["turns", "items", "turns", "items"]),
+            Unchanged | SwitchThread | FinishedLive | Interrupted(Some(_)) => {
                 assert_eq!(reads, ["turns", "items"])
             }
         }
@@ -804,15 +882,71 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
             let copied = app.chat_widget.last_agent_markdown_text();
             assert_eq!(copied, Some("Later item"));
         }
+        if case == FinishedLive && (partial || wider) {
+            assert!(app.scrollback_has_older_history);
+            let cursor = server.begin_older_history_page(id).unwrap();
+            let mut rows = saved_turns[0]
+                .items
+                .iter()
+                .rev()
+                .map(|item| serde_json::json!({"turnId":"saved","item":item}))
+                .collect::<Vec<_>>();
+            if wider {
+                assert_eq!(cursor, "before-resize");
+                rows.push(serde_json::json!({"turnId":"saved","item":evicted}));
+                rows.push(serde_json::json!({"turnId":"saved","item":old_reply}));
+            }
+            let page = serde_json::from_value(serde_json::json!({"data":rows,"nextCursor":null}))?;
+            let cells = app.transcript_cells.len();
+            tui.set_owned_screen(/*owned*/ true)?;
+            app.handle_older_history_page(&mut tui, &mut server, id, &cursor, Ok(page))
+                .await?;
+            tui.set_owned_screen(/*owned*/ false)?;
+            assert!(!app.scrollback_has_older_history);
+            let saved = app.ensure_thread_channel(id).store.lock().await.turns[0].clone();
+            assert_eq!(saved.status, TurnStatus::Completed);
+            if wider {
+                assert_eq!(saved.items[0].payload, old_reply);
+                assert_eq!(saved.items[1].payload, evicted);
+                let prompts = app
+                    .transcript_cells
+                    .iter()
+                    .filter_map(|cell| cell.as_any().downcast_ref::<UserHistoryCell>())
+                    .map(|cell| cell.message.as_str())
+                    .filter(|s| *s == "Earlier prompt")
+                    .collect::<Vec<_>>();
+                insta::allow_duplicates! { insta::assert_snapshot!(prompts.join("\n"), @"Earlier prompt"); }
+                let texts = app.transcript_cells.iter().filter_map(|c| c.copy_source());
+                let value = "Before the visible window";
+                assert!(
+                    texts
+                        .filter(|s| s.trim() == value)
+                        .map(str::trim)
+                        .eq([value])
+                );
+            } else {
+                assert_eq!(app.transcript_cells.len(), cells);
+                assert_eq!(saved.items, saved_turns[0].items);
+            }
+        }
         let store = app.ensure_thread_channel(id).store.lock().await;
         if case == Changed {
             assert_eq!(store.turns.len(), 1);
             assert_eq!(store.turns[0].id, "missed");
+            assert_eq!(store.turns[0].items.len(), 1);
+            assert_eq!(store.turns[0].items[0].id(), "new-user-message");
         } else if case == FinishedLive {
             assert_eq!(store.turns.len(), 2);
             assert_eq!(store.turns[0].id, "saved");
             let items = store.turns[1].item_payloads().collect::<Vec<_>>();
-            assert_eq!(items, [&question, &reply, &tail]);
+            if ended {
+                assert_eq!(
+                    items,
+                    [&early_prompt, &early_reply, &question, &reply, &tail]
+                );
+            } else {
+                assert_eq!(items, [&question, &reply, &tail]);
+            }
         } else if matches!(case, Interrupted(Some(_))) {
             let last = store.turns[1].items.last().unwrap();
             assert_eq!(last.payload, test_agent_message("live-reply", expected));
@@ -865,6 +999,10 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
         Short,
         NativeCursor,
         TurnCursor,
+        OwnedCursor,
+        MissingTurn,
+        RepeatedTurn,
+        EndlessTurns,
     }
     use Pages::*;
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -872,6 +1010,8 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
         NoQuestion,
         RemoteAnswer,
         ReviewLocalAnswer,
+        MissingReceipt,
+        HistoryReceipt,
     }
     use CatchUpAnswer::*;
     for (admission_rejected, gap, pages, catch_up_answer) in [
@@ -882,6 +1022,13 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
         (None, None, Short, NoQuestion),
         (None, None, NativeCursor, NoQuestion),
         (None, None, TurnCursor, NoQuestion),
+        (None, Some("middle"), OwnedCursor, NoQuestion),
+        (None, None, OwnedCursor, RemoteAnswer),
+        (None, None, OwnedCursor, MissingReceipt),
+        (None, None, OwnedCursor, HistoryReceipt),
+        (None, None, MissingTurn, NoQuestion),
+        (None, None, RepeatedTurn, NoQuestion),
+        (None, None, EndlessTurns, NoQuestion),
         (Some(false), None, Legacy, NoQuestion),
         (Some(true), None, Legacy, NoQuestion),
     ] {
@@ -891,6 +1038,7 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
         app.statusline_metrics = metrics.metrics(&mut app.config);
         app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;
         let native = matches!(pages, NativeCursor | TurnCursor);
+        let malformed = matches!(pages, MissingTurn | RepeatedTurn | EndlessTurns);
         if native {
             app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Terminal;
             app.local_settings.tui.terminal_resize_reflow_max_rows = Some(2);
@@ -1017,7 +1165,7 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
                 history,
                 test_turn("active", TurnStatus::Completed, vec![remote_answer.clone()]),
             ];
-            if late_answer {
+            if late_answer && pages == Legacy {
                 let mut new = reply("offline-question");
                 if let ThreadItemPayload::AgentMessage { questions, .. } = &mut new {
                     *questions = Some(vec![question("Offline question?")]);
@@ -1025,7 +1173,7 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
                 let offline = test_turn("offline", TurnStatus::InProgress, vec![new]);
                 thread.turns.push(offline);
             }
-            if pages == Short || native {
+            if pages == Short || native || malformed {
                 rows.insert(
                     0,
                     serde_json::json!({"turnId":"active","item":remote_answer}),
@@ -1043,6 +1191,7 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
             command.response.send(Ok(Ok(response))).unwrap();
             let mut attempt = app.reconnect.cloud_resume.take().unwrap();
             let mut page = 0;
+            let mut checks = 0;
             let outcome = loop {
                 tokio::select! {
                     outcome = &mut attempt.task => break outcome?,
@@ -1055,18 +1204,40 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
                             }
                             ClientRequest::ThreadItemsList { params, .. } => {
                                 page += 1;
+                                if params.cursor.is_none() {
+                                    checks += 1;
+                                    if checks == 2 && catch_up_answer == HistoryReceipt {
+                                        rows.insert(0, serde_json::json!({"turnId":"active","item":remote_answer}));
+                                    }
+                                }
                                 let data = if params.cursor.is_none() { rows.as_slice() } else { &[] };
                                 serde_json::json!({"data":data,"nextCursor":(!matches!(pages, Short | TurnCursor)).then(|| page.to_string())})
                             }
-                            ClientRequest::ThreadTurnsList { .. } => {
+                            ClientRequest::ThreadTurnsList { params, .. } => {
                                 let mut turns = vec![
                                     test_turn("earlier", TurnStatus::Completed, Vec::new()),
                                 ];
                                 if late_answer || pages == Short || native {
-                                    // The remote turn completed after the first item read.
                                     turns.insert(0, test_turn("active", TurnStatus::Completed, Vec::new()));
                                 }
-                                serde_json::json!({"data":turns,"nextCursor":(pages == TurnCursor).then_some("older-error-only-turn")})
+                                let index = params.cursor.as_deref().unwrap_or("0").parse::<usize>().unwrap();
+                                assert!(pages != EndlessTurns || index <= 4, "unbounded metadata scan");
+                                let next = match pages {
+                                    Short | OwnedCursor if gap.is_none() => {
+                                        // Cross itemless turns with and without an older item cursor.
+                                        for i in 0..8 {
+                                            turns.insert(/*index*/ 1, test_turn(&format!("gap-{i}"), TurnStatus::Completed, vec![]));
+                                        }
+                                        let end = (index + params.limit.unwrap() as usize).min(turns.len());
+                                        let next = (end < turns.len()).then_some(end);
+                                        turns = turns.drain(index..end).collect();
+                                        next
+                                    }
+                                    EndlessTurns => Some(index + 1),
+                                    RepeatedTurn | TurnCursor => Some(1),
+                                    _ => None,
+                                }.map(|n| n.to_string());
+                                serde_json::json!({"data":turns,"nextCursor":next})
                             }
                             _ => panic!("unexpected request during recovery"),
                         };
@@ -1082,6 +1253,7 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
             app.finish_cloud_resume(&mut tui, &mut server, attempt, outcome)
                 .await?;
             if let Ok(install) = release.await {
+                assert!(!malformed, "malformed history must not install");
                 install.send(Ok(())).unwrap();
                 let mut attempt = app.reconnect.cloud_resume.take().unwrap();
                 let outcome = (&mut attempt.task).await?;
@@ -1092,19 +1264,38 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
                         chat.capture_thread_input_state().unwrap().recovered_answers
                     };
                     assert!(app.chat_widget.thread_stream_disconnected);
-                    assert!(!held(&mut app.chat_widget));
-                    assert!(app.chat_widget.needs_question_answer_history());
-                    answer_locally(&mut app);
-                    assert!(held(&mut app.chat_widget));
-                    if catch_up_answer == RemoteAnswer {
-                        let text = AnsweredQuestion::new(
-                            r#"["request_user_input_async","offline-question",0]"#,
-                            "Offline question?",
-                            "remote",
-                        )
-                        .render()
-                        .expect_text();
-                        let receipt = completed_item(id, "offline", prompt("late", "other", text));
+                    if catch_up_answer == HistoryReceipt {
+                        assert_eq!(checks, 2);
+                        assert!(!held(&mut app.chat_widget));
+                        assert!(app.chat_widget.queued_user_message_texts().is_empty());
+                        assert_eq!(
+                            app.chat_widget.composer_text_with_pending(),
+                            "Keep this draft"
+                        );
+                    } else if catch_up_answer == MissingReceipt {
+                        assert_eq!(checks, 2);
+                        // Another client answered before Attach. Neither the partial page nor
+                        // the live stream contains its receipt.
+                        assert!(held(&mut app.chat_widget));
+                    } else if catch_up_answer == RemoteAnswer {
+                        let receipt = if pages == Legacy {
+                            assert!(!held(&mut app.chat_widget));
+                            assert!(app.chat_widget.needs_question_answer_history());
+                            answer_locally(&mut app);
+                            assert!(held(&mut app.chat_widget));
+                            let text = AnsweredQuestion::new(
+                                r#"["request_user_input_async","offline-question",0]"#,
+                                "Offline question?",
+                                "remote",
+                            )
+                            .render()
+                            .expect_text();
+                            completed_item(id, "offline", prompt("late", "other", text))
+                        } else {
+                            // The bounded page omitted the original answer. Its live receipt clears the queue.
+                            assert!(held(&mut app.chat_widget));
+                            completed_item(id, "active", remote_answer)
+                        };
                         let notification = AppServerEvent::ServerNotification(receipt.into());
                         backend_events.send(notification).unwrap();
                         let receipt = server.next_event().await.unwrap();
@@ -1113,6 +1304,10 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
                         assert!(!held(&mut app.chat_widget));
                         assert!(app.chat_widget.queued_user_message_texts().is_empty());
                     } else {
+                        assert!(!held(&mut app.chat_widget));
+                        assert!(app.chat_widget.needs_question_answer_history());
+                        answer_locally(&mut app);
+                        assert!(held(&mut app.chat_widget));
                         app.chat_widget
                             .apply_external_edit("queued follow-up".into());
                         app.chat_widget.handle_key_event(KeyCode::Enter.into());
@@ -1135,6 +1330,17 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
                 }
                 let marker = AppServerEvent::ThreadStreamReconnected(id.to_string());
                 app.handle_app_server_event(&server, marker).await;
+                if catch_up_answer == MissingReceipt {
+                    let input = app.chat_widget.capture_thread_input_state().unwrap();
+                    assert!(!input.recovered_answers);
+                    insta::assert_snapshot!(app.chat_widget.composer_text_with_pending(), @r"
+                    Keep this draft
+
+                    > Which region?
+
+                    local
+                    ");
+                }
             }
             if check_drafts {
                 let draft = app.chat_widget.composer_text_with_pending();
@@ -1147,7 +1353,7 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
             if native {
                 assert_eq!(tui.terminal.viewport_area.y, 4);
             }
-            let failed = native || gap.is_some();
+            let failed = native || malformed || gap.is_some();
             assert_eq!(app.chat_widget.thread_stream_disconnected, failed);
             let queued = app.chat_widget.queued_user_message_texts();
             assert_eq!(queued.len(), usize::from(failed));
@@ -1171,7 +1377,7 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
             } else {
                 let store = app.ensure_thread_channel(id).store.lock().await;
                 let mut expected = prior.clone();
-                if pages == Short {
+                if pages != Legacy {
                     expected.items_view = codex_app_server_protocol::TurnItemsView::Summary;
                 }
                 assert_eq!(store.turns[0], expected);

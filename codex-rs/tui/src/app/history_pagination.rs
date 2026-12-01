@@ -293,7 +293,7 @@ impl App {
     )]
     fn project_older_history_cells(
         &mut self,
-        items: Vec<(String, ThreadItemPayload)>,
+        mut items: Vec<(String, ThreadItemPayload)>,
         turns: &[Turn],
         hidden_item_ids: &HashSet<(&str, &str)>,
         thread_id: ThreadId,
@@ -305,6 +305,9 @@ impl App {
             && self.chat_widget.thread_id() == Some(thread_id);
         let mut unfinished = HashSet::new();
         if cloud {
+            // A live cell can outlast its notification. Keep the row in the store,
+            // but don't prepend it again when paging across the recovery window.
+            items.retain(|(turn, item)| !self.chat_widget.has_rendered_cloud_text(turn, item.id()));
             for (turn_id, item) in items.iter().rev().filter(|(turn, item)| {
                 matches!(item, ThreadItemPayload::AgentMessage { .. })
                     && !hidden_item_ids.contains(&(turn.as_str(), item.id()))
@@ -623,7 +626,7 @@ fn hidden_transcript_indices(
 }
 
 /// Preserve events received while the request was in flight and deduplicate overlapping pages.
-fn merge_older_turns(current_turns: &mut Vec<Turn>, mut older_turns: Vec<Turn>) {
+pub(super) fn merge_older_turns(current_turns: &mut Vec<Turn>, mut older_turns: Vec<Turn>) {
     older_turns.retain_mut(|turn| {
         let Some(current) = current_turns
             .iter_mut()

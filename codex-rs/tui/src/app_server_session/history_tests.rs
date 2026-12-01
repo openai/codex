@@ -57,7 +57,7 @@ fn owned_initial_history_stops_after_viewport_or_scan_budget() {
     // Recovery remains bounded even when terminal scrollback is unlimited.
     local_settings.transcript_mode = TranscriptMode::Terminal;
     let recovery = HistoryLoadBudget::new(
-        HistoryHydrationScope::CloudRecovery,
+        HistoryHydrationScope::CloudRecovery(None),
         Some(&local_settings),
         /*terminal_height*/ 10,
     );

@@ -130,14 +130,16 @@ impl App {
             _input_hold: self.chat_widget.pause_input_for_resume_handoff(),
             phase: ResumePhase::Preparing,
             task: AbortOnDropHandle::new(tokio::spawn(async move {
-                let (session, latest, terminal, seen, anchor, evidence) = {
+                let (session, latest, terminal, ended, order, seen, anchor, evidence, buffered) = {
                     let store = tokio::time::timeout(CLOUD_REQUEST_TIMEOUT, store.lock())
                         .await
                         .map_err(|_| CloudHistoryCheck::LockTimedOut)?;
+                    let terminal = store.active_turn_id.is_none();
                     let saved = store.turns.iter().flat_map(|turn| {
                         turn.items.iter().map(move |item| {
                             (
                                 item.id(),
+                                turn.id.as_str(),
                                 Some(item),
                                 true,
                                 item.completed_at_ms.is_some()
@@ -146,6 +148,20 @@ impl App {
                             )
                         })
                     });
+                    // Only completed items with a terminal header can survive a buffer rebase
+                    // outside the recovered page. Keep unfinished updates mandatory.
+                    let mut buffered = HashMap::new();
+                    for event in &store.buffer {
+                        if let ThreadBufferedEvent::Notification(n) = event
+                            && let ServerNotification::TurnCompleted(n) = n.as_ref()
+                            && n.turn.status != TurnStatus::InProgress
+                        {
+                            buffered.insert(
+                                n.turn.id.clone(),
+                                (n.turn.clone(), std::collections::BTreeMap::new()),
+                            );
+                        }
+                    }
                     let live = store.buffer.iter().filter_map(|event| {
                         let ThreadBufferedEvent::Notification(event) = event else {
                             return None;
@@ -153,15 +169,16 @@ impl App {
                         match event.as_ref() {
                             ServerNotification::ItemStarted(n) => Some((
                                 n.item.id(),
+                                n.turn_id.as_str(),
                                 Some(&n.item),
                                 !matches!(&n.item.payload, ThreadItemPayload::UserMessage { .. }),
                                 false,
                             )),
                             ServerNotification::ItemCompleted(n) => {
-                                Some((n.item.id(), Some(&n.item), true, true))
+                                Some((n.item.id(), n.turn_id.as_str(), Some(&n.item), true, true))
                             }
                             ServerNotification::AgentMessageDelta(n) => {
-                                Some((n.item_id.as_str(), None, true, false))
+                                Some((n.item_id.as_str(), n.turn_id.as_str(), None, true, false))
                             }
                             _ => None,
                         }
@@ -170,12 +187,20 @@ impl App {
                     let mut seen = std::collections::HashSet::new();
                     let mut evidence = partials;
                     let mut anchor = None;
-                    for (id, item, rendered, finished) in saved.chain(live) {
+                    for (saved, (id, turn_id, item, rendered, finished)) in saved
+                        .map(|row| (true, row))
+                        .chain(live.map(|row| (false, row)))
+                    {
                         if rendered {
                             seen.insert(id.to_owned());
                         }
                         let next = order.len();
-                        let rank = *order.entry(id.to_owned()).or_insert(next);
+                        let (rank, _, retained, originally_saved) =
+                            order.entry(id.to_owned()).or_insert_with(|| {
+                                (next, turn_id.to_owned(), !evidence.contains_key(id), saved)
+                            });
+                        *retained &= saved;
+                        let rank = *rank;
                         let Some(item) = item else {
                             // The cell insertion may still be queued behind the disconnect.
                             if store.active_turn_id.is_none() {
@@ -183,6 +208,14 @@ impl App {
                             }
                             continue;
                         };
+                        // Updates to existing saved rows still require confirmation in the page.
+                        if !*originally_saved
+                            && finished
+                            && let Some((_, items)) = buffered.get_mut(turn_id)
+                        {
+                            items.insert(rank, item.clone());
+                            *retained = true;
+                        }
                         let reply = matches!(&item.payload, ThreadItemPayload::AgentMessage { .. });
                         if reply || rank == next {
                             anchor = anchor.max(Some((reply, rank, id)));
@@ -201,10 +234,20 @@ impl App {
                             .clone()
                             .ok_or_else(|| color_eyre::eyre::eyre!(REOPEN_CLOUD_THREAD))?,
                         store.latest_turn_id.clone(),
-                        store.active_turn_id.is_none(),
+                        terminal,
+                        // Live completion clears the active ID but can leave the saved header
+                        // in progress. Recover its terminal status before merging the prefix.
+                        store
+                            .turns
+                            .iter()
+                            .filter(|turn| terminal && turn.status == TurnStatus::InProgress)
+                            .map(|turn| turn.id.clone())
+                            .collect::<Vec<_>>(),
+                        order,
                         seen,
                         anchor.map(|(_, _, id)| id.to_owned()),
                         evidence,
+                        buffered,
                     )
                 };
                 let (response, release) = handle
@@ -232,10 +275,16 @@ impl App {
                         /*item_cursor*/ None,
                         Some(&config),
                         Some(&local_settings),
-                        HistoryHydrationScope::CloudRecovery,
+                        HistoryHydrationScope::CloudRecovery(
+                            ended.first().or(latest.as_ref()).map(String::as_str),
+                        ),
                     )
                     .await?;
-                    if !view.recovery_history_complete(thread_id) {
+                    let exhausted = view.recovery_history_complete(thread_id);
+                    if !exhausted
+                        && (!local_settings.transcript_mode.is_owned()
+                            || !view.has_older_history(thread_id))
+                    {
                         // A remaining item cursor means we spent the scan budget.
                         // Starting again at the newest item would repeat the same work.
                         if view.has_older_history(thread_id) {
@@ -244,7 +293,8 @@ impl App {
                         continue;
                     }
                     let turns = &mut thread.turns;
-                    if latest.as_ref().is_some_and(|id| {
+                    let mut required = latest.iter().chain(ended.iter().filter(|_| !exhausted));
+                    if required.any(|id| {
                         !turns.iter().any(|t| {
                             &t.id == id && (!terminal || t.status != TurnStatus::InProgress)
                         })
@@ -266,19 +316,60 @@ impl App {
                         .flat_map(Turn::item_payloads)
                         .map(|item| (item.id(), item))
                         .collect();
-                    if anchor
-                        .as_ref()
-                        .is_some_and(|id| !loaded.contains_key(id.as_str()))
-                        || evidence.iter().any(|(id, known)| match (known, loaded.get(id.as_str())) {
+                    // All turns after the first item-bearing turn fall inside the item window.
+                    let covered: std::collections::HashSet<_> = turns
+                        .iter()
+                        .skip_while(|turn| turn.items.is_empty())
+                        .skip(1)
+                        .map(|turn| turn.id.as_str())
+                        .collect();
+                    let first = loaded
+                        .keys()
+                        .filter_map(|id| order.get(*id))
+                        .map(|v| v.0)
+                        .min();
+                    let inside = |id: &str| {
+                        let Some((rank, turn_id, retained, _)) = order.get(id) else {
+                            // A flushed reply may have outlived its buffered events.
+                            return true;
+                        };
+                        exhausted
+                            || !retained
+                            || covered.contains(turn_id.as_str())
+                            || first.is_some_and(|first| *rank >= first)
+                    };
+                    if anchor.as_ref().is_some_and(|id| {
+                        !loaded.contains_key(id.as_str()) && (first.is_none() || inside(id))
+                    }) || evidence.iter().any(|(id, known)| match (known, loaded.get(id.as_str())) {
                             (None, Some(_)) => false,
                             (Some(known), Some(ThreadItemPayload::AgentMessage { text, .. })) => {
                                 matches!(&known.payload, ThreadItemPayload::AgentMessage {text: prior,..}
                                     if prior != text && prior.starts_with(text.as_str()))
                             }
-                            _ => true,
+                            _ => inside(id),
                         })
                     {
                         continue;
+                    }
+                    // Attach cannot replay a competing answer committed before subscription.
+                    // Give partial question history one more sample before restoring local drafts.
+                    if !exhausted && require_history && delay_ms == 0 {
+                        continue;
+                    }
+                    if !exhausted {
+                        let mut prefix = Vec::new();
+                        for (mut turn, items) in buffered.into_values() {
+                            turn.items = items
+                                .into_values()
+                                .filter(|item| !inside(item.id()))
+                                .collect();
+                            if !turn.items.is_empty() {
+                                turn.items_view = codex_app_server_protocol::TurnItemsView::Summary;
+                                prefix.push(turn);
+                            }
+                        }
+                        prefix.sort_by_key(|turn| order[turn.items[0].id()].0);
+                        super::history_pagination::merge_older_turns(turns, prefix);
                     }
                     let started = AppServerStartedThread {
                         session,
@@ -377,8 +468,22 @@ impl App {
             }
             return Ok(AppRunControl::Continue);
         }
-        let (mut thread, metadata, seen) = result?;
+        let (mut thread, mut metadata, seen) = result?;
         self.chat_widget.awaiting_cloud_turn = false;
+        let mut trimmed_complete = false;
+        if !self.chat_widget.is_user_turn_pending_or_running()
+            && app_server.has_older_history(thread_id)
+            && self.local_settings.transcript_mode.is_owned()
+        {
+            let store = attempt.store.lock().await;
+            trimmed_complete = app_server.preserve_rendered_history_boundary(
+                thread_id,
+                &store.turns,
+                &seen,
+                &mut thread.turns,
+                &mut metadata,
+            );
+        }
         app_server
             .install_attachment_metadata(thread_id, metadata, /*observed_receipt*/ false);
         if !self.chat_widget.is_user_turn_pending_or_running() {
@@ -403,6 +508,13 @@ impl App {
                     }
                 }
             }
+            let partial = app_server.has_older_history(thread_id);
+            self.scrollback_has_older_history = partial;
+            self.transcript_view.history = if partial {
+                crate::pager_overlay::TranscriptHistoryState::Partial
+            } else {
+                crate::pager_overlay::TranscriptHistoryState::Complete
+            };
             let channel = self.ensure_thread_channel(thread_id);
             channel.mark_live();
             channel.recovered_cloud_history = true;
@@ -410,6 +522,14 @@ impl App {
             let (latest, turns) = {
                 let mut store = channel.store.lock().await;
                 let latest = store.latest_turn_id.clone();
+                // The existing cells stay visible. Keep the saved prefix so paging across
+                // the new cursor cannot render them a second time.
+                if partial && !trimmed_complete {
+                    super::history_pagination::merge_older_turns(
+                        &mut thread.turns,
+                        std::mem::take(&mut store.turns),
+                    );
+                }
                 store.set_turns(thread.turns);
                 store.rebase_buffer_after_session_refresh();
                 (latest, store.snapshot().turns)
