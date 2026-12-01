@@ -149,6 +149,20 @@ impl App {
                 display_label: active.id,
             })
         });
+        let saved_environment = StartupDraftPump::run_during_navigation(
+            startup_draft.as_deref_mut(),
+            tui,
+            self.preferred_cloud_environment(&local_settings, app_server),
+        )
+        .await;
+        let cloud_start = match &saved_environment {
+            Some(environment) => {
+                crate::app_server_session::CloudThreadStart::Saved(environment.id.clone())
+            }
+            None => crate::app_server_session::CloudThreadStart::Project(
+                self.backend_preference_context.local_cwd.as_deref(),
+            ),
+        };
         let result = StartupDraftPump::run_with_optional_draft(
             startup_draft.as_deref_mut(),
             tui,
@@ -161,9 +175,7 @@ impl App {
                 /*session_start_source*/ None,
                 remote_cwd.as_deref(),
                 selected_profile.as_ref(),
-                crate::app_server_session::CloudThreadStart::Project(
-                    self.backend_preference_context.local_cwd.as_deref(),
-                ),
+                cloud_start,
             )),
         )
         .await;
@@ -233,6 +245,13 @@ impl App {
             startup_draft,
         ))
         .await?;
+        if self.current_displayed_thread_id() == Some(thread_id)
+            && let Some(environment) = saved_environment
+        {
+            self.agents_overview
+                .draft_cloud_environments
+                .insert(thread_id, (app_server.backend_id(), environment));
+        }
         if self.current_displayed_thread_id() != Some(thread_id) {
             self.agents_overview.blank_sessions.remove(&thread_id);
             let _ = app_server.thread_unsubscribe(thread_id).await;

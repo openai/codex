@@ -516,7 +516,11 @@ async fn lost_initial_thread_reply_keeps_startup_draft_offline() -> Result<()> {
         app.handle_event(
             &mut tui,
             &mut session,
-            AppEvent::StartupThreadStarted { backend_id, result },
+            AppEvent::StartupThreadStarted {
+                backend_id,
+                result,
+                cloud_environment: None,
+            },
         )
         .await?;
         assert!(app.reconnect.offline);

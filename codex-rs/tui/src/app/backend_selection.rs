@@ -18,67 +18,7 @@ pub(super) enum NewBackendSession {
     ChangeCloudEnvironment(Option<codex_app_server_client::SavedEnvironment>),
 }
 
-/// Host inputs for the new-thread preference. A cloud thread's cwd and credentials
-/// belong to the executor and must never determine where this preference is saved.
-pub(crate) struct BackendPreferenceContext {
-    pub(crate) local_cwd: Option<PathBuf>,
-    auth: codex_login::AuthConfig,
-    project_root_markers: Vec<String>,
-}
-
-impl BackendPreferenceContext {
-    pub(crate) fn new(config: &Config, local_cwd: Option<PathBuf>) -> Self {
-        let project_root_markers = config
-            .config_layer_stack
-            .layers_high_to_low()
-            .filter(|layer| !matches!(layer.name, codex_config::ConfigLayerSource::Project { .. }))
-            .find_map(|layer| {
-                codex_config::project_root_markers_from_config(&layer.config)
-                    .ok()
-                    .flatten()
-            })
-            .unwrap_or_else(codex_config::default_project_root_markers);
-        Self {
-            local_cwd,
-            auth: config.auth_config(),
-            project_root_markers,
-        }
-    }
-
-    async fn scope(&self) -> Option<(String, String)> {
-        let cwd = AbsolutePathBuf::from_absolute_path(self.local_cwd.as_deref()?).ok()?;
-        let project = codex_config::loader::find_project_root(
-            codex_exec_server::LOCAL_FS.as_ref(),
-            &cwd,
-            &self.project_root_markers,
-        )
-        .await
-        .ok()?;
-        let auth = self
-            .auth
-            .load_auth(/*enable_codex_api_key_env*/ false)
-            .await
-            .ok()?;
-        let user = if let Some(id) = auth
-            .as_ref()
-            .and_then(codex_login::CodexAuth::get_chatgpt_user_id)
-        {
-            format!("chatgpt:{id}")
-        } else if auth
-            .as_ref()
-            .is_some_and(codex_login::CodexAuth::is_chatgpt_auth)
-        {
-            return None;
-        } else {
-            // A local profile without an account is already private to its CODEX_HOME.
-            "local".to_string()
-        };
-        Some((
-            codex_config::loader::project_trust_key(project.as_path()),
-            user,
-        ))
-    }
-}
+pub(crate) use super::backend_preferences::BackendPreferenceContext;
 
 impl App {
     pub(super) fn remember_attached_host_project(&mut self, app_server: &AppServerSession) {
@@ -100,6 +40,16 @@ impl App {
         }
         let (project, user) = self.backend_preference_context.scope().await?;
         defaults.get(&project)?.get(&user).map(String::as_str)
+    }
+
+    pub(super) async fn preferred_cloud_environment(
+        &self,
+        settings: &crate::local_settings::LocalSettings,
+        app_server: &AppServerSession,
+    ) -> Option<codex_app_server_client::SavedEnvironment> {
+        self.backend_preference_context
+            .cloud_environment(settings, &app_server.request_handle())
+            .await
     }
 
     pub(super) async fn other_new_session_backend(
@@ -204,6 +154,11 @@ impl App {
         let responsive_cloud_switch = settings.target == AppServerTarget::Cloud
             && !matches!(session, NewBackendSession::Fresh { .. });
         let replacing_cloud_draft = matches!(session, NewBackendSession::ChangeCloudEnvironment(_));
+        let environment_preference = if replacing_cloud_draft {
+            self.backend_preference_context.scope().await
+        } else {
+            None
+        };
         let (name, mut draft, saved_environment) = match session {
             NewBackendSession::Fresh { name } => {
                 *fresh_draft = Some(StartupDraftPump::for_new_session(
@@ -218,6 +173,9 @@ impl App {
                 (!responsive_cloud_switch).then(|| self.chat_widget.composer_draft_snapshot()),
                 displayed_thread
                     .and_then(|id| self.agents_overview.draft_cloud_environments.get(&id))
+                    .filter(|(backend, _)| {
+                        settings.target != AppServerTarget::Cloud || *backend == owner
+                    })
                     .cloned(),
             ),
             NewBackendSession::ChangeCloudEnvironment(environment) => (
@@ -235,10 +193,27 @@ impl App {
         } else {
             ClipboardHandoff::ContinueEditing
         };
-        let bootstrap = destination
-            .bootstrap_for_new_thread(&settings.config)
-            .map_err(|error| format!("Failed to prepare the new conversation: {error}"));
-        let Some(bootstrap) = if responsive_cloud_switch {
+        let context = self.backend_preference_context.clone();
+        let local_settings = self.local_settings.clone();
+        let handle = destination.request_handle();
+        let bootstrap = async {
+            let saved_environment = match saved_environment {
+                Some(environment) => Some(environment),
+                None if settings.target == AppServerTarget::Cloud && !replacing_cloud_draft => {
+                    context
+                        .cloud_environment(&local_settings, &handle)
+                        .await
+                        .map(|env| (owner, env))
+                }
+                None => None,
+            };
+            let bootstrap = destination
+                .bootstrap_for_new_thread(&settings.config)
+                .await
+                .map_err(|error| format!("Failed to prepare the new conversation: {error}"))?;
+            Ok::<_, String>((bootstrap, saved_environment))
+        };
+        let Some((bootstrap, saved_environment)) = if responsive_cloud_switch {
             let events = tui.event_stream();
             wait_for_cloud_switch(self, tui, bootstrap, events, clipboard_after_bootstrap).await
         } else {
@@ -385,6 +360,7 @@ impl App {
                 started,
                 config,
                 local_settings,
+                saved_cloud_environment: saved_environment.clone(),
             },
             if switching_backend {
                 ThreadAttachPresentation::FreshAfterClear
@@ -396,18 +372,11 @@ impl App {
         )
         .await;
         if replacing_cloud_draft
-            && let Some(source) = displayed_thread
             && self.current_displayed_thread_id() == Some(destination_thread)
+            && let Some(source) = displayed_thread
         {
             destination.move_staged_cloud_settings(source, destination_thread);
             self.chat_widget.sync_service_tier_commands();
-        }
-        if let Some(environment) = saved_environment
-            && self.current_displayed_thread_id() == Some(destination_thread)
-        {
-            self.agents_overview
-                .draft_cloud_environments
-                .insert(destination_thread, environment);
         }
         if switching_backend {
             backends.switch_displayed(slot, &mut self.agents_overview.input_states);
@@ -485,6 +454,56 @@ impl App {
                             .entry(project.clone())
                             .or_default()
                             .insert(user.clone(), key.clone());
+                    }
+                }
+                Err(error) => self.chat_widget.add_error_message(format!(
+                    "Switched, but could not save the default for this project: {error}"
+                )),
+            }
+        }
+        if self.current_displayed_thread_id() == Some(destination_thread)
+            && let Some((project, user)) = environment_preference
+        {
+            let segments = vec![
+                "tui".into(),
+                "default_cloud_environments".into(),
+                project.clone(),
+                user.clone(),
+            ];
+            let id = saved_environment
+                .as_ref()
+                .map(|(_, environment)| environment.id.clone());
+            let edit = match &id {
+                Some(id) => crate::legacy_core::config::edit::ConfigEdit::SetPath {
+                    segments,
+                    value: toml_edit::value(id.clone()),
+                },
+                None => crate::legacy_core::config::edit::ConfigEdit::ClearPath { segments },
+            };
+            match ConfigEditsBuilder::for_config_path(user_config_path.as_path())
+                .with_edits([edit])
+                .apply()
+                .await
+            {
+                Ok(()) => {
+                    for settings in std::iter::once(&mut self.local_settings).chain(
+                        backends
+                            .settings
+                            .values_mut()
+                            .map(|settings| &mut settings.local_settings),
+                    ) {
+                        let defaults = &mut settings.tui.default_cloud_environments;
+                        if let Some(id) = &id {
+                            defaults
+                                .entry(project.clone())
+                                .or_default()
+                                .insert(user.clone(), id.clone());
+                        } else if let Some(users) = defaults.get_mut(&project) {
+                            users.remove(&user);
+                            if users.is_empty() {
+                                defaults.remove(&project);
+                            }
+                        }
                     }
                 }
                 Err(error) => self.chat_widget.add_error_message(format!(

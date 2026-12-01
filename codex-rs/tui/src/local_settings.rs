@@ -110,6 +110,15 @@ impl LocalSettings {
                     .and_then(|value| value.clone().try_into().ok())
             })
             .unwrap_or_default();
+        self.tui.default_cloud_environments = layers
+            .effective_user_config()
+            .and_then(|config| {
+                config
+                    .get("tui")
+                    .and_then(|tui| tui.get("default_cloud_environments"))
+                    .and_then(|value| value.clone().try_into().ok())
+            })
+            .unwrap_or_default();
         if screen_reader_default == crate::motion::MotionMode::Reduced {
             // Consult the current layers so preferences edited after startup still win.
             self.tui.animations &= layers

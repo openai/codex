@@ -500,9 +500,15 @@ impl App {
                     }
                 }
             }
-            AppEvent::StartupThreadStarted { result, .. } => {
-                self.handle_startup_thread_started(app_server, result)
-                    .await?;
+            AppEvent::StartupThreadStarted { result, cloud_environment, .. } => {
+                let thread_id = result.as_ref().ok().map(|started| started.session.thread_id);
+                self.handle_startup_thread_started(app_server, result).await?;
+                if let Some(thread_id) = thread_id
+                    && self.current_displayed_thread_id() == Some(thread_id)
+                    && let Some(environment) = cloud_environment
+                {
+                    self.agents_overview.draft_cloud_environments.insert(thread_id, (app_server.backend_id(), environment));
+                }
             }
             AppEvent::DynamicToolThreadStarted {
                 thread,

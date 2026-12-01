@@ -320,6 +320,7 @@ async fn cloud_fresh_session_refreshes_account_without_project_config() -> Resul
             },
             config: app.config.clone(),
             local_settings: app.local_settings.clone(),
+            saved_cloud_environment: None,
         };
         let (client, mut commands, _server_events) = CloudClient::channel(/*capacity*/ 1);
         let mut server = AppServerSession::new(
@@ -2151,6 +2152,7 @@ async fn fresh_session_saves_input_restored_by_a_late_interrupt() -> Result<()> 
         },
         config: app.config.clone(),
         local_settings: app.local_settings.clone(),
+        saved_cloud_environment: None,
     };
     let (client, mut commands, _) = CloudClient::channel(/*capacity*/ 1);
     let mut server = AppServerSession::new(

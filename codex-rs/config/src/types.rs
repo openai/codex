@@ -938,6 +938,11 @@ pub struct Tui {
     #[serde(default)]
     pub default_hosts: BTreeMap<String, BTreeMap<String, String>>,
 
+    /// Preferred saved Cloud environment IDs, indexed by project and local user identity.
+    /// Read from the user configuration only.
+    #[serde(default)]
+    pub default_cloud_environments: BTreeMap<String, BTreeMap<String, String>>,
+
     #[serde(default, flatten)]
     pub notification_settings: TuiNotificationSettings,
 

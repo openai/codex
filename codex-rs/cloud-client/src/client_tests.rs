@@ -391,9 +391,9 @@ async fn prewarm_defers_readiness_for_explicit_environments() {
 async fn saved_environment_catalog_follows_each_scope_cursor() {
     let mut fixture = fixture_responses(
         [
-            br#"{"data":[{"id":"asenvcfg_base","name":"Default"}],"next_cursor":"a+b"}"#.as_slice(),
-            br#"{"data":[{"id":"asenvcfg_personal","name":"Personal Rust"}],"next_cursor":null}"#,
-            br#"{"data":[{"id":"ws~asenvcfg_saved","name":"Team Rust"}],"next_cursor":null}"#,
+            br#"{"data":[{"id":"asenvcfg_base","name":"Default","status":"ready"}],"nextCursor":"a+b"}"#.as_slice(),
+            br#"{"data":[{"id":"asenvcfg_setup","name":"Setup Rust","status":"ready","latestReadyVersionId":"v1","versionRevision":1},{"id":"asenvcfg_personal","name":"Personal Rust","status":"ready","latestReadyVersionId":"v1","versionRevision":2},{"id":"draft","name":"Draft","status":"draft"},{"id":"archived","name":"Archived","status":"archived","latestReadyVersionId":"old"},{"id":"unready","name":"Unready","status":"ready"}],"nextCursor":null}"#,
+            br#"{"data":[{"id":"asenvcfg_personal","name":"Personal Rust","status":"ready","latestReadyVersionId":"v1","versionRevision":2},{"id":"ws~asenvcfg_saved","name":"Team Rust","status":"pending","latestReadyVersionId":"v1","versionRevision":2}],"nextCursor":null}"#,
         ]
         .into_iter()
         .map(|body| {
@@ -421,13 +421,13 @@ async fn saved_environment_catalog_follows_each_scope_cursor() {
     );
 
     for query in [
-        "scope=user&limit=100&omitDraft=true&view=picker",
-        "scope=user&limit=100&omitDraft=true&view=picker&cursor=a%2Bb",
-        "scope=workspace&limit=100&omitDraft=true&view=picker",
+        "scope=user&limit=100&omitDraft=true",
+        "scope=user&limit=100&omitDraft=true&cursor=a%2Bb",
+        "scope=workspace&limit=100&omitDraft=true",
     ] {
         let (parts, body) = fixture.requests.recv().await.unwrap();
         assert_eq!(parts.method, http::Method::GET);
-        assert_eq!(parts.uri.path(), "/v1/environment-configs");
+        assert_eq!(parts.uri.path(), "/v2/environment-configs");
         assert_eq!(parts.uri.query(), Some(query));
         assert_eq!(parts.headers["chatgpt-account-id"], "synthetic-account");
         assert_eq!(parts.headers["x-openai-product-sku"], "codex");

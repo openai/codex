@@ -2559,7 +2559,7 @@ pub(crate) async fn start_thread_with_request_handle(
     thread_params_mode: ThreadParamsMode,
     remote_cwd_override: Option<PathBuf>,
     thread_tool_transport: ThreadToolTransport,
-    launch_choices: StartupLaunchChoices,
+    mut launch_choices: StartupLaunchChoices,
 ) -> Result<AppServerStartedThread> {
     let request_id = RequestId::String(format!("startup-thread-start-{}", Uuid::new_v4()));
     let mut launch = LaunchOverrides::for_launch(
@@ -2583,6 +2583,7 @@ pub(crate) async fn start_thread_with_request_handle(
         launch_choices.approvals_reviewer,
         &launch_choices.approval_policy,
     );
+    let cloud_environment_id = launch_choices.cloud_environment_id.take();
     apply_prewarm_reasoning_summary(&mut params, &config, &request_handle);
     if thread_params_mode.settings_owner() == ThreadSettingsOwner::Client {
         thread_tool_transport
@@ -2592,12 +2593,20 @@ pub(crate) async fn start_thread_with_request_handle(
         params.daybreak_enabled = (config.daybreak_enabled && !config.ephemeral).then_some(true);
         thread_tool_transport.configure(&mut params);
     }
-    let (response, _history_support, task_tools_available) =
-        request_thread_start_with_history_fallback(&request_handle, request_id, params)
+    let started = if let Some(id) = cloud_environment_id {
+        request_handle
+            .start_cloud_thread_with_environment(
+                request_id,
+                params,
+                codex_app_server_client::EnvironmentSelection::Saved(id),
+            )
             .await
-            .map_err(|err| {
-                bootstrap_request_error("thread/start failed during TUI bootstrap", err)
-            })?;
+            .map(|response| (response, ThreadHistorySupport::Paginated, false))
+    } else {
+        request_thread_start_with_history_fallback(&request_handle, request_id, params).await
+    };
+    let (response, _history_support, task_tools_available) = started
+        .map_err(|err| bootstrap_request_error("thread/start failed during TUI bootstrap", err))?;
     let convention = Platform::from_platform_os(request_handle.platform_os()).path_convention();
     let cwd = decode_thread_cwd(&response.cwd, convention)?;
     let mut started = started_thread_from_start_response(
@@ -4009,13 +4018,13 @@ mod tests {
 
         let (start, sent_params) = tokio::join!(
             start_thread_with_request_handle(
-                request_handle,
+                request_handle.clone(),
                 &local_settings,
                 config.clone(),
                 ThreadParamsMode::Cloud,
                 Some(std::path::PathBuf::from("/local/workspace")),
                 ThreadToolTransport::Dynamic,
-                launch_choices,
+                launch_choices.clone(),
             ),
             async {
                 let command = commands.recv().await.expect("cloud thread start");
@@ -4038,6 +4047,46 @@ mod tests {
             },
         );
         let _ = start.expect_err("recording response should stop startup");
+        launch_choices.cloud_environment_id = Some("asenvcfg_rust".into());
+        let (selected_start, selection) = tokio::join!(
+            start_thread_with_request_handle(
+                request_handle,
+                &local_settings,
+                config.clone(),
+                ThreadParamsMode::Cloud,
+                /*remote_cwd_override*/ None,
+                ThreadToolTransport::Dynamic,
+                launch_choices,
+            ),
+            async {
+                let command = commands.recv().await.expect("selected Cloud startup");
+                let codex_app_server_client::CloudOperation::StartThreadWithEnvironment {
+                    environment,
+                    params,
+                    ..
+                } = command.operation
+                else {
+                    panic!("expected selected Cloud environment")
+                };
+                command
+                    .response
+                    .send(Ok(Err(JSONRPCErrorError {
+                        code: JSONRPC_INVALID_PARAMS,
+                        data: None,
+                        message: "stop after recording request".into(),
+                    })))
+                    .unwrap();
+                let codex_app_server_client::EnvironmentSelection::Saved(id) = environment else {
+                    panic!("expected saved environment")
+                };
+                (id, *params)
+            },
+        );
+        let _ = selected_start.expect_err("recording response should stop startup");
+        assert_eq!(
+            selection,
+            ("asenvcfg_rust".to_string(), ThreadStartParams::default())
+        );
         let resume = thread_resume_params_from_config(
             LaunchOverrides::for_session(&config, ThreadParamsMode::Cloud),
             config,

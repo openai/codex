@@ -22,9 +22,10 @@ fn spawn_startup_thread_start(
     app_server: &AppServerSession,
     local_settings: crate::local_settings::LocalSettings,
     config: Config,
-    launch_choices: crate::app_server_session::StartupLaunchChoices,
+    mut launch_choices: crate::app_server_session::StartupLaunchChoices,
     app_event_tx: AppEventSender,
     worktree: Option<crate::ManagedTuiWorktree>,
+    preference_context: backend_selection::BackendPreferenceContext,
 ) {
     let backend_id = app_server.backend_id();
     let request_handle = app_server.request_handle();
@@ -32,6 +33,14 @@ fn spawn_startup_thread_start(
     let remote_cwd_override = app_server.remote_cwd_override().map(Path::to_path_buf);
     let thread_tool_transport = app_server.thread_tool_transport();
     tokio::spawn(async move {
+        let cloud_environment = if thread_params_mode == crate::ThreadParamsMode::Cloud {
+            preference_context
+                .cloud_environment(&local_settings, &request_handle)
+                .await
+        } else {
+            None
+        };
+        launch_choices.cloud_environment_id = cloud_environment.as_ref().map(|env| env.id.clone());
         let result = crate::app_server_session::start_thread_with_request_handle(
             request_handle,
             &local_settings,
@@ -48,7 +57,11 @@ fn spawn_startup_thread_start(
             }
             Ok(started)
         });
-        app_event_tx.send(AppEvent::StartupThreadStarted { backend_id, result });
+        app_event_tx.send(AppEvent::StartupThreadStarted {
+            backend_id,
+            result,
+            cloud_environment,
+        });
     });
 }
 
@@ -658,6 +671,7 @@ impl App {
                         launch_choices.clone(),
                         app_event_tx.clone(),
                         managed_worktree.clone(),
+                        backend_preference_context.clone(),
                     );
                 }
                 // Count a startup tooltip once the initial chat widget can render it.
@@ -1893,6 +1907,7 @@ See the Codex keymap documentation for supported actions and examples."
                                         launch_choices.clone(),
                                         app.app_event_tx.clone(),
                                         managed_worktree.clone(),
+                                        app.backend_preference_context.clone(),
                                     );
                                 }
                             }
