@@ -24,9 +24,10 @@ impl Drop for SamplingInterrupt {
 
 impl SamplingInterrupt {
     pub(crate) fn enabled(turn: &TurnContext) -> bool {
-        turn.config.multi_agent_v2.interrupt_at_item_boundary
-            && turn.multi_agent_version.uses_v2_runtime()
-            && turn.parent_thread_id.is_some()
+        turn.multi_agent_version == codex_protocol::protocol::MultiAgentVersion::V3
+            || turn.config.multi_agent_v2.interrupt_at_item_boundary
+                && turn.multi_agent_version.uses_v2_runtime()
+                && turn.parent_thread_id.is_some()
     }
 
     pub(crate) async fn register(
@@ -74,9 +75,15 @@ impl SamplingInterrupt {
             .is_some_and(Self::is_requested)
     }
 
-    pub(super) async fn request(session: &Arc<Session>) {
+    pub(super) async fn request(
+        session: &Arc<Session>,
+        slot_reply: Option<tokio::sync::oneshot::Sender<Arc<super::worker_stop::WorkerSlots>>>,
+    ) {
         let action = {
             let active = session.active_turn.lock().await;
+            if let Some(reply) = slot_reply {
+                let _ = reply.send(session.worker_slots());
+            }
             if let Some(ActiveTurn {
                 sampling_interrupt: Some(interrupt),
                 task,

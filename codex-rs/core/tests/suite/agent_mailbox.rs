@@ -1,6 +1,7 @@
 //! Exercises retained child history and message delivery across interruption and eviction.
 
 use super::*;
+use crate::suite::abort_lifecycle::AbortGate;
 use crate::suite::settings_commits::COMMITTED_MODEL;
 use crate::suite::settings_commits::PauseAfterCommit;
 use codex_core::config::Config;
@@ -189,16 +190,10 @@ async fn interrupt_retains_one_sampled_item(mut done: serde_json::Value) -> Resu
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v3_message_wakes_require_a_slot_only_for_idle_workers() -> Result<()> {
-    const BLOCKED: &str = "This attempt should be rejected";
-    const ACTIVE: &str = "Finish the current task";
-    const RETRY: &str = "Continue the original task";
-    skip_if_no_network!(Ok(()));
-    let server = start_mock_server().await;
-    let mut extensions = ExtensionRegistryBuilder::<Config>::new();
-    extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
-    let test = test_codex()
+fn one_worker_slot(
+    extensions: ExtensionRegistryBuilder<Config>,
+) -> core_test_support::test_codex::TestCodexBuilder {
+    test_codex()
         .with_extensions(Arc::new(extensions.build()))
         .with_model_info_override("gpt-5.6-sol", |model| {
             model.multi_agent_version = Some(MultiAgentVersion::V3);
@@ -215,6 +210,111 @@ async fn v3_message_wakes_require_a_slot_only_for_idle_workers() -> Result<()> {
                 .expect("configure agent tools");
             config.multi_agent_v2.max_concurrent_threads_per_session = 2;
         })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v3_stop_then_spawn_with_one_worker_slot() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let chunk = |gate, events| StreamingSseChunk {
+        gate,
+        body: sse(events),
+    };
+    let spawn = |name: &str, gate| {
+        let args = json!({"task_name": name, "message": "Work", "fork_turns": "none"});
+        vec![
+            chunk(
+                None,
+                vec![ev_function_call_with_namespace(
+                    name,
+                    MULTI_AGENT_V2_NAMESPACE,
+                    "spawn_agent",
+                    &args.to_string(),
+                )],
+            ),
+            chunk(gate, vec![ev_completed(name)]),
+        ]
+    };
+    let complete = |id| vec![chunk(None, vec![ev_completed(id)])];
+    let (release_parent, parent_gate) = oneshot::channel();
+    let (release_item, item_gate) = oneshot::channel();
+    let (stream, _) = start_streaming_sse_server(vec![
+        spawn("first", Some(parent_gate)),
+        vec![
+            chunk(None, vec![ev_response_created("worker")]),
+            chunk(
+                Some(item_gate),
+                vec![
+                    ev_assistant_message("item", "First result."),
+                    ev_completed("worker"),
+                ],
+            ),
+        ],
+        complete("first-spawned"),
+        spawn("second", None),
+        complete("done-1"),
+        complete("done-2"),
+    ])
+    .await;
+    let server = start_mock_server().await;
+    let base_url = format!("{}/v1", stream.uri());
+    let abort_gate = Arc::new(AbortGate::default());
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.turn_lifecycle_contributor(abort_gate.clone());
+    let test = one_worker_slot(extensions)
+        .with_config(move |config| config.model_provider.base_url = Some(base_url))
+        .build_with_auto_env(&server)
+        .await?;
+    let mut created = test.thread_manager.subscribe_thread_created();
+    let (started, ()) = tokio::join!(test.submit_turn("Start the first worker."), async {
+        stream.wait_for_request_count(/*count*/ 2).await;
+        release_parent.send(()).expect("first worker is sampling");
+    });
+    started?;
+    let first_id = created.try_recv()?;
+    let first = test.thread_manager.get_thread(first_id).await?;
+    let stop = first.stop_worker();
+    tokio::pin!(stop);
+    assert!(futures::poll!(stop.as_mut()).is_pending());
+    // The settings reply confirms the interrupt was dispatched with the sample still held.
+    first
+        .update_thread_settings(ThreadSettingsOverrides::default())
+        .await?;
+    assert!(futures::poll!(stop.as_mut()).is_pending());
+    release_item.send(()).expect("release the sampled item");
+
+    // The worker still occupies the only resident slot while its abort callback runs.
+    abort_gate.entered.notified().await;
+    assert!(
+        futures::poll!(stop.as_mut()).is_pending(),
+        "stop must wait until the worker can be evicted"
+    );
+    abort_gate.release.notify_one();
+    stop.await?;
+
+    test.submit_turn("Start the second worker.").await?;
+    let second_id = created.try_recv().context("replacement worker")?;
+    assert_ne!(first_id, second_id);
+    let second = test.thread_manager.get_thread(second_id).await?;
+    core_test_support::wait_for_successful_turn(&second).await;
+    assert!(matches!(
+        wait_for_event(&first, |event| matches!(event, EventMsg::TurnAborted(_) | EventMsg::TurnComplete(_))).await,
+        EventMsg::TurnAborted(event) if event.reason == TurnAbortReason::Interrupted
+    ));
+    test.codex.shutdown_and_wait().await?;
+    stream.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v3_message_wakes_require_a_slot_only_for_idle_workers() -> Result<()> {
+    const BLOCKED: &str = "This attempt should be rejected";
+    const ACTIVE: &str = "Finish the current task";
+    const RETRY: &str = "Continue the original task";
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
+    let test = one_worker_slot(extensions)
         .build_with_auto_env(&server)
         .await?;
     let mut created = test.thread_manager.subscribe_thread_created();

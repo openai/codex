@@ -361,6 +361,13 @@ impl CodexThread {
         self.submit_with_trace(op, /*trace*/ None).await
     }
 
+    /// Interrupt this V3 worker and wait for its execution slot to be released.
+    /// The thread can accept subsequent messages. Call from outside the worker's own tool.
+    pub async fn stop_worker(&self) -> CodexResult<()> {
+        self.session.ensure_stoppable_worker(&self.session_source)?;
+        self.io.stop_worker().await
+    }
+
     /// Returns the source used for registration and agent-reference resolution.
     /// Internal runtimes can have a different source in their captured session settings.
     pub fn session_source(&self) -> &SessionSource {

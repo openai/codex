@@ -113,6 +113,8 @@ pub(crate) struct RunningTask {
     pub(crate) handle: AbortOnDropHandle<()>,
     pub(crate) turn_context: Arc<TurnContext>,
     pub(crate) _agent_execution_guard: Option<AgentExecutionGuard>,
+    // Drops after the execution permit on abort. The finalizer holds it until the turn clears.
+    pub(crate) slot_released: Option<tokio_util::sync::DropGuard>,
     /// Follows the task into whichever finalizer claims its terminal event.
     pub(crate) outcome_handoff: Option<TaskTrackerToken>,
     pub(crate) _diagnostics_guard: GaugeGuard,

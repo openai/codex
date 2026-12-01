@@ -62,7 +62,6 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tracing::instrument;
 
-use crate::agent::host::AgentRuntimeServices;
 use crate::context::ContextualUserFragment;
 use crate::context::HookAdditionalContext;
 use crate::environment_selection::TurnEnvironmentSnapshot;
@@ -1141,10 +1140,7 @@ fn lifecycle_subagent_hook_context(
     sess: &Arc<Session>,
     turn_context: &TurnContext,
 ) -> Option<SubagentHookContext> {
-    if matches!(sess.agent_runtime, AgentRuntimeServices::Host(_))
-        && !turn_context.session_source.is_non_root_agent()
-        && sess.session_id() != SessionId::from(sess.thread_id())
-    {
+    if sess.is_hosted_worker() && !turn_context.session_source.is_non_root_agent() {
         return Some(subagent_hook_context(sess, /*agent_role*/ &None));
     }
     thread_spawn_subagent_hook_context(sess, turn_context)

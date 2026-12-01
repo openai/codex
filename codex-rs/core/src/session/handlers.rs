@@ -831,6 +831,10 @@ pub(super) async fn submission_loop(
                     let _ = reply.send(result);
                     return false;
                 }
+                SubmissionOp::StopWorker(reply) => {
+                    SamplingInterrupt::request(&sess, Some(reply)).await;
+                    return false;
+                }
                 SubmissionOp::Protocol(op) => *op,
             };
             match op {
@@ -839,7 +843,7 @@ pub(super) async fn submission_loop(
                     false
                 }
                 Op::InterruptAgent => {
-                    SamplingInterrupt::request(&sess).await;
+                    SamplingInterrupt::request(&sess, /*slot_reply*/ None).await;
                     false
                 }
                 Op::InterruptIfNoPendingInput { turn_id, reply } => {

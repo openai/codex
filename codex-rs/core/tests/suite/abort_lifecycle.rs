@@ -27,9 +27,9 @@ use test_case::test_case;
 use tokio::sync::Notify;
 
 #[derive(Default)]
-struct AbortGate {
-    entered: Notify,
-    release: Notify,
+pub(super) struct AbortGate {
+    pub(super) entered: Notify,
+    pub(super) release: Notify,
     completed: Mutex<Vec<(String, TurnAbortReason)>>,
 }
 
