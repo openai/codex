@@ -13,6 +13,7 @@ fn references_require_an_acknowledged_matching_admission() {
         tool_name: ToolName::plain("echo"),
         description: String::new(),
         kind: CodeModeToolKind::Function,
+        signature: None,
         input_schema: None,
         input_schema_max_bytes: None,
         output_schema: None,

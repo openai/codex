@@ -10,10 +10,11 @@ pub(crate) fn prepare_code_mode_tool_definitions<'a>(
     runtime: Option<&'a dyn CoreToolRuntime>,
     spec: impl FnOnce() -> Cow<'a, ToolSpec>,
     code_mode_input_schema_max_bytes: Option<usize>,
+    catalog_format: codex_code_mode::ToolCatalogFormat,
 ) -> Cow<'a, [ToolDefinition]> {
-    if let Some(definitions) = runtime
-        .and_then(|runtime| runtime.cached_code_mode_definitions(code_mode_input_schema_max_bytes))
-    {
+    if let Some(definitions) = runtime.and_then(|runtime| {
+        runtime.cached_code_mode_definitions(code_mode_input_schema_max_bytes, catalog_format)
+    }) {
         return Cow::Borrowed(definitions);
     }
 
@@ -21,6 +22,7 @@ pub(crate) fn prepare_code_mode_tool_definitions<'a>(
     let mut definitions = codex_tools::collect_code_mode_tool_definitions(
         std::iter::once(spec.as_ref()),
         code_mode_input_schema_max_bytes,
+        catalog_format,
     );
     for definition in &mut definitions {
         definition.input_schema = None;

@@ -135,6 +135,7 @@ fn tool(name: &str) -> ToolDefinition {
         description: String::new(),
         kind: CodeModeToolKind::Function,
         input_schema: None,
+        signature: None,
         input_schema_max_bytes: None,
         output_schema: None,
     }
@@ -1649,5 +1650,48 @@ async fn unix_socket_endpoints_execute_code_mode_cells() -> Result<()> {
     }
 
     server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn grpc_preserves_structured_all_tools_metadata() -> Result<()> {
+    let host = HostHarness::start("grpc://127.0.0.1:0").await?;
+    let provider = GrpcCodeModeSessionProvider::new(host.endpoint);
+    let session = provider
+        .create_session()
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let mut request = request("text(ALL_TOOLS);");
+    let mut echo = tool("echo");
+    echo.description = "Echo tool guidance".to_string();
+    echo.signature = Some("echo(args: { value: string }): Promise<string>;".to_string());
+    request.enabled_tools = vec![echo, tool("legacy")];
+    let actual = execute(&session, request, Arc::new(RecordingDelegate::default())).await?;
+    let RuntimeResponse::Result {
+        content_items,
+        error_text: None,
+        ..
+    } = actual
+    else {
+        panic!("catalog execution failed: {actual:?}");
+    };
+    let [FunctionCallOutputContentItem::InputText { text }] = content_items.as_slice() else {
+        panic!("unexpected catalog output: {content_items:?}");
+    };
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(text)?,
+        json!([
+            {
+                "name": "echo",
+                "description": "Echo tool guidance",
+                "signature": "echo(args: { value: string }): Promise<string>;"
+            },
+            {
+                "name": "legacy",
+                "description": ""
+            }
+        ])
+    );
+    session.shutdown().await.map_err(anyhow::Error::msg)?;
     Ok(())
 }

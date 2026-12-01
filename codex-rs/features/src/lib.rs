@@ -176,6 +176,8 @@ pub enum Feature {
     CodeModeInterrupt,
     /// Removed compatibility flag for Code Mode tool description ordering.
     CodeModeToolDescriptionFirst,
+    /// Expose a separate TypeScript signature for each tool in ALL_TOOLS.
+    CodeModeAllToolsSchema,
     /// Restrict model-visible tools to code mode entrypoints (`exec`, `wait`).
     CodeModeOnly,
     /// Keep eligible MCP/app and dynamic tools deferred in exec, only in Code Mode Only.
@@ -1483,6 +1485,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::CodeModeToolDescriptionFirst,
         key: "code_mode_tool_description_first",
         stage: Stage::Removed,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::CodeModeAllToolsSchema,
+        key: "code_mode_all_tools_schema",
+        stage: Stage::UnderDevelopment,
         default_enabled: false,
     },
     FeatureSpec {

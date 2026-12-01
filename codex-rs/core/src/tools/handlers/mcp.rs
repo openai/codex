@@ -104,6 +104,7 @@ impl McpHandlerDefinition {
 pub struct McpHandler {
     pub(crate) definition: Arc<McpHandlerDefinition>,
     code_mode_tool_definitions: OnceLock<(Option<usize>, Vec<codex_code_mode::ToolDefinition>)>,
+    signature_tool_definitions: OnceLock<(Option<usize>, Vec<codex_code_mode::ToolDefinition>)>,
 }
 
 #[cfg(test)]
@@ -139,6 +140,7 @@ impl McpHandler {
         Self {
             definition,
             code_mode_tool_definitions: OnceLock::new(),
+            signature_tool_definitions: OnceLock::new(),
         }
     }
 
@@ -378,11 +380,17 @@ impl CoreToolRuntime for McpHandler {
     fn cached_code_mode_definitions(
         &self,
         code_mode_input_schema_max_bytes: Option<usize>,
+        format: codex_code_mode::ToolCatalogFormat,
     ) -> Option<&[codex_code_mode::ToolDefinition]> {
-        let (cached_budget, definitions) = self.code_mode_tool_definitions.get_or_init(|| {
+        let cache = match format {
+            codex_code_mode::ToolCatalogFormat::Legacy => &self.code_mode_tool_definitions,
+            codex_code_mode::ToolCatalogFormat::Structured => &self.signature_tool_definitions,
+        };
+        let (cached_budget, definitions) = cache.get_or_init(|| {
             let mut definitions = codex_tools::collect_code_mode_tool_definitions(
                 std::iter::once(self.definition.spec.as_ref()),
                 code_mode_input_schema_max_bytes,
+                format,
             );
             for definition in &mut definitions {
                 definition.input_schema = None;
@@ -1012,17 +1020,35 @@ mod tests {
         ));
 
         let first = handler
-            .cached_code_mode_definitions(/*code_mode_input_schema_max_bytes*/ None)
+            .cached_code_mode_definitions(
+                /*code_mode_input_schema_max_bytes*/ None,
+                codex_code_mode::ToolCatalogFormat::Legacy,
+            )
             .expect("MCP definitions should be cached");
         assert_eq!(first.len(), 1);
         assert!(first[0].input_schema.is_none());
         assert!(first[0].output_schema.is_none());
 
+        let with_signature = handler
+            .cached_code_mode_definitions(None, codex_code_mode::ToolCatalogFormat::Structured)
+            .unwrap();
+        assert!(with_signature[0].signature.is_some());
+        assert!(first[0].signature.is_none());
         let second = handler
-            .cached_code_mode_definitions(/*code_mode_input_schema_max_bytes*/ None)
+            .cached_code_mode_definitions(
+                /*code_mode_input_schema_max_bytes*/ None,
+                codex_code_mode::ToolCatalogFormat::Legacy,
+            )
             .expect("MCP definitions should be cached");
         assert!(std::ptr::eq(first, second));
-        assert!(handler.cached_code_mode_definitions(Some(32_000)).is_none());
+        assert!(
+            handler
+                .cached_code_mode_definitions(
+                    Some(32_000),
+                    codex_code_mode::ToolCatalogFormat::Legacy
+                )
+                .is_none()
+        );
     }
 
     #[test]

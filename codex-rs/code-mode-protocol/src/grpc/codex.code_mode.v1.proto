@@ -97,6 +97,8 @@ message SessionOpened {
   optional OutputTruncation output_truncation = 2;
   // Clients may send ExecuteRequest.catalog_revision when advertised.
   bool supports_catalog_revision = 3;
+  // Whether the host exposes a separate signature on ALL_TOOLS entries.
+  bool supports_tool_catalog_signature = 4;
 }
 
 message CloseSessionRequest {
@@ -299,6 +301,8 @@ message ToolDefinition {
   ToolKind kind = 4;
   optional bytes input_schema_json = 5;
   optional bytes output_schema_json = 6;
+  reserved 7;
+  optional string signature = 8;
 }
 
 message ToolName {

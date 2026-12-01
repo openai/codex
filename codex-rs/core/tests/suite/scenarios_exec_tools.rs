@@ -436,6 +436,89 @@ async fn changed_sections_and_entries_append_without_repeating_the_catalog(
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_resume_tracks_all_tools_catalog_format() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let mock = responses::mount_sse_sequence(
+        &server,
+        [
+            "initial",
+            "still-legacy",
+            "enabled",
+            "still-enabled",
+            "rollback",
+        ]
+        .map(responses::sse_completed)
+        .to_vec(),
+    )
+    .await;
+    let builder = |structured: bool| {
+        test_codex()
+            .with_config(move |config| {
+                super::configure_scenario_catalog(config);
+                for feature in [Feature::IncrementalTools, Feature::IncrementalExecTools] {
+                    config
+                        .features
+                        .enable(feature)
+                        .expect("enable catalog updates");
+                }
+                config
+                    .features
+                    .set_enabled(Feature::CodeModeAllToolsSchema, structured)
+                    .expect("set ALL_TOOLS format");
+            })
+            .with_model_info_override("catalog-initial", |model| {
+                model.use_responses_lite = true;
+                model.tool_mode = Some(ToolMode::CodeModeOnly);
+                model.model_messages = None;
+            })
+            .with_model("catalog-initial")
+    };
+
+    let mut thread = builder(/*structured*/ false)
+        .build_with_auto_env(&server)
+        .await?;
+    thread.submit_text_turn("Publish exec.").await?;
+    for structured in [false, true, true, false] {
+        thread = builder(structured)
+            .restart_with_auto_env(&server, &thread)
+            .await?;
+        thread
+            .submit_text_turn("Resume with the current catalog.")
+            .await?;
+    }
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 5);
+    let legacy = "{ name, description }";
+    let structured = "{ name, description, signature }";
+    let expected = [
+        (1, legacy),
+        (1, legacy),
+        (2, structured),
+        (2, structured),
+        (3, legacy),
+    ];
+    for (request, (count, shape)) in requests.iter().zip(expected) {
+        let input = request.input();
+        let declarations = input
+            .iter()
+            .filter(|item| item["type"] == "additional_tools")
+            .filter_map(|item| responses::namespace_child_tool(item, "functions", "exec"))
+            .collect::<Vec<_>>();
+        assert_eq!(declarations.len(), count);
+        let description = declarations.last().expect("exec declaration")["description"]
+            .as_str()
+            .expect("exec description");
+        assert!(
+            description.contains(shape),
+            "expected ALL_TOOLS shape {shape}"
+        );
+    }
+    Ok(())
+}
+
 #[test_case::test_case(None, true; "bundled_helpers")]
 #[test_case::test_case(Some("Run JavaScript."), false; "helper_free_override")]
 #[test_case::test_case(Some("Run JavaScript. {{ image_helper }}"), true; "image_helper_override")]

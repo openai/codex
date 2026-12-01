@@ -92,6 +92,7 @@ async fn assert_shared_capacity(
                 tool_name: ToolName::plain("block"),
                 description: String::new(),
                 kind: CodeModeToolKind::Function,
+                signature: None,
                 input_schema: None,
                 input_schema_max_bytes: None,
                 output_schema: None,

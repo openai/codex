@@ -59,6 +59,7 @@ fn tool_definition(definition: ToolDefinition) -> Result<grpc::ToolDefinition, S
             namespace: definition.tool_name.namespace,
         }),
         description: definition.description,
+        signature: definition.signature,
         kind: match definition.kind {
             CodeModeToolKind::Function => grpc::ToolKind::Function as i32,
             CodeModeToolKind::Freeform => grpc::ToolKind::Freeform as i32,

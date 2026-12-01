@@ -185,6 +185,8 @@ mod catalog_apps_instructions;
 #[path = "scenarios_managed_human_approval_tests.rs"]
 mod managed_human_approval;
 
+#[path = "scenarios_code_mode_all_tools_tests.rs"]
+mod code_mode_all_tools;
 #[path = "scenarios_context_management_tools.rs"]
 mod context_management_tools;
 

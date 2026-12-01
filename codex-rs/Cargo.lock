@@ -2936,6 +2936,7 @@ version = "0.0.0"
 dependencies = [
  "codex-protocol",
  "glob",
+ "insta",
  "pretty_assertions",
  "prost",
  "protoc-bin-vendored",

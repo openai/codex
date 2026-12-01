@@ -291,6 +291,7 @@ impl GrpcCodeModeSessionProvider {
 
         let inner = Arc::new(SessionInner {
             catalog: opened.supports_catalog_revision.then(Default::default),
+            supports_tool_catalog_signature: opened.supports_tool_catalog_signature,
             id: opened.session_id,
             output_truncation,
             route,
@@ -434,6 +435,7 @@ impl Drop for GrpcCodeModeSession {
 
 pub(super) struct SessionInner {
     catalog: Option<Arc<tokio::sync::Mutex<crate::tool_catalog::Catalog>>>,
+    supports_tool_catalog_signature: bool,
     pub(super) id: String,
     output_truncation: CodeModeOutputTruncation,
     // Affinity belongs to the session: parents and children may share a transport

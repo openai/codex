@@ -23,14 +23,20 @@ type CodeModeNestedTool = (Arc<ToolSpec>, Option<Arc<dyn CoreToolRuntime>>);
 
 pub struct CodeModeExecuteHandler {
     spec: ToolSpec,
+    catalog_format: codex_code_mode::ToolCatalogFormat,
     nested_tool_specs: Vec<CodeModeNestedTool>,
 }
 
 impl CodeModeExecuteHandler {
-    pub(crate) fn new(spec: ToolSpec, nested_tool_specs: Vec<CodeModeNestedTool>) -> Self {
+    pub(crate) fn new(
+        spec: ToolSpec,
+        nested_tool_specs: Vec<CodeModeNestedTool>,
+        catalog_format: codex_code_mode::ToolCatalogFormat,
+    ) -> Self {
         Self {
             spec,
             nested_tool_specs,
+            catalog_format,
         }
     }
 
@@ -60,6 +66,7 @@ impl CodeModeExecuteHandler {
                 cached_runtime.as_deref(),
                 || Cow::Borrowed(spec.as_ref()),
                 code_mode_input_schema_max_bytes,
+                self.catalog_format,
             );
             match definitions {
                 Cow::Borrowed(definitions) => enabled_tools.extend_from_slice(definitions),

@@ -78,6 +78,14 @@ impl SessionInner {
         preempt: Option<CancellationToken>,
     ) -> Result<StartedCell, String> {
         self.require_open()?;
+        if !self.supports_tool_catalog_signature
+            && request
+                .enabled_tools
+                .iter()
+                .any(|tool| tool.signature.is_some())
+        {
+            return Err("code-mode host does not support structured ALL_TOOLS metadata; upgrade the host or disable code_mode_all_tools_schema".to_string());
+        }
         let execution_id = Uuid::new_v4().to_string();
         let execute_span = tracing::info_span!(
             "code_mode.grpc.execute",

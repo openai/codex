@@ -206,6 +206,7 @@ fn imagegen_code_mode_declaration_describes_generated_image_result() {
     let definitions = codex_tools::collect_code_mode_tool_definitions(
         [&spec],
         /*code_mode_input_schema_max_bytes*/ None,
+        Default::default(),
     );
     let [definition] = definitions.as_slice() else {
         panic!("imagegen should produce one code-mode declaration");

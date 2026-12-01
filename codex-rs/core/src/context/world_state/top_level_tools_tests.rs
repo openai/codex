@@ -5,6 +5,7 @@ use crate::context::world_state::test_support::render_section_cases;
 use crate::context_manager::updates::merge_world_state_updates;
 use crate::session::extension_metrics::from_session_telemetry;
 use codex_code_mode::ExecDefinition;
+use codex_code_mode::ToolCatalogFormat;
 use codex_models_manager::model_info::model_info_from_slug;
 use codex_otel::MetricsClient;
 use codex_otel::MetricsConfig;
@@ -769,6 +770,72 @@ fn namespace_replaced_by_builtin_keeps_the_replacement_available() {
             }),
         ],
     );
+}
+
+#[test]
+fn resumed_exec_refreshes_only_when_the_catalog_format_changes() {
+    let build = |format| {
+        let (description, definitions) =
+            codex_code_mode::build_exec_tool_description_and_definitions(
+                &[],
+                &[],
+                &BTreeMap::new(),
+                codex_code_mode::DEFAULT_EXEC_YIELD_TIME_MS,
+                /*code_mode_only*/ true,
+                codex_code_mode::ImageDetailVisibility::Visible,
+                codex_code_mode::DeferredToolDiscovery::Catalog,
+                /*incremental_exec_enabled*/ true,
+                format,
+                /*messages*/ None,
+            );
+        let declaration = exec_declaration(&description, "grammar");
+        let state = TopLevelToolsState::new(
+            /*messages*/ Default::default(),
+            vec![declaration.clone()],
+            /*metrics*/ None,
+        )
+        .unwrap()
+        .with_incremental_exec_tools(Some(Arc::new(definitions)));
+        (state, declaration)
+    };
+
+    let formats = [ToolCatalogFormat::Legacy, ToolCatalogFormat::Structured];
+    for before in formats {
+        let (original, _) = build(before);
+        let snapshot = original
+            .render_diff(PreviousSectionState::Absent)
+            .0
+            .unwrap();
+        let restored: TopLevelToolsSnapshot =
+            serde_json::from_value(serde_json::to_value(snapshot).unwrap()).unwrap();
+        for after in formats {
+            let (resumed, declaration) = build(after);
+            let (next, updates) = resumed.render_diff(PreviousSectionState::Known(&restored));
+            let expected = if before == after {
+                Vec::new()
+            } else {
+                vec![
+                    ContextualUserFragment::into(IncrementalToolsUpdate(
+                        ResolvedIncrementalToolMessages::default()
+                            .tool_update_hint
+                            .as_cow(),
+                    )),
+                    item(vec![declaration]),
+                ]
+            };
+            assert_eq!(
+                merge_world_state_updates(updates),
+                expected,
+                "{before:?} -> {after:?}"
+            );
+            assert!(
+                resumed
+                    .render_diff(PreviousSectionState::Known(&next.unwrap()))
+                    .1
+                    .is_empty()
+            );
+        }
+    }
 }
 
 #[test]

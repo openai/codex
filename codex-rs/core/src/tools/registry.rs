@@ -91,6 +91,7 @@ pub(crate) trait CoreToolRuntime: ToolExecutor<ToolInvocation> {
     fn cached_code_mode_definitions(
         &self,
         _code_mode_input_schema_max_bytes: Option<usize>,
+        _catalog_format: codex_code_mode::ToolCatalogFormat,
     ) -> Option<&[codex_code_mode::ToolDefinition]> {
         None
     }

@@ -1027,6 +1027,11 @@ fn register_code_mode_executors(
         && features.enabled(Feature::IncrementalTools)
         && features.enabled(Feature::IncrementalExecTools)
         && tool_mode == ToolMode::CodeModeOnly;
+    let catalog_format = if features.enabled(Feature::CodeModeAllToolsSchema) {
+        codex_code_mode::ToolCatalogFormat::Structured
+    } else {
+        codex_code_mode::ToolCatalogFormat::Legacy
+    };
     let (exec_description, exec_definitions) =
         codex_code_mode::build_exec_tool_description_and_definitions(
             &enabled_tools,
@@ -1037,12 +1042,14 @@ fn register_code_mode_executors(
             image_detail_visibility,
             deferred_tool_discovery,
             incremental_exec_enabled,
+            catalog_format,
             model_messages.code_mode(),
         );
     let exec_definitions = incremental_exec_enabled.then(|| Arc::new(exec_definitions));
     let execute_handler = CodeModeExecuteHandler::new(
         create_code_mode_tool(exec_description),
         code_mode_nested_tool_specs,
+        catalog_format,
     );
 
     registry.prepend_trusted(Arc::new(CodeModeWaitHandler::new(

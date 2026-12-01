@@ -32,5 +32,6 @@ tonic-prost-build = { version = "=0.14.3", default-features = false, features = 
 ignored = ["prost", "tonic-prost"]
 
 [dev-dependencies]
+insta = { workspace = true }
 pretty_assertions = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

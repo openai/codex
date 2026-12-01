@@ -130,6 +130,7 @@ async fn stdio_callbacks_preserve_context_across_overlapping_yielded_cells() {
                             tool_name: ToolName::plain("gate"),
                             description: String::new(),
                             kind: CodeModeToolKind::Function,
+                            signature: None,
                             input_schema: None,
                             input_schema_max_bytes: None,
                             output_schema: None,

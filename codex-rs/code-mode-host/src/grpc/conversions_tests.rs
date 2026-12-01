@@ -38,6 +38,7 @@ fn rejects_missing_names_unknown_tool_kinds_and_invalid_json_schemas() {
         tool_name: None,
         description: String::new(),
         kind: proto::ToolKind::Function as i32,
+        signature: None,
         input_schema_json: None,
         output_schema_json: None,
     };

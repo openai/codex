@@ -166,6 +166,9 @@ fn build_all_tools_value<'s>(
     let description_key = v8::String::new(scope, "description")
         .ok_or_else(|| "failed to allocate ALL_TOOLS description key".to_string())?;
 
+    let signature_key = v8::String::new(scope, "signature")
+        .ok_or_else(|| "failed to allocate ALL_TOOLS signature key".to_string())?;
+
     for tool in enabled_tools {
         let item = v8::Object::new(scope);
         let name = v8::String::new(scope, &tool.global_name)
@@ -180,6 +183,15 @@ fn build_all_tools_value<'s>(
             != Some(true)
         {
             return Err("failed to set ALL_TOOLS description".to_string());
+        }
+        if let Some(signature) = &tool.signature {
+            let signature = v8::String::new(scope, signature)
+                .ok_or_else(|| "failed to allocate ALL_TOOLS signature".to_string())?;
+            if item.create_data_property(scope, signature_key.into(), signature.into())
+                != Some(true)
+            {
+                return Err("failed to set ALL_TOOLS signature".to_string());
+            }
         }
         items.push(item.into());
     }

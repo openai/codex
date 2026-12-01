@@ -24,6 +24,7 @@ fn request(execution_id: &str) -> grpc::ExecuteRequest {
             }),
             description: String::new(),
             kind: grpc::ToolKind::Function as i32,
+            signature: None,
             input_schema_json: None,
             output_schema_json: None,
         }],
