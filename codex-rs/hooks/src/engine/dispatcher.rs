@@ -43,13 +43,23 @@ pub(crate) fn select_handlers_for_matcher_inputs(
     event_name: HookEventName,
     matcher_inputs: &[&str],
 ) -> Vec<ConfiguredHandler> {
+    matching_handlers(handlers, event_name, matcher_inputs)
+        .cloned()
+        .collect()
+}
+
+pub(crate) fn matching_handlers<'a>(
+    handlers: &'a [ConfiguredHandler],
+    event_name: HookEventName,
+    matcher_inputs: &[&str],
+) -> impl Iterator<Item = &'a ConfiguredHandler> {
     // Check each configured handler once, even when several compatibility names
     // match the same regex. A hook like `apply_patch|Write|Edit` should run a
     // single time for one tool call, not once per matching alias.
     handlers
         .iter()
-        .filter(|handler| handler.event_name == event_name)
-        .filter(|handler| match event_name {
+        .filter(move |handler| handler.event_name == event_name)
+        .filter(move |handler| match event_name {
             HookEventName::PreToolUse
             | HookEventName::PermissionRequest
             | HookEventName::PostToolUse
@@ -73,8 +83,6 @@ pub(crate) fn select_handlers_for_matcher_inputs(
             | HookEventName::Stop
             | HookEventName::Interrupt => true,
         })
-        .cloned()
-        .collect()
 }
 
 pub(crate) fn running_summary(handler: &ConfiguredHandler) -> HookRunSummary {
@@ -167,7 +175,7 @@ pub(crate) async fn execute_handlers_with_progress<T: 'static>(
             executor_handlers.push(handler);
             continue;
         }
-        let event_input = handler.source_path.event_input(input);
+        let event_input = handler.event_input(input);
         if handler.execution_mode() == HookExecutionMode::Async {
             engine.command_runtime.schedule_async_hook(
                 engine.clone(),
@@ -205,7 +213,7 @@ pub(crate) async fn execute_handlers_with_progress<T: 'static>(
     if should_stop || !should_block {
         for handler in executor_handlers {
             let task_engine = engine.clone();
-            let event_input = input.clone();
+            let event_input = handler.event_input(input).into_owned();
             let cwd = cwd.to_path_buf();
             let metadata = metadata.cloned();
             engine.command_runtime.schedule_async_task(async move {

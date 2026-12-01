@@ -300,6 +300,7 @@ impl CoreToolRuntime for DynamicToolHandler {
             &invocation.turn,
             &invocation.step_context.environments,
             &invocation.environments.hook_ids(),
+            /*tool_cwd*/ None,
         );
         if !hooks.has_post_tool_use_match(tool_name.name(), tool_name.matcher_aliases()) {
             return None;

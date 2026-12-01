@@ -85,6 +85,7 @@ pub(crate) enum HandlerSourcePath {
     Environment {
         environment_id: String,
         cwd: PathUri,
+        tool_cwd: Option<PathUri>,
         source_path: PathUri,
     },
     /// Executor-scoped handlers are currently excluded from user-visible hook reporting
@@ -107,9 +108,13 @@ impl HandlerSourcePath {
     /// Use the environment's working directory and withhold controller-owned transcript paths.
     fn event_input<'a>(&self, input: &'a Value) -> Cow<'a, Value> {
         match self {
-            Self::Environment { cwd, .. } => {
+            Self::Environment { cwd, tool_cwd, .. } => {
                 let mut input = input.clone();
-                input["cwd"] = Value::String(cwd.inferred_native_path_string());
+                if let Some(workspace_cwd) = input.get_mut("workspace_cwd") {
+                    *workspace_cwd = Value::String(cwd.inferred_native_path_string());
+                }
+                let effective_cwd = tool_cwd.as_ref().unwrap_or(cwd);
+                input["cwd"] = Value::String(effective_cwd.inferred_native_path_string());
                 input["transcript_path"] = Value::Null;
                 if let Some(path) = input.get_mut("agent_transcript_path") {
                     *path = Value::Null;
@@ -177,6 +182,30 @@ pub(crate) struct HandlerRunResult {
 }
 
 impl ConfiguredHandler {
+    fn event_input<'a>(&self, input: &'a Value) -> Cow<'a, Value> {
+        let mut scoped = self.source_path.event_input(input);
+        let marker = "tool_target_is_remote";
+        let patch = input["tool_name"] == "apply_patch"
+            && matches!(
+                self.event_name,
+                HookEventName::PreToolUse | HookEventName::PostToolUse
+            );
+        if self.handler_type() == HookHandlerType::McpTool {
+            // The MCP server may run on a different filesystem from its configuration.
+            if (patch || input.get(marker).is_some()) && input[marker] != true {
+                scoped.to_mut()[marker] = Value::Bool(true);
+            }
+        } else if matches!(self.source_path, HandlerSourcePath::Environment { .. }) {
+            // Single-target events reach only the target's environment-owned command hooks.
+            if patch && let Some(value) = scoped.to_mut().get_mut(marker) {
+                *value = Value::Bool(false);
+            } else if let Some(fields) = scoped.to_mut().as_object_mut() {
+                fields.remove(marker);
+            }
+        }
+        scoped
+    }
+
     /// Internal memory work runs policy and executor hooks, not user or project hooks.
     pub(crate) fn runs_for_memory_consolidation(&self) -> bool {
         matches!(self.source_path, HandlerSourcePath::ExecutorScoped { .. })

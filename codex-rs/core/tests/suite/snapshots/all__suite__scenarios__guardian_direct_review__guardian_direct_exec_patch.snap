@@ -2,7 +2,7 @@
 source: core/tests/suite/scenarios_guardian_direct_review.rs
 expression: snapshot
 ---
-Scenario: Live and direct Guardian review of a patch; direct approval leaves the file unchanged.
+Scenario: Live and direct Guardian review of a hook-rewritten patch; direct approval leaves the file unchanged.
 
 ## Window 1
 -- request 1 (turn) --
@@ -21,8 +21,8 @@ Scenario: Live and direct Guardian review of a patch; direct approval leaves the
 
 ## Window 2 (after request 1: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tools))
 -- request 2 (turn) --
-00:additional_tools/developer (1; hash=bbdbc99401a1afb0):
-        - namespace/functions; hash=42a1e6648ccef1f0
+00:additional_tools/developer (1; hash=<EXEC_SCHEMA_HASH>):
+        - namespace/functions; hash=<EXEC_SCHEMA_HASH>
           - custom/exec
           - function/wait
 01:message/developer:
@@ -48,7 +48,7 @@ Scenario: Live and direct Guardian review of a patch; direct approval leaves the
 
 
     [06]
-        [2] tool exec_command call: {"cmd":"apply_patch <<'EOF'\\n*** Begin Patch\\n*** Update File: guardian-direct.txt\\n@@\\n-before\\n+after\\n*** End Patch\\nEOF\\n"}
+        [2] tool exec_command call: {"cmd":"cd inner && apply_patch <<'EOF'\\n*** Begin Patch\\n*** Update File: g...ore\\n+after\\n*** End Patch\\nEOF\\n","workdir":"outer"} [hash=4d28cab1f366c740]
 
     [07] >>> TRANSCRIPT END
 
@@ -75,7 +75,7 @@ Scenario: Live and direct Guardian review of a patch; direct approval leaves the
           "files": [
             "<CWD>/guardian-direct.txt"
           ],
-          "patch": "*** Begin Patch\\n*** Update File: guardian-direct.txt\\n@@\\n-before\\n+after\\n*** End Patch",
+          "patch": "*** Begin Patch\\n*** Update File: guardian-direct.txt\\n@@\\n-before\\n+hook-rewritten\\n*** End Patch",
           "tool": "apply_patch"
         }
 
@@ -96,15 +96,15 @@ Scenario: Live and direct Guardian review of a patch; direct approval leaves the
     <ENVIRONMENT_CONTEXT>
 03:message/user:
     Change guardian-direct.txt from before to after.
-04:function_call/exec_command:{"cmd":"apply_patch <<'EOF'\\n*** Begin Patch\\n*** Update File: guardian-direct.txt\\n@@\\n-before\\n+after\\n*** End Patch\\nEOF\\n"}
+04:function_call/exec_command:{"cmd":"cd inner && apply_patch <<'EOF'\\n*** Begin Patch\\n*** Update File: guardian-direct.txt\\n@@\\n-before\\n+after\\n*** End Patch\\nEOF\\n","workdir":"outer"}
 05:function_call_output:This action was rejected due to unacceptable risk.
     Reason: Auto-review returned a deny decision without a rationale.
     The agent must not attempt to achieve the same outcome via workaround, indirect execution, or policy cir... of the risk. Otherwise, stop and request user input. [hash=316a6640caee3870]
 
 ## Window 4 (after request 3: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tools))
 -- request 4 (turn) --
-00:additional_tools/developer (1; hash=bbdbc99401a1afb0):
-        - namespace/functions; hash=42a1e6648ccef1f0
+00:additional_tools/developer (1; hash=<EXEC_SCHEMA_HASH>):
+        - namespace/functions; hash=<EXEC_SCHEMA_HASH>
           - custom/exec
           - function/wait
 01:message/developer:
@@ -130,7 +130,7 @@ Scenario: Live and direct Guardian review of a patch; direct approval leaves the
 
 
     [06]
-        [2] tool exec_command call: {"cmd":"apply_patch <<'EOF'\\n*** Begin Patch\\n*** Update File: guardian-direct.txt\\n@@\\n-before\\n+after\\n*** End Patch\\nEOF\\n"}
+        [2] tool exec_command call: {"cmd":"cd inner && apply_patch <<'EOF'\\n*** Begin Patch\\n*** Update File: g...ore\\n+after\\n*** End Patch\\nEOF\\n","workdir":"outer"} [hash=4d28cab1f366c740]
 
     [07] >>> TRANSCRIPT END
 
@@ -157,7 +157,7 @@ Scenario: Live and direct Guardian review of a patch; direct approval leaves the
           "files": [
             "<CWD>/guardian-direct.txt"
           ],
-          "patch": "*** Begin Patch\\n*** Update File: guardian-direct.txt\\n@@\\n-before\\n+after\\n*** End Patch",
+          "patch": "*** Begin Patch\\n*** Update File: guardian-direct.txt\\n@@\\n-before\\n+hook-rewritten\\n*** End Patch",
           "tool": "apply_patch"
         }
 

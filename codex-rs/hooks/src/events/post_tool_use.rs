@@ -30,12 +30,14 @@ pub struct PostToolUseRequest {
     /// Original local execution cwd for hook stdin. Remote commands leave this
     /// unset to retain the host cwd. The hook process still runs in `cwd`.
     pub tool_cwd: Option<PathUri>,
+    pub tool_target_is_remote: Option<bool>,
     pub transcript_path: Option<PathBuf>,
     pub model: String,
     pub permission_mode: String,
     pub tool_name: String,
     pub matcher_aliases: Vec<String>,
     pub tool_use_id: String,
+    pub parent_tool_use_id: Option<String>,
     pub tool_input: Value,
     pub tool_response: Value,
 }
@@ -160,6 +162,7 @@ fn command_input(request: &PostToolUseRequest) -> Result<Value, serde_json::Erro
         agent_type: subagent.agent_type,
         transcript_path: crate::schema::NullableString::from_path(request.transcript_path.clone()),
         cwd: common::command_input_cwd(request.cwd.as_ref(), request.tool_cwd.as_ref()),
+        tool_target_is_remote: request.tool_target_is_remote,
         hook_event_name: "PostToolUse".to_string(),
         model: request.model.clone(),
         permission_mode: request.permission_mode.clone(),
@@ -167,6 +170,11 @@ fn command_input(request: &PostToolUseRequest) -> Result<Value, serde_json::Erro
         tool_input: request.tool_input.clone(),
         tool_response: request.tool_response.clone(),
         tool_use_id: request.tool_use_id.clone(),
+        parent_tool_use_id: request.parent_tool_use_id.clone(),
+        workspace_cwd: request
+            .parent_tool_use_id
+            .as_ref()
+            .map(|_| request.cwd.display().to_string()),
     })
 }
 
@@ -657,12 +665,14 @@ mod tests {
             subagent: None,
             cwd: test_path_buf("/tmp").abs(),
             tool_cwd: None,
+            tool_target_is_remote: None,
             transcript_path: None,
             model: "gpt-test".to_string(),
             permission_mode: "default".to_string(),
             tool_name: "Bash".to_string(),
             matcher_aliases: Vec::new(),
             tool_use_id: tool_use_id.to_string(),
+            parent_tool_use_id: None,
             tool_input: json!({ "command": "echo hello" }),
             tool_response: json!({"ok": true}),
         }

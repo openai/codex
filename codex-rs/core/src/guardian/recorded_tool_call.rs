@@ -34,6 +34,7 @@ use crate::context_manager::ContextManager;
 use crate::guardian_review::AttachedReviewer;
 use crate::guardian_review::GuardianReviewResult;
 use crate::guardian_review::RecordedReviewMode;
+use crate::hook_runtime::PreToolUseContextPolicy;
 use crate::mcp_tool_call;
 use crate::session::session::Session;
 use crate::tools::context::ToolInvocation;
@@ -50,6 +51,7 @@ use crate::tools::handlers::unified_exec::preparation::ParsedExecCommand;
 use crate::tools::registry::PreToolUseError;
 use crate::tools::registry::apply_pre_tool_use;
 use crate::tools::sandboxing::ExecApprovalRequirement;
+use crate::tools::sandboxing::ToolCtx;
 
 pub(crate) async fn review_tool_call(
     session: &Arc<Session>,
@@ -158,24 +160,35 @@ pub(crate) async fn review_tool_call(
             .runtime
             .environments_for_input(&invocation)
             .map_err(tool_error)?;
-        apply_pre_tool_use(tool.runtime.as_ref(), &mut invocation)
-            .await
-            .map_err(|err| match err {
-                PreToolUseError::Blocked(reason) => CodexErr::InvalidRequest(reason),
-                PreToolUseError::Failed(err) => tool_error(err),
-                PreToolUseError::Cancelled(_) => CodexErr::TurnAborted,
-            })?;
+        apply_pre_tool_use(
+            tool.runtime.as_ref(),
+            &mut invocation,
+            PreToolUseContextPolicy::RecordedReview,
+        )
+        .await
+        .map_err(|err| match err {
+            PreToolUseError::Blocked(reason) => CodexErr::InvalidRequest(reason),
+            PreToolUseError::Failed(err) => tool_error(err),
+            PreToolUseError::Cancelled(_) => CodexErr::TurnAborted,
+        })?;
         let step = &invocation.step_context;
-        let context = GuardianReviewContext {
-            root_evidence: root_evidence.map(Arc::new),
-            ..GuardianReviewContext::from(step)
-        };
-        let (approval, request) = if let Some(tool_info) = advertised_mcp_tool {
+        let (context, approval, request) = if let Some(tool_info) = advertised_mcp_tool {
             let request = mcp_tool_call::recorded::prepare_review_request(&invocation, tool_info)
                 .await
                 .map_err(tool_error)?;
-            (None, request)
+            let context = GuardianReviewContext {
+                root_evidence: root_evidence.map(Arc::new),
+                ..GuardianReviewContext::from(step)
+            };
+            (context, None, request)
         } else {
+            let mut tool_ctx = ToolCtx {
+                session: Arc::clone(session),
+                step_context: Arc::clone(step),
+                cancellation_token: cancellation.clone(),
+                call_id: invocation.call_id.to_string(),
+                tool_name: invocation.tool_name.clone(),
+            };
             let name = invocation.tool_name.name.as_str();
             let (requirement, action) = match (name, &invocation.payload) {
                 ("exec_command", ToolPayload::Function { arguments }) => {
@@ -194,19 +207,23 @@ pub(crate) async fn review_tool_call(
                         ExecCommandLifetime::OneShot
                     };
                     let prepared = parsed.prepare(lifetime).map_err(tool_error)?;
-                    let fs = prepared.turn_environment.environment().get_filesystem();
                     if let Some(patch) = prepare_intercepted_patch(
                         &prepared.resolved.command,
                         &prepared.cwd,
-                        fs.as_ref(),
                         &prepared.turn_environment,
-                        step,
+                        &mut tool_ctx,
+                        PreToolUseContextPolicy::RecordedReview,
                     )
                     .await
-                    .map_err(tool_error)?
-                    {
-                        let action = patch.approval_action(&invocation.call_id);
-                        (Some(patch.exec_approval_requirement), action)
+                    .map_err(|error| {
+                        if cancellation.is_cancelled() {
+                            CodexErr::TurnAborted
+                        } else {
+                            tool_error(error)
+                        }
+                    })? {
+                        let action = patch.request.approval_action(&invocation.call_id);
+                        (Some(patch.request.exec_approval_requirement), action)
                     } else {
                         let requirement = prepared.approval_requirement(session, step).await;
                         let action = prepared.approval_action(&invocation.call_id, &requirement);
@@ -250,10 +267,14 @@ pub(crate) async fn review_tool_call(
                     return Err(CodexErr::InvalidRequest(reason.clone()));
                 }
             };
+            let context = GuardianReviewContext {
+                root_evidence: root_evidence.map(Arc::new),
+                ..GuardianReviewContext::from(&tool_ctx.step_context)
+            };
             let request = from_approval_action(action, &context)
                 .request
                 .map_err(CodexErr::InvalidRequest)?;
-            (approval, request)
+            (context, approval, request)
         };
         let input = ReviewInput {
             session: Arc::clone(session),
@@ -421,7 +442,9 @@ pub(super) fn root_messages(evidence: &GuardianRootEvidence) -> Vec<GuardianRoot
 
 fn tool_error(error: FunctionCallError) -> CodexErr {
     match error {
-        FunctionCallError::RespondToModel(message) => CodexErr::InvalidRequest(message),
+        FunctionCallError::RespondToModel(message)
+        | FunctionCallError::FailedBeforeExecution(message)
+        | FunctionCallError::Blocked(message) => CodexErr::InvalidRequest(message),
         FunctionCallError::Fatal(message) => CodexErr::Fatal(message),
     }
 }

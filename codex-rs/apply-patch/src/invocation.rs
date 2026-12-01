@@ -36,6 +36,7 @@ enum ApplyPatchShell {
 #[derive(Debug, PartialEq)]
 pub enum MaybeApplyPatch {
     Body(ApplyPatchArgs),
+    ImplicitInvocation,
     ShellParseError(ExtractHeredocError),
     PatchParseError(ParseError),
     NotApplyPatch,
@@ -118,6 +119,10 @@ fn is_implicit_patch(argv: &[String], cwd: &PathUri) -> bool {
 // TODO: make private once we remove tests in lib.rs
 /// `cwd` supplies the path convention used to interpret the shell executable in `argv`.
 pub fn maybe_parse_apply_patch(argv: &[String], cwd: &PathUri) -> MaybeApplyPatch {
+    if is_implicit_patch(argv, cwd) {
+        return MaybeApplyPatch::ImplicitInvocation;
+    }
+
     match argv {
         // Direct invocation: apply_patch <patch>
         [cmd, body] if APPLY_PATCH_COMMANDS.contains(&cmd.as_str()) => match parse_patch(body) {
@@ -152,12 +157,11 @@ pub async fn maybe_parse_apply_patch_verified(
     fs: &dyn ExecutorFileSystem,
     sandbox: Option<&codex_exec_server::FileSystemSandboxContext>,
 ) -> MaybeApplyPatchVerified {
-    if is_implicit_patch(argv, cwd) {
-        return MaybeApplyPatchVerified::CorrectnessError(ApplyPatchError::ImplicitInvocation);
-    }
-
     match maybe_parse_apply_patch(argv, cwd) {
         MaybeApplyPatch::Body(args) => verify_apply_patch_args(args, cwd, fs, sandbox).await,
+        MaybeApplyPatch::ImplicitInvocation => {
+            MaybeApplyPatchVerified::CorrectnessError(ApplyPatchError::ImplicitInvocation)
+        }
         MaybeApplyPatch::ShellParseError(e) => MaybeApplyPatchVerified::ShellParseError(e),
         MaybeApplyPatch::PatchParseError(e) => MaybeApplyPatchVerified::CorrectnessError(e.into()),
         MaybeApplyPatch::NotApplyPatch => MaybeApplyPatchVerified::NotApplyPatch,
@@ -509,6 +513,13 @@ mod tests {
         let args = vec![patch];
         let dir = tempdir().unwrap();
         assert_matches!(
+            maybe_parse_apply_patch(
+                &args,
+                &PathUri::from_host_native_path(dir.path()).expect("absolute test path"),
+            ),
+            MaybeApplyPatch::ImplicitInvocation
+        );
+        assert_matches!(
             maybe_parse_apply_patch_verified(
                 &args,
                 &PathUri::from_host_native_path(dir.path()).expect("absolute test path"),
@@ -525,6 +536,13 @@ mod tests {
         let script = "*** Begin Patch\n*** Add File: foo\n+hi\n*** End Patch";
         let args = args_bash(script);
         let dir = tempdir().unwrap();
+        assert_matches!(
+            maybe_parse_apply_patch(
+                &args,
+                &PathUri::from_host_native_path(dir.path()).expect("absolute test path"),
+            ),
+            MaybeApplyPatch::ImplicitInvocation
+        );
         assert_matches!(
             maybe_parse_apply_patch_verified(
                 &args,

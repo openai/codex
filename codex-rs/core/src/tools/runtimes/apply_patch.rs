@@ -167,7 +167,7 @@ impl ToolRuntime<ApplyPatchRequest, ApplyPatchRuntimeOutput> for ApplyPatchRunti
     }
 
     fn sandbox_cwd<'a>(&self, req: &'a ApplyPatchRequest) -> Option<&'a PathUri> {
-        Some(&req.action.cwd)
+        Some(req.turn_environment.cwd())
     }
 
     async fn run(

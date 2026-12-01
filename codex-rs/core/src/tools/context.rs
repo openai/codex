@@ -353,10 +353,6 @@ impl FunctionToolOutput {
             post_tool_use_response: None,
         }
     }
-
-    pub fn into_text(self) -> String {
-        function_call_output_content_items_to_text(&self.body).unwrap_or_default()
-    }
 }
 
 impl ToolOutput for FunctionToolOutput {
@@ -421,6 +417,13 @@ pub struct AbortedToolOutput {
 }
 
 impl AbortedToolOutput {
+    pub(crate) fn by_user(tool_name: &ToolName, secs: f32) -> Self {
+        if tool_name.is_default_namespace() && tool_name.name == "exec_command" {
+            return Self::exec_command(secs);
+        }
+        Self::user(secs)
+    }
+
     pub(crate) fn user(secs: f32) -> Self {
         Self {
             message: format!("aborted by user after {secs:.1}s"),
@@ -480,8 +483,8 @@ pub struct ExecCommandToolOutput {
     pub exit_code: Option<i32>,
     pub original_token_count: Option<usize>,
     pub hook_command: Option<String>,
-    /// Local execution cwd retained for PostToolUse, independent of the collecting
-    /// turn. Remote commands leave this unset to retain the host hook cwd.
+    /// Effective execution cwd retained for PostToolUse, independent of the collecting
+    /// turn. Hook dispatch retains the host fallback for remote tools' local hooks.
     pub tool_cwd: Option<PathUri>,
 }
 

@@ -190,7 +190,7 @@ fn serialize_function_output_preserves_small_payload() {
 
     let output = serialize_function_output(payload, TruncationPolicy::Bytes(1_024))
         .expect("serialize function output")
-        .into_text();
+        .log_output();
 
     assert_eq!(output, expected);
 }
@@ -214,7 +214,7 @@ fn serialize_function_output_caps_read_resource_payload() {
 
     let output = serialize_function_output(payload, truncation_policy)
         .expect("serialize bounded function output")
-        .into_text();
+        .log_output();
 
     assert_ne!(output, serialized);
     assert_eq!(output, expected);

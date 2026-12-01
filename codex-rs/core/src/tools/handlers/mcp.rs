@@ -658,6 +658,7 @@ impl CoreToolRuntime for McpHandler {
             tool_cwd: result.post_tool_use_cwd(),
             tool_name: self.hook_tool_name(),
             tool_use_id: invocation.call_id.to_string(),
+            parent_tool_use_id: None,
             tool_input: result.post_tool_use_input(&invocation.payload)?,
             tool_response,
         })
@@ -953,6 +954,7 @@ mod tests {
                 tool_cwd: None,
                 tool_name: HookToolName::new("mcp__filesystem__read_file"),
                 tool_use_id: "call-mcp-post".to_string(),
+                parent_tool_use_id: None,
                 tool_input: json!({
                     "path": {
                         "file_id": "file_123"

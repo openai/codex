@@ -459,7 +459,7 @@ async fn exec_command_reuses_foreign_windows_grant() {
         })
         .await;
 
-    let Err(FunctionCallError::RespondToModel(message)) = response else {
+    let Err(FunctionCallError::FailedBeforeExecution(message)) = response else {
         panic!("raw patch should stop before remote execution");
     };
     assert!(
@@ -625,6 +625,7 @@ async fn exec_command_post_tool_use_payload_uses_output_for_noninteractive_one_s
             tool_cwd: Some(PathUri::parse("file:///C:/workspace").expect("valid Windows cwd")),
             tool_name: HookToolName::bash(),
             tool_use_id: "call-43".to_string(),
+            parent_tool_use_id: None,
             tool_input: serde_json::json!({ "command": "echo three" }),
             tool_response: serde_json::json!("three"),
         })
@@ -658,6 +659,7 @@ async fn exec_command_post_tool_use_payload_uses_output_for_interactive_completi
             tool_cwd: None,
             tool_name: HookToolName::bash(),
             tool_use_id: "call-44".to_string(),
+            parent_tool_use_id: None,
             tool_input: serde_json::json!({ "command": "echo three" }),
             tool_response: serde_json::json!("three"),
         })
@@ -718,6 +720,7 @@ async fn write_stdin_post_tool_use_payload_uses_original_exec_call_id_and_comman
             tool_cwd: None,
             tool_name: HookToolName::bash(),
             tool_use_id: "exec-call-45".to_string(),
+            parent_tool_use_id: None,
             tool_input: serde_json::json!({ "command": "sleep 1; echo finished" }),
             tool_response: serde_json::json!("finished\n"),
         })
@@ -773,6 +776,7 @@ async fn write_stdin_post_tool_use_payload_keeps_parallel_session_metadata_separ
                 ),
                 tool_name: HookToolName::bash(),
                 tool_use_id: "exec-call-b".to_string(),
+                parent_tool_use_id: None,
                 tool_input: serde_json::json!({ "command": "sleep 1; echo beta" }),
                 tool_response: serde_json::json!("beta\n"),
             }),
@@ -782,6 +786,7 @@ async fn write_stdin_post_tool_use_payload_keeps_parallel_session_metadata_separ
                 ),
                 tool_name: HookToolName::bash(),
                 tool_use_id: "exec-call-a".to_string(),
+                parent_tool_use_id: None,
                 tool_input: serde_json::json!({ "command": "sleep 2; echo alpha" }),
                 tool_response: serde_json::json!("alpha\n"),
             }),

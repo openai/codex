@@ -77,6 +77,7 @@ use crate::session::turn_context::TurnContext;
 use crate::state::TurnState;
 use crate::tools::hook_names::HookToolName;
 use crate::tools::registry::PostToolUsePayload;
+use crate::tools::registry::PreToolUsePayload;
 use crate::tools::sandboxing::PermissionRequestPayload;
 use crate::turn_metadata::ExecutionMetadata;
 
@@ -88,6 +89,12 @@ pub(crate) struct HookRuntimeOutcome {
 pub(crate) enum PreToolUseHookResult {
     Continue { updated_input: Option<Value> },
     Blocked(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PreToolUseContextPolicy {
+    Publish,
+    RecordedReview,
 }
 
 struct ContextInjectingHookOutcome {
@@ -210,36 +217,49 @@ pub(crate) async fn run_pending_session_start_hooks(
 /// `tool_name` is the canonical name serialized to hook stdin. Matcher aliases
 /// are internal compatibility names used only for selecting configured hook
 /// handlers.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_pre_tool_use_hooks(
     sess: &Arc<Session>,
     step_context: &StepContext,
-    tool_use_id: String,
-    tool_name: &HookToolName,
-    tool_input: &Value,
+    tool_use_id: &str,
+    parent_tool_use_id: Option<&str>,
+    payload: &PreToolUsePayload,
     tool_cwd: Option<codex_utils_path_uri::PathUri>,
     target_environments: &[&str],
+    context_policy: PreToolUseContextPolicy,
 ) -> PreToolUseHookResult {
+    let PreToolUsePayload {
+        tool_name,
+        tool_input,
+    } = payload;
     let turn_context = &step_context.turn;
-    let request = PreToolUseRequest {
-        session_id: sess.session_id().into(),
-        turn_id: turn_context.sub_id.clone(),
-        subagent: thread_spawn_subagent_hook_context(sess, turn_context),
-        cwd: tool_hook_cwd(&step_context.environments, turn_context),
-        tool_cwd,
-        transcript_path: sess.hook_transcript_path().await,
-        model: step_context.settings.model_info.slug.clone(),
-        permission_mode: hook_permission_mode(step_context.settings.approval_policy()),
-        tool_name: tool_name.name().to_string(),
-        matcher_aliases: tool_name.matcher_aliases().to_vec(),
-        tool_use_id,
-        tool_input: tool_input.clone(),
-    };
+    let is_patch = tool_name == &HookToolName::apply_patch();
     let hooks = with_tool_environment_hooks(
         sess,
         turn_context,
         &step_context.environments,
         target_environments,
+        tool_cwd.as_ref().filter(|_| is_patch),
     );
+    let tool_target_is_remote =
+        tool_target_is_remote(&step_context.environments, target_environments, is_patch);
+    let request = PreToolUseRequest {
+        session_id: sess.session_id().into(),
+        turn_id: turn_context.sub_id.clone(),
+        subagent: thread_spawn_subagent_hook_context(sess, turn_context),
+        cwd: tool_hook_cwd(&step_context.environments, turn_context),
+        tool_cwd: tool_cwd.filter(|_| tool_target_is_remote != Some(true)),
+        tool_target_is_remote,
+        transcript_path: sess.hook_transcript_path().await,
+        model: step_context.settings.model_info.slug.clone(),
+        permission_mode: hook_permission_mode(step_context.settings.approval_policy()),
+        tool_name: tool_name.name().to_string(),
+        matcher_aliases: tool_name.matcher_aliases().to_vec(),
+        tool_use_id: tool_use_id.to_owned(),
+        parent_tool_use_id: parent_tool_use_id.map(str::to_owned),
+        tool_input: tool_input.clone(),
+        review_only: context_policy == PreToolUseContextPolicy::RecordedReview,
+    };
     let preview_runs = hooks.preview_pre_tool_use(&request);
     emit_hook_started_events(sess, turn_context, preview_runs).await;
 
@@ -250,8 +270,15 @@ pub(crate) async fn run_pre_tool_use_hooks(
         additional_contexts,
         updated_input,
     } = hooks.run_pre_tool_use(request).await;
-    emit_hook_completed_events(sess, turn_context, hook_events).await;
-    record_additional_contexts(sess, turn_context, additional_contexts).await;
+    match context_policy {
+        PreToolUseContextPolicy::Publish => {
+            emit_hook_completed_events(sess, turn_context, hook_events).await;
+            record_additional_contexts(sess, turn_context, additional_contexts).await;
+        }
+        PreToolUseContextPolicy::RecordedReview => {
+            report_hook_completions(sess, turn_context, hook_events).await;
+        }
+    }
 
     if !should_block {
         return PreToolUseHookResult::Continue { updated_input };
@@ -287,6 +314,21 @@ fn tool_hook_cwd(environments: &TurnEnvironmentSnapshot, turn: &TurnContext) -> 
         .unwrap_or_else(|| turn.cwd.clone())
 }
 
+fn tool_target_is_remote(
+    environments: &TurnEnvironmentSnapshot,
+    target_environments: &[&str],
+    is_patch: bool,
+) -> Option<bool> {
+    let [environment_id] = target_environments else {
+        return None;
+    };
+    let environment = environments
+        .turn_environments()
+        .find(|environment| environment.selection.environment_id == *environment_id)?;
+    let remote = environment.environment().is_remote();
+    (remote || is_patch).then_some(remote)
+}
+
 // PermissionRequest hooks share the same preview/start/completed event flow as
 // other hook types, but they return an optional decision instead of mutating
 // tool input or post-run state.
@@ -317,6 +359,7 @@ pub(crate) async fn run_permission_request_hooks(
         turn_context,
         review_context.environments(),
         &[target_environment],
+        /*tool_cwd*/ None,
     );
     let preview_runs = hooks.preview_permission_request(&request);
     emit_hook_started_events(sess, turn_context, preview_runs).await;
@@ -342,27 +385,35 @@ pub(crate) async fn run_post_tool_use_hooks(
     target_environments: &[&str],
 ) -> PostToolUseOutcome {
     let turn_context = &step_context.turn;
+    let is_patch = payload.tool_name == HookToolName::apply_patch();
+    let hooks = with_tool_environment_hooks(
+        sess,
+        turn_context,
+        &step_context.environments,
+        target_environments,
+        payload.tool_cwd.as_ref().filter(|_| is_patch),
+    );
+    let tool_target_is_remote =
+        tool_target_is_remote(&step_context.environments, target_environments, is_patch);
     let request = PostToolUseRequest {
         session_id: sess.session_id().into(),
         turn_id: turn_context.sub_id.clone(),
         subagent: thread_spawn_subagent_hook_context(sess, turn_context),
         cwd: tool_hook_cwd(&step_context.environments, turn_context),
-        tool_cwd: payload.tool_cwd,
+        tool_cwd: payload
+            .tool_cwd
+            .filter(|_| tool_target_is_remote != Some(true)),
+        tool_target_is_remote,
         transcript_path: sess.hook_transcript_path().await,
         model: step_context.settings.model_info.slug.clone(),
         permission_mode: hook_permission_mode(step_context.settings.approval_policy()),
         tool_name: payload.tool_name.name().to_string(),
         matcher_aliases: payload.tool_name.matcher_aliases().to_vec(),
         tool_use_id: payload.tool_use_id,
+        parent_tool_use_id: payload.parent_tool_use_id,
         tool_input: payload.tool_input,
         tool_response: payload.tool_response,
     };
-    let hooks = with_tool_environment_hooks(
-        sess,
-        turn_context,
-        &step_context.environments,
-        target_environments,
-    );
     let preview_runs = hooks.preview_post_tool_use(&request);
     emit_hook_started_events(sess, turn_context, preview_runs).await;
 
@@ -1012,6 +1063,14 @@ pub(crate) async fn emit_hook_completed_events(
         .await;
     }
 
+    report_hook_completions(sess, turn_context, completed_events).await;
+}
+
+async fn report_hook_completions(
+    sess: &Arc<Session>,
+    turn_context: &Arc<TurnContext>,
+    completed_events: Vec<HookCompletedEvent>,
+) {
     for completed in completed_events {
         emit_hook_completed_metrics(turn_context, &completed);
         track_hook_completed_analytics(sess, turn_context, &completed);

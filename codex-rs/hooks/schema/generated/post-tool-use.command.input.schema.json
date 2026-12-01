@@ -26,6 +26,10 @@
     "model": {
       "type": "string"
     },
+    "parent_tool_use_id": {
+      "description": "The outer shell hook's tool_use_id when Codex intercepts an apply_patch command.",
+      "type": "string"
+    },
     "permission_mode": {
       "enum": [
         "default",
@@ -44,6 +48,10 @@
       "type": "string"
     },
     "tool_response": true,
+    "tool_target_is_remote": {
+      "description": "True means the hook must skip local reads of the target. For apply_patch, MCP hooks receive true because their server may use a separate filesystem. False confirms a command hook shares the target filesystem. Omission leaves ownership unknown.",
+      "type": "boolean"
+    },
     "tool_use_id": {
       "type": "string"
     },
@@ -52,6 +60,10 @@
     },
     "turn_id": {
       "description": "Codex extension: expose the active turn id to internal turn-scoped hooks.",
+      "type": "string"
+    },
+    "workspace_cwd": {
+      "description": "The hook owner's workspace directory before workdir or cd for an intercepted patch.",
       "type": "string"
     }
   },

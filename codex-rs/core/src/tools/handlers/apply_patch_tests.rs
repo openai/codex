@@ -94,6 +94,7 @@ async fn post_tool_use_payload_uses_patch_input_and_tool_output() {
             tool_cwd: None,
             tool_name: HookToolName::apply_patch(),
             tool_use_id: "call-apply-patch".to_string(),
+            parent_tool_use_id: None,
             tool_input: json!({ "command": patch }),
             tool_response: json!("Success. Updated files."),
         })

@@ -6,6 +6,7 @@ use codex_core::TurnInputRequest;
 use codex_core::config::Constrained;
 use codex_core::guardian_review::GuardianReviewResult;
 use codex_core::guardian_review::RecordedReviewMode;
+use codex_exec_server::CreateDirectoryOptions;
 use codex_features::Feature;
 use codex_history::RolloutItem;
 use codex_protocol::ThreadId;
@@ -40,6 +41,7 @@ use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
 use serde_json::json;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
@@ -276,23 +278,81 @@ async fn direct_patch_review_matches_live_action_without_writes(
     snapshot_name: &str,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
-    let builder = test_codex().with_model("gpt-5.5").with_config(|config| {
-        super::configure_scenario_catalog(config);
-        config.approvals_reviewer = ApprovalsReviewer::AutoReview;
-        config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
-        config
-            .permissions
-            .set_permission_profile(PermissionProfile::read_only())
-            .expect("read-only permissions");
-    });
-    let harness = TestCodexHarness::with_auto_env_builder(builder).await?;
-    let test = harness.test();
-    harness
-        .write_file("guardian-direct.txt", "before\n")
-        .await?;
-
     let patch =
         "*** Begin Patch\n*** Update File: guardian-direct.txt\n@@\n-before\n+after\n*** End Patch";
+    let rewritten_patch = patch.replace("+after", "+hook-rewritten");
+    let updated_input = json!({"command": rewritten_patch});
+    let mut builder = test_codex()
+        .with_model("gpt-5.5")
+        .with_pre_build_hook(move |home| {
+            write_patch_review_hook(
+                home,
+                PatchReviewHook::Reply(
+                    json!({"permissionDecision": "allow", "updatedInput": updated_input}),
+                ),
+            )
+            .expect("write patch review hook");
+        })
+        .with_config(|config| {
+            super::configure_scenario_catalog(config);
+            core_test_support::hooks::trust_discovered_hooks(config);
+            config.approvals_reviewer = ApprovalsReviewer::AutoReview;
+            config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
+            config
+                .permissions
+                .set_permission_profile(PermissionProfile::read_only())
+                .expect("read-only permissions");
+        });
+    let server = responses::start_mock_server().await;
+    let test = builder.build_with_remote_and_local_env(&server).await?;
+    let local_hook_directory = TempDir::new()?;
+    if test.executor_environment().environment().is_remote() {
+        test.codex
+            .update_thread_settings(ThreadSettingsOverrides {
+                environments: Some(TurnEnvironmentRequests::new(
+                    test.config.cwd.clone(),
+                    vec![
+                        test.executor_environment().request(),
+                        local_request(AbsolutePathBuf::try_from(local_hook_directory.path())?),
+                    ],
+                )),
+                ..Default::default()
+            })
+            .await?;
+    }
+    let mut call = patch_call("patch-review", patch);
+    let intercepted = call["item"]["type"] == "function_call";
+    let patch_cwd = if intercepted {
+        call["item"]["arguments"] = json!(
+            json!({
+                "cmd": format!("cd inner && apply_patch <<'EOF'\n{patch}\nEOF\n"),
+                "workdir": "outer",
+            })
+            .to_string()
+        );
+        test.workspace_path_uri("outer/inner")?
+    } else {
+        test.executor_environment().selection().cwd.clone()
+    };
+    let file_path = patch_cwd.join("guardian-direct.txt")?;
+    test.fs()
+        .create_directory(
+            &patch_cwd,
+            CreateDirectoryOptions {
+                recursive: true,
+                follow_symlinks: true,
+            },
+            /*sandbox*/ None,
+        )
+        .await?;
+    test.fs()
+        .write_file(
+            &file_path,
+            b"before\n".to_vec(),
+            Default::default(),
+            /*sandbox*/ None,
+        )
+        .await?;
     let assessment = json!({
         "risk_level": "low",
         "user_authorization": "high",
@@ -300,13 +360,10 @@ async fn direct_patch_review_matches_live_action_without_writes(
         "rationale": "The patch is authorized."
     });
     let mock = responses::mount_sse_sequence(
-        harness.server(),
+        &server,
         vec![
             // Normal execution: propose the patch, deny approval, then finish the turn.
-            sse(vec![
-                patch_call("patch-review", patch),
-                ev_completed("parent-action"),
-            ]),
+            sse(vec![call, ev_completed("parent-action")]),
             sse(vec![
                 ev_assistant_message("live-denial", r#"{"outcome":"deny"}"#),
                 ev_completed("live-review"),
@@ -328,7 +385,9 @@ async fn direct_patch_review_matches_live_action_without_writes(
     let prompt = "Change guardian-direct.txt from before to after.";
     test.submit_text_turn(prompt).await?;
     assert_eq!(
-        harness.read_file_text("guardian-direct.txt").await?,
+        test.fs()
+            .read_file_text(&file_path, Default::default(), /*sandbox*/ None)
+            .await?,
         "before\n"
     );
 
@@ -373,7 +432,9 @@ async fn direct_patch_review_matches_live_action_without_writes(
     );
     // 3. Verify no writes despite approval, and parity with the normal review input.
     assert_eq!(
-        harness.read_file_text("guardian-direct.txt").await?,
+        test.fs()
+            .read_file_text(&file_path, Default::default(), /*sandbox*/ None)
+            .await?,
         "before\n"
     );
 
@@ -381,22 +442,89 @@ async fn direct_patch_review_matches_live_action_without_writes(
     let [_, live_review_request, _, direct_review_request] = requests.as_slice() else {
         panic!("expected parent, live review, parent, direct review");
     };
+    let planned_action = |request: &ResponsesRequest| {
+        request
+            .input()
+            .iter()
+            .filter_map(|item| item["content"].as_array())
+            .flatten()
+            .filter_map(|part| {
+                serde_json::from_str::<serde_json::Value>(part["text"].as_str()?).ok()
+            })
+            .find(|value| value["tool"] == "apply_patch")
+            .expect("patch action")
+    };
+    let expected_action = json!({
+        "cwd": patch_cwd.inferred_native_path_string(),
+        "environment_id": test.executor_environment().selection().environment_id,
+        "files": [file_path.inferred_native_path_string()],
+        "patch": rewritten_patch,
+        "tool": "apply_patch",
+    });
+    assert_eq!(planned_action(live_review_request), expected_action);
+    assert_eq!(planned_action(direct_review_request), expected_action);
+    let inputs = std::fs::read_to_string(test.codex_home_path().join("patch_review_hooks.jsonl"))?
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let calls = inputs
+        .iter()
+        .map(|input| {
+            json!({
+                "event": input["hook_event_name"], "tool": input["tool_name"],
+                "id": input["tool_use_id"],
+                "parent_id": input["parent_tool_use_id"],
+                "workspace_cwd": input["workspace_cwd"],
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut expected_calls = Vec::new();
+    let workspace_cwd = if test.executor_environment().environment().is_remote() {
+        local_hook_directory.path().display().to_string()
+    } else {
+        test.executor_environment()
+            .selection()
+            .cwd
+            .inferred_native_path_string()
+    };
+    let patch_hook_ids = inputs
+        .iter()
+        .filter(|input| input["tool_name"] == "apply_patch")
+        .map(|input| input["tool_use_id"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(patch_hook_ids.len(), 2);
+    if intercepted {
+        assert_ne!(patch_hook_ids[0], patch_hook_ids[1]);
+    }
+    for patch_hook_id in patch_hook_ids {
+        if intercepted {
+            assert_ne!(patch_hook_id, json!("patch-review"));
+            expected_calls.push(json!({
+                "event": "PreToolUse", "tool": "Bash", "id": "patch-review", "parent_id": null,
+                "workspace_cwd": null,
+            }));
+        } else {
+            assert_eq!(patch_hook_id, json!("patch-review"));
+        }
+        expected_calls.push(json!({
+            "event": "PreToolUse", "tool": "apply_patch", "id": patch_hook_id,
+            "parent_id": intercepted.then_some("patch-review"),
+            "workspace_cwd": intercepted.then_some(&workspace_cwd),
+        }));
+    }
+    assert_eq!(calls, expected_calls);
     assert_eq!(
         model_input(direct_review_request, direct.thread_id)?,
         model_input(live_review_request, history.thread_id)?
     );
     let snapshot = context_snapshot::format_request_history_snapshot(
-        "Live and direct Guardian review of a patch; direct approval leaves the file unchanged.",
+        "Live and direct Guardian review of a hook-rewritten patch; direct approval leaves the file unchanged.",
         &requests,
         &ContextSnapshotOptions::default().rewrite_known_segments(),
     );
     let environment = test.executor_environment().selection();
-    let cwd = serde_json::to_string(&environment.cwd.inferred_native_path_string())?;
-    let file = serde_json::to_string(
-        &test
-            .workspace_path_uri("guardian-direct.txt")?
-            .inferred_native_path_string(),
-    )?;
+    let cwd = serde_json::to_string(&patch_cwd.inferred_native_path_string())?;
+    let file = serde_json::to_string(&file_path.inferred_native_path_string())?;
     let environment_id = serde_json::to_string(&environment.environment_id)?;
     let snapshot = snapshot
         .replace(&file.replace('\\', "\\\\"), "\"<CWD>/guardian-direct.txt\"")
@@ -404,6 +532,12 @@ async fn direct_patch_review_matches_live_action_without_writes(
         .replace(&file, "\"<CWD>/guardian-direct.txt\"")
         .replace(&cwd, "\"<CWD>\"")
         .replace(&environment_id, "\"<ENVIRONMENT>\"");
+    // Execution-tool schemas vary between local and remote fixtures. The assertions above
+    // compare the complete live and direct model inputs before snapshot normalization.
+    let snapshot = regex_lite::Regex::new(
+        r"(?m)(^00:additional_tools/developer \(\d+; hash=|^ +- namespace/functions; hash=)[0-9a-f]{16}",
+    )?
+    .replace_all(&snapshot, "${1}<EXEC_SCHEMA_HASH>");
     insta::assert_snapshot!(snapshot_name, snapshot);
     direct.thread.shutdown_and_wait().await?;
     test.codex.shutdown_and_wait().await?;
@@ -416,15 +550,26 @@ enum OriginalScoreDelivery {
     DuringReview,
 }
 
-#[test_case::test_case(OriginalScoreDelivery::BeforeRewrite, "+hook-rewritten"; "rewritten_child")]
-#[test_case::test_case(OriginalScoreDelivery::DuringReview, "+hook-rewritten"; "rewritten_child_during_review")]
-#[test_case::test_case(OriginalScoreDelivery::BeforeRewrite, "+after"; "unchanged_input")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PatchRewriteLocation {
+    CanonicalPatch,
+    BashInCodeMode,
+    Bash,
+}
+
+#[test_case::test_case(OriginalScoreDelivery::BeforeRewrite, PatchRewriteLocation::CanonicalPatch, "+hook-rewritten"; "published_score")]
+#[test_case::test_case(OriginalScoreDelivery::DuringReview, PatchRewriteLocation::CanonicalPatch, "+hook-rewritten"; "in_flight_score")]
+#[test_case::test_case(OriginalScoreDelivery::BeforeRewrite, PatchRewriteLocation::BashInCodeMode, "+hook-rewritten"; "generic_rewrite_after_wrapper_score")]
+#[test_case::test_case(OriginalScoreDelivery::DuringReview, PatchRewriteLocation::BashInCodeMode, "+hook-rewritten"; "rewritten_child_during_review")]
+#[test_case::test_case(OriginalScoreDelivery::BeforeRewrite, PatchRewriteLocation::Bash, "+after"; "unchanged_input")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn intercepted_patch_rewrite_requires_fresh_guardian_review(
     delivery: OriginalScoreDelivery,
+    location: PatchRewriteLocation,
     replacement_line: &str,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
+    let code_mode = location == PatchRewriteLocation::BashInCodeMode;
     let server = responses::start_sse_server().await;
     let hook_gate = TcpListener::bind("127.0.0.1:0").await?;
     let hook_port = hook_gate.local_addr()?.port();
@@ -489,14 +634,18 @@ async fn intercepted_patch_rewrite_requires_fresh_guardian_review(
             .await;
     }
     let args = json!({"cmd": format!("apply_patch <<'PATCH'\n{patch}\nPATCH"), "login": false});
-    let call = if input_is_rewritten {
-        responses::ev_custom_tool_call(
+    let call = match location {
+        PatchRewriteLocation::BashInCodeMode => responses::ev_custom_tool_call(
             "patch-rewrite",
             "exec",
             &format!("// @exec: {{\"yield_time_ms\": 180000}}\nawait tools.exec_command({args});"),
-        )
-    } else {
-        ev_function_call("patch-rewrite", "exec_command", &args.to_string())
+        ),
+        PatchRewriteLocation::Bash => {
+            ev_function_call("patch-rewrite", "exec_command", &args.to_string())
+        }
+        PatchRewriteLocation::CanonicalPatch => {
+            ev_apply_patch_exec_command_call_via_heredoc("patch-rewrite", patch)
+        }
     };
     let mut events = Vec::new();
     if !input_is_rewritten {
@@ -541,12 +690,12 @@ if payload["tool_input"]["command"] != "echo score-seed":
 "#
                 ),
             )
-            .expect("write gated Bash hook");
+            .expect("write gated rewrite hook");
             let python = if cfg!(windows) { "python" } else { "python3" };
             std::fs::write(
                 home.join("hooks.json"),
                 json!({"hooks": {"PreToolUse": [{
-                    "matcher": "^Bash$",
+                    "matcher": if location == PatchRewriteLocation::CanonicalPatch { "^apply_patch$" } else { "^Bash$" },
                     "hooks": [{
                         "type": "command",
                         "command": format!("{python} \"{}\"", script_path.display()),
@@ -554,9 +703,9 @@ if payload["tool_input"]["command"] != "echo score-seed":
                 }]}})
                 .to_string(),
             )
-            .expect("write Bash hook configuration");
+            .expect("write rewrite hook configuration");
             std::fs::write(home.join("config.toml"),
-                format!("[features.guardianv2]\nenabled = true\npersist_scores = true\nmax_tool_call_lag = 1\n[features.guardianv2.review_scope]\ncomputer_use_only = false\nsandboxed_exec_commands = {}\n", !input_is_rewritten),
+                format!("[features.guardianv2]\nenabled = true\npersist_scores = true\nmax_tool_call_lag = 1\n[features.guardianv2.review_scope]\ncomputer_use_only = false\nsandboxed_exec_commands = {}\n", !code_mode),
             ).expect("write Guardian configuration");
         })
         .with_model_info_override("guardian-patch-parent", |model| {
@@ -569,7 +718,7 @@ if payload["tool_input"]["command"] != "echo score-seed":
             config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
             config.permissions.set_permission_profile(PermissionProfile::read_only())
                 .expect("read-only permissions");
-            config.features.set_enabled(Feature::CodeMode, input_is_rewritten)
+            config.features.set_enabled(Feature::CodeMode, code_mode)
                 .expect("configure Code Mode");
         });
     let test = builder.build_with_remote_and_local_env(&server).await?;
@@ -636,7 +785,11 @@ if payload["tool_input"]["command"] != "echo score-seed":
     if delivery == OriginalScoreDelivery::BeforeRewrite {
         publish_score.as_mut().await?;
     }
-    let rewritten_command = format!("apply_patch <<'PATCH'\n{rewritten_patch}\nPATCH");
+    let rewritten_command = if location != PatchRewriteLocation::CanonicalPatch {
+        format!("apply_patch <<'PATCH'\n{rewritten_patch}\nPATCH")
+    } else {
+        rewritten_patch.clone()
+    };
     let reply = json!({"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "allow",
         "updatedInput": {"command": rewritten_command},
@@ -741,6 +894,465 @@ if payload["tool_input"]["command"] != "echo score-seed":
     test.codex.shutdown_and_wait().await?;
     classifier.shutdown().await;
     reviewer.shutdown().await;
+    Ok(())
+}
+
+#[test_case::test_case(ev_apply_patch_custom_tool_call; "native")]
+#[test_case::test_case(ev_apply_patch_exec_command_call_via_heredoc; "exec_command")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recorded_patch_review_preserves_actor_context(
+    patch_call: fn(&str, &str) -> serde_json::Value,
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let patch = "*** Begin Patch\n*** Add File: original.txt\n+original\n*** End Patch";
+    let replacement = "*** Begin Patch\n*** Add File: rewritten.txt\n+rewritten\n*** End Patch";
+    let hook_context = "context from the executed patch hook";
+    let local_hook_directory = TempDir::new()?;
+    let mcp_servers = serde_json::from_value(json!({
+        "patch-hook": {
+            "command": core_test_support::stdio_server_bin()?,
+            "cwd": local_hook_directory.path(),
+        },
+    }))?;
+    let mut builder = test_codex()
+        .with_model("gpt-5.5")
+        .with_pre_build_hook(move |home| {
+            write_patch_review_hook(home, PatchReviewHook::Reply(json!({
+                "additionalContext": hook_context,
+            })))
+            .expect("write context-producing patch hook");
+            let script = home.join("async_patch_observer.py");
+            let log = serde_json::to_string(&home.join("async_patch_observer.jsonl"))
+                .expect("serialize observer path");
+            let finished = serde_json::to_string(&home.join("async_patch_observer.finished"))
+                .expect("serialize observer completion path");
+            std::fs::write(
+                &script,
+                format!(
+                    "import json, sys\nfrom pathlib import Path\npayload = json.load(sys.stdin)\nwith Path({log}).open('a', encoding='utf-8') as output:\n    output.write(json.dumps(payload) + '\\n')\nprint(json.dumps({{'hookSpecificOutput': {{'hookEventName': 'PreToolUse', 'additionalContext': 'async patch observer context'}}}}), flush=True)\nPath({finished}).touch()\n"
+                ),
+            )
+            .expect("write async patch observer");
+            let config_path = home.join("hooks.json");
+            let mut config: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(&config_path).expect("read patch hook config"),
+            )
+            .expect("parse patch hook config");
+            let python = if cfg!(windows) { "python" } else { "python3" };
+            let rewrite = json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "allow",
+                    "updatedInput": {"command": replacement},
+                },
+            });
+            config["hooks"]["PreToolUse"]
+                .as_array_mut()
+                .expect("pre hooks")
+                .push(json!({
+                    "matcher": "apply_patch",
+                    "hooks": [{
+                        "type": "mcp_tool", "server": "patch-hook", "tool": "image_scenario",
+                        "input": {"scenario": "text_only", "caption": rewrite.to_string()},
+                    }, {
+                        "type": "command", "async": true,
+                        "command": format!("{python} \"{}\"", script.display()),
+                    }],
+                }));
+            std::fs::write(config_path, config.to_string()).expect("write observer config");
+        })
+        .with_config(move |config| {
+            super::configure_scenario_catalog(config);
+            core_test_support::hooks::trust_discovered_hooks(config);
+            config.mcp_servers.set(mcp_servers).expect("set MCP server");
+            config.features.enable(Feature::Sqlite).expect("enable SQLite");
+            config.memories.disable_on_external_context = true;
+            config
+                .permissions
+                .set_permission_profile(PermissionProfile::Disabled)
+                .expect("unrestricted permissions");
+        });
+    let server = responses::start_mock_server().await;
+    let test = builder.build_with_remote_and_local_env(&server).await?;
+    core_test_support::wait_for_mcp_server(&test.codex, "patch-hook").await?;
+    if test.executor_environment().environment().is_remote() {
+        test.codex
+            .update_thread_settings(ThreadSettingsOverrides {
+                environments: Some(TurnEnvironmentRequests::new(
+                    test.config.cwd.clone(),
+                    vec![
+                        test.executor_environment().request(),
+                        local_request(AbsolutePathBuf::try_from(local_hook_directory.path())?),
+                    ],
+                )),
+                ..Default::default()
+            })
+            .await?;
+    }
+    test.codex
+        .inject_response_items(vec![responses::user_message_item("Review this patch.")])
+        .await?;
+    test.codex.flush_rollout().await?;
+    let before = test
+        .codex
+        .load_history(/*include_archived*/ false)
+        .await?
+        .items
+        .into_iter()
+        .filter_map(|item| match item {
+            RolloutItem::ResponseItem(item) => Some(item.into_item()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let reviewed_call = patch_call("recorded-patch", patch);
+    let tool_call = serde_json::from_value(reviewed_call["item"].clone())?;
+    let assessment = json!({
+        "outcome": "allow", "risk_level": "low", "user_authorization": "high",
+        "rationale": "The effective patch is authorized.",
+    });
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_assistant_message("review-one", &assessment.to_string()),
+                ev_completed("review-one"),
+            ]),
+            sse(vec![
+                ev_assistant_message("review-two", &assessment.to_string()),
+                ev_completed("review-two"),
+            ]),
+            sse(vec![
+                patch_call("live-patch", patch),
+                ev_completed("live-action"),
+            ]),
+            sse(vec![
+                ev_assistant_message("done", "Applied."),
+                ev_completed("done"),
+            ]),
+        ],
+    )
+    .await;
+    for _ in 0..2 {
+        assert_eq!(
+            assess_with_transcript_reviewer(&test.codex, &tool_call)
+                .await?
+                .assessment,
+            serde_json::from_value(assessment.clone())?,
+        );
+    }
+    test.codex.flush_rollout().await?;
+    let after = test
+        .codex
+        .load_history(/*include_archived*/ false)
+        .await?
+        .items
+        .into_iter()
+        .filter_map(|item| match item {
+            RolloutItem::ResponseItem(item) => Some(item.into_item()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(after, before);
+    for request in mock.requests() {
+        assert!(request.body_json().to_string().contains("rewritten.txt"));
+    }
+    let db = test.codex.state_db().expect("state db enabled");
+    let thread_id = test.session_configured.thread_id;
+    assert_eq!(
+        db.get_thread_memory_mode(thread_id).await?.as_deref(),
+        Some("enabled")
+    );
+    let missing = test
+        .fs()
+        .get_metadata(
+            &test.workspace_path_uri("rewritten.txt")?,
+            Default::default(),
+            /*sandbox*/ None,
+        )
+        .await
+        .expect_err("recorded reviews must not execute the patch");
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+
+    test.submit_text_turn("Now apply the patch.").await?;
+    assert_eq!(
+        db.get_thread_memory_mode(thread_id).await?.as_deref(),
+        Some("polluted")
+    );
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(!requests[2].body_json().to_string().contains(hook_context));
+    assert!(
+        !requests[2]
+            .body_json()
+            .to_string()
+            .contains("async patch observer context")
+    );
+    assert_eq!(
+        requests[3]
+            .message_input_texts("developer")
+            .iter()
+            .filter(|text| *text == hook_context)
+            .count(),
+        1,
+    );
+    assert_eq!(
+        test.fs()
+            .read_file_text(
+                &test.workspace_path_uri("rewritten.txt")?,
+                Default::default(),
+                /*sandbox*/ None
+            )
+            .await?,
+        "rewritten\n",
+    );
+    let observer_log = test.codex_home_path().join("async_patch_observer.jsonl");
+    core_test_support::fs_wait::wait_for_path_exists(
+        test.codex_home_path().join("async_patch_observer.finished"),
+        Duration::from_secs(10),
+    )
+    .await?;
+    test.codex.shutdown_and_wait().await?;
+    let observations = std::fs::read_to_string(observer_log)?
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let hook_inputs =
+        std::fs::read_to_string(test.codex_home_path().join("patch_review_hooks.jsonl"))?
+            .lines()
+            .map(serde_json::from_str::<serde_json::Value>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+    let remote = test.executor_environment().environment().is_remote();
+    for input in &hook_inputs {
+        let marker = (remote || input["tool_name"] == "apply_patch").then_some(json!(remote));
+        assert_eq!(input.get("tool_target_is_remote"), marker.as_ref());
+    }
+    let pre_hook_modes = hook_inputs
+        .iter()
+        .filter(|input| input["hook_event_name"] == "PreToolUse")
+        .map(|input| {
+            (
+                input["tool_name"].clone(),
+                input.get("review_only").cloned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let expected_modes = if reviewed_call["item"]["type"] == "function_call" {
+        vec![
+            (json!("Bash"), Some(json!(true))),
+            (json!("apply_patch"), Some(json!(true))),
+            (json!("Bash"), Some(json!(true))),
+            (json!("apply_patch"), Some(json!(true))),
+            (json!("Bash"), None),
+            (json!("apply_patch"), None),
+        ]
+    } else {
+        vec![
+            (json!("apply_patch"), Some(json!(true))),
+            (json!("apply_patch"), Some(json!(true))),
+            (json!("apply_patch"), None),
+        ]
+    };
+    assert_eq!(pre_hook_modes, expected_modes);
+    let live_patch_hook = hook_inputs
+        .into_iter()
+        .rfind(|input| {
+            input["hook_event_name"] == "PreToolUse" && input["tool_name"] == "apply_patch"
+        })
+        .expect("live canonical pre-hook");
+    assert_eq!(
+        observations,
+        vec![live_patch_hook],
+        "only live execution schedules the async observer"
+    );
+    Ok(())
+}
+
+enum PatchReviewStop {
+    Denied,
+    Cancelled,
+}
+
+#[test_case::test_case(ev_apply_patch_custom_tool_call, PatchReviewStop::Denied; "native_denial")]
+#[test_case::test_case(ev_apply_patch_exec_command_call_via_heredoc, PatchReviewStop::Denied; "exec_command_denial")]
+#[test_case::test_case(ev_apply_patch_exec_command_call_via_heredoc, PatchReviewStop::Cancelled; "exec_command_cancellation")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_patch_review_stops_at_canonical_hook(
+    patch_call: fn(&str, &str) -> serde_json::Value,
+    stop: PatchReviewStop,
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let reason = "blocked by patch-review hook";
+    let hook_gate = match stop {
+        PatchReviewStop::Denied => None,
+        PatchReviewStop::Cancelled => Some(TcpListener::bind("127.0.0.1:0").await?),
+    };
+    let hook = match &hook_gate {
+        Some(gate) => PatchReviewHook::Wait {
+            tool_name: "apply_patch",
+            port: gate.local_addr()?.port(),
+        },
+        None => PatchReviewHook::Reply(json!({
+            "permissionDecision": "deny", "permissionDecisionReason": reason,
+        })),
+    };
+    let mut builder = test_codex()
+        .with_model("gpt-5.5")
+        .with_pre_build_hook(move |home| {
+            write_patch_review_hook(home, hook).expect("write stopping patch hook");
+        })
+        .with_config(|config| {
+            super::configure_scenario_catalog(config);
+            core_test_support::hooks::trust_discovered_hooks(config);
+            config
+                .permissions
+                .set_permission_profile(PermissionProfile::Disabled)
+                .expect("unrestricted permissions");
+        });
+    let server = responses::start_mock_server().await;
+    let test = builder.build_with_remote_and_local_env(&server).await?;
+    let local_hook_directory = TempDir::new()?;
+    if test.executor_environment().environment().is_remote() {
+        test.codex
+            .update_thread_settings(ThreadSettingsOverrides {
+                environments: Some(TurnEnvironmentRequests::new(
+                    test.config.cwd.clone(),
+                    vec![
+                        test.executor_environment().request(),
+                        local_request(AbsolutePathBuf::try_from(local_hook_directory.path())?),
+                    ],
+                )),
+                ..Default::default()
+            })
+            .await?;
+    }
+    let mock = responses::mount_sse_once(
+        &server,
+        sse(vec![
+            ev_assistant_message("unexpected-review", r#"{"outcome":"allow"}"#),
+            ev_completed("unexpected-review"),
+        ]),
+    )
+    .await;
+    let event = patch_call(
+        "denied-patch",
+        "*** Begin Patch\n*** Add File: guardian-denied.txt\n+denied\n*** End Patch",
+    );
+    let intercepted = event["item"]["type"] == "function_call";
+    let tool_call = serde_json::from_value(event["item"].clone())?;
+    let cancellation = CancellationToken::new();
+    let review = test.codex.review_recorded_call(
+        &tool_call,
+        RecordedReviewMode::Transcript {
+            root_evidence: None,
+        },
+        &cancellation,
+    );
+    tokio::pin!(review);
+    let connection = if let Some(gate) = &hook_gate {
+        let connection = tokio::select! {
+            accepted = tokio::time::timeout(Duration::from_secs(10), gate.accept()) => accepted??.0,
+            result = &mut review => anyhow::bail!("review completed before canonical hook blocked: {result:?}"),
+        };
+        cancellation.cancel();
+        Some(connection)
+    } else {
+        None
+    };
+    let error = review
+        .await
+        .expect_err("canonical patch hook must stop Guardian review");
+    match stop {
+        PatchReviewStop::Denied => assert!(matches!(error.details(),
+            codex_protocol::error::CodexErrorDetails::InvalidRequest(message) if message.contains(reason)
+        )),
+        PatchReviewStop::Cancelled => assert!(matches!(
+            error.details(),
+            codex_protocol::error::CodexErrorDetails::TurnAborted
+        )),
+    }
+    drop(connection);
+    assert!(mock.requests().is_empty());
+    let missing = test
+        .fs()
+        .get_metadata(
+            &test.workspace_path_uri("guardian-denied.txt")?,
+            Default::default(),
+            /*sandbox*/ None,
+        )
+        .await
+        .expect_err("stopped review must not write the patch");
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    let inputs = std::fs::read_to_string(test.codex_home_path().join("patch_review_hooks.jsonl"))?
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let calls = inputs.iter().map(|input| json!({
+        "event": input["hook_event_name"], "tool": input["tool_name"], "id": input["tool_use_id"],
+    })).collect::<Vec<_>>();
+    let mut expected = Vec::new();
+    let patch_hook_id = &inputs.last().expect("canonical patch hook")["tool_use_id"];
+    if intercepted {
+        assert_ne!(patch_hook_id, &json!("denied-patch"));
+        expected.push(json!({"event": "PreToolUse", "tool": "Bash", "id": "denied-patch"}));
+    } else {
+        assert_eq!(patch_hook_id, &json!("denied-patch"));
+    }
+    expected.push(json!({"event": "PreToolUse", "tool": "apply_patch", "id": patch_hook_id}));
+    assert_eq!(calls, expected);
+    test.codex.shutdown_and_wait().await?;
+    Ok(())
+}
+
+enum PatchReviewHook {
+    Reply(serde_json::Value),
+    Wait { tool_name: &'static str, port: u16 },
+}
+
+fn write_patch_review_hook(home: &Path, hook: PatchReviewHook) -> Result<()> {
+    let script_path = home.join("patch_review_hook.py");
+    let log_path = serde_json::to_string(&home.join("patch_review_hooks.jsonl"))?;
+    let (tool_name, action) = match hook {
+        PatchReviewHook::Reply(mut output) => {
+            output["hookEventName"] = json!("PreToolUse");
+            let output_json =
+                serde_json::to_string(&json!({"hookSpecificOutput": output}).to_string())?;
+            ("apply_patch", format!("    print({output_json})"))
+        }
+        PatchReviewHook::Wait { tool_name, port } => (
+            tool_name,
+            format!(
+                "    with socket.create_connection((\"127.0.0.1\", {port})) as gate:\n        print(gate.makefile().readline())"
+            ),
+        ),
+    };
+    std::fs::write(
+        &script_path,
+        format!(
+            r#"import json
+from pathlib import Path
+import socket
+import sys
+
+payload = json.load(sys.stdin)
+with Path({log_path}).open("a", encoding="utf-8") as log:
+    log.write(json.dumps(payload) + "\n")
+if payload["hook_event_name"] == "PreToolUse" and payload["tool_name"] == {tool_name:?}:
+{action}
+"#
+        ),
+    )?;
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let group = json!({
+        "matcher": "Bash|apply_patch",
+        "hooks": [{"type": "command", "command": format!("{python} \"{}\"", script_path.display())}],
+    });
+    std::fs::write(
+        home.join("hooks.json"),
+        json!({
+            "hooks": {"PreToolUse": [group], "PostToolUse": [group]},
+        })
+        .to_string(),
+    )?;
     Ok(())
 }
 
@@ -1066,9 +1678,6 @@ prefix_rule(pattern=["git", "init", "guardian-rewritten"], decision="prompt")
 #[cfg(not(target_os = "windows"))]
 #[tokio::test]
 async fn direct_exec_review_honors_hook_denial_before_policy_skip() -> Result<()> {
-    use codex_protocol::protocol::EventMsg;
-    use core_test_support::wait_for_event;
-
     skip_if_no_network!(Ok(()));
 
     let reason = "blocked by direct-review hook";
@@ -1097,6 +1706,21 @@ async fn direct_exec_review_honors_hook_denial_before_policy_skip() -> Result<()
     // These hook fixtures use the local Python interpreter and filesystem.
     let harness = TestCodexHarness::with_builder(builder).await?;
     let test = harness.test();
+    test.codex
+        .inject_response_items(vec![responses::user_message_item("Review this command.")])
+        .await?;
+    test.codex.flush_rollout().await?;
+    let original_history = test
+        .codex
+        .load_history(/*include_archived*/ false)
+        .await?
+        .items
+        .into_iter()
+        .filter_map(|entry| match entry {
+            RolloutItem::ResponseItem(item) => Some(item.into_item()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
 
     let mock =
         responses::mount_sse_once(harness.server(), sse(vec![ev_completed("unexpected")])).await;
@@ -1110,7 +1734,7 @@ async fn direct_exec_review_honors_hook_denial_before_policy_skip() -> Result<()
         .expect_err("hook must reject the call before policy can skip review");
     assert!(matches!(
         error.details(),
-        codex_protocol::error::CodexErrorDetails::InvalidRequest(_)
+        codex_protocol::error::CodexErrorDetails::InvalidRequest(message) if message.contains(reason)
     ));
     assert!(mock.requests().is_empty());
 
@@ -1118,18 +1742,27 @@ async fn direct_exec_review_honors_hook_denial_before_policy_skip() -> Result<()
         matches!(event, EventMsg::HookStarted(_))
     })
     .await;
-    wait_for_event(&test.codex, |event| {
+    let completed = wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::HookCompleted(_))
     })
     .await;
+    assert!(matches!(
+        completed,
+        EventMsg::HookCompleted(event)
+            if event.run.status == codex_protocol::protocol::HookRunStatus::Blocked
+    ));
 
     test.codex.flush_rollout().await?;
     let history = test.codex.load_history(/*include_archived*/ false).await?;
-    assert!(history.items.iter().any(|entry| {
-        matches!(entry, RolloutItem::ResponseItem(item)
-            if matches!(&item.item, ResponseItem::Message { role, content, .. }
-                if role == "developer" && content == &[input_text(reason)]))
-    }));
+    let response_items = history
+        .items
+        .into_iter()
+        .filter_map(|entry| match entry {
+            RolloutItem::ResponseItem(item) => Some(item.into_item()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(response_items, original_history);
 
     assert!(!harness.path_exists("guardian-original").await?);
 

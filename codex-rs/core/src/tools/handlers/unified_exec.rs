@@ -139,10 +139,16 @@ fn post_unified_exec_tool_use_payload(
     let tool_input = result.post_tool_use_input(&invocation.payload)?;
     let tool_use_id = result.post_tool_use_id(&invocation.call_id);
     let tool_response = result.post_tool_use_response(&tool_use_id, &invocation.payload)?;
+    let committed_tool = result.committed_tool_name();
     Some(PostToolUsePayload {
         tool_cwd: result.post_tool_use_cwd(),
-        tool_name: HookToolName::bash(),
+        tool_name: match committed_tool {
+            Some("apply_patch") => HookToolName::apply_patch(),
+            Some(name) => HookToolName::new(name),
+            None => HookToolName::bash(),
+        },
         tool_use_id,
+        parent_tool_use_id: committed_tool.map(|_| invocation.call_id.to_string()),
         tool_input,
         tool_response,
     })

@@ -12,6 +12,8 @@ pub struct EnvironmentHookSource {
     pub environment_id: String,
     /// Working directory from the same captured environment used for execution.
     pub cwd: PathUri,
+    /// Override for the effective tool directory reported in hook input.
+    pub tool_cwd: Option<PathUri>,
     pub hooks: HookEventsToml,
 }
 

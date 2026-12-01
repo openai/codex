@@ -55,14 +55,20 @@ pub trait ToolOutput: Send {
         None
     }
 
+    /// Identifies a committed operation performed by another tool during this call.
+    /// Its post-hook uses this name, and interruption preserves its execution outcome.
+    fn committed_tool_name(&self) -> Option<&str> {
+        None
+    }
+
     /// Returns the tool call id exposed to `PostToolUse` hooks for this output.
     fn post_tool_use_id(&self, call_id: &str) -> String {
         call_id.to_string()
     }
 
-    /// Returns the original local execution cwd for hook input, including delayed
-    /// results. Remote commands return `None` to retain the host hook cwd.
-    /// This does not change the local directory used to launch the hook process.
+    /// Returns the original effective execution cwd for hook input, including delayed
+    /// results. Hook dispatch retains the host fallback for remote tools' local hooks.
+    /// This does not change the directory used to launch the hook process.
     fn post_tool_use_cwd(&self) -> Option<PathUri> {
         None
     }
@@ -139,6 +145,10 @@ where
 
     fn post_tool_use_id(&self, call_id: &str) -> String {
         (**self).post_tool_use_id(call_id)
+    }
+
+    fn committed_tool_name(&self) -> Option<&str> {
+        (**self).committed_tool_name()
     }
 
     fn post_tool_use_cwd(&self) -> Option<PathUri> {

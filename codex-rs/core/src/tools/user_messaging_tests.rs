@@ -67,6 +67,7 @@ fn messaging_result(name: &str, input: Value, success: bool) -> AnyToolResult {
             tool_cwd: None,
             tool_name: HookToolName::new(name),
             tool_use_id: "message-call".to_owned(),
+            parent_tool_use_id: None,
             tool_input: input,
             tool_response: json!({}),
         }),

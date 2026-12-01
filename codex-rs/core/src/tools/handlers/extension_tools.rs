@@ -436,6 +436,7 @@ mod tests {
                 tool_cwd: None,
                 tool_name: HookToolName::new("extension_echo"),
                 tool_use_id: "call-extension".to_string(),
+                parent_tool_use_id: None,
                 tool_input: json!({ "message": "hello" }),
                 tool_response: json!({ "ok": true }),
             })

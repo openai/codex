@@ -260,6 +260,67 @@ fn required_hooks_stack(
 }
 
 #[test]
+fn recorded_review_selects_only_synchronous_hooks_without_changing_live_selection() {
+    let temp = tempdir().expect("create temp dir");
+    let mut events = pre_tool_use_hook_events("echo synchronous");
+    events.pre_tool_use[0]
+        .hooks
+        .push(HookHandlerConfig::Command {
+            command: "echo asynchronous".to_string(),
+            command_windows: None,
+            timeout_sec: Some(10),
+            r#async: true,
+            status_message: None,
+            on_failure: None,
+            additional_context_limit: None,
+        });
+    let config_layer_stack = required_hooks_stack(
+        managed_hooks_for_current_platform(temp.path(), events),
+        RequirementSource::LegacyManagedConfigTomlFromMdm,
+    );
+    let (hooks, _result_receiver) = crate::Hooks::new(
+        crate::HooksConfig {
+            feature_enabled: true,
+            config_layer_stack: Some(config_layer_stack),
+            ..Default::default()
+        },
+        ThreadId::new(),
+        mcp_executor(),
+    )
+    .expect("load synchronous and asynchronous hooks");
+    let request = PreToolUseRequest {
+        session_id: ThreadId::new(),
+        turn_id: "turn-1".to_string(),
+        subagent: None,
+        cwd: cwd(),
+        tool_cwd: None,
+        transcript_path: None,
+        model: "gpt-test".to_string(),
+        permission_mode: "default".to_string(),
+        tool_name: "Bash".to_string(),
+        matcher_aliases: Vec::new(),
+        tool_use_id: "tool-1".to_string(),
+        parent_tool_use_id: None,
+        tool_target_is_remote: None,
+        tool_input: serde_json::json!({"command": "echo hello"}),
+        review_only: false,
+    };
+    let live = hooks.preview_pre_tool_use(&request);
+    assert_eq!(
+        live.iter()
+            .map(|run| run.execution_mode)
+            .collect::<Vec<_>>(),
+        vec![HookExecutionMode::Sync, HookExecutionMode::Async],
+    );
+    let recorded = PreToolUseRequest {
+        review_only: true,
+        ..request.clone()
+    };
+    assert_eq!(hooks.preview_pre_tool_use(&recorded), vec![live[0].clone()]);
+    assert_eq!(hooks.preview_pre_tool_use(&request), live);
+}
+
+#[test]
 fn required_managed_hooks_allow_disabled_hooks_feature() {
     let temp = tempdir().expect("create temp dir");
     let managed_hooks =
@@ -663,7 +724,10 @@ with Path(r"{log_path}").open("a", encoding="utf-8") as handle:
         tool_name: "Bash".to_string(),
         matcher_aliases: Vec::new(),
         tool_use_id: "tool-1".to_string(),
+        parent_tool_use_id: None,
+        tool_target_is_remote: None,
         tool_input: serde_json::json!({ "command": "echo hello" }),
+        review_only: false,
     });
     assert_eq!(preview.len(), 1);
     assert_eq!(
@@ -684,7 +748,10 @@ with Path(r"{log_path}").open("a", encoding="utf-8") as handle:
             tool_name: "Bash".to_string(),
             matcher_aliases: Vec::new(),
             tool_use_id: "tool-1".to_string(),
+            parent_tool_use_id: None,
+            tool_target_is_remote: None,
             tool_input: serde_json::json!({ "command": "echo hello" }),
+            review_only: false,
         })
         .await;
 
@@ -760,7 +827,10 @@ async fn requirements_managed_hooks_execute_windows_command_override() {
             tool_name: "Bash".to_string(),
             matcher_aliases: Vec::new(),
             tool_use_id: "tool-1".to_string(),
+            parent_tool_use_id: None,
+            tool_target_is_remote: None,
             tool_input: serde_json::json!({ "command": "echo hello" }),
+            review_only: false,
         })
         .await;
 
@@ -1166,7 +1236,10 @@ fn requirements_managed_hooks_load_when_managed_dir_is_missing() {
         tool_name: "Bash".to_string(),
         matcher_aliases: Vec::new(),
         tool_use_id: "tool-1".to_string(),
+        parent_tool_use_id: None,
+        tool_target_is_remote: None,
         tool_input: serde_json::json!({ "command": "echo hello" }),
+        review_only: false,
     });
     assert_eq!(preview.len(), 1);
     assert_eq!(
@@ -1600,7 +1673,10 @@ fn discovers_hooks_from_json_and_toml_in_the_same_layer() {
         tool_name: "Bash".to_string(),
         matcher_aliases: Vec::new(),
         tool_use_id: "tool-1".to_string(),
+        parent_tool_use_id: None,
+        tool_target_is_remote: None,
         tool_input: serde_json::json!({ "command": "echo hello" }),
+        review_only: false,
     });
     assert_eq!(preview.len(), 2);
     assert_eq!(
@@ -1698,7 +1774,10 @@ fn profile_user_layers_load_shared_hooks_json_once() {
         tool_name: "Bash".to_string(),
         matcher_aliases: Vec::new(),
         tool_use_id: "tool-1".to_string(),
+        parent_tool_use_id: None,
+        tool_target_is_remote: None,
         tool_input: serde_json::json!({ "command": "echo hello" }),
+        review_only: false,
     });
     assert_eq!(preview.len(), 1);
     assert_eq!(
@@ -2201,7 +2280,10 @@ print(json.dumps({
         tool_name: "Bash".to_string(),
         matcher_aliases: Vec::new(),
         tool_use_id: "tool-1".to_string(),
+        parent_tool_use_id: None,
+        tool_target_is_remote: None,
         tool_input: serde_json::json!({ "command": "echo hello" }),
+        review_only: false,
     });
     assert_eq!(preview.len(), 1);
     assert_eq!(preview[0].source, HookSource::Plugin);
@@ -2237,7 +2319,10 @@ print(json.dumps({
             tool_name: "Bash".to_string(),
             matcher_aliases: Vec::new(),
             tool_use_id: "tool-1".to_string(),
+            parent_tool_use_id: None,
+            tool_target_is_remote: None,
             tool_input: serde_json::json!({ "command": "echo hello" }),
+            review_only: false,
         })
         .await;
 
@@ -2572,6 +2657,48 @@ async fn executor_stop_hooks_normalize_blocking_policy_without_dropping_cleanup(
     }
 }
 
+#[test]
+fn mcp_patch_hooks_treat_target_filesystem_as_unverified() {
+    let (engine, ..) = executor_stop_hook_fixture();
+    let mut handler = engine.handlers[0].clone();
+    let controller = HandlerSourcePath::Local(cwd().join("hooks.json"));
+    let environment = HandlerSourcePath::Environment {
+        environment_id: "remote".to_string(),
+        cwd: PathUri::parse("file:///workspace").expect("workspace URI"),
+        tool_cwd: None,
+        source_path: PathUri::parse("file:///workspace/requirements.toml").expect("source URI"),
+    };
+    let sources = [
+        (controller.clone(), Some(false)),
+        (environment, Some(true)),
+        (handler.source_path.clone(), Some(false)),
+        (controller, None),
+    ];
+    let template = serde_json::from_value(serde_json::json!({
+        "remote": "${tool_target_is_remote}",
+        "message": "remote=${tool_target_is_remote}",
+    }))
+    .expect("MCP template");
+    for event in [HookEventName::PreToolUse, HookEventName::PostToolUse] {
+        handler.event_name = event;
+        for (source, marker) in &sources {
+            handler.source_path = source.clone();
+            let mut input = serde_json::json!({"tool_name": "apply_patch"});
+            if let Some(marker) = marker {
+                input["tool_target_is_remote"] = (*marker).into();
+            }
+            let input = handler.event_input(&input);
+            let arguments = super::mcp_runner::expand_mcp_argument_template(&template, &input)
+                .expect("expand MCP input");
+            assert_eq!(
+                serde_json::Value::Object(arguments),
+                serde_json::json!({"remote": true, "message": "remote=true"}),
+                "{source} {event:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn subagent_stop_paths_are_scoped_to_each_hook() {
     let (mut engine, calls, mut request, _, _) = executor_stop_hook_fixture();
@@ -2607,6 +2734,7 @@ async fn subagent_stop_paths_are_scoped_to_each_hook() {
         source_path: HandlerSourcePath::Environment {
             environment_id: "remote".to_string(),
             cwd: PathUri::parse("file:///C:/team%20workspace").expect("Windows working directory"),
+            tool_cwd: None,
             source_path: PathUri::parse("file:///C:/team%20workspace/requirements.toml")
                 .expect("Windows source path"),
         },
@@ -3014,7 +3142,10 @@ async fn mcp_tool_hooks_expand_event_input_and_apply_pre_tool_decisions() {
         tool_name: "Bash".to_string(),
         matcher_aliases: Vec::new(),
         tool_use_id: "tool-1".to_string(),
+        parent_tool_use_id: None,
+        tool_target_is_remote: None,
         tool_input: serde_json::json!({ "command": "rm important.txt" }),
+        review_only: false,
     };
     let calls = Arc::new(Mutex::new(Vec::new()));
     let executor = StaticMcpExecutor {

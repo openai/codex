@@ -98,6 +98,7 @@ impl CoreToolRuntime for ReadinessTestHandler {
 enum LifecycleTestResult {
     Ok { success: bool },
     Err,
+    ErrAfterSideEffect { path: std::path::PathBuf },
 }
 
 struct LifecycleTestHandler {
@@ -119,13 +120,14 @@ impl ToolExecutor<ToolInvocation> for LifecycleTestHandler {
             invocation.tool_name,
             self.tool_name.clone().with_default_namespace()
         );
-        Box::pin(self.handle_call())
+        Box::pin(self.handle_call(invocation.cancellation_token))
     }
 }
 
 impl LifecycleTestHandler {
     async fn handle_call(
         &self,
+        cancellation_token: tokio_util::sync::CancellationToken,
     ) -> Result<Box<dyn crate::tools::context::ToolOutput>, FunctionCallError> {
         match self.result.clone() {
             LifecycleTestResult::Ok { success } => Ok(Box::new(
@@ -138,6 +140,14 @@ impl LifecycleTestHandler {
             LifecycleTestResult::Err => Err(FunctionCallError::RespondToModel(
                 "handler failed".to_string(),
             )),
+            LifecycleTestResult::ErrAfterSideEffect { path } => {
+                std::fs::write(path, "partially executed\n")
+                    .expect("write partial execution marker");
+                cancellation_token.cancel();
+                Err(FunctionCallError::RespondToModel(
+                    "handler failed after writing".to_string(),
+                ))
+            }
         }
     }
 }
@@ -509,6 +519,7 @@ async fn function_tools_expose_default_hook_payloads_and_rewrites() -> anyhow::R
             tool_cwd: None,
             tool_name: HookToolName::new("functions.echo"),
             tool_use_id: "call-1".to_string(),
+            parent_tool_use_id: None,
             tool_input: serde_json::json!({ "message": "hello" }),
             tool_response: serde_json::json!("echoed"),
         })
@@ -744,7 +755,12 @@ async fn hook_updates_use_validated_payload_bytes_for_freshness() -> anyhow::Res
         let step = Arc::make_mut(&mut invocation.step_context);
         step.hook_rewrote_input = hook_rewrote_input;
         step.guardian_probe = Some(true);
-        let result = apply_pre_tool_use(handler.as_ref(), &mut invocation).await;
+        let result = apply_pre_tool_use(
+            handler.as_ref(),
+            &mut invocation,
+            crate::hook_runtime::PreToolUseContextPolicy::Publish,
+        )
+        .await;
         assert_eq!(executor.calls.load(Ordering::Relaxed), 1, "{case}");
         if let Some(expected) = expected {
             assert!(
@@ -1088,6 +1104,15 @@ async fn dispatch_uses_canonical_tool_names_for_lifecycle_contributors() -> anyh
         tool_name: failing_tool.clone(),
         result: LifecycleTestResult::Err,
     }) as Arc<dyn CoreToolRuntime>;
+    let partial_directory = tempfile::tempdir()?;
+    let partial_path = partial_directory.path().join("partial.txt");
+    let partial_tool = codex_tools::ToolName::plain("partially_executed_tool");
+    let partial_handler = Arc::new(LifecycleTestHandler {
+        tool_name: partial_tool.clone(),
+        result: LifecycleTestResult::ErrAfterSideEffect {
+            path: partial_path.clone(),
+        },
+    }) as Arc<dyn CoreToolRuntime>;
     let reviewed_tool = codex_tools::ToolName::namespaced("extensions", "reviewed_tool");
     let reviewed_handler = Arc::new(LifecycleTestHandler {
         tool_name: reviewed_tool.clone(),
@@ -1095,7 +1120,7 @@ async fn dispatch_uses_canonical_tool_names_for_lifecycle_contributors() -> anyh
     });
     builder.approval_review_contributor(reviewed_handler.clone());
     session.services.extensions = Arc::new(builder.build());
-    let mut registry = ToolRegistry::from_tools([ok_handler, failing_handler]);
+    let mut registry = ToolRegistry::from_tools([ok_handler, failing_handler, partial_handler]);
     registry.register_trusted_with_native_review(
         reviewed_handler,
         super::ToolExposure::Direct,
@@ -1131,6 +1156,27 @@ async fn dispatch_uses_canonical_tool_names_for_lifecycle_contributors() -> anyh
         Err(err) => err,
     };
     assert_eq!(err.to_string(), "handler failed");
+    let partial = registry
+        .dispatch_any_with_state(
+            test_invocation(
+                Arc::clone(&session),
+                Arc::clone(&turn),
+                "partial-call",
+                partial_tool.clone().with_default_namespace(),
+            ),
+            /*call_state*/ None,
+        )
+        .await;
+    assert_eq!(
+        partial.err(),
+        Some(FunctionCallError::RespondToModel(
+            "handler failed after writing".to_string(),
+        )),
+    );
+    assert_eq!(
+        std::fs::read_to_string(partial_path)?,
+        "partially executed\n"
+    );
     let denied = registry
         .dispatch_any_with_state(
             test_invocation(session, turn, "reviewed-call", reviewed_tool.clone()),
@@ -1161,6 +1207,18 @@ async fn dispatch_uses_canonical_tool_names_for_lifecycle_contributors() -> anyh
         RecordedToolLifecycle::Finish {
             call_id: "failing-call".to_string(),
             tool_name: failing_tool,
+            outcome: codex_extension_api::ToolCallOutcome::Failed {
+                handler_executed: true,
+            },
+        },
+        RecordedToolLifecycle::Start {
+            call_id: "partial-call".to_string(),
+            tool_name: partial_tool.clone().with_default_namespace(),
+            root_turn_id: Some("root-turn".to_string()),
+        },
+        RecordedToolLifecycle::Finish {
+            call_id: "partial-call".to_string(),
+            tool_name: partial_tool.with_default_namespace(),
             outcome: codex_extension_api::ToolCallOutcome::Failed {
                 handler_executed: true,
             },
@@ -1207,4 +1265,262 @@ fn test_invocation(
             arguments: "{}".to_string(),
         },
     }
+}
+
+struct CancelledPatchHook {
+    started: tokio::sync::Notify,
+    stopped: tokio_util::sync::CancellationToken,
+    calls: std::sync::Mutex<Vec<codex_hooks::HookMcpCall>>,
+    finishes: tokio::sync::mpsc::UnboundedSender<(String, ToolCallOutcome)>,
+    cancel_on_allow: Option<tokio_util::sync::CancellationToken>,
+}
+
+impl codex_hooks::HookMcpExecutor for CancelledPatchHook {
+    fn execute(
+        &self,
+        call: codex_hooks::HookMcpCall,
+    ) -> BoxFuture<'_, anyhow::Result<codex_hooks::HookMcpOutput>> {
+        Box::pin(async move {
+            self.calls.lock().expect("hook calls").push(call);
+            let _stopped = self.stopped.clone().drop_guard();
+            self.started.notify_one();
+            if let Some(token) = &self.cancel_on_allow {
+                // Make the allow reply ready in the same poll that cancels the write.
+                token.cancel();
+                return Ok(codex_hooks::HookMcpOutput {
+                    result: codex_protocol::mcp::CallToolResult {
+                        content: Vec::new(),
+                        structured_content: None,
+                        meta: None,
+                        is_error: None,
+                    },
+                    source_tool_namespace: None,
+                });
+            }
+            std::future::pending().await
+        })
+    }
+}
+
+impl codex_extension_api::ToolLifecycleContributor for CancelledPatchHook {
+    fn on_tool_finish<'a>(
+        &'a self,
+        input: codex_extension_api::ToolFinishInput<'a>,
+    ) -> codex_extension_api::ToolLifecycleFuture<'a> {
+        Box::pin(async move {
+            self.finishes
+                .send((input.call_id.to_string(), input.outcome))
+                .expect("record tool finish");
+        })
+    }
+}
+
+enum PatchCancellationOrder {
+    HandlerFirst,
+    WatcherFirst,
+}
+
+enum PatchCancellationPoint {
+    DuringPreHook,
+    OnAllow,
+    DuringPostHook,
+}
+
+#[test_case::test_case(PatchCancellationPoint::DuringPreHook, PatchCancellationOrder::HandlerFirst; "pre_hook_handler_first")]
+#[test_case::test_case(PatchCancellationPoint::DuringPreHook, PatchCancellationOrder::WatcherFirst; "pre_hook_watcher_first")]
+#[test_case::test_case(PatchCancellationPoint::OnAllow, PatchCancellationOrder::HandlerFirst; "on_allow_before_write")]
+#[test_case::test_case(PatchCancellationPoint::DuringPostHook, PatchCancellationOrder::HandlerFirst; "post_hook_handler_first")]
+#[test_case::test_case(PatchCancellationPoint::DuringPostHook, PatchCancellationOrder::WatcherFirst; "post_hook_watcher_first")]
+#[tokio::test(flavor = "current_thread")]
+async fn intercepted_patch_hook_cancellation_reports_execution_outcome(
+    point: PatchCancellationPoint,
+    order: PatchCancellationOrder,
+) -> anyhow::Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let target = workspace.path().join("cancelled-patch.txt");
+    std::fs::write(&target, "before\n")?;
+    let patch = "*** Begin Patch\n*** Update File: cancelled-patch.txt\n@@\n-before\n+after\n*** Add File: unexpected.txt\n+unexpected\n*** End Patch";
+    let hook = serde_json::json!({
+        "matcher": "^apply_patch$",
+        "hooks": [{
+            "type": "mcp_tool",
+            "server": "test-hook",
+            "tool": "wait",
+            "input": {
+                "command": "${tool_input.command}",
+            },
+        }],
+    });
+    let post_hook = matches!(point, PatchCancellationPoint::DuringPostHook);
+    let pre_hooks = if post_hook {
+        vec![]
+    } else {
+        vec![hook.clone()]
+    };
+    std::fs::write(
+        workspace.path().join("hooks.json"),
+        serde_json::json!({"hooks": {
+            "PreToolUse": pre_hooks,
+            "PostToolUse": [hook],
+        }})
+        .to_string(),
+    )?;
+    let config_stack = codex_config::ConfigLayerStack::new(
+        vec![codex_config::ConfigLayerEntry::new(
+            codex_config::ConfigLayerSource::User {
+                file: codex_utils_absolute_path::AbsolutePathBuf::try_from(
+                    workspace.path().join("config.toml"),
+                )?,
+                profile: None,
+            },
+            codex_config::TomlValue::Table(Default::default()),
+        )],
+        Default::default(),
+        Default::default(),
+    )?;
+    let token = tokio_util::sync::CancellationToken::new();
+    let (finish_tx, mut finish_rx) = tokio::sync::mpsc::unbounded_channel();
+    let recorder = Arc::new(CancelledPatchHook {
+        started: tokio::sync::Notify::new(),
+        stopped: tokio_util::sync::CancellationToken::new(),
+        calls: std::sync::Mutex::new(Vec::new()),
+        finishes: finish_tx,
+        cancel_on_allow: matches!(point, PatchCancellationPoint::OnAllow).then(|| token.clone()),
+    });
+    let (mut session, mut turn) = crate::session::tests::make_session_and_context().await;
+    let crate::environment_selection::TurnEnvironmentState::Ready(environment) =
+        &mut turn.initial_environments.environments[0]
+    else {
+        panic!("primary environment should be ready");
+    };
+    environment.config_mut().permission_profile = crate::config::PermissionProfileSnapshot::legacy(
+        codex_protocol::models::PermissionProfile::Disabled,
+    );
+    let (hooks, _hook_results) = codex_hooks::Hooks::new(
+        codex_hooks::HooksConfig {
+            feature_enabled: true,
+            bypass_hook_trust: true,
+            config_layer_stack: Some(config_stack),
+            ..Default::default()
+        },
+        session.thread_id,
+        recorder.clone(),
+    )?;
+    session.services.hooks.store(Arc::new(hooks));
+    let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
+    extensions.tool_lifecycle_contributor(recorder.clone());
+    session.services.extensions = Arc::new(extensions.build());
+    let session = Arc::new(session);
+    let turn = Arc::new(turn);
+    let handler = Arc::new(crate::tools::handlers::ExecCommandHandler::default());
+    let router = Arc::new(crate::tools::router::ToolRouter::from_parts(
+        ToolRegistry::with_handler_for_test(handler),
+        Vec::new(),
+        codex_protocol::openai_models::ToolMode::Direct,
+        BTreeMap::new(),
+        /*exec_definitions*/ None,
+        /*tool_namespaces_info*/ None,
+        &[],
+    ));
+    let step = StepContext::for_test(turn).with_tool_router_for_test(router);
+    let tracker = Arc::new(tokio::sync::Mutex::new(
+        crate::turn_diff_tracker::TurnDiffTracker::new(),
+    ));
+    let runtime = crate::tools::parallel::ToolCallRuntime::new(
+        Arc::clone(&session),
+        Arc::clone(&step),
+        tracker,
+    );
+    let state = Arc::new(ToolCallState::default());
+    let call_id = "cancelled-patch";
+    // The current-thread runtime lets completion polling select the cancellation ordering.
+    let completion = runtime.handle_tool_call_with_source(
+        step,
+        crate::tools::router::ToolCall {
+            tool_name: codex_tools::ToolName::plain("exec_command"),
+            call_id: call_id.into(),
+            payload: ToolPayload::Function {
+                arguments: serde_json::json!({
+                    "cmd": format!("apply_patch <<'PATCH'\n{patch}\nPATCH"),
+                    "workdir": workspace.path(),
+                    "login": false,
+                })
+                .to_string(),
+            },
+            encrypted_function_args: None,
+            native_call: None,
+        },
+        ToolCallSource::Direct,
+        token.clone(),
+        Arc::clone(&state),
+    );
+    let deadline = Duration::from_secs(30);
+    tokio::time::timeout(deadline, recorder.started.notified()).await?;
+    assert_eq!(
+        recorder.calls.lock().expect("hook calls")[0].input,
+        serde_json::json!({"command": patch})
+            .as_object()
+            .expect("hook input")
+            .clone(),
+    );
+    let expected = if post_hook {
+        ToolCallOutcome::Completed { success: true }
+    } else {
+        ToolCallOutcome::Aborted
+    };
+    if post_hook {
+        assert_eq!(std::fs::read_to_string(&target)?, "after\n");
+        assert_eq!(state.terminal_outcome.get(), Some(&expected));
+        assert_eq!(finish_rx.len(), 1, "write reported before post-hook");
+    }
+    if !matches!(point, PatchCancellationPoint::OnAllow) {
+        token.cancel();
+    }
+    let mut outcome = None;
+    if matches!(order, PatchCancellationOrder::HandlerFirst) {
+        if post_hook {
+            tokio::time::timeout(deadline, recorder.stopped.cancelled()).await?;
+        } else {
+            let finish = tokio::time::timeout(deadline, finish_rx.recv()).await;
+            assert_eq!(std::fs::read_to_string(&target)?, "before\n");
+            outcome = finish?;
+        }
+    }
+    let result = tokio::time::timeout(deadline, completion).await??;
+    assert!(recorder.stopped.is_cancelled());
+    assert_eq!(
+        outcome.or_else(|| finish_rx.try_recv().ok()),
+        Some((call_id.to_string(), expected)),
+    );
+    assert!(result.result.was_aborted());
+    assert!(result.post_tool_use_payload.is_none());
+    let message = result.result.log_output();
+    assert!(message.starts_with("Wall time: "));
+    assert!(message.ends_with(" seconds\naborted by user"));
+    assert_eq!(
+        result.result.to_response_item(call_id, &result.payload),
+        codex_protocol::models::ResponseInputItem::FunctionCallOutput {
+            call_id: call_id.to_string(),
+            output: codex_protocol::models::FunctionCallOutputPayload {
+                body: codex_protocol::models::FunctionCallOutputBody::Text(message),
+                success: None,
+            },
+        },
+    );
+    assert_eq!(state.terminal_outcome.get(), Some(&expected));
+    assert!(
+        finish_rx.try_recv().is_err(),
+        "only one terminal lifecycle event"
+    );
+    assert_eq!(recorder.calls.lock().expect("hook calls").len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(&target)?,
+        if post_hook { "after\n" } else { "before\n" }
+    );
+    assert_eq!(
+        workspace.path().join("unexpected.txt").try_exists()?,
+        post_hook
+    );
+    tokio::time::timeout(deadline, session.hooks().shutdown()).await?;
+    Ok(())
 }

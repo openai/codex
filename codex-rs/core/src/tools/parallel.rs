@@ -532,13 +532,7 @@ impl ToolCallRuntime {
             ToolAbort::BeforeDispatch => AbortedToolOutput {
                 message: "aborted before dispatch".to_string(),
             },
-            ToolAbort::User(secs)
-                if call.tool_name.is_default_namespace()
-                    && call.tool_name.name == "exec_command" =>
-            {
-                AbortedToolOutput::exec_command(secs)
-            }
-            ToolAbort::User(secs) => AbortedToolOutput::user(secs),
+            ToolAbort::User(secs) => AbortedToolOutput::by_user(&call.tool_name, secs),
         };
         AnyToolResult {
             call_id: call.call_id.clone(),

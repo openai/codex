@@ -384,6 +384,8 @@ impl ToolExecutor for ReadTool {
                 .inspect_err(|error| {
                     outcome = match error {
                         FunctionCallError::RespondToModel(_) => "response_budget",
+                        FunctionCallError::FailedBeforeExecution(_) => "internal_error",
+                        FunctionCallError::Blocked(_) => "blocked",
                         FunctionCallError::Fatal(_) => "internal_error",
                     };
                 })?;

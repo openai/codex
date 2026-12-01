@@ -106,6 +106,10 @@ const PERMISSION_REQUEST_ALLOW_REASON: &str = "should not be used for allow";
 #[path = "hooks_cwd_tests.rs"]
 mod cwd_tests;
 
+#[cfg(test)]
+#[path = "hooks_intercepted_patch_tests.rs"]
+mod intercepted_patch_tests;
+
 #[tokio::test]
 async fn managed_hook_discovery_failure_rejects_session_startup_when_hooks_enabled() -> Result<()> {
     let server = start_mock_server().await;
@@ -6006,6 +6010,8 @@ async fn post_tool_use_blocks_when_exec_session_completes_via_write_stdin() -> R
     assert_eq!(post_hook_inputs[0]["hook_event_name"], "PostToolUse");
     assert_eq!(post_hook_inputs[0]["tool_name"], "Bash");
     assert_eq!(post_hook_inputs[0]["tool_use_id"], start_call_id);
+    assert_eq!(post_hook_inputs[0].get("parent_tool_use_id"), None);
+    assert_eq!(post_hook_inputs[0].get("workspace_cwd"), None);
     assert_eq!(post_hook_inputs[0]["tool_input"]["command"], command);
     assert!(
         post_hook_inputs[0]["tool_response"]
