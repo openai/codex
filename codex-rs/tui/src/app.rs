@@ -496,8 +496,11 @@ impl AutoReviewMode {
 /// perceived typing speed for non-backlogged output.
 const COMMIT_ANIMATION_TICK: Duration = tui::TARGET_FRAME_INTERVAL;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct AppExitInfo {
+    /// Keep Windows console Ctrl+C handled until the exit summary is printed.
+    #[cfg(windows)]
+    pub shutdown_ctrl_c: Option<Arc<tokio::signal::windows::CtrlC>>,
     pub token_usage: TokenUsage,
     pub thread_id: Option<ThreadId>,
     pub resume_hint: Option<ResumableThread>,
@@ -510,13 +513,8 @@ pub struct AppExitInfo {
 impl AppExitInfo {
     pub fn fatal(message: impl Into<String>) -> Self {
         Self {
-            token_usage: TokenUsage::default(),
-            thread_id: None,
-            resume_hint: None,
-            archive_warnings: Vec::new(),
-            disconnect_info: None,
-            update_action: None,
             exit_reason: ExitReason::Fatal(message.into()),
+            ..Default::default()
         }
     }
 }
@@ -536,8 +534,9 @@ pub(crate) enum AppRunControl {
     Exit(ExitReason),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub enum ExitReason {
+    #[default]
     UserRequested,
     TurnInterrupted,
     Fatal(String),

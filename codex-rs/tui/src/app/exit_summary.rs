@@ -86,14 +86,27 @@ impl App {
                 self.chat_widget.rollout_path().as_deref(),
             ),
             disconnect_info,
-            archive_warnings: Vec::new(),
             update_action: self.pending_update_action,
             exit_reason,
+            ..Default::default()
         }
     }
 }
 
 impl AppExitInfo {
+    #[expect(
+        clippy::print_stdout,
+        reason = "The terminal is restored before the CLI prints the exit summary."
+    )]
+    pub fn print_exit_messages(self) {
+        // Formatting consumes self. Keep the listener alive through the last write.
+        #[cfg(windows)]
+        let _shutdown_ctrl_c = self.shutdown_ctrl_c.clone();
+        for line in self.format_exit_messages(crate::stdout_supports_color()) {
+            println!("{line}");
+        }
+    }
+
     /// Format the terminal summary for both the CLI and standalone TUI binaries.
     pub fn format_exit_messages(self, color_enabled: bool) -> Vec<String> {
         let color_command = |command: String| {

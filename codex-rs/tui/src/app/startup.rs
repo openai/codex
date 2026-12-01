@@ -2096,6 +2096,15 @@ See the Codex keymap documentation for supported actions and examples."
         };
         let mut info = app.exit_info(exit_reason);
         info.archive_warnings = archive_warnings;
+        // Once raw mode is disabled, a second Ctrl+C becomes a console event.
+        // Subscribe before that handoff and keep the listener through the final write.
+        #[cfg(windows)]
+        if info.update_action.is_none() {
+            info.shutdown_ctrl_c = tokio::signal::windows::ctrl_c()
+                .inspect_err(|err| tracing::warn!("failed to handle Ctrl+C during exit: {err}"))
+                .ok()
+                .map(Arc::new);
+        }
         Ok(info)
     }
 }

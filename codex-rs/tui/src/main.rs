@@ -45,10 +45,7 @@ fn main() -> anyhow::Result<()> {
             ExitReason::UserRequested | ExitReason::TurnInterrupted => false,
         };
 
-        let color_enabled = codex_tui::stdout_supports_color();
-        for line in exit_info.format_exit_messages(color_enabled) {
-            println!("{line}");
-        }
+        exit_info.print_exit_messages();
         if is_fatal {
             std::io::stdout().flush()?;
             std::process::exit(1);

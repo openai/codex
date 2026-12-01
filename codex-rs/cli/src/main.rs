@@ -782,10 +782,7 @@ fn handle_app_exit(
             eprintln!("{warning}");
         }
     } else {
-        let color_enabled = codex_tui::stdout_supports_color();
-        for line in exit_info.format_exit_messages(color_enabled) {
-            println!("{line}");
-        }
+        exit_info.print_exit_messages();
     }
     if is_fatal {
         std::io::stdout().flush()?;
@@ -3842,24 +3839,13 @@ enabled = true
                 thread_id,
                 thread_name: thread_name.map(str::to_string),
             }),
-            archive_warnings: Vec::new(),
-            disconnect_info: None,
-            update_action: None,
-            exit_reason: ExitReason::UserRequested,
+            ..Default::default()
         }
     }
 
     #[test]
     fn format_exit_messages_skips_zero_usage() {
-        let exit_info = AppExitInfo {
-            token_usage: TokenUsage::default(),
-            thread_id: None,
-            resume_hint: None,
-            archive_warnings: Vec::new(),
-            disconnect_info: None,
-            update_action: None,
-            exit_reason: ExitReason::UserRequested,
-        };
+        let exit_info = AppExitInfo::default();
         let lines = exit_info.format_exit_messages(/*color_enabled*/ false);
         assert!(lines.is_empty());
     }
@@ -3913,13 +3899,9 @@ enabled = true
     #[test]
     fn format_exit_messages_includes_session_id_for_fatal_exit_without_resume_hint() {
         let exit_info = AppExitInfo {
-            token_usage: TokenUsage::default(),
             thread_id: Some(ThreadId::from_string("123e4567-e89b-12d3-a456-426614174000").unwrap()),
-            resume_hint: None,
-            archive_warnings: Vec::new(),
-            disconnect_info: None,
-            update_action: None,
             exit_reason: ExitReason::Fatal("boom".to_string()),
+            ..Default::default()
         };
         let lines = exit_info.format_exit_messages(/*color_enabled*/ false);
         assert_eq!(

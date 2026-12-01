@@ -1139,15 +1139,9 @@ pub async fn run_main(
         ))
         .await
         {
-            Err(err) if startup_draft::StartupCancelled::matches(&err) => Ok(AppExitInfo {
-                token_usage: TokenUsage::default(),
-                thread_id: None,
-                resume_hint: None,
-                archive_warnings: Vec::new(),
-                disconnect_info: None,
-                update_action: None,
-                exit_reason: ExitReason::UserRequested,
-            }),
+            Err(err) if startup_draft::StartupCancelled::matches(&err) => {
+                Ok(AppExitInfo::default())
+            }
             Err(err) => {
                 restore_terminal_before_fatal_exit();
                 Err(err)
@@ -1232,13 +1226,8 @@ async fn run_ratatui_app(
                     terminal_restore_guard.restore()?;
                     launch_telemetry.record("update_requested");
                     return Ok(AppExitInfo {
-                        token_usage: crate::token_usage::TokenUsage::default(),
-                        thread_id: None,
-                        resume_hint: None,
-                        archive_warnings: Vec::new(),
-                        disconnect_info: None,
                         update_action: Some(action),
-                        exit_reason: ExitReason::UserRequested,
+                        ..Default::default()
                     });
                 }
             }
@@ -1436,15 +1425,7 @@ async fn run_ratatui_app(
         if onboarding_result.should_exit {
             shutdown_startup_session(app_server.take(), &mut terminal_restore_guard).await;
             let _ = tui.terminal.clear();
-            return Ok(AppExitInfo {
-                token_usage: crate::token_usage::TokenUsage::default(),
-                thread_id: None,
-                resume_hint: None,
-                archive_warnings: Vec::new(),
-                disconnect_info: None,
-                update_action: None,
-                exit_reason: ExitReason::UserRequested,
-            });
+            return Ok(AppExitInfo::default());
         }
         #[cfg(target_os = "windows")]
         {
@@ -1576,17 +1557,9 @@ async fn run_ratatui_app(
             terminal_restore_guard.restore_silently();
             session_log::log_session_end();
             let _ = tui.terminal.clear();
-            Ok(AppExitInfo {
-                token_usage: crate::token_usage::TokenUsage::default(),
-                thread_id: None,
-                resume_hint: None,
-                archive_warnings: Vec::new(),
-                disconnect_info: None,
-                update_action: None,
-                exit_reason: ExitReason::Fatal(format!(
-                    "No saved session found with ID {id_str}. Run `codex {action}` without an ID to choose from existing sessions."
-                )),
-            })
+            Ok(AppExitInfo::fatal(format!(
+                "No saved session found with ID {id_str}. Run `codex {action}` without an ID to choose from existing sessions."
+            )))
         };
 
     crate::markdown_render::preferences::init(local_settings.tui.rendering);
@@ -1693,15 +1666,7 @@ async fn run_ratatui_app(
                 resume_picker::SessionSelection::Exit => {
                     terminal_restore_guard.restore_silently();
                     session_log::log_session_end();
-                    return Ok(AppExitInfo {
-                        token_usage: crate::token_usage::TokenUsage::default(),
-                        thread_id: None,
-                        resume_hint: None,
-                        archive_warnings: Vec::new(),
-                        disconnect_info: None,
-                        update_action: None,
-                        exit_reason: ExitReason::UserRequested,
-                    });
+                    return Ok(AppExitInfo::default());
                 }
                 other => other,
             }
@@ -1798,15 +1763,7 @@ async fn run_ratatui_app(
             resume_picker::SessionSelection::Exit => {
                 terminal_restore_guard.restore_silently();
                 session_log::log_session_end();
-                return Ok(AppExitInfo {
-                    token_usage: crate::token_usage::TokenUsage::default(),
-                    thread_id: None,
-                    resume_hint: None,
-                    archive_warnings: Vec::new(),
-                    disconnect_info: None,
-                    update_action: None,
-                    exit_reason: ExitReason::UserRequested,
-                });
+                return Ok(AppExitInfo::default());
             }
             other => other,
         }
@@ -1851,15 +1808,7 @@ async fn run_ratatui_app(
         Ok(ResolveCwdOutcome::Exit) => {
             terminal_restore_guard.restore_silently();
             session_log::log_session_end();
-            return Ok(AppExitInfo {
-                token_usage: crate::token_usage::TokenUsage::default(),
-                thread_id: None,
-                resume_hint: None,
-                archive_warnings: Vec::new(),
-                disconnect_info: None,
-                update_action: None,
-                exit_reason: ExitReason::UserRequested,
-            });
+            return Ok(AppExitInfo::default());
         }
         Err(err) => {
             terminal_restore_guard.restore_silently();

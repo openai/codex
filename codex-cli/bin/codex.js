@@ -261,6 +261,11 @@ child.on("error", (err) => {
 // Keep forwarding signals until the child exits so a second signal can
 // interrupt a graceful shutdown.
 const forwardSignal = (signal) => {
+  // Windows sends console Ctrl+C to the child too. child.kill("SIGINT")
+  // would force-terminate it even if it handles the console event.
+  if (process.platform === "win32" && signal === "SIGINT") {
+    return;
+  }
   try {
     child.kill(signal);
   } catch {
