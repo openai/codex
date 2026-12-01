@@ -54,6 +54,7 @@ use ratatui::prelude::Widget;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
 use ratatui::text::Span;
+use ratatui::text::Text;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::Wrap;
 use unicode_width::UnicodeWidthStr;
@@ -1002,8 +1003,16 @@ impl ChatWidget {
             });
         }
         if let Some(description) = plugin_detail_description(plugin) {
+            // Blank lines must not grow the popup header.
+            let description = Text::from(
+                description
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
+                    .map(|line| Line::from(line.to_string()))
+                    .collect::<Vec<_>>(),
+            );
             header.push(
-                ratatui::widgets::Paragraph::new(Line::from(description.dim()))
+                ratatui::widgets::Paragraph::new(description.dim())
                     .wrap(ratatui::widgets::Wrap { trim: false }),
             );
         }

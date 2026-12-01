@@ -1,0 +1,21 @@
+---
+source: tui/src/chatwidget/tests/popups_and_settings.rs
+expression: strip_osc8_for_snapshot(&popup)
+---
+  Plugins
+  Paragraphs · Installed by admin · ChatGPT Marketplace
+  Work from your conversation.
+  Find and summarize Jira issues with full context.
+  Supporting both read and write actions.
+
+
+› 1. Back to plugins     Return to the plugin list
+     Installed by admin  This plugin is installed by your workspace admin
+     Source              Local
+     Auth                Auth on install
+     Skills              No plugin skills
+     Hooks               No plugin hooks
+     Apps                No plugin apps
+     MCP Servers         No plugin MCP servers
+
+  esc close
