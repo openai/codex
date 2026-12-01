@@ -536,17 +536,9 @@ impl ThreadParamsMode {
     }
 
     fn workspace_roots_from_config(self, config: &Config) -> Option<Vec<LegacyAppPathString>> {
-        self.local_workspace_roots(&config.workspace_roots)
-            .map(LegacyAppPathString::from_abs_paths)
-    }
-
-    pub(crate) fn local_workspace_roots(
-        self,
-        roots: &[AbsolutePathBuf],
-    ) -> Option<&[AbsolutePathBuf]> {
         // A remote server owns its workspace roots. A client config can only hold local paths.
         match self {
-            Self::Embedded => Some(roots),
+            Self::Embedded => Some(LegacyAppPathString::from_abs_paths(&config.workspace_roots)),
             Self::Remote | Self::Cloud => None,
         }
     }
@@ -2110,7 +2102,6 @@ impl AppServerSession {
         approval_policy: Option<AskForApproval>,
         approvals_reviewer: Option<codex_app_server_protocol::ApprovalsReviewer>,
         permissions_override: TurnPermissionsOverride,
-        workspace_roots: &[AbsolutePathBuf],
         model: String,
         effort: Option<codex_protocol::openai_models::ReasoningEffort>,
         summary: Option<codex_protocol::config_types::ReasoningSummary>,
@@ -2132,11 +2123,7 @@ impl AppServerSession {
         if self.thread_params_mode.settings_owner() == ThreadSettingsOwner::Client {
             let (sandbox_policy, permissions) =
                 turn_permissions_overrides(permissions_override, cwd.as_path())?;
-            params.cwd = Some(cwd);
-            params.runtime_workspace_roots = self
-                .thread_params_mode
-                .local_workspace_roots(workspace_roots)
-                .map(<[_]>::to_vec);
+            // Even an unchanged cwd would reset the thread's selected environments.
             params.approval_policy = approval_policy;
             params.approvals_reviewer = approvals_reviewer;
             params.sandbox_policy = sandbox_policy;
@@ -4152,7 +4139,6 @@ mod tests {
             text_elements: Vec::new(),
         }];
         let output_schema = serde_json::json!({"type": "string"});
-        let workspace_roots = vec![test_path_buf("/local/workspace").abs()];
         let (turn, sent_params) = tokio::join!(
             app_server.turn_start(
                 thread_id,
@@ -4165,7 +4151,6 @@ mod tests {
                 TurnPermissionsOverride::ActiveProfile(ActivePermissionProfile::new(
                     "local-permission-profile".to_string(),
                 )),
-                &workspace_roots,
                 "local-model".to_string(),
                 Some(ReasoningEffort::High),
                 Some(ReasoningSummary::Detailed),

@@ -20,7 +20,6 @@ use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::turn_input::CyberAccessProgram;
-use codex_utils_absolute_path::AbsolutePathBuf;
 use color_eyre::eyre::Report;
 
 use crate::app_command::AppCommand;
@@ -37,11 +36,10 @@ use super::UnsupportedLegacyPermissionProfile;
 // Both conventional transports return this before the request reaches its handler.
 const JSONRPC_SERVER_OVERLOADED: i64 = -32001;
 
-pub(crate) struct TurnStartSettings<'a> {
+pub(crate) struct TurnStartSettings {
     pub(crate) approval_policy: Option<AskForApproval>,
     pub(crate) approvals_reviewer: Option<ApprovalsReviewer>,
     pub(crate) permissions: TurnPermissionsOverride,
-    pub(crate) workspace_roots: &'a [AbsolutePathBuf],
 }
 
 pub(crate) enum UserMessageAdmission {
@@ -194,14 +192,14 @@ impl AppServerSession {
         Some(selected)
     }
 
-    pub(crate) async fn submit_user_message<'a>(
+    pub(crate) async fn submit_user_message(
         &mut self,
         thread_id: ThreadId,
         op: &AppCommand,
         intent: CloudSubmissionIntent,
         active_turn: &mut Option<String>,
         preflight: impl FnOnce(&str) -> Result<Option<CyberAccessProgram>, String>,
-        start_settings: impl FnOnce() -> TurnStartSettings<'a>,
+        start_settings: impl FnOnce() -> TurnStartSettings,
     ) -> Result<(UserMessageAdmission, Option<CloudTurnSettings>), UserMessageSubmissionFailure>
     {
         let AppCommand::UserTurn {
@@ -342,7 +340,6 @@ impl AppServerSession {
             settings.approval_policy,
             settings.approvals_reviewer,
             settings.permissions,
-            settings.workspace_roots,
             model.to_string(),
             effort.clone(),
             *summary,

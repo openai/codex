@@ -192,11 +192,7 @@ pub(super) async fn try_submit_user_turn(
     Ok(true)
 }
 
-fn turn_start_settings<'a>(
-    app: &'a App,
-    thread_id: ThreadId,
-    op: &AppCommand,
-) -> TurnStartSettings<'a> {
+fn turn_start_settings(app: &App, thread_id: ThreadId, op: &AppCommand) -> TurnStartSettings {
     let AppCommand::UserTurn {
         approval_policy,
         approvals_reviewer,
@@ -247,6 +243,5 @@ fn turn_start_settings<'a>(
         approval_policy: turn_approval_policy,
         approvals_reviewer: turn_approvals_reviewer,
         permissions: permissions_override,
-        workspace_roots: config.permissions.user_visible_workspace_roots(),
     }
 }

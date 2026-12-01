@@ -139,7 +139,6 @@ stream_max_retries = 0
                     /*approval_policy*/ None,
                     /*approvals_reviewer*/ None,
                     TurnPermissionsOverride::Preserve,
-                    &config.workspace_roots,
                     started.session.model.clone(),
                     /*effort*/ None,
                     Some(
@@ -313,7 +312,6 @@ supports_websockets = true
             /*approval_policy*/ None,
             /*approvals_reviewer*/ None,
             TurnPermissionsOverride::Preserve,
-            &config.workspace_roots,
             started.session.model,
             /*effort*/ None,
             reasoning_summary_from_config(&config),

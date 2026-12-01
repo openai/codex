@@ -617,6 +617,8 @@ requires_openai_auth = false
                 .await?;
             let turn = &recorded_params(&requests, "turn/start")[0];
             assert!(turn["approvalsReviewer"].is_null());
+            assert!(turn["runtimeWorkspaceRoots"].is_null());
+            assert!(turn["cwd"].is_null());
             assert_eq!(
                 turn["approvalPolicy"],
                 serde_json::json!(expected_turn_policy)
@@ -625,6 +627,56 @@ requires_openai_auth = false
         server.shutdown().await?;
         proxy.await??;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn first_prompt_uses_the_workspace_selected_after_startup() -> Result<()> {
+    use codex_app_server_protocol::ThreadSettingsUpdateParams;
+    use codex_app_server_protocol::TurnEnvironmentParams;
+    use core_test_support::responses;
+
+    let (mut app, _events, mut ops) = make_test_app_with_channels().await;
+    let model = responses::start_mock_server().await;
+    let sent = responses::mount_sse_once(&model, responses::sse_completed("ok")).await;
+    app_test_support::MockResponsesConfig::new(&model.uri()).write(&app.config.codex_home)?;
+    app.config = app
+        .rebuild_config_for_cwd(app.config.cwd.to_path_buf())
+        .await?;
+    let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    let started = server.start_thread(&app.config).await?;
+    let thread_id = started.session.thread_id;
+    app.pending_startup_thread_start = true;
+    app.handle_startup_thread_started(&mut server, Ok(started))
+        .await?;
+
+    // Another client changes the environment before the TUI receives the update.
+    let workspace = tempdir()?;
+    let selected = dunce::canonicalize(workspace.path())?;
+    assert!(
+        server
+            .thread_settings_update(ThreadSettingsUpdateParams {
+                thread_id: thread_id.to_string(),
+                environments: Some(vec![TurnEnvironmentParams {
+                    environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
+                    cwd: selected.clone().abs().into(),
+                    runtime_workspace_roots: None,
+                }]),
+                ..Default::default()
+            })
+            .await?
+    );
+    app.chat_widget.insert_str("first prompt");
+    app.chat_widget.handle_key_event(KeyCode::Enter.into());
+    app.submit_thread_op(&mut server, thread_id, next_user_turn_op(&mut ops))
+        .await?;
+    super::super::safety_buffering::wait_for_turn_completed(&mut app, &mut server, thread_id).await;
+    // Match the unique leaf so XML escaping in the temporary directory prefix is irrelevant.
+    let leaf = selected.file_name().unwrap().to_string_lossy();
+    let cwd = format!("{leaf}</cwd>");
+    let input = sent.single_request().message_input_texts("user");
+    assert!(input.iter().any(|message| message.contains(&cwd)));
+    server.shutdown().await?;
     Ok(())
 }
 

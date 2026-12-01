@@ -158,7 +158,6 @@ stream_max_retries = 0
                         /*approval_policy*/ None,
                         /*approvals_reviewer*/ None,
                         TurnPermissionsOverride::Preserve,
-                        /*workspace_roots*/ &[],
                         "gpt-5.2".to_string(),
                         /*effort*/ None,
                         /*summary*/ None,
