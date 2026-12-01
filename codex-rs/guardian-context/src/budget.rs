@@ -228,7 +228,7 @@ impl ElasticBudgetConfig {
 /// capacity is shared between sections up to each maximum, with both priorities eligible.
 /// Preparation must cap text entries once, including framing and omission markers,
 /// before measuring demand. Entries that fit keep their original representation.
-/// Entry caps cannot exceed the existing text-part delivery allowance.
+/// A logical entry can span multiple bounded text parts at delivery.
 /// Exact actions use protected global space. Opaque native payloads and images stay
 /// whole and use section/global space rather than the text entry cap.
 /// Effective section minimums stay fixed and must sum to DEFAULT_MAX_INPUT_TOKENS.
@@ -246,7 +246,7 @@ pub struct ElasticSectionLimits {
 }
 
 impl ElasticSectionLimits {
-    /// Reject empty quotas, oversized entries and minimums that cannot hold one capped entry.
+    /// A section must reserve room for at least one capped entry, which can span text parts.
     pub fn new(
         min_total_section_tokens: usize,
         max_section_entry_tokens: usize,
@@ -256,9 +256,6 @@ impl ElasticSectionLimits {
         }
         if max_section_entry_tokens > min_total_section_tokens {
             return Err(ElasticSectionLimitsError::EntryExceedsMinimum);
-        }
-        if max_section_entry_tokens > crate::composition::MAX_TEXT_PART_ESTIMATED_TOKENS {
-            return Err(ElasticSectionLimitsError::EntryExceedsDeliveryLimit);
         }
         Ok(Self {
             min_total_section_tokens,
@@ -326,7 +323,6 @@ impl<'de> serde::Deserialize<'de> for ElasticSectionLimits {
 pub enum ElasticSectionLimitsError {
     ZeroTokens,
     EntryExceedsMinimum,
-    EntryExceedsDeliveryLimit,
     MaximumBelowMinimum,
 }
 
@@ -340,11 +336,6 @@ impl std::fmt::Display for ElasticSectionLimitsError {
                 .write_str("min_total_section_tokens must be at least max_section_entry_tokens"),
             Self::MaximumBelowMinimum => formatter
                 .write_str("max_total_section_tokens must be at least min_total_section_tokens"),
-            Self::EntryExceedsDeliveryLimit => write!(
-                formatter,
-                "max_section_entry_tokens must not exceed {}",
-                crate::composition::MAX_TEXT_PART_ESTIMATED_TOKENS
-            ),
         }
     }
 }
