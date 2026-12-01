@@ -1,0 +1,21 @@
+---
+source: tui/src/bottom_pane/shortcut_overlay_tests.rs
+expression: terminal.backend()
+---
+"  Keyboard shortcuts  Modifiers: Shift · F1: Change · Tab: List                 "
+"  ┌──────────────────────────────────────────────────────────────────────┐      "
+"  │ Esc     F1 F2 F3 F4   F5 F6 F7 F8  F9 F10 F11 F12   PrtSc ScrLk Pau  │      "
+"  │                                                                      │      "
+"  ├──────────────────────────────────────────────────────────────────────┤      "
+"  │ ~  !  @  #  $  %  ^  &  *  (  )  _  +    Bksp       Ins  Home  PgU   │      "
+"  │    │  └── Mention files                                              │      "
+"  │    └── Shell command                                                 │      "
+"  │  Tab  Q  W  E  R  T  Y  U  I  O  P  {  }    |       Del   End  PgD   │      "
+"  │   └── Change mode                                                    │      "
+"  │  Caps  A  S  D  F  G  H  J  K  L  :  "   Enter                       │      "
+"  │                                                                      │      "
+"  │  Shift  Z  X  C  V  B  N  M  <  >  ?    Shift              ↑         │      "
+"  │                                                                      │      "
+"  │ Ctrl Super Alt    Space    Alt  Super Menu Ctrl      ←     ↓    →    │      "
+"  └──────────────────────────────────────────────────────────────────────┘      "
+"  /keymap customize                                                             "

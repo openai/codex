@@ -914,12 +914,15 @@ fn oversized_goal_yields_to_an_eligible_whole_hint_with_status_disabled() {
 fn shortcut_help_stays_above_the_prompt_and_bottom_status() {
     let mut composer = composer();
     composer.handle_key_event(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
-    for (width, height, snapshot) in [
-        (130, None, Some("shortcut_help_above_wide")),
-        (80, None, None),
-        (40, None, Some("shortcut_help_above_narrow")),
-        (80, Some(12), None),
+    for (width, height, extra_prompt_rows, snapshot) in [
+        (130, None, 0, Some("shortcut_help_above_wide")),
+        (40, None, 0, Some("shortcut_help_above_narrow")),
+        (80, Some(24), 2, Some("shortcut_help_above_80x24")),
+        (80, Some(12), 0, None),
     ] {
+        if height == Some(24) {
+            assert!(composer.handle_shortcut_view_key(KeyCode::Tab.into()));
+        }
         let (text, cursor) = render_with_height(&composer, width, /*footer*/ None, height);
         let rows: Vec<_> = text.lines().collect();
         let help_row = rows
@@ -949,7 +952,7 @@ fn shortcut_help_stays_above_the_prompt_and_bottom_status() {
                 Some((2, prompt_row as u16))
             ),
         );
-        assert_eq!(prompt_row + 3, rows.len() - 1);
+        assert_eq!(prompt_row + 3 + extra_prompt_rows, rows.len() - 1);
         if let Some(name) = snapshot {
             insta::assert_snapshot!(name, text);
         }

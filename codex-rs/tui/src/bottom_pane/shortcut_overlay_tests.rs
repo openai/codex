@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use super::ModifierLayers;
 use super::ShortcutGuideKeys;
 use super::ShortcutView;
 use super::lines;
@@ -12,6 +13,7 @@ use crate::key_hint;
 use crate::key_hint::ShortcutHint;
 use crate::ui_consts::FOOTER_INDENT_COLS;
 use crossterm::event::KeyCode;
+use crossterm::event::KeyModifiers;
 use pretty_assertions::assert_eq;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -86,10 +88,20 @@ fn shortcut_overlay_uses_runtime_bindings_and_wsl_paste() {
         completion: key_hint::plain(KeyCode::Char('h')),
     });
     props.key_hints.insert_newline = Some(key_hint::shift(KeyCode::Enter).into());
+    props.key_hints.focus_activity = Some(key_hint::ctrl(KeyCode::Char('5')).into());
     props.key_hints.history_search = None;
     props.key_hints.reasoning_down = None;
     snapshot(
         "shortcut_overlay_customized_wsl",
+        /*width*/ 68,
+        /*height*/ None,
+        &props,
+    );
+    props.mode = FooterMode::ShortcutOverlay(ShortcutView::Keyboard(ModifierLayers {
+        selected: KeyModifiers::CONTROL,
+    }));
+    snapshot(
+        "shortcut_keyboard_remapped_chord",
         /*width*/ 80,
         /*height*/ None,
         &props,
@@ -113,16 +125,25 @@ fn shortcut_overlay_leaves_remapped_tab_and_function_keys_available() {
 
     let keys = props.key_hints.shortcut_guide;
     assert_eq!(keys.view, Some(KeyCode::F(5)));
+    assert_ne!(keys.view, keys.layer);
     assert!(!view.handle_key(KeyCode::Tab.into(), &props));
     assert!(!view.handle_key(KeyCode::F(1).into(), &props));
+    assert!(!view.handle_key(keys.layer.unwrap().into(), &props));
     assert!(view.handle_key(KeyCode::F(5).into(), &props));
-    assert_eq!(view, ShortcutView::Keyboard);
+    assert_eq!(view, ShortcutView::Keyboard(ModifierLayers::default()));
+    assert!(view.handle_key(keys.layer.unwrap().into(), &props));
+    assert_eq!(
+        view,
+        ShortcutView::Keyboard(ModifierLayers {
+            selected: KeyModifiers::SHIFT,
+        })
+    );
     assert!(view.handle_key(KeyCode::F(5).into(), &props));
     assert_eq!(view, ShortcutView::List);
 }
 
 #[test]
-fn shortcut_overlay_draws_base_keyboard_and_falls_back_to_the_list() {
+fn shortcut_overlay_keyboard_follows_selected_layer() {
     let mut props = props();
     let all = ratatui::text::Text::from(lines(&props, /*width*/ 80)).to_string();
     assert!(
@@ -144,6 +165,33 @@ fn shortcut_overlay_draws_base_keyboard_and_falls_back_to_the_list() {
         /*height*/ None,
         &props,
     );
+    for (name, selected) in [
+        ("shortcut_keyboard_ctrl", KeyModifiers::CONTROL),
+        ("shortcut_keyboard_shift", KeyModifiers::SHIFT),
+        (
+            "shortcut_keyboard_no_bindings",
+            KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::SUPER,
+        ),
+    ] {
+        props.mode =
+            FooterMode::ShortcutOverlay(ShortcutView::Keyboard(ModifierLayers { selected }));
+        snapshot(name, /*width*/ 80, /*height*/ None, &props);
+    }
+    props.mode = FooterMode::ShortcutOverlay(ShortcutView::Keyboard(ModifierLayers::default()));
+    for width in [91, 92] {
+        let rendered = super::guide_lines(&props, width, /*height*/ 18);
+        let text = ratatui::text::Text::from(rendered.clone()).to_string();
+        assert!(rendered.len() <= 18);
+        assert!(text.contains("Esc") && text.contains("F1: Change"));
+    }
+    assert_eq!(
+        super::guide_lines(&props, /*width*/ 92, /*height*/ 18),
+        super::guide_lines(&props, /*width*/ 91, /*height*/ 18),
+    );
+    assert_ne!(
+        super::guide_lines(&props, /*width*/ 92, /*height*/ usize::MAX),
+        super::guide_lines(&props, /*width*/ 92, /*height*/ 18),
+    );
     for (width, height) in [(68, usize::MAX), (80, 12)] {
         let fallback =
             ratatui::text::Text::from(super::guide_lines(&props, width, height)).to_string();
@@ -152,9 +200,34 @@ fn shortcut_overlay_draws_base_keyboard_and_falls_back_to_the_list() {
 }
 
 #[test]
+fn shortcut_keyboard_fallback_keeps_modifier_navigation_visible() {
+    let mut props = props();
+    let prefix = key_hint::ctrl(KeyCode::Char('8'));
+    props.key_hints.external_editor = Some(ShortcutHint::Chord {
+        prefix,
+        completion: key_hint::plain(KeyCode::Char('e')),
+    });
+    props.key_hints.history_search = Some(ShortcutHint::Chord {
+        prefix,
+        completion: key_hint::plain(KeyCode::Char('r')),
+    });
+    let mut view = ShortcutView::Keyboard(ModifierLayers {
+        selected: KeyModifiers::CONTROL,
+    });
+    props.mode = FooterMode::ShortcutOverlay(view);
+    let text = ratatui::text::Text::from(lines(&props, /*width*/ 78)).to_string();
+    assert!(text.contains("Keyboard unavailable"));
+    assert!(text.contains("Modifiers: Ctrl · F1: Change"));
+    assert!(view.handle_key(KeyCode::F(1).into(), &props));
+    props.mode = FooterMode::ShortcutOverlay(view);
+    let text = ratatui::text::Text::from(lines(&props, /*width*/ 78)).to_string();
+    assert!(!text.contains("Modifiers: Ctrl ·"));
+}
+
+#[test]
 fn shortcut_keyboard_adapts_to_probed_and_unknown_terminal_colors() {
     let mut props = props();
-    props.mode = FooterMode::ShortcutOverlay(ShortcutView::Keyboard);
+    props.mode = FooterMode::ShortcutOverlay(ShortcutView::Keyboard(ModifierLayers::default()));
     for colors in [
         Some(crate::terminal_probe::DefaultColors {
             fg: (230, 230, 230),

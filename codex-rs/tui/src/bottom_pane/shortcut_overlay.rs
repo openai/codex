@@ -1,7 +1,7 @@
 //! A shortcut guide built from runtime bindings. It opens as a grouped action list.
-//! The optional tenkeyless keyboard highlights keys with unmodified bindings.
-//! Keys outside the diagram remain available in the list. If space is too small,
-//! the guide shows the full action list.
+//! The optional tenkeyless keyboard highlights a modifier layer with action callouts.
+//! Keys outside the diagram remain available in the list. If the keyboard cannot
+//! be drawn, the guide shows the full action list.
 
 mod keyboard;
 
@@ -24,20 +24,21 @@ use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
+use crossterm::event::ModifierKeyCode;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Styled;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
-use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
-use std::collections::HashSet;
+use std::collections::HashMap;
 
-/// The view switch takes the first free key.
+/// The view switch takes the first free key. Layer browsing uses the next one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ShortcutGuideKeys {
     view: Option<KeyCode>,
+    layer: Option<KeyCode>,
 }
 
 impl ShortcutGuideKeys {
@@ -45,10 +46,10 @@ impl ShortcutGuideKeys {
         let conflicts = |context: KeymapContext| {
             context == KeymapContext::Pager || context.overlaps(KeymapContext::Composer)
         };
-        let view =
+        let mut free =
             std::iter::once(KeyCode::Tab)
                 .chain((1..=12).map(KeyCode::F))
-                .find(|&code| {
+                .filter(|&code| {
                     let key = key_hint::plain(code);
                     // The guide opens on an empty draft, so queue has nothing to send.
                     !crate::keymap::keymap_action_ids().any(|id| {
@@ -60,7 +61,10 @@ impl ShortcutGuideKeys {
                         conflicts(binding.action.context) && binding.chord.prefix == key
                     })
                 });
-        Self { view }
+        Self {
+            view: free.next(),
+            layer: free.next(),
+        }
     }
 }
 
@@ -68,24 +72,82 @@ impl ShortcutGuideKeys {
 pub(crate) enum ShortcutView {
     #[default]
     List,
-    Keyboard,
+    Keyboard(ModifierLayers),
 }
 
 impl ShortcutView {
     pub(super) fn handle_key(&mut self, event: KeyEvent, props: &FooterProps) -> bool {
-        if !props
+        if props
             .key_hints
             .shortcut_guide
             .view
             .is_some_and(|key| key_hint::plain(key).is_press(event))
         {
+            if event.kind == KeyEventKind::Press {
+                *self = match self {
+                    Self::List => Self::Keyboard(ModifierLayers::default()),
+                    Self::Keyboard(_) => Self::List,
+                };
+            }
+            return true;
+        }
+        match self {
+            Self::List => false,
+            Self::Keyboard(layers) => layers.handle_key(event, props),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ModifierLayers {
+    selected: KeyModifiers,
+}
+
+impl Default for ModifierLayers {
+    fn default() -> Self {
+        Self {
+            selected: KeyModifiers::NONE,
+        }
+    }
+}
+
+impl ModifierLayers {
+    fn active(self) -> KeyModifiers {
+        self.selected
+    }
+
+    fn lights(self, key: ModifierKeyCode) -> bool {
+        use KeyModifiers as M;
+        use ModifierKeyCode::*;
+        self.selected.contains(match key {
+            LeftShift | RightShift => M::SHIFT,
+            LeftControl | RightControl => M::CONTROL,
+            LeftAlt | RightAlt => M::ALT,
+            LeftSuper | RightSuper => M::SUPER,
+            LeftHyper | RightHyper => M::HYPER,
+            LeftMeta | RightMeta => M::META,
+            IsoLevel3Shift | IsoLevel5Shift => return false,
+        })
+    }
+
+    pub(super) fn handle_key(&mut self, event: KeyEvent, props: &FooterProps) -> bool {
+        if !props
+            .key_hints
+            .shortcut_guide
+            .layer
+            .is_some_and(|key| key_hint::plain(key).is_press(event))
+        {
             return false;
         }
         if event.kind == KeyEventKind::Press {
-            *self = match self {
-                Self::List => Self::Keyboard,
-                Self::Keyboard => Self::List,
-            };
+            self.selected = bindings(props)
+                .into_iter()
+                .flat_map(|(_, entries)| entries)
+                .flat_map(|entry| entry.keys.into_iter().flatten())
+                .map(|key| key_position(key).1)
+                .filter(|layer| layer.bits() > self.selected.bits())
+                .min_by_key(KeyModifiers::bits)
+                .unwrap_or(KeyModifiers::NONE);
         }
         true
     }
@@ -94,7 +156,7 @@ impl ShortcutView {
 struct Entry {
     keys: [Option<ShortcutHint>; 2],
     action: &'static str,
-    repeat_label: bool,
+    callouts: [&'static str; 2],
 }
 
 impl Entry {
@@ -102,7 +164,7 @@ impl Entry {
         Self {
             keys: [key, None],
             action,
-            repeat_label: false,
+            callouts: [action; 2],
         }
     }
 
@@ -110,11 +172,11 @@ impl Entry {
         Self::hint(Some(key.into()), action)
     }
 
-    fn pair(action: &'static str, keys: [KeyBinding; 2]) -> Self {
+    fn pair(action: &'static str, keys: [(KeyBinding, &'static str); 2]) -> Self {
         Self {
-            keys: keys.map(|key| Some(key.into())),
+            keys: keys.map(|(key, _)| Some(key.into())),
             action,
-            repeat_label: false,
+            callouts: keys.map(|(_, callout)| callout),
         }
     }
 }
@@ -127,6 +189,13 @@ fn bindings(props: &FooterProps) -> [(&'static str, Vec<Entry>); 3] {
     } else {
         key_hint::ctrl(K::Char('v'))
     };
+    let edit_previous = match hints.edit_previous {
+        Some(ShortcutHint::Single(key)) if !props.esc_backtrack_hint => Some(ShortcutHint::Chord {
+            prefix: key,
+            completion: key,
+        }),
+        hint => hint,
+    };
     let compose = vec![
         Entry::key(key_hint::plain(K::Char('/')), "Commands"),
         Entry::key(key_hint::plain(K::Char('@')), "Mention files"),
@@ -135,11 +204,7 @@ fn bindings(props: &FooterProps) -> [(&'static str, Vec<Entry>); 3] {
         Entry::key(paste, "Paste image"),
         Entry::hint(hints.external_editor, "External editor"),
         Entry::hint(hints.history_search, "Search history"),
-        Entry {
-            keys: [hints.edit_previous, None],
-            action: "Edit last message",
-            repeat_label: !props.esc_backtrack_hint,
-        },
+        Entry::hint(edit_previous, "Edit last message"),
     ];
 
     let session = vec![
@@ -163,7 +228,10 @@ fn bindings(props: &FooterProps) -> [(&'static str, Vec<Entry>); 3] {
         Entry::hint(hints.agents, "Agents (empty prompt)"),
         Entry::pair(
             "Subagents (empty prompt)",
-            [previous_agent_shortcut(), next_agent_shortcut()],
+            [
+                (previous_agent_shortcut(), "Previous subagent"),
+                (next_agent_shortcut(), "Next subagent"),
+            ],
         ),
         Entry::hint(hints.focus_activity, "Inspect activity"),
         Entry::key(
@@ -182,19 +250,31 @@ fn bindings(props: &FooterProps) -> [(&'static str, Vec<Entry>); 3] {
         Entry::hint(hints.find_transcript, "Find text"),
         Entry::pair(
             "Scroll",
-            [key_hint::plain(K::PageUp), key_hint::plain(K::PageDown)],
+            [
+                (key_hint::plain(K::PageUp), "Transcript page up"),
+                (key_hint::plain(K::PageDown), "Transcript page down"),
+            ],
         ),
         Entry::key(key_hint::ctrl(K::Char(' ')), "Start selection"),
         Entry::pair(
             "Top / latest",
-            [key_hint::ctrl(K::Home), key_hint::ctrl(K::End)],
+            [
+                (key_hint::ctrl(K::Home), "Top of transcript"),
+                (key_hint::ctrl(K::End), "Latest in transcript"),
+            ],
         ),
         // Keep both jump alternatives: the terminal may be on another OS over SSH.
         Entry::pair(
             "Top / latest",
             [
-                KeyBinding::new(K::Char(','), alt_shift),
-                KeyBinding::new(K::Char('.'), alt_shift),
+                (
+                    KeyBinding::new(K::Char(','), alt_shift),
+                    "Top of transcript",
+                ),
+                (
+                    KeyBinding::new(K::Char('.'), alt_shift),
+                    "Latest in transcript",
+                ),
             ],
         ),
     ];
@@ -206,12 +286,18 @@ fn bindings(props: &FooterProps) -> [(&'static str, Vec<Entry>); 3] {
     ]
 }
 
-// Map runtime shortcuts to US QWERTY key positions. Chords use their prefix.
+// The visual layout uses US QWERTY positions. Bindings with two strokes attach
+// to the prefix, and the action callout shows the complete chord.
 fn key_position(hint: ShortcutHint) -> (KeyCode, KeyModifiers) {
     let binding = match hint {
         ShortcutHint::Single(key) | ShortcutHint::Chord { prefix: key, .. } => key,
     };
     let (code, modifiers) = binding.parts();
+    // Input matching aliases Ctrl+5 to Ctrl+], but the diagram points to the
+    // configured key.
+    if (code, modifiers) == (KeyCode::Char('5'), KeyModifiers::CONTROL) {
+        return (code, modifiers);
+    }
     let (code, modifiers) = key_hint::normalize_key_parts(code, modifiers);
     match code {
         KeyCode::BackTab => (KeyCode::Tab, modifiers | KeyModifiers::SHIFT),
@@ -235,40 +321,95 @@ fn guide_lines(props: &FooterProps, width: u16, height: usize) -> Vec<Line<'stat
         return Vec::new();
     };
     let width_usize = usize::from(width.max(1));
-    let heading = Line::from("Keyboard shortcuts".bold());
+    let mut heading = Line::from("Keyboard shortcuts".bold());
     let footer = footer_lines(width_usize);
     let groups = bindings(props);
     let keys = props.key_hints.shortcut_guide;
 
-    if view == ShortcutView::Keyboard && keyboard_fits_width(width) {
-        let mut actions: HashSet<_> = groups
-            .iter()
-            .flat_map(|(_, entries)| entries)
-            .flat_map(|entry| entry.keys.into_iter().flatten())
-            .map(key_position)
-            .filter_map(|(code, modifiers)| modifiers.is_empty().then_some(code))
-            .collect();
-        let empty = actions.is_empty();
-        let diagram = keyboard::lines(&mut actions, width);
-        let mut title = heading.clone();
-        title.extend([Span::raw("  "), "Base".fg(accent_color())]);
-        if !actions.is_empty() {
-            title.push_span(" · More keys in list".set_style(secondary_text_style()));
-        }
-        title.extend(
-            keys.view
-                .map(|key| format!("  ·  {key}: List").set_style(secondary_text_style())),
+    if let ShortcutView::Keyboard(layers) = view {
+        let layer = layers.active();
+        let layer_label = if layer.is_empty() {
+            "None".into()
+        } else {
+            [
+                ("Shift", KeyModifiers::SHIFT),
+                ("Ctrl", KeyModifiers::CONTROL),
+                ("Alt", KeyModifiers::ALT),
+                ("Super", KeyModifiers::SUPER),
+                ("Hyper", KeyModifiers::HYPER),
+                ("Meta", KeyModifiers::META),
+            ]
+            .into_iter()
+            .filter_map(|(label, modifier)| layer.contains(modifier).then_some(label))
+            .collect::<Vec<_>>()
+            .join("+")
+        };
+        heading.extend(["  Modifiers: ".into(), layer_label.fg(accent_color())]);
+        heading.extend(
+            keys.layer
+                .map(|key| format!(" · {key}: Change").set_style(secondary_text_style())),
         );
-        let mut result = word_wrap_lines([title], width_usize);
-        result.extend(diagram);
-        if empty {
-            result.push(Line::from(
-                "No shortcuts in this layer".set_style(secondary_text_style()),
-            ));
+    }
+
+    if let ShortcutView::Keyboard(layers) = view
+        && keyboard_fits_width(width)
+    {
+        let layer = layers.active();
+        let mut actions = HashMap::<KeyCode, String>::new();
+        for entry in groups.iter().flat_map(|(_, entries)| entries) {
+            for (hint, action) in entry.keys.into_iter().zip(entry.callouts) {
+                let Some(hint) = hint else { continue };
+                let (code, modifiers) = key_position(hint);
+                if modifiers != layer {
+                    continue;
+                }
+                let action = match hint {
+                    ShortcutHint::Single(_) => action.to_owned(),
+                    ShortcutHint::Chord { .. } => format!("{action} ({})", hint.display_label()),
+                };
+                actions
+                    .entry(code)
+                    .and_modify(|label| {
+                        label.push_str(" / ");
+                        label.push_str(&action);
+                    })
+                    .or_insert(action);
+            }
         }
-        if result.len() + footer.len() <= height {
-            result.extend(footer);
-            return result;
+        let empty = actions.is_empty();
+        let geometry = keyboard::Geometry::for_width(width);
+        let geometries = [
+            Some(geometry),
+            matches!(geometry, keyboard::Geometry::Roomy).then_some(keyboard::Geometry::Compact),
+        ];
+        for geometry in geometries.into_iter().flatten() {
+            let mut actions = actions.clone();
+            let Some(diagram) = keyboard::lines(&mut actions, layers, geometry) else {
+                continue;
+            };
+            let mut title = heading.clone();
+            title.extend(keys.view.map(|key| {
+                let extra = if actions.is_empty() {
+                    ""
+                } else {
+                    " (more keys)"
+                };
+                format!(" · {key}: List{extra}").set_style(secondary_text_style())
+            }));
+            if !actions.is_empty() && keys.view.is_none() {
+                title.push_span(" · More keys in list".set_style(secondary_text_style()));
+            }
+            let mut result = word_wrap_lines([title], width_usize);
+            result.extend(diagram);
+            if empty {
+                result.push(Line::from(
+                    "No shortcuts in this layer".set_style(secondary_text_style()),
+                ));
+            }
+            if result.len() + footer.len() <= height {
+                result.extend(footer);
+                return result;
+            }
         }
     }
 
@@ -276,27 +417,20 @@ fn guide_lines(props: &FooterProps, width: u16, height: usize) -> Vec<Line<'stat
         let entries = entries
             .into_iter()
             .filter_map(|entry| {
-                let mut keys = entry
+                let keys = entry
                     .keys
                     .into_iter()
                     .flatten()
-                    .map(ShortcutHint::display_label);
-                let key = keys.next()?;
-                Some(Shortcut {
-                    key: if entry.repeat_label {
-                        format!("{key} {key}")
-                    } else if let Some(alternative) = keys.next() {
-                        format!("{key} / {alternative}")
-                    } else {
-                        key
-                    },
+                    .map(ShortcutHint::display_label)
+                    .collect::<Vec<_>>();
+                (!keys.is_empty()).then(|| Shortcut {
+                    key: keys.join(" / "),
                     action: entry.action,
                 })
             })
             .collect();
         Group { title, entries }
     });
-    let mut heading = heading;
     match view {
         ShortcutView::List if keyboard_fits_width(width) => {
             heading.extend(
@@ -304,7 +438,7 @@ fn guide_lines(props: &FooterProps, width: u16, height: usize) -> Vec<Line<'stat
                     .map(|key| format!("  ·  {key}: Keyboard").set_style(secondary_text_style())),
             );
         }
-        ShortcutView::Keyboard => {
+        ShortcutView::Keyboard(_) => {
             heading.push_span("  ·  Keyboard unavailable".set_style(secondary_text_style()));
             heading.extend(
                 keys.view

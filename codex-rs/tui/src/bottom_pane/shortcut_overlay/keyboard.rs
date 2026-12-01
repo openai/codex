@@ -1,7 +1,11 @@
-//! Draws a US QWERTY tenkeyless keyboard with highlighted shortcut keys.
+//! Draws a US QWERTY tenkeyless keyboard and routes box-drawing leaders from the
+//! rendered key faces to their actions. Leaders reserve each other's columns
+//! so adjacent shortcuts can share a row without crossing.
 
+use super::ModifierLayers;
 use crate::color::blend;
 use crate::color::is_light;
+use crate::style::accent_color_on;
 use crate::style::readable_color_on;
 use crate::style::selection_style;
 use crate::terminal_palette::best_color;
@@ -9,12 +13,15 @@ use crate::terminal_palette::default_bg;
 use crate::terminal_palette::default_fg;
 use crate::terminal_palette::rgb_color;
 use crossterm::event::KeyCode;
+use crossterm::event::KeyModifiers;
 use crossterm::event::ModifierKeyCode::*;
 use ratatui::style::Color;
 use ratatui::style::Style;
 use ratatui::style::Styled;
+use ratatui::style::Stylize;
 use ratatui::text::Line;
-use std::collections::HashSet;
+use ratatui::text::Span;
+use std::collections::HashMap;
 
 const ROWS: usize = 6;
 const NAV_START: usize = 52;
@@ -23,13 +30,13 @@ pub(super) const WIDTH: u16 = INNER_WIDTH as u16 + 4;
 const ROOMY_WIDTH: u16 = 92;
 
 #[derive(Clone, Copy)]
-enum Geometry {
+pub(super) enum Geometry {
     Compact,
     Roomy,
 }
 
 impl Geometry {
-    fn for_width(width: u16) -> Self {
+    pub(super) fn for_width(width: u16) -> Self {
         if width >= ROOMY_WIDTH {
             Self::Roomy
         } else {
@@ -130,14 +137,24 @@ fn keyboard_styles() -> [Style; 4] {
     };
     [panel, border, cap, bound]
 }
+
+#[derive(Default)]
+struct Row {
+    faces: Line<'static>,
+    labels: Vec<(usize, String)>,
+}
+
 fn cap(
-    row: &mut Line<'static>,
+    row: &mut Row,
     Cap(code, label, width): Cap<'_>,
-    actions: &mut HashSet<KeyCode>,
+    actions: &mut HashMap<KeyCode, String>,
+    layers: ModifierLayers,
     styles: &[Style; 4],
     geometry: Geometry,
 ) {
-    let style = if actions.remove(&code) {
+    let action = actions.remove(&code);
+    let pressed = matches!(code, KeyCode::Modifier(key) if layers.lights(key));
+    let style = if pressed || action.is_some() {
         styles[3]
     } else {
         styles[2]
@@ -152,8 +169,14 @@ fn cap(
         },
     };
     let face_width = width - 1;
-    row.push_span(format!("{label:^face_width$}").set_style(style));
-    row.push_span(" ");
+    if let Some(action) = action {
+        let label_width = label.chars().count();
+        let anchor = row.faces.width() + (face_width - label_width) / 2 + label_width / 2;
+        row.labels.push((anchor, action));
+    }
+    row.faces
+        .push_span(format!("{label:^face_width$}").set_style(style));
+    row.faces.push_span(" ");
 }
 
 fn framed(content: Line<'static>, panel: Style, frame: Style, geometry: Geometry) -> Line<'static> {
@@ -165,15 +188,74 @@ fn framed(content: Line<'static>, panel: Style, frame: Style, geometry: Geometry
     line
 }
 
+fn leaders(
+    mut pending: Vec<(usize, String)>,
+    panel: Style,
+    frame: Style,
+    geometry: Geometry,
+) -> Option<Vec<Line<'static>>> {
+    let inner_width = geometry.inner_width();
+    let accent = accent_color_on(panel.bg);
+    let mut lines = Vec::new();
+    while !pending.is_empty() {
+        // Anchors are in keycap order. Leave a cell between each label and
+        // its neighbors, including the stems of labels deferred to the next row.
+        let count = pending.len();
+        let mut anchors = pending.into_iter().peekable();
+        let mut remaining = Vec::new();
+        let mut lane = Line::default();
+        while let Some((anchor, label)) = anchors.next() {
+            let width = Span::raw(&label).width() + 4;
+            let previous_end = lane.width();
+            let start = [Some(anchor), anchor.checked_sub(width - 1)]
+                .into_iter()
+                .flatten()
+                .find(|&start| {
+                    let end = start + width;
+                    (previous_end == 0 || start > previous_end)
+                        && end <= inner_width
+                        && anchors.peek().is_none_or(|(next, _)| end < *next)
+                });
+            lane.push_span(" ".repeat(start.unwrap_or(anchor) - previous_end));
+            if let Some(start) = start {
+                let spans = if start == anchor {
+                    ["└── ".fg(accent), label.into()]
+                } else {
+                    [label.into(), " ──┘".fg(accent)]
+                };
+                lane.extend(spans);
+            } else {
+                lane.push_span("│".fg(accent));
+                remaining.push((anchor, label));
+            }
+        }
+        if remaining.len() == count {
+            return None;
+        }
+        lines.push(framed(lane, panel, frame, geometry));
+        pending = remaining;
+    }
+    if lines.is_empty() {
+        lines.push(framed(Line::default(), panel, frame, geometry));
+    }
+    Some(lines)
+}
+
 // Leaves keys without a keycap in actions so the guide can point to its list.
-pub(super) fn lines(actions: &mut HashSet<KeyCode>, width: u16) -> Vec<Line<'static>> {
-    let geometry = Geometry::for_width(width);
+pub(super) fn lines(
+    actions: &mut HashMap<KeyCode, String>,
+    layers: ModifierLayers,
+    geometry: Geometry,
+) -> Option<Vec<Line<'static>>> {
     let styles = keyboard_styles();
     let [panel, frame, _, _] = styles;
     let rail = "─".repeat(geometry.inner_width() + 2);
     let mut lines = vec![Line::from(format!("┌{rail}┐").set_style(frame))];
+    let shifted = layers.active().contains(KeyModifiers::SHIFT);
+    let mut spacers = Vec::new();
+    let mut extra_lanes = 0;
     for index in 0..ROWS {
-        let mut row = Line::default();
+        let mut row = Row::default();
         let (left, letters, right): (&[Cap<'_>], &str, &[Cap<'_>]) = match index {
             0 => (&[], "", &[]),
             1 => (&[], "`1234567890-=", &[Cap(KeyCode::Backspace, "Bksp", 9)]),
@@ -208,12 +290,13 @@ pub(super) fn lines(actions: &mut HashSet<KeyCode>, width: u16) -> Vec<Line<'sta
                 &mut row,
                 key(KeyCode::Esc, "Esc"),
                 actions,
+                layers,
                 &styles,
                 geometry,
             );
             for (first, gap) in [(1, "   "), (5, "  "), (9, " ")] {
                 if matches!(geometry, Geometry::Compact) {
-                    row.push_span(gap);
+                    row.faces.push_span(gap);
                 }
                 for number in first..first + 4 {
                     let label = format!("F{number}");
@@ -221,6 +304,7 @@ pub(super) fn lines(actions: &mut HashSet<KeyCode>, width: u16) -> Vec<Line<'sta
                         &mut row,
                         Cap(KeyCode::F(number), &label, label.len() + 1),
                         actions,
+                        layers,
                         &styles,
                         geometry,
                     );
@@ -228,22 +312,28 @@ pub(super) fn lines(actions: &mut HashSet<KeyCode>, width: u16) -> Vec<Line<'sta
             }
         }
         for &key in left {
-            cap(&mut row, key, actions, &styles, geometry);
+            cap(&mut row, key, actions, layers, &styles, geometry);
         }
         for letter in letters.chars() {
             let mut label = [0; 4];
-            let label = letter.to_ascii_uppercase().encode_utf8(&mut label);
+            let legend = if shifted && let Some(index) = UNSHIFTED.find(letter) {
+                char::from(SHIFTED.as_bytes()[index])
+            } else {
+                letter.to_ascii_uppercase()
+            };
+            let label = legend.encode_utf8(&mut label);
             let width = if letter == '\\' { 6 } else { 3 };
             cap(
                 &mut row,
                 Cap(KeyCode::Char(letter), label, width),
                 actions,
+                layers,
                 &styles,
                 geometry,
             );
         }
         for &key in right {
-            cap(&mut row, key, actions, &styles, geometry);
+            cap(&mut row, key, actions, layers, &styles, geometry);
         }
 
         let nav: &[Cap<'_>] = match index {
@@ -277,17 +367,28 @@ pub(super) fn lines(actions: &mut HashSet<KeyCode>, width: u16) -> Vec<Line<'sta
                 (Geometry::Roomy, 4) => geometry.nav_start() + 6,
                 _ => geometry.nav_start(),
             };
-            row.push_span(" ".repeat(nav_start - row.width()));
+            row.faces
+                .push_span(" ".repeat(nav_start - row.faces.width()));
             for &key in nav {
-                cap(&mut row, key, actions, &styles, geometry);
+                cap(&mut row, key, actions, layers, &styles, geometry);
             }
         }
-        lines.push(framed(row, panel, frame, geometry));
-        lines.push(framed(Line::default(), panel, frame, geometry));
+        lines.push(framed(row.faces, panel, frame, geometry));
+        let empty = row.labels.is_empty();
+        let lanes = leaders(row.labels, panel, frame, geometry)?;
+        extra_lanes += lanes.len().saturating_sub(1);
+        if empty {
+            spacers.push(lines.len());
+        }
+        lines.extend(lanes);
         if index == 0 {
             lines.push(Line::from(format!("├{rail}┤").set_style(frame)));
         }
     }
+    // Reuse otherwise empty key-row spacing when callouts need extra lanes.
+    for index in spacers.into_iter().rev().take(extra_lanes) {
+        lines.remove(index);
+    }
     lines.push(Line::from(format!("└{rail}┘").set_style(frame)));
-    lines
+    Some(lines)
 }
