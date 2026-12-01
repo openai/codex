@@ -119,6 +119,7 @@ members = [
     "otel-trace-websocket",
     "tcp-tunnel",
     "tui",
+    "turn-milestones",
     "user-input",
     "user-verification",
     "tool-call-id",

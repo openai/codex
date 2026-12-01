@@ -5574,6 +5574,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "codex-turn-milestones"
+version = "0.0.0"
+dependencies = [
+ "codex-protocol",
+ "pretty_assertions",
+]
+
+[[package]]
 name = "codex-uds"
 version = "0.0.0"
 dependencies = [
