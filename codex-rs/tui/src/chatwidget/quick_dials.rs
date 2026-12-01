@@ -135,11 +135,9 @@ impl ChatWidget {
             .current_service_tier()
             .filter(|tier| *tier != SERVICE_TIER_DEFAULT_REQUEST_VALUE)
             .unwrap_or("standard");
-        if !matches!(speed, "standard" | "flex")
-            && !model
-                .service_tiers
-                .iter()
-                .any(|tier| tier.id == speed && self.config.features.service_tier_enabled(&tier.id))
+        if speed != "standard"
+            && !self.allows_unadvertised_speed(speed)
+            && !self.model_speed_tiers(model).any(|tier| tier.id == speed)
         {
             return Err("Choose an available speed with /model before saving.");
         }

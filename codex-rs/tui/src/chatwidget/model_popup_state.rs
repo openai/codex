@@ -67,6 +67,7 @@ impl ChatWidget {
 
     pub(crate) fn clear_account_models(&mut self) {
         Arc::make_mut(&mut self.model_catalog).clear_models();
+        self.sync_service_tier_commands();
     }
 
     pub(super) fn refresh_account_scoped_models(&mut self) {

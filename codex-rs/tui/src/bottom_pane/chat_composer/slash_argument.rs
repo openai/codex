@@ -67,7 +67,7 @@ impl ArgumentPopup {
         let matches: Vec<_> = target
             .choices
             .iter()
-            .filter(|value| value.starts_with(&prefix))
+            .filter(|value| value.to_ascii_lowercase().starts_with(&prefix))
             .cloned()
             .collect();
         if matches.is_empty() {
@@ -151,7 +151,7 @@ impl ChatComposer {
                     .collect(),
             )
         } else {
-            named::target(text, cursor, start, command)?
+            named::target(text, cursor, start, command, &self.model_speeds)?
         };
         if self
             .draft
@@ -180,8 +180,11 @@ impl ChatComposer {
             {
                 return true;
             }
+            let Ok(value) = shlex::try_quote(value) else {
+                return false;
+            };
             let mut completed = text.to_owned();
-            completed.replace_range(range.clone(), value);
+            completed.replace_range(range.clone(), &value);
             parse_slash_name(&completed)
                 .is_some_and(|(_, args, _)| parent_owned_command_is_allowed(command, args))
         });
@@ -262,7 +265,8 @@ impl ChatComposer {
                             && target.identity == identity
                             && target.prefix == prefix
                             && target.choices.contains(&value)
-                    }) {
+                    }) && let Ok(value) = shlex::try_quote(&value)
+                    {
                         self.draft.textarea.replace_range(range.clone(), &value);
                         self.draft.textarea.set_cursor(range.start + value.len());
                         self.popups.dismissed_argument_token =

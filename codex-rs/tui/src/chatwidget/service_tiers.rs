@@ -6,8 +6,13 @@ use crate::app_event::AppEvent;
 use crate::app_server_session::ThreadSettingsOwner;
 use crate::bottom_pane::slash_commands::ServiceTierCommand;
 use crate::service_tier_resolution;
+use crate::status::StatusAccountDisplay;
 use codex_features::Feature;
+use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
+use codex_protocol::config_types::ServiceTier;
+use codex_protocol::openai_models::ModelPreset;
+use codex_protocol::openai_models::ModelServiceTier;
 use codex_protocol::openai_models::SPEED_TIER_FAST;
 
 impl ChatWidget {
@@ -75,11 +80,42 @@ impl ChatWidget {
         self.set_service_tier_selection(next_tier);
     }
 
+    pub(super) fn model_speed_tiers<'a>(
+        &'a self,
+        model: &'a ModelPreset,
+    ) -> impl Iterator<Item = &'a ModelServiceTier> {
+        model
+            .service_tiers
+            .iter()
+            .filter(|tier| self.config.features.service_tier_enabled(&tier.id))
+    }
+
+    // The OpenAI API can accept explicit Flex requests even when the bundled
+    // catalog omits Flex. Keep suggestions limited to advertised speeds.
+    pub(super) fn allows_unadvertised_speed(&self, speed: &str) -> bool {
+        speed == ServiceTier::Flex.request_value()
+            && self.config.model_provider_id == OPENAI_PROVIDER_ID
+            && self.status_account_display == Some(StatusAccountDisplay::ApiKey)
+    }
+
     pub(crate) fn sync_service_tier_commands(&mut self) {
         let commands = self.current_model_service_tier_commands();
         self.bottom_pane
             .set_service_tier_commands_enabled(!commands.is_empty());
-        self.bottom_pane.set_service_tier_commands(commands);
+        let mut speeds = crate::slash_command_settings::ModelSpeeds::new();
+        for model in self.model_catalog.models() {
+            let tiers: Vec<_> = self
+                .model_speed_tiers(model)
+                .map(|tier| tier.id.clone())
+                .collect();
+            if model.model == self.selected_model() {
+                speeds.insert(None, tiers.clone());
+            }
+            if model.show_in_picker {
+                speeds.insert(Some(model.model.clone()), tiers);
+            }
+        }
+        self.bottom_pane.set_service_tier_commands(commands, speeds);
     }
 
     pub(crate) fn current_model_service_tier_commands(&self) -> Vec<ServiceTierCommand> {
@@ -90,26 +126,17 @@ impl ChatWidget {
             .as_deref()
             .unwrap_or_else(|| self.selected_model());
         self.model_catalog
-            .try_list_models()
-            .ok()
-            .and_then(|models| {
-                models
-                    .into_iter()
-                    .find(|preset| preset.model == model)
-                    .map(|preset| {
-                        preset
-                            .service_tiers
-                            .into_iter()
-                            .filter(|tier| self.config.features.service_tier_enabled(&tier.id))
-                            .map(|tier| ServiceTierCommand {
-                                id: tier.id,
-                                name: tier.name.to_lowercase(),
-                                description: tier.description,
-                            })
-                            .collect()
-                    })
+            .models()
+            .iter()
+            .find(|preset| preset.model == model)
+            .into_iter()
+            .flat_map(|preset| self.model_speed_tiers(preset))
+            .map(|tier| ServiceTierCommand {
+                id: tier.id.clone(),
+                name: tier.name.to_lowercase(),
+                description: tier.description.clone(),
             })
-            .unwrap_or_default()
+            .collect()
     }
 
     fn set_service_tier_selection(&mut self, service_tier: Option<String>) {

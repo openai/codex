@@ -697,6 +697,7 @@ pub(crate) struct ChatComposer {
     token_activity_command_enabled: bool,
     service_tier_commands_enabled: bool,
     service_tier_commands: Vec<ServiceTierCommand>,
+    model_speeds: crate::slash_command_settings::ModelSpeeds,
     mentions_v2_enabled: bool,
     goal_command_enabled: bool,
     voice_command_enabled: bool,
@@ -889,6 +890,7 @@ impl ChatComposer {
             token_activity_command_enabled: false,
             service_tier_commands_enabled: false,
             service_tier_commands: Vec::new(),
+            model_speeds: HashMap::new(),
             mentions_v2_enabled: false,
             goal_command_enabled: false,
             voice_command_enabled: false,
@@ -1099,8 +1101,15 @@ impl ChatComposer {
         });
     }
 
-    pub fn set_service_tier_commands(&mut self, commands: Vec<ServiceTierCommand>) {
-        self.update_slash_command_catalog(|composer| composer.service_tier_commands = commands);
+    pub fn set_service_tier_commands(
+        &mut self,
+        commands: Vec<ServiceTierCommand>,
+        speeds: crate::slash_command_settings::ModelSpeeds,
+    ) {
+        self.update_slash_command_catalog(|composer| {
+            composer.service_tier_commands = commands;
+            composer.model_speeds = speeds;
+        });
     }
 
     pub fn set_goal_command_enabled(&mut self, enabled: bool) {
@@ -9612,11 +9621,14 @@ mod tests {
             /*disable_paste_burst*/ false,
         );
         composer.set_service_tier_commands_enabled(/*enabled*/ true);
-        composer.set_service_tier_commands(vec![ServiceTierCommand {
-            id: "priority".to_string(),
-            name: "fast".to_string(),
-            description: "Fastest inference with increased plan usage".to_string(),
-        }]);
+        composer.set_service_tier_commands(
+            vec![ServiceTierCommand {
+                id: "priority".to_string(),
+                name: "fast".to_string(),
+                description: "Fastest inference with increased plan usage".to_string(),
+            }],
+            Default::default(),
+        );
         type_chars_humanlike(&mut composer, &['/', 'f', 'a', 's', 't']);
 
         let (result, _needs_redraw) =

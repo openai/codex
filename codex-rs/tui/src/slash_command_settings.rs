@@ -2,6 +2,9 @@
 
 use crate::slash_command::SlashCommand;
 
+/// Advertised speed IDs by model argument. None identifies the current model.
+pub(crate) type ModelSpeeds = std::collections::HashMap<Option<String>, Vec<String>>;
+
 type Names = &'static [&'static str];
 
 pub(crate) struct Settings {
@@ -30,7 +33,6 @@ pub(crate) fn value_choices(command: SlashCommand, name: &str) -> &'static [&'st
     match (command, name) {
         (SlashCommand::Permissions, "--approval-policy") => &["untrusted", "on-request", "never"],
         (SlashCommand::Permissions, "--reviewer") => &["user", "auto_review"],
-        (SlashCommand::Model, "--speed") => &["standard", "flex"],
         _ => &[],
     }
 }

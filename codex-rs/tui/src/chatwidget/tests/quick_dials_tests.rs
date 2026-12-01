@@ -5,6 +5,35 @@ use crate::chatwidget::quick_dials::QuickDialEditorTarget;
 use codex_config::types::QuickDial;
 
 #[tokio::test]
+async fn openai_api_key_can_recall_unadvertised_flex_without_suggesting_it() {
+    let (mut chat, mut events, _ops) = make_chatwidget_manual(Some("gpt-5.4")).await;
+    chat.thread_id = Some(ThreadId::new());
+    chat.status_account_display = Some(StatusAccountDisplay::ApiKey);
+    set_fast_mode_test_catalog(&mut chat);
+    chat.set_service_tier(Some("flex".into()));
+
+    chat.bottom_pane
+        .set_composer_text("/model --speed=f".into(), vec![], vec![]);
+    assert!(chat.bottom_pane.no_modal_or_popup_active());
+
+    let dial = chat.current_model_quick_dial().expect("save Flex preset");
+    chat.local_settings.tui.quick_dials.insert("1".into(), dial);
+    chat.recall_quick_dial(/*slot*/ 1);
+    assert_matches!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .find(|event| matches!(event, AppEvent::SelectSessionModel { .. })),
+        Some(AppEvent::SelectSessionModel { model, service_tier: Some(tier), .. })
+            if model == "gpt-5.4" && tier == "flex"
+    );
+
+    chat.set_model_provider("alternate");
+    set_fast_mode_test_catalog(&mut chat);
+    chat.handle_model_command_args("gpt-5.4 --speed=flex");
+    let errors = drain_insert_history(&mut events);
+    assert!(lines_to_single_string(&errors[0]).contains("Speed 'flex' is unavailable"));
+}
+
+#[tokio::test]
 async fn current_settings_offer_model_permissions_and_status_layouts() {
     let (mut chat, mut events, _ops) =
         make_chatwidget_manual(/*model_override*/ Some("gpt-5.5")).await;
@@ -331,7 +360,7 @@ async fn saved_quick_dials_save_and_clear_picker_snapshots() {
         Err("Choose an available reasoning effort with /model before saving.")
     );
     chat.set_reasoning_effort(/*effort*/ None);
-    chat.effective_service_tier = Some("removed-speed".into());
+    chat.effective_service_tier = Some("flex".into());
     assert_eq!(
         chat.current_model_quick_dial(),
         Err("Choose an available speed with /model before saving.")

@@ -681,8 +681,12 @@ impl BottomPane {
         self.request_redraw();
     }
 
-    pub fn set_service_tier_commands(&mut self, commands: Vec<ServiceTierCommand>) {
-        self.composer.set_service_tier_commands(commands);
+    pub fn set_service_tier_commands(
+        &mut self,
+        commands: Vec<ServiceTierCommand>,
+        speeds: crate::slash_command_settings::ModelSpeeds,
+    ) {
+        self.composer.set_service_tier_commands(commands, speeds);
         self.request_redraw();
     }
 

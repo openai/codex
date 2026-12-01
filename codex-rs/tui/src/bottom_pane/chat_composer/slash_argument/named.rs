@@ -12,6 +12,7 @@ pub(super) fn target(
     cursor: usize,
     args_start: usize,
     command: SlashCommand,
+    model_speeds: &slash_command_settings::ModelSpeeds,
 ) -> Option<(Range<usize>, Vec<String>)> {
     let mut settings = slash_command_settings::for_command(command);
     if settings.values.is_empty() && settings.switches.is_empty() && settings.booleans.is_empty() {
@@ -46,26 +47,6 @@ pub(super) fn target(
         words.remove(0);
     }
 
-    let mut used = Vec::new();
-    let mut pending_value = None;
-    let mut positionals = 0;
-    for word in &words {
-        if pending_value.take().is_some() && !word.starts_with("--") {
-            continue;
-        }
-        if word == "--" {
-            return None;
-        }
-        if word.starts_with("--") {
-            let (name, inline) = word.split_once('=').unwrap_or((word.as_str(), ""));
-            used.push(name);
-            if settings.values.contains(&name) && inline.is_empty() {
-                pending_value = Some(name);
-            }
-        } else {
-            positionals += 1;
-        }
-    }
     let tail = shlex::split(&line[start..])?;
     let tail = tail.get(usize::from(!token.is_empty())..)?;
     if token == "--" && !tail.is_empty() {
@@ -75,15 +56,34 @@ pub(super) fn target(
         .iter()
         .position(|word| word == "--")
         .unwrap_or(tail.len());
-    positionals += tail.len().saturating_sub(terminator + 1);
-    for word in &tail[..terminator] {
-        if word.starts_with("--") {
-            used.push(word.split_once('=').map_or(word.as_str(), |(name, _)| name));
-        } else if matches!(command, SlashCommand::Title | SlashCommand::Statusline) {
-            positionals += 1;
+    let mut used = Vec::new();
+    let mut pending_value = None;
+    let mut positional = None;
+    // Scan both sides independently: the edited token may itself be a pending value.
+    for (args, pending) in [
+        (words.as_slice(), &mut pending_value),
+        (&tail[..terminator], &mut None),
+    ] {
+        for word in args {
+            if pending.take().is_some() && !word.starts_with("--") {
+                continue;
+            }
+            if word == "--" {
+                return None;
+            }
+            if word.starts_with("--") {
+                let (name, inline) = word.split_once('=').unwrap_or((word.as_str(), ""));
+                used.push(name);
+                if settings.values.contains(&name) && inline.is_empty() {
+                    *pending = Some(name);
+                }
+            } else {
+                positional.get_or_insert(word);
+            }
         }
     }
-    if positionals > 0 && matches!(command, SlashCommand::Title | SlashCommand::Statusline) {
+    let positional = positional.or_else(|| tail.get(terminator + 1));
+    if positional.is_some() && matches!(command, SlashCommand::Title | SlashCommand::Statusline) {
         used.push("--clear");
     }
 
@@ -92,6 +92,14 @@ pub(super) fn target(
         let occupied = range.is_empty() && tail.first().is_some_and(|word| !word.starts_with("--"));
         if occupied || used.iter().filter(|used| **used == name).count() > own_use {
             return None;
+        }
+        if command == SlashCommand::Model && name == "--speed" {
+            let model = positional.cloned();
+            let mut values = vec!["standard".to_string()];
+            if let Some(tiers) = model_speeds.get(&model) {
+                values.extend_from_slice(tiers);
+            }
+            return Some((range, values));
         }
         let values = slash_command_settings::value_choices(command, name);
         (!values.is_empty()).then(|| (range, values.iter().copied().map(str::to_owned).collect()))
