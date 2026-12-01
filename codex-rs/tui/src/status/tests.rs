@@ -66,6 +66,7 @@ fn stale_monthly_limit_marks_fresh_rolling_snapshot_stale() {
         normal_model_slug: None,
         captured_at: now,
         primary: Some(RateLimitWindowDisplay {
+            captured_at: now,
             used_percent: 20.0,
             resets_at_unix: None,
             resets_at: Some("soon".to_string()),

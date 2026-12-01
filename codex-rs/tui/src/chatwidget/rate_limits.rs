@@ -426,19 +426,59 @@ impl ChatWidget {
                 self.rate_limit_switch_prompt = RateLimitSwitchPromptState::Pending;
             }
 
-            // /wham/usage identifies ordinary and additional model limits separately. Streamed
-            // updates still drive warnings/recovery above, but must not overwrite status data.
-            if matches!(source, RateLimitSnapshotSource::AccountUsage) {
+            // Custom providers can also use a saved API key through the OpenAI auth
+            // path. They have no ChatGPT account read to populate /status.
+            let provider_turn = match source {
+                RateLimitSnapshotSource::ProviderTurn => true,
+                RateLimitSnapshotSource::RollingUpdate => {
+                    self.quota_provider_id() != OPENAI_PROVIDER_ID
+                        && self.status_account_display == Some(StatusAccountDisplay::ApiKey)
+                }
+                RateLimitSnapshotSource::AccountUsage => false,
+            };
+            if matches!(source, RateLimitSnapshotSource::AccountUsage) || provider_turn {
                 let limit_label = snapshot
                     .limit_name
                     .clone()
                     .unwrap_or_else(|| limit_id.clone());
-                let display = rate_limit_snapshot_display_for_limit(
+                let mut display = rate_limit_snapshot_display_for_limit(
                     &snapshot,
                     limit_label,
                     Local::now(),
                     self.clock_format,
                 );
+                if provider_turn
+                    && let Some(previous) = self.rate_limit_snapshots_by_limit_id.remove(&limit_id)
+                {
+                    for (current, prior) in [
+                        (&mut display.primary, previous.primary),
+                        (&mut display.secondary, previous.secondary),
+                    ] {
+                        let Some(prior) = prior else { continue };
+                        let Some(window) = current else {
+                            // Only the omitted window retains its original age.
+                            display.captured_at = display.captured_at.min(prior.captured_at);
+                            *current = Some(prior);
+                            continue;
+                        };
+                        window.window_minutes = window.window_minutes.or(prior.window_minutes);
+                        if window.window_minutes == prior.window_minutes
+                            && window.resets_at_unix.is_none()
+                            && prior
+                                .resets_at_unix
+                                .is_some_and(|reset| reset > window.captured_at.timestamp())
+                        {
+                            window.resets_at_unix = prior.resets_at_unix;
+                            window.resets_at = prior.resets_at;
+                        }
+                    }
+                    display.credits = display.credits.or(previous.credits);
+                    display.individual_limit =
+                        display.individual_limit.or(previous.individual_limit);
+                    if snapshot.limit_name.is_none() {
+                        display.limit_name = previous.limit_name;
+                    }
+                }
                 self.rate_limit_snapshots_by_limit_id
                     .insert(limit_id, display);
             }

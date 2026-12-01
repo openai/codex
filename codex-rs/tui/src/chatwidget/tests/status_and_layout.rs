@@ -1429,7 +1429,8 @@ async fn custom_provider_warns_from_turn_without_rate_limit_switch_prompt() {
     let notice = chat.usage_notice(/*width*/ 160).unwrap().to_string();
     insta::assert_snapshot!(notice, @"⚠ weekly limit: only 4% left");
 
-    let mut sparse = snapshot(/*percent*/ 10.0);
+    let mut sparse = snapshot(/*percent*/ 40.0);
+    sparse.primary.as_mut().unwrap().window_duration_mins = Some(300);
     sparse.secondary = sparse.primary.take();
     chat.on_rolling_rate_limit_snapshot(sparse);
     assert_eq!(
@@ -1437,9 +1438,23 @@ async fn custom_provider_warns_from_turn_without_rate_limit_switch_prompt() {
         notice
     );
 
+    usage.primary.as_mut().unwrap().window_duration_mins = None;
     usage.primary.as_mut().unwrap().used_percent = 10;
     chat.on_rolling_rate_limit_snapshot(usage);
     assert!(chat.usage_notice(/*width*/ 160).is_none());
+
+    chat.dispatch_command(SlashCommand::Status);
+    let status = render_bottom_popup(&chat, /*width*/ 100);
+    let limits = status
+        .lines()
+        .filter(|line| line.contains("limit:"))
+        .map(|line| line.trim_matches(['│', ' ']))
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::assert_snapshot!(limits, @r"
+    Weekly limit:        [██████████████████░░] 90% left
+    5h limit:            [████████████░░░░░░░░] 60% left
+    ");
 }
 
 #[tokio::test]

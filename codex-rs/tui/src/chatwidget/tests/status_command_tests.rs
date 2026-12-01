@@ -61,6 +61,8 @@ async fn status_command_refresh_updates_cached_limits_for_future_status_outputs(
     );
     chat.handle_key_event(KeyCode::Esc.into());
 
+    // A streamed reading must not replace the authoritative ChatGPT account read.
+    chat.on_rolling_rate_limit_snapshot(snapshot(/*percent*/ 25.0));
     chat.dispatch_command(SlashCommand::Status);
     let refreshed = report(&chat).copy_text();
     insta::assert_snapshot!(
@@ -86,9 +88,17 @@ async fn status_command_refresh_updates_cached_limits_for_future_status_outputs(
 #[tokio::test]
 async fn status_command_renders_immediately_without_rate_limit_refresh() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    // A custom provider can use the saved API key through the OpenAI auth path.
+    chat.config.model_provider_id = "custom".into();
+    chat.config
+        .model_providers
+        .insert("custom".into(), chat.config.model_provider.clone());
+    chat.status_account_display = Some(StatusAccountDisplay::ApiKey);
+    chat.on_rolling_rate_limit_snapshot(snapshot(/*percent*/ 25.0));
 
     chat.dispatch_command(SlashCommand::Status);
 
+    assert!(report(&chat).copy_text().contains("75% left"));
     assert!(
         !std::iter::from_fn(|| rx.try_recv().ok())
             .any(|event| matches!(event, AppEvent::RefreshRateLimits { .. })),

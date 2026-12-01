@@ -70,6 +70,7 @@ pub(crate) const RATE_LIMIT_STALE_THRESHOLD_MINUTES: i64 = 15;
 /// Display-friendly representation of one usage window from a snapshot.
 #[derive(Debug, Clone)]
 pub(crate) struct RateLimitWindowDisplay {
+    pub captured_at: DateTime<Local>,
     /// Percent used for the window.
     pub used_percent: f64,
     /// Unix time from the server, before formatting for the local clock.
@@ -94,6 +95,7 @@ impl RateLimitWindowDisplay {
             resets_at_utc.map(|dt| format_reset_timestamp(dt, captured_at, clock_format));
 
         Self {
+            captured_at,
             used_percent: f64::from(window.used_percent),
             resets_at_unix: window.resets_at,
             resets_at,
@@ -474,6 +476,7 @@ mod tests {
 
     fn window(used_percent: f64) -> RateLimitWindowDisplay {
         RateLimitWindowDisplay {
+            captured_at: Local::now(),
             used_percent,
             resets_at_unix: None,
             resets_at: Some("soon".to_string()),
@@ -540,12 +543,14 @@ mod tests {
             normal_model_slug: None,
             captured_at: now,
             primary: Some(RateLimitWindowDisplay {
+                captured_at: now,
                 used_percent: 20.0,
                 resets_at_unix: None,
                 resets_at: Some("soon".to_string()),
                 window_minutes: Some(60),
             }),
             secondary: Some(RateLimitWindowDisplay {
+                captured_at: now,
                 used_percent: 40.0,
                 resets_at_unix: None,
                 resets_at: Some("later".to_string()),
