@@ -1055,11 +1055,7 @@ impl App {
         {
             return Ok(AppRunControl::Continue);
         }
-        if matches!(&event, TuiEvent::Key(_))
-            && self.handle_composer_copy_event(tui, &event, |tui, text| {
-                tui.copy_transcript_selection(text, crate::clipboard_copy::CopyFormat::PlainText)
-            })
-        {
+        if matches!(&event, TuiEvent::Key(_)) && self.copy_composer_selection(tui, &event) {
             return Ok(AppRunControl::Continue);
         }
         if matches!(&event, TuiEvent::Resize(_) | TuiEvent::Resume) {

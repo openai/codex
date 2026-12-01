@@ -440,7 +440,8 @@ impl TranscriptView {
                 .iter()
                 .find(|link| link.columns.contains(&column))?
                 .interaction_destination()
-                .map(ViewAction::OpenLink);
+                .map(ReaderLink::External)
+                .map(ViewAction::from);
         }
         let inside = self.area.contains(point);
         let dragging = self
