@@ -4742,6 +4742,7 @@ dependencies = [
  "pretty_assertions",
  "rcgen",
  "reqwest 0.12.28",
+ "rustls",
  "seccompiler",
  "serde",
  "serde_json",

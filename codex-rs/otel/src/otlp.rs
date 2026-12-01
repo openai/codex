@@ -1,9 +1,12 @@
 use crate::config::OtelTlsConfig;
 use crate::headers_helper::HeadersHelper;
+use codex_http_client::NetworkPolicy;
+use codex_http_client::NetworkPolicyDenied;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use http::Uri;
 use opentelemetry_otlp::OTEL_EXPORTER_OTLP_TIMEOUT;
 use opentelemetry_otlp::OTEL_EXPORTER_OTLP_TIMEOUT_DEFAULT;
+use opentelemetry_otlp::WithHttpConfig;
 use opentelemetry_otlp::tonic_types::transport::Certificate as TonicCertificate;
 use opentelemetry_otlp::tonic_types::transport::ClientTlsConfig;
 use opentelemetry_otlp::tonic_types::transport::Identity as TonicIdentity;
@@ -145,6 +148,50 @@ fn build_http_client_inner(
     builder
         .build()
         .map_err(|error| Box::new(error) as Box<dyn Error>)
+}
+
+pub(crate) enum HttpExporterTransport {
+    PreferBlocking,
+    Async,
+}
+
+/// Install the HTTP transport and return the outer guard, if the SDK still needs one.
+pub(crate) fn configure_http_exporter<B: WithHttpConfig>(
+    mut builder: B,
+    factory: &codex_http_client::HttpClientFactory,
+    tls: Option<&OtelTlsConfig>,
+    timeout_var: &str,
+    headers_helper: Option<Arc<HeadersHelper>>,
+    transport: HttpExporterTransport,
+) -> Result<(B, Option<NetworkPolicy>), Box<dyn Error>> {
+    let policy = factory.network_policy();
+    let account_factory = if policy.is_managed() {
+        // Even an unbound app-server factory can outlive an account switch while
+        // its exporters drain. Keep their endpoint and credentials in this account.
+        let account_policy = policy
+            .clone()
+            .with_account_binding(&policy.clone().for_current_account())
+            .ok_or(NetworkPolicyDenied::Revoked)?;
+        Some(factory.clone().with_network_policy(account_policy))
+    } else {
+        None
+    };
+    if headers_helper.is_some()
+        || account_factory.is_some()
+        || matches!(transport, HttpExporterTransport::Async)
+    {
+        builder = builder.with_http_client(build_async_http_client(
+            account_factory.as_ref().unwrap_or(factory),
+            tls,
+            timeout_var,
+            headers_helper,
+        )?);
+    } else if let Some(tls) = tls {
+        builder = builder.with_http_client(build_http_client(tls, timeout_var)?);
+    }
+
+    // Only the managed HTTP client can enforce the live policy on each request and redirect.
+    Ok((builder, account_factory.is_none().then(|| policy.clone())))
 }
 
 pub(crate) fn build_async_http_client(

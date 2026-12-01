@@ -1,5 +1,4 @@
-//! OTLP SDK transports remain disabled under application destination restrictions.
-//! Export futures are revocable, including HTTP exporters driven from SDK worker threads.
+//! Gate raw OTLP SDK transports and bridge policy-aware HTTP onto a Tokio runtime.
 use crate::headers_helper::HeadersHelper;
 use std::sync::Arc;
 
@@ -23,18 +22,29 @@ use std::time::Duration;
 #[derive(Debug)]
 pub(crate) struct PolicyExporter<E> {
     pub(crate) exporter: E,
-    pub(crate) policy: NetworkPolicy,
+    // Managed HTTP checks the actual request URL and every redirect in the HTTP client.
+    pub(crate) unsupported_sdk_policy: Option<NetworkPolicy>,
 }
 
-fn denied(error: codex_http_client::NetworkPolicyDenied) -> OTelSdkError {
-    OTelSdkError::InternalFailure(error.to_string())
+impl<E> PolicyExporter<E> {
+    async fn run_export<F: Future<Output = OTelSdkResult>>(
+        &self,
+        export: impl FnOnce() -> F,
+    ) -> OTelSdkResult {
+        let Some(policy) = &self.unsupported_sdk_policy else {
+            return export().await;
+        };
+        let denied = |error: codex_http_client::NetworkPolicyDenied| {
+            OTelSdkError::InternalFailure(error.to_string())
+        };
+        let permit = policy.acquire_for_unsupported_sdk().map_err(denied)?;
+        permit.run(export()).await.map_err(denied)?
+    }
 }
 
 impl<E: SpanExporter> SpanExporter for PolicyExporter<E> {
     async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
-        let permit = self.policy.acquire_for_unsupported_sdk().map_err(denied)?;
-        let export = self.exporter.export(batch);
-        permit.run(export).await.map_err(denied)?
+        self.run_export(|| self.exporter.export(batch)).await
     }
     fn shutdown_with_timeout(&mut self, timeout: Duration) -> OTelSdkResult {
         self.exporter.shutdown_with_timeout(timeout)
@@ -49,9 +59,7 @@ impl<E: SpanExporter> SpanExporter for PolicyExporter<E> {
 
 impl<E: LogExporter> LogExporter for PolicyExporter<E> {
     async fn export(&self, batch: LogBatch<'_>) -> OTelSdkResult {
-        let permit = self.policy.acquire_for_unsupported_sdk().map_err(denied)?;
-        let export = self.exporter.export(batch);
-        permit.run(export).await.map_err(denied)?
+        self.run_export(|| self.exporter.export(batch)).await
     }
     fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
         self.exporter.shutdown_with_timeout(timeout)
@@ -63,9 +71,7 @@ impl<E: LogExporter> LogExporter for PolicyExporter<E> {
 
 impl<E: PushMetricExporter> PushMetricExporter for PolicyExporter<E> {
     async fn export(&self, metrics: &ResourceMetrics) -> OTelSdkResult {
-        let permit = self.policy.acquire_for_unsupported_sdk().map_err(denied)?;
-        let export = self.exporter.export(metrics);
-        permit.run(export).await.map_err(denied)?
+        self.run_export(|| self.exporter.export(metrics)).await
     }
     fn force_flush(&self) -> OTelSdkResult {
         self.exporter.force_flush()

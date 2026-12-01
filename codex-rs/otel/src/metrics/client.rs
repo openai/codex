@@ -12,6 +12,8 @@ use crate::metrics::validation::validate_metric_name;
 use crate::metrics::validation::validate_tag_key;
 use crate::metrics::validation::validate_tag_value;
 use crate::metrics::validation::validate_tags;
+use crate::network_policy::PolicyExporter;
+use crate::otlp::HttpExporterTransport;
 use crate::provider::AllExporters;
 use crate::provider::ExporterScope;
 use codex_utils_string::sanitize_metric_tag_value;
@@ -405,16 +407,13 @@ impl MetricsClient {
                         .ok()
                         .as_deref(),
                 );
-                let exporter = crate::network_policy::PolicyExporter {
-                    exporter: build_otlp_metric_exporter::<E>(
-                        exporter,
-                        temporality,
-                        &http_client_factory,
-                        headers_helper,
-                        /*compression*/ None,
-                    )?,
-                    policy: http_client_factory.network_policy().clone(),
-                };
+                let exporter = build_otlp_metric_exporter::<E>(
+                    exporter,
+                    temporality,
+                    &http_client_factory,
+                    headers_helper,
+                    /*compression*/ None,
+                )?;
                 build_provider(resource, exporter, export_interval, runtime_reader.clone())
             }
         };
@@ -674,7 +673,7 @@ fn build_otlp_metric_exporter<E: ExporterScope>(
     factory: &codex_http_client::HttpClientFactory,
     headers_helper: Option<Arc<HeadersHelper>>,
     compression: Option<Compression>,
-) -> Result<opentelemetry_otlp::MetricExporter> {
+) -> Result<PolicyExporter<opentelemetry_otlp::MetricExporter>> {
     match exporter {
         OtelExporter::None => Err(MetricsError::ExporterDisabled),
         OtelExporter::Statsig => {
@@ -727,6 +726,10 @@ fn build_otlp_metric_exporter<E: ExporterScope>(
                 .with_metadata(MetadataMap::from_headers(header_map))
                 .with_tls_config(tls_config)
                 .build()
+                .map(|exporter| PolicyExporter {
+                    exporter,
+                    unsupported_sdk_policy: Some(factory.network_policy().clone()),
+                })
                 .map_err(|source| MetricsError::ExporterBuild { source })
         }
         OtelExporter::OtlpHttp {
@@ -753,30 +756,28 @@ fn build_otlp_metric_exporter<E: ExporterScope>(
                 exporter_builder = exporter_builder.with_compression(compression);
             }
 
-            if E::CONFIGURE_HTTP_CLIENT {
-                if headers_helper.is_some() || factory.network_policy().is_managed() {
-                    let client = crate::otlp::build_async_http_client(
-                        factory,
-                        tls.as_ref(),
-                        OTEL_EXPORTER_OTLP_METRICS_TIMEOUT,
-                        headers_helper,
-                    )
-                    .map_err(|err| MetricsError::InvalidConfig {
-                        message: err.to_string(),
-                    })?;
-                    exporter_builder = exporter_builder.with_http_client(client);
-                } else if let Some(tls) = tls.as_ref() {
-                    let client =
-                        crate::otlp::build_http_client(tls, OTEL_EXPORTER_OTLP_METRICS_TIMEOUT)
-                            .map_err(|err| MetricsError::InvalidConfig {
-                                message: err.to_string(),
-                            })?;
-                    exporter_builder = exporter_builder.with_http_client(client);
-                }
-            }
+            let (exporter_builder, unsupported_sdk_policy) = if E::CONFIGURE_HTTP_CLIENT {
+                crate::otlp::configure_http_exporter(
+                    exporter_builder,
+                    factory,
+                    tls.as_ref(),
+                    OTEL_EXPORTER_OTLP_METRICS_TIMEOUT,
+                    headers_helper,
+                    HttpExporterTransport::PreferBlocking,
+                )
+                .map_err(|err| MetricsError::InvalidConfig {
+                    message: err.to_string(),
+                })?
+            } else {
+                (exporter_builder, Some(factory.network_policy().clone()))
+            };
 
             exporter_builder
                 .build()
+                .map(|exporter| PolicyExporter {
+                    exporter,
+                    unsupported_sdk_policy,
+                })
                 .map_err(|source| MetricsError::ExporterBuild { source })
         }
     }
