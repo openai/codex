@@ -565,7 +565,6 @@ impl App {
 
     pub(super) async fn rebuild_config_for_resume_or_fallback(
         &self,
-        current_cwd: &Path,
         resume_cwd: PathBuf,
         fallback: (&Config, &crate::local_settings::LocalSettings),
         target: &AppServerTarget,
@@ -579,7 +578,7 @@ impl App {
                 Ok((config, local_settings))
             }
             Err(err) => {
-                if crate::session_resume::cwds_differ(current_cwd, &resume_cwd) {
+                if crate::session_resume::cwds_differ(fallback.0.cwd.as_path(), &resume_cwd) {
                     Err(err)
                 } else {
                     let resume_cwd_display = resume_cwd.display().to_string();
@@ -2187,12 +2186,10 @@ theme = "dracula"
         app.config.codex_home = codex_home.path().to_path_buf().abs();
         std::fs::write(codex_home.path().join("config.toml"), "[broken")?;
         let current_config = app.config.clone();
-        let current_cwd = current_config.cwd.clone();
 
         let resume_config = app
             .rebuild_config_for_resume_or_fallback(
-                &current_cwd,
-                current_cwd.to_path_buf(),
+                current_config.cwd.to_path_buf(),
                 (&app.config, &app.local_settings),
                 &app.app_server_target,
             )
@@ -2208,13 +2205,11 @@ theme = "dracula"
         let codex_home = tempdir()?;
         app.config.codex_home = codex_home.path().to_path_buf().abs();
         std::fs::write(codex_home.path().join("config.toml"), "[broken")?;
-        let current_cwd = app.config.cwd.clone();
         let next_cwd_tmp = tempdir()?;
         let next_cwd = next_cwd_tmp.path().to_path_buf();
 
         let result = app
             .rebuild_config_for_resume_or_fallback(
-                &current_cwd,
                 next_cwd,
                 (&app.config, &app.local_settings),
                 &app.app_server_target,

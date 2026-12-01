@@ -921,10 +921,8 @@ impl App {
                 } else {
                     target_thread.cwd.to_path_buf()
                 };
-                let current_cwd = self.config.cwd.to_path_buf();
                 match self
                     .rebuild_config_for_resume_or_fallback(
-                        &current_cwd,
                         config_cwd,
                         (&self.config, &self.local_settings),
                         &self.app_server_target,

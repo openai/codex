@@ -2832,6 +2832,7 @@ async fn overview_cold_resume_honors_working_directory_selection() -> Result<()>
         ("current", false, false),
         ("session", true, false),
         ("session", true, true),
+        ("session", false, true),
         ("session", false, false),
     ] {
         // Keep the large setup and cold-resume futures off the Windows test stack.
@@ -2873,7 +2874,7 @@ async fn overview_cold_resume_honors_working_directory_selection() -> Result<()>
             }
         });
         app.runtime_working_directory_override = runtime_cwd.then(|| chosen.to_path_buf());
-        let expected_cwd = if mode == "current" || cli_cwd || runtime_cwd {
+        let expected_cwd = if mode == "current" || cli_cwd {
             chosen
         } else {
             test_path_buf("/").abs()

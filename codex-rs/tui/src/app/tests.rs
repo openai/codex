@@ -11363,7 +11363,7 @@ async fn in_app_resume_uses_configured_or_explicit_cwd() -> Result<()> {
         ("session", true, true, false, "explicit"),
         ("current", false, false, true, "runtime"),
         ("current", true, false, true, "runtime"),
-        ("session", false, false, true, "runtime"),
+        ("session", false, false, true, "session"),
         ("session", true, false, true, "runtime"),
     ] {
         std::fs::write(
