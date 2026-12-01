@@ -19,6 +19,12 @@ pub(super) enum SessionCollection {
     Archived,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LabelVerification {
+    ReadThread,
+    CloudStartupInventory,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AmbiguousSessionName {
     #[error(
@@ -52,6 +58,7 @@ pub(super) async fn lookup(
     collections: &[SessionCollection],
     source_kind_filters: &[Vec<ThreadSourceKind>],
     model_providers: Option<Vec<String>>,
+    verification: LabelVerification,
 ) -> Result<Option<Thread>> {
     if name.trim().is_empty() {
         return Ok(None);
@@ -112,10 +119,15 @@ pub(super) async fn lookup(
                     let thread_id = ThreadId::from_string(&thread.id).wrap_err_with(|| {
                         format!("app server returned invalid session id `{}`", thread.id)
                     })?;
-                    let current = match app_server
-                        .thread_read(thread_id, /*include_turns*/ false)
-                        .await
-                    {
+                    let verified = match verification {
+                        LabelVerification::CloudStartupInventory => Ok(thread.clone()),
+                        LabelVerification::ReadThread => {
+                            app_server
+                                .thread_read(thread_id, /*include_turns*/ false)
+                                .await
+                        }
+                    };
+                    let current = match verified {
                         Ok(current) => current,
                         Err(err) => {
                             let Some(TypedRequestError::Server { source, .. }) =
@@ -163,6 +175,7 @@ pub(super) async fn lookup(
     }
     // Older server cursors can skip equal timestamps at a page boundary.
     if let Some(thread) = matched.as_ref()
+        && verification == LabelVerification::ReadThread // Cloud cursors are opaque.
         && unverified_pagination
     {
         return Err(AmbiguousSessionName::Paginated(thread.id.clone()).into());

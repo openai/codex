@@ -22,6 +22,7 @@ pub(super) async fn run_startup_for_test(
     tui: &mut crate::tui::Tui,
     initial_backends: InitialBackendSessions,
     config: Config,
+    initial_prompt: Option<String>,
     bootstrap: Option<AppServerBootstrap>,
     selection: SessionSelection,
     app_server_target: AppServerTarget,
@@ -46,7 +47,7 @@ pub(super) async fn run_startup_for_test(
         ConfigOverrides::default(),
         LoaderOverrides::default(),
         CloudConfigBundleLoader::default(),
-        /*initial_prompt*/ None,
+        initial_prompt,
         Vec::new(),
         selection,
         /*initial_resume_config*/ None,
@@ -91,6 +92,7 @@ async fn agents_overview_startup_restores_saved_grouping() -> Result<()> {
         &mut tui,
         InitialBackendSessions::singleton(server),
         config,
+        /*initial_prompt*/ None,
         Some(bootstrap),
         SessionSelection::AgentsOverview,
         AppServerTarget::LocalDaemon {
@@ -196,6 +198,7 @@ async fn cli_fork_omits_implicit_model_and_effort() -> Result<()> {
         &mut tui,
         InitialBackendSessions::singleton(server),
         config,
+        /*initial_prompt*/ None,
         Some(bootstrap),
         SessionSelection::Fork(crate::resume_picker::SessionTarget {
             backend_id,
@@ -256,6 +259,7 @@ async fn run_until_thread_start(
         &mut tui,
         InitialBackendSessions::singleton(server),
         config,
+        /*initial_prompt*/ None,
         Some(bootstrap),
         SessionSelection::StartFresh,
         AppServerTarget::Embedded,
@@ -921,6 +925,92 @@ async fn startup_with_server_defaults() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn cloud_startup_sends_the_initial_prompt_to_the_new_thread() -> Result<()> {
+    run_embedded_tui_scenario("tui-cloud-startup", cloud_startup_with_prompt)
+}
+
+async fn cloud_startup_with_prompt() -> Result<()> {
+    use codex_app_server_client::AppServerClient;
+    use codex_app_server_client::CloudClient;
+    use codex_app_server_client::CloudOperation;
+    use codex_app_server_protocol::ClientRequest;
+    use codex_app_server_protocol::UserInput;
+
+    let home = tempdir()?;
+    let config = ConfigBuilder::default()
+        .codex_home(home.path().to_path_buf())
+        .harness_overrides(ConfigOverrides {
+            cwd: Some(home.path().to_path_buf()),
+            ..Default::default()
+        })
+        .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
+        .build()
+        .await?;
+    let mut embedded = Box::pin(crate::start_embedded_app_server_for_picker(&config)).await?;
+    let mut bootstrap = embedded.bootstrap(&config).await?;
+    bootstrap.default_model = None;
+    bootstrap.available_models.clear();
+    let proxy = embedded.request_handle();
+    let (client, mut commands, _events) = CloudClient::channel(/*capacity*/ 8);
+    let cloud = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        AppServerClient::Cloud(client),
+        crate::ThreadParamsMode::Cloud,
+    );
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.pause_events();
+    let prompt = "check the build";
+    let startup = run_startup_for_test(
+        &mut tui,
+        InitialBackendSessions::singleton(cloud),
+        config,
+        Some(prompt.to_string()),
+        Some(bootstrap),
+        SessionSelection::StartFresh,
+        AppServerTarget::Cloud,
+    );
+    let observe = async {
+        let mut created = None;
+        while let Some(command) = commands.recv().await {
+            let CloudOperation::Request(request) = command.operation else {
+                panic!("expected a Cloud request");
+            };
+            if let ClientRequest::TurnStart { params, .. } = *request {
+                // A CLI prompt starts only when idle. Direct Enter may also steer a running turn.
+                assert_eq!(Some(params.thread_id), created);
+                assert_eq!(
+                    params.input,
+                    vec![UserInput::Text {
+                        text: prompt.into(),
+                        text_elements: Vec::new(),
+                    }]
+                );
+                return;
+            }
+            let start = matches!(&*request, ClientRequest::ThreadStart { .. });
+            assert!(
+                !matches!(&*request, ClientRequest::ConfigRead { .. }),
+                "Cloud has no startup config/read RPC"
+            );
+            let response = proxy.request(*request).await;
+            if start {
+                let body = response.as_ref().unwrap().as_ref().unwrap();
+                let id = body["thread"]["id"].as_str().unwrap().to_owned();
+                assert!(created.replace(id).is_none());
+            }
+            let _ = command.response.send(response);
+        }
+        panic!("Cloud closed before the first prompt was submitted");
+    };
+    tokio::select! {
+        result = startup => panic!("startup exited before Cloud submission: {result:?}"),
+        () = observe => {}
+    }
+    embedded.shutdown().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn startup_read_failure_exits_before_thread_creation() -> Result<()> {
     let (app, _, _) = make_test_app_with_channels().await;
@@ -943,6 +1033,7 @@ async fn startup_read_failure_exits_before_thread_creation() -> Result<()> {
         &mut tui,
         InitialBackendSessions::singleton(server),
         config,
+        /*initial_prompt*/ None,
         Some(bootstrap),
         SessionSelection::StartFresh,
         AppServerTarget::Embedded,
@@ -984,6 +1075,7 @@ async fn startup_failure_shuts_down_every_initial_backend() -> Result<()> {
             &mut tui,
             initial_backends,
             app.config.clone(),
+            /*initial_prompt*/ None,
             /*bootstrap*/ None,
             SessionSelection::StartFresh,
             AppServerTarget::Embedded,

@@ -75,6 +75,9 @@ pub struct Cli {
     pub fork_show_all: bool,
 
     #[clap(flatten)]
+    pub cloud: codex_utils_cli::CloudOptions,
+
+    #[clap(flatten)]
     pub shared: TuiSharedCliOptions,
 
     /// Configure when the model requires human approval before executing a command.

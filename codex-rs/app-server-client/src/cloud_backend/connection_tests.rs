@@ -16,6 +16,60 @@ use wiremock::matchers::method;
 use wiremock::matchers::path;
 
 #[tokio::test]
+async fn cli_cloud_checks_policy_for_the_workspace_selected_at_connect() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let overrides = codex_config::LoaderOverrides::without_managed_config_for_tests();
+    let mut config = crate::legacy_core::config::ConfigBuilder::default()
+        .codex_home(home.path().to_owned())
+        .fallback_cwd(Some(home.path().to_owned()))
+        .loader_overrides(overrides.clone())
+        .without_project_context()
+        .build()
+        .await?;
+    config.cli_auth_credentials_store_mode = codex_login::AuthCredentialsStoreMode::File;
+    // Select another account after loading the startup configuration.
+    std::fs::write(
+        home.path().join("auth.json"),
+        r#"{
+        "auth_mode": "chatgpt",
+        "tokens": {
+            "id_token": "e30.e30.sig", "access_token": "e30.e30.sig",
+            "refresh_token": "test", "account_id": "new-workspace"
+        },
+        "last_refresh": "2026-01-01T00:00:00Z"
+    }"#,
+    )?;
+    let result = connect_cli(
+        &config,
+        overrides,
+        /*strict_config*/ false,
+        async |_, auth, _| {
+            assert_eq!(auth.get_account_id().as_deref(), Some("new-workspace"));
+            let mut bundle = codex_config::CloudConfigBundle::default();
+            bundle.requirements_toml.enterprise_managed.push(
+                codex_config::CloudRequirementsFragment {
+                    id: "requirements".into(),
+                    name: "New workspace policy".into(),
+                    contents: "allowed_approval_policies = [\"never\"]".into(),
+                },
+            );
+            Ok(codex_config::CloudConfigBundleLoader::new(
+                std::future::ready(Ok(Some(bundle))),
+            ))
+        },
+    )
+    .await;
+    assert_eq!(
+        result
+            .err()
+            .expect("Cloud must reject the new policy")
+            .to_string(),
+        "Cloud cannot enforce managed execution requirements"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn rejected_rename_preserves_loaded_cloud_thread_name() -> Result<()> {
     let server = MockServer::start().await;
     let home = tempfile::tempdir()?;

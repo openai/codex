@@ -638,6 +638,36 @@ pub(crate) enum CloudThreadStart<'a> {
     Saved(String),
 }
 
+impl CloudThreadStart<'_> {
+    pub(super) async fn resolve(self) -> Option<codex_app_server_client::EnvironmentSelection> {
+        use codex_app_server_client::EnvironmentSelection;
+        match self {
+            Self::Saved(id) => Some(EnvironmentSelection::Saved(id)),
+            Self::Project(Some(cwd)) => cloud_project::from_local_cwd(cwd)
+                .await
+                .map(EnvironmentSelection::Project),
+            Self::Project(None) => None,
+        }
+    }
+}
+
+async fn request_thread_start_in_environment(
+    request_handle: &AppServerRequestHandle,
+    request_id: RequestId,
+    params: ThreadStartParams,
+    environment: Option<codex_app_server_client::EnvironmentSelection>,
+) -> std::result::Result<(ThreadStartResponse, ThreadHistorySupport, bool), TypedRequestError> {
+    match environment {
+        Some(environment) => request_handle
+            .start_cloud_thread_with_environment(request_id, params, environment)
+            .await
+            .map(|response| (response, ThreadHistorySupport::Paginated, false)),
+        None => {
+            request_thread_start_with_history_fallback(request_handle, request_id, params).await
+        }
+    }
+}
+
 impl AppServerSession {
     pub(crate) fn path_convention(&self) -> Option<PathConvention> {
         Platform::from_platform_os(self.request_handle.platform_os()).path_convention()
@@ -1336,28 +1366,14 @@ impl AppServerSession {
             self.thread_tool_transport().configure(&mut params);
         }
         let request_handle = self.request_handle();
-        use codex_app_server_client::EnvironmentSelection;
         let environment = if self.thread_params_mode == ThreadParamsMode::Cloud {
-            match cloud_start {
-                CloudThreadStart::Saved(id) => Some(EnvironmentSelection::Saved(id)),
-                CloudThreadStart::Project(Some(cwd)) => cloud_project::from_local_cwd(cwd)
-                    .await
-                    .map(EnvironmentSelection::Project),
-                CloudThreadStart::Project(None) => None,
-            }
+            cloud_start.resolve().await
         } else {
             None
         };
-        let started = match environment {
-            Some(environment) => request_handle
-                .start_cloud_thread_with_environment(request_id, params, environment)
-                .await
-                .map(|response| (response, ThreadHistorySupport::Paginated, false)),
-            None => {
-                request_thread_start_with_history_fallback(&request_handle, request_id, params)
-                    .await
-            }
-        };
+        let started =
+            request_thread_start_in_environment(&request_handle, request_id, params, environment)
+                .await;
         let (response, history_support, task_tools_available) = started.map_err(|err| {
             bootstrap_request_error("thread/start failed during TUI bootstrap", err)
         })?;
@@ -2561,6 +2577,7 @@ pub(crate) async fn start_thread_with_request_handle(
     thread_tool_transport: ThreadToolTransport,
     mut launch_choices: StartupLaunchChoices,
 ) -> Result<AppServerStartedThread> {
+    let environment = launch_choices.cloud_environment.take();
     let request_id = RequestId::String(format!("startup-thread-start-{}", Uuid::new_v4()));
     let mut launch = LaunchOverrides::for_launch(
         &config.config_layer_stack,
@@ -2583,7 +2600,6 @@ pub(crate) async fn start_thread_with_request_handle(
         launch_choices.approvals_reviewer,
         &launch_choices.approval_policy,
     );
-    let cloud_environment_id = launch_choices.cloud_environment_id.take();
     apply_prewarm_reasoning_summary(&mut params, &config, &request_handle);
     if thread_params_mode.settings_owner() == ThreadSettingsOwner::Client {
         thread_tool_transport
@@ -2593,20 +2609,12 @@ pub(crate) async fn start_thread_with_request_handle(
         params.daybreak_enabled = (config.daybreak_enabled && !config.ephemeral).then_some(true);
         thread_tool_transport.configure(&mut params);
     }
-    let started = if let Some(id) = cloud_environment_id {
-        request_handle
-            .start_cloud_thread_with_environment(
-                request_id,
-                params,
-                codex_app_server_client::EnvironmentSelection::Saved(id),
-            )
+    let (response, _history_support, task_tools_available) =
+        request_thread_start_in_environment(&request_handle, request_id, params, environment)
             .await
-            .map(|response| (response, ThreadHistorySupport::Paginated, false))
-    } else {
-        request_thread_start_with_history_fallback(&request_handle, request_id, params).await
-    };
-    let (response, _history_support, task_tools_available) = started
-        .map_err(|err| bootstrap_request_error("thread/start failed during TUI bootstrap", err))?;
+            .map_err(|err| {
+                bootstrap_request_error("thread/start failed during TUI bootstrap", err)
+            })?;
     let convention = Platform::from_platform_os(request_handle.platform_os()).path_convention();
     let cwd = decode_thread_cwd(&response.cwd, convention)?;
     let mut started = started_thread_from_start_response(
@@ -2956,7 +2964,10 @@ fn thread_start_params_with_reviewer(
     policy_source: &startup_launch::StartupApprovalPolicy,
 ) -> ThreadStartParams {
     if thread_params_mode.settings_owner() == ThreadSettingsOwner::Server {
-        return ThreadStartParams::default();
+        return ThreadStartParams {
+            model: launch.model,
+            ..ThreadStartParams::default()
+        };
     }
     let permissions = permissions_selection_from_config(config, thread_params_mode);
     let sandbox = permissions
@@ -4012,7 +4023,7 @@ mod tests {
             codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
         let request_handle = AppServerClient::Cloud(client).request_handle();
         let mut launch_choices = StartupLaunchChoices::default();
-        launch_choices.model = Some("local-model".to_string());
+        launch_choices.model = Some("explicit-model".to_string());
         launch_choices.effort = Some(serde_json::json!("high"));
         let local_settings = crate::test_support::client_settings(&config);
 
@@ -4047,7 +4058,9 @@ mod tests {
             },
         );
         let _ = start.expect_err("recording response should stop startup");
-        launch_choices.cloud_environment_id = Some("asenvcfg_rust".into());
+        launch_choices.cloud_environment = Some(
+            codex_app_server_client::EnvironmentSelection::Saved("ws~asenvcfg_saved".into()),
+        );
         let (selected_start, selection) = tokio::join!(
             start_thread_with_request_handle(
                 request_handle,
@@ -4085,7 +4098,18 @@ mod tests {
         let _ = selected_start.expect_err("recording response should stop startup");
         assert_eq!(
             selection,
-            ("asenvcfg_rust".to_string(), ThreadStartParams::default())
+            ("ws~asenvcfg_saved".to_string(), sent_params.clone())
+        );
+        config.model = Some("local-config-model".to_string());
+        assert_eq!(
+            thread_start_params_from_config(
+                LaunchOverrides::for_session(&config, ThreadParamsMode::Cloud),
+                &config,
+                ThreadParamsMode::Cloud,
+                /*remote_cwd_override*/ None,
+                /*session_start_source*/ None,
+            ),
+            ThreadStartParams::default()
         );
         let resume = thread_resume_params_from_config(
             LaunchOverrides::for_session(&config, ThreadParamsMode::Cloud),
@@ -4100,7 +4124,13 @@ mod tests {
             crate::resume_permissions::ResumePermissions::CURRENT_CONFIG,
         );
 
-        assert_eq!(sent_params, ThreadStartParams::default());
+        assert_eq!(
+            sent_params,
+            ThreadStartParams {
+                model: Some("explicit-model".to_string()),
+                ..Default::default()
+            }
+        );
         assert_eq!(
             resume,
             ThreadResumeParams {

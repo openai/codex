@@ -285,6 +285,7 @@ async fn startup_rejects_foreign_resume_and_fork_before_requests() -> Result<()>
             &mut tui,
             crate::app::backend_sessions::InitialBackendSessions::singleton(server),
             app.config.clone(),
+            /*initial_prompt*/ None,
             Some(bootstrap),
             selection,
             app.app_server_target.clone(),

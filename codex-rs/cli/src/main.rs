@@ -343,6 +343,9 @@ struct DebugTraceReduceCommand {
 
 #[derive(Debug, Parser)]
 struct AgentsCommand {
+    #[clap(flatten)]
+    cloud: codex_utils_cli::CloudOptions,
+
     /// Run the agents overview with an embedded app server.
     #[arg(long)]
     no_daemon: bool,
@@ -1081,6 +1084,20 @@ async fn dispatch_cli(
     interactive.daemon_cli_executable = daemon_cli_executable
         .clone()
         .and_then(|path| AbsolutePathBuf::from_absolute_path(path).ok());
+    if (interactive.cloud.enabled || interactive.cloud.environment.is_some())
+        && !matches!(
+            subcommand,
+            None | Some(Subcommand::Agents(_) | Subcommand::Resume(_))
+        )
+    {
+        anyhow::bail!("--cloud supports interactive sessions, agents, and resume");
+    }
+    if let Some(Subcommand::Fork(command)) = &subcommand
+        && (command.config_overrides.0.cloud.enabled
+            || command.config_overrides.0.cloud.environment.is_some())
+    {
+        anyhow::bail!("Cloud does not support fork");
+    }
     reject_unsupported_worktree_for_subcommand(interactive.shared.worktree, &subcommand)?;
     // Fold --enable/--disable into config overrides so they flow to all subcommands.
     let toggle_overrides = feature_toggles.to_overrides()?;
@@ -1109,6 +1126,9 @@ async fn dispatch_cli(
         .and_then(|options| options.remote.remote_auth_token_env.clone())
         .or(remote.remote_auth_token_env);
     if let Some(options) = agents_options {
+        let mut cloud = options.cloud.clone();
+        cloud.inherit(interactive.cloud);
+        interactive.cloud = cloud;
         interactive.cwd = options.cwd.clone().or(interactive.cwd.take());
         interactive.no_alt_screen |= options.no_alt_screen;
         interactive.no_daemon |= options.no_daemon;
@@ -2769,6 +2789,7 @@ fn finalize_session_archive_interactive(
 /// `-c key=value` overrides with highest precedence.
 fn merge_interactive_cli_flags(interactive: &mut TuiCli, subcommand_cli: TuiCli) {
     let TuiCli {
+        mut cloud,
         shared,
         strict_config,
         approval_policy,
@@ -2779,6 +2800,8 @@ fn merge_interactive_cli_flags(interactive: &mut TuiCli, subcommand_cli: TuiCli)
         mut config_overrides,
         ..
     } = subcommand_cli;
+    cloud.inherit(std::mem::take(&mut interactive.cloud));
+    interactive.cloud = cloud;
     let subcommand_auto_review = shared.auto_review;
     interactive
         .shared

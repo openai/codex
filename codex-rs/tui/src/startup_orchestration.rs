@@ -11,6 +11,25 @@ pub(super) async fn run_main_inner(
     loader_overrides: LoaderOverrides,
     mut explicit_remote_endpoint: Option<RemoteAppServerEndpoint>,
 ) -> std::io::Result<AppExitInfo> {
+    cli.cloud
+        .validate(
+            &cli.shared,
+            &cli.config_overrides,
+            cli.resume_picker || cli.resume_last || cli.resume_session_id.is_some(),
+        )
+        .map_err(std::io::Error::other)?;
+    if cli.cloud.enabled
+        && (cli.approval_policy.is_some() || cli.resume_approval_preset.is_some() || cli.web_search)
+    {
+        return Err(std::io::Error::other(
+            "--cloud uses server-managed permissions and web search",
+        ));
+    }
+    if cli.cloud.enabled && cli.resume_include_non_interactive {
+        return Err(std::io::Error::other(
+            "--include-non-interactive is not supported with --cloud",
+        ));
+    }
     if cli.no_daemon && explicit_remote_endpoint.is_some() {
         return Err(std::io::Error::other(
             "--no-daemon cannot be used with --remote.",
@@ -143,6 +162,7 @@ pub(super) async fn run_main_inner(
 
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         let validation_target = app_server_target_for_launch(
+            cli.cloud.enabled,
             explicit_remote_endpoint.clone(),
             explicit_local_daemon_socket.clone(),
             /*can_reuse_implicit_local_daemon*/ false,
@@ -163,7 +183,7 @@ pub(super) async fn run_main_inner(
         )?;
         let mut validation_loader_overrides = launch_loader_overrides.clone();
         validation_loader_overrides.ignore_login_requirements =
-            validation_target.uses_remote_workspace();
+            matches!(validation_target, AppServerTarget::Remote { .. });
         let validation_bootstrap = load_bootstrap_config_or_exit(
             &codex_home,
             validation_cwd.as_ref(),
@@ -236,7 +256,8 @@ pub(super) async fn run_main_inner(
         && !cli.bypass_hook_trust;
     let initial_screen = if cli.resume_picker || cli.fork_picker || cli.agents_overview {
         startup_draft::StartupDraftInitialScreen::SessionPicker
-    } else if !cli.oss
+    } else if !cli.cloud.enabled
+        && !cli.oss
         && explicit_remote_endpoint.is_none()
         && (reuse_implicit_local_daemon || search_only_config_override)
         && launch_loader_overrides.packaged_defaults_path.is_none()
@@ -261,6 +282,7 @@ pub(super) async fn run_main_inner(
     // Local-daemon discovery does not change client config precedence. Resolve explicit
     // remote selection and the environment without opening a server connection.
     let presentation_target = app_server_target_for_launch(
+        cli.cloud.enabled,
         explicit_remote_endpoint.clone(),
         explicit_local_daemon_socket.clone(),
         reuse_implicit_local_daemon,
@@ -290,7 +312,8 @@ pub(super) async fn run_main_inner(
     )?;
     // Reuse the profile path resolved above; do not reconstruct profile precedence here.
     let mut loader_overrides = launch_loader_overrides;
-    loader_overrides.ignore_login_requirements = presentation_target.uses_remote_workspace();
+    loader_overrides.ignore_login_requirements =
+        matches!(presentation_target, AppServerTarget::Remote { .. });
     let presentation = startup_presentation::load(
         &cli,
         &codex_home,
@@ -361,7 +384,7 @@ pub(super) async fn run_main_inner(
         screen,
     )?;
 
-    let implicit_connection = explicit_remote_endpoint.is_none();
+    let implicit_connection = !cli.cloud.enabled && explicit_remote_endpoint.is_none();
     let default_daemon = if implicit_connection && reuse_implicit_local_daemon {
         startup_draft
             .run_until(maybe_probe_default_daemon_socket(&codex_home))
@@ -370,6 +393,7 @@ pub(super) async fn run_main_inner(
         explicit_local_daemon_socket
     };
     let mut app_server_target = app_server_target_for_launch(
+        cli.cloud.enabled,
         explicit_remote_endpoint,
         default_daemon,
         reuse_implicit_local_daemon,
@@ -380,7 +404,7 @@ pub(super) async fn run_main_inner(
     let remote_cwd_override = cli
         .cwd
         .clone()
-        .filter(|_| app_server_target.uses_remote_workspace());
+        .filter(|_| matches!(app_server_target, AppServerTarget::Remote { .. }));
 
     let local_runtime_paths = ExecServerRuntimeOptions::from_optional_paths(
         arg0_paths.codex_self_exe.clone(),
@@ -408,7 +432,7 @@ pub(super) async fn run_main_inner(
         .await??;
     let bootstrap_config_toml = &bootstrap_config.config_toml;
 
-    let cwd_override = if app_server_target.uses_remote_workspace() {
+    let cwd_override = if matches!(app_server_target, AppServerTarget::Remote { .. }) {
         None
     } else {
         cwd.clone()
@@ -521,7 +545,12 @@ pub(super) async fn run_main_inner(
             strict_config,
         ))
         .await?;
-    if app_server_target.uses_embedded_network_policy() {
+    if app_server_target == AppServerTarget::Cloud {
+        cloud_backend::validate_cli_config(&config).map_err(std::io::Error::other)?;
+    }
+    if app_server_target == AppServerTarget::Cloud
+        || app_server_target.uses_embedded_network_policy()
+    {
         embedded_network_policy.activate(&mut config);
     }
     let mut local_settings =

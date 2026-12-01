@@ -1459,6 +1459,12 @@ async fn startup_thread_started_submits_queued_startup_input() {
 #[tokio::test]
 async fn fresh_startup_notice_follows_session_attachment() {
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+    set_chatgpt_auth(&mut app.chat_widget);
+    Arc::make_mut(&mut app.model_catalog).clear_models();
+    let mut session = test_thread_session(ThreadId::new(), test_path_buf("/tmp/project"));
+    session.model = "accepted-model".into();
+    session.model_provider_id = "openai".into();
+    app.harness_overrides.model = Some(session.model.clone());
     app.pending_startup_thread_start = true;
     app.pending_server_version_notice =
         Some(crate::status::remote_connection::ServerVersionNotice {
@@ -1473,7 +1479,7 @@ async fn fresh_startup_notice_follows_session_attachment() {
     app.handle_startup_thread_started(
         &mut app_server,
         Ok(AppServerStartedThread {
-            session: test_thread_session(ThreadId::new(), test_path_buf("/tmp/project")),
+            session,
             turns: Vec::new(),
             blocks_direct_input: false,
             task_tools_available: false,
@@ -1489,6 +1495,11 @@ async fn fresh_startup_notice_follows_session_attachment() {
         })
         .collect::<Vec<_>>();
     assert!(cells.len() > 1, "session history should precede the notice");
+    assert!(
+        cells[..cells.len() - 1]
+            .iter()
+            .all(|cell| cell.warning_entries().is_empty())
+    );
     insta::assert_snapshot!(lines_to_single_string(&cells.last().unwrap().transcript_lines(/*width*/ 80)), @"⚠ Older server notice");
     assert_eq!(app.pending_server_version_notice, None);
 }

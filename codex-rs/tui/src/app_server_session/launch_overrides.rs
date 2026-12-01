@@ -144,7 +144,9 @@ impl LaunchOverrides {
             config.bypass_hook_trust,
         );
         launch.service_tier = config.service_tier.clone().map(Some);
-        launch.model = config.model.clone();
+        if mode.settings_owner() == super::ThreadSettingsOwner::Client {
+            launch.model = config.model.clone();
+        }
         launch.effort = config
             .model_reasoning_effort
             .as_ref()

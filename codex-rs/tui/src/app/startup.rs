@@ -40,7 +40,11 @@ fn spawn_startup_thread_start(
         } else {
             None
         };
-        launch_choices.cloud_environment_id = cloud_environment.as_ref().map(|env| env.id.clone());
+        if let Some(env) = &cloud_environment {
+            launch_choices.cloud_environment = Some(
+                codex_app_server_client::EnvironmentSelection::Saved(env.id.clone()),
+            );
+        }
         let result = crate::app_server_session::start_thread_with_request_handle(
             request_handle,
             &local_settings,
@@ -414,20 +418,26 @@ impl App {
         let startup_config = match startup_draft
             .run_until(tui, async {
                 let request_handle = app_server.request_handle();
+                if app_server_target == AppServerTarget::Cloud {
+                    // Cloud returns settings on thread/start and has no config/read RPC.
+                    return Ok(None);
+                }
                 let read_config = crate::config_update::read_effective_config_with_optional_layers(
                     &request_handle,
                     cwd,
                     /*include_layers*/ fresh_start,
                 );
                 if fresh_start {
-                    read_config.await
+                    read_config.await.map(Some)
                 } else {
-                    tokio::time::timeout(Duration::from_secs(/*secs*/ 2), read_config).await?
+                    tokio::time::timeout(Duration::from_secs(/*secs*/ 2), read_config)
+                        .await?
+                        .map(Some)
                 }
             })
             .await
         {
-            Ok(Ok(config)) => Some(config),
+            Ok(Ok(config)) => config,
             Ok(Err(_)) if !fresh_start => None,
             Ok(Err(err)) => {
                 return shutdown_on_startup_error(app_server, &mut other_backends, err).await;
@@ -456,6 +466,22 @@ impl App {
             &loader_overrides,
             &config.config_layer_stack,
         );
+        if app_server_target == AppServerTarget::Cloud
+            && fresh_start
+            && backend_preference_context.cli_cloud_environment.is_none()
+        {
+            let project = crate::app_server_session::CloudThreadStart::Project(
+                backend_preference_context.local_cwd.as_deref(),
+            );
+            launch_choices.cloud_environment =
+                match startup_draft.run_until(tui, project.resolve()).await {
+                    Ok(environment) => environment,
+                    Err(err) => {
+                        return shutdown_on_startup_error(app_server, &mut other_backends, err)
+                            .await;
+                    }
+                };
+        }
         if matches!(&session_selection, SessionSelection::Fork(_)) {
             // Leave settings without a winning launch choice to the fork destination.
             if launch_choices.model.is_none() {
@@ -520,7 +546,19 @@ impl App {
                 &harness_overrides,
             );
         }
-        let mut model = startup_try!(startup_model(&config, &bootstrap, fresh_start));
+        let cloud = app_server_target == AppServerTarget::Cloud;
+        let mut model = if cloud {
+            launch_choices
+                .model
+                .clone()
+                .or_else(|| bootstrap.default_model.clone())
+        } else {
+            Some(startup_try!(startup_model(
+                &config,
+                &bootstrap,
+                fresh_start
+            )))
+        };
         let available_models = bootstrap.available_models;
         let mut remote_connection =
             crate::status::remote_connection::remote_connection_status_value(
@@ -547,28 +585,29 @@ impl App {
         if let Err(err) = startup_draft.flush_pending_events(tui).await {
             return shutdown_on_startup_error(app_server, &mut other_backends, err).await;
         }
-        let exit_info =
-            if matches!(&session_selection, SessionSelection::Fork(_)) && config.model.is_none() {
-                None
-            } else {
-                let result = handle_model_migration_prompt_if_needed(
-                    tui,
-                    &mut config,
-                    &local_settings,
-                    &mut launch_choices,
-                    model.as_str(),
-                    &app_event_tx,
-                    &available_models,
-                )
-                .await;
-                startup_try!(result)
-            };
+        let exit_info = if cloud
+            || (matches!(&session_selection, SessionSelection::Fork(_)) && config.model.is_none())
+        {
+            None
+        } else {
+            let result = handle_model_migration_prompt_if_needed(
+                tui,
+                &mut config,
+                &local_settings,
+                &mut launch_choices,
+                model.as_deref().unwrap_or_default(),
+                &app_event_tx,
+                &available_models,
+            )
+            .await;
+            startup_try!(result)
+        };
         if let Some(exit_info) = exit_info {
             shutdown_startup_sessions(std::iter::once(app_server).chain(other_backends)).await;
             return Ok(exit_info);
         }
-        if let Some(updated_model) = config.model.clone() {
-            model = updated_model;
+        if !cloud && config.model.is_some() {
+            model = config.model.clone();
         }
         let mut source_overrides = harness_overrides.clone();
         source_overrides.cwd = None;
@@ -613,8 +652,8 @@ impl App {
         let initial_plan_type = bootstrap.plan_type;
         let session_telemetry = SessionTelemetry::new(
             ThreadId::new(),
-            model.as_str(),
-            model.as_str(),
+            model.as_deref().unwrap_or_default(),
+            model.as_deref().unwrap_or_default(),
             /*account_id*/ None,
             bootstrap.account_email.clone(),
             auth_mode,
@@ -717,7 +756,7 @@ impl App {
                     is_first_run,
                     status_account_display: status_account_display.clone(),
                     initial_plan_type,
-                    model: Some(model.clone()),
+                    model: model.clone(),
                     startup_tooltip_override,
                     status_line_invalid_items_warned: status_line_invalid_items_warned.clone(),
                     terminal_title_invalid_items_warned: terminal_title_invalid_items_warned

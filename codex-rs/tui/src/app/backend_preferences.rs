@@ -8,6 +8,7 @@ use super::*;
 #[derive(Clone)]
 pub(crate) struct BackendPreferenceContext {
     pub(crate) local_cwd: Option<PathBuf>,
+    pub(crate) cli_cloud_environment: Option<String>,
     auth: codex_login::AuthConfig,
     project_root_markers: Vec<String>,
     #[cfg(test)]
@@ -28,6 +29,7 @@ impl BackendPreferenceContext {
             .unwrap_or_else(codex_config::default_project_root_markers);
         Self {
             local_cwd,
+            cli_cloud_environment: None,
             auth: config.auth_config(),
             project_root_markers,
             #[cfg(test)]
@@ -43,6 +45,14 @@ impl BackendPreferenceContext {
         let AppServerRequestHandle::Cloud(handle) = handle else {
             return None;
         };
+        if let Some(id) = &self.cli_cloud_environment {
+            // An explicit CLI selection takes precedence without fetching the catalog.
+            return Some(codex_app_server_client::SavedEnvironment {
+                id: id.clone(),
+                name: id.clone(),
+                workspace_shared: false,
+            });
+        }
         let defaults = &settings.tui.default_cloud_environments;
         if defaults.is_empty() {
             return None;

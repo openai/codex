@@ -81,6 +81,7 @@ async fn empty_thread_backend_chord_preserves_draft_until_first_submission() -> 
         .apply_external_edit("first draft".to_string());
     let host_lines = [
         ("Default", 80),
+        ("asenvcfg_rust", 80),
         ("Team Rust", 80),
         ("Team Rust — shared development environment", 45),
     ]
@@ -96,6 +97,7 @@ async fn empty_thread_backend_chord_preserves_draft_until_first_submission() -> 
     });
     insta::assert_snapshot!(host_lines.join("\n"), @"
     Cloud  ⌃x b cycle - Default  ⌃x e change
+    Cloud  ⌃x b cycle - asenvcfg_rust  ⌃x e change
     Cloud  ⌃x b cycle - Team Rust  ⌃x e change
     Cloud  ⌃x b cycle - Team Rust…  ⌃x e change
     ");

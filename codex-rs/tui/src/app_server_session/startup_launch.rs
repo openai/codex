@@ -17,7 +17,7 @@ pub(crate) struct StartupLaunchChoices {
     pub(crate) service_tier: Option<Option<String>>,
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<serde_json::Value>,
-    pub(crate) cloud_environment_id: Option<String>,
+    pub(crate) cloud_environment: Option<codex_app_server_client::EnvironmentSelection>,
     pub(crate) accepted_model_migration: bool,
     provider: Option<String>,
     selected_profile: bool,
@@ -118,7 +118,7 @@ impl StartupLaunchChoices {
                     .and_then(toml::Value::as_str)
                     .map(str::to_owned)
             }),
-            cloud_environment_id: None,
+            cloud_environment: None,
             selected_profile: false,
             server_defaults_unavailable: false,
             server_model_cleared: false,

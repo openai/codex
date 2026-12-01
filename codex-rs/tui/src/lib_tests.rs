@@ -39,6 +39,37 @@ async fn build_config(temp_dir: &TempDir) -> std::io::Result<Config> {
 }
 
 #[tokio::test]
+async fn cloud_startup_resume_by_id_selects_the_unattached_thread() -> color_eyre::Result<()> {
+    let home = TempDir::new()?;
+    let config = build_config(&home).await?;
+    let (client, commands, _events) =
+        codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
+    // An unattached Cloud client cannot serve metadata for this ID.
+    drop(commands);
+    let backend = backend_id::BackendId::new();
+    let mut server = AppServerSession::new(
+        backend,
+        AppServerClient::Cloud(client),
+        ThreadParamsMode::Cloud,
+    );
+    let id = ThreadId::new();
+    let target = lookup_startup_resume_target(&mut server, &config, &id.to_string())
+        .await?
+        .expect("thread/resume resolves the target");
+    assert_eq!(
+        (
+            target.backend_id,
+            target.thread_id,
+            target.path,
+            target.cwd,
+            target.history_mode
+        ),
+        (backend, id, None, None, None),
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn server_account_requirement_controls_login_screen() -> color_eyre::Result<()> {
     for requires_openai_auth in [false, true] {
         let home = TempDir::new()?;
@@ -540,7 +571,7 @@ async fn startup_resume_and_fork_use_configured_or_explicit_cwd() -> color_eyre:
             &session_selection,
             cwd_override,
             /*uses_remote_workspace*/ false,
-            /*uses_remote_workspace_or_environment*/ false,
+            /*requires_remote_cwd_override*/ false,
         )
         .await?
         {
@@ -634,7 +665,7 @@ async fn startup_remote_current_cwd_without_override_is_rejected() -> color_eyre
         }),
         /*cwd_override*/ None,
         /*uses_remote_workspace*/ false,
-        /*uses_remote_workspace_or_environment*/ true,
+        /*requires_remote_cwd_override*/ true,
     )
     .await
     .expect_err("remote current cwd should require an explicit override");
@@ -658,7 +689,7 @@ async fn startup_remote_current_cwd_without_override_is_rejected() -> color_eyre
         }),
         Some(Path::new("/remote-only/project")),
         /*uses_remote_workspace*/ true,
-        /*uses_remote_workspace_or_environment*/ true,
+        /*requires_remote_cwd_override*/ true,
     )
     .await?;
     assert!(
@@ -697,7 +728,7 @@ async fn startup_session_cwd_without_metadata_is_rejected() -> color_eyre::Resul
         }),
         /*cwd_override*/ None,
         /*uses_remote_workspace*/ false,
-        /*uses_remote_workspace_or_environment*/ false,
+        /*requires_remote_cwd_override*/ false,
     )
     .await
     .expect_err("session cwd should require saved metadata");
@@ -808,6 +839,7 @@ fn app_server_target_for_launch_uses_local_daemon_for_default_socket() -> color_
     };
     for explicit in [false, true] {
         let target = app_server_target_for_launch(
+            /*cloud*/ false,
             explicit.then_some(endpoint.clone()),
             Some(socket_path.clone()),
             /*can_reuse_implicit_local_daemon*/ !explicit,
@@ -833,6 +865,7 @@ fn app_server_target_for_launch_preserves_executor_selection() -> color_eyre::Re
     for executor in ["none", "ws://127.0.0.1:4501"] {
         assert_eq!(
             app_server_target_for_launch(
+                /*cloud*/ false,
                 /*explicit_remote_endpoint*/ None,
                 Some(socket_path.clone()),
                 /*can_reuse_implicit_local_daemon*/ true,
@@ -846,11 +879,27 @@ fn app_server_target_for_launch_preserves_executor_selection() -> color_eyre::Re
 }
 
 #[test]
+fn explicit_cloud_launch_skips_the_available_local_daemon() -> color_eyre::Result<()> {
+    let socket = AbsolutePathBuf::relative_to_current_dir("default.sock")?;
+    let target = app_server_target_for_launch(
+        /*cloud*/ true,
+        /*explicit_remote_endpoint*/ None,
+        Some(socket),
+        /*can_reuse_implicit_local_daemon*/ true,
+        /*workload_identity_selected*/ false,
+        /*exec_server_url*/ None,
+    )?;
+    assert_eq!(target, AppServerTarget::Cloud);
+    Ok(())
+}
+
+#[test]
 fn app_server_target_for_launch_prefers_explicit_remote_endpoint() -> color_eyre::Result<()> {
     let explicit_endpoint = RemoteAppServerEndpoint::UnixSocket {
         socket_path: AbsolutePathBuf::relative_to_current_dir("explicit.sock")?,
     };
     let target = app_server_target_for_launch(
+        /*cloud*/ false,
         Some(explicit_endpoint.clone()),
         Some(AbsolutePathBuf::relative_to_current_dir("default.sock")?),
         /*can_reuse_implicit_local_daemon*/ false,
@@ -874,6 +923,7 @@ fn app_server_target_for_launch_skips_local_daemon_when_launch_config_is_not_rep
 -> color_eyre::Result<()> {
     let socket_path = AbsolutePathBuf::relative_to_current_dir("codex.sock")?;
     let target = app_server_target_for_launch(
+        /*cloud*/ false,
         /*explicit_remote_endpoint*/ None,
         Some(socket_path),
         /*can_reuse_implicit_local_daemon*/ false,
@@ -890,6 +940,7 @@ fn workload_identity_requires_an_embedded_app_server() -> color_eyre::Result<()>
     let default_socket = AbsolutePathBuf::relative_to_current_dir("default.sock")?;
     assert_eq!(
         app_server_target_for_launch(
+            /*cloud*/ false,
             /*explicit_remote_endpoint*/ None,
             Some(default_socket),
             /*can_reuse_implicit_local_daemon*/ true,
@@ -903,6 +954,7 @@ fn workload_identity_requires_an_embedded_app_server() -> color_eyre::Result<()>
         socket_path: AbsolutePathBuf::relative_to_current_dir("explicit.sock")?,
     };
     let error = app_server_target_for_launch(
+        /*cloud*/ false,
         Some(explicit_endpoint),
         /*default_daemon_socket*/ None,
         /*can_reuse_implicit_local_daemon*/ false,

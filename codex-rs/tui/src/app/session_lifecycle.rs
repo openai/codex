@@ -1336,6 +1336,7 @@ impl App {
                     && model == self.chat_widget.current_model()
                     && self.chat_widget.has_chatgpt_account()
                     && self.chat_widget.config_ref().model_provider_id == OPENAI_PROVIDER_ID
+                    && !self.model_catalog.models().is_empty()
                     && !self
                         .model_catalog
                         .models()

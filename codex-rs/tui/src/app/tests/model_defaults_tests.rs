@@ -1025,6 +1025,24 @@ async fn cloud_environment_preference_falls_back_when_catalog_is_unavailable() -
         );
     }
 
+    app.backend_preference_context.cli_cloud_environment = Some("asenvcfg_cli".into());
+    Box::pin(app.handle_event(
+        &mut tui,
+        backends.session_at_mut(cloud_slot),
+        AppEvent::NewAgentsOverviewSession {
+            backend_id: Some(cloud_owner),
+            cwd: None,
+        },
+    ))
+    .await?;
+    assert_eq!(started_rx.try_recv()?, Some("asenvcfg_cli".into()));
+    let draft = app.current_displayed_thread_id().expect("CLI Cloud draft");
+    assert_eq!(
+        app.agents_overview.draft_cloud_environments[&draft].1.name,
+        "asenvcfg_cli"
+    );
+    app.backend_preference_context.cli_cloud_environment = None;
+
     for (owner, selection, expected) in [
         (local_owner, NewBackendSession::Fresh { name: None }, None),
         (cloud_owner, NewBackendSession::Fresh { name: None }, None),

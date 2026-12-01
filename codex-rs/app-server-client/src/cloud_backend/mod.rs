@@ -32,6 +32,8 @@ use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
 pub use auth::connect;
+pub use auth::connect_cli;
+pub use auth::validate_cli_config;
 pub(super) use thread_title::CloudTitleClient;
 
 type ReplyStream = BoxStream<'static, Result<cloud::Event, cloud::Error>>;

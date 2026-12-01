@@ -1,6 +1,7 @@
 //! Queue user messages through a local or remote app server.
 
 use crate::app_server_session::AppServerSession;
+use crate::named_session_lookup::LabelVerification;
 use crate::named_session_lookup::SessionCollection;
 use crate::named_session_lookup::lookup;
 use crate::session_archive_commands::SessionArchiveCommandOptions;
@@ -115,6 +116,7 @@ pub(super) async fn run_session_queue_action_with_app_server(
                 Vec::new(),
             ],
             /*model_providers*/ None,
+            LabelVerification::ReadThread,
         )
         .await?
         .ok_or_else(|| eyre!("No active session found matching '{target}'."))?;
