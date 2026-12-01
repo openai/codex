@@ -284,6 +284,7 @@ impl AgentControl for TestAgentControl {
     fn turn_finished<'a>(
         &'a self,
         _outcome: AgentTurnOutcome,
+        _version: MultiAgentVersion,
         _trace: &'a ThreadTraceContext,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async {})

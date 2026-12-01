@@ -1,8 +1,11 @@
 //! Snapshots a worker's retained history and unread mail across idle eviction and follow-up.
 
 use super::*;
+use crate::suite::turn_input_submission::RecoveryLifecycleBarrier;
+use crate::suite::turn_input_submission::TestAdmission;
 use codex_core::ThreadEvictionOutcome;
 use codex_exec_server::CreateDirectoryOptions;
+use codex_protocol::models::AgentMessageInputContent;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::TurnSettingsUpdate;
 use codex_protocol::protocol::TurnSettingsUpdateOutcome;
@@ -10,6 +13,7 @@ use core_test_support::ThreadIdle;
 use core_test_support::responses;
 use core_test_support::submit_thread_settings;
 use pretty_assertions::assert_eq;
+use std::sync::atomic::Ordering;
 
 #[test_case::test_case(MultiAgentVersion::V2; "v2_followup_task")]
 #[test_case::test_case(MultiAgentVersion::V3; "v3_encrypted_send_message")]
@@ -20,12 +24,23 @@ async fn idle_eviction_preserves_worker_context_for_followup(
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
+    let wake = Arc::new(RecoveryLifecycleBarrier::default());
+    let admission = Arc::new(TestAdmission::default());
     let mut extensions = ExtensionRegistryBuilder::<Config>::new();
+    extensions.turn_start_admission(admission.clone());
     extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
+    extensions.turn_lifecycle_contributor(wake.clone());
     let mut test = test_codex()
         .with_extensions(Arc::new(extensions.build()))
-        .with_config(|config| {
+        .with_config(move |config| {
             configure_scenario_catalog(config);
+            config
+                .features
+                .set_enabled(
+                    Feature::WakeOnAgentMessages,
+                    version == MultiAgentVersion::V3,
+                )
+                .expect("configure message wake");
             // This scenario uses client_echo; omit platform-specific shell schemas.
             config
                 .features
@@ -47,6 +62,8 @@ async fn idle_eviction_preserves_worker_context_for_followup(
                 .features
                 .enable(Feature::MultiAgentV2DynamicTools)
                 .expect("enable worker access to client_echo");
+            // Even when V2 direct messages are disabled, V3 needs an explicit report path.
+            config.multi_agent_v2.disable_direct_message = version == MultiAgentVersion::V3;
             config.multi_agent_v2.max_concurrent_threads_per_session = 2;
         })
         .with_model_info_override("gpt-5.6-sol", move |model| {
@@ -232,13 +249,35 @@ async fn idle_eviction_preserves_worker_context_for_followup(
                 })
                 .await?;
             assert_eq!(outcome.await?, TurnSettingsUpdateOutcome::Applied);
+            let events = if version == MultiAgentVersion::V3 && tool == wake_tool {
+                // Drain while the worker is still running and the root is idle.
+                admission.0.store(true, Ordering::SeqCst);
+                wake.block_next.store(true, Ordering::SeqCst);
+                vec![
+                    ev_function_call_with_namespace(
+                        "report",
+                        "collaboration",
+                        "send_message",
+                        &json!({"target": "/root", "message": answer}).to_string(),
+                    ),
+                    ev_function_call_with_namespace(
+                        "stop",
+                        "collaboration",
+                        "stop_agent",
+                        r#"{"target":"/root/worker"}"#,
+                    ),
+                    ev_completed("worker-stopped"),
+                ]
+            } else {
+                vec![
+                    ev_assistant_message("worker-result", answer),
+                    ev_completed("worker-done"),
+                ]
+            };
             responses::mount_sse_once_match(
                 &server,
                 wiremock::matchers::header("thread-id", id.to_string()),
-                sse(vec![
-                    ev_assistant_message("worker-result", answer),
-                    ev_completed("worker-done"),
-                ]),
+                sse(events),
             )
             .await;
             child
@@ -258,6 +297,50 @@ async fn idle_eviction_preserves_worker_context_for_followup(
         }
     }
 
+    if version == MultiAgentVersion::V3 {
+        // The settings update fences delivery. Only reopening admission may wake the root.
+        assert!(!test.codex.has_active_turn().await);
+        admission.0.store(false, Ordering::SeqCst);
+        admission.1.send_replace(());
+        wake.entered.notified().await;
+        // Stop the wake before the parent reads the report, then hand off the idle tree.
+        test.codex.submit(Op::Interrupt).await?;
+        wait_for_event(&test.codex, |event| {
+            matches!(event, EventMsg::TurnAborted(_))
+        })
+        .await;
+        submit_thread_settings(&test.codex, ThreadSettingsOverrides::default()).await?;
+        let suspended = test
+            .thread_manager
+            .suspend_agent_tree(&test.codex)
+            .await?
+            .expect("suspended root");
+        assert_eq!(suspended.root_turn_id, None);
+        assert_eq!(suspended.wake_root_after, None);
+        // Only the resumed worker's explicit report should survive the interrupted wake.
+        let (history, _, _) = codex_rollout::RolloutRecorder::load_rollout_items(
+            &test.codex.rollout_path().expect("root rollout"),
+        )
+        .await?;
+        let reports: Vec<_> = history
+            .iter()
+            .filter_map(|item| match item {
+                RolloutItem::ResponseItem(item) => match &item.item {
+                    ResponseItem::AgentMessage { content, .. } => Some(content.as_slice()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(
+                reports.as_slice(),
+                [[_, AgentMessageInputContent::EncryptedContent { encrypted_content }]]
+                    if encrypted_content == "I will continue with Mira using the new API."
+            ),
+            "{reports:?}"
+        );
+    }
     let mut requests = responses::received_responses_requests(&server).await;
     // Preserve each stream's complete history while removing parent/child scheduling order.
     requests
@@ -284,7 +367,7 @@ async fn idle_eviction_preserves_worker_context_for_followup(
     let (snapshot, description) = if version == MultiAgentVersion::V3 {
         (
             "idle_eviction_v3_send_message",
-            "A V3 parent spawns a worker, checks its status, and sends it an encrypted message after eviction. The same worker resumes with the original assignment and the new message. Complete model streams are grouped as parent, then worker.",
+            "A V3 worker finishes without sending an automatic result. After eviction an encrypted message wakes the same worker, which reports to the idle parent and stops.",
         )
     } else {
         (

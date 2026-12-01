@@ -455,9 +455,7 @@ impl InputQueue {
             .items
             .into_iter()
             .filter_map(|entry| match entry.input {
-                TurnInput::InterAgentCommunication(message) if message.is_terminal_result() => {
-                    Some(message)
-                }
+                TurnInput::InterAgentCommunication(message) => message.into_unread_result(),
                 _ => None,
             })
             .collect();

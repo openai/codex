@@ -137,12 +137,12 @@ pub trait AgentControl: Send + Sync {
     fn record_usage(&self, usage: Option<TokenUsage>, hook_units: f64)
     -> BoxFuture<'_, Result<()>>;
 
-    /// Report the terminal result to the parent and completion activity to the task
-    /// initiator. Local delivery remains best effort and uses the reporting runtime's
-    /// diagnostic trace; it is not deduplicated.
+    /// Report completion activity and deliver results according to the worker's version.
+    /// V3 workers send successful results explicitly. Local delivery is best effort.
     fn turn_finished<'a>(
         &'a self,
         outcome: AgentTurnOutcome,
+        version: MultiAgentVersion,
         trace: &'a ThreadTraceContext,
     ) -> BoxFuture<'a, ()>;
 

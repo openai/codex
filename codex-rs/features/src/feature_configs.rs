@@ -456,7 +456,8 @@ pub struct MultiAgentV2ConfigToml {
     /// Hide native multi-agent tools while retaining the V2 runtime for host-provided tools.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disable_native_tools: Option<bool>,
-    /// Disable the model's direct-message tools; spawning and automatic child results remain available.
+    /// Disable V2 direct-message tools while retaining automatic child results.
+    /// V3 workers use `send_message` to report results, so V3 always includes it in the native tool set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disable_direct_message: Option<bool>,
     /// Keep the message board in memory for a training session, including ephemeral sessions.

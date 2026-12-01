@@ -247,8 +247,11 @@ async fn turn_extension_data_is_captured_for_automatic_turns() -> anyhow::Result
     Ok(())
 }
 
-#[derive(Debug)]
-struct TestAdmission(AtomicBool, tokio::sync::watch::Sender<()>);
+#[derive(Debug, Default)]
+pub(super) struct TestAdmission(
+    pub(super) AtomicBool,
+    pub(super) tokio::sync::watch::Sender<()>,
+);
 
 impl TurnStartAdmission for TestAdmission {
     fn admit_turn_start(&self) -> Option<Box<dyn Send>> {
@@ -848,9 +851,9 @@ async fn recover_turn_if_idle_preserves_id_and_resumes_plan_mode() {
 }
 
 #[derive(Default)]
-struct RecoveryLifecycleBarrier {
-    block_next: AtomicBool,
-    entered: tokio::sync::Notify,
+pub(super) struct RecoveryLifecycleBarrier {
+    pub(super) block_next: AtomicBool,
+    pub(super) entered: tokio::sync::Notify,
     block_stop: AtomicBool,
     stop_entered: tokio::sync::Notify,
     release_stop: tokio::sync::Notify,

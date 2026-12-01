@@ -173,6 +173,13 @@ impl AgentControl for LocalAgentControl {
                         start_options.parent_turn_id = None;
                     }
                     let kind = match mode {
+                        MessageDeliveryMode::WakeWorker
+                            if communication.author.as_str().rsplit_once('/').is_some_and(
+                                |(parent, _)| parent == communication.recipient.as_str(),
+                            ) =>
+                        {
+                            AgentCommunicationKind::ParentMessage
+                        }
                         MessageDeliveryMode::QueueOnly | MessageDeliveryMode::WakeWorker => {
                             AgentCommunicationKind::Message
                         }
@@ -318,9 +325,10 @@ impl AgentControl for LocalAgentControl {
     fn turn_finished<'a>(
         &'a self,
         outcome: AgentTurnOutcome,
+        version: MultiAgentVersion,
         trace: &'a ThreadTraceContext,
     ) -> BoxFuture<'a, ()> {
-        Box::pin(self.notify_parent_of_terminal_turn(outcome, trace))
+        Box::pin(self.notify_parent_of_terminal_turn(outcome, version, trace))
     }
 
     fn service_tier(&self) -> Option<String> {

@@ -951,8 +951,8 @@ impl Session {
             tracing::debug!(%error, "rollout budget stopped a pending-work wake");
             return None;
         }
-        // Explicit follow-ups and native child results finish already-admitted work.
-        // Injected mail has no terminal-result receipt and still respects drain.
+        // Explicit follow-ups and terminal child results finish already-admitted work.
+        // Ordinary messages still need admission, even when their writes are tracked.
         let admission = if has_trigger_turn
             || self
                 .input_queue

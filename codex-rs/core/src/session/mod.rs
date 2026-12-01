@@ -3006,7 +3006,11 @@ impl Session {
             let host_outcome = reporter.is_some().then(|| outcome.clone());
             self.services
                 .agent_control
-                .turn_finished(outcome, &self.services.rollout_thread_trace)
+                .turn_finished(
+                    outcome,
+                    turn_context.multi_agent_version,
+                    &self.services.rollout_thread_trace,
+                )
                 .await;
             host_outcome
         } else {

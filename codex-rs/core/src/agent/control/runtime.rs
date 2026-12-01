@@ -444,7 +444,7 @@ impl LocalAgentRuntime {
         {
             let results = self
                 .mailboxes
-                .take(parent, crate::PendingAgentMessage::is_terminal_result);
+                .take(parent, crate::PendingAgentMessage::awaits_result_write);
             if results.is_empty() {
                 continue;
             }

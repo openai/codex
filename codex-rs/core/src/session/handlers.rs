@@ -3,6 +3,7 @@ use super::sampling_interrupt::SamplingInterrupt;
 use super::submission::SubmissionOp;
 use crate::McpRefreshReason;
 use crate::WithTurnExtensionData;
+use crate::agent_communication::AgentCommunicationKind;
 use crate::realtime_conversation::handle_audio as handle_realtime_conversation_audio;
 use crate::realtime_conversation::handle_close as handle_realtime_conversation_close;
 use crate::realtime_conversation::handle_speech as handle_realtime_conversation_speech;
@@ -512,14 +513,24 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
         sess.record_annotated_conversation_items(&context, context.model_info(), injected)
             .await;
     }
-    if runtime.suspension_root().is_some() {
+    // A draining host can reject an idle root's wake and then shut down normally.
+    // Evicted workers must keep their mailbox for reload.
+    if runtime.suspension_root().is_some()
+        || sess
+            .input_queue
+            .has_mailbox_items_matching(|mail| {
+                mail.recipient.is_root()
+                    && mail.kind() == Some(AgentCommunicationKind::ParentMessage)
+            })
+            .await
+    {
         let pending: Vec<_> = sess
             .input_queue
             .drain_mailbox()
             .await
             .into_iter()
             .map(|mail| mail.communication)
-            .filter(crate::PendingAgentMessage::is_terminal_result)
+            .filter(crate::PendingAgentMessage::awaits_result_write)
             .collect();
         if !pending.is_empty() && sess.live_thread().is_some() {
             let turn_id = {

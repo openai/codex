@@ -2,16 +2,16 @@
 source: core/tests/suite/scenarios_agent_eviction_tests.rs
 expression: "format!(\"{history}\\n\\nResumed worker mailbox:\\n{mailbox}\")"
 ---
-Scenario: A V3 parent spawns a worker, checks its status, and sends it an encrypted message after eviction. The same worker resumes with the original assignment and the new message. Complete model streams are grouped as parent, then worker.
+Scenario: A V3 worker finishes without sending an automatic result. After eviction an encrypted message wakes the same worker, which reports to the idle parent and stops.
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=e4ca971ebcca4486):
+00:additional_tools/developer (2; hash=9d31d4d6c0422f40):
         - namespace/functions; hash=f33f647fee88e25e
           - custom/exec
           - function/wait
           - function/request_user_input
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=170d28937de769cb
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=5a8e688fb27f3fd9
           - function/list_agents
           - function/send_message
           - function/spawn_agent
@@ -38,22 +38,21 @@ Scenario: A V3 parent spawns a worker, checks its status, and sends it an encryp
 -- request 4 (turn) --
 10:function_call/collaboration.list_agents:{"path_prefix":"/root/worker"}
 11:function_call_output:{"agents":[{"agent_name":"/root/worker","agent_status":{"completed":"Mira owns the API migration."}}]}
-12:agent_message
 -- request 5 (turn) --
-13:message/user:
+12:message/user:
     Run send_message for the API migration.
 -- request 6 (turn) --
-14:function_call/collaboration.send_message:{"message":"Continue the migration using the new API.","target":"worker"}
-15:function_call_output:
+13:function_call/collaboration.send_message:{"message":"Continue the migration using the new API.","target":"worker"}
+14:function_call_output:
 
 ## Window 2 (after request 6: input diverged at item 03)
 -- request 7 (turn) --
-00:additional_tools/developer (2; hash=e4ca971ebcca4486):
+00:additional_tools/developer (2; hash=9d31d4d6c0422f40):
         - namespace/functions; hash=f33f647fee88e25e
           - custom/exec
           - function/wait
           - function/request_user_input
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=170d28937de769cb
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=5a8e688fb27f3fd9
           - function/list_agents
           - function/send_message
           - function/spawn_agent

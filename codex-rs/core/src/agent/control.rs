@@ -276,7 +276,8 @@ impl LocalAgentControl {
             Some(MessageDelivery::publish(
                 &context,
                 state.extensions.message_lifecycle_contributors(),
-                terminal_result.then_some(&self.runtime.unconfirmed_results),
+                (terminal_result || context.kind == AgentCommunicationKind::ParentMessage)
+                    .then_some(&self.runtime.unconfirmed_results),
             ))
         };
         let log_content = crate::agent_communication::send_log_content(&communication);
