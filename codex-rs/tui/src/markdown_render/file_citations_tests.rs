@@ -2,6 +2,7 @@
 
 use crate::markdown::render_markdown_agent_with_links_and_cwd;
 use crate::markdown_render::render_markdown_lines_with_width_and_cwd;
+use crate::terminal_hyperlinks::TerminalHyperlink;
 use itertools::Itertools;
 use pretty_assertions::assert_eq;
 use std::path::Path;
@@ -11,6 +12,55 @@ fn rendered_text(markdown: &str, cwd: Option<&Path>) -> String {
         .into_iter()
         .map(|line| line.line.to_string())
         .join("\n")
+}
+
+#[test]
+fn web_file_citations_preserve_rendered_labels_and_destinations() {
+    let cwd = std::env::temp_dir();
+    for cwd in [None, Some(cwd.as_path())] {
+        for destination in [
+            "https://docs.google.com/spreadsheets/d/example/edit?tab=Q1%20Plan#gid=123",
+            "http://example.com/report%2Ffinal?download=1&name=a%20b#section",
+            "https://example.com/report:10:2-20:4",
+            "https://example.com/report#L10-L20",
+            "https://example.com/report?range=A1:B10",
+        ] {
+            let citation =
+                format!(":codex-file-citation{{path=\"{destination}\" purpose=\"output\"}}");
+            let lines =
+                render_markdown_agent_with_links_and_cwd(&citation, /*width*/ None, cwd);
+            assert_eq!(
+                lines.iter().map(|line| line.line.to_string()).join("\n"),
+                format!(" ({destination})"),
+            );
+            assert_eq!(
+                lines
+                    .iter()
+                    .flat_map(|line| line.hyperlinks.clone())
+                    .collect::<Vec<_>>(),
+                vec![TerminalHyperlink::web(
+                    2..destination.len() + 2,
+                    destination.to_owned()
+                )],
+            );
+            assert_eq!(
+                lines,
+                render_markdown_agent_with_links_and_cwd(
+                    &format!("[]({destination})"),
+                    /*width*/ None,
+                    cwd,
+                ),
+            );
+        }
+    }
+}
+
+#[test]
+fn web_file_citation_snapshot() {
+    let markdown = r#":codex-file-citation{path="https://docs.google.com/spreadsheets/d/example/edit?tab=Q1%20Plan#gid=123" purpose="output"}"#;
+    let rendered =
+        render_markdown_agent_with_links_and_cwd(markdown, /*width*/ None, /*cwd*/ None);
+    insta::assert_debug_snapshot!(rendered);
 }
 
 #[test]

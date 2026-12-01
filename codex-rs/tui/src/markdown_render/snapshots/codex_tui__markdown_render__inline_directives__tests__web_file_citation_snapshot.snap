@@ -1,0 +1,20 @@
+---
+source: tui/src/markdown_render/file_citations_tests.rs
+expression: rendered
+---
+[
+    HyperlinkLine {
+        line: Line::from_iter([
+            Span::from(" ("),
+            Span::from("https://docs.google.com/spreadsheets/d/example/edit?tab=Q1%20Plan#gid=123").fg(Color::Reset).underlined(),
+            Span::from(")"),
+        ]),
+        hyperlinks: [
+            TerminalHyperlink {
+                columns: 2..75,
+                destination: "https://docs.google.com/spreadsheets/d/example/edit?tab=Q1%20Plan#gid=123",
+                destination_kind: Web,
+            },
+        ],
+    },
+]
