@@ -241,18 +241,23 @@ impl PidBackend {
         crate::diagnostics::event("process_spawned", serde_json::json!({ "pid": pid }));
         let started = std::time::Instant::now();
         let record = async {
-            let process_start_time = read_process_start_time(pid).await?;
+            let start_time = read_process_start_time(pid).await;
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let process_identity = super::identity::read_process_details(pid)
-                .await
-                .ok()
-                .map(|(_, identity)| identity);
+            let details = super::identity::read_process_details(pid).await.ok();
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-            let process_identity = None;
+            let details = None;
+            // BusyBox ps may reject our arguments. Only a live /proc identity
+            // can substitute for the legacy timestamp, which ps never returns empty.
+            let process_start_time =
+                if cfg!(target_os = "linux") && matches!(details, Some((false, _))) {
+                    start_time.unwrap_or_default()
+                } else {
+                    start_time?
+                };
             anyhow::Ok(PidRecord {
                 pid,
                 process_start_time,
-                process_identity,
+                process_identity: details.map(|(_, identity)| identity),
                 executable_identity: launched_identity,
             })
         }
