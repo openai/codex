@@ -4577,6 +4577,7 @@ dependencies = [
  "codex-protocol",
  "codex-utils-cached-str",
  "codex-utils-output-truncation",
+ "opentelemetry_sdk",
  "pretty_assertions",
  "serde",
  "serde_json",

@@ -777,13 +777,23 @@ impl OpenAiModelsManager {
             let entry = self.remote_models.read().await;
             (entry.entry.identity.clone(), entry.entry.etag.clone())
         };
-        if let Some(identity) = identity
-            && Some(&identity) == self.endpoint_client.identity().as_ref()
-            && current_etag.as_deref() == Some(etag.as_str())
-        {
+        let identity = identity.filter(|id| Some(id) == self.endpoint_client.identity().as_ref());
+        let (result, matched_identity) = match (identity.as_deref(), current_etag.as_deref()) {
+            (Some(id), Some(cached)) if cached == etag => ("match", Some(id)),
+            (Some(_), Some(_)) => ("mismatch", None),
+            _ => ("no_baseline", None),
+        };
+        if let Some(metrics) = codex_otel::global() {
+            let _ = metrics.counter(
+                "codex.remote_models.etag_hint",
+                /*inc*/ 1,
+                &[("result", result)],
+            );
+        }
+        if let Some(identity) = matched_identity {
             if let Some(cache) = self.settings.cache.as_ref()
                 && let Err(err) = cache
-                    .refresh_ttl(&crate::client_version_to_whole(), &identity, &etag)
+                    .refresh_ttl(&crate::client_version_to_whole(), identity, &etag)
                     .await
             {
                 error!("failed to renew cache TTL: {err}");
