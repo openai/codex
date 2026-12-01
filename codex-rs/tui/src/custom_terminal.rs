@@ -549,6 +549,10 @@ where
 
         Backend::flush(&mut self.backend)?;
 
+        #[cfg(test)]
+        let _ =
+            test_support::RENDERED_FRAMES.try_with(|tx| tx.send(self.previous_buffer().clone()));
+
         Ok(())
     }
 

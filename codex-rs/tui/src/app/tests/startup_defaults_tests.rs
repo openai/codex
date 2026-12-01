@@ -80,14 +80,14 @@ async fn agents_overview_startup_restores_saved_grouping() -> Result<()> {
         .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
         .build()
         .await?;
-    let (mut server, requests, proxy) = start_recording_remote_app_server(&config).await?;
+    let (mut server, _requests, proxy) = start_recording_remote_app_server(&config).await?;
     let bootstrap = server.bootstrap(&config).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     tui.pause_events();
     let endpoint = crate::resolve_remote_addr("ws://127.0.0.1:4500")?;
     // The saved client preference should win over the resolved core field.
     config.tui_agents_overview_grouping = codex_config::types::AgentsOverviewGrouping::Project;
-    let mut run = Box::pin(run_startup_for_test(
+    let run = run_startup_for_test(
         &mut tui,
         InitialBackendSessions::singleton(server),
         config,
@@ -97,39 +97,30 @@ async fn agents_overview_startup_restores_saved_grouping() -> Result<()> {
             allow_embedded_fallback: true,
             endpoint,
         },
-    ));
-    tokio::time::timeout(Duration::from_secs(/*secs*/ 15), async {
+    );
+    // Thread discovery can start while the provisional loading frame is still visible.
+    let (tx, mut frames) = tokio::sync::mpsc::unbounded_channel();
+    let mut run = Box::pin(crate::custom_terminal::test_support::RENDERED_FRAMES.scope(tx, run));
+    let grouping_header = tokio::time::timeout(Duration::from_secs(/*secs*/ 15), async {
         loop {
-            if !recorded_params(&requests, "thread/list").is_empty() {
-                return Ok::<(), color_eyre::eyre::Report>(());
-            }
             tokio::select! {
-                _ = &mut run => return Ok(()),
-                () = tokio::time::sleep(Duration::from_millis(/*millis*/ 20)) => {}
+                result = &mut run => {
+                    result?;
+                    return Err(color_eyre::eyre::eyre!("startup exited before rendering Command Center"));
+                }
+                Some(frame) = frames.recv() => {
+                    let rendered = buffer_text(&frame);
+                    if let Some(header) = rendered.lines().find(|line| line.contains("Group:")) {
+                        return Ok(header.trim().to_owned());
+                    }
+                }
             }
         }
     })
     .await??;
     drop(run);
-    let buffer = crate::custom_terminal::test_support::last_rendered_buffer(&tui.terminal);
-    let rendered = buffer
-        .content
-        .chunks(buffer.area.width as usize)
-        .map(|row| {
-            row.iter()
-                .map(ratatui::buffer::Cell::symbol)
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let grouping_header = rendered
-        .lines()
-        .find(|line| line.contains("Group:"))
-        .expect("production startup renders Command Center grouping")
-        .trim();
     insta::assert_snapshot!(grouping_header, @"Agent command center  Group: Status  g");
-    proxy.abort();
-    Ok(())
+    stop_interrupted_startup_recorder(proxy).await
 }
 
 fn layered_config_read_count(requests: &RecordedRequests) -> usize {
