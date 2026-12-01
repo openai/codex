@@ -7,26 +7,46 @@ use pretty_assertions::assert_eq;
 
 #[test]
 fn preserves_scoped_overrides_and_forwarded_arguments() {
-    let cli = try_parse_from([
+    let mut cli = try_parse_from([
         "codex",
-        "--config=a=1",
+        "--config=features.unified_exec=true",
+        "--disable",
+        "unified_exec",
         "mcp",
-        "-cb=2",
+        "-cmodel=example",
         "add",
         "example",
         "-c",
-        "a=3",
+        "features.unified_exec=true",
         "--",
         "program",
         "-c",
         "payload",
     ])
     .expect("parse");
-    assert_eq!(cli.config_overrides.raw_overrides, ["a=1", "b=2", "a=3"]);
-    let Some(Subcommand::Mcp(mcp)) = cli.subcommand else {
+    assert_eq!(
+        cli.config_overrides.raw_overrides,
+        [
+            "features.unified_exec=true",
+            "model=example",
+            "features.unified_exec=true"
+        ]
+    );
+    super::expand_flags(&mut cli).expect("expand");
+    let Some(Subcommand::Mcp(mut mcp)) = cli.subcommand else {
         panic!("expected mcp");
     };
-    assert_eq!(mcp.config_overrides.raw_overrides, ["a=3"]);
+    crate::prepend_config_flags(&mut mcp.config_overrides, cli.config_overrides);
+    assert_eq!(
+        mcp.config_overrides.raw_overrides,
+        [
+            "features.unified_exec=true",
+            "model=example",
+            "features.unified_exec=true",
+            "features.unified_exec=false",
+            "features.unified_exec=true"
+        ]
+    );
     let McpSubcommand::Add(add) = mcp.subcommand else {
         panic!("expected add");
     };

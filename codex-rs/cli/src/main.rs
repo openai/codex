@@ -1068,14 +1068,31 @@ async fn dispatch_cli(
     arg0_paths: Arg0DispatchPaths,
     remote_control_disabled: bool,
 ) -> anyhow::Result<Option<impl Future<Output = anyhow::Result<()>>>> {
+    let mut cli = config_override_args::try_parse_from(std::env::args_os())
+        .unwrap_or_else(|error| error.exit());
+    if (cli.interactive.cloud.enabled || cli.interactive.cloud.environment.is_some())
+        && !matches!(
+            cli.subcommand,
+            None | Some(Subcommand::Agents(_) | Subcommand::Resume(_))
+        )
+    {
+        anyhow::bail!("--cloud supports interactive sessions, agents, and resume");
+    }
+    if let Some(Subcommand::Fork(command)) = &cli.subcommand
+        && (command.config_overrides.0.cloud.enabled
+            || command.config_overrides.0.cloud.environment.is_some())
+    {
+        anyhow::bail!("Cloud does not support fork");
+    }
+    reject_unsupported_worktree_for_subcommand(cli.interactive.shared.worktree, &cli.subcommand)?;
+    config_override_args::expand_flags(&mut cli)?;
     let MultitoolCli {
         config_overrides: mut root_config_overrides,
-        feature_toggles,
+        feature_toggles: _,
         remote,
         mut interactive,
         subcommand,
-    } = config_override_args::try_parse_from(std::env::args_os())
-        .unwrap_or_else(|error| error.exit());
+    } = cli;
     // Retain the launch target through TUI exit, even if a launcher changes selection.
     let daemon_cli_executable = arg0_paths
         .codex_self_exe
@@ -1084,24 +1101,6 @@ async fn dispatch_cli(
     interactive.daemon_cli_executable = daemon_cli_executable
         .clone()
         .and_then(|path| AbsolutePathBuf::from_absolute_path(path).ok());
-    if (interactive.cloud.enabled || interactive.cloud.environment.is_some())
-        && !matches!(
-            subcommand,
-            None | Some(Subcommand::Agents(_) | Subcommand::Resume(_))
-        )
-    {
-        anyhow::bail!("--cloud supports interactive sessions, agents, and resume");
-    }
-    if let Some(Subcommand::Fork(command)) = &subcommand
-        && (command.config_overrides.0.cloud.enabled
-            || command.config_overrides.0.cloud.environment.is_some())
-    {
-        anyhow::bail!("Cloud does not support fork");
-    }
-    reject_unsupported_worktree_for_subcommand(interactive.shared.worktree, &subcommand)?;
-    // Fold --enable/--disable into config overrides so they flow to all subcommands.
-    let toggle_overrides = feature_toggles.to_overrides()?;
-    root_config_overrides.raw_overrides.extend(toggle_overrides);
     let agents_options = match &subcommand {
         Some(Subcommand::Agents(options)) => Some(options),
         _ => None,
@@ -1134,11 +1133,6 @@ async fn dispatch_cli(
         interactive.no_daemon |= options.no_daemon;
     }
     let root_strict_config = interactive.strict_config;
-    if !matches!(subcommand, Some(Subcommand::Resume(_))) {
-        interactive
-            .shared
-            .take_auto_review_config_overrides(&mut root_config_overrides);
-    }
     reject_root_strict_config_for_subcommand(root_strict_config, &subcommand)?;
     if let Some(subcommand) = subcommand.as_ref() {
         profile_v2_for_subcommand(&interactive, subcommand)?;

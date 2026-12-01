@@ -1,6 +1,7 @@
-//! Preserve config overrides across command boundaries without changing typed child arguments.
+//! Collect explicit config arguments in order before expanding root launch flags.
 
 use crate::MultitoolCli;
+use crate::Subcommand;
 use clap::CommandFactory;
 use clap::FromArgMatches;
 use codex_utils_cli::collect_config_overrides;
@@ -22,6 +23,20 @@ pub(super) fn try_parse_from(
     // Keep child copies unchanged: dispatch merges apply them after feature overrides.
     cli.config_overrides = collect_config_overrides(MultitoolCli::command(), args)?;
     Ok(cli)
+}
+
+/// Before expansion, the root contains every explicit `-c` exactly once.
+/// Child copies still participate in command-specific precedence during dispatch.
+pub(super) fn expand_flags(cli: &mut MultitoolCli) -> anyhow::Result<()> {
+    cli.config_overrides
+        .raw_overrides
+        .extend(cli.feature_toggles.to_overrides()?);
+    if !matches!(cli.subcommand, Some(Subcommand::Resume(_))) {
+        cli.interactive
+            .shared
+            .take_auto_review_config_overrides(&mut cli.config_overrides);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
