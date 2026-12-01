@@ -23,7 +23,6 @@ use serde_json::json;
 
 pub use crate::event_processor::CodexStatus;
 use crate::event_processor::EventProcessor;
-use crate::event_processor::handle_last_message;
 use crate::exec_events::AgentMessageItem;
 use crate::exec_events::CollabAgentState;
 use crate::exec_events::CollabAgentStatus;
@@ -59,6 +58,7 @@ use crate::exec_events::Usage;
 use crate::exec_events::WebSearchItem;
 
 pub struct EventProcessorWithJsonOutput {
+    output: crate::event_processor::ExecOutput,
     last_message_path: Option<PathBuf>,
     next_item_id: AtomicU64,
     raw_to_exec_item_id: HashMap<String, String>,
@@ -84,6 +84,7 @@ pub struct CollectedThreadEvents {
 impl EventProcessorWithJsonOutput {
     pub fn new(last_message_path: Option<PathBuf>) -> Self {
         Self {
+            output: Default::default(),
             last_message_path,
             next_item_id: AtomicU64::new(0),
             raw_to_exec_item_id: HashMap::new(),
@@ -103,18 +104,15 @@ impl EventProcessorWithJsonOutput {
         format!("item_{}", self.next_item_id.fetch_add(1, Ordering::SeqCst))
     }
 
-    #[allow(clippy::print_stdout)]
-    fn emit(&self, event: ThreadEvent) {
-        println!(
-            "{}",
-            serde_json::to_string(&event).unwrap_or_else(|err| {
-                json!({
-                    "type": "error",
-                    "message": format!("failed to serialize exec json event: {err}"),
-                })
-                .to_string()
+    fn emit(&mut self, event: ThreadEvent) {
+        let line = serde_json::to_string(&event).unwrap_or_else(|err| {
+            json!({
+                "type": "error",
+                "message": format!("failed to serialize exec json event: {err}"),
             })
-        );
+            .to_string()
+        });
+        self.output.stdout(line);
     }
 
     fn usage_from_last_total(&self) -> Usage {
@@ -607,6 +605,10 @@ impl EventProcessorWithJsonOutput {
 }
 
 impl EventProcessor for EventProcessorWithJsonOutput {
+    fn output(&mut self) -> &mut crate::event_processor::ExecOutput {
+        &mut self.output
+    }
+
     fn print_config_summary(
         &mut self,
         _: &Config,
@@ -643,7 +645,8 @@ impl EventProcessor for EventProcessorWithJsonOutput {
         if self.emit_final_message_on_shutdown
             && let (Some(path), Some(file)) = (self.last_message_path.as_deref(), output)
         {
-            handle_last_message(self.final_message.as_deref(), path, file)?;
+            self.output
+                .handle_last_message(self.final_message.as_deref(), path, file)?;
         }
         Ok(())
     }

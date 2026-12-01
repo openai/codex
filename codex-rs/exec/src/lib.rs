@@ -928,12 +928,14 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
 
     let mut event_processor: Box<dyn EventProcessor> = match json_mode {
         true => Box::new(EventProcessorWithJsonOutput::new(last_message_file.clone())),
-        _ => Box::new(EventProcessorWithHumanOutput::create_with_ansi(
+        false => Box::new(EventProcessorWithHumanOutput::create_with_ansi(
             stderr_with_ansi,
             Some(&config),
             last_message_file.clone(),
         )),
     };
+    #[cfg(unix)]
+    let interrupt_output = event_processor.output().enable_interrupts()?;
     if oss {
         // We're in the oss section, so provider_id should be Some
         // Let's handle None case gracefully though just in case
@@ -1271,11 +1273,21 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
     info!("Codex initialized with event: {session_configured:?}");
 
     let (interrupt_tx, interrupt_rx) = mpsc::unbounded_channel::<()>();
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            tracing::debug!("Keyboard interrupt");
-            let _ = interrupt_tx.send(());
+        #[cfg(unix)]
+        tokio::select! {
+            Ok(()) = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
         }
+        #[cfg(not(unix))]
+        if tokio::signal::ctrl_c().await.is_err() {
+            return;
+        }
+        let _ = interrupt_tx.send(());
+        #[cfg(unix)]
+        let _ = interrupt_output.send(event_processor::WriteStatus::Interrupted);
     });
 
     let task_id = match initial_operation {
@@ -1288,6 +1300,9 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
                 .await
                 .map_err(|err| anyhow::anyhow!("in-process app-server shutdown failed: {err}"))?;
             event_processor.print_final_output(bound_output)?;
+            if event_processor.output().truncated() {
+                std::process::exit(1);
+            }
             return Ok(());
         }
         InitialOperation::UserTurn {
@@ -1454,7 +1469,12 @@ async fn finish_turn(
                         request_id: request_ids.next(),
                         params: TurnInterruptParams {
                             thread_id: primary_thread_id_for_requests.clone(),
-                            turn_id: task_id.clone(),
+                            // Local exec owns the thread. An untargeted interrupt also
+                            // works before the server announces the turn as active.
+                            turn_id: match &client {
+                                AppServerClient::InProcess(_) => String::new(),
+                                AppServerClient::Cloud(_) | AppServerClient::Remote(_) => task_id.clone(),
+                            },
                         },
                     },
                     "turn/interrupt",
@@ -1550,8 +1570,12 @@ async fn finish_turn(
     if let Err(err) = client.shutdown().await {
         warn!("in-process app-server shutdown failed: {err}");
     }
-    event_processor.print_final_output(bound_output)?;
-    if error_seen {
+    // An interrupt may have cut off a completed turn's last event. Do not
+    // report success or overwrite the last-message file in that case.
+    if !event_processor.output().truncated() {
+        event_processor.print_final_output(bound_output)?;
+    }
+    if error_seen || event_processor.output().truncated() {
         std::process::exit(1);
     }
 
