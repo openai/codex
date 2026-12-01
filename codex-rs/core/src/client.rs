@@ -160,6 +160,7 @@ use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OPENAI_PROVIDER_NAME;
 use codex_model_provider_info::WireApi;
 use codex_protocol::error::CodexErr;
+use codex_protocol::error::CodexErrKind;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result;
 use codex_response_debug_context::extract_response_debug_context;
@@ -875,20 +876,23 @@ impl ModelClient {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = websocket_session;
     }
 
-    pub(crate) fn force_http_fallback(
-        &self,
-        session_telemetry: &SessionTelemetry,
-        _model_info: &ModelInfo,
-    ) -> bool {
+    fn force_http_fallback(&self, session_telemetry: &SessionTelemetry, err: &CodexErr) -> bool {
         let websocket_enabled = self.responses_websocket_enabled();
         let activated =
             websocket_enabled && !self.state.disable_websockets.swap(true, Ordering::Relaxed);
         if activated {
-            warn!("falling back to HTTP");
+            let reason: &'static str = CodexErrKind::from(err).into();
+            let http_status_code = err.http_status_code_value();
+            warn!(reason, http_status_code, "falling back to HTTP");
+            let status = http_status_code.map(|code| code.to_string());
             session_telemetry.counter(
                 "codex.transport.fallback_to_http",
                 /*inc*/ 1,
-                &[("from_wire_api", "responses_websocket")],
+                &[
+                    ("from_wire_api", "responses_websocket"),
+                    ("reason", reason),
+                    ("http_status_code", status.as_deref().unwrap_or("none")),
+                ],
             );
         }
 
@@ -1959,10 +1963,13 @@ impl ModelClientSession {
                 .await
             {
                 Ok(_) => return Ok(()),
-                Err(ApiError::Transport(TransportError::Http { status, .. }))
+                Err(err @ ApiError::Transport(TransportError::Http { status, .. }))
                     if status == StatusCode::UPGRADE_REQUIRED =>
                 {
-                    self.try_switch_fallback_transport(session_telemetry, model_info);
+                    self.try_switch_fallback_transport(
+                        session_telemetry,
+                        &provider.map_api_error(err),
+                    );
                     return Ok(());
                 }
                 Err(ApiError::Transport(unauthorized_transport))
@@ -2461,9 +2468,13 @@ impl ModelClientSession {
                 .await
             {
                 Ok(_) => {}
-                Err(ApiError::Transport(TransportError::Http { status, .. }))
+                Err(err @ ApiError::Transport(TransportError::Http { status, .. }))
                     if status == StatusCode::UPGRADE_REQUIRED =>
                 {
+                    self.try_switch_fallback_transport(
+                        session_telemetry,
+                        &provider.map_api_error(err),
+                    );
                     return Ok(WebsocketStreamOutcome::FallbackToHttp);
                 }
                 Err(ApiError::Transport(unauthorized_transport))
@@ -2828,7 +2839,7 @@ impl ModelClientSession {
                     match event {
                         Ok(ResponseEvent::Completed { .. }) => break,
                         Err(err) if err.requires_http_fallback() => {
-                            self.try_switch_fallback_transport(session_telemetry, model_info);
+                            self.try_switch_fallback_transport(session_telemetry, &err);
                             break;
                         }
                         Err(err) => return Err(err),
@@ -2837,10 +2848,7 @@ impl ModelClientSession {
                 }
                 Ok(())
             }
-            Ok(WebsocketStreamOutcome::FallbackToHttp) => {
-                self.try_switch_fallback_transport(session_telemetry, model_info);
-                Ok(())
-            }
+            Ok(WebsocketStreamOutcome::FallbackToHttp) => Ok(()),
             Err(err) => Err(err),
         }
     }
@@ -2909,9 +2917,7 @@ impl ModelClientSession {
                         .await?
                     {
                         WebsocketStreamOutcome::Stream(stream) => return Ok(*stream),
-                        WebsocketStreamOutcome::FallbackToHttp => {
-                            self.try_switch_fallback_transport(session_telemetry, model_info);
-                        }
+                        WebsocketStreamOutcome::FallbackToHttp => {}
                     }
                 }
 
@@ -2934,18 +2940,13 @@ impl ModelClientSession {
 
     /// Permanently disables WebSockets for this Codex session and resets WebSocket state.
     ///
-    /// This is used after exhausting the provider retry budget, to force subsequent requests onto
-    /// the HTTP transport.
-    ///
     /// Returns `true` if this call activated fallback, or `false` if fallback was already active.
     pub(crate) fn try_switch_fallback_transport(
         &mut self,
         session_telemetry: &SessionTelemetry,
-        model_info: &ModelInfo,
+        err: &CodexErr,
     ) -> bool {
-        let activated = self
-            .client
-            .force_http_fallback(session_telemetry, model_info);
+        let activated = self.client.force_http_fallback(session_telemetry, err);
         self.websocket_session = WebsocketSession::default();
         activated
     }

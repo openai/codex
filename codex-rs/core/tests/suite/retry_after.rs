@@ -1852,6 +1852,7 @@ async fn websocket_upgrade_rejection_uses_retry_after() -> Result<()> {
     )
     .await;
     let test = test_codex()
+        .with_thread_extension(super::websocket_fallback::fallback_metrics())
         .with_config(|config| {
             config.model_catalog = Some(bundled_models_response().expect("bundled models"));
             config.model_provider.supports_websockets = true;
@@ -1882,6 +1883,7 @@ async fn websocket_upgrade_rejection_uses_retry_after() -> Result<()> {
         .collect::<Vec<_>>();
     assert_eq!(methods, vec!["GET", "GET", "GET", "POST", "POST"]);
     assert_eq!(response_mock.requests().len(), 2);
+    super::websocket_fallback::assert_fallback_metric(&test, "server_overloaded", "none");
     Ok(())
 }
 
