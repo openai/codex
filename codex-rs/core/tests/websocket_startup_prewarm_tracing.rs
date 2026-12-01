@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+use anyhow::Context as _;
 use codex_api::WS_REQUEST_HEADER_TRACEPARENT_CLIENT_METADATA_KEY;
 use codex_api::WS_REQUEST_HEADER_TRACESTATE_CLIENT_METADATA_KEY;
 use codex_protocol::protocol::W3cTraceContext;
@@ -15,6 +16,7 @@ use core_test_support::responses::start_websocket_server;
 use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::test_codex;
 use opentelemetry::trace::TracerProvider as _;
+use opentelemetry_sdk::trace::InMemorySpanExporter;
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use pretty_assertions::assert_eq;
 use tracing::Instrument;
@@ -27,7 +29,10 @@ async fn websocket_startup_prewarm_propagates_trace() -> anyhow::Result<()> {
 
     let include_prewarm_span = Arc::new(AtomicBool::new(false));
     let filter_setting = Arc::clone(&include_prewarm_span);
-    let provider = SdkTracerProvider::builder().build();
+    let exported = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(exported.clone())
+        .build();
     tracing::subscriber::set_global_default(
         tracing_subscriber::registry()
             .with(
@@ -40,13 +45,17 @@ async fn websocket_startup_prewarm_propagates_trace() -> anyhow::Result<()> {
     )?;
 
     for enabled in [false, true] {
+        exported.reset();
         include_prewarm_span.store(enabled, Ordering::Relaxed);
-        assert_prewarm_and_turn_trace().await?;
+        assert_prewarm_and_turn_trace(&exported, enabled).await?;
     }
     Ok(())
 }
 
-async fn assert_prewarm_and_turn_trace() -> anyhow::Result<()> {
+async fn assert_prewarm_and_turn_trace(
+    exported: &InMemorySpanExporter,
+    include_prewarm_span: bool,
+) -> anyhow::Result<()> {
     let request_span = |trace_id: &str, tracestate: &str| {
         let span = tracing::info_span!(parent: None, "request");
         assert!(codex_otel::set_parent_from_w3c_trace_context(
@@ -60,12 +69,18 @@ async fn assert_prewarm_and_turn_trace() -> anyhow::Result<()> {
     };
     let start_trace_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let turn_trace_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let later_turn_trace_id = "cccccccccccccccccccccccccccccccc";
     let server = start_websocket_server(vec![vec![
         vec![ev_response_created("warm-1"), ev_completed("warm-1")],
         vec![
             ev_response_created("resp-1"),
             ev_assistant_message("msg-1", "done"),
             ev_completed("resp-1"),
+        ],
+        vec![
+            ev_response_created("resp-2"),
+            ev_assistant_message("msg-2", "done again"),
+            ev_completed("resp-2"),
         ],
     ]])
     .await;
@@ -117,7 +132,50 @@ async fn assert_prewarm_and_turn_trace() -> anyhow::Result<()> {
             expected_state,
         );
     }
+    test.submit_text_turn("hello again")
+        .instrument(request_span(later_turn_trace_id, "vendor=later"))
+        .await?;
     test.codex.shutdown_and_wait().await?;
     server.shutdown().await;
+
+    let spans = exported.get_finished_spans()?;
+    let resolve_spans: Vec<_> = spans
+        .iter()
+        .filter(|span| span.name == "startup_prewarm.resolve")
+        .collect();
+    let [resolve] = resolve_spans.as_slice() else {
+        panic!("expected one prewarm resolution across both turns, got {resolve_spans:?}");
+    };
+    let first_turn = spans
+        .iter()
+        .find(|span| {
+            span.name == "session_task.turn"
+                && span.span_context.trace_id().to_string() == turn_trace_id
+        })
+        .context("first turn span")?;
+    assert_eq!(
+        resolve.span_context.trace_id(),
+        first_turn.span_context.trace_id()
+    );
+    assert_eq!(resolve.parent_span_id, first_turn.span_context.span_id());
+    let prewarm = spans.iter().find(|span| span.name == "startup_prewarm");
+    let expected_links = if include_prewarm_span {
+        let prewarm = prewarm.context("startup prewarm span")?;
+        assert_eq!(prewarm.span_context.trace_id().to_string(), start_trace_id);
+        vec![(
+            prewarm.span_context.trace_id(),
+            prewarm.span_context.span_id(),
+        )]
+    } else {
+        assert!(prewarm.is_none());
+        Vec::new()
+    };
+    let actual_links: Vec<_> = resolve
+        .links
+        .links
+        .iter()
+        .map(|link| (link.span_context.trace_id(), link.span_context.span_id()))
+        .collect();
+    assert_eq!(actual_links, expected_links);
     Ok(())
 }

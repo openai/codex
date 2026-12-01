@@ -214,6 +214,7 @@ async fn cancelled_startup_does_not_record_unselected_review_evidence() {
                 tokio::spawn(std::future::pending()),
                 std::time::Instant::now(),
                 crate::client::WEBSOCKET_CONNECT_TIMEOUT,
+                /*producer_span_link*/ None,
             ),
         )
         .await;

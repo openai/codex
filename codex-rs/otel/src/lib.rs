@@ -44,6 +44,7 @@ pub use crate::skill_invocation::SkillInvocationEvent;
 pub use crate::skill_invocation::SkillInvocationType;
 pub use crate::subagent::SubagentStopAction;
 pub use crate::subagent::SubagentTurnStatus;
+pub use crate::trace_context::SpanLink;
 pub use crate::trace_context::context_from_w3c_trace_context;
 pub use crate::trace_context::current_span_trace_id;
 pub use crate::trace_context::current_span_w3c_trace_context;

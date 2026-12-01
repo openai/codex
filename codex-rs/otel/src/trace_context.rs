@@ -9,6 +9,7 @@ use std::sync::RwLock;
 use codex_protocol::protocol::W3cTraceContext;
 use opentelemetry::Context;
 use opentelemetry::propagation::TextMapPropagator;
+use opentelemetry::trace::SpanContext;
 use opentelemetry::trace::TraceContextExt;
 use opentelemetry::trace::TraceState;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
@@ -25,6 +26,24 @@ static TRACEPARENT_CONTEXT: OnceLock<Option<Context>> = OnceLock::new();
 // tracestate lives beside the process-global tracer provider.
 static TRACESTATE_ENTRIES: OnceLock<RwLock<BTreeMap<String, BTreeMap<String, String>>>> =
     OnceLock::new();
+
+/// A native OpenTelemetry link target that can outlive the source span.
+pub struct SpanLink(SpanContext);
+
+impl SpanLink {
+    /// Captures the span's own context if OpenTelemetry assigned it valid IDs.
+    pub fn capture(span: &Span) -> Option<Self> {
+        let context = span.context();
+        let span = context.span();
+        let span_context = span.span_context();
+        span_context.is_valid().then(|| Self(span_context.clone()))
+    }
+
+    /// Adds the link to the destination span without changing its parent.
+    pub fn add_to(self, span: &Span) {
+        span.add_link(self.0);
+    }
+}
 
 pub fn current_span_w3c_trace_context() -> Option<W3cTraceContext> {
     span_w3c_trace_context(&Span::current())
