@@ -1214,6 +1214,35 @@ impl NetworkProxyState {
         }
     }
 
+    /// Binds a trusted provider grant to the current compiled rule on this proxy.
+    /// Retain the grant handle while attached and revoke it on unlink. A policy
+    /// replacement requires a fresh binding. Only the attributed environment can
+    /// present the alias through an intercepted request.
+    pub async fn bind_jwt_bearer_grant(
+        &self,
+        environment_id: &str,
+        host: &str,
+        exact_path: &str,
+        grant: &Arc<crate::jwt_grant::JwtBearerGrant>,
+    ) -> Result<()> {
+        self.reload_if_needed().await?;
+        let mut guard = self.state.write().await;
+        if !guard.config.enabled
+            || !guard.config.credential_broker
+            || !guard.config.mitm
+            || self.environment_id().is_some_and(|id| id != environment_id)
+        {
+            anyhow::bail!("JWT binding requires an active managed proxy for the environment");
+        }
+        crate::mitm_hook::bind_jwt(
+            &mut guard.mitm_hooks,
+            environment_id,
+            host,
+            exact_path,
+            grant,
+        )
+    }
+
     pub(crate) async fn host_mitm_requirement(
         &self,
         host: &str,

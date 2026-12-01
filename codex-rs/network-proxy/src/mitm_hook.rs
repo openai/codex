@@ -228,7 +228,6 @@ pub type MitmHooksByHost = BTreeMap<String, Vec<MitmHook>>;
 
 /// Attach only to an existing rule that strips the guest credential even when a
 /// policy reload removes this process-local binding. Never create a permission.
-#[cfg(test)]
 pub(crate) fn bind_jwt(
     hooks: &mut MitmHooksByHost,
     environment_id: &str,

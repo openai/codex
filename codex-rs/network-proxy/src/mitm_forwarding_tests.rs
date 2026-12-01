@@ -592,3 +592,6 @@ async fn forwards_substituted_body_before_signing() {
         )
     );
 }
+
+#[path = "mitm_forwarding_jwt_tests.rs"]
+mod jwt;
