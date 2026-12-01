@@ -10,6 +10,7 @@ use codex_extension_api::MessageLifecycleContributor;
 use codex_extension_api::MessageLifecycleInput;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::AgentStatus;
+use codex_protocol::protocol::HookEventName;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::TurnAbortReason;
@@ -315,6 +316,13 @@ async fn v3_message_wakes_require_a_slot_only_for_idle_workers() -> Result<()> {
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
     let test = one_worker_slot(extensions)
+        .with_pre_build_hook(|home| {
+            let hooks = json!({"hooks": {"SubagentStop": [{"hooks": [
+                {"type": "command", "command": "echo {}"}
+            ]}]}});
+            std::fs::write(home.join("hooks.json"), hooks.to_string()).unwrap();
+        })
+        .with_config(core_test_support::hooks::trust_discovered_hooks)
         .build_with_auto_env(&server)
         .await?;
     let mut created = test.thread_manager.subscribe_thread_created();
@@ -379,11 +387,75 @@ async fn v3_message_wakes_require_a_slot_only_for_idle_workers() -> Result<()> {
         send("blocked-wake", "first", BLOCKED).await?,
         "collab tool failed: agent thread limit reached"
     );
-    let active = mount_completed_worker(&server, ACTIVE, "send-active").await;
+    let stop = |id| {
+        ev_function_call_with_namespace(
+            id,
+            MULTI_AGENT_V2_NAMESPACE,
+            "interrupt_agent",
+            r#"{"target":"/root/second"}"#,
+        )
+    };
+    // The stream closes after the stop call but before response.completed.
+    mount_sse_once_match(
+        &server,
+        |r: &wiremock::Request| has_function_call_output(r, "waiting") && body_contains(r, ACTIVE),
+        sse(vec![stop("cut-short")]),
+    )
+    .await;
+    // On retry, the failed send must reach the worker despite the same-batch stop.
+    mount_sse_once_match(
+        &server,
+        |r: &wiremock::Request| has_function_call_output(r, "cut-short"),
+        sse(vec![
+            ev_function_call_with_namespace(
+                "send-full",
+                MULTI_AGENT_V2_NAMESPACE,
+                "send_message",
+                &json!({"target": "/root/first", "message": BLOCKED}).to_string(),
+            ),
+            stop("stop-self"),
+            ev_completed("report-and-stop"),
+        ]),
+    )
+    .await;
+    let mut progress = ev_assistant_message("progress", "Checking the first worker.");
+    progress["item"]["phase"] = json!("commentary");
+    let correction = mount_sse_once_match(
+        &server,
+        |r: &wiremock::Request| has_function_call_output(r, "send-full"),
+        sse(vec![progress, stop("finish"), ev_completed("done")]),
+    )
+    .await;
     assert_eq!(send("send-active", "second", ACTIVE).await?, "");
+    let mut stops = 0;
+    let end = wait_for_event(&second, |event| {
+        if let EventMsg::HookCompleted(hook) = event
+            && hook.run.event_name == HookEventName::SubagentStop
+        {
+            stops += 1;
+        }
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    assert!(
+        matches!(&end, EventMsg::TurnComplete(done) if done.error.is_none()),
+        "{end:?}"
+    );
+    assert_eq!(stops, 1);
     ThreadIdle::wait(&second).await;
-    assert!(active.function_call_output_text("waiting").is_some());
+    assert_eq!(second.agent_status().await, AgentStatus::Completed(None));
+    assert_eq!(
+        correction.function_call_output_text("send-full").as_deref(),
+        Some("collab tool failed: agent thread limit reached")
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert!(
+        !requests
+            .iter()
+            .any(|r| has_function_call_output(r, "finish"))
+    );
 
+    // The second worker stopped itself, freeing the only slot for the first.
     let retry = mount_completed_worker(&server, RETRY, "retry-wake").await;
     assert_eq!(send("retry-wake", "first", RETRY).await?, "");
     ThreadIdle::wait(test.thread_manager.get_thread(first).await?.as_ref()).await;

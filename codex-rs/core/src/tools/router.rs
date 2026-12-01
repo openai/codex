@@ -446,6 +446,17 @@ impl ToolRouter {
             )));
         }
 
+        // Observe native sends here so a denial before the handler runs also reaches the worker.
+        let worker_stop = step_context
+            .worker_self_stop
+            .as_ref()
+            .filter(|_| {
+                tool_name.name == "send_message"
+                    && self
+                        .registered_tool(&tool_name)
+                        .is_some_and(|tool| tool.is_trusted)
+            })
+            .cloned();
         // Keep the legacy ToolInvocation.turn field tied to the same request state until handlers migrate.
         let turn = Arc::clone(&step_context.turn);
         let invocation = ToolInvocation {
@@ -462,9 +473,16 @@ impl ToolRouter {
             environments: Default::default(),
         };
 
-        self.registry
+        let result = self
+            .registry
             .dispatch_any_with_state(invocation, call_state)
-            .await
+            .await;
+        if result.is_err()
+            && let Some(stop) = worker_stop
+        {
+            stop.send_failed.get_or_init(|| ());
+        }
+        result
     }
 }
 

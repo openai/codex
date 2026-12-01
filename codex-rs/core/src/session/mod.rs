@@ -4949,6 +4949,7 @@ impl Session {
         Ok(Arc::new(StepContext {
             active_collaboration_mode,
             sampled_through_sequence: None,
+            worker_self_stop: None,
             serving_assessment: None,
             guardian_probe: None,
             hook_rewrote_input: false,

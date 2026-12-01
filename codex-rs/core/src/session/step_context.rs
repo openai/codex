@@ -1,6 +1,7 @@
 //! Request-scoped settings and capabilities, with live grants bound to the originating turn.
 
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use crate::agents_md::LoadedAgentsMd;
 use crate::config::TokenBudgetConfig;
@@ -24,11 +25,21 @@ use codex_protocol::items::ModelInvocationContext;
 use codex_protocol::protocol::TurnContextItem;
 use tokio_util::sync::CancellationToken;
 
+/// Scoped to one sampling attempt so a yielded cell cannot stop a later batch.
+#[derive(Default)]
+pub(crate) struct WorkerSelfStop {
+    pub(crate) requested: OnceLock<()>,
+    /// The worker must see a failed send regardless of which tool finishes first.
+    pub(crate) send_failed: OnceLock<()>,
+}
+
 /// Request-scoped state that may change between model sampling requests.
 #[derive(Clone)]
 pub(crate) struct StepContext {
     /// Input prefix captured for this normal inference attempt, acknowledged with its output.
     pub(crate) sampled_through_sequence: Option<u64>,
+    /// Only tools from this V3 sampling attempt can stop its automatic follow-up.
+    pub(crate) worker_self_stop: Option<Arc<WorkerSelfStop>>,
     /// Final serving value for this invocation; retained by its code cell across waits.
     pub(crate) serving_assessment: Option<Arc<crate::guardian::ServingAssessment>>,
     /// Existing serving review flag, retained only for shadow logging.

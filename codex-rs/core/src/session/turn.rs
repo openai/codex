@@ -119,6 +119,7 @@ use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InternalSessionSource;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::PlanDeltaEvent;
 use codex_protocol::protocol::ReasoningContentDeltaEvent;
 use codex_protocol::protocol::ReasoningRawContentDeltaEvent;
@@ -690,6 +691,7 @@ pub(crate) async fn run_turn(
 
                 let SamplingRequestResult {
                     needs_follow_up: model_needs_follow_up,
+                    worker_self_stop,
                     mailbox_preempted,
                     last_agent_message: sampling_request_last_agent_message,
                 } = sampling_request_output;
@@ -697,6 +699,8 @@ pub(crate) async fn run_turn(
                     final_answer,
                     trailing_commentary,
                 } = sampling_request_last_agent_message;
+                // Self-stop skips the follow-up that would normally replace progress with an answer.
+                let trailing_commentary = trailing_commentary.filter(|_| !worker_self_stop);
                 let sampling_request_last_agent_message =
                     work.assistant_message(final_answer, trailing_commentary);
                 completion_hooks = TurnCompletionHooks {
@@ -738,6 +742,8 @@ pub(crate) async fn run_turn(
                 }
                 .instrument(trace_span!("run_turn.collect_post_sampling_state"))
                 .await;
+                // Self-stop suppresses the tool follow-up. Fresh input still runs after compaction.
+                let model_needs_follow_up = model_needs_follow_up && !worker_self_stop;
                 let needs_follow_up = model_needs_follow_up || has_pending_input;
                 let token_limit_reached = token_status.token_limit_reached;
 
@@ -793,11 +799,14 @@ pub(crate) async fn run_turn(
                 } else {
                     None
                 };
-                let should_roll_over = auto_compaction_enabled
-                    && needs_follow_up
-                    && (sess.take_new_context_window_request().await
-                        || token_limit_reached
-                        || candidate.is_some());
+                // A sibling new_context must reset the window even if the worker goes idle.
+                let reset_requested = auto_compaction_enabled
+                    && (needs_follow_up || worker_self_stop)
+                    && sess.take_new_context_window_request().await;
+                let should_roll_over = reset_requested
+                    || (auto_compaction_enabled
+                        && needs_follow_up
+                        && (token_limit_reached || candidate.is_some()));
                 if auto_compaction_enabled {
                     let allow_auto_compact_fallback = !should_roll_over && !token_limit_reached;
                     super::token_budget::maybe_record(
@@ -822,7 +831,7 @@ pub(crate) async fn run_turn(
                     )
                     .await;
                     match compacted {
-                        Ok(true) => {
+                        Ok(true) if needs_follow_up => {
                             if run_pending_session_start_hooks(
                                 &sess,
                                 &turn_context,
@@ -842,7 +851,7 @@ pub(crate) async fn run_turn(
                                     .is_some_and(CancellationToken::is_cancelled);
                             continue;
                         }
-                        Ok(false) => {}
+                        Ok(_) => {}
                         Err(err) => {
                             if crate::tasks::ends_turn_as_interrupted(&err) {
                                 return Err(err);
@@ -2141,7 +2150,7 @@ async fn run_sampling_request(
     };
     let base_instructions = sess.get_prompt_base_instructions().await;
 
-    let tool_runtime = ToolCallRuntime::new(
+    let mut tool_runtime = ToolCallRuntime::new(
         Arc::clone(&sess),
         Arc::clone(&step_context),
         Arc::clone(&turn_diff_tracker),
@@ -2175,10 +2184,17 @@ async fn run_sampling_request(
             sess.clone_history().await
         };
         let input_item_count = history.raw_items().len();
+        // A yielded cell retains its issuing attempt, even when the stream retries
+        // with the same step extension data.
         let sampling_step_context = Arc::new(StepContext {
             sampled_through_sequence: Some(history.input_sequence()),
+            worker_self_stop: (turn_context.multi_agent_version == MultiAgentVersion::V3)
+                .then(Arc::default),
             ..step_context.as_ref().clone()
         });
+        if sampling_step_context.worker_self_stop.is_some() {
+            tool_runtime.step_context = Arc::clone(&sampling_step_context);
+        }
         let mut prompt_input = history
             .for_prompt(
                 &step_context.settings.model_info.input_modalities,
@@ -2311,6 +2327,7 @@ async fn run_sampling_request(
             return Ok((
                 SamplingRequestResult {
                     needs_follow_up: true,
+                    worker_self_stop: false,
                     mailbox_preempted: draining_for_mailbox,
                     last_agent_message: AssistantMessages::default(),
                 },
@@ -2452,6 +2469,7 @@ impl AssistantMessages {
 #[derive(Debug)]
 struct SamplingRequestResult {
     needs_follow_up: bool,
+    worker_self_stop: bool,
     /// Queued mail interrupted sampling and must be drained before the next request.
     mailbox_preempted: bool,
     last_agent_message: AssistantMessages,
@@ -3308,6 +3326,7 @@ async fn try_run_sampling_request(
                     .await;
             break Ok(SamplingRequestResult {
                 needs_follow_up: needs_follow_up || mailbox_preempted,
+                worker_self_stop: false,
                 mailbox_preempted,
                 last_agent_message,
             });
@@ -3387,6 +3406,7 @@ async fn try_run_sampling_request(
             if stream.consumer_dropped.is_cancelled() {
                 break Ok(SamplingRequestResult {
                     needs_follow_up: true,
+                    worker_self_stop: false,
                     mailbox_preempted: *draining_for_mailbox,
                     last_agent_message,
                 });
@@ -3416,6 +3436,7 @@ async fn try_run_sampling_request(
                     // receiving the interrupt. Do not retry without that pending input.
                     break Ok(SamplingRequestResult {
                         needs_follow_up: true,
+                        worker_self_stop: false,
                         mailbox_preempted: true,
                         last_agent_message,
                     });
@@ -3844,6 +3865,7 @@ async fn try_run_sampling_request(
                 if wait_for_bill_only {
                     break Ok(SamplingRequestResult {
                         needs_follow_up: true,
+                        worker_self_stop: false,
                         mailbox_preempted: *draining_for_mailbox,
                         last_agent_message,
                     });
@@ -4051,7 +4073,12 @@ async fn try_run_sampling_request(
     }
 
     response_work.finish(&sess.services.budget_policy)?;
-    outcome
+    let mut output = outcome?;
+    if let Some(stop) = &step_context.worker_self_stop {
+        output.worker_self_stop =
+            stop.requested.get().is_some() && stop.send_failed.get().is_none();
+    }
+    Ok(output)
 }
 
 pub(crate) fn get_last_assistant_message_from_turn<'a>(

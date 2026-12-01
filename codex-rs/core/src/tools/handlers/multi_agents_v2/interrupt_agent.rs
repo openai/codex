@@ -34,6 +34,7 @@ async fn handle_interrupt_agent(
     let ToolInvocation {
         session,
         turn,
+        step_context,
         payload,
         call_id,
         ..
@@ -42,6 +43,17 @@ async fn handle_interrupt_agent(
     let args: InterruptAgentArgs = parse_arguments(&arguments)?;
     let agent_id = resolve_agent_target(&session, &turn, &args.target).await?;
     analytics.set_receiver(agent_id);
+    if session.thread_id == agent_id
+        && let Some(stop) = &step_context.worker_self_stop
+    {
+        session
+            .ensure_stoppable_worker(&turn.session_source)
+            .map_err(|err| collab_v2_agent_error(agent_id, err))?;
+        stop.requested.get_or_init(|| ());
+        return Ok(InterruptAgentResult {
+            previous_status: AgentStatus::Running,
+        });
+    }
     let snapshot = session
         .services
         .agent_control

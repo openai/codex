@@ -301,6 +301,7 @@ impl StepContext {
         Arc::new(Self {
             active_collaboration_mode: settings.active_collaboration_mode(/*previous*/ None),
             sampled_through_sequence: None,
+            worker_self_stop: None,
             turn_cancellation: tokio_util::sync::CancellationToken::new(),
             preempt: turn
                 .config
