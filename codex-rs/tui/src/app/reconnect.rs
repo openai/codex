@@ -88,7 +88,7 @@ pub(super) async fn reconnect(
                         &local_settings,
                         config.clone(),
                         thread_id,
-                        ResumeModelSettings::PreserveExistingThread,
+                        ResumeModelSettings::Reconnect,
                     )
                     .await
                 {

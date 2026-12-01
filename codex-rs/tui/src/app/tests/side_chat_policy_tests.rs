@@ -333,6 +333,61 @@ async fn fork_saved_chat(
 }
 
 #[tokio::test]
+async fn reopening_a_saved_side_chat_restores_search_only_on_cold_resume() -> Result<()> {
+    use super::session_lifecycle_requests::recorded_params;
+    use super::session_lifecycle_requests::start_recording_app_server;
+    use crate::app_server_session::ResumeModelSettings;
+
+    let mut app = make_test_app().await;
+    app.cli_kv_overrides
+        .push(("web_search".into(), "live".into()));
+    let tui = crate::tui::test_support::make_test_tui()?;
+    let (mut original, model, parent) = Box::pin(saved_chat_parent(&mut app, &tui)).await?;
+    let child = fork_saved_chat(&app, &mut original, parent).await?;
+    ask(&mut original, &model, child, "Side question").await?;
+    original.shutdown().await?;
+
+    let (mut server, requests, proxy) = Box::pin(start_recording_app_server(
+        &app.config,
+        /*blocked_thread_list*/ None,
+        /*failed_thread_name*/ None,
+    ))
+    .await?;
+    // Reopen the saved side chat, then return to the offscreen main conversation.
+    Box::pin(server.resume_thread(
+        &app.local_settings,
+        app.config.clone(),
+        child,
+        ResumeModelSettings::PreserveSideConversation,
+    ))
+    .await?;
+    app.primary_thread_id = Some(parent);
+    app.side_threads.insert(
+        child,
+        SideThreadState {
+            storage: SideChatStorage::Attached,
+            ..SideThreadState::new(parent)
+        },
+    );
+    for thread_id in [parent, child] {
+        app.ensure_thread_channel(thread_id).mark_replay_only();
+        assert!(Box::pin(app.attach_live_thread_for_selection(&mut server, thread_id)).await?);
+    }
+    let resumes = recorded_params(&requests, "thread/resume");
+    let live = serde_json::json!({"web_search": "live"});
+    assert_eq!(
+        resumes
+            .iter()
+            .map(|params| params["config"].clone())
+            .collect::<Vec<_>>(),
+        vec![live.clone(), live, serde_json::Value::Null],
+    );
+    server.shutdown().await?;
+    proxy.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn pending_scrollback_switch_keeps_pasted_input_in_the_source_draft() -> Result<()> {
     let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
     let mut tui = crate::tui::test_support::make_test_tui()?;

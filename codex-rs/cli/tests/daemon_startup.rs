@@ -3,6 +3,8 @@
 use anyhow::Context as _;
 use anyhow::Result;
 use anyhow::ensure;
+use codex_protocol::config_types::WebSearchMode;
+use pretty_assertions::assert_eq;
 use std::collections::VecDeque;
 use std::fs;
 use std::process::Command;
@@ -197,6 +199,21 @@ async fn daemon_startup(command: &str) -> Result<()> {
             "# project settings\n",
         )?;
     }
+    let model = if command == "discovered" {
+        Some(
+            app_test_support::create_mock_responses_server_sequence_unchecked(vec![
+                app_test_support::create_final_assistant_message_sse_response(
+                    "Before restart reply",
+                )?,
+                app_test_support::create_final_assistant_message_sse_response(
+                    "After restart reply",
+                )?,
+            ])
+            .await,
+        )
+    } else {
+        None
+    };
     fs::write(
         home.path().join("config.toml"),
         format!(
@@ -211,15 +228,26 @@ async fn daemon_startup(command: &str) -> Result<()> {
             if command == "bedrock-running" {
                 // Let the first thread use the model from the selected provider's catalog.
                 "tui.status_line=[\"provider\"]"
+            } else if command == "discovered" {
+                "model = \"test-model\""
             } else {
                 "model = \"gpt-5.6-terra\""
             },
-            if command == "discovered" {
-                "tui.status_line=[\"model\",\"thread-id\",\"thread-name\"]\nfeatures.daemon_auto_start=false"
+            if let Some(model) = &model {
+                format!(
+                    r#"tui.status_line = ["model", "thread-id", "thread-name"]
+features.daemon_auto_start = false
+otel.metrics_exporter = "none"
+check_for_update_on_startup = false
+web_search = "disabled"
+model_provider = "local"
+model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "responses" }}"#,
+                    model.uri(),
+                )
             } else if bedrock_onboarding {
-                "features.gcp_setup_wizard=false\nfeatures.gateway_setup_wizard=false"
+                "features.gcp_setup_wizard=false\nfeatures.gateway_setup_wizard=false".to_string()
             } else {
-                ""
+                String::new()
             },
             serde_json::to_string(&workspace_path)?,
             if trust_restart {
@@ -330,6 +358,7 @@ async fn daemon_startup(command: &str) -> Result<()> {
             None
         };
         let expected = if command == "start" {
+            args.push("--search".into());
             // The draft header is visible before the session's command composer is ready.
             steps.push_back(("GPT-5.6-Terra", b"/status\r"));
             "Server:Localbackgroundserver"
@@ -358,18 +387,22 @@ async fn daemon_startup(command: &str) -> Result<()> {
             steps.push_back(("Notasksyet", b"n"));
             "entercontinue·escback"
         } else if command == "discovered" {
-            args.extend(["--disable".into(), "daemon_auto_start".into()]);
-            // Empty drafts need not survive a daemon restart. Renaming materializes the
-            // thread; wait for the confirmed footer name, not the echoed command.
-            steps.push_back(("GPT-5.6-Terra", b"/rename daemon-restart-test\r"));
-            steps.push_back(("·daemon-restart-test", b"/daemon\r"));
+            args.extend(["--search".into(), "--disable".into(), "daemon_auto_start".into()]);
+            // A confirmed name prevents automatic title requests from consuming the
+            // mock responses reserved for the two user turns.
+            steps.push_back(("test-model", b"/rename daemon-restart-test\r"));
+            steps.push_back(("·daemon-restart-test", b"first prompt\r"));
+            steps.push_back(("Beforerestartreply", b"/daemon\r"));
             steps.push_back(("Restartbackgroundserver", b"2"));
             steps.push_back(("Restartbackgroundserver?", b"2\r"));
             // Offline editing preserves text but suppresses Enter. Observe the command
             // popup in a complete connected frame before submitting the retained draft.
-            steps.push_back(("GPT-5.6-Terra", b"/status"));
+            steps.push_back(("test-model", b"/status"));
             steps.push_back(("/statusshowcurrentsessionconfigurationandtokenusage", b"\r"));
-            "Server:Localbackgroundserver"
+            // Close the status dialog and wait for the conversation footer to return.
+            steps.push_back(("Server:Localbackgroundserver", b"\x1b"));
+            steps.push_back(("·daemon-restart-test", b"second prompt\r"));
+            "Afterrestartreply"
         } else if elevated_launch || command == "restrictive-job" && elevated {
             if let Some(action) = command.strip_prefix("elevated-") {
                 args.push(action.into());
@@ -534,7 +567,7 @@ async fn daemon_startup(command: &str) -> Result<()> {
                     if command == "discovered" {
                         if *ready == "Restartbackgroundserver?" {
                             existing_daemon = Some(fs::read(&pid_file)?);
-                        } else if *ready == "GPT-5.6-Terra" {
+                        } else if *ready == "test-model" {
                             // The header renders before thread/start completes. Wait for the
                             // live status line to confirm there is a session to reconnect.
                             if !screen.screen().contents().split_whitespace().any(|part| {
@@ -681,6 +714,47 @@ async fn daemon_startup(command: &str) -> Result<()> {
     let (session, result) = result?;
     session.terminate();
     result??;
+    if let Some(model) = &model {
+        let requests = core_test_support::responses::received_responses_requests(model).await;
+        let [before, after] = requests.as_slice() else {
+            anyhow::bail!(
+                "expected one model request before and after restart, got {}",
+                requests.len()
+            );
+        };
+        assert!(
+            after
+                .message_input_texts("user")
+                .iter()
+                .any(|text| text == "first prompt")
+        );
+        // A host policy can restrict --search to cached or disabled.
+        let mode = codex_core::config::ConfigBuilder::default()
+            .codex_home(home.path().to_path_buf())
+            .cli_overrides(vec![("web_search".into(), "live".into())])
+            .build()
+            .await?
+            .web_search_mode
+            .value();
+        let expected = match mode {
+            WebSearchMode::Disabled => None,
+            WebSearchMode::Cached => Some(serde_json::Value::Bool(false)),
+            WebSearchMode::Live | WebSearchMode::Indexed => Some(serde_json::Value::Bool(true)),
+        };
+        for (phase, request) in [("before restart", before), ("after restart", after)] {
+            let body = request.body_json();
+            let search = body["tools"]
+                .as_array()
+                .context("request tools")?
+                .iter()
+                .find(|tool| tool["type"] == "web_search");
+            assert_eq!(
+                search.map(|tool| &tool["external_web_access"]),
+                expected.as_ref(),
+                "{phase}"
+            );
+        }
+    }
     ensure!(
         stopped.status.success(),
         "{}",

@@ -523,6 +523,8 @@ pub(crate) enum ResumeModelSettings {
     RestoreFromThread,
     /// Rejoins a loaded thread without changing any of its existing settings.
     PreserveExistingThread,
+    /// Reconnect a conversation, restoring launch search on a cold daemon.
+    Reconnect,
     /// Restore the saved settings and reapply the side-chat instructions on cold resume.
     PreserveSideConversation,
 }
@@ -3050,6 +3052,7 @@ fn thread_resume_params_from_config(
         || matches!(
             model_settings,
             ResumeModelSettings::PreserveExistingThread
+                | ResumeModelSettings::Reconnect
                 | ResumeModelSettings::PreserveSideConversation
         )
     {
@@ -3086,6 +3089,7 @@ fn thread_resume_params_from_config(
         ),
         ResumeModelSettings::RestoreFromThread
         | ResumeModelSettings::PreserveExistingThread
+        | ResumeModelSettings::Reconnect
         | ResumeModelSettings::PreserveSideConversation => (None, None, None),
     };
     launch.effort = effort;
@@ -4974,6 +4978,22 @@ mod tests {
             let overrides = LaunchOverrides::for_session(&config, ThreadParamsMode::Remote)
                 .into_request()
                 .unwrap_or_default();
+            let resume = thread_resume_params_from_config(
+                LaunchOverrides::for_session(&config, ThreadParamsMode::Embedded),
+                config,
+                ThreadId::new(),
+                ThreadParamsMode::Embedded,
+                /*remote_cwd_override*/ None,
+                ResumeModelSettings::RestoreFromThread,
+                crate::resume_permissions::ResumePermissions::CURRENT_CONFIG,
+            );
+            assert_eq!(
+                resume
+                    .config
+                    .as_ref()
+                    .and_then(|config| config.get("web_search")),
+                overrides.get("web_search"),
+            );
             assert_eq!(
                 (
                     ["model_reasoning_summary", "model_verbosity", "web_search"]

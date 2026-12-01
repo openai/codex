@@ -15,6 +15,8 @@ use codex_app_server_protocol::RequestId;
 use std::collections::BTreeMap;
 
 pub(super) const FAILURE_HINT: &str = "To work without the background server, rerun the same command with --no-daemon (including resume or fork and its arguments).";
+pub(super) const CONFIG_OVERRIDE_EXCLUSION: &str =
+    "a command-line configuration override (-c, --enable, or --disable)";
 pub(super) const WSL_DRVFS_EXCLUSION: &str = "a Windows-mounted WSL CODEX_HOME (DrvFS/9p)";
 pub(super) const GATEWAY_SIGN_IN_EXCLUSION: &str = "custom provider or gateway sign-in";
 
@@ -112,7 +114,7 @@ pub(super) fn config_exclusion(
             }
         })
     {
-        Some("command-line configuration overrides (-c, --enable, --disable, or --search)")
+        Some(CONFIG_OVERRIDE_EXCLUSION)
     } else if !loader_overrides_are_default(loader_overrides) {
         Some("custom configuration loader")
     } else if strict_config {

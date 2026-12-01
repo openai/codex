@@ -379,6 +379,8 @@ fn daemon_eligibility_preserves_launch_options_and_explains_exclusions() {
     for (args, expected) in [
         ("--no-daemon", Some("--no-daemon")),
         ("--worktree", None),
+        ("--search", None),
+        ("--search --no-daemon", Some("--no-daemon")),
         ("--worktree --no-daemon", Some("--no-daemon")),
         ("--oss", Some("--oss")),
         ("--profile test", Some("--profile")),
@@ -404,7 +406,7 @@ fn daemon_eligibility_preserves_launch_options_and_explains_exclusions() {
             expected
         );
     }
-    let cli = Cli::parse_from(["codex"]);
+    let cli = Cli::parse_from(["codex", "--search"]);
     let overrides = [("web_search".into(), toml::Value::String("live".into()))];
     let loader = LoaderOverrides {
         ignore_user_config: true,
@@ -416,7 +418,7 @@ fn daemon_eligibility_preserves_launch_options_and_explains_exclusions() {
             LoaderOverrides::default(),
             false,
             None,
-            "command-line configuration overrides (-c, --enable, --disable, or --search)",
+            daemon_startup::CONFIG_OVERRIDE_EXCLUSION,
         ),
         (&[][..], loader, false, None, "custom configuration loader"),
         (
@@ -450,6 +452,10 @@ fn daemon_exclusion_warning_snapshot() {
         format!(
             "Running without the shared background server: {} requires embedded mode.",
             daemon_startup::WSL_DRVFS_EXCLUSION
+        ),
+        format!(
+            "Running without the shared background server: {} requires embedded mode.",
+            daemon_startup::CONFIG_OVERRIDE_EXCLUSION
         ),
         format!(
             "Running without the shared background server: {} requires embedded mode.",

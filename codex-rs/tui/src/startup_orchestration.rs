@@ -80,21 +80,7 @@ pub(super) async fn run_main_inner(
     cli.shared
         .take_auto_review_config_overrides(&mut cli.config_overrides);
 
-    // Map the legacy --search flag to the canonical web_search mode.
-    let overrides_before_search = cli.config_overrides.raw_overrides.len();
-    if cli.web_search {
-        cli.config_overrides
-            .raw_overrides
-            .push("web_search=\"live\"".to_string());
-    }
-
-    // When using `--oss`, let the bootstrapper pick the model (defaulting to
-    // gpt-oss:20b) and ensure it is present locally. Also, force the built‑in
-    let raw_overrides = cli.config_overrides.raw_overrides.clone();
-    // `oss` model provider.
-    let overrides_cli = codex_utils_cli::CliConfigOverrides { raw_overrides };
-    let mut cli_kv_overrides = match overrides_cli.parse_overrides() {
-        // Parse `-c` overrides from the CLI.
+    let mut cli_kv_overrides = match cli.config_overrides.parse_overrides() {
         Ok(v) => v,
         #[allow(clippy::print_stderr)]
         Err(e) => {
@@ -159,6 +145,27 @@ pub(super) async fn run_main_inner(
     let embedded_network_policy =
         codex_app_server_client::EmbeddedNetworkPolicy::load(&launch_loader_overrides).await;
     let workload_identity_selected = is_workload_identity_selected();
+
+    let mut daemon_exclusion = daemon_startup::exclusion(
+        &cli,
+        &cli_kv_overrides,
+        &launch_loader_overrides,
+        workload_identity_selected,
+        std::env::var_os(codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR).as_deref(),
+    );
+    // Preserve first-login preflight for search even when --no-daemon or an
+    // explicit executor rules out a shared server.
+    let embedded_search_preflight = cli.web_search
+        && cli_kv_overrides.is_empty()
+        && !workload_identity_selected
+        && loader_overrides_are_default(&launch_loader_overrides)
+        && !strict_config
+        && !cli.bypass_hook_trust;
+    // Like --model, --search applies to the thread without configuring the daemon.
+    // Append it after explicit -c overrides to preserve its precedence.
+    if cli.web_search {
+        cli_kv_overrides.push(("web_search".into(), "live".into()));
+    }
 
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         let validation_target = app_server_target_for_launch(
@@ -232,34 +239,13 @@ pub(super) async fn run_main_inner(
         .await;
     }
 
-    let mut daemon_exclusion = daemon_startup::exclusion(
-        &cli,
-        &cli_kv_overrides,
-        &launch_loader_overrides,
-        workload_identity_selected,
-        std::env::var_os(codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR).as_deref(),
-    );
     let reuse_implicit_local_daemon = daemon_exclusion.is_none();
-    let search_forces_embedded = cli.web_search
-        && daemon_startup::config_exclusion(
-            &cli_kv_overrides[..overrides_before_search],
-            &launch_loader_overrides,
-            strict_config,
-            cli.bypass_hook_trust,
-        )
-        .is_none();
-    let search_only_config_override = !workload_identity_selected
-        && cli.web_search
-        && startup_preflight::has_only_search_config_override(&cli_kv_overrides)
-        && loader_overrides_are_default(&launch_loader_overrides)
-        && !strict_config
-        && !cli.bypass_hook_trust;
     let initial_screen = if cli.resume_picker || cli.fork_picker || cli.agents_overview {
         startup_draft::StartupDraftInitialScreen::SessionPicker
     } else if !cli.cloud.enabled
         && !cli.oss
         && explicit_remote_endpoint.is_none()
-        && (reuse_implicit_local_daemon || search_only_config_override)
+        && (reuse_implicit_local_daemon || embedded_search_preflight)
         && launch_loader_overrides.packaged_defaults_path.is_none()
         && startup_preflight::should_delay_startup_composer_for_first_login(
             &codex_home,
@@ -825,15 +811,7 @@ pub(super) async fn run_main_inner(
                 Some("workload identity") => "workload_identity",
                 Some("executor selection (CODEX_EXEC_SERVER_URL)") => "exec_server_url",
                 Some("custom configuration loader") => "custom_config_loader",
-                Some(
-                    "command-line configuration overrides (-c, --enable, --disable, or --search)",
-                ) => {
-                    if search_forces_embedded {
-                        "search"
-                    } else {
-                        "config_override"
-                    }
-                }
+                Some(daemon_startup::CONFIG_OVERRIDE_EXCLUSION) => "config_override",
                 Some("GCP sign-in") => "gcp_sign_in",
                 Some(daemon_startup::GATEWAY_SIGN_IN_EXCLUSION) => "gateway_sign_in",
                 Some(daemon_startup::WSL_DRVFS_EXCLUSION) => "wsl_drvfs",

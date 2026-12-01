@@ -21,9 +21,11 @@ use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadResumeResponse;
+use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadTurnsListParams;
 use codex_app_server_protocol::ThreadTurnsListResponse;
 use codex_app_server_protocol::TurnItemsView;
+use codex_config::ConfigLayerSource;
 use codex_protocol::ThreadId;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::LegacyAppPathString;
@@ -241,6 +243,7 @@ impl AppServerSession {
             ResumeModelSettings::Launch { model, .. } => model.as_deref(),
             ResumeModelSettings::RestoreFromThread
             | ResumeModelSettings::PreserveExistingThread
+            | ResumeModelSettings::Reconnect
             | ResumeModelSettings::PreserveSideConversation => None,
         };
         // A catalog default or Fast opt-out here would suppress restoration of the saved tier.
@@ -285,12 +288,34 @@ impl AppServerSession {
         let metadata = Box::pin(self.thread_read(thread_id, /*include_turns*/ false))
             .await
             .ok();
+        // Launch search is absent from the saved thread. Restore it on cold
+        // reconnects and side-chat reopens, leaving other attachments untouched.
+        if matches!(
+            model_settings,
+            ResumeModelSettings::Reconnect | ResumeModelSettings::PreserveSideConversation
+        ) && self.thread_params_mode() == ThreadParamsMode::Embedded
+            && !self.uses_embedded_app_server()
+            && metadata
+                .as_ref()
+                .is_some_and(|thread| thread.status == ThreadStatus::NotLoaded)
+            && let Some(layer) = config
+                .config_layer_stack
+                .layers_high_to_low()
+                .find(|layer| layer.config.get("web_search").is_some())
+            && layer.name == ConfigLayerSource::SessionFlags
+            && layer.config["web_search"].as_str() == Some("live")
+        {
+            params
+                .config
+                .get_or_insert_default()
+                .insert("web_search".into(), "live".into());
+        }
         // A fresh load applies managed rules. A loaded thread's sandbox summary
         // cannot confirm its proxy rules or filesystem restrictions.
         if permission_overrides.confirm_preset
-            && metadata.as_ref().is_none_or(|thread| {
-                thread.status != codex_app_server_protocol::ThreadStatus::NotLoaded
-            })
+            && metadata
+                .as_ref()
+                .is_none_or(|thread| thread.status != ThreadStatus::NotLoaded)
         {
             if config.managed_network_requirements_enabled() {
                 color_eyre::eyre::bail!(

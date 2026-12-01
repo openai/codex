@@ -419,14 +419,20 @@ impl App {
         }
 
         use crate::app_server_session::ResumeModelSettings;
-        let side = self.side_threads.get(&thread_id);
-        let resume_settings = if side.is_some_and(|side| side.storage == SideChatStorage::Attached)
+        let saved_side = self
+            .side_threads
+            .get(&thread_id)
+            .is_some_and(|side| side.storage == SideChatStorage::Attached);
+        let resume_settings = if saved_side
             && self
                 .agent_navigation
                 .get(&thread_id)
                 .is_some_and(|entry| entry.is_closed)
         {
             ResumeModelSettings::PreserveSideConversation
+        } else if saved_side || self.primary_thread_id == Some(thread_id) {
+            // Offscreen conversations reattach on selection after a daemon restart.
+            ResumeModelSettings::Reconnect
         } else {
             ResumeModelSettings::PreserveExistingThread
         };
