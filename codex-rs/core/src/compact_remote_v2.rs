@@ -23,6 +23,7 @@ use crate::compact_model_fallback::should_retry_with_current_model;
 use crate::compact_pending_input::MAX_RETAINED_AGENT_MESSAGE_TOKENS;
 use crate::compact_pending_input::is_retained_pending_mail;
 use crate::compact_remote_history::newest_history_item_groups;
+use crate::context::world_state::ActiveInputContext;
 use crate::context::world_state::WorldState;
 use crate::context_manager::estimate_item_token_count;
 use crate::context_manager::estimate_item_token_count_with_audio;
@@ -556,8 +557,8 @@ async fn collect_compaction_output(
 }
 
 fn build_v2_compacted_history(
-    prompt_input: Vec<ResponseItem>,
-    prompt_input_metadata: Vec<Option<CodexHarnessMetadata>>,
+    active: &ActiveInputContext<'_>,
+    (prompt_input, prompt_input_metadata): (Vec<ResponseItem>, Vec<Option<CodexHarnessMetadata>>),
     compaction_output: ResponseItem,
     quote_guardian_replies: bool,
     features: &Features,
@@ -575,7 +576,7 @@ fn build_v2_compacted_history(
             &prompt_input,
         );
     let pending_sequence = crate::compact_pending_input::pending_mail_sequence(&prompt_input);
-    let retained = select_retained_items(
+    let mut selected = select_retained_items(
         &prompt_input,
         |item| {
             is_retained_for_remote_compaction_v2(item, features, quote_guardian_replies)
@@ -585,9 +586,9 @@ fn build_v2_compacted_history(
         RETAINED_MESSAGE_TOKEN_BUDGET,
         image_budget,
         audio_durations,
-    )
-    .into_values()
-    .collect::<Vec<_>>();
+    );
+    active.retain(&prompt_input, &mut selected);
+    let retained = selected.into_values().collect::<Vec<_>>();
     let retained_image_count = retained
         .iter()
         .map(|envelope| retained_input_image_count(&envelope.item))
@@ -711,11 +712,13 @@ fn retained_input_image_count(item: &ResponseItem) -> usize {
 }
 
 pub(crate) fn truncate_retained_messages_for_remote_compaction(
+    active: &ActiveInputContext<'_>,
     items: Vec<ResponseItemEnvelope>,
     max_tokens: usize,
     audio_durations: &FileAudioDurations,
 ) -> Vec<ResponseItemEnvelope> {
     truncate_retained_messages(
+        active,
         items,
         max_tokens,
         RetainedImageBudget::Disabled,
@@ -724,21 +727,22 @@ pub(crate) fn truncate_retained_messages_for_remote_compaction(
 }
 
 fn truncate_retained_messages(
+    active: &ActiveInputContext<'_>,
     items: Vec<ResponseItemEnvelope>,
     max_tokens: usize,
     image_budget: RetainedImageBudget,
     audio_durations: &FileAudioDurations,
 ) -> Vec<ResponseItemEnvelope> {
-    select_retained_items(
+    let mut selected = select_retained_items(
         &items,
-        |_| true,
+        |item| !active.contains(item),
         ResponseItemEnvelope::is_always_retained,
         max_tokens,
         image_budget,
         audio_durations,
-    )
-    .into_values()
-    .collect()
+    );
+    active.retain(&items, &mut selected);
+    selected.into_values().collect()
 }
 
 /// Keep explicit pins whole, spend the carryover budget newest first, and restore source order.
@@ -1020,8 +1024,8 @@ mod tests {
     ) -> (Vec<ResponseItemEnvelope>, usize) {
         let metadata = vec![None; input.len()];
         build_v2_compacted_history(
-            input,
-            metadata,
+            &Default::default(),
+            (input, metadata),
             output,
             /*quote_guardian_replies*/ false,
             &Features::with_defaults(),
@@ -1043,6 +1047,7 @@ mod tests {
 
     fn truncate_without_metadata(items: Vec<ResponseItem>, max_tokens: usize) -> Vec<ResponseItem> {
         raw(truncate_retained_messages_for_remote_compaction(
+            &Default::default(),
             annotated(items),
             max_tokens,
             &FileAudioDurations::default(),
@@ -1064,6 +1069,71 @@ mod tests {
             consumer_dropped: CancellationToken::new(),
             settlement_started: Default::default(),
         }
+    }
+
+    #[test]
+    fn active_context_stays_between_repeated_user_ids_and_before_pending_mail() {
+        let identified = |role: &str, text: &str, suffix: &str| {
+            let mut item = message(role, text, /*phase*/ None);
+            item.set_id(Some(codex_protocol::ResponseItemId::with_suffix(
+                "msg", suffix,
+            )));
+            item
+        };
+        let old = identified("user", "old question", "client");
+        let new = identified("user", "new question", "client");
+        let context = identified("developer", "full context", "context");
+        let heartbeat = identified("developer", "heartbeat", "heartbeat");
+        let mail = ResponseItem::AgentMessage {
+            id: None,
+            author: "/root/child".into(),
+            recipient: "/root".into(),
+            content: vec![AgentMessageInputContent::InputText {
+                text: "Message Type: FINAL_ANSWER\nDone".into(),
+            }],
+            internal_chat_message_metadata_passthrough: None,
+        };
+        let checkpoint = ResponseItem::Compaction {
+            id: None,
+            encrypted_content: "checkpoint".into(),
+            internal_chat_message_metadata_passthrough: None,
+        };
+        let mut input = vec![
+            identified("developer", "superseded", "previous"),
+            old.clone(),
+            context.clone(),
+            new.clone(),
+            heartbeat.clone(),
+            mail.clone(),
+        ];
+        let mut history = crate::context_manager::ContextManager::default();
+        history.replace(input.clone());
+        let snapshot = serde_json::json!({"additional_context": {
+            "source": ["hash", context.id()],
+            "heartbeat": ["hash", heartbeat.id()],
+        }});
+        history.set_world_state_baseline(snapshot.as_object().unwrap().into());
+        let mut metadata: Vec<_> = history
+            .annotated_items()
+            .iter()
+            .map(|item| item.metadata.clone())
+            .collect();
+        let sampled = metadata[4].as_ref().unwrap().history_sequence;
+        metadata[5].as_mut().unwrap().sampled_through_sequence = sampled;
+        input[2] = identified("developer", "shortened", "context");
+        let (retained, _) = build_v2_compacted_history(
+            &ActiveInputContext::from_history(&history),
+            (input, metadata),
+            checkpoint.clone(),
+            /*quote_guardian_replies*/ false,
+            &Features::with_defaults(),
+            RetainedImageBudget::Disabled,
+            &FileAudioDurations::default(),
+        );
+        assert_eq!(
+            raw(retained),
+            vec![old, context, new, heartbeat, checkpoint, mail]
+        );
     }
 
     #[test]
@@ -1136,21 +1206,24 @@ mod tests {
                 features.enable(Feature::RetainClientDeveloperMessages);
             }
             let (history, _) = build_v2_compacted_history(
-                vec![
-                    harness.clone(),
-                    client.clone(),
-                    retained.clone(),
-                    generated_notice.clone(),
-                ],
-                vec![
-                    None,
-                    Some(CodexHarnessMetadata {
-                        client_authored: true,
-                        ..Default::default()
-                    }),
-                    Some(CodexHarnessMetadata::default()),
-                    None,
-                ],
+                &Default::default(),
+                (
+                    vec![
+                        harness.clone(),
+                        client.clone(),
+                        retained.clone(),
+                        generated_notice.clone(),
+                    ],
+                    vec![
+                        None,
+                        Some(CodexHarnessMetadata {
+                            client_authored: true,
+                            ..Default::default()
+                        }),
+                        Some(CodexHarnessMetadata::default()),
+                        None,
+                    ],
+                ),
                 output.clone(),
                 /*quote_guardian_replies*/ false,
                 &features,
@@ -1233,6 +1306,7 @@ mod tests {
         };
 
         let truncated = truncate_retained_messages_for_remote_compaction(
+            &Default::default(),
             vec![item],
             /*max_tokens*/ 4,
             &FileAudioDurations::default(),

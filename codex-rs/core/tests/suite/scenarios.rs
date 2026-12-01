@@ -745,6 +745,88 @@ async fn additional_context_tool_outputs(tool_outputs: bool) -> Result<()> {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn heartbeat_compaction_after_answered_user_turn() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let test = test_codex()
+        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
+        .with_config(|config| {
+            configure_scenario_catalog(config);
+            config.model_auto_compact_token_limit = Some(2000);
+            config.update_plan_enabled = true;
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    let mock = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_assistant_message("reply", "Wednesday's report is ready."),
+                ev_completed_with_tokens("answered", /*total_tokens*/ 80),
+            ]),
+            sse(vec![
+                core_test_support::responses::ev_function_call(
+                    "plan",
+                    "update_plan",
+                    r#"{"plan":[{"step":"Check updates","status":"in_progress"}]}"#,
+                ),
+                ev_completed_with_tokens("heartbeat", /*total_tokens*/ 3000),
+            ]),
+            sse(vec![
+                json!({
+                    "type": "response.output_item.done",
+                    "item": {"type": "compaction", "encrypted_content": "CHECKPOINT"}
+                }),
+                ev_completed("compact"),
+            ]),
+            sse(vec![ev_completed("continued")]),
+        ],
+    )
+    .await;
+
+    test.submit_turn("Where is Wednesday's report?").await?;
+    let context = std::collections::BTreeMap::from([
+        (
+            "automation_run".to_owned(),
+            AdditionalContextEntry::new(
+                "<heartbeat>Prepare Monday's report.</heartbeat>".to_owned(),
+                AdditionalContextKind::Untrusted,
+            ),
+        ),
+        (
+            "heartbeat_instructions".to_owned(),
+            AdditionalContextEntry::new(
+                "Run the scheduled heartbeat.".to_owned(),
+                AdditionalContextKind::Application,
+            ),
+        ),
+    ]);
+    test.codex
+        .start_or_steer_turn(
+            TurnInputRequest::user_input(Vec::new())
+                .with_additional_context(context)
+                .on_start(codex_core::TurnStartOptions {
+                    turn_trigger: Some("automation_heartbeat_scheduled".to_owned()),
+                    ..Default::default()
+                }),
+        )
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 4);
+    insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(
+        "A context-only heartbeat compacts mid-turn after an answered user question.",
+        &requests,
+        &ContextSnapshotOptions::default().rewrite_known_segments(),
+    ));
+    Ok(())
+}
+
 // The shared MCP scenario is compiled only on non-Windows hosts.
 #[cfg(not(target_os = "windows"))]
 #[test_case::test_case("PreToolUse"; "pre_tool_use")]

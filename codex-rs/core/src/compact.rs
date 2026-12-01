@@ -13,6 +13,7 @@ use crate::compact_remote_v2::retained_client_items;
 use crate::context::BaseInstructionsFragment;
 use crate::context::CompactionSummary;
 use crate::context::ContextualUserFragment;
+use crate::context::world_state::ActiveInputContext;
 use crate::context::world_state::WorldState;
 use crate::context::world_state::WorldStateSnapshot;
 use crate::context::world_state::split_prefix_updates;
@@ -434,6 +435,7 @@ async fn run_compact_task_inner_impl(
                 .and_then(|metadata| metadata.history_sequence)
         });
         new_history = crate::compact_remote_v2::truncate_retained_messages_for_remote_compaction(
+            &ActiveInputContext::from_history(&history_snapshot),
             new_history,
             COMPACT_USER_MESSAGE_MAX_TOKENS,
             &history.file_audio_durations,
@@ -735,6 +737,7 @@ pub(crate) fn build_compacted_history(
     summary_text: &str,
 ) -> Vec<ResponseItemEnvelope> {
     build_compacted_history_with_limit(
+        &ActiveInputContext::from_history(history),
         history.annotated_items(),
         summary_text,
         COMPACT_USER_MESSAGE_MAX_TOKENS,
@@ -743,6 +746,7 @@ pub(crate) fn build_compacted_history(
 }
 
 fn build_compacted_history_with_limit(
+    active: &ActiveInputContext<'_>,
     items: &[ResponseItemEnvelope],
     summary_text: &str,
     max_tokens: usize,
@@ -843,6 +847,7 @@ fn build_compacted_history_with_limit(
             remaining = remaining.saturating_sub(tokens);
         }
     }
+    active.retain(items, &mut selected);
     let mut history: Vec<_> = selected.into_values().collect();
 
     let summary_text = if summary_text.is_empty() {
