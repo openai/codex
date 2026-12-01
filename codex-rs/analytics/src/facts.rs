@@ -621,6 +621,7 @@ pub(crate) enum CustomAnalyticsFact {
     Compaction(Box<CodexCompactionEvent>),
     Goal(Box<CodexGoalEvent>),
     ThreadHintStatus(Box<crate::thread_hint::ThreadHintStatusEvent>),
+    McpRuntimeRefresh(Box<crate::mcp_runtime_refresh::McpRuntimeRefreshEvent>),
     GuardianReview(Box<GuardianReviewEventParams>),
     GuardianV2(Box<GuardianV2Event>),
     TurnResolvedConfig(Box<TurnResolvedConfigFact>),

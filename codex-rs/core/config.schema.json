@@ -1222,6 +1222,9 @@
             "mcp_oauth_refresh_coordination": {
               "type": "boolean"
             },
+            "mcp_refresh_reason_telemetry": {
+              "type": "boolean"
+            },
             "mcp_shared_repl_cwd": {
               "type": "boolean"
             },
@@ -8698,6 +8701,9 @@
           "type": "boolean"
         },
         "mcp_oauth_refresh_coordination": {
+          "type": "boolean"
+        },
+        "mcp_refresh_reason_telemetry": {
           "type": "boolean"
         },
         "mcp_shared_repl_cwd": {

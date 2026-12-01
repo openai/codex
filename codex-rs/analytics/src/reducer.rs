@@ -123,6 +123,9 @@ use crate::facts::TurnTokenUsageFact;
 use crate::guardian_v2::GuardianV2EventKind;
 use crate::guardian_v2::GuardianV2EventParams;
 use crate::guardian_v2::GuardianV2EventRequest;
+use crate::mcp_runtime_refresh::McpRuntimeRefreshEvent;
+use crate::mcp_runtime_refresh::McpRuntimeRefreshEventParams;
+use crate::mcp_runtime_refresh::McpRuntimeRefreshEventRequest;
 use crate::now_unix_millis;
 use crate::now_unix_seconds;
 use crate::option_i64_to_u64;
@@ -212,6 +215,7 @@ pub(crate) fn valid_plugin_measurement_row(row: &PluginMeasurementRow) -> bool {
 // Match the fact queue capacity: analytics must not retain an unlimited number
 // of incomplete turns when lifecycle facts are dropped.
 const MAX_PENDING_TURNS: usize = 256;
+const MAX_PENDING_MCP_RUNTIME_REFRESHES: usize = 256;
 
 #[derive(Default)]
 pub(crate) struct AnalyticsReducer {
@@ -227,6 +231,7 @@ pub(crate) struct AnalyticsReducer {
     item_review_summaries: HashMap<ToolItemKey, ItemReviewSummary>,
     // Bounded to 256 entries, keeping linear lookups small; evict the oldest entry when full.
     pending_mcp_tool_elicitations: VecDeque<(ToolItemKey, ElicitationType)>,
+    pending_mcp_runtime_refreshes: VecDeque<McpRuntimeRefreshEvent>,
 }
 
 struct ConnectionState {
@@ -377,6 +382,12 @@ impl<'a> AnalyticsDropSite<'a> {
         }
     }
 }
+
+type ThreadContext<'a> = (
+    &'a ConnectionState,
+    &'a ThreadAnalyticsState,
+    &'a ThreadMetadataState,
+);
 
 enum MissingAnalyticsContext {
     ThreadConnection,
@@ -776,6 +787,9 @@ impl AnalyticsReducer {
                             },
                         )));
                     }
+                }
+                CustomAnalyticsFact::McpRuntimeRefresh(input) => {
+                    self.ingest_mcp_runtime_refresh(*input, out);
                 }
                 CustomAnalyticsFact::GuardianV2(input) => {
                     let event_type = match &input.kind {
@@ -1339,6 +1353,56 @@ impl AnalyticsReducer {
                 subagent_thread_started_event_request(input),
             ));
         }
+        self.flush_pending_mcp_runtime_refreshes(out);
+    }
+
+    fn ingest_mcp_runtime_refresh(
+        &mut self,
+        input: McpRuntimeRefreshEvent,
+        out: &mut Vec<TrackEventRequest>,
+    ) {
+        if let Some(event) = self.mcp_runtime_refresh_request(&input) {
+            out.push(event);
+            return;
+        }
+        if self.pending_mcp_runtime_refreshes.len() >= MAX_PENDING_MCP_RUNTIME_REFRESHES {
+            self.pending_mcp_runtime_refreshes.pop_front();
+        }
+        self.pending_mcp_runtime_refreshes.push_back(input);
+    }
+
+    fn flush_pending_mcp_runtime_refreshes(&mut self, out: &mut Vec<TrackEventRequest>) {
+        let pending = std::mem::take(&mut self.pending_mcp_runtime_refreshes);
+        for input in pending {
+            if let Some(event) = self.mcp_runtime_refresh_request(&input) {
+                out.push(event);
+            } else {
+                self.pending_mcp_runtime_refreshes.push_back(input);
+            }
+        }
+    }
+
+    fn mcp_runtime_refresh_request(
+        &self,
+        input: &McpRuntimeRefreshEvent,
+    ) -> Option<TrackEventRequest> {
+        let (connection, thread, metadata) = self.thread_context(&input.thread_id).ok()?;
+        Some(TrackEventRequest::McpRuntimeRefresh(Box::new(
+            McpRuntimeRefreshEventRequest {
+                event_type: "codex_mcp_runtime_refresh_event",
+                event_params: McpRuntimeRefreshEventParams {
+                    thread_id: input.thread_id.clone(),
+                    session_id: metadata.session_id.clone(),
+                    app_server_client: thread.app_server_client(connection),
+                    runtime: connection.runtime.clone(),
+                    reasons: input.reasons.clone(),
+                    occurred_at_ms: input.occurred_at_ms,
+                    thread_source: metadata.thread_source.clone(),
+                    subagent_source: metadata.subagent_source.clone(),
+                    parent_thread_id: metadata.parent_thread_id.clone(),
+                },
+            },
+        )))
     }
 
     fn ingest_guardian_review(
@@ -2523,6 +2587,7 @@ impl AnalyticsReducer {
                 },
             },
         ));
+        self.flush_pending_mcp_runtime_refreshes(out);
     }
 
     fn ingest_compaction(&mut self, input: CodexCompactionEvent, out: &mut Vec<TrackEventRequest>) {
@@ -2887,39 +2952,39 @@ impl AnalyticsReducer {
         thread.connection_id
     }
 
-    fn thread_connection_or_warn(
-        &self,
-        drop_site: AnalyticsDropSite<'_>,
-    ) -> Option<&ConnectionState> {
-        let Some(connection_id) = self.thread_connection_id(drop_site.thread_id) else {
-            warn_missing_analytics_context(&drop_site, MissingAnalyticsContext::ThreadConnection);
-            return None;
-        };
-        let Some(connection_state) = self.connections.get(&connection_id) else {
-            warn_missing_analytics_context(
-                &drop_site,
-                MissingAnalyticsContext::Connection { connection_id },
-            );
-            return None;
-        };
-        Some(connection_state)
-    }
-
     fn thread_context_or_warn(
         &self,
         drop_site: AnalyticsDropSite<'_>,
-    ) -> Option<(
-        &ConnectionState,
-        &ThreadAnalyticsState,
-        &ThreadMetadataState,
-    )> {
-        let connection_state = self.thread_connection_or_warn(drop_site)?;
-        let thread_state = self.threads.get(drop_site.thread_id)?;
-        let Some(thread_metadata) = thread_state.metadata.as_ref() else {
-            warn_missing_analytics_context(&drop_site, MissingAnalyticsContext::ThreadMetadata);
-            return None;
-        };
-        Some((connection_state, thread_state, thread_metadata))
+    ) -> Option<ThreadContext<'_>> {
+        match self.thread_context(drop_site.thread_id) {
+            Ok(context) => Some(context),
+            Err(missing) => {
+                warn_missing_analytics_context(&drop_site, missing);
+                None
+            }
+        }
+    }
+
+    fn thread_context(
+        &self,
+        thread_id: &str,
+    ) -> Result<ThreadContext<'_>, MissingAnalyticsContext> {
+        let connection_id = self
+            .thread_connection_id(thread_id)
+            .ok_or(MissingAnalyticsContext::ThreadConnection)?;
+        let connection = self
+            .connections
+            .get(&connection_id)
+            .ok_or(MissingAnalyticsContext::Connection { connection_id })?;
+        let thread = self
+            .threads
+            .get(thread_id)
+            .ok_or(MissingAnalyticsContext::ThreadConnection)?;
+        let metadata = thread
+            .metadata
+            .as_ref()
+            .ok_or(MissingAnalyticsContext::ThreadMetadata)?;
+        Ok((connection, thread, metadata))
     }
 }
 

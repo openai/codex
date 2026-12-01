@@ -280,7 +280,7 @@ enum ShutdownOutcome {
 
 type StartupMcpInvalidations = std::sync::Mutex<std::collections::BTreeSet<McpRefreshReason>>;
 
-/// Identifies the cause of an MCP runtime publication in CLI diagnostics.
+/// Identifies the cause of an MCP runtime publication in diagnostics and telemetry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum McpRefreshReason {
     AccountAuthReloaded,
@@ -323,6 +323,52 @@ pub enum McpRefreshReason {
     UserConfigReloaded,
     /// Links to the field-level diff logged when the installed plugin cache changed.
     InstalledPluginMetadata(uuid::Uuid),
+}
+
+impl McpRefreshReason {
+    pub(crate) fn telemetry_label(&self) -> &'static str {
+        match self {
+            Self::AccountAuthReloaded => "account_auth_reloaded",
+            Self::AccountLoggedOut => "account_logged_out",
+            Self::AccountLoginCompleted => "account_login_completed",
+            Self::AccountPluginCacheChanged => "account_plugin_cache_changed",
+            Self::AccountWorkspaceSwitched => "account_workspace_switched",
+            Self::AuthChangeNotification => "auth_change_notification",
+            Self::CodexAppsToolRefresh => "codex_apps_tool_refresh",
+            Self::CurrentEnvironmentsChanged => "current_environments_changed",
+            Self::DisabledPluginSelectionChanged => "disabled_plugin_selection_changed",
+            Self::EffectivePluginsChanged => "effective_plugins_changed",
+            Self::EnterpriseAuthDisabled => "enterprise_auth_disabled",
+            Self::EnvironmentBindingsChanged => "environment_bindings_changed",
+            Self::ExecutorCapabilityDiscoveryRecovered => "executor_capability_discovery_recovered",
+            Self::ExecutorCapabilityInventoryChanged => "executor_capability_inventory_changed",
+            Self::ExplicitInvalidation => "explicit_invalidation",
+            Self::ExplicitServerReconnect => "explicit_server_reconnect",
+            Self::ExtensionCatalogChanged => "extension_catalog_changed",
+            Self::HardRefreshCodexAppsTools => "hard_refresh_codex_apps_tools",
+            Self::MarketplaceUpgraded => "marketplace_upgraded",
+            Self::McpConfigReloaded => "mcp_config_reloaded",
+            Self::McpOAuthLoginCompleted => "mcp_oauth_login_completed",
+            Self::NonCuratedPluginCacheRefreshed => "non_curated_plugin_cache_refreshed",
+            Self::OAuthCredentialsRecovered => "oauth_credentials_recovered",
+            Self::PluginInstalled => "plugin_installed",
+            Self::PluginOAuthLoginCompleted => "plugin_oauth_login_completed",
+            Self::PluginUninstalled => "plugin_uninstalled",
+            Self::PreviousRefreshUnpublished => "previous_refresh_unpublished",
+            Self::RemotePluginUninstalled => "remote_plugin_uninstalled",
+            Self::RuntimeAuthChanged => "runtime_auth_changed",
+            Self::SelectedCapabilityRootsChanged => "selected_capability_roots_changed",
+            Self::ServerStartupFailed => "server_startup_failed",
+            Self::SessionMcpInputsChanged => "session_mcp_inputs_changed",
+            Self::SessionPermissionsGranted => "session_permissions_granted",
+            Self::SkillMcpDependenciesAdded => "skill_mcp_dependencies_added",
+            Self::TaskStartedExecutorDiscovery => "task_started_executor_discovery",
+            Self::TurnStartContributorPreparedMcp => "turn_start_contributor_prepared_mcp",
+            Self::UserConfigFilesReloaded => "user_config_files_reloaded",
+            Self::UserConfigReloaded => "user_config_reloaded",
+            Self::InstalledPluginMetadata(_) => "installed_plugin_metadata",
+        }
+    }
 }
 
 /// [`ThreadManager`] is responsible for creating threads and maintaining

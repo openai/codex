@@ -1,3 +1,4 @@
+use super::mcp_refresh::McpRefreshInvalidationGuard;
 use super::mcp_refresh::McpRefreshPermit;
 use super::mcp_runtime::McpDesiredState;
 use super::*;
@@ -284,7 +285,7 @@ impl Session {
                     );
                 }
             }
-            let Some(mut refresh_invalidation) = self.mcp_refresh.claim(self.thread_id) else {
+            let Some(refresh_invalidation) = self.mcp_refresh.claim(self.thread_id) else {
                 return;
             };
             let auth = self.services.auth_manager.auth().await;
@@ -311,7 +312,7 @@ impl Session {
                 Some(self.mcp_elicitation_reviewer()),
             )
             .await;
-            refresh_invalidation.published = true;
+            self.finish_mcp_refresh(refresh_invalidation);
         }
     }
 
@@ -428,7 +429,7 @@ impl Session {
             .await
             .map_err(|_| anyhow::anyhow!("MCP runtime refresh semaphore closed"))?;
         // This is forced work even when there was no pending invalidation.
-        let mut refresh_invalidation = self
+        let refresh_invalidation = self
             .mcp_refresh
             .claim_forced(self.thread_id, McpRefreshReason::HardRefreshCodexAppsTools);
         let auth = self.services.auth_manager.auth().await;
@@ -473,13 +474,24 @@ impl Session {
             .scope(self.services.mcp_runtime.replace_fresh(input))
             .await;
         self.services.thread_extension_data.insert(selected_plugins);
-        refresh_invalidation.published = refreshed.is_ok();
+        if refreshed.is_ok() {
+            self.finish_mcp_refresh(refresh_invalidation);
+        }
         refreshed
     }
 
     pub(super) fn mark_mcp_runtime_dirty(&self, reason: McpRefreshReason) {
         self.mcp_refresh.invalidate(reason);
         self.services.mcp_runtime.invalidate_apps_tool_refresh();
+    }
+
+    fn finish_mcp_refresh(&self, mut refresh: McpRefreshInvalidationGuard<'_>) {
+        refresh.mark_published();
+        if self.enabled(Feature::McpRefreshReasonTelemetry) {
+            self.services
+                .analytics_events_client
+                .track_mcp_runtime_refresh(refresh.analytics_event(self.thread_id));
+        }
     }
 
     #[tracing::instrument(
@@ -908,7 +920,7 @@ impl Session {
             state.session_configuration.original_config_do_not_use = Arc::new(config);
         }
         // Claim after config mutation, before capturing the state this forced refresh handles.
-        let mut refresh_invalidation = self
+        let refresh_invalidation = self
             .mcp_refresh
             .claim_forced(self.thread_id, McpRefreshReason::SkillMcpDependenciesAdded);
         let auth = self.services.auth_manager.auth().await;
@@ -951,7 +963,7 @@ impl Session {
             elicitation_reviewer,
         )
         .await;
-        refresh_invalidation.published = true;
+        self.finish_mcp_refresh(refresh_invalidation);
     }
 
     pub(crate) fn ready_selected_capability_roots(

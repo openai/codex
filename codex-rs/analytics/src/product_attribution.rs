@@ -82,6 +82,7 @@ fn event_thread_id(event: &TrackEventRequest) -> Option<&str> {
         TrackEventRequest::Compaction(event) => Some(&event.event_params.thread_id),
         TrackEventRequest::Goal(event) => Some(&event.event_params.thread_id),
         TrackEventRequest::ThreadHintStatus(event) => Some(&event.event_params.thread_id),
+        TrackEventRequest::McpRuntimeRefresh(event) => Some(&event.event_params.thread_id),
         TrackEventRequest::TurnEvent(event) => Some(&event.event_params.thread_id),
         TrackEventRequest::TurnSteer(event) => Some(&event.event_params.thread_id),
         TrackEventRequest::ArtifactOperation(event) => Some(&event.event_params.thread_id),
