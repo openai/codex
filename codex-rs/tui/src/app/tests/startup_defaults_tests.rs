@@ -358,6 +358,9 @@ requires_openai_auth = false
         let mut cli_kv_overrides = Vec::new();
         let mut loader_overrides = LoaderOverrides::without_managed_config_for_tests();
         match choice {
+            "embedded_saved" => harness_overrides
+                .additional_writable_roots
+                .push(client_home.path().canonicalize()?.abs().into_path_buf()),
             "tier_reset" => harness_overrides.service_tier = Some(None),
             "disabled_fast" => cli_kv_overrides.extend([
                 ("service_tier".into(), "fast".into()),
@@ -556,6 +559,12 @@ requires_openai_auth = false
             );
         }
         if choice == "embedded_saved" {
+            assert!(
+                started
+                    .session
+                    .runtime_workspace_roots
+                    .contains(&client_home.path().canonicalize()?.abs().into())
+            );
             assert_eq!(
                 started.session.approvals_reviewer,
                 ApprovalsReviewer::AutoReview

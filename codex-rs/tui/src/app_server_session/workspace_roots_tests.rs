@@ -242,6 +242,34 @@ stream_max_retries = 0
                     started.session.runtime_workspace_roots,
                     vec![default_cwd.into()]
                 );
+                // A local New with an explicit server profile carries only --add-dir.
+                app_server.thread_params_mode = ThreadParamsMode::Embedded;
+                let mut choices = StartupLaunchChoices::default();
+                let added = client_config.cwd.join(if cfg!(unix) { "shared\tfiles" } else { "shared files" });
+                std::fs::create_dir(added.as_path())?;
+                choices.additional_dirs = vec![added.to_path_buf()];
+                let selected = app_server.start_thread_with_environment(
+                    crate::session_start::SessionStartConfig {
+                        local_settings: &local_settings,
+                        config: &server_config,
+                    },
+                    crate::app_server_session::ThreadStartChoices::Launch(&choices),
+                    /*session_start_source*/ None,
+                    /*remote_cwd_override*/ None,
+                    Some(&PermissionProfileSelection {
+                        profile_id: ":read-only".into(),
+                        approval_policy: None,
+                        approvals_reviewer: None,
+                        display_label: "Read Only".into(),
+                    }),
+                    CloudThreadStart::Project(None),
+                ).await?;
+                assert_eq!(selected.session.permission_profile, PermissionProfile::read_only());
+                assert_eq!(selected.session.runtime_workspace_roots,
+                    vec![server_config.cwd.clone().into(), added.into()]);
+                let missing = confirm_added_directories(&selected.session, &[extra_root.to_path_buf()])
+                    .unwrap_err().to_string().replace(&extra_root.display().to_string(), "<DIR>");
+                insta::assert_snapshot!(missing, @"The app server did not confirm --add-dir <DIR>.");
                 app_server.shutdown().await?;
                 Ok(())
             })

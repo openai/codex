@@ -7043,7 +7043,21 @@ terminal_visualization_instructions = true
         .lock()
         .await
         .set_turns(vec![completed]);
+    let extra = dunce::canonicalize(root.path())?.join("shared");
+    fs::create_dir(&extra)?;
     for mode in [ManagedWorktreeMode::Fork, ManagedWorktreeMode::New] {
+        if mode == ManagedWorktreeMode::New {
+            app.harness_overrides.additional_writable_roots = vec![extra.clone()];
+            app.agents_overview.requested_permission_profiles.insert(
+                unsaved,
+                PermissionProfileSelection {
+                    profile_id: ":workspace".into(),
+                    approval_policy: None,
+                    approvals_reviewer: None,
+                    display_label: "Workspace".into(),
+                },
+            );
+        }
         requests.lock().expect("request recorder lock").clear();
         crate::boxed_future!(app.handle_event(
             &mut tui,
@@ -7058,6 +7072,12 @@ terminal_visualization_instructions = true
                 .await?;
         }
         assert_eq!(app.chat_widget.thread_id() != Some(unsaved), is_new);
+        if is_new {
+            assert_eq!(
+                recorded_params(&requests, "thread/start")[0]["runtimeWorkspaceRoots"],
+                serde_json::json!([app.config.cwd, extra])
+            );
+        }
         assert_eq!(recorded_params(&requests, "thread/fork").len(), 0);
     }
     let saved_owner = entries

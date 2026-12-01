@@ -54,13 +54,11 @@ async fn lifecycle_metadata_uses_local_prompt_history() -> Result<()> {
         app_server.thread_params_mode = mode;
 
         let started = app_server
-            .start_thread_with_session_start_source(
+            .start_thread_in_directory(
                 &local_settings,
                 &config,
-                /*session_start_source*/ None,
-                /*remote_cwd_override*/ None,
                 /*selected_profile*/ None,
-                /*host_project_cwd*/ None,
+                &[],
             )
             .await?;
         assert_eq!(started.session.message_history, expected);

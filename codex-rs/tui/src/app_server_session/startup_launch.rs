@@ -19,6 +19,7 @@ pub(crate) struct StartupLaunchChoices {
     pub(crate) effort: Option<serde_json::Value>,
     pub(crate) cloud_environment: Option<codex_app_server_client::EnvironmentSelection>,
     pub(crate) accepted_model_migration: bool,
+    pub(super) additional_dirs: Vec<std::path::PathBuf>,
     provider: Option<String>,
     selected_profile: bool,
     pub(super) approval_policy: StartupApprovalPolicy,
@@ -58,8 +59,10 @@ impl StartupLaunchChoices {
         });
         let effort = super::launch_value(layers, "model_reasoning_effort")
             .map(|value| serde_json::json!(value));
+        let additional_dirs = harness_overrides.additional_writable_roots.clone();
         if loader_overrides.user_config_profile.is_some() {
             return Self {
+                additional_dirs,
                 service_tier,
                 model,
                 effort,
@@ -109,6 +112,7 @@ impl StartupLaunchChoices {
             StartupApprovalPolicy::Invocation(None)
         };
         Self {
+            additional_dirs,
             service_tier,
             model,
             effort,

@@ -171,7 +171,7 @@ impl App {
                     local_settings: &local_settings,
                     config: &config,
                 },
-                Some(choices),
+                crate::app_server_session::ThreadStartChoices::Launch(&choices),
                 /*session_start_source*/ None,
                 remote_cwd.as_deref(),
                 selected_profile.as_ref(),

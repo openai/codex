@@ -95,7 +95,11 @@ impl AppServerSession {
             /*sandbox*/ None,
             config.permissions.active_permission_profile(),
             super::decode_thread_cwd(&thread.cwd, self.path_convention())?,
-            LegacyAppPathString::from_abs_paths(&config.workspace_roots),
+            super::decode_workspace_roots(
+                &LegacyAppPathString::from_abs_paths(&config.workspace_roots),
+                /*local_start*/ false,
+            )
+            .map_err(color_eyre::eyre::Report::msg)?,
             Vec::new(),
             thread.reasoning_effort,
             local_settings,

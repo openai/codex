@@ -149,7 +149,7 @@ async fn cloud_starts_use_each_requests_host_project_without_caching() {
                     local_settings: &local_settings,
                     config: &config,
                 },
-                /*choices*/ None,
+                crate::app_server_session::ThreadStartChoices::Session(&[]),
                 /*session_start_source*/ None,
                 /*remote_cwd_override*/ None,
                 /*selected_profile*/ None,

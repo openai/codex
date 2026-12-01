@@ -479,13 +479,11 @@ impl App {
                 .await
         } else {
             app_server
-                .start_thread_with_session_start_source(
+                .start_thread_in_directory(
                     &local_settings,
                     &config,
-                    /*session_start_source*/ None,
-                    /*remote_cwd_override*/ None,
                     selected_profile.as_ref(),
-                    /*host_project_cwd*/ None,
+                    &self.harness_overrides.additional_writable_roots,
                 )
                 .await
         };
