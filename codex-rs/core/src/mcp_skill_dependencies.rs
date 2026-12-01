@@ -154,7 +154,7 @@ async fn maybe_install_mcp_dependencies(
         return;
     }
 
-    let (_, runtime_context) = sess.runtime_mcp_config_and_context(config).await;
+    let runtime_context = sess.current_mcp_runtime_context().await;
     for (name, server_config) in &added {
         let http_client = match runtime_context.resolve_http_client(name, server_config) {
             Ok(http_client) => http_client,
