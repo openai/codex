@@ -841,6 +841,11 @@ impl RmcpClient {
         Ok(initialize_result)
     }
 
+    #[instrument(
+        name = "mcp.tools.list_page",
+        skip_all,
+        fields(mcp.has_cursor = params.as_ref().is_some_and(|params| params.cursor.is_some()))
+    )]
     pub async fn list_tools(
         &self,
         params: Option<PaginatedRequestParams>,
@@ -875,8 +880,9 @@ impl RmcpClient {
                         _ => Err(ServiceError::UnexpectedResponse),
                     }
                 }
-                .boxed()
             })
+            // Box the retry loop once per page to bound the instrumented future's layout.
+            .boxed()
             .await?;
         self.persist_oauth_tokens().await;
         Ok(result)
