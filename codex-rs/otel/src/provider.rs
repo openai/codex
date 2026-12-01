@@ -3,7 +3,6 @@ mod exporters;
 use crate::config::OtelExporter;
 use crate::config::OtelHttpProtocol;
 use crate::config::OtelSettings;
-use crate::config::StatsigMetricsSettings;
 use crate::headers_helper::HeadersHelper;
 use crate::metrics::MetricsClient;
 use crate::metrics::MetricsConfig;
@@ -213,6 +212,16 @@ impl OtelProvider {
         Self::try_new_with_exporters::<AllExporters>(settings)
     }
 
+    /// Apply the process owner's settings. A disabled configuration discards buffered startup
+    /// operations. Constructing a secondary provider with `try_new` leaves that decision to its host.
+    pub fn try_new_for_process(settings: &OtelSettings) -> Result<Option<Self>, Box<dyn Error>> {
+        let provider = Self::try_new(settings)?;
+        if provider.as_ref().and_then(Self::metrics).is_none() {
+            crate::metrics::buffered::GLOBAL.disable(/*owner*/ None);
+        }
+        Ok(provider)
+    }
+
     /// Builds a provider for traces over OTLP/HTTP.
     /// Returns an error if any other signal or transport is configured.
     pub fn try_new_http_traces(settings: &OtelSettings) -> Result<Option<Self>, Box<dyn Error>> {
@@ -249,7 +258,6 @@ impl OtelProvider {
             // Tracestate propagation is process-global; clear it when these
             // settings do not install an active provider.
             crate::trace_context::set_tracestate_entries(BTreeMap::new())?;
-            crate::metrics::buffered::GLOBAL.disable();
             install_global_tracer_provider(/*tracer_provider*/ None);
             debug!("No OTEL exporter enabled in settings.");
             return Ok(None);
@@ -353,13 +361,6 @@ impl OtelProvider {
         install_global_tracer_provider(provider.tracer_provider.clone());
         if let Some(metrics) = provider.metrics.as_mut() {
             *metrics = crate::metrics::install_global(metrics.clone());
-            if matches!(settings.metrics_exporter, OtelExporter::Statsig) {
-                crate::metrics::install_global_statsig_settings(StatsigMetricsSettings {
-                    environment: settings.environment.clone(),
-                });
-            }
-        } else {
-            crate::metrics::buffered::GLOBAL.disable();
         }
         Ok(Some(provider))
     }
@@ -818,34 +819,42 @@ mod tests {
 
     #[test]
     fn cached_global_metrics_follow_reinstalled_provider() -> Result<(), Box<dyn Error>> {
-        let initial =
-            crate::metrics::install_global(MetricsClient::new(MetricsConfig::in_memory(
-                "test",
-                "codex-test",
-                env!("CARGO_PKG_VERSION"),
-                InMemoryMetricExporter::default(),
-            ))?);
-        crate::metrics::install_global_statsig_settings(StatsigMetricsSettings {
-            environment: "test".to_string(),
-        });
-        assert!(crate::metrics::global_statsig_settings().is_some());
+        let mut builtin = MetricsConfig::otlp(
+            "test",
+            "codex-test",
+            env!("CARGO_PKG_VERSION"),
+            OtelExporter::Statsig,
+        );
+        builtin.exporter = MetricsExporter::InMemory(InMemoryMetricExporter::default());
+        let initial = crate::metrics::install_global(MetricsClient::new(builtin.clone())?);
+        assert_eq!(
+            crate::metrics::global_statsig_settings()
+                .unwrap()
+                .environment,
+            "test"
+        );
+        let cached = crate::metrics::global().expect("initial global metrics client");
+        initial.disable_global_recording();
+        assert!(crate::metrics::global_statsig_settings().is_none());
+        let custom = crate::metrics::install_global(MetricsClient::new(MetricsConfig::in_memory(
+            "test",
+            "custom",
+            env!("CARGO_PKG_VERSION"),
+            InMemoryMetricExporter::default(),
+        ))?);
+        assert!(crate::metrics::global_statsig_settings().is_none());
+        custom.shutdown()?;
         let controller = codex_http_client::NetworkPolicyController::default();
         let policy = controller.policy();
         controller.publish(
             policy.revision(),
             codex_http_client::DestinationPolicy::Unrestricted,
         );
-        let cached = crate::metrics::global().expect("initial global metrics client");
 
         let exporter = InMemoryMetricExporter::default();
+        builtin.exporter = MetricsExporter::InMemory(exporter.clone());
         let replacement = crate::metrics::install_global(MetricsClient::new(
-            MetricsConfig::in_memory(
-                "test",
-                "codex-test",
-                env!("CARGO_PKG_VERSION"),
-                exporter.clone(),
-            )
-            .with_http_client_factory(
+            builtin.with_http_client_factory(
                 HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault)
                     .with_network_policy(policy),
             ),

@@ -4721,6 +4721,7 @@ dependencies = [
 name = "codex-otel"
 version = "0.0.0"
 dependencies = [
+ "arc-swap",
  "bytes",
  "chrono",
  "codex-api",

@@ -2,6 +2,9 @@
 
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
+use codex_otel::CatalogLookupPurpose;
+use codex_otel::CatalogLookupResult;
+use codex_otel::CatalogLookupSource;
 use codex_otel::MetricsClient;
 use codex_otel::MetricsConfig;
 use codex_otel::OtelExporter;
@@ -10,6 +13,7 @@ use codex_otel::OtelProvider;
 use codex_otel::OtelSettings;
 use codex_otel::install_global_metrics;
 use codex_otel::record_global_operation;
+use codex_otel::record_model_catalog_lookup;
 use opentelemetry_sdk::metrics::data::AggregatedMetrics;
 use opentelemetry_sdk::metrics::data::MetricData;
 use pretty_assertions::assert_eq;
@@ -99,7 +103,10 @@ fn rejected_opt_out_preserves_recording_and_accepted_opt_out_survives_shutdown()
         tracestate: BTreeMap::new(),
     };
     assert_eq!(
-        OtelProvider::try_new(&settings).err().unwrap().to_string(),
+        OtelProvider::try_new_for_process(&settings)
+            .err()
+            .unwrap()
+            .to_string(),
         "configured span attribute key must not be empty"
     );
     observe();
@@ -107,20 +114,65 @@ fn rejected_opt_out_preserves_recording_and_accepted_opt_out_survives_shutdown()
 
     metrics.shutdown().unwrap();
     observe();
-    assert!(OtelProvider::try_new(&settings).is_err());
+    assert!(OtelProvider::try_new_for_process(&settings).is_err());
     let replacement = install();
     assert_eq!(totals(&replacement), (1, 1, 7.0));
     replacement.shutdown().unwrap();
 
     settings.span_attributes.clear();
+    // A secondary signal provider can also start before the host: preserve its pending counts.
+    observe();
+    let _secondary = OtelProvider::try_new(&settings).unwrap();
+    let host = install();
+    assert_eq!(totals(&host), (1, 1, 7.0));
+    host.shutdown().unwrap();
+    observe();
+    let _process = OtelProvider::try_new_for_process(&settings).unwrap();
+    let host = install();
+    assert_eq!(totals(&host), (0, 0, 0.0));
+    host.shutdown().unwrap();
+
     for trace_exporter in [settings.trace_exporter.clone(), OtelExporter::None] {
-        let metrics = install();
+        let original = MetricsClient::new(
+            MetricsConfig::in_memory("test", "test", "1", Default::default()).with_runtime_reader(),
+        )
+        .unwrap();
+        let metrics = install_global_metrics(original.clone());
         settings.trace_exporter = trace_exporter;
         let _provider = OtelProvider::try_new(&settings).unwrap();
-        metrics.shutdown().unwrap();
+        // Constructing an unrelated log/trace-only provider leaves the host exporter live.
         observe();
+        record_model_catalog_lookup(
+            CatalogLookupPurpose::Foreground,
+            CatalogLookupResult::Hit,
+            CatalogLookupSource::CoreMemory,
+        );
+        assert_eq!(totals(&metrics), (2, 1, 7.0));
+
+        // Only the owner can accept a transition to disabled. New observations stop at this
+        // boundary, even for handles cached before it and before asynchronous shutdown.
+        let cached = codex_otel::global().unwrap();
+        metrics.disable_global_recording();
+        assert!(codex_otel::global().is_none());
+        cached.counter("test.disabled", /*inc*/ 1, &[]).unwrap();
+        record_model_catalog_lookup(
+            CatalogLookupPurpose::Foreground,
+            CatalogLookupResult::Hit,
+            CatalogLookupSource::CoreMemory,
+        );
+        observe();
+        assert_eq!(totals(&original), (0, 0, 0.0));
         let replacement = install();
+        metrics.disable_global_recording();
+        metrics.shutdown().unwrap();
         assert_eq!(totals(&replacement), (0, 0, 0.0));
+        cached.counter("test.enabled", /*inc*/ 1, &[]).unwrap();
+        record_model_catalog_lookup(
+            CatalogLookupPurpose::Foreground,
+            CatalogLookupResult::Hit,
+            CatalogLookupSource::CoreMemory,
+        );
+        assert_eq!(totals(&replacement), (2, 0, 0.0));
         replacement.shutdown().unwrap();
     }
 }

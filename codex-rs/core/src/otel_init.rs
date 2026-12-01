@@ -112,7 +112,7 @@ pub fn build_provider(
                     .map_or(DEFAULT_HEADERS_HELPER_REFRESH_INTERVAL_MS, NonZeroU64::get),
             ),
         });
-    OtelProvider::try_new(&OtelSettings {
+    OtelProvider::try_new_for_process(&OtelSettings {
         headers_helper,
         http_client_factory: config.http_client_factory(),
         service_name: service_name.to_string(),

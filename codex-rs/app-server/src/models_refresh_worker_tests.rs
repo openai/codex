@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
+use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -63,7 +63,7 @@ fn test_thread_manager(
 
 #[derive(Debug)]
 struct TestModelsEndpoint {
-    fetch_count: AtomicUsize,
+    fetch_purposes: Mutex<Vec<CatalogLookupPurpose>>,
     fetched: Notify,
     release_second_fetch: Notify,
     originator_endpoint: Option<Arc<TestModelsEndpoint>>,
@@ -72,7 +72,7 @@ struct TestModelsEndpoint {
 impl TestModelsEndpoint {
     fn new() -> Arc<Self> {
         Arc::new(Self {
-            fetch_count: AtomicUsize::new(0),
+            fetch_purposes: Mutex::default(),
             fetched: Notify::new(),
             release_second_fetch: Notify::new(),
             originator_endpoint: None,
@@ -81,7 +81,7 @@ impl TestModelsEndpoint {
 
     async fn wait_for_fetch_count(&self, expected: usize) {
         tokio::time::timeout(Duration::from_secs(1), async {
-            while self.fetch_count.load(Ordering::SeqCst) < expected {
+            while self.fetch_purposes.lock().unwrap().len() < expected {
                 self.fetched.notified().await;
             }
         })
@@ -118,12 +118,16 @@ impl ModelsEndpointClient for TestModelsEndpoint {
         _http_client_factory: HttpClientFactory,
     ) -> ModelsEndpointFuture<'a, CoreResult<ModelsEndpointResponse>> {
         Box::pin(async move {
-            let fetch_index = self.fetch_count.fetch_add(1, Ordering::SeqCst);
+            let fetch_number = {
+                let mut purposes = self.fetch_purposes.lock().unwrap();
+                purposes.push(CatalogLookupPurpose::current());
+                purposes.len()
+            };
             self.fetched.notify_one();
-            if fetch_index == 0 {
+            if fetch_number == 1 {
                 return Err(CodexErr::Io(std::io::Error::other("test failure")));
             }
-            if fetch_index == 1 {
+            if fetch_number == 2 {
                 self.release_second_fetch.notified().await;
             }
             Ok(ModelsEndpointResponse {
@@ -193,8 +197,12 @@ async fn refreshes_immediately_periodically_and_stops_when_dropped() {
     work_updates.changed().await.unwrap();
     tokio::time::sleep(Duration::from_millis(30)).await;
 
-    assert_eq!(endpoint.fetch_count.load(Ordering::SeqCst), 2);
-    assert_eq!(work_endpoint.fetch_count.load(Ordering::SeqCst), 2);
+    let worker_fetches = [CatalogLookupPurpose::Maintenance; 2];
+    assert_eq!(*endpoint.fetch_purposes.lock().unwrap(), worker_fetches);
+    assert_eq!(
+        *work_endpoint.fetch_purposes.lock().unwrap(),
+        worker_fetches
+    );
 
     // Reloading after login preserves an embedded caller's typed --oss override.
     catalog.invalidate().await;
@@ -222,7 +230,19 @@ async fn refreshes_immediately_periodically_and_stops_when_dropped() {
         catalog.current().await.unwrap().0.model_provider_id,
         "ollama"
     );
-    assert_eq!(endpoint.fetch_count.load(Ordering::SeqCst), 2);
+    // A picker refresh of the same default catalog is driven by the caller.
+    catalog
+        .list_models_from_snapshot(config, models_manager, RefreshStrategy::Online)
+        .await
+        .unwrap();
+    assert_eq!(
+        *endpoint.fetch_purposes.lock().unwrap(),
+        [
+            CatalogLookupPurpose::Maintenance,
+            CatalogLookupPurpose::Maintenance,
+            CatalogLookupPurpose::Foreground,
+        ]
+    );
 }
 
 #[tokio::test]
@@ -295,7 +315,7 @@ async fn background_refresh_blocks_invalid_requirements_then_recovers() -> anyho
             // Reaching the next check proves the previous refresh completed. Keep
             // this check blocked while asserting that the previous one did not fetch.
             next_check = checks_rx.recv().await.unwrap();
-            assert_eq!(endpoint.fetch_count.load(Ordering::SeqCst), 2);
+            assert_eq!(endpoint.fetch_purposes.lock().unwrap().len(), 2);
         }
 
         next_check.send(/*t*/ None).unwrap();

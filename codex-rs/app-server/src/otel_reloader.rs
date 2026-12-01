@@ -86,6 +86,11 @@ where
                             continue;
                         }
                     };
+                    if next_provider.as_ref().and_then(OtelProvider::metrics).is_none()
+                        && let Some(previous) = provider.as_ref().and_then(OtelProvider::metrics)
+                    {
+                        previous.disable_global_recording();
+                    }
                     if let Err(error) = logger_reload_handle.reload(
                         next_provider
                             .as_ref()

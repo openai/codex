@@ -35,6 +35,42 @@ async fn api_key_discovery_disabled_preserves_command_auth_discovery_and_merging
 }
 
 #[tokio::test]
+async fn disabled_discovery_records_bypass_for_cold_and_initialized_catalogs() {
+    let endpoint = TestModelsEndpoint::without_refresh(vec![vec![remote_model(
+        "dynamic", "Dynamic", /*priority*/ 0,
+    )]]);
+    let auth = AuthManager::from_auth_for_testing(CodexAuth::from_api_key("test-key"));
+    let manager = OpenAiModelsManager::new_without_cache(endpoint.clone(), Some(auth));
+    let http = DEFAULT_HTTP_CLIENT_FACTORY;
+    let bundled = load_remote_models_from_file().unwrap();
+
+    for initialized in [false, true] {
+        if initialized {
+            manager.set_api_key_model_discovery_enabled(/*enabled*/ true);
+            manager.ensure_initialized(http.clone()).await;
+            manager.set_api_key_model_discovery_enabled(/*enabled*/ false);
+        }
+        let observed = crate::lookup::observe(async {
+            manager.ensure_initialized(http.clone()).await;
+            for strategy in [RefreshStrategy::InMemory, RefreshStrategy::OnlineIfUncached] {
+                assert_eq!(
+                    manager
+                        .raw_model_catalog(strategy, http.clone())
+                        .await
+                        .models,
+                    bundled
+                );
+            }
+            assert_eq!(manager.get_remote_models().await, bundled);
+            assert_eq!(manager.try_get_remote_models().unwrap(), bundled);
+        })
+        .await;
+        assert_eq!(observed, vec![("bypass", "fallback", "foreground"); 5]);
+        assert_eq!(endpoint.fetch_count(), usize::from(initialized));
+    }
+}
+
+#[tokio::test]
 async fn api_key_discovery_flag_controls_fetches_and_cached_catalogs() {
     let home = tempdir().unwrap();
     let models = vec![remote_model("dynamic", "Dynamic", /*priority*/ 0)];

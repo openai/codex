@@ -2,6 +2,7 @@
 //! Standalone durations and count/duration pairs share admission limits and lifecycle handling.
 //! Shutting down the active installation resumes buffering until its replacement is ready.
 
+use super::ActiveMetrics;
 use super::MetricsClient;
 use super::MetricsError;
 use super::Result;
@@ -25,7 +26,10 @@ struct PendingOperation {
 
 enum State {
     Startup(Vec<PendingOperation>),
-    Ready(MetricsClient),
+    Ready {
+        destination: MetricsClient,
+        active: Option<ActiveMetrics>,
+    },
     Disabled,
 }
 
@@ -116,7 +120,9 @@ impl BufferedMetrics {
                 }
                 Ok(())
             }
-            State::Ready(metrics) => record(metrics, count_name, duration_name, duration, tags),
+            State::Ready { destination, .. } => {
+                record(destination, count_name, duration_name, duration, tags)
+            }
             State::Disabled => Ok(()),
         }
     }
@@ -126,6 +132,10 @@ impl BufferedMetrics {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let active = metrics.active.clone();
+        if let Some(active) = &active {
+            active.store(Some(Arc::clone(&metrics.inner)));
+        }
         // Bind to this installation so a provider replacement cannot split a pair
         // between exporters through the redirectable global MetricsClient handle.
         let metrics = MetricsClient {
@@ -148,14 +158,33 @@ impl BufferedMetrics {
                 );
             }
         }
-        *state = State::Ready(metrics);
+        *state = State::Ready {
+            destination: metrics,
+            active,
+        };
     }
 
-    pub(crate) fn disable(&self) {
-        *self
+    pub(crate) fn disable(&self, owner: Option<&MetricsClient>) {
+        let mut state = self
             .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = State::Disabled;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match (&*state, owner) {
+            (State::Startup(_), None) => *state = State::Disabled,
+            (
+                State::Ready {
+                    destination,
+                    active,
+                },
+                Some(owner),
+            ) if Arc::ptr_eq(&owner.inner, &destination.inner) => {
+                if let Some(active) = active {
+                    active.store(/*val*/ None);
+                }
+                *state = State::Disabled;
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn suspend(&self, metrics: &MetricsClient) {
@@ -165,9 +194,15 @@ impl BufferedMetrics {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // A replaced provider may shut down after its successor is installed.
         // It must neither detach that successor nor undo an explicit opt-out.
-        if let State::Ready(current) = &*state
-            && Arc::ptr_eq(&current.inner, &metrics.inner)
+        if let State::Ready {
+            destination,
+            active,
+        } = &*state
+            && Arc::ptr_eq(&destination.inner, &metrics.inner)
         {
+            if let Some(active) = active {
+                active.store(/*val*/ None);
+            }
             *state = State::Startup(Vec::new());
         }
     }

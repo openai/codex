@@ -1,10 +1,10 @@
 use super::*;
 use crate::MetricsConfig;
+use arc_swap::ArcSwapOption;
 use opentelemetry_sdk::metrics::data::AggregatedMetrics;
 use opentelemetry_sdk::metrics::data::MetricData;
 use pretty_assertions::assert_eq;
 use std::sync::Barrier;
-use std::sync::RwLock;
 
 fn client() -> MetricsClient {
     MetricsClient::new(
@@ -143,7 +143,7 @@ fn standalone_durations_share_startup_limits_and_opt_out() {
     let metrics = client();
     buffer.enable(&metrics);
     assert_eq!(totals(&metrics), (0, 256, 1792.0));
-    buffer.disable();
+    buffer.disable(Some(&metrics));
     buffer
         .record(
             /*count_name*/ None,
@@ -169,14 +169,14 @@ fn standalone_durations_share_startup_limits_and_opt_out() {
 fn opt_out_discards_pending_and_live_observations_until_reenabled() {
     let buffer = BufferedMetrics::new();
     observe(&buffer);
-    buffer.disable();
+    buffer.disable(/*owner*/ None);
     observe(&buffer);
     let first = client();
     buffer.enable(&first);
     assert_eq!(totals(&first), (0, 0, 0.0));
     observe(&buffer);
     assert_eq!(totals(&first), (1, 1, 7.0));
-    buffer.disable();
+    buffer.disable(Some(&first));
     observe(&buffer);
     assert_eq!(totals(&first), (0, 0, 0.0));
     let second = client();
@@ -219,13 +219,13 @@ fn redirecting_a_global_handle_does_not_change_the_buffers_installation() {
     let buffer = BufferedMetrics::new();
     let first = client();
     let second = client();
-    let active = Arc::new(RwLock::new(Arc::clone(&first.inner)));
+    let active = Arc::new(ArcSwapOption::from(Some(Arc::clone(&first.inner))));
     let redirected = MetricsClient {
         inner: Arc::clone(&first.inner),
         active: Some(Arc::clone(&active)),
     };
     buffer.enable(&redirected);
-    *active.write().unwrap() = Arc::clone(&second.inner);
+    active.store(Some(Arc::clone(&second.inner)));
     observe(&buffer);
     assert_eq!(totals(&first), (1, 1, 7.0));
     assert_eq!(totals(&second), (0, 0, 0.0));
