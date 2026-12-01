@@ -317,6 +317,9 @@ fn linux_sandbox_exe(
 ) -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
+        if let Some(path) = env::var_os("CODEX_EXEC_SERVER_TEST_LINUX_SANDBOX_EXE") {
+            return Some(path.into());
+        }
         guard
             .and_then(|guard| guard.paths().codex_linux_sandbox_exe.clone())
             .or_else(|| Some(current_exe.to_path_buf()))
