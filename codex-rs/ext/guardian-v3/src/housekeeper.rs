@@ -167,9 +167,14 @@ impl Housekeeper {
                     break;
                 }
             }
-            let token_limit = match self.batch_limit {
-                None => 100_000,
-                Some(GuardianV3HousekeeperBatchLimit::Tokens(limit)) => limit.get() as usize,
+            let (token_limit, max_sources) = match self.batch_limit {
+                None => (100_000, pending.len()),
+                Some(GuardianV3HousekeeperBatchLimit::Tokens(limit)) => {
+                    (limit.get() as usize, pending.len())
+                }
+                Some(GuardianV3HousekeeperBatchLimit::Messages(limit)) => {
+                    (self.sampler.input_limit, limit.get() as usize)
+                }
             };
             let policy = TruncationPolicy::Tokens(token_limit.min(self.sampler.input_limit));
             let input_budget = policy.byte_budget();
@@ -181,7 +186,7 @@ impl Housekeeper {
             // adds its serialized bytes and, after the first, one separating comma.
             let mut input_bytes = to_json_string_bounded(&empty_input, input_budget)?.len();
             let mut texts = Vec::new();
-            for source in pending {
+            for source in pending.iter().take(max_sources) {
                 // Preserve the existing board's post-size limit, including source metadata.
                 let text = to_json_string_bounded(source, 64 * 1024)?;
                 // Every valid batch must route the first original to at least one channel.

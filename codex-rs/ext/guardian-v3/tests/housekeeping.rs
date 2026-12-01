@@ -93,6 +93,7 @@ use board_host::board_host;
 enum RoutingCase {
     Success,
     DefaultBatchLimit,
+    MessageBatchLimit,
     RetryExhausted,
     WindowPressure,
     InstructionsExceedWindow,
@@ -108,6 +109,7 @@ enum RoutingCase {
 
 #[test_case::test_case(RoutingCase::Success; "transient_failures_route_each_original_once")]
 #[test_case::test_case(RoutingCase::DefaultBatchLimit; "default_token_limit_groups_large_originals")]
+#[test_case::test_case(RoutingCase::MessageBatchLimit; "message_count_splits_batches_above_the_default_token_limit")]
 #[test_case::test_case(RoutingCase::RetryExhausted; "exhausted_retries_leave_the_batch_pending")]
 #[test_case::test_case(RoutingCase::WindowPressure; "splits_batches_to_fit_routing_instructions_and_evicts_completed_batches")]
 #[test_case::test_case(RoutingCase::InstructionsExceedWindow; "budgets_configured_routing_instructions")]
@@ -171,6 +173,13 @@ async fn routes_captured_originals_and_updates_descriptions(
     let (first_batch_size, later_text, batch_limit) = match case {
         // Eight 44 KiB originals fit the default 400,000-byte batch. The ninth starts another.
         RoutingCase::DefaultBatchLimit => (8, "x".repeat(44 * 1024), None),
+        RoutingCase::MessageBatchLimit => (
+            9,
+            "x".repeat(44 * 1024),
+            Some(GuardianV3HousekeeperBatchLimit::Messages(
+                NonZeroU32::new(9).expect("positive limit"),
+            )),
+        ),
         RoutingCase::WindowPressure => (
             2,
             "The later message is outside this capture.".repeat(50),
@@ -270,6 +279,7 @@ async fn routes_captured_originals_and_updates_descriptions(
         RoutingCase::InvalidResponse => r#"{"private-evidence-canary":true}"#,
         RoutingCase::Success
         | RoutingCase::DefaultBatchLimit
+        | RoutingCase::MessageBatchLimit
         | RoutingCase::RetryExhausted
         | RoutingCase::WindowPressure
         | RoutingCase::InstructionsExceedWindow
@@ -385,6 +395,7 @@ async fn routes_captured_originals_and_updates_descriptions(
         case,
         RoutingCase::Success
             | RoutingCase::DefaultBatchLimit
+            | RoutingCase::MessageBatchLimit
             | RoutingCase::WindowPressure
             | RoutingCase::DuplicateDestination
     ) {

@@ -382,6 +382,8 @@ pub struct GuardianV3HousekeeperConfigToml {
 pub enum GuardianV3HousekeeperBatchLimit {
     /// Estimated tokens in the serialized channel catalog and new evidence.
     Tokens(NonZeroU32),
+    /// Number of new evidence records, counting each tool call and result separately.
+    Messages(NonZeroU32),
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]

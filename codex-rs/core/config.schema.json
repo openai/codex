@@ -2595,6 +2595,28 @@
             "mode"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Number of new evidence records, counting each tool call and result separately.",
+          "properties": {
+            "limit": {
+              "format": "uint32",
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "mode": {
+              "enum": [
+                "messages"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "limit",
+            "mode"
+          ],
+          "type": "object"
         }
       ]
     },
