@@ -30,9 +30,13 @@ fn test_abs_path(unix_path: &str) -> AbsolutePathBuf {
     test_path_buf(unix_path).abs()
 }
 
-fn environment(id: &str, cwd: PathUri, shell: impl Into<String>) -> (String, EnvironmentState) {
+fn environment(
+    id: &str,
+    cwd: PathUri,
+    shell: impl Into<String>,
+) -> (RegisteredEnvironmentId, EnvironmentState) {
     (
-        id.to_string(),
+        RegisteredEnvironmentId::new(id),
         EnvironmentState {
             cwd,
             status: EnvironmentStatus::Available,
@@ -46,7 +50,7 @@ fn environment(id: &str, cwd: PathUri, shell: impl Into<String>) -> (String, Env
 }
 
 fn environment_state(
-    environments: impl IntoIterator<Item = (String, EnvironmentState)>,
+    environments: impl IntoIterator<Item = (RegisteredEnvironmentId, EnvironmentState)>,
     current_date: Option<String>,
     timezone: Option<String>,
     network: Option<NetworkContext>,
@@ -115,7 +119,10 @@ fn serialize_environment_context_with_foreign_windows_cwd() {
         /*subagents*/ None,
     );
     context.per_environment = true;
-    let environment = context.environments.get_mut("remote").unwrap();
+    let environment = context
+        .environments
+        .get_mut(&RegisteredEnvironmentId::new("remote"))
+        .unwrap();
     environment.network_access = Some(NetworkAccess::Enabled);
     environment.filesystem = Some(
         FileSystemContext::from_permission_profile(
@@ -473,7 +480,11 @@ fn shell_version_diff_restates_shell_from_legacy_snapshot() {
         .0
         .unwrap();
     previous.shell_version = None;
-    previous.environments.get_mut("local").expect("local").shell = None;
+    previous
+        .environments
+        .get_mut(&RegisteredEnvironmentId::new("local"))
+        .expect("local")
+        .shell = None;
     let rendered = current
         .render_fragment_diff(PreviousSectionState::Known(&previous))
         .1

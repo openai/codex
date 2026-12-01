@@ -3117,6 +3117,7 @@ dependencies = [
  "codex-core-plugins",
  "codex-diagnostics",
  "codex-direct-tool-timing",
+ "codex-environment-id",
  "codex-exec-server",
  "codex-exec-server-test-support",
  "codex-execpolicy",
@@ -3365,6 +3366,20 @@ dependencies = [
  "test-case",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "codex-environment-id"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "codex-protocol",
+ "codex-state",
+ "codex-utils-absolute-path",
+ "codex-utils-model-facing-id",
+ "pretty_assertions",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

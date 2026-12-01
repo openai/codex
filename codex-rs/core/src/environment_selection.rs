@@ -8,6 +8,8 @@ use std::sync::PoisonError;
 
 use async_channel::Receiver;
 use async_channel::Sender;
+use codex_environment_id::EnvironmentIdPair;
+use codex_environment_id::RegisteredEnvironmentId;
 use codex_exec_server::Environment;
 use codex_exec_server::EnvironmentInfo;
 use codex_exec_server::EnvironmentManager;
@@ -26,6 +28,7 @@ use codex_protocol::protocol::Event;
 use codex_protocol::protocol::TurnEnvironmentRequest;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_skills_extension::EnvironmentSkillRequirements;
+use codex_state::SessionModelIdMapping;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
 use futures::FutureExt;
@@ -1251,6 +1254,14 @@ pub(crate) enum TurnEnvironmentState {
 }
 
 impl TurnEnvironmentState {
+    fn selection(&self) -> &TurnEnvironmentSelection {
+        match self {
+            Self::Ready(environment) => &environment.selection,
+            Self::Starting(environment) => &environment.selection,
+            Self::Failed { selection, .. } => selection,
+        }
+    }
+
     fn from_resolution(
         starting: StartingTurnEnvironment,
         resolved: Option<TurnEnvironmentResult>,
@@ -1308,16 +1319,34 @@ pub struct TurnEnvironmentSnapshot {
 }
 
 impl TurnEnvironmentSnapshot {
+    pub(crate) fn registered_ids(&self) -> impl Iterator<Item = RegisteredEnvironmentId> + '_ {
+        self.environments
+            .iter()
+            .map(|state| RegisteredEnvironmentId::new(&state.selection().environment_id))
+    }
+
+    /// Resolve aliases in captured selection order, including starting and failed executors.
+    pub async fn environment_ids(
+        &self,
+        mapping: &SessionModelIdMapping,
+    ) -> CodexResult<Vec<EnvironmentIdPair>> {
+        let mut ids = Vec::with_capacity(self.environments.len());
+        for registered in self.registered_ids() {
+            let id = mapping.get_or_assign(registered).await.map_err(|error| {
+                CodexErr::Fatal(format!("failed to assign environment ID: {error:#}"))
+            })?;
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
     /// Keeps the original root order for child threads and saved history.
     pub(crate) fn selected_capability_roots(&self) -> Vec<SelectedCapabilityRoot> {
-        EnvironmentCapabilityRoots::collect(self.environments.iter().map(|environment| {
-            let selection = match environment {
-                TurnEnvironmentState::Ready(environment) => &environment.selection,
-                TurnEnvironmentState::Starting(environment) => &environment.selection,
-                TurnEnvironmentState::Failed { selection, .. } => selection,
-            };
-            &selection.selected_capability_roots
-        }))
+        EnvironmentCapabilityRoots::collect(
+            self.environments
+                .iter()
+                .map(|environment| &environment.selection().selected_capability_roots),
+        )
     }
 
     pub(crate) fn has_full_access(
@@ -1412,13 +1441,9 @@ impl TurnEnvironmentSnapshot {
 
     /// Returns the first selection's executor paths, even when setup is not ready yet.
     pub(crate) fn primary_workspace_root_uris(&self) -> &[PathUri] {
-        let selection = match self.environments.first() {
-            Some(TurnEnvironmentState::Ready(environment)) => &environment.selection,
-            Some(TurnEnvironmentState::Starting(environment)) => &environment.selection,
-            Some(TurnEnvironmentState::Failed { selection, .. }) => selection,
-            None => return &[],
-        };
-        &selection.workspace_roots
+        self.environments
+            .first()
+            .map_or(&[], |state| &state.selection().workspace_roots)
     }
 
     /// Returns the primary environment's resolved permissions, or the provided fallback.

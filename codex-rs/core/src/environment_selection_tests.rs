@@ -20,6 +20,7 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::TurnEnvironmentRequest;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::sandbox::SandboxType;
+use codex_state::SessionModelIdMapping;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
 use futures::SinkExt;
@@ -551,6 +552,10 @@ async fn snapshot_refreshes_readiness_in_selection_order(
         /*non_blocking_snapshots*/ true,
         /*executor_discovery*/ None,
     );
+    let session = codex_protocol::SessionId::new();
+    let store: Arc<dyn codex_state::SessionModelIdStore> =
+        Arc::new(codex_state::MemoryModelIdStore::default());
+    let mapping = SessionModelIdMapping::new(session, Ok(Arc::clone(&store)));
     turn_environments.update_selections(std::slice::from_ref(&local));
     let resolution = turn_environments.state.lock().unwrap().environments[0]
         .resolution
@@ -558,6 +563,23 @@ async fn snapshot_refreshes_readiness_in_selection_order(
     resolution.await.expect("local environment should resolve");
     turn_environments.update_selections(&[remote.clone(), local.clone()]);
     let initial = turn_environments.snapshot().await;
+    let ids = initial.environment_ids(&mapping).await.unwrap();
+    assert_eq!(
+        store.snapshot(session).await.unwrap()[0].keys,
+        [
+            serde_json::to_string(&remote.environment_id).unwrap(),
+            serde_json::to_string(&local.environment_id).unwrap()
+        ],
+    );
+    assert_eq!(
+        ids.iter()
+            .map(|id| id.registered().as_str())
+            .collect::<Vec<_>>(),
+        [
+            remote.environment_id.as_str(),
+            local.environment_id.as_str()
+        ]
+    );
     assert_eq!(
         initial.primary().expect("local environment").config(),
         &EnvironmentConfig {
@@ -572,6 +594,7 @@ async fn snapshot_refreshes_readiness_in_selection_order(
     turn_environments.set_active_thread_defaults(expected_config.clone());
 
     let starting = turn_environments.snapshot().await;
+    assert_eq!(starting.environment_ids(&mapping).await.unwrap(), ids);
     let resolved_remote = TurnEnvironmentSelection {
         config: EnvironmentConfigState::Ready(expected_config.clone()),
         ..remote.clone()

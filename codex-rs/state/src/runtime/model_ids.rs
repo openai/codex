@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::Mutex;
 
 use anyhow::Result;
@@ -11,6 +12,7 @@ use codex_utils_model_facing_id::ModelFacingId;
 use codex_utils_model_facing_id::ModelFacingIdGenerator;
 use codex_utils_model_facing_id::ModelFacingIdGeneratorState;
 use codex_utils_model_facing_id::ModelIdKey;
+use codex_utils_model_facing_id::ModelIdKind;
 use codex_utils_model_facing_id::ModelIdMap;
 use sqlx::SqliteConnection;
 use sqlx::types::Json;
@@ -35,6 +37,34 @@ pub trait SessionModelIdStore: Send + Sync {
     ) -> ModelIdStoreFuture<'_, ModelFacingId>;
     fn snapshot(&self, session: SessionId) -> ModelIdStoreFuture<'_, Vec<ModelIdMap>>;
     fn initialize(&self, session: SessionId, maps: Vec<ModelIdMap>) -> ModelIdStoreFuture<'_, ()>;
+}
+
+/// Stable model-facing names for external objects referenced by a session and its workers.
+pub struct SessionModelIdMapping {
+    session_id: SessionId,
+    store: Result<Arc<dyn SessionModelIdStore>>,
+}
+
+impl SessionModelIdMapping {
+    /// Defer store errors until a caller actually needs a mapped ID.
+    pub fn new(session_id: SessionId, store: Result<Arc<dyn SessionModelIdStore>>) -> Self {
+        Self { session_id, store }
+    }
+
+    pub fn session_id(&self) -> SessionId {
+        self.session_id
+    }
+
+    /// Assign an alias on first use and pair it with the original external key.
+    pub async fn get_or_assign<I: ModelIdKind>(&self, key: I::Key) -> Result<I> {
+        let stored_key = ModelIdKey::new::<I>(&key)?;
+        let store = self
+            .store
+            .as_ref()
+            .map_err(|err| anyhow::anyhow!("session model ID store: {err:#}"))?;
+        let alias = store.get_or_assign(self.session_id, stored_key).await?;
+        Ok(I::from_parts(key, alias.into()))
+    }
 }
 
 impl SessionModelIdStore for StateRuntime {

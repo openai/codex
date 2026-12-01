@@ -1,0 +1,23 @@
+[package]
+name = "codex-environment-id"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+codex-utils-model-facing-id.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+codex-protocol.workspace = true
+codex-state.workspace = true
+codex-utils-absolute-path.workspace = true
+pretty_assertions.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }

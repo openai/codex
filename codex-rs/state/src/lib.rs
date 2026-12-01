@@ -108,6 +108,7 @@ pub use runtime::collect_runtime_db_backups;
 pub use runtime::is_sqlite_corruption_error;
 pub use runtime::model_ids::MemoryModelIdStore;
 pub use runtime::model_ids::ModelIdStoreFuture;
+pub use runtime::model_ids::SessionModelIdMapping;
 pub use runtime::model_ids::SessionModelIdStore;
 pub use runtime::open_thread_history_db;
 pub use runtime::recovery::RuntimeDbBackup;

@@ -10,11 +10,16 @@ use crate::ModelFacingIdGenerator;
 use crate::ModelFacingIdGeneratorState;
 use crate::RestoreError;
 
-/// The key type selects the alias type and a unique, stable prefix. Its JSON encoding must
-/// distinguish unequal keys and remain stable across releases.
-pub trait ModelIdKind: Eq + Hash + Serialize + DeserializeOwned {
+/// Associates a mapped ID with its external key and model-facing alias.
+/// The prefix must uniquely identify the kind. Key encodings must remain stable across
+/// releases and distinguish unequal keys.
+pub trait ModelIdKind: Sized {
     const PREFIX: &'static str;
+    type Key: Eq + Hash + Serialize + DeserializeOwned;
     type Alias: From<ModelFacingId>;
+
+    /// Pair the key with the alias assigned by the session store.
+    fn from_parts(key: Self::Key, alias: Self::Alias) -> Self;
 }
 
 #[derive(Clone)]
@@ -24,11 +29,11 @@ pub struct ModelIdKey {
 }
 
 impl ModelIdKey {
-    pub fn new<K: ModelIdKind>(key: &K) -> serde_json::Result<Self> {
+    pub fn new<I: ModelIdKind>(key: &I::Key) -> serde_json::Result<Self> {
         let mut key = serde_json::to_value(key)?;
         key.sort_all_objects();
         Ok(Self {
-            kind: K::PREFIX,
+            kind: I::PREFIX,
             key: key.to_string(),
         })
     }

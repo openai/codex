@@ -58,6 +58,7 @@ members = [
     "http-client",
     "http-headers-helper",
     "secrets",
+    "environment-id",
     "exec",
     "file-system",
     "exec-server-protocol",
@@ -244,6 +245,7 @@ codex-core-plugin-common = { path = "core-plugin-common" }
 codex-core-plugins = { path = "core-plugins" }
 codex-diagnostics = { path = "diagnostics" }
 codex-direct-tool-timing = { path = "direct-tool-timing" }
+codex-environment-id = { path = "environment-id" }
 codex-exec = { path = "exec" }
 codex-file-system = { path = "file-system" }
 codex-exec-server-protocol = { path = "exec-server-protocol" }
