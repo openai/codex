@@ -27,10 +27,13 @@ impl App {
                 {
                     return;
                 }
-                // Finish paste before the next key, but never wait on the copy worker's lock.
+                // Do not read while the clipboard worker owns a copy or text paste.
                 if tui.clipboard.is_busy() || self.pending_right_click_paste.is_some() {
                     self.chat_widget
                         .add_info_message("Clipboard busy; try again".into(), /*hint*/ None);
+                } else if crate::terminal_capabilities::needs_image_paste_worker() {
+                    self.chat_widget
+                        .start_image_paste(context, |frames| tui.clipboard.images.start(frames));
                 } else {
                     match self.chat_widget.paste_image(context, text_fallback) {
                         Ok(()) => {}
@@ -56,6 +59,8 @@ impl App {
     }
 
     pub(super) fn finish_clipboard(&mut self, tui: &mut tui::Tui, event: &TuiEvent) {
+        self.chat_widget
+            .finish_image_paste(event, self.overlay.is_none());
         let current = tui.is_owned_screen() && self.overlay.is_none();
         if let Some(completion) = tui.clipboard.poll() {
             if let Some(characters) = self.chat_widget.finish_clipboard(completion, current) {

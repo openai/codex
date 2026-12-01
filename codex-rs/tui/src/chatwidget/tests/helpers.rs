@@ -413,7 +413,7 @@ pub(crate) async fn make_chatwidget_manual_with_sender() -> (
     (widget, app_event_tx, rx, op_rx)
 }
 
-pub(super) fn drain_insert_history(
+pub(in crate::chatwidget) fn drain_insert_history(
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
 ) -> Vec<Vec<ratatui::text::Line<'static>>> {
     drain_insert_history_with(rx, |cell| cell.display_lines(/*width*/ 80))

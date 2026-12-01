@@ -39,6 +39,11 @@ pub(crate) fn is_wsl_session() -> bool {
     false
 }
 
+/// Image paste can invoke the Windows clipboard helper for this session.
+pub(crate) fn needs_image_paste_worker() -> bool {
+    is_wsl_session()
+}
+
 pub(crate) fn is_ssh_session() -> bool {
     std::env::var_os("SSH_TTY").is_some() || std::env::var_os("SSH_CONNECTION").is_some()
 }

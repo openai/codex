@@ -162,6 +162,7 @@ impl Backend {
 
 #[derive(Default)]
 pub(crate) struct ClipboardWorker {
+    pub(crate) images: crate::clipboard_paste::image_job::ImageWorker,
     backend: Backend,
     responses: Option<mpsc::Receiver<Response>>,
     pending: Option<(u64, Arc<CopySetup>)>,
@@ -174,7 +175,8 @@ pub(crate) struct ClipboardWorker {
 
 impl ClipboardWorker {
     pub(crate) fn is_busy(&self) -> bool {
-        self.pending.is_some()
+        self.images.is_reading()
+            || self.pending.is_some()
             || self
                 .pending_read
                 .as_ref()

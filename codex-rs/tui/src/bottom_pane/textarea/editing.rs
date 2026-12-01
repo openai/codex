@@ -9,7 +9,7 @@ use super::*;
 /// Vim Replace without a selection computes its overwrite span as it inserts each grapheme.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct EditTarget {
-    range: Range<usize>,
+    pub(super) range: Range<usize>,
 }
 
 impl EditTarget {

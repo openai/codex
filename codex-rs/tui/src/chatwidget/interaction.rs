@@ -444,6 +444,17 @@ impl ChatWidget {
         KeyEventAction::None
     }
 
+    pub(super) fn can_attach_clipboard_image(&mut self, context: ClipboardPasteContext) -> bool {
+        if context == ClipboardPasteContext::DraftHandoff || self.current_model_supports_images() {
+            return true;
+        }
+        self.add_to_history(history_cell::new_warning_event(
+            self.image_inputs_not_supported_message(),
+        ));
+        self.request_redraw();
+        false
+    }
+
     /// Attach a local image, deferring model validation while the draft awaits its destination.
     ///
     /// Ordinary paste still checks the active model. Handoff only retains the attachment locally;
@@ -453,11 +464,7 @@ impl ChatWidget {
         png: &[u8],
         context: ClipboardPasteContext,
     ) -> Result<(), PasteImageError> {
-        if context == ClipboardPasteContext::Composer && !self.current_model_supports_images() {
-            self.add_to_history(history_cell::new_warning_event(
-                self.image_inputs_not_supported_message(),
-            ));
-            self.request_redraw();
+        if !self.can_attach_clipboard_image(context) {
             return Ok(());
         }
         let path = self

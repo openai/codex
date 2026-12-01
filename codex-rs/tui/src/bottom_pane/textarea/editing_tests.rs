@@ -3,12 +3,37 @@ use crossterm::event::MouseButton;
 use crossterm::event::MouseEvent;
 use crossterm::event::MouseEventKind;
 use pretty_assertions::assert_eq;
+use tokio_util::sync::CancellationToken;
 
 #[test]
-fn target_replaces_forward_and_backward_selections() {
-    for (anchor, cursor) in [(1, 4), (4, 1)] {
+fn editing_through_an_image_target_cancels_its_reservation() {
+    let cancel = CancellationToken::new();
+    let mut textarea = TextArea::new();
+    textarea.insert_str("before");
+    textarea.set_cursor(/*pos*/ 3);
+    textarea.reserve_image_paste(cancel.clone());
+    textarea.replace_range(1..4, "changed");
+    assert!(cancel.is_cancelled());
+
+    // Completing a slash command turns the prefix around the anchor into one element.
+    let mut textarea = TextArea::new();
+    textarea.insert_str("/pl");
+    textarea.reserve_image_paste(CancellationToken::new());
+    textarea.insert_str("an ");
+    textarea.add_element_range(0..5).unwrap();
+    assert_eq!(textarea.pending_image_target(), None);
+    assert_eq!(textarea.text(), "/plan ");
+}
+
+#[test]
+fn target_replaces_forward_and_backward_selections_after_image_delivery() {
+    for (anchor, cursor, expected, prefix) in
+        [(1, 4, "a界[img]ef", "a"), (4, 1, "a[img]界ef", "a[img]")]
+    {
         let mut textarea = TextArea::new();
         textarea.insert_str("abcdef");
+        textarea.set_cursor(usize::from(cursor));
+        textarea.reserve_image_paste(CancellationToken::new());
         let area = Rect::new(
             /*x*/ 0, /*y*/ 0, /*width*/ 20, /*height*/ 2,
         );
@@ -28,10 +53,18 @@ fn target_replaces_forward_and_backward_selections() {
                 state,
             ));
         }
+        textarea.insert_image_at(textarea.pending_image_target().unwrap(), "[i]");
+        assert!(textarea.replace_element_payload("[i]", "[img]"));
         let target = textarea.edit_target();
-        assert_eq!(&textarea.text()[..target.start()], "a");
+        assert_eq!(&textarea.text()[..target.start()], prefix);
+        assert_eq!(textarea.cursor(), prefix.len() + usize::from(cursor - 1));
+        textarea.reserve_image_paste(CancellationToken::new());
         textarea.insert_str_at_target(target, "界");
-        assert_eq!((textarea.text(), textarea.cursor()), ("a界ef", "a界".len()));
+        assert_eq!(textarea.pending_image_target(), None);
+        assert_eq!(
+            (textarea.text(), textarea.cursor()),
+            (expected, prefix.len() + "界".len())
+        );
         assert_eq!(textarea.mouse_selection_range(), None);
     }
 }

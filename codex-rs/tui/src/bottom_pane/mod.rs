@@ -254,6 +254,8 @@ pub(crate) use selection_tabs::SelectionTab;
 /// Keeping a single value ensures Ctrl+C and Ctrl+D behave identically.
 pub(crate) const QUIT_SHORTCUT_TIMEOUT: Duration = Duration::from_secs(1);
 
+pub(crate) const PASTE_REVIEW_HINT: &str = "Paste pending. Review the draft before sending.";
+
 const PROMPT_TYPING_IDLE_DELAY: Duration = Duration::from_secs(1);
 
 /// Whether Ctrl+C/Ctrl+D require a second press to quit.
@@ -2442,6 +2444,19 @@ impl BottomPane {
         if !self.composer.is_vim_enabled() {
             self.composer.finish_edit();
         }
+    }
+
+    pub(crate) fn reserve_image_paste(&mut self, cancel: tokio_util::sync::CancellationToken) {
+        self.prepare_composer_clipboard_paste();
+        self.composer.reserve_image_paste(cancel);
+    }
+
+    pub(crate) fn image_paste_is_current(&self) -> bool {
+        !self.has_active_view() && self.composer.image_paste_is_current()
+    }
+
+    pub(crate) fn finish_image_paste(&mut self, path: tempfile::TempPath) {
+        self.composer.finish_image_paste(path);
     }
 
     pub(crate) fn is_in_paste_burst(&self) -> bool {

@@ -140,12 +140,8 @@ fn command(executable: &std::path::Path, path: &std::ffi::OsStr) -> tokio::proce
 
 #[cfg(any(target_os = "linux", all(test, unix)))]
 fn shell_command(executable: &std::path::Path, path: &std::ffi::OsStr) -> tokio::process::Command {
-    // Spawn only the native shell here: directly spawning a Windows exe can block on WSL.
-    let mut command = tokio::process::Command::new("/bin/sh");
-    command
-        .env("PATH", path)
-        .args(["-c", r#"exec "$@""#, "codex-wsl-copy"])
-        .arg(executable);
+    let mut command = crate::command_output::wsl_command(executable);
+    command.env("PATH", path);
     command
 }
 
@@ -245,20 +241,7 @@ async fn write_command(
     match result {
         Ok(status) => Ok(status),
         Err(error) => {
-            // Keep partially written stdin open until kill: PowerShell copies on EOF.
-            // If kill fails, still wait. Releasing the worker earlier could allow an old copy
-            // to overwrite a newer one. kill_on_drop alone does not guarantee reaping.
-            if let Some(pid) = child.id() {
-                // SAFETY: process_group(0) assigned the owned, unreaped child its own group.
-                // An installed adapter may have spawned its own writer. Stop the whole group.
-                unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
-            }
-            let _ = child.start_kill();
-            // wait() closes child.stdin itself, even if kill failed. Never give the
-            // writer EOF with partial input while waiting for it to stop.
-            let _stdin = child.stdin.take();
-            child
-                .wait()
+            crate::command_output::stop_wsl_helper(&mut child)
                 .await
                 .map_err(|error| format!("failed to reap Windows clipboard writer: {error}"))?;
             Err(error)

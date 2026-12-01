@@ -1,10 +1,14 @@
-//! Read and persist pasted images on the TUI host. Text reads run on the clipboard worker.
+//! Read and persist pasted images on the TUI host. A pending image owns its temporary
+//! file until the originating composer accepts it into the session's image registry.
 
+pub(crate) mod image_job;
 #[cfg(target_os = "macos")]
 mod macos;
 pub(crate) mod text;
 #[cfg(windows)]
 mod windows;
+#[cfg(target_os = "linux")]
+mod wsl_image;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -24,21 +28,36 @@ impl PastedImages {
         source: impl std::io::Read,
         suffix: &str,
     ) -> std::io::Result<PathBuf> {
-        let mut tmp = Builder::new()
+        Ok(self.register(Self::stage(source, suffix, Ok)?))
+    }
+
+    // Hand off the cleanup guard before the possibly long write. A cancelled job drops it immediately.
+    fn stage<T>(
+        source: impl std::io::Read,
+        suffix: &str,
+        own: impl FnOnce(tempfile::TempPath) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        let (mut tmp, path) = Builder::new()
             .prefix("codex-clipboard-")
             .suffix(suffix)
-            .tempfile()?;
+            .tempfile()?
+            .into_parts();
+        let owned = own(path)?;
         if std::io::copy(&mut source.take(MAX_PASTED_IMAGE_BYTES + 1), &mut tmp)?
             > MAX_PASTED_IMAGE_BYTES
         {
             return Err(std::io::Error::other("image exceeds the 1 GiB input limit"));
         }
-        let path = tmp.path().to_path_buf();
+        Ok(owned)
+    }
+
+    pub(crate) fn register(&self, tmp: tempfile::TempPath) -> PathBuf {
+        let path = tmp.to_path_buf();
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(path.clone(), tmp.into_temp_path());
-        Ok(path)
+            .insert(path.clone(), tmp);
+        path
     }
 
     pub(crate) fn clear(&self) {
@@ -71,6 +90,9 @@ pub enum PasteImageError {
     ImageReadFailed(String),
     EncodeFailed(String),
     IoError(String),
+    TimedOut,
+    #[cfg(target_os = "linux")]
+    Cancelled,
 }
 
 impl PasteImageError {
@@ -87,10 +109,19 @@ impl std::fmt::Display for PasteImageError {
             PasteImageError::ImageReadFailed(msg) => write!(f, "could not read image: {msg}"),
             PasteImageError::EncodeFailed(msg) => write!(f, "could not encode image: {msg}"),
             PasteImageError::IoError(msg) => write!(f, "io error: {msg}"),
+            PasteImageError::TimedOut => write!(f, "clipboard image read timed out"),
+            #[cfg(target_os = "linux")]
+            PasteImageError::Cancelled => write!(f, "clipboard image paste cancelled"),
         }
     }
 }
 impl std::error::Error for PasteImageError {}
+
+impl From<std::io::Error> for PasteImageError {
+    fn from(error: std::io::Error) -> Self {
+        Self::IoError(error.to_string())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncodedImageFormat {
@@ -204,8 +235,10 @@ pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageErro
 
 /// WSL can read the Windows clipboard even when arboard cannot.
 #[cfg(target_os = "linux")]
-pub(crate) fn try_wsl_clipboard_fallback(
+fn try_wsl_clipboard_fallback(
     error: PasteImageError,
+    deadline: std::time::Instant,
+    cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<(Vec<u8>, PastedImageInfo), PasteImageError> {
     use PasteImageError::ClipboardUnavailable;
     use PasteImageError::NoImage;
@@ -222,23 +255,26 @@ pub(crate) fn try_wsl_clipboard_fallback(
     tracing::debug!("attempting Windows PowerShell clipboard fallback");
     // Return bytes so no Windows temp files are needed, even for a rejected paste.
     let script = r#"$img = Get-Clipboard -Format Image; if ($null -eq $img) { exit 1 }; $png = New-Object System.IO.MemoryStream; $img.Save($png, [System.Drawing.Imaging.ImageFormat]::Png); if ($png.Length -gt 1GB) { exit 1 }; $png.WriteTo([Console]::OpenStandardOutput())"#;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
     for cmd in ["powershell.exe", "pwsh", "powershell"] {
-        let Ok(output) = std::process::Command::new(cmd)
-            .args(["-NoProfile", "-Command", script])
-            .output()
+        let mut command = crate::command_output::wsl_command(Path::new(cmd));
+        command.args(["-NoProfile", "-Command", script]);
+        let Some(output) = runtime.block_on(wsl_image::read_command(
+            command,
+            deadline,
+            cancel,
+            MAX_PASTED_IMAGE_BYTES,
+        ))?
         else {
             continue;
         };
-        if !output.status.success() {
-            continue;
-        }
-        let reader = image::ImageReader::with_format(
-            std::io::Cursor::new(&output.stdout),
-            image::ImageFormat::Png,
-        );
+        let reader =
+            image::ImageReader::with_format(std::io::Cursor::new(&output), image::ImageFormat::Png);
         if let Ok((width, height)) = reader.into_dimensions() {
             return Ok((
-                output.stdout,
+                output,
                 PastedImageInfo {
                     width,
                     height,

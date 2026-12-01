@@ -6,6 +6,31 @@ use std::process::Command;
 use std::time::Duration;
 use std::time::Instant;
 
+/// Use a native shell so a stalled Windows executable launch happens in the child.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+pub(crate) fn wsl_command(executable: &std::path::Path) -> tokio::process::Command {
+    let mut command =
+        tokio::process::Command::from(codex_utils_process::background_command("/bin/sh"));
+    command
+        .args(["-c", r#"exec "$@""#, "codex-wsl-clipboard"])
+        .arg(executable);
+    command
+}
+
+/// Stop a clipboard helper launched with process_group(0), including adapter children.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+pub(crate) async fn stop_wsl_helper(child: &mut tokio::process::Child) -> std::io::Result<()> {
+    if let Some(pid) = child.id() {
+        // SAFETY: process_group(0) assigned the owned, unreaped child its own group.
+        unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
+    }
+    let _ = child.start_kill();
+    // wait() closes stdin. Hold the writer's pipe open so EOF cannot publish partial input.
+    let _stdin = child.stdin.take();
+    child.wait().await?;
+    Ok(())
+}
+
 const POLL_INTERVAL: Duration = Duration::from_millis(/*millis*/ 10);
 const MAX_OUTPUT_BYTES: u64 = 4096;
 

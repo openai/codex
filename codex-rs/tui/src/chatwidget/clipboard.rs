@@ -4,6 +4,8 @@
 use super::*;
 use crate::clipboard_copy::worker::CopyResult;
 use crate::clipboard_paste::PasteImageError;
+use crate::clipboard_paste::image_job::ImageJob;
+use crate::tui::TuiEvent;
 
 const IMAGE_PASTE_REPEAT_WINDOW: Duration = Duration::from_millis(/*millis*/ 250);
 
@@ -22,7 +24,85 @@ pub(super) enum PendingCopy {
     Selection(u64),
 }
 
+pub(super) struct PendingImagePaste {
+    job: ImageJob,
+    thread: Option<ThreadId>,
+    context: ClipboardPasteContext,
+}
+
 impl ChatWidget {
+    pub(crate) fn cancel_image_paste(&mut self) {
+        if self.pending_image_paste.take().is_some() {
+            self.request_redraw();
+        }
+    }
+
+    pub(crate) fn start_image_paste(
+        &mut self,
+        context: ClipboardPasteContext,
+        read: impl FnOnce(FrameRequester) -> Result<ImageJob, PasteImageError>,
+    ) {
+        if self.pending_image_paste.is_some()
+            || self.has_active_view()
+            || !self.can_attach_clipboard_image(context)
+        {
+            return;
+        }
+        match read(self.frame_requester.clone()) {
+            Ok(job) => {
+                if context == ClipboardPasteContext::DraftHandoff {
+                    self.bottom_pane.settle_before_handoff_image();
+                }
+                self.bottom_pane.reserve_image_paste(job.cancel.clone());
+                self.pending_image_paste = Some(PendingImagePaste {
+                    job,
+                    thread: self.thread_id,
+                    context,
+                });
+                self.request_redraw();
+            }
+            Err(error) => self.add_error_message(format!("Failed to paste image: {error}")),
+        }
+    }
+
+    pub(crate) fn finish_image_paste(&mut self, event: &TuiEvent, visible: bool) {
+        let Some(pending) = self.pending_image_paste.as_mut() else {
+            return;
+        };
+        if !visible
+            || matches!(event, TuiEvent::FocusLost | TuiEvent::Resume)
+            || pending.thread != self.thread_id
+            || !self.bottom_pane.image_paste_is_current()
+        {
+            self.cancel_image_paste();
+            return;
+        }
+        if !matches!(event, TuiEvent::Draw) {
+            return;
+        }
+        let Some(result) = pending.job.poll(&self.frame_requester) else {
+            return;
+        };
+        let context = pending.context;
+        match result {
+            Ok(path) => {
+                if self.can_attach_clipboard_image(context) {
+                    self.bottom_pane.finish_image_paste(path);
+                    self.refresh_startup_recovery();
+                }
+            }
+            Err(error) => self.add_error_message(format!("Failed to paste image: {error}")),
+        }
+        self.cancel_image_paste();
+    }
+
+    pub(crate) fn handoff_image_deadline(&self) -> Option<Instant> {
+        self.pending_image_paste
+            .as_ref()
+            .filter(|paste| paste.context == ClipboardPasteContext::DraftHandoff)
+            .map(|paste| paste.job.deadline)
+    }
+
     /// Recognize image paste shortcuts, including presses consumed by repeat suppression.
     pub(super) fn image_paste_key_action(
         &mut self,
@@ -69,8 +149,6 @@ impl ChatWidget {
         text_fallback: Option<KeyCode>,
     ) -> Result<(), PasteImageError> {
         let result = crate::clipboard_paste::paste_image_as_png();
-        #[cfg(target_os = "linux")]
-        let result = result.or_else(crate::clipboard_paste::try_wsl_clipboard_fallback);
         self.suppress_image_paste_until = Instant::now() + IMAGE_PASTE_REPEAT_WINDOW;
         if context == ClipboardPasteContext::DraftHandoff
             && text_fallback.is_some()
@@ -93,9 +171,7 @@ impl ChatWidget {
 
     pub(crate) fn show_paste_pending(&mut self) {
         self.bottom_pane.show_footer_flash(
-            "Paste pending. Review the draft before sending."
-                .dim()
-                .into(),
+            crate::bottom_pane::PASTE_REVIEW_HINT.dim().into(),
             Duration::from_secs(/*secs*/ 3),
         );
     }
@@ -165,3 +241,7 @@ impl ChatWidget {
             .finish_composer_copy(completion, composer_visible)
     }
 }
+
+#[cfg(test)]
+#[path = "clipboard_tests.rs"]
+mod tests;
