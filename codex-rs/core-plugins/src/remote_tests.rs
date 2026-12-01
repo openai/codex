@@ -5,6 +5,7 @@ use pretty_assertions::assert_eq;
 use wiremock::Mock;
 use wiremock::MockServer;
 use wiremock::ResponseTemplate;
+use wiremock::matchers::header;
 use wiremock::matchers::header_exists;
 use wiremock::matchers::method;
 use wiremock::matchers::path;
@@ -163,13 +164,34 @@ async fn remote_installed_plugins_paginate_across_all_scopes_without_download_ur
     );
 }
 
-// Skipping display assets must survive pagination without requesting bundle downloads.
 #[tokio::test]
-async fn installed_plugins_skip_display_resolution_on_every_page() {
+async fn cloud_catalog_filters_account_installations_across_pages() {
     let server = MockServer::start().await;
+    let auth = CodexAuth::create_dummy_chatgpt_auth_for_testing();
+    let mut local = directory_plugin("plugins~local", "local");
+    local.release.requires_local_executor = Some(true);
+    let mut admin_disabled = directory_plugin("plugins~admin", "admin");
+    admin_disabled.availability = PluginAvailability::DisabledByAdmin;
+    let mut private = directory_plugin("plugins~private", "private");
+    private.scope = RemotePluginScope::User;
+    let mut plugins = [
+        (local, true),
+        (admin_disabled, true),
+        (directory_plugin("plugins~disabled", "disabled"), false),
+        (directory_plugin("plugins~cloud", "cloud"), true),
+        (private, true),
+    ]
+    .map(|(plugin, enabled)| {
+        let mut plugin = serde_json::to_value(plugin).unwrap();
+        plugin["enabled"] = serde_json::json!(enabled);
+        plugin
+    });
+    plugins[4]["release"]["requires_local_executor"] = serde_json::Value::Null;
     for (cursor, next_cursor) in [(None, Some("next page/+")), (Some("next page/+"), None)] {
         let mock = Mock::given(method("GET"))
             .and(path("/backend-api/ps/plugins/installed"))
+            .and(header("oai-product-sku", "codex"))
+            .and(header("chatgpt-account-id", auth.get_account_id().unwrap()))
             .and(query_param("includeDisplayAssets", "false"))
             .and(query_param_is_missing("includeDownloadUrls"));
         let mock = match cursor {
@@ -177,26 +199,27 @@ async fn installed_plugins_skip_display_resolution_on_every_page() {
             None => mock.and(query_param_is_missing("pageToken")),
         };
         mock.respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "plugins": [],
+            "plugins": if cursor.is_none() { &plugins[..3] } else { &plugins[3..] },
             "pagination": {"next_page_token": next_cursor},
         })))
-        .expect(1)
+        .expect(2)
         .mount(&server)
         .await;
     }
     let (config, selected_urls) =
         recording_remote_plugin_service_config(format!("{}/backend-api", server.uri()));
-    let auth = CodexAuth::create_dummy_chatgpt_auth_for_testing();
-
-    let plugins = fetch_remote_installed_plugins_with_display_assets(
-        &config,
-        Some(&auth),
-        InstalledPluginDisplayAssets::Skip,
-    )
-    .await
-    .expect("runtime metadata request succeeds");
-
-    assert_eq!(plugins, Vec::new());
+    let ids: Vec<_> = fetch_cloud_installed_plugin_marketplaces(&config, &auth)
+        .await
+        .unwrap()
+        .into_iter()
+        .flat_map(|marketplace| {
+            marketplace
+                .plugins
+                .into_iter()
+                .map(|plugin| plugin.remote_plugin_id)
+        })
+        .collect();
+    assert_eq!(ids, ["plugins~cloud", "plugins~private"]);
     assert_eq!(
         recorded_http_client_urls(&selected_urls),
         vec![
@@ -210,6 +233,15 @@ async fn installed_plugins_skip_display_resolution_on_every_page() {
             ),
         ]
     );
+    // The runtime skips display assets on every page but retains local installations.
+    let runtime = fetch_remote_installed_plugins_with_display_assets(
+        &config,
+        Some(&auth),
+        InstalledPluginDisplayAssets::Skip,
+    )
+    .await
+    .unwrap();
+    assert_eq!(runtime.len(), plugins.len());
 }
 
 #[tokio::test]
@@ -806,6 +838,7 @@ fn directory_plugin(id: &str, name: &str) -> RemotePluginDirectoryItem {
         eligible_plan_types: None,
         release: RemotePluginReleaseResponse {
             version: None,
+            requires_local_executor: None,
             display_name: name.to_string(),
             description: String::new(),
             archive_download: RemotePluginArchiveDownload::default(),
