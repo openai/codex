@@ -213,12 +213,16 @@ fn checked_tar_output_path(
     let mut has_component = false;
     for component in entry_name.components() {
         match component {
-            std::path::Component::Normal(component) => {
+            // On Windows, push reparses a nested drive prefix and replaces the destination.
+            std::path::Component::Normal(component)
+                if !cfg!(windows) || !component.as_encoded_bytes().contains(&b':') =>
+            {
                 has_component = true;
                 output_path.push(component);
             }
             std::path::Component::CurDir => {}
-            std::path::Component::ParentDir
+            std::path::Component::Normal(_)
+            | std::path::Component::ParentDir
             | std::path::Component::RootDir
             | std::path::Component::Prefix(_) => {
                 return Err(PluginBundleUnpackError::InvalidBundle(format!(

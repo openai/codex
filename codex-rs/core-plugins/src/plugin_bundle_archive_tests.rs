@@ -1,6 +1,17 @@
 use super::*;
 use tempfile::tempdir;
 
+#[cfg(windows)]
+#[test]
+fn rejects_nested_drive_prefixes() {
+    for path in ["package/C:../file", r"package\d:\file"] {
+        assert!(matches!(
+            checked_tar_output_path(Path::new(r"C:\staging"), Path::new(path)),
+            Err(PluginBundleUnpackError::InvalidBundle(_))
+        ));
+    }
+}
+
 #[test]
 fn portable_root_manifest_can_be_packed_and_unpacked() {
     let source = tempdir().expect("source tempdir");
