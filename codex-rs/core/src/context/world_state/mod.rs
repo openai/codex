@@ -592,9 +592,8 @@ enum RenderScope {
 }
 
 impl WorldState {
-    /// Read the roster only when rendering an environment fragment. If the read fails,
-    /// keep rendering the rest of the fragment.
-    pub(crate) async fn resolve_host_roster(&self, updates: &mut [WorldStateUpdate]) {
+    /// Attach the host roster before discarding empty environment updates.
+    pub(crate) async fn resolve_host_roster(&self, updates: &mut Vec<WorldStateUpdate>) {
         if let Some(reader) = &self.host_roster_reader
             && let Some(environment) =
                 updates
@@ -614,6 +613,10 @@ impl WorldState {
                 Err(_) => tracing::warn!("failed to read host agent roster for prompt context"),
             }
         }
+        updates.retain(|update| match &update.content {
+            WorldStateUpdateContent::Environment(environment) => !environment.is_empty(),
+            WorldStateUpdateContent::Fragment(_) | WorldStateUpdateContent::Item(_) => true,
+        });
     }
 
     pub(crate) fn full_context_excluded_section_ids(

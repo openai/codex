@@ -324,6 +324,65 @@ impl AgentControl for TestAgentControl {
     }
 }
 
+#[test_case(true, true; "per_environment_with_child")]
+#[test_case(true, false; "per_environment_empty")]
+#[test_case(false, true; "default_with_child")]
+#[test_case(false, false; "default_empty")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_roster_can_be_the_only_environment_context(
+    per_environment: bool,
+    has_child: bool,
+) -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let response = responses::mount_sse_once(&server, responses::sse_completed("roster")).await;
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.thread_lifecycle_contributor(Arc::new(HostRuntime));
+    let test = test_codex()
+        .with_extensions(Arc::new(extensions.build()))
+        .with_config(move |config| {
+            config.include_environment_context_time = false;
+            config
+                .features
+                .enable(Feature::MultiAgentV2)
+                .expect("enable multi-agent V2");
+            config
+                .features
+                .set_enabled(Feature::PerEnvironmentContext, per_environment)
+                .expect("configure environment format");
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    if has_child {
+        let reader = test
+            .codex
+            .thread_extension_data()
+            .get::<HostSessionReader>()
+            .expect("host reader");
+        *reader.children.lock().expect("host roster") = Some(vec![AgentRef {
+            thread_id: ThreadId::new(),
+            path: AgentPath::root().join("worker").expect("child path"),
+        }]);
+    }
+    test.submit_turn_with_environments("Check the roster.", Some(Vec::new()))
+        .await?;
+    let messages = response.single_request().message_input_texts("user");
+    let hint = messages
+        .iter()
+        .find(|text| text.starts_with("<environment_context>"));
+    assert_eq!(
+        hint.map(String::as_str),
+        has_child.then_some(
+            r#"<environment_context>
+  <subagents>
+    <agent name="/root/worker" />
+  </subagents>
+</environment_context>"#
+        )
+    );
+    Ok(())
+}
+
 async fn test_with_host_control(
     server: &MockServer,
     extra_features: &[Feature],

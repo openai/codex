@@ -190,6 +190,8 @@ impl WorldStateSection for EnvironmentsState {
             subagents: self.subagents.clone(),
         };
         let empty = EnvironmentsSnapshot::default();
+        // The host roster is attached later and may be the only initial content.
+        let initial = !matches!(previous, PreviousSectionState::Known(_));
         let previous = match previous {
             PreviousSectionState::Known(previous) => previous,
             PreviousSectionState::Absent | PreviousSectionState::Unknown => &empty,
@@ -232,7 +234,7 @@ impl WorldStateSection for EnvironmentsState {
             && updates
                 .values()
                 .all(|update| matches!(update, EnvironmentUpdate::Current(_)));
-        let fragment = (!updates.is_empty() || turn_context_values_changed).then(|| {
+        let fragment = (initial || !updates.is_empty() || turn_context_values_changed).then(|| {
             let environment = Box::new(RenderedEnvironments {
                 updates,
                 legacy_single,
@@ -297,6 +299,20 @@ pub(crate) struct RenderedEnvironments {
     network: Option<String>,
     filesystem: Option<FileSystemContext>,
     pub(crate) subagents: Option<String>,
+}
+
+impl RenderedEnvironments {
+    pub(super) fn is_empty(&self) -> bool {
+        self.updates.is_empty()
+            && self.shell_version.is_none()
+            && !self.shell_version_removed
+            && self.current_date.is_none()
+            && !self.current_date_removed
+            && self.timezone.is_none()
+            && self.network.is_none()
+            && self.filesystem.is_none()
+            && self.subagents.is_none()
+    }
 }
 
 enum EnvironmentUpdate {
