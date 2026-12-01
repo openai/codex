@@ -580,6 +580,7 @@ fn request_credentials_apply_hook_after_brokerage() {
     let mut secret = HeaderValue::from_static("Bearer secret-token");
     secret.set_sensitive(true);
     let actions = crate::mitm_hook::MitmHookActions {
+        jwt: None,
         body_secret_substitution: None,
         aws_sigv4: None,
         strip_request_headers: vec![HeaderName::from_static("authorization")],

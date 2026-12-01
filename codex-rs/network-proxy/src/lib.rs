@@ -13,9 +13,7 @@ mod credential_broker;
 mod domain_matcher;
 mod environment_policy;
 mod http_proxy;
-#[cfg(test)]
 mod jwt_grant;
-#[cfg(test)]
 mod jwt_presentation;
 mod mitm;
 mod mitm_hook;
@@ -84,7 +82,6 @@ pub use domain_matcher::canonical_deny_pattern;
 pub use domain_matcher::canonical_review_pattern;
 pub use environment_policy::apply_environment_policy;
 pub use environment_policy::environment_policy_from_config;
-#[cfg(test)]
 pub use jwt_grant::JwtBearerGrant;
 pub use mitm_hook::InjectedHeaderConfig;
 pub use mitm_hook::MitmHookActionsConfig;

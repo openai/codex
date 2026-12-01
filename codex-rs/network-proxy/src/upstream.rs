@@ -1,5 +1,6 @@
 use crate::connect_policy::TargetCheckedTcpConnector;
 use crate::connect_policy::is_non_public_target;
+use crate::mitm::PendingJwt;
 use crate::policy::is_private_network_ip;
 use crate::state::NetworkProxyState;
 use codex_utils_rustls_provider::ensure_rustls_crypto_provider;
@@ -230,7 +231,17 @@ impl Service<Request<Body>> for UpstreamClient {
     type Output = Response;
     type Error = OpaqueError;
 
-    async fn serve(&self, mut req: Request<Body>) -> Result<Self::Output, Self::Error> {
+    async fn serve(&self, req: Request<Body>) -> Result<Self::Output, Self::Error> {
+        self.serve_with_jwt(req, /*jwt*/ None).await
+    }
+}
+
+impl UpstreamClient {
+    pub(crate) async fn serve_with_jwt(
+        &self,
+        mut req: Request<Body>,
+        jwt: Option<PendingJwt>,
+    ) -> Result<Response, OpaqueError> {
         let request_context = RequestContext::try_from(&req).ok();
         let authority = request_context
             .as_ref()
@@ -286,6 +297,11 @@ impl Service<Request<Body>> for UpstreamClient {
             .extend(http_connection.extensions().clone());
 
         let request_started_at = Instant::now();
+        if let Some(jwt) = jwt
+            && let Err(denied) = jwt.install(&mut req).await
+        {
+            return Ok(denied);
+        }
         match http_connection.serve(req).await {
             Ok(resp) => {
                 info!(

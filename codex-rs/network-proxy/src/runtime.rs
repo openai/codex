@@ -192,6 +192,23 @@ pub struct ConfigState {
 }
 
 impl ConfigState {
+    /// Explicit deny wins over review and allow, including equivalent numeric hosts.
+    fn configured_host_decision(&self, host: &str) -> HostBlockDecision {
+        let numeric = crate::policy::numeric_host_address(host);
+        if domains_match_host_or_unscoped(&self.deny_set, host)
+            || numeric.is_some_and(|ip| self.deny_set.restricts_ip(ip))
+        {
+            HostBlockDecision::Blocked(HostBlockReason::Denied)
+        } else if !domains_match_host_or_unscoped(&self.review_set, host)
+            && !numeric.is_some_and(|ip| self.review_set.restricts_ip(ip))
+            && domains_match_host_or_unscoped(&self.allow_set, host)
+        {
+            HostBlockDecision::Allowed
+        } else {
+            HostBlockDecision::Blocked(HostBlockReason::NotAllowed)
+        }
+    }
+
     fn local_aws_signers(&self) -> Vec<Arc<AwsSigV4Signer>> {
         if !self.config.enabled || !self.config.credential_broker || !self.config.mitm {
             return Vec::new();
@@ -891,7 +908,7 @@ impl NetworkProxyState {
         };
         let host_str = host.as_str();
         let local_literal = crate::policy::is_local_literal(host_str);
-        let (deny_set, review_set, allow_set, allow_local_binding, explicit_local_allow) = {
+        let (configured, allow_local_binding, explicit_local_allow) = {
             let guard = self.state.read().await;
             let explicitly_allows_host =
                 |rules: &[String]| is_explicit_local_allowlisted(rules, &host);
@@ -914,9 +931,7 @@ impl NetworkProxyState {
                         .as_deref()
                         .is_none_or(explicitly_allows_host));
             (
-                guard.deny_set.clone(),
-                guard.review_set.clone(),
-                guard.allow_set.clone(),
+                guard.configured_host_decision(host_str),
                 // Keep explicit controller restrictions even if the executor launched with true.
                 allow_local_binding
                     .unwrap_or_else(|| self.local_binding_policy.resolve(&guard.config))
@@ -930,17 +945,12 @@ impl NetworkProxyState {
         //  2) local/private networking is opt-in (defense-in-depth)
         //  3) managed review selectors precede every ordinary allow rule
         //  4) DNS requires an allowlist match or an approval
-        let numeric_host = crate::policy::numeric_host_address(host_str);
-        if domains_match_host_or_unscoped(&deny_set, host_str)
-            || numeric_host.is_some_and(|ip| deny_set.restricts_ip(ip))
-        {
-            return Ok(HostBlockDecision::Blocked(HostBlockReason::Denied));
+        if configured == HostBlockDecision::Blocked(HostBlockReason::Denied) {
+            return Ok(configured);
         }
 
         let is_authorized = authorization == HostAuthorization::Approved
-            || (!domains_match_host_or_unscoped(&review_set, host_str)
-                && !numeric_host.is_some_and(|ip| review_set.restricts_ip(ip))
-                && domains_match_host_or_unscoped(&allow_set, host_str));
+            || configured == HostBlockDecision::Allowed;
         if !allow_local_binding {
             // If the intent is "prevent access to local/internal networks", we must not rely solely
             // on string checks like `localhost` / `127.0.0.1`. Attackers can use DNS rebinding or
@@ -1170,7 +1180,18 @@ impl NetworkProxyState {
         self.reload_if_needed().await?;
         let hooked_hosts = {
             let guard = self.state.read().await;
-            match evaluate_mitm_hooks(&guard.mitm_hooks, host, req, origin) {
+            match evaluate_mitm_hooks(&guard.mitm_hooks, host, req, origin, self.environment_id()) {
+                HookEvaluation::Matched { actions }
+                    if actions.jwt.is_some()
+                        && (!guard.config.enabled
+                            || !guard.config.credential_broker
+                            || !guard.config.mitm
+                            || guard.configured_host_decision(host)
+                                != HostBlockDecision::Allowed
+                            || !guard.config.mode.allows_method(req.method().as_str())) =>
+                {
+                    return Ok(HookEvaluation::HookedHostNoMatch);
+                }
                 HookEvaluation::NoHooksForHost if !guard.mitm_hooks.is_empty() => {
                     guard.mitm_hooks.keys().cloned().collect::<Vec<_>>()
                 }

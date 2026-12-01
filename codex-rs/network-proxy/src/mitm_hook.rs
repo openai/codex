@@ -4,6 +4,7 @@ use crate::authorization_path::is_safe_for_authorization;
 use crate::aws_sigv4::AwsSigV4Config;
 use crate::aws_sigv4::AwsSigV4Signer;
 use crate::config::NetworkProxyConfig;
+use crate::jwt_grant::JwtBearerGrant;
 use crate::policy::normalize_host;
 use crate::secret_substitution::BodySecretSubstitution;
 use crate::secret_substitution::BodySecretSubstitutionConfig;
@@ -13,17 +14,22 @@ use anyhow::anyhow;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use globset::GlobBuilder;
 use globset::GlobMatcher;
+use rama_core::extensions::ExtensionsRef;
 use rama_http::HeaderValue;
 use rama_http::Request;
+use rama_http::header::AUTHORIZATION;
 use rama_http::header::HeaderName;
 use serde::Deserialize;
 use serde::Serialize;
+use sha2::Digest as _;
+use sha2::Sha256;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io::Read as _;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::Weak;
 use url::form_urlencoded;
 
 const PATTERN_PREFIX: &str = "pattern:";
@@ -80,6 +86,7 @@ pub struct MitmHook {
     pub host: String,
     pub matcher: MitmHookMatcher,
     pub actions: MitmHookActions,
+    jwt_by_environment: BTreeMap<String, Arc<JwtHookBinding>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,10 +114,50 @@ pub struct HeaderConstraint {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MitmHookActions {
+    pub(crate) jwt: Option<Arc<JwtHookBinding>>,
     pub(crate) body_secret_substitution: Option<Arc<BodySecretSubstitution>>,
     pub(crate) aws_sigv4: Option<Arc<AwsSigV4Signer>>,
     pub strip_request_headers: Vec<HeaderName>,
     pub inject_request_headers: Vec<ResolvedInjectedHeader>,
+}
+
+pub(crate) struct JwtHookBinding {
+    pub(crate) grant: Weak<JwtBearerGrant>,
+    alias_digest: [u8; 32],
+    exact_path: String,
+}
+
+impl std::fmt::Debug for JwtHookBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JwtHookBinding").finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for JwtHookBinding {
+    fn eq(&self, other: &Self) -> bool {
+        self.exact_path == other.exact_path && self.grant.ptr_eq(&other.grant)
+    }
+}
+
+impl Eq for JwtHookBinding {}
+
+impl JwtHookBinding {
+    fn active_grant(&self) -> Option<Arc<JwtBearerGrant>> {
+        self.grant.upgrade().filter(|grant| grant.is_active())
+    }
+
+    pub(crate) fn matches_guest(&self, req: &Request) -> bool {
+        let mut values = req.headers().get_all(AUTHORIZATION).iter();
+        values
+            .next()
+            .and_then(|v| v.as_bytes().strip_prefix(b"Bearer "))
+            .is_some_and(|token| {
+                self.grant
+                    .upgrade()
+                    .is_some_and(|grant| token == grant.alias().as_bytes())
+            })
+            && values.next().is_none()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,6 +225,88 @@ impl CompiledGlobMatcher {
 }
 
 pub type MitmHooksByHost = BTreeMap<String, Vec<MitmHook>>;
+
+/// Attach only to an existing rule that strips the guest credential even when a
+/// policy reload removes this process-local binding. Never create a permission.
+#[cfg(test)]
+pub(crate) fn bind_jwt(
+    hooks: &mut MitmHooksByHost,
+    environment_id: &str,
+    host: &str,
+    exact_path: &str,
+    grant: &Arc<JwtBearerGrant>,
+) -> Result<()> {
+    if environment_id.trim().is_empty()
+        || normalize_host(host) != host
+        || !exact_path.starts_with('/')
+        || exact_path.contains("//")
+        || !exact_path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/-_.~".contains(&b))
+        || !is_safe_for_authorization(exact_path)
+    {
+        return Err(anyhow!(
+            "JWT binding needs an environment, canonical host and exact safe path"
+        ));
+    }
+    if !grant.is_active() {
+        return Err(anyhow!("JWT grant is revoked"));
+    }
+    // Reclaim withdrawn owners on attachment; a reclaimed route keeps the compiled
+    // Authorization strip even once its guest-alias fingerprint has been discarded.
+    for hook in hooks.values_mut().flatten() {
+        hook.jwt_by_environment
+            .retain(|_, binding| binding.active_grant().is_some());
+    }
+    let alias_digest: [u8; 32] = Sha256::digest(grant.alias().as_bytes()).into();
+    if hooks
+        .values()
+        .flatten()
+        .flat_map(|hook| hook.jwt_by_environment.values())
+        .any(|binding| binding.alias_digest == alias_digest)
+    {
+        return Err(anyhow!("JWT grant is already bound"));
+    }
+    let mut matching = hooks
+        .get_mut(host)
+        .into_iter()
+        .flatten()
+        .filter(|hook| path_matches(&hook.matcher.path_prefixes, exact_path));
+    let Some(hook) = matching.next() else {
+        return Err(anyhow!("no compiled rule for JWT binding"));
+    };
+    if matching.next().is_some()
+        || !matches!(&hook.matcher.path_prefixes[..], [PathMatcher::Prefix(prefix)]
+            if exact_path.strip_prefix(prefix.as_str()).is_some_and(|rest|
+                rest.is_empty() || prefix.ends_with('/') || rest.starts_with('/')))
+        || !matches!(&hook.matcher.schemes[..], [scheme] if scheme == "https")
+        || !matches!(&hook.matcher.ports[..], [port] if *port != 0)
+        || hook.matcher.methods.is_empty()
+        || hook
+            .matcher
+            .methods
+            .iter()
+            .any(|method| matches!(method.as_str(), "TRACE" | "CONNECT"))
+        || hook.actions.strip_request_headers.as_slice() != [AUTHORIZATION]
+        || !hook.actions.inject_request_headers.is_empty()
+        || hook.actions.aws_sigv4.is_some()
+        || hook.actions.body_secret_substitution.is_some()
+        || hook.jwt_by_environment.contains_key(environment_id)
+    {
+        return Err(anyhow!(
+            "JWT binding requires one unambiguous HTTPS rule that only strips Authorization"
+        ));
+    }
+    hook.jwt_by_environment.insert(
+        environment_id.to_owned(),
+        Arc::new(JwtHookBinding {
+            grant: Arc::downgrade(grant),
+            alias_digest,
+            exact_path: exact_path.to_owned(),
+        }),
+    );
+    Ok(())
+}
 
 /// The authenticated tunnel destination, independent of guest HTTP authority headers.
 pub(crate) struct MitmHookOrigin {
@@ -284,11 +413,16 @@ pub(crate) fn compile_mitm_hooks(config: &NetworkProxyConfig) -> Result<MitmHook
     )
 }
 
+/// A guest credential was present before hop-by-hop header removal.
+#[derive(Clone, Debug)]
+pub(crate) struct StrippedAuthorization;
+
 pub(crate) fn evaluate_mitm_hooks(
     hooks_by_host: &MitmHooksByHost,
     host: &str,
     req: &Request,
     origin: &MitmHookOrigin,
+    environment_id: Option<&str>,
 ) -> HookEvaluation {
     let normalized_host = normalize_host(host);
     let Some(hooks) = hooks_by_host.get(&normalized_host) else {
@@ -297,9 +431,34 @@ pub(crate) fn evaluate_mitm_hooks(
 
     for hook in hooks {
         if hook_matches(hook, req, origin) {
-            return HookEvaluation::Matched {
-                actions: hook.actions.clone(),
-            };
+            let binding = environment_id
+                .and_then(|id| hook.jwt_by_environment.get(id))
+                .filter(|binding| {
+                    (req.headers().contains_key(AUTHORIZATION)
+                        || req.extensions().get::<StrippedAuthorization>().is_some())
+                        && binding.exact_path == req.uri().path()
+                        && binding.active_grant().is_some()
+                });
+            if binding.is_none()
+                && hooks.iter().any(|hook| !hook.jwt_by_environment.is_empty())
+                && req.headers().get_all(AUTHORIZATION).iter().any(|header| {
+                    header
+                        .as_bytes()
+                        .strip_prefix(b"Bearer ")
+                        .is_some_and(|token| {
+                            let digest: [u8; 32] = Sha256::digest(token).into();
+                            hooks
+                                .iter()
+                                .flat_map(|hook| hook.jwt_by_environment.values())
+                                .any(|binding| binding.alias_digest == digest)
+                        })
+                })
+            {
+                return HookEvaluation::HookedHostNoMatch;
+            }
+            let mut actions = hook.actions.clone();
+            actions.jwt = binding.cloned();
+            return HookEvaluation::Matched { actions };
         }
     }
 
@@ -365,6 +524,7 @@ where
             .or_default()
             .push(MitmHook {
                 host,
+                jwt_by_environment: BTreeMap::new(),
                 matcher: MitmHookMatcher {
                     schemes: hook
                         .matcher
@@ -380,6 +540,7 @@ where
                     body: None,
                 },
                 actions: MitmHookActions {
+                    jwt: None,
                     body_secret_substitution: hook
                         .actions
                         .body_secret_substitution
@@ -793,6 +954,7 @@ mod tests {
                 scheme: rama_http::uri::Scheme::HTTPS,
                 port: 443,
             },
+            /*environment_id*/ None,
         )
     }
     use super::*;
@@ -832,6 +994,102 @@ mod tests {
                 }],
             },
         }
+    }
+
+    fn jwt_strip_hooks(method: &str, count: usize) -> MitmHooksByHost {
+        let mut hook = github_hook();
+        hook.matcher.methods = vec![method.to_string()];
+        hook.matcher.schemes = vec!["https".to_string()];
+        hook.matcher.ports = vec![443];
+        hook.matcher.path_prefixes = vec!["/repos".to_string()];
+        hook.actions.inject_request_headers.clear();
+        let mut config = base_config();
+        config.mitm_hooks = vec![hook; count];
+        compile_mitm_hooks(&config).unwrap()
+    }
+
+    fn jwt_grant() -> Arc<JwtBearerGrant> {
+        // Synthetic compact token with exp=1. Binding does not contact the issuer.
+        Arc::new(
+            JwtBearerGrant::new(
+                "eyJhbGciOiJSUzI1NiJ9.eyJleHAiOjF9.c2ln",
+                Vec::new(),
+                std::future::pending,
+            )
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn jwt_binding_rejects_tunnels_trace_ambiguous_and_unsafe_paths() {
+        let grant = jwt_grant();
+        for (method, path, rules) in [
+            ("TRACE", "/repos/item", 1),
+            ("CONNECT", "/repos/item", 1),
+            ("GET", "/repos/item", 2),
+            ("GET", "/repos-other/item", 1),
+            ("GET", "/repos/%2fitem", 1),
+            ("GET", "/repos/../item", 1),
+        ] {
+            let mut hooks = jwt_strip_hooks(method, rules);
+            assert!(
+                bind_jwt(&mut hooks, "owner", "api.github.com", path, &grant).is_err(),
+                "{method} {path} ({rules} rules)"
+            );
+        }
+    }
+
+    #[test]
+    fn jwt_binding_preserves_strip_rule_outside_resource_and_releases_its_owner() {
+        let host = "api.github.com";
+        let resource = "/repos/item";
+        let mut hooks = jwt_strip_hooks("GET", /*count*/ 1);
+        let grant = jwt_grant();
+        let weak = Arc::downgrade(&grant);
+        let bearer = format!("Bearer {}", grant.alias());
+        bind_jwt(&mut hooks, "owner", host, resource, &grant).unwrap();
+        let evaluate = |hooks: &MitmHooksByHost, path: &str, value: &str| {
+            let request = Request::builder()
+                .method(Method::GET)
+                .uri(path)
+                .header(AUTHORIZATION, value)
+                .body(Body::empty())
+                .unwrap();
+            super::evaluate_mitm_hooks(
+                hooks,
+                host,
+                &request,
+                &MitmHookOrigin {
+                    scheme: rama_http::uri::Scheme::HTTPS,
+                    port: 443,
+                },
+                Some("owner"),
+            )
+        };
+        let strip = hooks[host][0].actions.clone();
+        assert_eq!(
+            evaluate(&hooks, "/repos/other", "Bearer ordinary"),
+            HookEvaluation::Matched {
+                actions: strip.clone()
+            }
+        );
+        assert_eq!(
+            evaluate(&hooks, "/repos/other", &bearer),
+            HookEvaluation::HookedHostNoMatch
+        );
+        drop(grant);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(
+            evaluate(&hooks, resource, &bearer),
+            HookEvaluation::HookedHostNoMatch
+        );
+        assert_eq!(
+            evaluate(&hooks, resource, "Bearer ordinary"),
+            HookEvaluation::Matched { actions: strip }
+        );
+        let next = jwt_grant();
+        bind_jwt(&mut hooks, "next", host, resource, &next).unwrap();
+        assert_eq!(hooks[host][0].jwt_by_environment.len(), 1);
     }
 
     #[test]
@@ -974,9 +1232,13 @@ mod tests {
             (rama_http::uri::Scheme::HTTPS, 8443),
         ] {
             let origin = MitmHookOrigin { scheme, port };
-            let HookEvaluation::Matched { actions } =
-                super::evaluate_mitm_hooks(&hooks, "api.github.com", &req, &origin)
-            else {
+            let HookEvaluation::Matched { actions } = super::evaluate_mitm_hooks(
+                &hooks,
+                "api.github.com",
+                &req,
+                &origin,
+                /*environment_id*/ None,
+            ) else {
                 panic!("expected the second hook");
             };
             assert_eq!(

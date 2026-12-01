@@ -1,7 +1,9 @@
 use crate::certs::ManagedMitmCa;
 use crate::config::NetworkMitmCaConfig;
 use crate::config::NetworkMode;
+use crate::jwt_grant::ResolvedJwt;
 use crate::mitm_hook::HookEvaluation;
+use crate::mitm_hook::JwtHookBinding;
 use crate::mitm_hook::MitmHookActions;
 use crate::policy::normalize_host;
 use crate::reasons::REASON_METHOD_NOT_ALLOWED;
@@ -37,7 +39,10 @@ use rama_http::Request;
 use rama_http::Response;
 use rama_http::StatusCode;
 use rama_http::Uri;
+use rama_http::header::AUTHORIZATION;
 use rama_http::header::HOST;
+use rama_http::headers::Connection;
+use rama_http::headers::HeaderMapExt as _;
 use rama_http::layer::remove_header::RemoveRequestHeaderLayer;
 use rama_http::layer::remove_header::RemoveResponseHeaderLayer;
 use rama_http::uri::Scheme;
@@ -77,6 +82,9 @@ struct MitmPolicyContext {
     app_state: Arc<NetworkProxyState>,
 }
 
+#[derive(Clone, Debug)]
+struct HopByHopAuthority;
+
 impl MitmPolicyContext {
     async fn deny_hook(&self, method: &str, client: Option<String>) -> Response {
         let _ = self
@@ -101,6 +109,31 @@ impl MitmPolicyContext {
     }
 
     fn placeholders_match(&self, req: &Request, actions: &MitmHookActions) -> bool {
+        if let Some(binding) = &actions.jwt {
+            let authority =
+                authority_header_value(&self.target_host, self.target_port, &self.scheme);
+            let explicit = format!("{authority}:443");
+            let matches_origin = |value: &str| {
+                value.eq_ignore_ascii_case(&authority)
+                    || (self.target_port == 443 && value.eq_ignore_ascii_case(&explicit))
+            };
+            let mut hosts = req.headers().get_all(HOST).iter();
+            return self.scheme == Scheme::HTTPS
+                && req.extensions().get::<HopByHopAuthority>().is_none()
+                && req
+                    .uri()
+                    .scheme()
+                    .is_none_or(|scheme| scheme == &self.scheme)
+                && req
+                    .uri()
+                    .authority()
+                    .is_none_or(|value| matches_origin(value.as_str()))
+                && hosts
+                    .next()
+                    .is_none_or(|value| value.to_str().is_ok_and(matches_origin))
+                && hosts.next().is_none()
+                && binding.matches_guest(req);
+        }
         actions.inject_request_headers.iter().all(|header| {
             header.placeholder.as_ref().is_none_or(|placeholder| {
                 self.scheme == Scheme::HTTPS
@@ -129,6 +162,44 @@ struct MitmRequestContext {
     policy: MitmPolicyContext,
     mitm: Arc<MitmState>,
     upstream: UpstreamClient,
+}
+
+/// Kept outside the transport request until the origin TLS connection is established.
+pub(crate) struct PendingJwt {
+    policy: MitmPolicyContext,
+    guest: Request,
+    binding: Arc<JwtHookBinding>,
+    resolved: ResolvedJwt,
+    client: Option<String>,
+}
+
+impl PendingJwt {
+    pub(crate) async fn install(self, upstream: &mut Request) -> Result<(), Response> {
+        let policy = &self.policy;
+        let current = policy
+            .app_state
+            .evaluate_mitm_hook_request(
+                &policy.target_host,
+                &self.guest,
+                &crate::mitm_hook::MitmHookOrigin {
+                    scheme: policy.scheme.clone(),
+                    port: policy.target_port,
+                },
+                &[policy.credential_destination(&self.guest)],
+            )
+            .await;
+        if matches!(current, Ok(HookEvaluation::Matched { actions })
+            if actions.jwt.as_ref().is_some_and(|active| Arc::ptr_eq(active, &self.binding)))
+            && let Some(_grant) = self.binding.grant.upgrade()
+            && let Some(header) = self.resolved.into_header_if_current()
+        {
+            upstream.headers_mut().insert(AUTHORIZATION, header);
+            return Ok(());
+        }
+        Err(policy
+            .deny_hook(self.guest.method().as_str(), self.client)
+            .await)
+    }
 }
 
 enum MitmPolicyDecision {
@@ -287,6 +358,18 @@ async fn handle_mitm_request(
 ) -> Result<Response, std::convert::Infallible> {
     crate::aws_sigv4::preserve_signing_headers(&mut req);
     crate::secret_substitution::preserve_body_substitution_headers(&mut req);
+    // A connection-nominated header must not hide a conflicting host or turn a
+    // request that presented a credential into an anonymous one.
+    if let Some(connection) = req.headers().typed_get::<Connection>() {
+        if connection.contains_header("host") {
+            req.extensions_mut().insert(HopByHopAuthority);
+        }
+        if connection.contains_header("authorization") && req.headers().contains_key(AUTHORIZATION)
+        {
+            req.extensions_mut()
+                .insert(crate::mitm_hook::StrippedAuthorization);
+        }
+    }
     let response = match (request_ctx.policy.scheme == Scheme::HTTPS)
         .then(RemoveRequestHeaderLayer::hop_by_hop)
         .into_layer(service_fn(move |req| {
@@ -321,6 +404,32 @@ async fn forward_request(req: Request, request_ctx: &MitmRequestContext) -> Resu
         .extensions()
         .get::<SocketInfo>()
         .map(|info| info.peer_addr().to_string());
+    let policy = &request_ctx.policy;
+    let jwt = if let Some(binding) = hook_actions
+        .as_ref()
+        .and_then(|actions| actions.jwt.as_ref())
+    {
+        let Some(grant) = binding.grant.upgrade() else {
+            return Ok(policy.deny_hook(req.method().as_str(), client).await);
+        };
+        let Some(resolved) = grant.resolve().await else {
+            return Ok(policy.deny_hook(req.method().as_str(), client).await);
+        };
+        // Re-evaluate the same guest fields after provider and network awaits.
+        let mut guest = Request::new(Body::empty());
+        *guest.method_mut() = req.method().clone();
+        *guest.uri_mut() = req.uri().clone();
+        *guest.headers_mut() = req.headers().clone();
+        Some(PendingJwt {
+            policy: policy.clone(),
+            guest,
+            binding: Arc::clone(binding),
+            resolved,
+            client: client.clone(),
+        })
+    } else {
+        None
+    };
     if let Some(signer) = hook_actions
         .as_ref()
         .and_then(|actions| actions.aws_sigv4.as_ref())
@@ -399,7 +508,10 @@ async fn forward_request(req: Request, request_ctx: &MitmRequestContext) -> Resu
     let upstream_resp = if request_ctx.policy.scheme == Scheme::HTTP {
         crate::brokered_tunnel::forward_http_request(upstream_req, &request_ctx.upstream).await?
     } else {
-        request_ctx.upstream.serve(upstream_req).await?
+        request_ctx
+            .upstream
+            .serve_with_jwt(upstream_req, jwt)
+            .await?
     };
     respond_with_inspection(
         upstream_resp,
