@@ -581,7 +581,7 @@ async fn late_network_denial_grace_observes_cancellation_after_exit() -> anyhow:
 }
 
 #[tokio::test(start_paused = true)]
-async fn dropping_a_registered_remote_process_uses_normal_termination() {
+async fn cancelled_write_after_remote_exit_preserves_output_and_normal_cleanup() {
     let (session, turn, _events) = crate::session::tests::make_session_and_context_with_rx().await;
     let manager = &session.services.unified_exec_manager;
     let context = UnifiedExecContext::new(
@@ -637,6 +637,33 @@ async fn dropping_a_registered_remote_process_uses_normal_termination() {
         process.write(b"input").await,
         Err(UnifiedExecError::WriteToStdin)
     ));
+    process
+        .output_handles()
+        .output_buffer
+        .lock()
+        .await
+        .push_chunk(ExecOutputStream::Stdout, b"final output");
+
+    // A surviving Code Mode call still has a live call token after its turn is cancelled.
+    let terminal = manager.resolve_terminal(process_id).await.unwrap();
+    let request = |input| WriteStdinRequest {
+        terminal: &terminal,
+        input,
+        yield_time_ms: MIN_YIELD_TIME_MS,
+        max_output_tokens: None,
+        truncation_policy: turn.model_info().truncation_policy.into(),
+        interaction_event: None,
+    };
+    context.step_context.turn_cancellation.cancel();
+    let write = manager.write_stdin(&context, request("stale")).await;
+    assert!(
+        matches!(write, Err(UnifiedExecError::Cancelled)),
+        "{write:?}"
+    );
+    let poll = manager.write_stdin(&context, request("")).await.unwrap();
+    assert_eq!(poll.raw_output, CapturedStream::from("final output"));
+
+    drop(terminal);
     drop(process);
     manager.release_process_id(process_id).await;
     assert_eq!(observed.recv().await, Some(Cleanup::Terminate));

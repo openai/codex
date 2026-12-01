@@ -421,6 +421,12 @@ pub struct AbortedToolOutput {
 }
 
 impl AbortedToolOutput {
+    pub(crate) fn user(secs: f32) -> Self {
+        Self {
+            message: format!("aborted by user after {secs:.1}s"),
+        }
+    }
+
     pub(crate) fn exec_command(secs: f32) -> Self {
         Self {
             message: format!("Wall time: {secs:.1} seconds\naborted by user"),

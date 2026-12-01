@@ -430,6 +430,8 @@ fn submit_nested_tool(
         .config
         .features
         .enabled(Feature::CodeModeMcpResultDedup);
+    let is_write_stdin =
+        call.tool_name.is_default_namespace() && call.tool_name.name == "write_stdin";
     let result = tool_runtime.handle_tool_call_with_source(
         step_context,
         call,
@@ -441,12 +443,18 @@ fn submit_nested_tool(
         Arc::default(),
     );
     Ok(async move {
-        Ok(match result.await?.code_mode_result() {
-            CodeModeToolResult::McpCallToolResult(value) if !dedup_mcp_result => {
-                CodeModeToolResult::Json(value)
+        let output = result.await?;
+        let stdin_aborted = is_write_stdin && output.result.was_aborted();
+        match output.code_mode_result() {
+            // A surviving cell must not treat the abort message as a successful write.
+            CodeModeToolResult::Json(JsonValue::String(message)) if stdin_aborted => {
+                Err(FunctionCallError::RespondToModel(message))
             }
-            result => result,
-        })
+            CodeModeToolResult::McpCallToolResult(value) if !dedup_mcp_result => {
+                Ok(CodeModeToolResult::Json(value))
+            }
+            result => Ok(result),
+        }
     })
 }
 

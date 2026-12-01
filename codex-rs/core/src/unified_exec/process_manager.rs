@@ -940,6 +940,7 @@ impl UnifiedExecProcessManager {
         let outcome = match &result {
             Ok(output) if output.process_id.is_some() => "yielded",
             Ok(_) => "exited",
+            Err(UnifiedExecError::Cancelled) => "cancelled",
             Err(_) if context.cancellation_token.is_cancelled() => "cancelled",
             Err(_) => "failed",
         };
@@ -1056,10 +1057,19 @@ impl UnifiedExecProcessManager {
                 &context.call_id,
                 &call_id,
             );
+        // A Code Mode callback can outlive its turn while approval is pending.
+        // Cancel before a write can consume the final output of an exited remote process.
+        let has_input = !request.input.is_empty();
+        if has_input
+            && (context.cancellation_token.is_cancelled()
+                || context.step_context.turn_cancellation.is_cancelled())
+        {
+            return Err(UnifiedExecError::Cancelled);
+        }
+
         let remote_exited =
             process.has_exited() && output.drain_policy == OutputDrainPolicy::WaitForOutputClosure;
-        // A write racing with remote exit still collects the final output.
-        if !request.input.is_empty() && !remote_exited {
+        if has_input && !remote_exited {
             if !tty {
                 if request.input == INTERRUPT {
                     process.interrupt().await?;
@@ -1090,7 +1100,7 @@ impl UnifiedExecProcessManager {
             // Empty polls use configurable background timeout bounds. Non-empty
             // writes keep a fixed max cap so interactive stdin remains responsive.
             let time_ms = request.yield_time_ms.max(MIN_YIELD_TIME_MS);
-            if request.input.is_empty() {
+            if !has_input {
                 time_ms.clamp(MIN_EMPTY_YIELD_TIME_MS, self.max_write_stdin_yield_time_ms)
             } else {
                 time_ms.min(MAX_YIELD_TIME_MS)
@@ -1167,7 +1177,7 @@ impl UnifiedExecProcessManager {
             tool_cwd,
         };
 
-        let should_emit_interaction = !request.input.is_empty() || response.process_id.is_some();
+        let should_emit_interaction = has_input || response.process_id.is_some();
         if should_emit_interaction
             && let Some(WriteStdinInteractionEvent { session, turn }) = request.interaction_event
         {

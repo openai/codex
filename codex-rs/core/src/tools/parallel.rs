@@ -528,20 +528,22 @@ impl ToolCallRuntime {
     }
 
     fn stopped_response(call: &ToolCall, stop: ToolAbort) -> AnyToolResult {
-        let message = match stop {
-            ToolAbort::BeforeDispatch => "aborted before dispatch".to_string(),
+        let output = match stop {
+            ToolAbort::BeforeDispatch => AbortedToolOutput {
+                message: "aborted before dispatch".to_string(),
+            },
             ToolAbort::User(secs)
                 if call.tool_name.is_default_namespace()
                     && call.tool_name.name == "exec_command" =>
             {
-                AbortedToolOutput::exec_command(secs).message
+                AbortedToolOutput::exec_command(secs)
             }
-            ToolAbort::User(secs) => format!("aborted by user after {secs:.1}s"),
+            ToolAbort::User(secs) => AbortedToolOutput::user(secs),
         };
         AnyToolResult {
             call_id: call.call_id.clone(),
             payload: call.payload.clone(),
-            result: Box::new(AbortedToolOutput { message }),
+            result: Box::new(output),
             post_tool_use_payload: None,
         }
     }
