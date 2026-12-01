@@ -58,8 +58,12 @@ codex-exec-server-test-support = { workspace = true }
 codex-plugin = { workspace = true }
 codex-utils-cargo-bin = { workspace = true }
 insta = { workspace = true }
+opentelemetry = { workspace = true }
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 pretty_assertions = { workspace = true }
 rmcp = { workspace = true, default-features = false, features = ["base64", "macros", "schemars", "server"] }
 tempfile = { workspace = true }
+tracing-opentelemetry = { workspace = true }
+tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 wiremock = { workspace = true }
