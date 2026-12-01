@@ -39,7 +39,23 @@ pub fn build_startup_models(
     installation_id: String,
     factory: Arc<dyn ModelCatalogFactory>,
 ) -> StartupModels {
-    let runtime_auth = RuntimeAuthSlot::default();
+    build_startup_models_with_runtime_auth(
+        config,
+        credentials,
+        installation_id,
+        factory,
+        RuntimeAuthSlot::default(),
+    )
+}
+
+/// Share the host's runtime registration with clients that start before the model catalog.
+pub fn build_startup_models_with_runtime_auth(
+    config: &Config,
+    credentials: Arc<AuthManager>,
+    installation_id: String,
+    factory: Arc<dyn ModelCatalogFactory>,
+    runtime_auth: RuntimeAuthSlot,
+) -> StartupModels {
     let runtime = runtime_for_config(
         &runtime_auth,
         config,

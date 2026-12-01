@@ -529,6 +529,11 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
     .await?;
     let channel_capacity = args.channel_capacity.max(1);
     let installation_id = resolve_installation_id(&args.config.codex_home).await?;
+    let runtime_auth_slot = args
+        .config
+        .features
+        .enabled(codex_features::Feature::RuntimeAgentInstances)
+        .then(codex_runtime_agent_instance::RuntimeAuthSlot::default);
     let statsig = args
         .config
         .start_statsig(
@@ -539,6 +544,7 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
             },
             codex_core::statsig::HostIdentity::ServingAccount {
                 auth: Arc::clone(&auth_manager),
+                runtime_auth_slot: runtime_auth_slot.clone(),
                 default_analytics_enabled: true,
             },
         )
@@ -550,11 +556,6 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
 
     let runtime_handle = tokio::spawn(async move {
         let (outgoing_tx, outgoing_rx) = mpsc::channel::<OutgoingEnvelope>(channel_capacity);
-        let runtime_auth_slot = args
-            .config
-            .features
-            .enabled(codex_features::Feature::RuntimeAgentInstances)
-            .then(codex_runtime_agent_instance::RuntimeAuthSlot::default);
         let analytics_events_client = analytics_events_client_from_config(
             Arc::clone(&auth_manager),
             args.config.as_ref(),

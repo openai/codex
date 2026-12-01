@@ -33,14 +33,10 @@ async fn harness_startup_requests_statsig_evaluations() -> Result<()> {
     let binary = cargo_bin("codex")?;
     let server = MockServer::start().await;
     mount_workspace_routing(&server).await;
-    Mock::given(method("POST"))
-        .and(path("/agent/register"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "runtime_agent_instance_id": "fixture-runtime", "agent_host_id": "fixture-host",
-            "actor": {"kind": "chatgpt", "user_id": "fixture-user", "account_id": "fixture-account"},
-        })))
-        .mount(&server)
-        .await;
+    let registration = ResponseTemplate::new(200).set_body_json(json!({
+        "runtime_agent_instance_id": "fixture-runtime", "agent_host_id": "fixture-host",
+        "actor": {"kind": "chatgpt", "user_id": "fixture-user", "account_id": "fixture-account"},
+    }));
     let registry = server.uri();
     Mock::given(method("POST"))
         .and(path("/cloud/environment/fixture/register"))
@@ -146,9 +142,24 @@ async fn harness_startup_requests_statsig_evaluations() -> Result<()> {
             let mut request = Mock::given(method("POST"))
                 .and(header("host", host))
                 .and(path(endpoint));
-            if mode == "app-server-runtime" {
+            let register = Mock::given(method("POST"))
+                .and(path("/agent/register"))
+                .respond_with(registration.clone());
+            let (register, models) = if mode == "app-server-runtime" {
                 request = request.and(header_regex("authorization", "^AgentAssertion "));
-            } else if mode == "tui-daemon" {
+                // Bootstrap and model discovery must share one runtime registration.
+                let models = Mock::given(path("/backend-api/codex/models"))
+                    .and(header_regex("authorization", "^AgentAssertion "))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models": []})))
+                    .expect(1..)
+                    .mount_as_scoped(&server)
+                    .await;
+                (register.expect(1), Some(models))
+            } else {
+                (register, None)
+            };
+            let _registration = register.mount_as_scoped(&server).await;
+            if mode == "tui-daemon" {
                 request = request.and(body_partial_json(json!({"window_type": "tui"})));
             }
             let request = request
@@ -211,6 +222,10 @@ async fn harness_startup_requests_statsig_evaluations() -> Result<()> {
                 "{mode} did not POST {endpoint}\n{}",
                 String::from_utf8_lossy(&output),
             );
+            if let Some(models) = models {
+                tokio::time::timeout(Duration::from_secs(15), models.wait_until_satisfied()).await
+                    .expect("app-server did not request models with runtime auth");
+            }
             drop(child.session);
             let _ = child.exit_rx.await;
             if let Some(daemon) = daemon {

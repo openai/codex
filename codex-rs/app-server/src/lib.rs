@@ -827,6 +827,7 @@ pub async fn run_main_with_transport_options(
             codex_core::statsig::StatsigSurface::AppServer,
             codex_core::statsig::HostIdentity::ServingAccount {
                 auth: Arc::clone(&auth_manager),
+                runtime_auth_slot: runtime_auth_slot.clone(),
                 default_analytics_enabled,
             },
         )

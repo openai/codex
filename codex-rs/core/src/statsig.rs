@@ -14,6 +14,7 @@ use codex_statsig::StatsigIdentity;
 pub use codex_statsig::StatsigRuntime;
 
 use crate::config::Config;
+use crate::runtime_auth::RuntimeAuthSlot;
 
 /// Harness launch surfaces sent to Statsig as targeting values.
 pub enum StatsigSurface {
@@ -30,6 +31,7 @@ pub enum StatsigSurface {
 pub enum HostIdentity {
     ServingAccount {
         auth: Arc<AuthManager>,
+        runtime_auth_slot: Option<RuntimeAuthSlot>,
         default_analytics_enabled: bool,
     },
     LocalAccount,
@@ -64,9 +66,10 @@ impl Config {
         let stable_id = crate::resolve_installation_id(&self.codex_home)
             .await
             .ok()?;
-        let account_identity = |auth: Arc<AuthManager>| {
+        let account_identity = |auth: Arc<AuthManager>, slot: &RuntimeAuthSlot| {
             StatsigIdentity::Account(ProviderAuthContext {
-                runtime_auth: crate::build_runtime_auth_manager(
+                runtime_auth: crate::runtime_auth::runtime_for_config(
+                    slot,
                     self,
                     Arc::clone(&auth),
                     &stable_id,
@@ -78,8 +81,12 @@ impl Config {
         let (identity, default_analytics_enabled) = match identity {
             HostIdentity::ServingAccount {
                 auth,
+                runtime_auth_slot,
                 default_analytics_enabled,
-            } => (account_identity(auth), Some(default_analytics_enabled)),
+            } => (
+                account_identity(auth, &runtime_auth_slot.unwrap_or_default()),
+                Some(default_analytics_enabled),
+            ),
             HostIdentity::LocalAccount => {
                 // Workload identity requires a token exchange, even when the auth modes are filtered.
                 if !is_workload_identity_selected()
@@ -96,7 +103,7 @@ impl Config {
                     && auth.auth_cached().is_some()
                 {
                     (
-                        account_identity(auth),
+                        account_identity(auth, &RuntimeAuthSlot::default()),
                         (!matches!(surface, StatsigSurface::ExecServer)).then_some(true),
                     )
                 } else {
