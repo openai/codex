@@ -24,6 +24,7 @@ use crate::context::ContextualUserFragment;
 use crate::context::GuardianApprovedAction;
 use crate::review_prompts::resolve_review_request;
 use crate::session::spawn_review_thread;
+use crate::state::PendingApproval;
 use crate::tasks::CompactTask;
 use crate::tasks::UserShellCommandMode;
 use crate::tasks::UserShellCommandTask;
@@ -57,8 +58,10 @@ use codex_protocol::protocol::AgentStatus;
 use codex_rmcp_client::ElicitationAction;
 use codex_rmcp_client::ElicitationResponse;
 use futures::StreamExt;
+use futures::future::BoxFuture;
 use futures::stream::Peekable;
 use serde_json::Value;
+use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::Arc;
 use tracing::debug;
@@ -66,6 +69,97 @@ use tracing::info;
 use tracing::warn;
 
 type SubmissionQueue<'a> = Pin<&'a mut Peekable<Receiver<Box<Submission>>>>;
+
+/// Only the front write is polled. It stays here if another decline or Stop
+/// arrives while we are waiting for it to reach history.
+#[derive(Default)]
+struct PendingDeclines {
+    writes: VecDeque<BoxFuture<'static, ()>>,
+}
+
+impl PendingDeclines {
+    fn push(
+        &mut self,
+        mut pending: PendingApproval,
+        decision: ReviewDecision,
+        span: tracing::Span,
+    ) {
+        let publish = async move {
+            pending.resolve_command(&decision).await;
+            pending.reply(decision);
+        };
+        self.writes.push_back(Box::pin(publish.instrument(span)));
+    }
+
+    async fn publish(&mut self) {
+        while let Some(write) = self.writes.front_mut() {
+            write.await;
+            self.writes.pop_front();
+        }
+    }
+
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "claim consecutive declines only while the same turn owns the approval registry"
+    )]
+    async fn publish_with_interrupt(
+        mut self,
+        session: &Arc<Session>,
+        active_turn_id: &str,
+        mut submissions: SubmissionQueue<'_>,
+    ) {
+        loop {
+            // Desktop declines every open prompt before sending Stop. Only claim
+            // consecutive declines for this serving turn. Leave other work queued.
+            let next = tokio::select! {
+                biased;
+                () = self.publish() => return,
+                () = session.services.local_agent_runtime.shutdown.cancelled() => break,
+                sub = submissions.as_mut().peek() => sub,
+            };
+            let Some(sub) = next else { break };
+            match sub.op.as_protocol() {
+                Some(Op::ExecApproval {
+                    id,
+                    turn_id,
+                    decision: decision @ ReviewDecision::Denied { .. },
+                }) => {
+                    let active = session.active_turn.lock().await;
+                    let Some(turn) = active.as_ref().filter(|turn| {
+                        turn.task
+                            .as_ref()
+                            .is_some_and(|task| task.turn_context.sub_id == active_turn_id)
+                    }) else {
+                        break;
+                    };
+                    if let Some(pending) = turn.take_pending_approval(id, turn_id.as_deref()).await
+                    {
+                        self.push(pending, decision.clone(), submission_dispatch_span(sub));
+                    }
+                    drop(active);
+                    submissions.next().await;
+                }
+                Some(Op::Interrupt) => {
+                    if session
+                        .abort_turn_if_active_with_publication(
+                            active_turn_id,
+                            TurnAbortReason::Interrupted,
+                            /*error*/ None,
+                            self.publish(),
+                        )
+                        .instrument(submission_dispatch_span(sub))
+                        .await
+                    {
+                        submissions.next().await;
+                    }
+                    return;
+                }
+                _ => break,
+            }
+        }
+        self.publish().await
+    }
+}
 
 pub async fn interrupt(sess: &Arc<Session>) {
     sess.interrupt_task(sess.active_turn.lock().await).await;
@@ -203,39 +297,13 @@ impl Session {
         let decision = pending.validate(decision);
         if matches!(decision, ReviewDecision::Denied { .. })
             && let Some(active_turn_id) = active_turn_id.as_ref()
-            && let Some(mut submissions) = submissions
+            && let Some(submissions) = submissions
         {
-            let publish = async move {
-                pending.resolve_command(&decision).await;
-                pending.reply(decision);
-            };
-            tokio::pin!(publish);
-            // Only the next Stop can interrupt this publication. Keep all other
-            // submissions queued, including a Stop if its serving turn has finished.
-            let next = tokio::select! {
-                biased;
-                () = &mut publish => return,
-                () = self.services.local_agent_runtime.shutdown.cancelled() => None,
-                sub = submissions.as_mut().peek() => sub,
-            };
-            let Some(stop) = next.filter(|sub| matches!(sub.op.as_protocol(), Some(Op::Interrupt)))
-            else {
-                return publish.await;
-            };
-            let span = submission_dispatch_span(stop);
-            if self
-                .abort_turn_if_active_with_publication(
-                    active_turn_id,
-                    TurnAbortReason::Interrupted,
-                    /*error*/ None,
-                    publish,
-                )
-                .instrument(span)
-                .await
-            {
-                submissions.next().await;
-            }
-            return;
+            let mut declines = PendingDeclines::default();
+            declines.push(pending, decision, tracing::Span::current());
+            return declines
+                .publish_with_interrupt(self, active_turn_id, submissions)
+                .await;
         }
         if decision == ReviewDecision::Abort {
             let turn_id = if pending.kind == ExecApprovalKind::HumanCommand {

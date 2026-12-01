@@ -1,5 +1,6 @@
 //! Exercises interruption and sibling timeouts while a command completion is waiting to reach history.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,6 +45,7 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 use tokio::sync::Notify;
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
 
 const CALL_ID: &str = "gated-command";
 
@@ -72,26 +74,28 @@ impl TurnLifecycleContributor for PauseCommandCompletion {
     }
 }
 
-#[test_case::test_case(ReviewDecision::Abort; "cancel_prompt")]
-#[test_case::test_case(ReviewDecision::denied("declined"); "decline_then_stop")]
+#[test_case::test_case(ReviewDecision::Abort, &[CALL_ID]; "cancel_prompt")]
+#[test_case::test_case(ReviewDecision::denied("declined"), &[CALL_ID]; "decline_then_stop")]
+#[test_case::test_case(ReviewDecision::denied("declined"), &[CALL_ID, "second-prompt"]; "decline_both_then_stop")]
 #[tokio::test]
 async fn interrupt_during_decline_stops_running_sibling_and_preserves_completed_output(
     decision: ReviewDecision,
+    pending_calls: &[&str],
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
     core_test_support::skip_if_target_windows!(Ok(()), "runs a POSIX sleep command");
 
     #[derive(Default)]
     struct SiblingResults {
-        completed: Notify,
+        completed: CancellationToken,
         release_first: Notify,
     }
 
     impl ToolLifecycleContributor for SiblingResults {
         fn on_command_start<'a>(&'a self, input: CommandStartInput<'a>) -> ToolLifecycleFuture<'a> {
             Box::pin(async move {
-                if input.call_id == CALL_ID {
-                    self.completed.notified().await;
+                if matches!(input.call_id, CALL_ID | "second-prompt") {
+                    self.completed.cancelled().await;
                 }
             })
         }
@@ -102,7 +106,7 @@ async fn interrupt_during_decline_stops_running_sibling_and_preserves_completed_
                     "sibling" => self.release_first.notified().await,
                     "finished" => {
                         assert_eq!(input.outcome, ToolCallOutcome::Completed { success: true });
-                        self.completed.notify_one();
+                        self.completed.cancel();
                     }
                     _ => {}
                 }
@@ -133,22 +137,27 @@ decision = "prompt"
         .with_config(|config| config.approvals_reviewer = ApprovalsReviewer::User)
         .build_with_auto_env(&server)
         .await?;
+    let mut calls = vec![
+        responses::ev_response_created("parallel"),
+        responses::ev_exec_command_call_with_args(
+            "sibling",
+            &json!({"cmd": "sleep 120", "timeout_ms": 120_000}),
+        ),
+        responses::ev_exec_command_call_with_args(
+            "finished",
+            &json!({"cmd": "echo sibling-output", "login": false}),
+        ),
+    ];
+    calls.extend(
+        pending_calls.iter().map(|id| {
+            responses::ev_exec_command_call_with_args(id, &json!({"cmd": "echo pending"}))
+        }),
+    );
+    calls.push(responses::ev_completed("parallel"));
     let requests = responses::mount_sse_sequence(
         &server,
         vec![
-            responses::sse(vec![
-                responses::ev_response_created("parallel"),
-                responses::ev_exec_command_call_with_args(
-                    "sibling",
-                    &json!({"cmd": "sleep 120", "timeout_ms": 120_000}),
-                ),
-                responses::ev_exec_command_call_with_args(
-                    "finished",
-                    &json!({"cmd": "echo sibling-output", "login": false}),
-                ),
-                responses::ev_exec_command_call_with_args(CALL_ID, &json!({"cmd": "echo pending"})),
-                responses::ev_completed("parallel"),
-            ]),
+            responses::sse(calls),
             responses::sse(vec![responses::ev_completed("follow-up")]),
         ],
     )
@@ -169,32 +178,38 @@ decision = "prompt"
         )
         .await?;
     let mut started = false;
-    let mut prompt = None;
-    while !started || prompt.is_none() {
+    let mut prompts = HashMap::new();
+    while !started || prompts.len() < pending_calls.len() {
         match test.codex.next_event().await?.msg {
             EventMsg::ExecCommandBegin(event) if event.call_id == "sibling" => {
                 assert!(event.process_id.is_some());
                 started = true;
             }
-            EventMsg::ExecApprovalRequest(event) if event.call_id == CALL_ID => {
-                prompt = Some(event)
+            EventMsg::ExecApprovalRequest(event)
+                if pending_calls.contains(&event.call_id.as_str()) =>
+            {
+                prompts.insert(event.call_id.clone(), event);
             }
             _ => {}
         }
     }
-    let prompt = prompt.context("pending command approval")?;
-    let stop_after_decline = matches!(decision, ReviewDecision::Denied { .. });
-    test.codex
-        .submit(Op::ExecApproval {
-            id: prompt.effective_approval_id(),
-            turn_id: Some(prompt.turn_id.clone()),
-            decision,
-        })
-        .await?;
-
+    // Desktop declines every open prompt before sending Stop.
+    for id in pending_calls {
+        let prompt = &prompts[*id];
+        test.codex
+            .submit(Op::ExecApproval {
+                id: prompt.effective_approval_id(),
+                turn_id: Some(prompt.turn_id.clone()),
+                decision: decision.clone(),
+            })
+            .await?;
+    }
     gate.entered.notified().await;
-    if stop_after_decline {
-        assert_eq!(test.codex.current_turn_id().await, Some(prompt.turn_id));
+    if matches!(decision, ReviewDecision::Denied { .. }) {
+        assert_eq!(
+            test.codex.current_turn_id().await,
+            Some(prompts[CALL_ID].turn_id.clone())
+        );
         test.codex.submit(Op::Interrupt).await?;
     }
     // The sibling should stop even while history is waiting to record the decline.
@@ -210,12 +225,14 @@ decision = "prompt"
     tokio::time::resume();
     results.release_first.notify_one();
     gate.release.notify_one();
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::ItemCompleted(completed)
-            if matches!(&completed.item, TurnItem::CommandExecution(command)
-                if command.id == CALL_ID && command.status == CommandExecutionStatus::Declined))
-    })
-    .await;
+    for id in pending_calls {
+        wait_for_event(&test.codex, |event| {
+            matches!(event, EventMsg::ItemCompleted(completed)
+                if matches!(&completed.item, TurnItem::CommandExecution(command)
+                    if command.id == *id && command.status == CommandExecutionStatus::Declined))
+        })
+        .await;
+    }
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnAborted(_))
     })

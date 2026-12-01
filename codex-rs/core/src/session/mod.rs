@@ -4138,11 +4138,9 @@ impl Session {
         // A live Cancel interrupts the turn servicing the prompt, which can differ from its origin.
         let turn_id = turn.task.as_ref().map(|task| &task.turn_context.sub_id);
         let pending = turn
-            .turn_state
-            .lock()
-            .await
-            .remove_pending_approval(approval_id, expected_turn_id)?;
-        (!pending.sender.is_closed()).then(|| (pending, turn_id.cloned()))
+            .take_pending_approval(approval_id, expected_turn_id)
+            .await?;
+        Some((pending, turn_id.cloned()))
     }
 
     pub async fn notify_approval(&self, approval_id: &str, decision: ReviewDecision) {

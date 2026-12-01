@@ -82,6 +82,20 @@ impl Default for ActiveTurn {
     }
 }
 
+impl ActiveTurn {
+    pub(crate) async fn take_pending_approval(
+        &self,
+        approval_id: &str,
+        expected_turn_id: Option<&str>,
+    ) -> Option<PendingApproval> {
+        self.turn_state
+            .lock()
+            .await
+            .remove_pending_approval(approval_id, expected_turn_id)
+            .filter(|pending| !pending.sender.is_closed())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TaskKind {
     Regular,
@@ -238,7 +252,7 @@ impl TurnState {
             .map(|entry| entry.approval)
     }
 
-    pub(crate) fn remove_pending_approval(
+    fn remove_pending_approval(
         &mut self,
         key: &str,
         expected_turn_id: Option<&str>,
