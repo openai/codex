@@ -416,6 +416,11 @@ pub struct StepPreparationInput<'a> {
 
 /// Extension contribution that exposes native tools owned by a feature.
 pub trait ToolContributor: Send + Sync {
+    /// Identifies the concrete contributor in traces, without any per-instance data.
+    fn trace_name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
     /// Prepares step state once, before tools are built and without rendering.
     /// Never publish partial state; discovery failures may report warnings.
     fn prepare_for_step<'a>(&'a self, _input: StepPreparationInput<'a>) -> ExtensionFuture<'a, ()> {
