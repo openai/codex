@@ -50,6 +50,8 @@ codex-websocket-client = { workspace = true }
 dirs = { workspace = true }
 futures = { workspace = true }
 http = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
 notify = { workspace = true }
 opentelemetry = { workspace = true }
 prost = "0.14.3"
@@ -95,6 +97,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+h2 = "0.4.19"
 anyhow = { workspace = true }
 codex-exec-server-test-support = { workspace = true }
 codex-test-binary-support = { workspace = true }

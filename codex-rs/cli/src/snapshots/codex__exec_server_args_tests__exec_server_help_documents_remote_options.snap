@@ -61,7 +61,7 @@ Options:
 
       --listen <URL>
           Transport endpoint URL. Supported values: `ws://IP:PORT` (default),
-          `stdio`, `stdio://`
+          `stdio`, `stdio://`, `stdio-mux`
 
       --ws-auth <MODE>
           Authentication mode for incoming WebSocket connections

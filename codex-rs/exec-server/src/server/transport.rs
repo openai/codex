@@ -57,7 +57,13 @@ pub const DEFAULT_LISTEN_URL: &str = "ws://127.0.0.1:0";
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub(crate) enum ExecServerListenTransport {
     WebSocket(SocketAddr),
-    Stdio,
+    Stdio(StdioMode),
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub(crate) enum StdioMode {
+    Plain,
+    Multiplexed,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -71,7 +77,7 @@ impl std::fmt::Display for ExecServerListenUrlParseError {
         match self {
             ExecServerListenUrlParseError::UnsupportedListenUrl(listen_url) => write!(
                 f,
-                "unsupported --listen URL `{listen_url}`; expected `ws://IP:PORT` or `stdio`"
+                "unsupported --listen URL `{listen_url}`; expected `ws://IP:PORT`, `stdio`, or `stdio-mux`"
             ),
             ExecServerListenUrlParseError::InvalidWebSocketListenUrl(listen_url) => write!(
                 f,
@@ -86,8 +92,11 @@ impl std::error::Error for ExecServerListenUrlParseError {}
 pub(crate) fn parse_listen_url(
     listen_url: &str,
 ) -> Result<ExecServerListenTransport, ExecServerListenUrlParseError> {
+    if listen_url == "stdio-mux" {
+        return Ok(ExecServerListenTransport::Stdio(StdioMode::Multiplexed));
+    }
     if matches!(listen_url, "stdio" | "stdio://") {
-        return Ok(ExecServerListenTransport::Stdio);
+        return Ok(ExecServerListenTransport::Stdio(StdioMode::Plain));
     }
 
     if let Some(socket_addr) = listen_url.strip_prefix("ws://") {
@@ -124,7 +133,7 @@ pub(crate) async fn run_transport(
             )
             .await
         }
-        ExecServerListenTransport::Stdio => {
+        ExecServerListenTransport::Stdio(mode) => {
             if websocket_auth.config.is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -132,62 +141,38 @@ pub(crate) async fn run_transport(
                 )
                 .into());
             }
-            run_stdio_connection(
+            let processor = ConnectionProcessor::new_with_telemetry(
                 runtime_paths,
                 telemetry,
                 http_client_factory,
                 request_dispatch_mode,
-            )
-            .await
+            );
+            run_stdio(io::stdin(), io::stdout(), mode, processor).await?;
+            Ok(())
         }
     }
 }
 
-async fn run_stdio_connection(
-    runtime_paths: ExecServerRuntimeOptions,
-    telemetry: ExecServerTelemetry,
-    http_client_factory: HttpClientFactory,
-    request_dispatch_mode: RequestDispatchMode,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    run_stdio_connection_with_io(
-        io::stdin(),
-        io::stdout(),
-        runtime_paths,
-        telemetry,
-        http_client_factory,
-        request_dispatch_mode,
-    )
-    .await
-}
-
-async fn run_stdio_connection_with_io<R, W>(
-    reader: R,
-    writer: W,
-    runtime_paths: ExecServerRuntimeOptions,
-    telemetry: ExecServerTelemetry,
-    http_client_factory: HttpClientFactory,
-    request_dispatch_mode: RequestDispatchMode,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
-where
-    R: AsyncRead + Unpin + Send + 'static,
-    W: AsyncWrite + Unpin + Send + 'static,
-{
-    let processor = ConnectionProcessor::new_with_telemetry(
-        runtime_paths,
-        telemetry,
-        http_client_factory,
-        request_dispatch_mode,
-    );
-    tracing::info!("codex-exec-server listening on stdio");
-    processor
-        .run_connection(
-            JsonRpcConnection::from_stdio(reader, writer, "exec-server stdio".to_string()),
-            ConnectionTransport::Stdio,
-        )
-        .await;
-    // Stdio serves exactly one connection, so detached sessions cannot be resumed.
+pub(super) async fn run_stdio(
+    reader: impl AsyncRead + Unpin + Send + 'static,
+    writer: impl AsyncWrite + Unpin + Send + 'static,
+    mode: StdioMode,
+    processor: ConnectionProcessor,
+) -> Result<(), hyper::Error> {
+    info!("codex-exec-server listening on stdio");
+    let result = match mode {
+        StdioMode::Plain => {
+            let connection =
+                JsonRpcConnection::from_stdio(reader, writer, "exec-server stdio".into());
+            processor
+                .run_connection(connection, ConnectionTransport::Stdio)
+                .await;
+            Ok(())
+        }
+        StdioMode::Multiplexed => super::stdio_mux::run(reader, writer, &processor).await,
+    };
     processor.shutdown().await;
-    Ok(())
+    result
 }
 
 async fn run_websocket_listener(

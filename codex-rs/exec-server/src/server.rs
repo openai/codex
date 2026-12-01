@@ -7,6 +7,7 @@ mod registry;
 mod release_version;
 mod request_dispatcher;
 mod session_registry;
+mod stdio_mux;
 mod transport;
 
 #[cfg(all(test, unix))]
