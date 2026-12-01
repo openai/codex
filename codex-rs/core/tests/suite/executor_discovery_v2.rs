@@ -2,6 +2,7 @@
 
 use anyhow::Context;
 use anyhow::Result;
+use codex_core::StartThreadOptions;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
 use codex_core::windows_sandbox::WindowsSandboxLevelExt;
@@ -17,6 +18,7 @@ use codex_exec_server::DiscoverV2CapabilitiesResponse;
 use codex_exec_server::ExecutorCapabilityDiscoveryV2Snapshot;
 use codex_exec_server::HttpRequestBodyDeltaNotification;
 use codex_exec_server::HttpRequestParams;
+use codex_extension_api::ExtensionDataInit;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::McpServerContribution;
@@ -32,6 +34,8 @@ use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
 use codex_mcp::McpResourceClient;
 use codex_mcp_extension::PluginProviders;
 use codex_mcp_extension::install_plugin_providers;
+use codex_protocol::capabilities::CapabilityRootLocation;
+use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
@@ -54,6 +58,7 @@ use core_test_support::context_snapshot;
 use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
+use core_test_support::test_codex::TestEnv;
 use core_test_support::test_codex::environment_config_for_selection;
 use core_test_support::test_codex::test_codex;
 use futures::SinkExt;
@@ -177,6 +182,16 @@ impl codex_extension_api::ToolContributor for DiscoveryRecorder {
     }
 }
 
+const EXECUTOR_MCP_CONFIG: &str = r#"
+[mcp_servers.executor_only]
+url = "http://127.0.0.1:1/executor"
+enabled = false
+
+[mcp_servers.host]
+url = "http://127.0.0.1:1/override"
+enabled = false
+"#;
+
 pub(super) struct Executor {
     pub(super) url: String,
     pub(super) inventory: Arc<Mutex<Option<Value>>>,
@@ -211,13 +226,20 @@ impl Executor {
     }
 
     pub(super) async fn start(supports_v2: bool, failure: DiscoveryFailure) -> Result<Self> {
-        Self::start_with_version(supports_v2, failure, "0.164.0").await
+        Self::start_with_version(
+            supports_v2,
+            failure,
+            "0.164.0",
+            /*hold_read_pair*/ None,
+        )
+        .await
     }
 
     async fn start_with_version(
         supports_v2: bool,
         failure: DiscoveryFailure,
         version: &'static str,
+        hold_read_pair: Option<Arc<AtomicBool>>,
     ) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("ws://{}", listener.local_addr()?);
@@ -238,8 +260,10 @@ impl Executor {
                 let inventory = Arc::clone(&served_inventory);
                 let discovery_attempts = Arc::clone(&discovery_attempts);
                 let http = Arc::clone(&http);
+                let hold_read_pair = hold_read_pair.clone();
                 connections.spawn(async move {
                     let mut socket = accept_async(stream).await?;
+                    let mut pending_reply = None;
                     while let Some(Ok(message)) = socket.next().await {
                         let request: Value = match message {
                             Message::Text(text) => serde_json::from_str(&text)?,
@@ -270,12 +294,19 @@ impl Executor {
                             Some("initialize") => Some(json!({"sessionId":"acquisition-only", "environmentInfo": {
                                 "shell":{"name":"bash","path":"/bin/bash"},
                                 "executorVersion":version,
-                                "capabilities":{"sandboxedFileStreaming":true,"capabilityDiscoverySandbox":true,"capabilityDiscoveryV2":supports_v2}
+                                "capabilities":{"sandboxedFileStreaming":true,"capabilityDiscoverySandbox":true,"capabilityDiscoveryV2":supports_v2,"environmentConfigRead":hold_read_pair.is_some()}
                             }})),
                             Some("environment/info") => Some(json!({
                                 "shell":{"name":"bash","path":"/bin/bash"},
                                 "executorVersion":version,
-                                "capabilities":{"sandboxedFileStreaming":true,"capabilityDiscoverySandbox":true,"capabilityDiscoveryV2":supports_v2}
+                                "capabilities":{"sandboxedFileStreaming":true,"capabilityDiscoverySandbox":true,"capabilityDiscoveryV2":supports_v2,"environmentConfigRead":hold_read_pair.is_some()}
+                            })),
+                            Some("environmentConfig/read") if hold_read_pair.is_some() => Some(json!({
+                                "codexHomeDir":"file:///codex-home",
+                                "config":{"cloudInsertionIndex":0,"layers":[{"source":"fixture","baseDir":"file:///",
+                                    "toml":EXECUTOR_MCP_CONFIG}]},
+                                "requirements":{"cloudInsertionIndex":0,"layers":[{"source":"fixture","baseDir":"file:///",
+                                    "toml":"[mcp_servers.unrelated.identity]\nurl='http://127.0.0.1:1/unrelated'"}]}
                             })),
                             Some("capabilityRoots/discoverV1") => Some(json!({
                                 "roots": request["params"]["roots"].as_array().context("V1 roots")?
@@ -337,7 +368,20 @@ impl Executor {
                             Some(result) => json!({"id":request["id"],"result":result}),
                             None => json!({"id":request["id"],"error":{"code":-32004,"message":"fixture discovery failure"}}),
                         };
-                        if socket.send(Message::Text(response.to_string().into())).await.is_err() { break; }
+                        let reply = Message::Text(response.to_string().into());
+                        // Hold the first reply until the other RPC reaches this connection.
+                        if let Some(armed) = &hold_read_pair
+                            && armed.load(Ordering::SeqCst)
+                            && matches!(request["method"].as_str(), Some("capabilities/discoverV2" | "capabilityRoots/discoverV1" | "environmentConfig/read"))
+                        {
+                            let Some(first) = pending_reply.take() else {
+                                pending_reply = Some(reply);
+                                continue;
+                            };
+                            socket.send(first).await?;
+                            armed.store(false, Ordering::SeqCst);
+                        }
+                        if socket.send(reply).await.is_err() { break; }
                     }
                     anyhow::Ok(())
                 });
@@ -352,6 +396,129 @@ impl Executor {
             _task: AbortOnDropHandle::new(task),
         })
     }
+}
+
+#[test_case::test_case("capabilityRoots/discoverV1"; "V1")]
+#[test_case::test_case("capabilities/discoverV2"; "V2")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn executor_config_read_overlaps_discovery(discovery_method: &'static str) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let hold_read_pair = Arc::new(AtomicBool::new(false));
+    let executor = Executor::start_with_version(
+        /*supports_v2*/ true,
+        DiscoveryFailure::None,
+        "0.164.0",
+        Some(hold_read_pair.clone()),
+    )
+    .await?;
+    let model = responses::start_mock_server().await;
+    // This test needs a controlled remote executor regardless of the test runner's platform.
+    let environment = TestEnv::local_with_exec_server_url(Some(executor.url.clone())).await?;
+    let fixture = test_codex()
+        .with_config(move |config| {
+            config
+                .mcp_servers
+                .set(
+                    serde_json::from_value(json!({
+                        "host": {"url": "http://127.0.0.1:1/host", "enabled": false}
+                    }))
+                    .expect("host server config"),
+                )
+                .expect("set host server");
+            config
+                .features
+                .enable(Feature::ExecutorCapabilityDiscovery)
+                .expect("enable V1");
+            config
+                .features
+                .set_enabled(
+                    Feature::ExecutorCapabilityDiscoveryV2,
+                    discovery_method == "capabilities/discoverV2",
+                )
+                .expect("set discovery version");
+        })
+        .build_with_environment(&model, environment)
+        .await?;
+    let selection = fixture.executor_environment().selection().clone();
+    let mut extension_init = ExtensionDataInit::new();
+    extension_init.insert(vec![SelectedCapabilityRoot {
+        id: "overlap-root".to_string(),
+        location: CapabilityRootLocation::Environment {
+            environment_id: selection.environment_id.clone(),
+            path: selection.cwd.clone(),
+        },
+    }]);
+    let thread = fixture
+        .thread_manager
+        .start_thread(StartThreadOptions {
+            environments: Some(vec![selection.clone().into_request()]),
+            thread_extension_init: extension_init,
+            ..StartThreadOptions::new(fixture.config.clone())
+        })
+        .await?
+        .thread;
+    // Mark the runtime dirty; for V2 this also evicts the inventory prewarmed at startup.
+    thread.invalidate_executor_discovery();
+    let response = responses::mount_sse_once(
+        &model,
+        responses::sse(vec![responses::ev_completed("overlap-turn")]),
+    )
+    .await;
+    executor.requests.lock().await.clear();
+    hold_read_pair.store(true, Ordering::SeqCst);
+    let (config, _) = tokio::time::timeout(Duration::from_secs(5), async {
+        thread
+            .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+                text: "Say hello".into(),
+                text_elements: Vec::new(),
+            }]))
+            .await?;
+        core_test_support::wait_for_event(&thread, |event| {
+            matches!(event, EventMsg::TurnComplete(_))
+        })
+        .await;
+        thread
+            .mcp_server_status_snapshot(
+                "host",
+                /*environment_id*/ None,
+                codex_mcp::McpSnapshotDetail::ToolsAndAuthOnly,
+                /*expected_registration*/ None,
+            )
+            .await
+    })
+    .await
+    .context("both executor reads must be in flight before either completes")??;
+    response.single_request();
+    {
+        let mut reads = Vec::new();
+        let requests = executor.requests.lock().await;
+        for request in requests.iter() {
+            let Some(method) = request["method"].as_str() else {
+                continue;
+            };
+            let path = match method {
+                "capabilityRoots/discoverV1" => &request["params"]["roots"][0]["path"],
+                "capabilities/discoverV2" | "environmentConfig/read" => &request["params"]["cwd"],
+                _ => continue,
+            };
+            assert_eq!(path, &json!(selection.cwd));
+            reads.push(method);
+        }
+        reads.sort();
+        assert_eq!(reads, [discovery_method, "environmentConfig/read"]);
+    }
+    let servers = codex_mcp::configured_mcp_servers(&config);
+    assert!(matches!(
+        servers["executor_only"].disabled_reason,
+        Some(codex_config::McpServerDisabledReason::Requirements { .. })
+    ));
+    let host_url = match &servers["host"].transport {
+        codex_config::McpServerTransportConfig::StreamableHttp { url, .. } => url,
+        _ => anyhow::bail!("host server must remain HTTP"),
+    };
+    assert_eq!(host_url, "http://127.0.0.1:1/host");
+    thread.shutdown_and_wait().await?;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1233,8 +1400,13 @@ async fn v2_old_executor_retains_v1_selected_roots() -> Result<()> {
 
 pub(super) async fn check_acquisition(enabled: bool, version: &'static str) -> Result<()> {
     skip_if_no_network!(Ok(()));
-    let executor =
-        Executor::start_with_version(/*supports_v2*/ true, DiscoveryFailure::None, version).await?;
+    let executor = Executor::start_with_version(
+        /*supports_v2*/ true,
+        DiscoveryFailure::None,
+        version,
+        /*hold_read_pair*/ None,
+    )
+    .await?;
     let acquires_v2 = enabled && version == "0.164.0";
     if acquires_v2 {
         *executor.inventory.lock().await = Some(json!({"plugins":[],"skills":[],"warnings":[]}));

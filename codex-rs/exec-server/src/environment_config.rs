@@ -95,29 +95,27 @@ fn include_startup_preference(
 }
 
 impl Environment {
-    /// Reads executor-owned HTTP MCP servers from the selected project's current config.
+    /// Reads executor-owned HTTP MCP servers, allowing the full timeout after `timeout_start`.
     pub async fn discover_http_mcp_servers(
         &self,
         cwd: PathUri,
+        timeout_start: impl Future<Output = ()>,
     ) -> Result<Vec<(String, McpServerConfig)>, ExecServerError> {
-        let (response, http_header_env_vars) =
-            tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                let capabilities = self.info().await?.capabilities;
-                if !capabilities.environment_config_read {
-                    return Ok((None, false));
-                }
-                self.read_environment_config(EnvironmentConfigReadParams {
-                    cwd,
-                    config_paths: vec![vec!["mcp_servers".to_string()]],
-                    requirements_paths: vec![vec!["mcp_servers".to_string()]],
-                })
-                .await
-                .map(|response| (Some(response), capabilities.http_header_env_vars))
+        let request = async {
+            let capabilities = self.info().await?.capabilities;
+            if !capabilities.environment_config_read {
+                return Ok((None, false));
+            }
+            self.read_environment_config(EnvironmentConfigReadParams {
+                cwd,
+                config_paths: vec![vec!["mcp_servers".to_string()]],
+                requirements_paths: vec![vec!["mcp_servers".to_string()]],
             })
             .await
-            .map_err(|_| {
-                ExecServerError::Protocol("executor MCP discovery timed out".to_string())
-            })??;
+            .map(|response| (Some(response), capabilities.http_header_env_vars))
+        };
+        let (response, http_header_env_vars) =
+            mcp_discovery_with_timeout(request, timeout_start).await?;
         let Some(response) = response else {
             return Ok(Vec::new());
         };
@@ -171,6 +169,21 @@ impl Environment {
                 (name, server)
             })
             .collect())
+    }
+}
+
+async fn mcp_discovery_with_timeout<T>(
+    request: impl Future<Output = Result<T, ExecServerError>>,
+    timeout_start: impl Future<Output = ()>,
+) -> Result<T, ExecServerError> {
+    let deadline = async {
+        timeout_start.await;
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    };
+    tokio::select! {
+        biased;
+        result = request => result,
+        () = deadline => Err(ExecServerError::Protocol("executor MCP discovery timed out".to_string())),
     }
 }
 

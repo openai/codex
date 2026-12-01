@@ -1,5 +1,8 @@
 use super::*;
 use pretty_assertions::assert_eq;
+use std::time::Duration;
+use tokio::time::Instant;
+use tokio::time::sleep;
 
 /// Legacy file and MDM values must still win after a CLI preference is projected.
 #[test]
@@ -49,4 +52,30 @@ fn startup_preference_stays_below_both_managed_layers() -> anyhow::Result<()> {
         assert_eq!(projected.config.cloud_insertion_index, 0);
     }
     Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn config_queued_behind_discovery_keeps_its_original_timeout() {
+    // The executor handles discovery first, then finishes the pending config request.
+    let queued_config = async {
+        sleep(Duration::from_secs(14)).await;
+        Ok(())
+    };
+    let discovery = sleep(Duration::from_secs(12));
+    mcp_discovery_with_timeout(queued_config, discovery)
+        .await
+        .expect("a 2-second config read after discovery should finish");
+
+    let start = Instant::now();
+    let hung_config = std::future::pending::<Result<(), crate::ExecServerError>>();
+    let discovery = sleep(Duration::from_secs(12));
+    let error = mcp_discovery_with_timeout(hung_config, discovery)
+        .await
+        .expect_err("a stalled config read must time out");
+    assert!(
+        error
+            .to_string()
+            .contains("executor MCP discovery timed out")
+    );
+    assert_eq!(start.elapsed(), Duration::from_secs(22));
 }

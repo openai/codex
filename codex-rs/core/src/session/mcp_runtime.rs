@@ -123,7 +123,7 @@ impl Session {
         };
         self.publish_mcp_runtime(
             &desired,
-            mcp_projection,
+            std::future::ready(mcp_projection).boxed(),
             /*ready_selected_capability_roots*/ &[],
             Some(self.mcp_elicitation_reviewer()),
         )
@@ -141,53 +141,73 @@ impl Session {
         &'a self,
         config: &'a Config,
         environments: &'a TurnEnvironmentSnapshot,
-        mut projection: McpRuntimeProjection,
+        projection_future: BoxFuture<'a, McpRuntimeProjection>,
     ) -> BoxFuture<'a, McpRuntimeProjection> {
+        if self.isolation == codex_extension_api::SessionIsolation::Isolated
+            || self
+                .services
+                .mcp_thread_init
+                .get::<crate::mcp::McpServersDisabled>()
+                .is_some()
+            || !environments
+                .turn_environments()
+                .any(|selected| selected.environment().is_remote())
+        {
+            return projection_future;
+        }
+
         Box::pin(async move {
-            if self.isolation == codex_extension_api::SessionIsolation::Isolated
-                || self
-                    .services
-                    .mcp_thread_init
-                    .get::<crate::mcp::McpServersDisabled>()
-                    .is_some()
-            {
-                return projection;
-            }
-
-            let mut catalog = None;
-            for selected in environments.turn_environments() {
-                let environment = selected.environment();
-                if !environment.is_remote() {
-                    continue;
-                }
-
-                let environment_id = &selected.selection.environment_id;
-                let discovery = environment
-                    .discover_http_mcp_servers(selected.cwd().clone())
-                    .await;
-                let outcome = if discovery.is_ok() {
-                    "success"
-                } else {
-                    "error"
-                };
-                // Count completed discovery attempts, including refreshes, before host policy
-                // or MCP startup determines whether the server's tools become available.
-                self.services.session_telemetry.counter(
-                    "codex.mcp.executor_discovery",
-                    /*inc*/ 1,
-                    &[("outcome", outcome)],
-                );
-                let servers = match discovery {
-                    Ok(servers) => servers,
-                    Err(error) => {
-                        tracing::warn!(
-                            environment_id,
-                            %error,
-                            "failed to discover executor-local MCP servers"
-                        );
+            // A serial executor can queue config behind root discovery. Each read keeps its
+            // full timeout after host projection, which also establishes catalog precedence.
+            let projection_done = tokio::sync::Notify::new();
+            let timeout_start_future = projection_done.notified().shared();
+            let host_projection_future =
+                projection_future.inspect(|_| projection_done.notify_one());
+            let executor_servers_future = async {
+                let mut discovered = Vec::new();
+                for selected in environments.turn_environments() {
+                    let environment = selected.environment();
+                    if !environment.is_remote() {
                         continue;
                     }
-                };
+                    let environment_id = &selected.selection.environment_id;
+                    let discovery = environment
+                        .discover_http_mcp_servers(
+                            selected.cwd().clone(),
+                            timeout_start_future.clone(),
+                        )
+                        .await;
+                    let outcome = if discovery.is_ok() {
+                        "success"
+                    } else {
+                        "error"
+                    };
+                    // Count completed discovery attempts, including refreshes, before host policy
+                    // or MCP startup determines whether the server's tools become available.
+                    self.services.session_telemetry.counter(
+                        "codex.mcp.executor_discovery",
+                        /*inc*/ 1,
+                        &[("outcome", outcome)],
+                    );
+                    let servers = match discovery {
+                        Ok(servers) => servers,
+                        Err(error) => {
+                            tracing::warn!(
+                                environment_id,
+                                %error,
+                                "failed to discover executor-local MCP servers"
+                            );
+                            continue;
+                        }
+                    };
+                    discovered.push((environment_id, servers));
+                }
+                discovered
+            };
+            let (mut projection, discovered) =
+                tokio::join!(host_projection_future, executor_servers_future);
+            let mut catalog = None;
+            for (environment_id, servers) in discovered {
                 for (name, mut server) in servers {
                     let outcome = if server.enabled {
                         "found"
@@ -261,7 +281,7 @@ impl Session {
     pub(super) async fn publish_mcp_runtime(
         &self,
         desired: &McpDesiredState,
-        mcp_projection: McpRuntimeProjection,
+        projection_future: BoxFuture<'_, McpRuntimeProjection>,
         ready_selected_capability_roots: &[SelectedCapabilityRoot],
         elicitation_reviewer: Option<ElicitationReviewerHandle>,
     ) {
@@ -269,7 +289,7 @@ impl Session {
             .project_selected_environment_mcp_servers(
                 &desired.config,
                 &desired.environments,
-                mcp_projection,
+                projection_future,
             )
             .await;
         let selected_plugins = mcp_projection.selected_plugins.clone();
