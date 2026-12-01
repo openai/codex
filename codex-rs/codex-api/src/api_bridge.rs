@@ -7,6 +7,7 @@ use crate::rate_limits::parse_rate_limit_reached_type;
 use base64::Engine;
 use chrono::DateTime;
 use chrono::Utc;
+use codex_http_client::CodexHeaderMap;
 use codex_protocol::auth::PlanType;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
@@ -16,7 +17,6 @@ use codex_protocol::error::RetryLimitReachedError;
 use codex_protocol::error::UnexpectedResponseError;
 use codex_protocol::error::UsageLimitReachedError;
 use codex_protocol::protocol::MisalignmentErrorDetails;
-use http::HeaderMap;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -139,6 +139,7 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
                 body,
                 ..
             } => {
+                let response_headers = headers.as_ref().map(CodexHeaderMap::from_http);
                 let body_text = body.unwrap_or_default();
                 let parsed_body = serde_json::from_str::<Value>(&body_text).ok();
                 let provider_error = parsed_body.as_ref().and_then(|body| body.get("error"));
@@ -229,15 +230,13 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
                 } else if status == http::StatusCode::TOO_MANY_REQUESTS {
                     if let Ok(err) = serde_json::from_str::<UsageErrorResponse>(&body_text) {
                         if err.error.error_type.as_deref() == Some("usage_limit_reached") {
-                            let limit_id = extract_header(headers.as_ref(), ACTIVE_LIMIT_HEADER);
+                            let limit_id = response_headers.and_then(CodexHeaderMap::active_limit);
                             let promo_message = headers.as_ref().and_then(parse_promo_message);
                             let rate_limit_reached_type =
                                 headers.as_ref().and_then(parse_rate_limit_reached_type);
                             let rate_limits = headers
                                 .as_ref()
-                                .and_then(|map| {
-                                    parse_rate_limit_for_limit(map, limit_id.as_deref())
-                                })
+                                .and_then(|map| parse_rate_limit_for_limit(map, limit_id))
                                 .map(|mut snapshot| {
                                     snapshot.rate_limit_reached_type = rate_limit_reached_type;
                                     snapshot
@@ -277,7 +276,11 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
 
                     CodexErr::RetryLimit(RetryLimitReachedError {
                         status,
-                        request_id: extract_request_tracking_id(headers.as_ref()),
+                        request_id: response_headers
+                            .and_then(|headers| {
+                                headers.preferred_request_id().or_else(|| headers.cf_ray())
+                            })
+                            .map(str::to_owned),
                     })
                 } else {
                     let response = UnexpectedResponseError {
@@ -285,13 +288,16 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
                         user_message: api_error_user_message(status, &body_text),
                         body: body_text,
                         url,
-                        cf_ray: extract_header(headers.as_ref(), CF_RAY_HEADER),
-                        request_id: extract_request_id(headers.as_ref()),
-                        identity_authorization_error: extract_header(
-                            headers.as_ref(),
-                            X_OPENAI_AUTHORIZATION_ERROR_HEADER,
-                        ),
-                        identity_error_code: extract_x_error_json_code(headers.as_ref()),
+                        cf_ray: response_headers
+                            .and_then(CodexHeaderMap::cf_ray)
+                            .map(str::to_owned),
+                        request_id: response_headers
+                            .and_then(CodexHeaderMap::preferred_request_id)
+                            .map(str::to_owned),
+                        identity_authorization_error: response_headers
+                            .and_then(CodexHeaderMap::authorization_error)
+                            .map(str::to_owned),
+                        identity_error_code: response_headers.and_then(extract_x_error_json_code),
                     };
                     let body_code = parsed_body.as_ref().and_then(|body| {
                         ["/detail/code", "/error/code"]
@@ -332,12 +338,6 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
     }
 }
 
-const ACTIVE_LIMIT_HEADER: &str = "x-codex-active-limit";
-const REQUEST_ID_HEADER: &str = "x-request-id";
-const OAI_REQUEST_ID_HEADER: &str = "x-oai-request-id";
-const CF_RAY_HEADER: &str = "cf-ray";
-const X_OPENAI_AUTHORIZATION_ERROR_HEADER: &str = "x-openai-authorization-error";
-const X_ERROR_JSON_HEADER: &str = "x-error-json";
 const INVALID_PROMPT_ERROR_CODE: &str = "invalid_prompt";
 const INVALID_PROMPT_FALLBACK_MESSAGE: &str = "Invalid request.";
 const CYBER_POLICY_ERROR_CODE: &str = "cyber_policy";
@@ -355,10 +355,6 @@ const CLOUDFLARE_BLOCKED_MESSAGE: &str =
 #[path = "api_bridge_tests.rs"]
 mod tests;
 
-fn extract_request_tracking_id(headers: Option<&HeaderMap>) -> Option<String> {
-    extract_request_id(headers).or_else(|| extract_header(headers, CF_RAY_HEADER))
-}
-
 fn api_error_user_message(status: http::StatusCode, body: &str) -> Option<String> {
     if status == http::StatusCode::FORBIDDEN
         && body.contains("Cloudflare")
@@ -370,21 +366,8 @@ fn api_error_user_message(status: http::StatusCode, body: &str) -> Option<String
     }
 }
 
-fn extract_request_id(headers: Option<&HeaderMap>) -> Option<String> {
-    extract_header(headers, REQUEST_ID_HEADER)
-        .or_else(|| extract_header(headers, OAI_REQUEST_ID_HEADER))
-}
-
-fn extract_header(headers: Option<&HeaderMap>, name: &str) -> Option<String> {
-    headers.and_then(|map| {
-        map.get(name)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string)
-    })
-}
-
-fn extract_x_error_json_code(headers: Option<&HeaderMap>) -> Option<String> {
-    let encoded = extract_header(headers, X_ERROR_JSON_HEADER)?;
+fn extract_x_error_json_code(headers: &CodexHeaderMap) -> Option<String> {
+    let encoded = headers.encoded_error_json()?;
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(encoded)
         .ok()?;

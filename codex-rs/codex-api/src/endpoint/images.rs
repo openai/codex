@@ -8,13 +8,12 @@ use crate::provider::Provider;
 use codex_client::HttpTransport;
 use codex_client::RequestTelemetry;
 use codex_client::TransportError;
+use codex_http_client::CodexHeaderMap;
 use http::HeaderMap;
 use http::Method;
 use serde::Serialize;
 use serde_json::to_value;
 use std::sync::Arc;
-
-const X_CODEX_IMAGEGEN_REQUEST_ID_HEADER: &str = "x-codex-imagegen-request-id";
 
 pub struct ImagesClient<T: HttpTransport> {
     session: EndpointSession<T>,
@@ -30,9 +29,11 @@ pub struct ImageRequestError {
 impl ImageRequestError {
     fn from_api_error(error: ApiError) -> Self {
         let imagegen_request_id = match &error {
-            ApiError::Transport(TransportError::Http { headers, .. }) => {
-                headers.as_ref().and_then(imagegen_request_id_from_headers)
-            }
+            ApiError::Transport(TransportError::Http { headers, .. }) => headers
+                .as_ref()
+                .map(CodexHeaderMap::from_http)
+                .and_then(CodexHeaderMap::imagegen_request_id)
+                .map(str::to_owned),
             _ => None,
         };
         Self {
@@ -98,21 +99,15 @@ impl<T: HttpTransport> ImagesClient<T> {
             .execute(Method::POST, path, extra_headers, Some(body))
             .await
             .map_err(ImageRequestError::from_api_error)?;
-        let imagegen_request_id = imagegen_request_id_from_headers(&resp.headers);
+        let imagegen_request_id = CodexHeaderMap::from_http(&resp.headers)
+            .imagegen_request_id()
+            .map(str::to_owned);
         let response = serde_json::from_slice(&resp.body).map_err(|e| ImageRequestError {
             error: ApiError::Stream(format!("failed to decode {operation} response: {e}")),
             imagegen_request_id: imagegen_request_id.clone(),
         })?;
         Ok((response, imagegen_request_id))
     }
-}
-
-fn imagegen_request_id_from_headers(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get(X_CODEX_IMAGEGEN_REQUEST_ID_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .filter(|request_id| !request_id.is_empty())
-        .map(str::to_string)
 }
 
 #[cfg(test)]
@@ -249,7 +244,7 @@ mod tests {
     async fn generate_posts_typed_request_and_parses_image_response() {
         let mut response_headers = HeaderMap::new();
         response_headers.insert(
-            X_CODEX_IMAGEGEN_REQUEST_ID_HEADER,
+            "x-codex-imagegen-request-id",
             http::HeaderValue::from_static("req-imagegen-123"),
         );
         response_headers.insert(

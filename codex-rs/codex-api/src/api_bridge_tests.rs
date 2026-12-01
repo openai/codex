@@ -3,7 +3,12 @@ use base64::Engine;
 use codex_http_client::RetryAfter;
 use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::RateLimitReachedType;
+use http::HeaderMap;
 use pretty_assertions::assert_eq;
+
+const ACTIVE_LIMIT_HEADER: &str = "x-codex-active-limit";
+const X_OPENAI_AUTHORIZATION_ERROR_HEADER: &str = "x-openai-authorization-error";
+const X_ERROR_JSON_HEADER: &str = "x-error-json";
 
 #[test]
 fn map_api_error_maps_server_overloaded() {
@@ -226,7 +231,7 @@ fn map_http_error_classifies_provider_codes() {
 #[test]
 fn map_api_error_maps_cloudflare_blocked_response_to_user_message() {
     let mut headers = HeaderMap::new();
-    headers.insert(CF_RAY_HEADER, http::HeaderValue::from_static("ray-id"));
+    headers.insert("cf-ray", http::HeaderValue::from_static("ray-id"));
     let err = map_api_error(ApiError::Transport(TransportError::Http {
         retry_after: None,
         status: http::StatusCode::FORBIDDEN,
@@ -880,7 +885,7 @@ fn only_an_explicit_workspace_403_stops_retries() {
         (StatusCode::UNAUTHORIZED, detail, true, false),
     ] {
         let mut headers = HeaderMap::new();
-        headers.insert(REQUEST_ID_HEADER, http::HeaderValue::from_static("req-403"));
+        headers.insert("x-request-id", http::HeaderValue::from_static("req-403"));
         if with_header {
             headers.insert(X_ERROR_JSON_HEADER, workspace_header.clone());
         }
@@ -909,8 +914,8 @@ fn only_an_explicit_workspace_403_stops_retries() {
 #[test]
 fn map_api_error_extracts_identity_auth_details_from_headers() {
     let mut headers = HeaderMap::new();
-    headers.insert(REQUEST_ID_HEADER, http::HeaderValue::from_static("req-401"));
-    headers.insert(CF_RAY_HEADER, http::HeaderValue::from_static("ray-401"));
+    headers.insert("x-request-id", http::HeaderValue::from_static("req-401"));
+    headers.insert("cf-ray", http::HeaderValue::from_static("ray-401"));
     headers.insert(
         X_OPENAI_AUTHORIZATION_ERROR_HEADER,
         http::HeaderValue::from_static("missing_authorization_header"),

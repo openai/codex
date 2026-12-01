@@ -4077,6 +4077,7 @@ dependencies = [
  "opentelemetry_sdk",
  "pretty_assertions",
  "rcgen",
+ "ref-cast",
  "reqwest 0.12.28",
  "rustls",
  "rustls-native-certs",
@@ -4961,6 +4962,7 @@ version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "codex-api",
+ "codex-http-client",
  "http 1.4.0",
  "pretty_assertions",
  "serde_json",

@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use crate::AuthProvider;
 use bytes::Bytes;
-use codex_http_client::HttpResponse;
 use codex_http_client::RequestBuilder;
 use codex_http_client::RouteAwareClientPool;
 use codex_http_client::RouteAwareRequestError;
@@ -272,9 +271,15 @@ where
             Ok(response) => {
                 let upload_status = response.status();
                 status = Some(upload_status.to_string());
-                cloudflare_ray_id = upload_response_header(&response, "cf-ray");
-                azure_request_id = upload_response_header(&response, "x-ms-request-id");
-                azure_error_code = upload_response_header(&response, "x-ms-error-code");
+                let headers = response.codex_headers();
+                cloudflare_ray_id = headers.cf_ray().unwrap_or("missing").to_owned();
+                azure_request_id = headers.ms_request_id().unwrap_or("missing").to_owned();
+                azure_error_code = response
+                    .headers()
+                    .get("x-ms-error-code")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("missing")
+                    .to_owned();
                 if upload_status.is_success() {
                     if attempt > 1 {
                         tracing::event!(
@@ -458,15 +463,6 @@ async fn authorized_request(
         .request(method, url)
         .timeout(OPENAI_FILE_REQUEST_TIMEOUT)
         .headers(headers))
-}
-
-fn upload_response_header(response: &HttpResponse, header: &str) -> String {
-    response
-        .headers()
-        .get(header)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("missing")
-        .to_string()
 }
 
 fn blob_retry_after(headers: &http::HeaderMap) -> Option<Duration> {

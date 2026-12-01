@@ -566,7 +566,7 @@ pub struct ResponseStream {
     /// Routing pin from the connection that produced these responses. Never model metadata.
     pub routing_affinity: Option<codex_http_client::ChatGptRoutingAffinity>,
     pub rx_event: mpsc::Receiver<Result<ResponseEvent, ApiError>>,
-    /// Server-assigned `x-request-id` response header, when present.
+    /// Server-assigned request ID from the response headers.
     pub upstream_request_id: Option<String>,
     /// Requests a graceful interrupt. Keep consuming events through completion.
     /// Only `Cancel` validates and waits for an interruption acknowledgement.

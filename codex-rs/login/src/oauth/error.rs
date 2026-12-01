@@ -60,10 +60,10 @@ impl TokenRejection {
         secrets: &[&str],
     ) -> Self {
         let status = response.status();
-        let request_id = ["x-request-id", "x-openai-request-id", "cf-ray"]
-            .iter()
-            .find_map(|name| response.headers().get(*name))
-            .and_then(|value| value.to_str().ok())
+        let headers = response.codex_headers();
+        let request_id = headers
+            .preferred_request_id()
+            .or_else(|| headers.cf_ray())
             .map(|value| {
                 redact_request_secrets(value, secrets)
                     .chars()

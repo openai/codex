@@ -106,7 +106,13 @@ async fn pairing_error(status: &'static str, body: &'static str) -> (String, Str
         respond_with_status_and_headers(
             pairing_request.stream,
             status,
-            &[("x-request-id", "request-123"), ("cf-ray", "ray-123")],
+            &[
+                ("x-request-id", "request-123"),
+                ("x-oai-request-id", "oai"),
+                ("x-openai-request-id", "openai"),
+                ("x-ms-request-id", "ms"),
+                ("cf-ray", "ray-123"),
+            ],
             body,
         )
         .await;
@@ -572,7 +578,7 @@ async fn remote_control_pairing_status_preserves_decode_error_context() {
     assert!(err.contains(&format!(
         "failed to parse remote control pairing status response from `{expected_status_url}`: HTTP 200 OK"
     )));
-    assert!(err.contains("request-id: request-123"));
+    assert!(err.contains("x-request-id: request-123"));
     assert!(err.contains("cf-ray: ray-123"));
     assert!(err.contains("body: {"));
     assert!(err.contains("decode error:"));
@@ -906,7 +912,7 @@ async fn start_remote_control_pairing_preserves_backend_error_context() {
     assert_eq!(
         err,
         format!(
-            "remote control pairing failed at `{expected_pair_url}`: HTTP 503 Service Unavailable, request-id: request-123, cf-ray: ray-123, body: pairing unavailable"
+            "remote control pairing failed at `{expected_pair_url}`: HTTP 503 Service Unavailable, request IDs: x-request-id: request-123, x-oai-request-id: oai, x-openai-request-id: openai, x-ms-request-id: ms, cf-ray: ray-123, body: pairing unavailable"
         )
     );
 }
@@ -917,7 +923,7 @@ async fn start_remote_control_pairing_preserves_decode_error_context() {
     assert!(err.contains(&format!(
         "failed to parse remote control pairing response from `{expected_pair_url}`: HTTP 200 OK"
     )));
-    assert!(err.contains("request-id: request-123"));
+    assert!(err.contains("x-request-id: request-123"));
     assert!(err.contains("cf-ray: ray-123"));
     assert!(err.contains("body: {"));
     assert!(err.contains("decode error:"));
@@ -950,9 +956,7 @@ async fn start_remote_control_pairing_preserves_expiry_parse_error_context() {
     .await;
 
     assert!(err.contains("failed to parse remote control pairing response"));
-    assert!(err.contains("HTTP 200 OK"));
-    assert!(err.contains("request-id: <none>"));
-    assert!(err.contains("cf-ray: <none>"));
+    assert!(err.contains("HTTP 200 OK, request IDs: none, body: "));
     assert!(err.contains("\"expires_at\":\"not-a-timestamp\""));
     assert!(err.contains("expires_at parse error:"));
 }

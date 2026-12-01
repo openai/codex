@@ -449,7 +449,7 @@ impl Client {
             .to_string();
         let identity_error_code =
             codex_response_debug_context::extract_response_debug_context_from_headers(
-                res.headers(),
+                res.codex_headers(),
             )
             .auth_error_code;
         let body = res.text().await?;

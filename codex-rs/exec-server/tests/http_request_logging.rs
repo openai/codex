@@ -36,6 +36,7 @@ async fn delegated_http_success_logs_do_not_expose_sensitive_request_or_response
     let client =
         RouteAwareHttpClient::new(HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault));
 
+    let untrusted_id = "b02d15c7-0cee-4eab-8d22-f402d4783294";
     for (redirect_policy, status, query_secret, cookie_secret, location_secret) in [
         (
             HttpRedirectPolicy::Follow,
@@ -55,7 +56,7 @@ async fn delegated_http_success_logs_do_not_expose_sensitive_request_or_response
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let address = listener.local_addr()?;
         let response = format!(
-            "HTTP/1.1 {status}\r\nSet-Cookie: session={cookie_secret}\r\nLocation: http://127.0.0.1/private?token={location_secret}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            "HTTP/1.1 {status}\r\nX-Oai-Request-Id: {untrusted_id}\r\nSet-Cookie: session={cookie_secret}\r\nLocation: http://127.0.0.1/private?token={location_secret}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
         );
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await?;
@@ -96,6 +97,7 @@ async fn delegated_http_success_logs_do_not_expose_sensitive_request_or_response
     let logs = String::from_utf8(log_buffer.lock().expect("log buffer lock").clone())?;
     assert!(logs.contains("log capture sentinel"));
     for secret in [
+        untrusted_id,
         "follow-query-secret",
         "follow-cookie-secret",
         "follow-location-secret",

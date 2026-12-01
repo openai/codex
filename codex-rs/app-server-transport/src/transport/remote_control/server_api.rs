@@ -1,7 +1,6 @@
 use super::auth::RemoteControlConnectionAuth;
 use super::enroll::RemoteControlEnrollment;
 use super::enroll::RemoteControlServerTokenRefreshRequirement;
-use super::enroll::format_headers;
 use super::enroll::preview_remote_control_response_body;
 use super::protocol::EnrollRemoteServerRequest;
 use super::protocol::EnrollRemoteServerResponse;
@@ -261,9 +260,10 @@ where
                 timed_out,
             )
         })?;
-    let headers = response.headers().clone();
+    let headers = response.codex_headers().copy_request_id_headers();
+    let ids = headers.request_id_summary();
     let status = response.status();
-    let retry_at = retry_after_with_jitter(&headers, OffsetDateTime::now_utc());
+    let retry_at = retry_after_with_jitter(response.headers(), OffsetDateTime::now_utc());
     let body = response.bytes().await.map_err(|err| {
         if matches!(err, codex_http_client::HttpError::Policy(_))
             && !(retry_at.is_some() && (status.as_u16() == 429 || status.is_server_error()))
@@ -280,10 +280,9 @@ where
     })?;
     let body_preview = preview_remote_control_response_body(&body);
     if !status.is_success() {
-        let headers_str = format_headers(&headers);
         return Err(RemoteControlServerRequestError::io_error(
             format!(
-                "remote control {response_kind} failed at `{url}`: HTTP {status}, {headers_str}, body: {body_preview}"
+                "remote control {response_kind} failed at `{url}`: HTTP {status}, request IDs: {ids}, body: {body_preview}"
             ),
             Some(status),
             retry_at,
@@ -292,9 +291,8 @@ where
     }
 
     serde_json::from_slice::<Response>(&body).map_err(|err| {
-        let headers_str = format_headers(&headers);
         io::Error::other(format!(
-            "failed to parse remote control {response_kind} response from `{url}`: HTTP {status}, {headers_str}, body: {body_preview}, decode error: {err}"
+            "failed to parse remote control {response_kind} response from `{url}`: HTTP {status}, request IDs: {ids}, body: {body_preview}, decode error: {err}"
         ))
     })
 }

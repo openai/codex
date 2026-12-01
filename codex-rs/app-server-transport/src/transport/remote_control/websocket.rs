@@ -25,7 +25,6 @@ use crate::transport::remote_control::auth::recover_remote_control_auth;
 use crate::transport::remote_control::client_tracker::ClientTracker;
 use crate::transport::remote_control::client_tracker::REMOTE_CONTROL_IDLE_SWEEP_INTERVAL;
 use crate::transport::remote_control::enroll::RemoteControlEnrollment;
-use crate::transport::remote_control::enroll::format_headers;
 use crate::transport::remote_control::enroll::load_persisted_remote_control_enrollment;
 use crate::transport::remote_control::enroll::preview_remote_control_response_body;
 use crate::transport::remote_control::host_device::REMOTE_CONTROL_HOST_DEVICE_KIND_HEADER;
@@ -39,6 +38,7 @@ use axum::http::HeaderValue;
 use base64::Engine;
 use codex_app_server_protocol::RemoteControlConnectionStatus;
 use codex_app_server_protocol::RemoteControlStatusChangedNotification;
+use codex_http_client::CodexHeaderMap;
 use codex_state::StateRuntime;
 use codex_utils_rustls_provider::ensure_rustls_crypto_provider;
 use futures::SinkExt;
@@ -48,6 +48,7 @@ use futures::stream::SplitStream;
 use rand::Rng;
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::io;
 use std::io::ErrorKind;
 use std::sync::Arc;
@@ -800,7 +801,7 @@ impl RemoteControlWebsocket {
                         server_id = ?enrollment.as_ref().map(|enrollment| enrollment.server_id.as_str()),
                         environment_id = ?enrollment.as_ref().map(|enrollment| enrollment.environment_id.as_str()),
                         subscribe_cursor_present = subscribe_cursor.is_some(),
-                        response_headers = %format_headers(response.headers()),
+                        response_headers = %CodexHeaderMap::from_http(response.headers()).request_id_summary(),
                         "connected to app-server remote control websocket"
                     );
                     return ConnectOutcome::Connected(Box::new(websocket_connection));
@@ -1562,7 +1563,7 @@ pub(super) async fn connect_remote_control_websocket(
                         server_id = %enrollment.server_id,
                         environment_id = %enrollment.environment_id,
                         response_status = %response.status(),
-                        response_headers = %format_headers(response.headers()),
+                        response_headers = %CodexHeaderMap::from_http(response.headers()).request_id_summary(),
                         response_body = %response_body,
                         "remote control websocket returned unrecognized HTTP 404; preserving enrollment before retry"
                     );
@@ -1898,12 +1899,13 @@ fn format_remote_control_websocket_connect_error(
         return message;
     };
 
-    message.push_str(&format!(", {}", format_headers(response.headers())));
+    let ids = CodexHeaderMap::from_http(response.headers()).request_id_summary();
+    let _ = write!(message, ", request IDs: {ids}");
     if let Some(body) = response.body().as_ref()
         && !body.is_empty()
     {
         let body_preview = preview_remote_control_response_body(body);
-        message.push_str(&format!(", body: {body_preview}"));
+        let _ = write!(message, ", body: {body_preview}");
     }
 
     message
@@ -2195,7 +2197,7 @@ mod tests {
         let remote_control_target =
             normalize_remote_control_url(&remote_control_url).expect("target should parse");
         let expected_error = format!(
-            "failed to connect app-server remote control websocket `{}`: HTTP error: 503 Service Unavailable, request-id: <none>, cf-ray: <none>, body: upstream unavailable",
+            "failed to connect app-server remote control websocket `{}`: HTTP error: 503 Service Unavailable, request IDs: none, body: upstream unavailable",
             remote_control_target.websocket_url
         );
         let codex_home = TempDir::new().expect("temp dir should create");
@@ -2418,7 +2420,7 @@ mod tests {
         assert_eq!(
             err.to_string(),
             format!(
-                "remote control server enrollment failed at `{enroll_url}`: HTTP 401 Unauthorized, request-id: <none>, cf-ray: <none>, body: unauthorized; retrying after auth recovery"
+                "remote control server enrollment failed at `{enroll_url}`: HTTP 401 Unauthorized, request IDs: none, body: unauthorized; retrying after auth recovery"
             )
         );
         assert_eq!(
@@ -2529,7 +2531,7 @@ mod tests {
         assert_eq!(
             err.to_string(),
             format!(
-                "remote control server refresh failed at `{refresh_url}`: HTTP 401 Unauthorized, request-id: <none>, cf-ray: <none>, body: unauthorized; retrying after auth recovery"
+                "remote control server refresh failed at `{refresh_url}`: HTTP 401 Unauthorized, request IDs: none, body: unauthorized; retrying after auth recovery"
             )
         );
         assert_eq!(

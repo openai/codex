@@ -143,6 +143,7 @@ async fn probe_preserves_evidence_and_redacts_wire_secrets() {
             let headers = concat!(
                 "x-request-id: fixture-request\r\n",
                 "x-oai-request-id: fixture-oai-request\r\n",
+                "x-openai-request-id: fixture-openai-request\r\n",
                 "cf-ray: fixture-ray\r\n",
                 "x-ms-request-id: fixture-ms-one\r\n",
                 "x-ms-request-id: fixture-ms-two\r\n",
@@ -263,6 +264,7 @@ async fn probe_preserves_evidence_and_redacts_wire_secrets() {
         for (name, value) in [
             ("x-request-id", "fixture-request"),
             ("x-oai-request-id", "fixture-oai-request"),
+            ("x-openai-request-id", "fixture-openai-request"),
             ("cf-ray", "fixture-ray"),
             ("x-ms-request-id", "fixture-ms-one"),
             ("x-ms-request-id", "fixture-ms-two"),

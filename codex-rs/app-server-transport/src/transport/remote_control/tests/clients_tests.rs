@@ -381,7 +381,7 @@ async fn revoke_remote_control_client_does_not_retry_forbidden() {
     assert_eq!(
         err.to_string(),
         format!(
-            "remote control client revoke failed at `{remote_control_url}wham/remote/control/environments/env-123/clients/client-123`: HTTP 403 Forbidden, request-id: request-123, cf-ray: ray-123, body: forbidden"
+            "remote control client revoke failed at `{remote_control_url}wham/remote/control/environments/env-123/clients/client-123`: HTTP 403 Forbidden, request IDs: x-request-id: request-123, cf-ray: ray-123, body: forbidden"
         )
     );
 }

@@ -12,6 +12,7 @@ use codex_http_client::ClientRouteClass;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::RouteAwareClientPool;
 use codex_http_client::RouteAwareRequestError;
+use codex_http_client::is_openai_api_url;
 use codex_protocol::shell_environment::CODEX_EXEC_SERVER_NOISE_AUTH_TOKEN_ENV_VAR;
 use codex_protocol::shell_environment::OPENAI_FEDERATION_RULE_ID_ENV_VAR;
 use codex_protocol::shell_environment::OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR;
@@ -189,7 +190,8 @@ impl RouteAwareHttpRequestRunner {
             }
         }
 
-        let request_span = tracing::info_span!(
+        let request_span = codex_http_client::span_with_request_ids!(
+            tracing::Level::INFO,
             "codex.exec_server.http_request",
             otel.kind = "client",
             http.request.method = method.as_str(),
@@ -221,6 +223,17 @@ impl RouteAwareHttpRequestRunner {
         };
         let status = response.status().as_u16();
         request_span.record("http.response.status_code", u64::from(status));
+        if is_openai_api_url(response.url().as_str()) {
+            response
+                .codex_headers()
+                .request_id_summary()
+                .record_on(&request_span);
+            tracing::debug!(
+                parent: &request_span,
+                response_host = response.url().host_str(),
+                "received HTTP response headers"
+            );
+        }
         let headers = Self::response_headers(response.headers());
 
         if params.stream_response {

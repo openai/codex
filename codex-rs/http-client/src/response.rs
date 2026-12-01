@@ -13,6 +13,7 @@ use futures::future::BoxFuture;
 use futures::stream;
 use serde::de::DeserializeOwned;
 
+use crate::CodexHeaderMap;
 use crate::HttpError;
 use crate::NetworkPermit;
 use crate::NetworkPolicy;
@@ -24,6 +25,10 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
+    pub fn codex_headers(&self) -> &CodexHeaderMap {
+        CodexHeaderMap::from_http(self.inner.headers())
+    }
+
     /// Preserves HTTP frames, including gRPC trailers, while enforcing revocation.
     pub fn into_http_response(
         self,

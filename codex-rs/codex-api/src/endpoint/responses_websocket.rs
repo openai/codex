@@ -21,6 +21,7 @@ use crate::sse::process_responses_event;
 use crate::telemetry::WebsocketTelemetry;
 use bytes::Bytes;
 use codex_client::TransportError;
+use codex_http_client::CodexHeaderMap;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::RetryAfter;
 use codex_websocket_client::WebSocketConnection;
@@ -788,17 +789,9 @@ impl ResponsesWebsocketClient {
         )
         .await?;
         let status = response.status();
-        let mut headers = HeaderMap::new();
-        for name in [
-            "x-request-id",
-            "x-oai-request-id",
-            "cf-ray",
-            "x-ms-request-id",
-        ] {
-            for value in response.headers().get_all(name) {
-                headers.append(name, value.clone());
-            }
-        }
+        let headers = CodexHeaderMap::from_http(response.headers())
+            .copy_request_id_headers()
+            .into_http();
         let immediate_close = tokio::time::timeout(immediate_close_timeout, stream.next())
             .await
             .ok()
