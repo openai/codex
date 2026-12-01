@@ -59,8 +59,10 @@ use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::mcp::McpServerInfo;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::protocol::AskForApproval;
+use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::GranularApprovalConfig;
 use codex_protocol::protocol::McpStartupFailureReason;
+use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_rmcp_client::ElicitationResponse;
 use codex_rmcp_client::InProcessTransportFactory;
 use codex_rmcp_client::McpAuthState;
@@ -5417,9 +5419,53 @@ async fn executor_owned_chatgpt_mcp_accepts_only_safe_explicit_authorization() -
 }
 
 #[tokio::test]
-async fn no_local_runtime_fails_local_stdio_but_keeps_local_http_server() {
+async fn no_local_runtime_rejects_mcp_commands_but_keeps_plain_http() {
+    assert_host_mcp_commands_blocked(&[]).await;
+}
+
+/// Both executors are remote from the worker, even when one runs on the user's laptop.
+#[tokio::test]
+async fn laptop_and_cloud_executors_cannot_run_mcp_commands_on_the_host() {
+    assert_host_mcp_commands_blocked(&[
+        ("laptop", "ws://127.0.0.1:1"),
+        ("cloud", "ws://127.0.0.1:2"),
+    ])
+    .await;
+}
+
+async fn assert_host_mcp_commands_blocked(executors: &[(&str, &str)]) {
     let codex_home = tempdir().expect("tempdir");
+    let environments = Arc::new(environment_manager_without_environments());
+    let mut selections = Vec::new();
+    let mut ready = HashMap::new();
+    for &(id, url) in executors {
+        environments
+            .upsert_environment(id.to_owned(), url.to_owned(), /*connect_timeout*/ None)
+            .expect("register executor");
+        let executor = environments.get_environment(id).expect("attached executor");
+        assert!(executor.is_remote());
+        ready.insert(id.to_owned(), executor);
+        selections.push(TurnEnvironmentSelection {
+            environment_id: id.to_owned(),
+            cwd: PathUri::parse("file:///workspace").expect("executor workspace"),
+            workspace_roots: Vec::new(),
+            config: EnvironmentConfigState::FromThread,
+            selected_capability_roots: Default::default(),
+        });
+    }
+    let runtime_context = McpRuntimeContext::new(environments, codex_home.path().to_path_buf())
+        .with_selected_environments(selections.into(), ready);
     let mcp_servers = HashMap::from([
+        (
+            McpServerKey::unscoped("helper"),
+            EffectiveMcpServer::from_host_config(
+                serde_json::from_value(serde_json::json!({
+                    "url": "http://127.0.0.1:1",
+                    "http_headers_helper": "echo {} > helper-ran && echo {}",
+                }))
+                .expect("HTTP server with an implicit local environment"),
+            ),
+        ),
         (
             McpServerKey::unscoped("stdio"),
             EffectiveMcpServer::from_host_config(McpServerConfig {
@@ -5502,10 +5548,7 @@ async fn no_local_runtime_fails_local_stdio_but_keeps_local_http_server() {
             submit_id: String::new(),
             tx_event: None,
             startup_cancellation_token: cancel_token.clone(),
-            runtime_context: McpRuntimeContext::new(
-                Arc::new(environment_manager_without_environments()),
-                PathBuf::from("/tmp"),
-            ),
+            runtime_context,
             codex_apps_tools_cache: ConnectorRuntimeManager::<ToolInfo>::default(),
             tool_catalog_cache: McpToolCatalogCache::default(),
             codex_apps_tools_cache_key: ConnectorRuntimeContextKey::personal(
@@ -5521,6 +5564,15 @@ async fn no_local_runtime_fails_local_stdio_but_keeps_local_http_server() {
     )
     .await;
 
+    let outcome = manager.test_client("helper").client().await;
+    assert!(!codex_home.path().join("helper-ran").exists());
+    let Err(StartupOutcomeError::Failed { error, .. }) = outcome else {
+        panic!("HTTP helper startup should fail without a local runtime");
+    };
+    assert_eq!(
+        error,
+        "HTTP headers helper for MCP server `helper` requires a local runtime"
+    );
     assert!(manager.contains_server("stdio"));
     assert!(manager.contains_server("http"));
     assert!(

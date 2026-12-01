@@ -1321,9 +1321,23 @@ impl McpRuntimeContext {
         server_name: &str,
         config: &codex_config::McpServerConfig,
     ) -> Result<Option<Arc<Environment>>, String> {
-        // Resolve `"local"` through the shared registry when available. Local
-        // HTTP is the one current exception: it can use the ambient HTTP client
-        // even when no local Environment is configured.
+        // Ambient HTTP and dynamically attached executors do not grant permission
+        // to run a headers helper on the host.
+        if config.is_local_environment()
+            && matches!(
+                config.transport,
+                codex_config::McpServerTransportConfig::StreamableHttp {
+                    http_headers_helper: Some(_),
+                    ..
+                }
+            )
+            && !self.environment_manager.has_local_runtime()
+        {
+            return Err(format!(
+                "HTTP headers helper for MCP server `{server_name}` requires a local runtime"
+            ));
+        }
+
         if let Some(environment) = self
             .ready_environments
             .get(&config.environment_id)
@@ -1336,6 +1350,7 @@ impl McpRuntimeContext {
             return Ok(Some(environment));
         }
 
+        // HTTP can use the ambient client without a registered local executor.
         if config.is_local_environment() {
             return match config.transport {
                 codex_config::McpServerTransportConfig::Stdio { .. } => Err(format!(
@@ -1650,6 +1665,42 @@ mod tests {
             Err(error) => panic!("local HTTP MCP should resolve: {error}"),
         };
         assert!(resolved_runtime.is_none());
+    }
+
+    #[tokio::test]
+    async fn http_headers_helper_requires_a_host_runtime() -> anyhow::Result<()> {
+        let config: McpServerConfig = serde_json::from_value(serde_json::json!({
+            "url": "http://127.0.0.1:1",
+            "http_headers_helper": "echo {}",
+        }))
+        .expect("HTTP server with an implicit local environment");
+        let remote_url = "ws://127.0.0.1:1".to_string();
+        let hosted = environment_manager_without_environments();
+        hosted.upsert_environment(
+            "remote".to_string(),
+            remote_url.clone(),
+            /*connect_timeout*/ None,
+        )?;
+        let hosted = McpRuntimeContext::new(Arc::new(hosted), std::env::temp_dir());
+        assert_eq!(
+            hosted.resolve_http_client("http", &config).err().as_deref(),
+            Some("HTTP headers helper for MCP server `http` requires a local runtime")
+        );
+
+        let paths = codex_exec_server::ExecServerRuntimeOptions::new(
+            std::env::current_exe()?,
+            /*codex_linux_sandbox_exe*/ None,
+        )?;
+        let remote_only = EnvironmentManager::create_for_tests(Some(remote_url), Some(paths)).await;
+        assert!(remote_only.try_local_environment().is_none());
+        for manager in [EnvironmentManager::default_for_tests(), remote_only] {
+            let local = McpRuntimeContext::new(Arc::new(manager), std::env::temp_dir());
+            let client = local
+                .resolve_http_client("http", &config)
+                .expect("a local runtime permits the helper");
+            assert!(!Arc::ptr_eq(&client, &local.local_http_client()));
+        }
+        Ok(())
     }
 
     #[tokio::test]
