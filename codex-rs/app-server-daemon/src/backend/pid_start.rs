@@ -262,7 +262,8 @@ impl PidBackend {
             })
         }
         .await;
-        let record = match crate::diagnostics::result("process_identity", started, record) {
+        let stage = "process_identity";
+        let record = match crate::diagnostics::result(stage, started, record) {
             Ok(record) => record,
             Err(err) => {
                 let exited = managed_app_server && matches!(child.try_wait(), Ok(Some(_)));
@@ -276,17 +277,18 @@ impl PidBackend {
                     let _ = fs::remove_file(&self.pid_file).await;
                 }
                 return if exited {
-                    Err(err).context(StartFailure::EarlyChildExit(context))
+                    Err(err).context(StartFailure::EarlyChildExit(stage, context))
                 } else {
-                    Err(err).context(context)
+                    Err(err).context(StartFailure::Backend(stage, context))
                 };
             }
         };
         let contents = serde_json::to_vec(&record).context("failed to serialize pid record")?;
         let temp_pid_file = self.pid_file.with_extension("pid.tmp");
         let started = std::time::Instant::now();
+        let stage = "pid_write";
         if let Err(err) = crate::diagnostics::result(
-            "pid_write",
+            stage,
             started,
             fs::write(&temp_pid_file, &contents)
                 .await
@@ -297,12 +299,16 @@ impl PidBackend {
                 let _ = fs::remove_file(&self.pid_file).await;
             }
             return Err(err).with_context(|| {
-                format!("failed to write pid temp file {}", temp_pid_file.display())
+                StartFailure::Backend(
+                    stage,
+                    format!("failed to write pid temp file {}", temp_pid_file.display()),
+                )
             });
         }
         let started = std::time::Instant::now();
+        let stage = "pid_publish";
         if let Err(err) = crate::diagnostics::result(
-            "pid_publish",
+            stage,
             started,
             fs::rename(&temp_pid_file, &self.pid_file)
                 .await
@@ -314,7 +320,10 @@ impl PidBackend {
                 let _ = fs::remove_file(&self.pid_file).await;
             }
             return Err(err).with_context(|| {
-                format!("failed to publish pid file {}", self.pid_file.display())
+                StartFailure::Backend(
+                    stage,
+                    format!("failed to publish pid file {}", self.pid_file.display()),
+                )
             });
         }
         #[cfg(windows)]

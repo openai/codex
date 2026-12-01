@@ -15,6 +15,20 @@ fn failure_omits_error_messages_and_context() {
             os_code: None
         },
     );
+    let error = error.context(crate::telemetry::StartFailure::Backend(
+        "process_identity",
+        "private pid".into(),
+    ));
+    let failure = crate::telemetry::StartError::at("backend_start")(error);
+    assert!(failure.error.is::<std::io::Error>());
+    assert_eq!(
+        failure.failure_tags(),
+        [
+            ("failure_reason", "other"),
+            ("failure_stage", "process_identity"),
+            ("os_error_kind", "permission_denied"),
+        ]
+    );
     let error = anyhow::anyhow!("secret child output");
     assert_eq!(
         Failure::from(&error),

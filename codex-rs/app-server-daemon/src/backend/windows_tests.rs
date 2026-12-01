@@ -153,12 +153,24 @@ fn detached_launch_preflight_rejects_restrictive_job() {
             err.is::<super::DetachedLaunchRestricted>(),
             "expected a classified job restriction: {err:#}"
         );
+        assert_eq!(
+            crate::telemetry::StartError::at("install")(err).failure_tags(),
+            [
+                ("failure_reason", "windows_detach_restricted"),
+                ("failure_stage", "process_spawn"),
+                ("os_error_kind", "permission_denied"),
+            ]
+        );
         // File access failures must still fail normally, even in a restricted
         // job: a CLI must not hide corrupt or inaccessible installations.
         let temp = tempfile::tempdir().expect("test directory");
         let err =
             super::ensure_detached_launch(temp.path()).expect_err("directory is not an executable");
         assert!(!err.is::<super::DetachedLaunchRestricted>(), "{err:#}");
+        assert_eq!(
+            crate::telemetry::StartError::at("install")(err).failure_reason(),
+            "spawn"
+        );
         return;
     }
     let output = std::process::Command::new(executable)

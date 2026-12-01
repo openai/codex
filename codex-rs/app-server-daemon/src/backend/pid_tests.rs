@@ -274,8 +274,12 @@ async fn start_retries_stale_empty_pid_file_under_its_own_lock() {
             .starts_with("failed to spawn detached app-server process using ")
     );
     assert_eq!(
-        crate::telemetry::StartError::from(err).failure_reason(),
-        "spawn"
+        crate::telemetry::StartError::from(err).failure_tags(),
+        [
+            ("failure_reason", "spawn"),
+            ("failure_stage", "process_spawn"),
+            ("os_error_kind", "not_found"),
+        ]
     );
 }
 

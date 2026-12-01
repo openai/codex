@@ -808,7 +808,9 @@ pub(super) async fn run_main_inner(
                 Some("GCP sign-in") => "gcp_sign_in",
                 Some(daemon_startup::GATEWAY_SIGN_IN_EXCLUSION) => "gateway_sign_in",
                 Some(daemon_startup::WSL_DRVFS_EXCLUSION) => "wsl_drvfs",
-                Some("this Windows launcher") => "windows_detach_restricted",
+                Some("this Windows launcher") => {
+                    codex_app_server_daemon::telemetry::WINDOWS_DETACH_RESTRICTED
+                }
                 Some("daemon feature settings") => "daemon_compatibility",
                 None if selection_reason == "auto_start_disabled" => {
                     "auto_start_disabled_no_daemon"

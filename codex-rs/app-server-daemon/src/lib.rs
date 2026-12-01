@@ -456,16 +456,26 @@ impl Daemon {
         feature_overrides: &BTreeMap<String, bool>,
     ) -> Result<LifecycleOutput, StartError> {
         let mut managed = self.clone();
-        let mut settings = self.load_settings().await?;
+        let mut settings = self
+            .load_settings()
+            .await
+            .map_err(StartError::at("load_settings"))?;
         let (status, backend, pid, info) = if let Ok(info) = client::probe(&self.socket_path).await
         {
             (
                 LifecycleStatus::AlreadyRunning,
-                self.running_backend(&settings).await?,
+                self.running_backend(&settings)
+                    .await
+                    .map_err(StartError::at("check_running"))?,
                 None,
                 info,
             )
-        } else if self.running_backend_instance(&settings).await?.is_some() {
+        } else if self
+            .running_backend_instance(&settings)
+            .await
+            .map_err(StartError::at("check_running"))?
+            .is_some()
+        {
             (
                 LifecycleStatus::AlreadyRunning,
                 Some(BackendKind::Pid),
@@ -481,20 +491,26 @@ impl Daemon {
             }
             prepare_install::prepare(self, &settings)
                 .await
-                .map_err(StartError::install)?;
+                .map_err(StartError::at("install"))?;
             managed.managed_codex_bin = self
                 .current_managed_codex_bin()
-                .map_err(StartError::install)?;
+                .map_err(StartError::at("install"))?;
             managed
                 .ensure_managed_codex_bin()
-                .map_err(StartError::install)?;
+                .map_err(StartError::at("install"))?;
             // Only a fresh launch may replace these settings. Keep them for restarts
             // and updates, without changing the user's config or a running daemon.
             if settings.feature_overrides != *feature_overrides {
                 settings.feature_overrides = feature_overrides.clone();
-                settings.save(&self.settings_file).await?;
+                settings
+                    .save(&self.settings_file)
+                    .await
+                    .map_err(StartError::at("save_settings"))?;
             }
-            let pid = managed.start_managed_backend(&settings).await?;
+            let pid = managed
+                .start_managed_backend(&settings)
+                .await
+                .map_err(StartError::at("backend_start"))?;
             (
                 LifecycleStatus::Started,
                 Some(BackendKind::Pid),
@@ -744,7 +760,7 @@ impl Daemon {
         };
         let context = self.app_server_not_ready_context().await;
         Err(err).context(if exited_before_ready {
-            StartFailure::EarlyChildExit(context)
+            StartFailure::EarlyChildExit("readiness", context)
         } else {
             StartFailure::ReadinessTimeout(context)
         })
