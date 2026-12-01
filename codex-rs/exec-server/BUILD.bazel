@@ -29,6 +29,7 @@ codex_rust_crate(
     test_data_extra = [":musl-test-helper"],
     test_tags = ["no-sandbox"],
     unit_test_args = ["--test-threads=1"],
+    unit_test_srcs = ["src/local_process/tests/output_close_tests.rs"],
 )
 
 filegroup(
