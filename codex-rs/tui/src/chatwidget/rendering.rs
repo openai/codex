@@ -390,6 +390,13 @@ impl ChatWidget {
             }
             options.warning_count = self.warning_display_state.count;
             options.textarea_right_reserve = right_reserve;
+            if let Some(pet) = &self.ambient_pet
+                && pet.image_protocol() == Some(crate::pets::ImageProtocol::Sixel)
+                && self.bottom_pane.no_modal_or_popup_active()
+            {
+                options.surface_right_reserve =
+                    right_reserve.saturating_sub(AMBIENT_PET_WRAP_GAP_COLUMNS);
+            }
             options.separate_status_line = options.command_popup_placement
                 != crate::bottom_pane::CommandPopupPlacement::AboveComposer;
             let bottom_pane = self.bottom_pane.backdrop_with_options(options);

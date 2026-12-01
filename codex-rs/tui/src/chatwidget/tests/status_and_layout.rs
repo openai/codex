@@ -3094,6 +3094,76 @@ async fn ambient_pet_reduces_stream_width_and_composer_text_width() {
     assert!(!row_tail_is_blank(&disabled_row, /*start_col*/ 69));
 }
 
+#[tokio::test]
+#[serial]
+async fn sparkle_redraws_leave_the_sixel_pet_intact() -> std::io::Result<()> {
+    use crate::test_backend::VT100Backend;
+    use std::io::Write;
+
+    let (mut chat, _rx, _ops) = make_chatwidget_manual(Some("gpt-6-astra")).await;
+    chat.set_pet_image_support_for_tests(crate::pets::PetImageSupport::Supported(
+        crate::pets::ImageProtocol::Sixel,
+    ));
+    chat.install_test_ambient_pet_for_tests(/*animations_enabled*/ false);
+    chat.local_settings.tui.animations = true;
+    chat.local_settings.tui.effects.starfield = true;
+    crate::terminal_palette::with_test_default_colors(
+        crate::terminal_probe::DefaultColors {
+            fg: (230, 216, 255),
+            bg: (36, 27, 53),
+        },
+        || {
+            let area = ratatui::layout::Rect::new(0, 0, 80, 7);
+            let mut terminal = crate::custom_terminal::Terminal::with_options(VT100Backend::new(
+                area.width,
+                area.height,
+            ))?;
+            terminal.set_viewport_area(area);
+            terminal.draw(|frame| chat.render(area, frame.buffer_mut()))?;
+            let pet = chat
+                .ambient_pet_draw(area, area.bottom(), /*shortcut_hud_area*/ None)
+                .unwrap()
+                .area();
+            // Like Sixel pixels, these cells are outside the text diff and
+            // disappear if a glyph or an erase-to-end command crosses them.
+            let marker = "#".repeat(usize::from(pet.width));
+            for y in pet.y..pet.bottom() {
+                write!(
+                    terminal.backend_mut(),
+                    "\x1b[{};{}H{marker}",
+                    y + 1,
+                    pet.x + 1
+                )?;
+            }
+            let plain = terminal.backend().to_string();
+            chat.bottom_pane
+                .mark_fresh_task_for_sparkle("gpt-6-astra", &chat.local_settings.tui);
+            terminal.draw(|frame| chat.render(area, frame.buffer_mut()))?;
+            let active = terminal
+                .backend()
+                .vt100()
+                .screen()
+                .rows(0, area.width)
+                .skip(usize::from(pet.y))
+                .take(3)
+                .collect::<Vec<_>>()
+                .join("\n");
+            chat.bottom_pane.dismiss_composer_sparkle();
+            terminal.draw(|frame| chat.render(area, frame.buffer_mut()))?;
+            assert_eq!(terminal.backend().to_string(), plain);
+            assert_chatwidget_snapshot!("sixel_pet_with_stars", active);
+            chat.disable_ambient_pet_for_session();
+            terminal.draw(|frame| chat.render(area, frame.buffer_mut()))?;
+            let screen = terminal.backend().vt100().screen();
+            assert_eq!(
+                screen.cell(pet.y, pet.x).unwrap().bgcolor(),
+                screen.cell(pet.y, 0).unwrap().bgcolor()
+            );
+            Ok(())
+        },
+    )
+}
+
 fn buffer_row_containing(buffer: &ratatui::buffer::Buffer, text: &str) -> Option<String> {
     (0..buffer.area.height)
         .map(|y| {

@@ -198,7 +198,11 @@ impl AmbientPet {
     }
 
     pub(crate) fn image_enabled(&self) -> bool {
-        self.support.protocol().is_some()
+        self.image_protocol().is_some()
+    }
+
+    pub(crate) fn image_protocol(&self) -> Option<ImageProtocol> {
+        self.support.protocol()
     }
 
     pub(crate) fn image_columns(&self) -> u16 {
