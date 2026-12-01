@@ -8,6 +8,8 @@ use codex_http_client::ClientRouteClass;
 use codex_http_client::HttpClient;
 use codex_http_client::HttpClientBuilder;
 use codex_http_client::HttpClientFactory;
+use codex_http_client::HttpError;
+use codex_http_client::RouteFailureClass;
 use serde::Deserialize;
 use tokio::sync::Mutex;
 use url::Host;
@@ -194,7 +196,7 @@ impl WorkloadIdentityExchange {
                     .timeout(REQUEST_TIMEOUT)
                     .send()
                     .await
-                    .map_err(|_| WorkloadIdentityError::ExchangeUnavailable)?;
+                    .map_err(classify_exchange_request_error)?;
                 if !response.status().is_success() {
                     return Err(WorkloadIdentityError::ExchangeRejected(
                         response.status().as_u16(),
@@ -224,6 +226,14 @@ impl WorkloadIdentityExchange {
                     .into_token()
             })
             .await?
+    }
+}
+
+fn classify_exchange_request_error(error: HttpError) -> WorkloadIdentityError {
+    if error.failure_class() == Some(RouteFailureClass::TlsError) {
+        WorkloadIdentityError::ExchangeTlsFailure
+    } else {
+        WorkloadIdentityError::ExchangeUnavailable
     }
 }
 

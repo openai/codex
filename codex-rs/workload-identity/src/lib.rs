@@ -96,6 +96,10 @@ pub enum WorkloadIdentityError {
     InvalidTokenUrl,
     #[error("the workload identity token exchange is unavailable")]
     ExchangeUnavailable,
+    #[error(
+        "Could not establish a secure connection for workload identity sign-in. Check the trusted CA certificates on this host or container."
+    )]
+    ExchangeTlsFailure,
     #[error("the workload identity token exchange was rejected with HTTP {0}")]
     ExchangeRejected(u16),
     #[error("the workload identity token exchange returned an invalid response")]
@@ -114,6 +118,7 @@ impl WorkloadIdentityError {
                     | std::io::ErrorKind::WouldBlock
             ),
             Self::ExchangeUnavailable
+            | Self::ExchangeTlsFailure
             | Self::SpiffeUnavailable
             | Self::ExchangeRejected(408 | 429 | 500..=599) => true,
             Self::SpiffeRejected(code) => matches!(
