@@ -919,7 +919,7 @@ async fn startup_with_server_defaults() -> Result<()> {
     let projectless_cwd = tempdir()?;
     std::fs::write(
         client_home.path().join("config.toml"),
-        "model = \"client-model\"\nmodel_reasoning_effort = \"low\"\n",
+        "model = \"client-model\"\nmodel_reasoning_effort = \"low\"\napproval_policy = \"never\"\n",
     )?;
     std::fs::write(
         server_home.path().join("config.toml"),

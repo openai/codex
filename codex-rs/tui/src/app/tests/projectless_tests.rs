@@ -346,7 +346,10 @@ async fn local_projectless_defaults_respect_trust_scope_and_explicit_settings() 
             &EnvironmentManager::default_for_tests(),
         );
         if expected_approval.is_some() {
-            assert_eq!(startup.approval_policy, None);
+            assert!(matches!(
+                startup.approval_policy,
+                Some(Approval::Granular(_))
+            ));
         }
         assert_eq!(
             startup.prompt_windows_sandbox,

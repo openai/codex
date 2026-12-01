@@ -76,9 +76,13 @@ pub(crate) fn apply_defaults(
         request_permissions: true,
         mcp_elicitations: true,
     });
+    // Fresh startup checks invocation choices and server requirements separately.
+    // Directory transitions still use the scoped config below.
     let mut applied = AppliedDefaults::default();
+    if defaults.approval_policy.is_none() {
+        applied.approval_policy = Some(granular);
+    }
     if overrides.approval_policy.is_none() && effective.get("approval_policy").is_none() {
-        applied.approval_policy = defaults.approval_policy.is_none().then_some(granular);
         let granular = defaults
             .approval_policy
             .as_ref()
