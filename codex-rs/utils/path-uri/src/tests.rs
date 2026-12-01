@@ -1292,6 +1292,12 @@ fn join_uses_the_base_uri_path_convention() {
 fn starts_with_uses_uri_segment_boundaries() {
     for (path, base, expected) in [
         ("file:///workspace/plugin", "file:///", true),
+        ("file:///workspace", "file:///workspace/plugin", false),
+        (
+            "file:///workspace//plugin/assets",
+            "file:///workspace/plugin/",
+            true,
+        ),
         ("file:///workspace/plugin", "file:///workspace/plugin", true),
         (
             "file:///workspace/plugin/assets/icon.svg",

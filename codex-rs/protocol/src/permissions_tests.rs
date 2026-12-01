@@ -394,8 +394,9 @@ fn uri_deny_and_metadata_matcher_use_executor_paths() {
     }
     assert!(!policy.can_write_path(&path("file:///C:/workspace/.codex/config"), &context));
     assert_eq!(
-        policy.metadata_write_denial(&path("file:///C:/workspace/.codex/config"), &context),
-        Some(".codex"),
+        PathAccessMatcher::new(Cow::Borrowed(&policy), context)
+            .metadata_write_denial(&path("file:///C:/workspace/.codex/config")),
+        Some(ProtectedMetadata::Codex),
     );
 }
 
@@ -832,16 +833,28 @@ fn filesystem_policy_blocks_protected_metadata_path_writes_by_default() {
     let dot_codex_config = cwd.path().join(".codex").join("config.toml");
     let dot_aws_config = cwd.path().join(".aws").join("config");
     let root = AbsolutePathBuf::from_absolute_path(cwd.path()).expect("absolute cwd");
+    let context = LocalPolicyContext::new(cwd.path()).expect("local policy context");
     let file_system_policy = FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry {
         path: root.into(),
         access: FileSystemAccessMode::Write,
         missing_path_behavior: None,
     }]);
 
-    assert!(!file_system_policy.can_write_local_path_with_cwd(&dot_git_config, cwd.path()));
-    assert!(!file_system_policy.can_write_local_path_with_cwd(&dot_agents_config, cwd.path()));
-    assert!(!file_system_policy.can_write_local_path_with_cwd(&dot_codex_config, cwd.path()));
-    assert!(!file_system_policy.can_write_local_path_with_cwd(&dot_aws_config, cwd.path()));
+    let matching = file_system_policy
+        .prepare_local_matching(&context.as_context())
+        .expect("prepare local permissions");
+    let results = [
+        dot_git_config.as_path(),
+        dot_agents_config.as_path(),
+        dot_codex_config.as_path(),
+        dot_aws_config.as_path(),
+        cwd.path().join("ordinary.txt").as_path(),
+    ]
+    .map(|path| {
+        let path = PathUri::from_host_native_path(path).expect("native path");
+        matching.can_write_path(&path).expect("match permissions")
+    });
+    assert_eq!(results, [false, false, false, false, true]);
 
     let writable_roots = file_system_policy.get_writable_roots_with_cwd(cwd.path());
     assert_eq!(writable_roots.len(), 1);

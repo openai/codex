@@ -348,13 +348,13 @@ impl PathUri {
             return false;
         }
         let convention = convention.unwrap_or(PathConvention::Posix);
-        let Some(path_segments) = containment_path_segments(&self.0, convention) else {
+        let Some(mut path_segments) = containment_path_segments(&self.0, convention) else {
             return false;
         };
         let Some(base_segments) = containment_path_segments(&base.0, convention) else {
             return false;
         };
-        native_path_segments_start_with(&path_segments, &base_segments, convention)
+        strip_native_path_segments_prefix(&mut path_segments, base_segments, convention)
     }
 
     /// Returns whether the lexical subtrees rooted at these URIs overlap.
@@ -385,7 +385,7 @@ impl PathUri {
             return None;
         }
         let convention = self.infer_path_convention()?;
-        containment_path_segments(&self.0, convention).map(|segments| segments.len())
+        containment_path_segments(&self.0, convention).map(Iterator::count)
     }
 
     /// Returns the decoded relative path from `base` to this URI.
@@ -410,20 +410,18 @@ impl PathUri {
         }
 
         let convention = self.infer_path_convention()?;
-        let path_segments = containment_path_segments(&self.0, convention)?;
+        let mut path_segments = containment_path_segments(&self.0, convention)?;
         let base_segments = containment_path_segments(&base.0, convention)?;
-        if !native_path_segments_start_with(&path_segments, &base_segments, convention) {
+        if !strip_native_path_segments_prefix(&mut path_segments, base_segments, convention) {
             return None;
         }
-        let relative_segments = &path_segments[base_segments.len()..];
         let separator = match convention {
             PathConvention::Posix => "/",
             PathConvention::Windows => "\\",
         };
         Some(
-            relative_segments
-                .iter()
-                .map(|segment| decode_uri_path(segment))
+            path_segments
+                .map(decode_uri_path)
                 .collect::<Vec<_>>()
                 .join(separator),
         )
@@ -771,40 +769,48 @@ fn is_windows_drive_uri_segment(segment: &str) -> bool {
     )
 }
 
-fn containment_path_segments(url: &Url, convention: PathConvention) -> Option<Vec<&str>> {
-    let segments = url
-        .path_segments()?
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>();
-    (!segments.iter().any(|segment| {
-        urlencoding::decode_binary(segment.as_bytes())
-            .iter()
-            .any(|byte| *byte == b'/' || (convention == PathConvention::Windows && *byte == b'\\'))
-    }))
-    .then_some(segments)
+fn containment_path_segments(
+    url: &Url,
+    convention: PathConvention,
+) -> Option<impl Iterator<Item = &str>> {
+    let segments = url.path_segments()?.filter(|segment| !segment.is_empty());
+    let windows = convention == PathConvention::Windows;
+    // Check the whole path, including any suffix beyond a matched prefix. Plain URI
+    // paths already use slash boundaries and do not need per-segment decoding.
+    if url
+        .path()
+        .bytes()
+        .any(|byte| byte == b'%' || (windows && byte == b'\\'))
+        && segments.clone().any(|segment| {
+            urlencoding::decode_binary(segment.as_bytes())
+                .iter()
+                .any(|byte| *byte == b'/' || (windows && *byte == b'\\'))
+        })
+    {
+        return None;
+    }
+    Some(segments)
 }
 
-fn native_path_segments_start_with(
-    path_segments: &[&str],
-    base_segments: &[&str],
+fn strip_native_path_segments_prefix<'a, 'b>(
+    path: &mut impl Iterator<Item = &'a str>,
+    mut base: impl Iterator<Item = &'b str>,
     convention: PathConvention,
 ) -> bool {
-    match convention {
-        PathConvention::Posix => {
-            path_segments.len() >= base_segments.len()
-                && path_segments.iter().zip(base_segments).all(|(path, base)| {
-                    urlencoding::decode_binary(path.as_bytes())
-                        == urlencoding::decode_binary(base.as_bytes())
-                })
-        }
-        PathConvention::Windows => {
-            path_segments.len() >= base_segments.len()
-                && path_segments.iter().zip(base_segments).all(|(path, base)| {
-                    path.eq_ignore_ascii_case(base)
-                        || decode_uri_path(path).eq_ignore_ascii_case(&decode_uri_path(base))
-                })
-        }
-    }
+    base.all(|base| {
+        path.next().is_some_and(|path| match convention {
+            PathConvention::Posix => {
+                path == base
+                    || ((path.contains('%') || base.contains('%'))
+                        && urlencoding::decode_binary(path.as_bytes())
+                            == urlencoding::decode_binary(base.as_bytes()))
+            }
+            PathConvention::Windows => {
+                path.eq_ignore_ascii_case(base)
+                    || decode_uri_path(path).eq_ignore_ascii_case(&decode_uri_path(base))
+            }
+        })
+    })
 }
 
 fn infer_opaque_path_convention(path_bytes: &[u8]) -> Option<PathConvention> {

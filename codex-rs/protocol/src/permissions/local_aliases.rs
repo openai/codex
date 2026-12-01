@@ -12,6 +12,7 @@ use super::FileSystemSpecialPath;
 #[cfg(target_os = "macos")]
 use super::PROTECTED_METADATA_PATH_NAMES;
 use super::local_temporary_directories;
+use super::path_access::PathAccessMatcher;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
 use std::borrow::Cow;
@@ -57,8 +58,7 @@ impl LocalPolicyContext {
 /// environment bindings change. Metadata checks also account for native ASCII
 /// case aliases without changing executor-independent path comparisons.
 pub struct LocalFileSystemPolicyMatcher<'a> {
-    policy: Cow<'a, FileSystemSandboxPolicy>,
-    context: FileSystemSandboxPolicyContext<'a>,
+    matching: PathAccessMatcher<'a>,
 }
 
 impl FileSystemSandboxPolicy {
@@ -105,8 +105,7 @@ impl FileSystemSandboxPolicy {
             }
         }
         Ok(LocalFileSystemPolicyMatcher {
-            policy,
-            context: *context,
+            matching: PathAccessMatcher::new(policy, *context),
         })
     }
 }
@@ -115,16 +114,12 @@ impl LocalFileSystemPolicyMatcher<'_> {
     /// Check write access, preserving failures to establish native path equivalence.
     pub fn can_write_path(&self, path: &PathUri) -> io::Result<bool> {
         self.with_path(path, |path| -> io::Result<bool> {
-            let writable = self.policy.can_write_path(path, &self.context);
+            let writable = self.matching.can_write_path(path);
             #[cfg(target_os = "macos")]
-            if writable
-                && !self
-                    .policy
-                    .has_full_disk_write_access_with_context(&self.context)
-            {
+            if writable && !self.matching.has_full_disk_write_access() {
                 let native_path = path.to_abs_path()?;
-                for (root, access) in self.policy.resolved_entries(&self.context) {
-                    if !access.can_write() || root.is_opaque() {
+                for root in self.matching.writable_paths() {
+                    if root.is_opaque() {
                         continue;
                     }
                     let root = root.to_abs_path()?;
@@ -135,7 +130,7 @@ impl LocalFileSystemPolicyMatcher<'_> {
                     // This second policy view may only deny an already allowed write.
                     // Normalize both candidate and entries so explicit metadata grants
                     // and narrower restrictions keep their precedence.
-                    let mut policy = self.policy.clone().into_owned();
+                    let mut policy = self.matching.policy.as_ref().clone();
                     for entry in &mut policy.entries {
                         if let FileSystemPath::Path { path } = &mut entry.path
                             && let Some(normalized) =
@@ -144,7 +139,7 @@ impl LocalFileSystemPolicyMatcher<'_> {
                             *path = PathUri::from(normalized);
                         }
                     }
-                    if !policy.can_write_path(&PathUri::from(candidate), &self.context) {
+                    if !policy.can_write_path(&PathUri::from(candidate), &self.matching.context) {
                         return Ok(false);
                     }
                 }
@@ -153,8 +148,8 @@ impl LocalFileSystemPolicyMatcher<'_> {
         })?
     }
 
-    pub(super) fn resolve_access(&self, path: &PathUri) -> FileSystemAccessMode {
-        self.with_path(path, |path| self.policy.resolve_access(path, &self.context))
+    pub(crate) fn resolve_access(&self, path: &PathUri) -> FileSystemAccessMode {
+        self.with_path(path, |path| self.matching.resolve_access(path))
             .unwrap_or(FileSystemAccessMode::Deny)
     }
 

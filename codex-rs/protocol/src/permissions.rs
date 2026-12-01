@@ -28,10 +28,12 @@ use crate::protocol::WritableRoot;
 mod deny_read_validator;
 mod enforcement;
 mod local_aliases;
+mod path_access;
 mod target;
 mod windows_glob;
 
 use local_aliases::LocalPolicyContext;
+use path_access::PathAccessMatcher;
 
 pub use deny_read_validator::DenyReadValidator;
 pub use deny_read_validator::DenyReadViolation;
@@ -53,13 +55,32 @@ const PROTECTED_METADATA_AGENTS_PATH_NAME: &str = ".agents";
 const PROTECTED_METADATA_CODEX_PATH_NAME: &str = ".codex";
 const PROTECTED_METADATA_AWS_PATH_NAME: &str = ".aws";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProtectedMetadata {
+    Git,
+    Agents,
+    Codex,
+    Aws,
+}
+
+impl ProtectedMetadata {
+    const ALL: [Self; 4] = [Self::Git, Self::Agents, Self::Codex, Self::Aws];
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Git => PROTECTED_METADATA_GIT_PATH_NAME,
+            Self::Agents => PROTECTED_METADATA_AGENTS_PATH_NAME,
+            Self::Codex => PROTECTED_METADATA_CODEX_PATH_NAME,
+            Self::Aws => PROTECTED_METADATA_AWS_PATH_NAME,
+        }
+    }
+}
+
 /// Top-level workspace metadata paths that stay protected under writable roots.
-pub const PROTECTED_METADATA_PATH_NAMES: &[&str] = &[
-    PROTECTED_METADATA_GIT_PATH_NAME,
-    PROTECTED_METADATA_AGENTS_PATH_NAME,
-    PROTECTED_METADATA_CODEX_PATH_NAME,
-    PROTECTED_METADATA_AWS_PATH_NAME,
-];
+pub const PROTECTED_METADATA_PATH_NAMES: &[&str] = &{
+    let [git, agents, codex, aws] = ProtectedMetadata::ALL;
+    [git.as_str(), agents.as_str(), codex.as_str(), aws.as_str()]
+};
 
 /// Returns true when a path basename is one of the protected workspace metadata names.
 pub fn is_protected_metadata_name(name: &OsStr) -> bool {
@@ -83,9 +104,11 @@ pub fn forbidden_agent_metadata_write(
     }
 
     with_local_policy_context(path, cwd, |path, context| {
-        file_system_sandbox_policy
-            .metadata_write_denial(path, context)
-            .filter(|_| !file_system_sandbox_policy.can_write_path(path, context))
+        let matching = PathAccessMatcher::new(Cow::Borrowed(file_system_sandbox_policy), *context);
+        matching
+            .metadata_write_denial(path)
+            .filter(|_| !matching.can_write_path(path))
+            .map(ProtectedMetadata::as_str)
     })?
 }
 
@@ -1037,43 +1060,7 @@ impl FileSystemSandboxPolicy {
         path: &PathUri,
         context: &FileSystemSandboxPolicyContext<'_>,
     ) -> FileSystemAccessMode {
-        match self.kind {
-            FileSystemSandboxKind::Unrestricted | FileSystemSandboxKind::ExternalSandbox => {
-                return FileSystemAccessMode::Write;
-            }
-            FileSystemSandboxKind::Restricted => {}
-        }
-
-        let Some(convention) = context.cwd.infer_path_convention() else {
-            return FileSystemAccessMode::Deny;
-        };
-        if path.infer_path_convention() != Some(convention)
-            || path.lexical_depth().is_none()
-            || context.cwd.lexical_depth().is_none()
-        {
-            return FileSystemAccessMode::Deny;
-        }
-
-        let Some(entries) = self.resolved_entries(context).into_iter().try_fold(
-            Vec::new(),
-            |mut entries, (root, access)| {
-                match root.lexical_depth() {
-                    Some(depth) => entries.push((root, access, depth)),
-                    None if root.is_opaque() => {}
-                    None => return None,
-                }
-                Some(entries)
-            },
-        ) else {
-            return FileSystemAccessMode::Deny;
-        };
-
-        entries
-            .into_iter()
-            .filter(|(root, _, _)| path.starts_with(root))
-            .max_by_key(|(_, access, depth)| (*depth, *access))
-            .map(|(_, access, _)| access)
-            .unwrap_or(FileSystemAccessMode::Deny)
+        PathAccessMatcher::new(Cow::Borrowed(self), *context).resolve_access(path)
     }
 
     pub fn can_write_path(
@@ -1081,38 +1068,7 @@ impl FileSystemSandboxPolicy {
         path: &PathUri,
         context: &FileSystemSandboxPolicyContext<'_>,
     ) -> bool {
-        if !self.resolve_access(path, context).can_write() {
-            return false;
-        }
-        self.has_full_disk_write_access_with_context(context)
-            || self.metadata_write_denial(path, context).is_none()
-    }
-
-    fn metadata_write_denial(
-        &self,
-        path: &PathUri,
-        context: &FileSystemSandboxPolicyContext<'_>,
-    ) -> Option<&'static str> {
-        if !matches!(self.kind, FileSystemSandboxKind::Restricted) {
-            return None;
-        }
-        let entries = self.resolved_entries(context);
-        let (protected, metadata_name) = entries
-            .iter()
-            .filter(|(_, access)| access.can_write())
-            .find_map(|(root, _)| {
-                PROTECTED_METADATA_PATH_NAMES
-                    .iter()
-                    .find_map(|metadata_name| {
-                        let protected = root.join_descendant(metadata_name).ok()?;
-                        path.starts_with(&protected)
-                            .then_some((protected, *metadata_name))
-                    })
-            })?;
-        (!entries.iter().any(|(root, access)| {
-            access.can_write() && path.starts_with(root) && root.starts_with(&protected)
-        }))
-        .then_some(metadata_name)
+        PathAccessMatcher::new(Cow::Borrowed(self), *context).can_write_path(path)
     }
 
     fn prepare_deny_read_matcher(
