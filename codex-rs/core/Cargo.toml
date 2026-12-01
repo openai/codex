@@ -76,6 +76,7 @@ codex-terminal-detection = { workspace = true }
 codex-thread-store = { workspace = true }
 codex-tool-call-id = { workspace = true }
 codex-tools = { workspace = true }
+codex-turn-milestones = { workspace = true }
 codex-user-input = { workspace = true }
 codex-utils-absolute-path = { workspace = true }
 codex-utils-audio = { workspace = true }

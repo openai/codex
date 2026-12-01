@@ -94,6 +94,7 @@ pub(crate) struct TurnTimingState {
     state: Mutex<TurnTimingStateInner>,
     profile: StdMutex<TurnProfileState>,
     critical_path_metrics: std::sync::OnceLock<()>,
+    milestone_watches: std::sync::OnceLock<Box<milestones::BoundMilestoneWatches>>,
 }
 
 #[derive(Debug, Default)]
@@ -115,6 +116,7 @@ struct TurnProfileState {
     tool_dependency: Option<CriticalPath>,
     started_at: Option<Instant>,
     last_transition_at: Option<Instant>,
+    last_milestone_at: Option<Instant>,
     active_phase: Option<TurnProfilePhase>,
     seen_sampling: bool,
     before_first_sampling: Duration,
@@ -485,7 +487,7 @@ impl TurnProfileState {
         };
 
         let mut profile = TurnProfile {
-            critical_path: report::completed_critical_path(self, now),
+            critical_path: report::critical_path(self, self.path.as_ref(), now),
             before_first_sampling_ms: duration_to_u64_ms(self.before_first_sampling),
             sampling_ms: duration_to_u64_ms(self.sampling),
             compaction_ms: duration_to_u64_ms(self.compaction),
@@ -610,6 +612,11 @@ fn response_item_records_turn_ttft(item: &ResponseItem) -> bool {
     }
 }
 
+#[allow(
+    dead_code,
+    reason = "Publication wiring lands in the next PR in the stack."
+)]
+pub mod milestones;
 mod report;
 pub(crate) mod review_execution;
 

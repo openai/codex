@@ -90,6 +90,7 @@ pub use codex_core::init_state_db;
 pub use codex_core::local_agent_graph_store_from_state_db;
 pub use codex_core::passthrough_image_store;
 pub use codex_core::resolve_installation_id;
+pub use codex_core::turn_milestones;
 pub use codex_exec_server::EnvironmentManager;
 pub use codex_exec_server::EnvironmentRegistryConnectRequest;
 pub use codex_exec_server::EnvironmentRegistryConnectResponse;

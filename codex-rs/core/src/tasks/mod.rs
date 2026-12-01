@@ -45,6 +45,7 @@ use crate::state::ActiveTurn;
 use crate::state::RunningTask;
 use crate::state::TaskKind;
 use crate::turn_diff_tracker::TurnDiffTracker;
+use crate::turn_milestones::TurnMilestoneWatches;
 use codex_analytics::IncompleteReason;
 use codex_analytics::TurnProfileFact;
 use codex_analytics::TurnTokenUsageFact;
@@ -410,6 +411,13 @@ impl Session {
         .await;
         self.bind_realtime_handoffs_to_turn(&input, &turn_context.sub_id)
             .await;
+        if task_kind == TaskKind::Regular
+            && let Some(watches) = turn_context.extension_data.get::<TurnMilestoneWatches>()
+        {
+            turn_context
+                .turn_timing_state
+                .bind_milestone_watches(&watches);
+        }
         let host_admission = self.host_turn_admission();
         let (agent_execution_guard, task_input) = match &host_admission {
             Some(_) => {

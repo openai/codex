@@ -3166,6 +3166,7 @@ dependencies = [
  "codex-thread-store",
  "codex-tool-call-id",
  "codex-tools",
+ "codex-turn-milestones",
  "codex-user-input",
  "codex-utils-absolute-path",
  "codex-utils-audio",
