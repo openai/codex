@@ -11,10 +11,12 @@ use ratatui::text::Line;
 
 pub(super) fn lines(path: &PathUri, error: &Report, width: u16) -> Vec<Line<'static>> {
     // The server sends the OS message, but uses the same RPC code for unrelated failures.
-    // Only classify errors from the file read itself (not, for example, a missing thread).
+    // Only classify errors for the previewed path.
     let failure = style::status_style(StatusTone::Failure);
     let (heading, hint) = match error.downcast_ref::<TypedRequestError>() {
-        Some(TypedRequestError::Server { method, source }) if method == "fs/readFile" => {
+        Some(TypedRequestError::Server { method, source })
+            if matches!(method.as_str(), "fs/readFile" | "fs/getMetadata") =>
+        {
             let message = source.message.as_str();
             match message
                 .split_once(" (os error ")
