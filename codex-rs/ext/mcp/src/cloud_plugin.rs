@@ -50,6 +50,7 @@ fn cloud_catalog_query(
 
 impl PluginContributor {
     /// Returns whether publishing or clearing a catalog requires MCP reprojection.
+    #[tracing::instrument(name = "plugins.cloud.refresh_cloud_catalog", level = "info", skip_all)]
     async fn discover_cloud_catalog(
         &self,
         state: &PluginsThreadState,

@@ -260,6 +260,7 @@ impl McpManager {
     }
 
     /// Resolves only plugins from this step's ready roots, independent of shared MCP refresh.
+    #[tracing::instrument(name = "plugins.select_for_step", skip_all)]
     pub(crate) async fn selected_plugins_for_step<'a>(
         &self,
         context: McpServerContributionContext<'a, Config>,

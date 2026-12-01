@@ -85,6 +85,11 @@ impl Session {
     }
 
     /// Acquires V2 inventories and reports changes without scheduling an MCP refresh.
+    #[tracing::instrument(
+        name = "capability_roots.snapshot_for_step_v2",
+        skip_all,
+        fields(for_skills = skill_turn.is_some())
+    )]
     pub(super) async fn executor_capability_discovery_for_step_v2(
         &self,
         config: &Config,

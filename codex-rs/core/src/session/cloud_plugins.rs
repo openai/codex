@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use tokio::sync::Mutex;
 use tokio::sync::MutexGuard;
+use tracing::Instrument;
 
 #[derive(Default)]
 pub(super) struct CloudCatalogPreparation {
@@ -47,11 +48,17 @@ impl Session {
     }
 
     pub(crate) async fn lock_cloud_catalogs(&self) -> MutexGuard<'_, CatalogRefreshState> {
-        let mut guard = self.cloud_catalog_preparation.refresh_lock.lock().await;
+        let mut guard = self
+            .cloud_catalog_preparation
+            .refresh_lock
+            .lock()
+            .instrument(tracing::info_span!("cloud_catalog.step.acquire_lock"))
+            .await;
         self.prepare_locked_catalogs(&mut guard);
         guard
     }
 
+    #[tracing::instrument(name = "cloud_catalog.prepare_locked", skip_all)]
     fn prepare_locked_catalogs(&self, catalogs: &mut CatalogRefreshState) {
         self.finish_catalog_startup(catalogs);
         if self
@@ -67,6 +74,7 @@ impl Session {
         clippy::await_holding_invalid_type,
         reason = "catalog publication must remain serialized with step preparation"
     )]
+    #[tracing::instrument(name = "cloud_catalog.refresh", skip_all)]
     pub(crate) async fn refresh_cloud_plugins(self: &Arc<Self>) -> anyhow::Result<()> {
         self.cloud_catalog_preparation
             .refresh_pending
