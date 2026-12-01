@@ -33,6 +33,14 @@ impl App {
                 AppServerEvent::ServerNotification(notification) => Some(notification.as_ref()),
                 _ => None,
             };
+            if let Some(ServerNotification::ServerRequestResolved(resolved)) = notification
+                && let Some(task) = self
+                    .dynamic_tool_tasks
+                    .remove(&(event.backend_id, resolved.request_id.clone()))
+                && let Some(job) = task.task
+            {
+                job.abort();
+            }
             let lifecycle_changed = matches!(
                 notification,
                 Some(
@@ -55,6 +63,16 @@ impl App {
                 && let ServerNotificationThreadTarget::Thread(thread_id) =
                     server_notification_thread_target(notification)
             {
+                if self.backend_registry.owner(thread_id) == Some(event.backend_id)
+                    && let Some((_, sender)) = self.temporary_structured_requests.get(&thread_id)
+                    && matches!(
+                        notification,
+                        ServerNotification::ItemCompleted(_) | ServerNotification::TurnCompleted(_)
+                    )
+                {
+                    let _ = sender.send(notification.clone());
+                    return;
+                }
                 if self.observe_side_chat_notification(
                     app_server,
                     notification,

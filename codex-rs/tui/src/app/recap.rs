@@ -246,6 +246,7 @@ impl App {
                 .active_permission_profile()
                 .map(|profile| profile.id),
         };
+        let backend_id = app_server.backend_id();
         let event_sender = self.app_event_tx.clone();
         let task = tokio::spawn(async move {
             let result = start_temporary_thread(&request_handle, options)
@@ -254,6 +255,8 @@ impl App {
                 .map_err(|error| error.to_string());
 
             event_sender.send(AppEvent::RecapStarted {
+                backend_id,
+                origin: crate::app_event::OriginRequestHandle(request_handle),
                 thread_id: request.thread_id,
                 request_id: request.request_id,
                 trigger: request.trigger,
@@ -272,6 +275,7 @@ impl App {
     pub(super) fn handle_recap_started(
         &mut self,
         app_server: &AppServerSession,
+        request_handle: codex_app_server_client::AppServerRequestHandle,
         request: RecapRequest,
         history: String,
         result: Result<String, String>,
@@ -328,18 +332,28 @@ impl App {
             if is_current_request {
                 self.clear_recap_request(trigger);
             }
-            let request_handle = app_server.request_handle();
             tokio::spawn(async move {
                 unsubscribe_temporary_thread(&request_handle, temporary_thread_id_text).await;
             });
             return;
         }
 
+        if !self
+            .backend_registry
+            .observe(app_server.backend_id(), temporary_thread_id)
+        {
+            self.clear_recap_request(trigger);
+            tokio::spawn(async move {
+                unsubscribe_temporary_thread(&request_handle, temporary_thread_id.to_string())
+                    .await;
+            });
+            return;
+        }
         let (sender, receiver) = mpsc::unbounded_channel();
         self.temporary_structured_requests
             .insert(temporary_thread_id, (TemporaryThreadKind::Recap, sender));
 
-        let request_handle = app_server.request_handle();
+        let backend_id = app_server.backend_id();
         let event_sender = self.app_event_tx.clone();
         let task = tokio::spawn(async move {
             let result = run_temporary_structured_turn(
@@ -357,6 +371,7 @@ impl App {
             .map_err(|error| error.to_string());
 
             event_sender.send(AppEvent::RecapGenerated {
+                backend_id,
                 thread_id,
                 request_id,
                 trigger,

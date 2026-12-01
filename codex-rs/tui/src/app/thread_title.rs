@@ -115,6 +115,7 @@ impl App {
             self.chat_widget.current_model().to_string()
         };
         let effort = (model == THREAD_TITLE_MODEL).then_some(ReasoningEffort::Low);
+        let backend_id = app_server.backend_id();
         let event_sender = self.app_event_tx.clone();
         if let AppServerRequestHandle::Cloud(handle) = request_handle {
             let writer = app_server.automatic_thread_name_writer(thread_id, expected_name);
@@ -135,6 +136,7 @@ impl App {
                     writer.save(title, &cancellation).await;
                 }
                 event_sender.send(AppEvent::GeneratedThreadTitle {
+                    backend_id,
                     cancellation,
                     thread_id,
                     temporary_thread_id: None,
@@ -163,6 +165,8 @@ impl App {
                 .map_err(|error| error.to_string());
 
             event_sender.send(AppEvent::ThreadTitleStarted {
+                backend_id,
+                origin: crate::app_event::OriginRequestHandle(request_handle),
                 cancellation,
                 thread_id,
                 destination,
@@ -180,6 +184,7 @@ impl App {
     pub(super) fn on_thread_title_started(
         &mut self,
         app_server: &mut AppServerSession,
+        request_handle: codex_app_server_client::AppServerRequestHandle,
         thread_id: ThreadId,
         destination: ThreadTitleDestination,
         prompt: String,
@@ -191,7 +196,6 @@ impl App {
     ) {
         if cancellation.is_cancelled() {
             if let Ok(temporary_thread_id) = result {
-                let request_handle = app_server.request_handle();
                 tokio::spawn(async move {
                     unsubscribe_temporary_thread(&request_handle, temporary_thread_id).await;
                 });
@@ -219,11 +223,22 @@ impl App {
             }
         };
 
+        if !self
+            .backend_registry
+            .observe(app_server.backend_id(), temporary_thread_id)
+        {
+            self.finish_thread_title_generation(thread_id, destination);
+            tokio::spawn(async move {
+                unsubscribe_temporary_thread(&request_handle, temporary_thread_id.to_string())
+                    .await;
+            });
+            return;
+        }
         let (sender, receiver) = mpsc::unbounded_channel();
         self.temporary_structured_requests
             .insert(temporary_thread_id, (TemporaryThreadKind::Title, sender));
 
-        let request_handle = app_server.request_handle();
+        let backend_id = app_server.backend_id();
         let event_sender = self.app_event_tx.clone();
         tokio::spawn(async move {
             let result = run_temporary_structured_turn(
@@ -250,6 +265,7 @@ impl App {
                 save_name.save(title, &cancellation).await;
             }
             event_sender.send(AppEvent::GeneratedThreadTitle {
+                backend_id,
                 cancellation,
                 thread_id,
                 temporary_thread_id: Some(temporary_thread_id),

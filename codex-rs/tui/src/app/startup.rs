@@ -630,7 +630,7 @@ impl App {
             .start_dynamic_tool_mcp(
                 config.clone(),
                 local_settings.workspace_enabled(&config),
-                app_event_tx.clone(),
+                app_event_tx.for_backend(app_server.backend_id()),
                 dynamic_tool_status_updates.clone(),
             )
             .await
@@ -1792,13 +1792,20 @@ See the Codex keymap documentation for supported actions and examples."
                                 parked_side_completions.entry(*backend_id).or_default().push(event);
                                 continue;
                             }
-                            AppEvent::SavedSideChatsLoaded { backend_id, .. }
+                            AppEvent::DynamicToolThreadStarted { backend_id: Some(backend_id), .. }
+                            | AppEvent::TaskToolsAvailable { backend_id, .. }
+                            | AppEvent::ThreadTitleStarted { backend_id, .. }
+                            | AppEvent::GeneratedThreadTitle { backend_id, .. }
+                            | AppEvent::RecapStarted { backend_id, .. }
+                            | AppEvent::RecapGenerated { backend_id, .. }
+                            | AppEvent::SavedSideChatsLoaded { backend_id, .. }
                             | AppEvent::SidebarDocumentResolved { backend_id, .. }
                             | AppEvent::SidebarDocumentLoaded { backend_id, .. }
                             | AppEvent::SidebarFilesLoaded { backend_id, .. }
                             | AppEvent::SideChatArchived { backend_id, .. }
                             | AppEvent::StartupThreadStarted { backend_id, .. } => {
-                                backends.slot(*backend_id).unwrap_or(displayed_session)
+                                let Some(slot) = backends.slot(*backend_id) else { continue };
+                                slot
                             }
                             _ => displayed_session,
                         };
@@ -1883,6 +1890,7 @@ See the Codex keymap documentation for supported actions and examples."
                             Some(event) if owner != displayed_owner || !app.reconnect.offline => {
                                 if matches!(&event.event, codex_app_server_client::AppServerEvent::Disconnected { .. }) {
                                     app.backend_registry.disconnect(owner);
+                                    app.cancel_dynamic_tools_for_backend(owner);
                                     app.cancel_agents_overview_refresh(owner);
                                 }
                                 if let Some(slot) = backends.slot(owner) {
@@ -1893,6 +1901,7 @@ See the Codex keymap documentation for supported actions and examples."
                             Some(_) => {}
                             None => {
                                 app.backend_registry.disconnect(owner);
+                                app.cancel_dynamic_tools_for_backend(owner);
                                 app.cancel_agents_overview_refresh(owner);
                                 app.reset_agents_overview_discovery(owner);
                                 if owner == displayed_owner {
@@ -2091,7 +2100,7 @@ See the Codex keymap documentation for supported actions and examples."
                 .await
                 .is_err()
         {
-            tracing::debug!("timed out saving pending Cloud titles during shutdown");
+            tracing::debug!("timed out waiting for pending background writes during shutdown");
         }
         for cancellation in app.pending_thread_titles.values() {
             cancellation.cancel();

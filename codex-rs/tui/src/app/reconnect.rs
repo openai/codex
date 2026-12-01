@@ -390,8 +390,8 @@ impl App {
             }
             self.startup_pending_protected_request = false;
             self.abort_all_thread_event_listeners();
-            for (_, (_, task)) in self.dynamic_tool_tasks.drain() {
-                task.abort();
+            if let Some(owner) = self.app_server_backend_id {
+                self.cancel_dynamic_tools_for_backend(owner);
             }
         }
         true
@@ -710,7 +710,10 @@ impl App {
         }
         // Only accept fresh task-tool calls once this connection and its event queue are adopted.
         if let ThreadToolTransport::Mcp(server) = app_server.thread_tool_transport() {
-            server.reconnect(app_server.request_handle(), self.app_event_tx.clone());
+            server.reconnect(
+                app_server.request_handle(),
+                self.app_event_tx.for_backend(app_server.backend_id()),
+            );
         }
         self.reconnect.offline = false;
         if self.chat_widget.refresh_config_panel(/*notice*/ None) {

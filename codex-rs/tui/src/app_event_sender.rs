@@ -27,6 +27,7 @@ pub(crate) struct AppEventSender {
     pub app_event_tx: UnboundedSender<AppEvent>,
     pub(crate) pasted_images: Arc<crate::clipboard_paste::PastedImages>,
     pub(crate) voice_only: Arc<AtomicBool>,
+    pub(crate) backend_id: Option<crate::backend_id::BackendId>,
 }
 
 impl AppEventSender {
@@ -35,6 +36,14 @@ impl AppEventSender {
             app_event_tx,
             voice_only: Arc::default(),
             pasted_images: Arc::default(),
+            backend_id: None,
+        }
+    }
+
+    pub(crate) fn for_backend(&self, backend_id: crate::backend_id::BackendId) -> Self {
+        Self {
+            backend_id: Some(backend_id),
+            ..self.new_scope(self.app_event_tx.clone())
         }
     }
 
@@ -44,6 +53,7 @@ impl AppEventSender {
             app_event_tx,
             voice_only: Arc::default(),
             pasted_images: self.pasted_images.clone(),
+            backend_id: None,
         }
     }
 

@@ -8688,7 +8688,7 @@ async fn discard_side_thread_keeps_local_state_when_server_close_fails() -> Resu
 
 #[tokio::test]
 async fn background_side_cleanup_removes_local_state_and_ignores_late_events() -> Result<()> {
-    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+    let (mut app, _events, _ops) = make_test_app_with_channels().await;
     let mut app_server =
         crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref()).await?;
     let parent_thread_id = ThreadId::new();
@@ -8704,21 +8704,39 @@ async fn background_side_cleanup_removes_local_state_and_ignores_late_events() -
         Some("side".to_string()),
         /*is_closed*/ false,
     );
+    app.backend_registry
+        .observe(app_server.backend_id(), side_thread_id);
+    let foreign_id = crate::backend_id::BackendId::new();
+    let request_id = AppServerRequestId::Integer(123);
     app.dynamic_tool_tasks.insert(
-        AppServerRequestId::Integer(123),
-        (
-            side_thread_id.to_string(),
-            tokio::spawn(std::future::pending::<()>()),
-        ),
+        (foreign_id, request_id.clone()),
+        dynamic_tool_tasks::DynamicToolTask {
+            source: side_thread_id.to_string(),
+            generation: uuid::Uuid::new_v4(),
+            reply: app_server
+                .request_handle()
+                .server_request_reply_handle(request_id.clone()),
+            task: None,
+        },
+    );
+    app.dynamic_tool_tasks.insert(
+        (app_server.backend_id(), AppServerRequestId::Integer(123)),
+        dynamic_tool_tasks::DynamicToolTask {
+            source: side_thread_id.to_string(),
+            generation: uuid::Uuid::new_v4(),
+            reply: app_server
+                .request_handle()
+                .server_request_reply_handle(AppServerRequestId::Integer(123)),
+            task: Some(tokio::spawn(std::future::pending::<()>())),
+        },
     );
     app.discard_side_thread_in_background(&mut app_server, side_thread_id)
         .await;
 
-    assert_matches!(
-        events.try_recv(),
-        Ok(AppEvent::DynamicToolCallCompleted { response, .. }) if !response.success
+    assert_eq!(
+        app.dynamic_tool_tasks.keys().cloned().collect::<Vec<_>>(),
+        vec![(foreign_id, request_id)]
     );
-    assert!(app.dynamic_tool_tasks.is_empty());
     assert_eq!(app.active_thread_id, Some(parent_thread_id));
     assert!(!app.side_threads.contains_key(&side_thread_id));
     assert!(!app.thread_event_channels.contains_key(&side_thread_id));

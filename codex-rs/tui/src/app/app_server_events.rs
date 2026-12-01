@@ -404,8 +404,12 @@ impl App {
         }
         match &notification {
             ServerNotification::ServerRequestResolved(notification) => {
-                if let Some((_, task)) = self.dynamic_tool_tasks.remove(&notification.request_id) {
-                    task.abort();
+                if let Some(task) = self.dynamic_tool_tasks.remove(&(
+                    app_server_client.backend_id(),
+                    notification.request_id.clone(),
+                )) && let Some(job) = task.task
+                {
+                    job.abort();
                 }
                 let notification_thread_id =
                     codex_protocol::ThreadId::from_string(&notification.thread_id).ok();
@@ -740,7 +744,9 @@ impl App {
         if let ServerRequest::DynamicToolCall { request_id, params } = &request {
             let tui_tool = params.namespace.as_deref() == Some(crate::dynamic_tools::NAMESPACE);
             // Another client may own this request on a shared server.
-            if self.dynamic_tool_tasks.contains_key(request_id)
+            let backend_id = app_server_client.backend_id();
+            let key = (backend_id, request_id.clone());
+            if self.dynamic_tool_tasks.contains_key(&key)
                 || (!tui_tool && !app_server_client.uses_embedded_app_server())
             {
                 return;
@@ -752,6 +758,7 @@ impl App {
                     app_server_client.thread_tool_transport(),
                     crate::dynamic_tools_mcp::ThreadToolTransport::Mcp(_)
                 );
+            let completion_tx = self.saved_openings.tx.clone();
             let archiving =
                 thread_id.is_some_and(|id| self.agents_overview.pending_archives.contains_key(&id));
             if !tui_tool
@@ -767,16 +774,27 @@ impl App {
                 } else {
                     "TUI dynamic tools require an active task in the TUI namespace"
                 });
-                self.app_event_tx.send(AppEvent::DynamicToolCallCompleted {
+                let generation = uuid::Uuid::new_v4();
+                self.dynamic_tool_tasks.insert(
+                    key,
+                    super::dynamic_tool_tasks::DynamicToolTask {
+                        source: params.thread_id.clone(),
+                        generation,
+                        reply: buffered_request.reply,
+                        task: None,
+                    },
+                );
+                completion_tx.send(AppEvent::DynamicToolCallCompleted {
+                    backend_id,
+                    generation,
                     request_id: request_id.clone(),
                     response,
-                    reply: Some(buffered_request.reply),
                 });
                 return;
             }
-
+            let generation = uuid::Uuid::new_v4();
             let request_handle = app_server_client.request_handle();
-            let app_event_tx = self.app_event_tx.clone();
+            let app_event_tx = self.app_event_tx.for_backend(backend_id);
             let status_updates = self.dynamic_tool_status_updates.subscribe();
             let request_id = request_id.clone();
             let task_request_id = request_id.clone();
@@ -789,7 +807,6 @@ impl App {
                     .and_then(|thread_id| ThreadId::from_string(thread_id).ok())
                     .is_none_or(|thread_id| app_server_client.task_tools_available(thread_id));
             let params = params.clone();
-            let reply = buffered_request.reply;
             let mut thread_start_params =
                 crate::app_server_session::thread_start_params_from_config(
                     crate::app_server_session::LaunchOverrides::for_session(
@@ -827,16 +844,28 @@ impl App {
                         result.get("threadId").and_then(serde_json::Value::as_str)
                     && let Ok(thread_id) = ThreadId::from_string(thread_id)
                 {
-                    app_event_tx.send(AppEvent::TaskToolsAvailable { thread_id });
+                    let event = AppEvent::TaskToolsAvailable {
+                        backend_id,
+                        thread_id,
+                    };
+                    app_event_tx.send(event);
                 }
-                app_event_tx.send(AppEvent::DynamicToolCallCompleted {
+                completion_tx.send(AppEvent::DynamicToolCallCompleted {
+                    backend_id,
+                    generation,
                     request_id,
                     response,
-                    reply: Some(reply),
                 });
             });
-            self.dynamic_tool_tasks
-                .insert(task_request_id, (source_thread_id, task));
+            self.dynamic_tool_tasks.insert(
+                (backend_id, task_request_id),
+                super::dynamic_tool_tasks::DynamicToolTask {
+                    source: source_thread_id,
+                    generation,
+                    reply: buffered_request.reply,
+                    task: Some(task),
+                },
+            );
             return;
         }
 

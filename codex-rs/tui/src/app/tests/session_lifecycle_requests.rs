@@ -3715,7 +3715,9 @@ fn spawn_approved_task_tool_call(
     params: codex_app_server_protocol::DynamicToolCallParams,
 ) {
     let request_handle = app_server.request_handle();
-    let app_event_tx = app.app_event_tx.clone();
+    let backend_id = app_server.backend_id();
+    let generation = uuid::Uuid::new_v4();
+    let app_event_tx = app.app_event_tx.for_backend(backend_id);
     let status_updates = app.dynamic_tool_status_updates.subscribe();
     let mut thread_start_params = crate::app_server_session::thread_start_params_from_config(
         crate::app_server_session::LaunchOverrides::for_session(
@@ -3742,9 +3744,10 @@ fn spawn_approved_task_tool_call(
         )
         .await;
         app_event_tx.send(AppEvent::DynamicToolCallCompleted {
+            backend_id,
+            generation,
             request_id,
             response,
-            reply: None,
         });
     });
 }
@@ -3926,9 +3929,15 @@ async fn archive_opens_command_center_before_the_server_replies() -> Result<()> 
         app.chat_widget.insert_str("Unsent draft");
         let input = app.chat_widget.capture_thread_input_state().expect("draft");
         let tool_id = AppServerRequestId::Integer(123);
+        let tool_key = (server.backend_id(), tool_id.clone());
         app.dynamic_tool_tasks.insert(
-            tool_id.clone(),
-            (thread_id.to_string(), tokio::spawn(std::future::pending())),
+            tool_key.clone(),
+            dynamic_tool_tasks::DynamicToolTask {
+                source: thread_id.to_string(),
+                generation: uuid::Uuid::new_v4(),
+                reply: server.request_handle().server_request_reply_handle(tool_id),
+                task: Some(tokio::spawn(std::future::pending())),
+            },
         );
         let mut tui = crate::tui::test_support::make_test_tui()?;
 
@@ -3980,12 +3989,14 @@ async fn archive_opens_command_center_before_the_server_replies() -> Result<()> 
         if succeeded {
             assert_eq!(app.agents_overview.visible_thread_ids, [other_id]);
             assert!(!app.agents_overview.input_states.contains_key(&thread_id));
-            assert!(!app.dynamic_tool_tasks.contains_key(&tool_id));
+            assert!(!app.dynamic_tool_tasks.contains_key(&tool_key));
         } else {
-            let (_, task) = app
+            let task = app
                 .dynamic_tool_tasks
-                .remove(&tool_id)
-                .expect("tool still running");
+                .remove(&tool_key)
+                .expect("tool still running")
+                .task
+                .expect("running job");
             assert!(!task.is_finished());
             task.abort();
             let frame = render_bottom_popup(&app.chat_widget, /*width*/ 120);
@@ -4491,6 +4502,7 @@ async fn local_daemon_registers_approval_gated_mcp_tools_for_both_start_paths_sc
         }
     };
     let AppEvent::DynamicToolThreadStarted {
+        backend_id: _,
         thread,
         task_tools_available,
         registered,
@@ -4701,8 +4713,13 @@ async fn embedded_server_dispatches_only_its_own_dynamic_tools() -> Result<()> {
             )),
         )
         .await;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        app.app_event_tx = AppEventSender::new(tx);
+        drop(events);
+        events = rx;
+        let completion = app.saved_openings.next_event(&mut events);
         let AppEvent::DynamicToolCallCompleted { response, .. } =
-            tokio::time::timeout(Duration::from_secs(5), events.recv())
+            tokio::time::timeout(Duration::from_secs(5), completion)
                 .await?
                 .expect("embedded dynamic calls must receive a response")
         else {
@@ -4755,6 +4772,7 @@ async fn check_dynamic_tool_requests(
     expected_program: Option<&str>,
 ) -> Result<()> {
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+    app.saved_openings.tx = app.app_event_tx.clone();
     app.config
         .features
         .set_enabled(Feature::CliDaybreak, rollout_enabled)?;
@@ -4871,9 +4889,10 @@ async fn check_dynamic_tool_requests(
         .await?
         .expect("dynamic tool completion event");
     let AppEvent::DynamicToolCallCompleted {
+        backend_id,
+        generation,
         request_id,
         response,
-        reply,
     } = event
     else {
         panic!("expected a dynamic tool completion event")
@@ -4891,9 +4910,10 @@ async fn check_dynamic_tool_requests(
         &mut tui,
         &mut app_server,
         AppEvent::DynamicToolCallCompleted {
+            backend_id,
+            generation,
             request_id,
             response,
-            reply,
         },
     ))
     .await?;
@@ -5046,6 +5066,7 @@ async fn check_dynamic_tool_requests(
             .await?
             .expect("background task registration event");
     let AppEvent::DynamicToolThreadStarted {
+        backend_id,
         thread,
         task_tools_available,
         registered,
@@ -5056,10 +5077,23 @@ async fn check_dynamic_tool_requests(
     assert!(recorded_params(&requests, "turn/start").is_empty());
     let created_thread_id = ThreadId::from_string(&thread.id)?;
     let expected_thread = thread.clone();
+    app.backend_registry.disconnect(app_server.backend_id());
+    let (stale_ack, receipt) = tokio::sync::oneshot::channel();
+    let stale = AppEvent::DynamicToolThreadStarted {
+        backend_id,
+        thread: thread.clone(),
+        task_tools_available,
+        registered: stale_ack,
+    };
+    Box::pin(app.handle_event(&mut tui, &mut app_server, stale)).await?;
+    assert!(receipt.await.is_err());
+    assert_eq!(app.backend_registry.owner(created_thread_id), None);
+    app.backend_registry.connect(&app_server);
     Box::pin(app.handle_event(
         &mut tui,
         &mut app_server,
         AppEvent::DynamicToolThreadStarted {
+            backend_id,
             thread,
             task_tools_available,
             registered,
@@ -5167,6 +5201,7 @@ async fn check_dynamic_tool_requests(
         },
     );
     let AppEvent::DynamicToolThreadStarted {
+        backend_id,
         thread,
         task_tools_available,
         registered,
@@ -5182,6 +5217,7 @@ async fn check_dynamic_tool_requests(
         &mut tui,
         &mut app_server,
         AppEvent::DynamicToolThreadStarted {
+            backend_id,
             thread,
             task_tools_available,
             registered,
@@ -5215,8 +5251,15 @@ async fn check_dynamic_tool_requests(
     );
 
     app.dynamic_tool_tasks.insert(
-        AppServerRequestId::Integer(105),
-        (thread_id, tokio::spawn(std::future::pending::<()>())),
+        (app_server.backend_id(), AppServerRequestId::Integer(105)),
+        dynamic_tool_tasks::DynamicToolTask {
+            source: thread_id,
+            generation: uuid::Uuid::new_v4(),
+            reply: app_server
+                .request_handle()
+                .server_request_reply_handle(AppServerRequestId::Integer(105)),
+            task: Some(tokio::spawn(std::future::pending::<()>())),
+        },
     );
     assert_matches!(
         app.handle_exit_mode(&mut app_server, ExitMode::ShutdownFirst)

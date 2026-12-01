@@ -673,23 +673,20 @@ impl App {
     pub(super) async fn discard_thread_local_state(&mut self, thread_id: ThreadId) {
         self.pending_app_server_requests
             .cancel_thread_verification(&thread_id.to_string());
-        let app_event_tx = self.app_event_tx.clone();
-        self.dynamic_tool_tasks
-            .retain(|request_id, (source, task)| {
-                if source == &thread_id.to_string() {
-                    app_event_tx.send(AppEvent::DynamicToolCallCompleted {
-                        request_id: request_id.clone(),
-                        response: crate::dynamic_tools::failure_response(
-                            "Source task was closed while handling a dynamic tool call",
-                        ),
-                        reply: None,
-                    });
-                    task.abort();
-                    false
-                } else {
-                    true
-                }
-            });
+        let owner = self.backend_registry.owner(thread_id);
+        let tasks: Vec<_> = self
+            .dynamic_tool_tasks
+            .extract_if(|(backend, _), task| {
+                Some(*backend) == owner && task.source == thread_id.to_string()
+            })
+            .map(|(_, task)| task)
+            .collect();
+        for task in tasks {
+            let response = crate::dynamic_tools::failure_response(
+                "Source task was closed while handling a dynamic tool call",
+            );
+            self.queue_tool_reply(task, response);
+        }
         self.abort_thread_event_listener(thread_id);
         self.thread_event_channels.remove(&thread_id);
         self.agents_overview

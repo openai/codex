@@ -104,6 +104,12 @@ impl App {
             return Ok(AppRunControl::Continue);
         }
         if self.reconnect.offline
+            && self.app_server_backend_id == Some(app_server.backend_id())
+            && matches!(&event, AppEvent::DynamicToolThreadStarted { .. } | AppEvent::TaskToolsAvailable { .. })
+        {
+            return Ok(AppRunControl::Continue);
+        }
+        if self.reconnect.offline
             && !matches!(
                 &event,
                 AppEvent::OpenDaemonMenu
@@ -173,6 +179,13 @@ impl App {
                     | AppEvent::BeginInitialHistoryReplayBuffer
                     | AppEvent::BeginThreadSwitchHistoryReplayBuffer
                     | AppEvent::EndInitialHistoryReplayBuffer
+                    | AppEvent::DynamicToolCallCompleted { .. }
+                    | AppEvent::DynamicToolThreadStarted { .. }
+                    | AppEvent::TaskToolsAvailable { .. }
+                    | AppEvent::ThreadTitleStarted { .. }
+                    | AppEvent::GeneratedThreadTitle { .. }
+                    | AppEvent::RecapStarted { .. }
+                    | AppEvent::RecapGenerated { .. }
                     | AppEvent::FatalExitRequest(_)
             )
         {
@@ -511,13 +524,18 @@ impl App {
                 }
             }
             AppEvent::DynamicToolThreadStarted {
-                thread,
+                backend_id, thread,
                 task_tools_available,
                 registered,
             } => {
                 let Ok(thread_id) = ThreadId::from_string(&thread.id) else {
                     return Ok(AppRunControl::Continue);
                 };
+                if backend_id.is_some_and(|owner| {
+                    owner != app_server.backend_id() || self.backend_registry.request_handle(owner).is_none()
+                }) || !self.backend_registry.observe(app_server.backend_id(), thread_id) {
+                    return Ok(AppRunControl::Continue);
+                }
                 self.agents_overview
                     .dispatched_requests
                     .entry(thread_id)
@@ -537,25 +555,12 @@ impl App {
                 self.repaint_agents_overview();
                 let _ = registered.send(());
             }
-            AppEvent::DynamicToolCallCompleted {
-                request_id,
-                response,
-                reply,
-            } => {
-                self.dynamic_tool_tasks.remove(&request_id);
-                match serde_json::to_value(response) {
-                    Ok(result) => {
-                        let result = match reply {
-                            Some(reply) => reply.resolve(result).await,
-                            None => app_server.resolve_server_request(request_id.clone(), result).await,
-                        };
-                        if let Err(error) = result {
-                            tracing::warn!(?request_id, %error, "failed to resolve dynamic tool call");
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!(?request_id, %error, "failed to serialize dynamic tool response");
-                    }
+            AppEvent::DynamicToolCallCompleted { backend_id, generation, request_id, response } => {
+                let key = (backend_id, request_id);
+                if self.dynamic_tool_tasks.get(&key).is_some_and(|task| task.generation == generation)
+                    && let Some(task) = self.dynamic_tool_tasks.remove(&key)
+                {
+                    self.queue_tool_reply(task, response);
                 }
             }
             AppEvent::OpenStatuslinePicker(key) => {
@@ -596,8 +601,10 @@ impl App {
             AppEvent::StatuslineRead(event) => {
                 self.chat_widget.handle_statusline_read(event, app_server, &self.statusline_metrics, &self.config).await;
             }
-            AppEvent::TaskToolsAvailable { thread_id } => {
-                app_server.remember_task_tool_thread(thread_id);
+            AppEvent::TaskToolsAvailable { backend_id, thread_id } => {
+                if backend_id == app_server.backend_id() {
+                    app_server.remember_task_tool_thread(thread_id);
+                }
             }
             AppEvent::RequestOlderScrollbackHistory { thread_id } => {
                 if self.chat_widget.thread_id() == Some(thread_id)
@@ -815,8 +822,8 @@ impl App {
                         Ok(()) => {
                             // The server already closed the archived task and canceled its requests.
                             let source = thread_id.to_string();
-                            for (_, (_, task)) in self.dynamic_tool_tasks.extract_if(|_, (thread, _)| *thread == source) {
-                                task.abort();
+                            for (_, task) in self.dynamic_tool_tasks.extract_if(|(backend, _), task| *backend == backend_id && task.source == source) {
+                                if let Some(job) = task.task { job.abort(); }
                             }
                             self.discard_thread_local_state(thread_id).await;
                             if backend_id == app_server.backend_id() {
@@ -3705,6 +3712,8 @@ impl App {
                     .await;
             }
             AppEvent::ThreadTitleStarted {
+                backend_id: _,
+                origin,
                 cancellation,
                 thread_id,
                 destination,
@@ -3716,6 +3725,7 @@ impl App {
             } => {
                 self.on_thread_title_started(
                     app_server,
+                    origin.0,
                     thread_id,
                     destination,
                     prompt,
@@ -3727,6 +3737,7 @@ impl App {
                 );
             }
             AppEvent::GeneratedThreadTitle {
+                backend_id: _,
                 cancellation,
                 thread_id,
                 temporary_thread_id,
@@ -4440,6 +4451,8 @@ impl App {
                 }
             }
             AppEvent::RecapStarted {
+                backend_id: _,
+                origin,
                 thread_id,
                 request_id,
                 trigger,
@@ -4450,6 +4463,7 @@ impl App {
             } => {
                 self.handle_recap_started(
                     app_server,
+                    origin.0,
                     recap::RecapRequest {
                         thread_id,
                         request_id,
@@ -4462,6 +4476,7 @@ impl App {
                 );
             }
             AppEvent::RecapGenerated {
+                backend_id: _,
                 thread_id,
                 request_id,
                 trigger,
@@ -4674,30 +4689,20 @@ impl App {
         mode: ExitMode,
     ) -> AppRunControl {
         self.reconnect.cloud_resume = None;
-        for (request_id, (source, task)) in self.dynamic_tool_tasks.drain() {
-            if ThreadId::from_string(&source)
+        for (_, task) in std::mem::take(&mut self.dynamic_tool_tasks) {
+            if ThreadId::from_string(&task.source)
                 .is_ok_and(|id| self.agents_overview.pending_archives.contains_key(&id))
             {
                 continue;
             }
-            task.abort();
             let response = crate::dynamic_tools::failure_response(
                 "TUI disconnected while handling a dynamic tool call",
             );
-            match serde_json::to_value(response) {
-                Ok(result) => {
-                    if let Err(error) = app_server
-                        .resolve_server_request(request_id.clone(), result)
-                        .await
-                    {
-                        tracing::warn!(?request_id, %error, "failed to cancel dynamic tool call");
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(?request_id, %error, "failed to serialize dynamic tool response")
-                }
-            }
+            self.queue_tool_reply(task, response);
         }
+        let pending = std::mem::take(&mut self.cloud_title_shutdown);
+        let _ = pending.send(());
+        let _ = tokio::time::timeout(Duration::from_secs(/*secs*/ 3), pending.closed()).await;
         match mode {
             ExitMode::ShutdownFirst | ExitMode::ShutdownAfterInterrupt => {
                 // Mark the thread we are explicitly shutting down for exit so

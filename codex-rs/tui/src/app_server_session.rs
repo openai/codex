@@ -2542,6 +2542,7 @@ impl AppServerSession {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) async fn resolve_server_request(
         &self,
         request_id: RequestId,
