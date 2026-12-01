@@ -1950,6 +1950,7 @@ impl ThreadManager {
         });
         let fork_persistence = ForkPersistence::Referenced {
             history_base: prepared.history_base,
+            last_inherited_turn_id: prepared.last_inherited_turn_id.clone(),
             inherited_item_count: prepared.model_context.len(),
             inherited_history_visibility,
         };

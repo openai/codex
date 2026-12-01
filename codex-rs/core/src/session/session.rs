@@ -1143,6 +1143,22 @@ impl Session {
                             anyhow::anyhow!("new thread missing its initial window")
                         })?;
                         let auth = persistence_auth.await;
+                        let (history_base, last_inherited_turn_id, inherited_history_visibility) =
+                            match &fork_persistence {
+                                ForkPersistence::Copied | ForkPersistence::CopiedDeferred => {
+                                    (None, None, InheritedHistoryVisibility::Full)
+                                }
+                                ForkPersistence::Referenced {
+                                    history_base,
+                                    last_inherited_turn_id,
+                                    inherited_history_visibility,
+                                    ..
+                                } => (
+                                    *history_base,
+                                    last_inherited_turn_id.clone(),
+                                    *inherited_history_visibility,
+                                ),
+                            };
                         let params = CreateThreadParams {
                             attached_thread,
                             creator_user_id: auth.as_ref().and_then(CodexAuth::get_chatgpt_user_id),
@@ -1163,19 +1179,9 @@ impl Session {
                             selected_capability_roots: selected_capability_roots.clone(),
                             multi_agent_version: initial_multi_agent_version,
                             history_mode: session_configuration.history_mode,
-                            history_base: match &fork_persistence {
-                                ForkPersistence::Copied | ForkPersistence::CopiedDeferred => None,
-                                ForkPersistence::Referenced { history_base, .. } => *history_base,
-                            },
-                            inherited_history_visibility: match &fork_persistence {
-                                ForkPersistence::Copied | ForkPersistence::CopiedDeferred => {
-                                    InheritedHistoryVisibility::Full
-                                }
-                                ForkPersistence::Referenced {
-                                    inherited_history_visibility,
-                                    ..
-                                } => *inherited_history_visibility,
-                            },
+                            history_base,
+                            last_inherited_turn_id,
+                            inherited_history_visibility,
                             subagent_history_start_ordinal: None,
                             initial_window_id: ids.initial_window_id.clone(),
                             runtime_workspace_roots: Some(config.workspace_roots.clone()),

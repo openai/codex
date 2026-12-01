@@ -502,6 +502,7 @@ pub(crate) enum ForkPersistence {
     CopiedDeferred,
     Referenced {
         history_base: Option<HistoryPosition>,
+        last_inherited_turn_id: Option<String>,
         inherited_item_count: usize,
         inherited_history_visibility: InheritedHistoryVisibility,
     },

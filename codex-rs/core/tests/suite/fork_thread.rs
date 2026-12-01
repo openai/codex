@@ -101,6 +101,43 @@ async fn prepared_fork_uses_prepared_store_creation() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A prepared fork must pass its resolved boundary turn to the thread-store backend creating the
+/// child, so remote stores do not have to rediscover it.
+#[tokio::test]
+async fn prepared_fork_passes_boundary_turn_to_store() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = MockServer::start().await;
+    let store = Arc::new(InMemoryThreadStore::default());
+    let test = test_codex()
+        .with_thread_store(store.clone())
+        .build_with_auto_env(&server)
+        .await?;
+    let expected_turn_id = "turn-at-fork-boundary".to_string();
+    let mut prepared = PreparedFork::with_source_revalidation(
+        test.session_configured.thread_id,
+        /*history_base*/ None,
+        Arc::new(Vec::new()),
+    );
+    prepared.last_inherited_turn_id = Some(expected_turn_id.clone());
+
+    let child = test
+        .thread_manager
+        .fork_prepared_thread(
+            test.start_thread_options().await,
+            prepared,
+            InheritedHistoryVisibility::Full,
+        )
+        .await?;
+    let create_params = store
+        .created_thread_params(child.thread_id)
+        .await
+        .expect("child creation parameters");
+
+    assert_eq!(create_params.last_inherited_turn_id, Some(expected_turn_id));
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ephemeral_fork_skips_stored_title_lookup() -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
