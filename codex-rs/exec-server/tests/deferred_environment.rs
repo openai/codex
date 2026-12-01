@@ -94,6 +94,7 @@ async fn materialize_then_report_ready_reuses_the_pending_environment() -> anyho
     assert_eq!(pending.last_ready_info(), None);
     let mut pending_readiness = Box::pin(pending.wait_until_ready());
     assert!(poll!(&mut pending_readiness).is_pending());
+    assert_eq!(pending_provider.calls(), 1);
     let ready = manager
         .report_environment_provisioning_status(
             "tools".to_string(),
@@ -105,7 +106,7 @@ async fn materialize_then_report_ready_reuses_the_pending_environment() -> anyho
     assert!(Arc::ptr_eq(&pending, &ready));
     let error = pending_readiness.await.unwrap_err();
     assert!(error.to_string().contains("test Noise provider called"));
-    assert_eq!(pending_provider.calls(), 1);
+    assert_eq!(pending_provider.calls(), 2);
     Ok(())
 }
 

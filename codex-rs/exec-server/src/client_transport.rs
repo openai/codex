@@ -11,9 +11,12 @@ use tokio::time::Instant;
 use tokio::time::sleep;
 use tokio::time::timeout;
 use tokio::time::timeout_at;
+use tokio_tungstenite::tungstenite::Error as WebSocketError;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_util::task::AbortOnDropHandle;
+use tracing::Instrument;
 use tracing::debug;
+use tracing::instrument::WithSubscriber;
 use tracing::warn;
 
 use codex_api::AuthError;
@@ -60,10 +63,29 @@ const ENVIRONMENT_CLIENT_NAME: &str = "codex-environment";
 const INITIAL_REGISTRY_MAX_RETRIES: u32 = 4;
 const REGISTRY_REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
 const INITIAL_REGISTRY_OPERATION_TIMEOUT: Duration = Duration::from_secs(14);
+// Speculation may stop during a long boot. The offline window below starts
+// independently, only once the provider reports successful preparation.
+const SPECULATIVE_NOISE_RETRY_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const PROVISIONED_ENVIRONMENT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 // Leave time after executor validation for relay transit and RPC initialize.
 const NOISE_RECOVERY_INITIALIZE_TIMEOUT: Duration =
     HARNESS_KEY_VALIDATION_TIMEOUT.saturating_add(Duration::from_secs(10));
+
+fn initial_noise_args(
+    bundle: NoiseRendezvousConnectBundle,
+    identity: &NoiseChannelIdentity,
+    http_client_factory: &HttpClientFactory,
+) -> NoiseRendezvousConnectArgs {
+    NoiseRendezvousConnectArgs {
+        bundle,
+        harness_identity: identity.clone(),
+        client_name: ENVIRONMENT_CLIENT_NAME.to_string(),
+        connect_timeout: DEFAULT_REMOTE_EXEC_SERVER_CONNECT_TIMEOUT,
+        initialize_timeout: DEFAULT_REMOTE_EXEC_SERVER_INITIALIZE_TIMEOUT,
+        resume_session_id: None,
+        http_client_factory: http_client_factory.clone(),
+    }
+}
 
 async fn connect_noise_bundle(
     provider: &dyn NoiseRendezvousConnectProvider,
@@ -214,6 +236,112 @@ struct ReadyNoiseRendezvousConnection {
     connection: JsonRpcConnection,
     options: ExecServerClientConnectOptions,
     noise_context: NoiseInitializeContext,
+}
+
+struct SpeculativeNoiseConnection {
+    environment_id: String,
+    executor_registration_id: String,
+    executor_public_key: crate::NoiseChannelPublicKey,
+    handshake: SpeculativeHandshake,
+}
+
+enum SpeculativeHandshake {
+    Connecting(AbortOnDropHandle<Result<ReadyNoiseRendezvousConnection, ExecServerError>>),
+    Connected(Box<ReadyNoiseRendezvousConnection>),
+}
+
+impl SpeculativeNoiseConnection {
+    fn spawn(args: NoiseRendezvousConnectArgs) -> Self {
+        let environment_id = args.bundle.environment_id.clone();
+        let executor_registration_id = args.bundle.executor_registration_id.clone();
+        let executor_public_key = args.bundle.executor_public_key.clone();
+        let task = tokio::spawn(
+            ExecServerClient::establish_noise_rendezvous_connection(args)
+                .in_current_span()
+                .with_current_subscriber(),
+        );
+        Self {
+            environment_id,
+            executor_registration_id,
+            executor_public_key,
+            handshake: SpeculativeHandshake::Connecting(AbortOnDropHandle::new(task)),
+        }
+    }
+
+    // The caller owns the candidate so it can take over an in-flight handshake
+    // as soon as provisioning completes, even while this loop is suspended.
+    async fn maintain(
+        candidate: &mut Option<Self>,
+        provider: &dyn NoiseRendezvousConnectProvider,
+        identity: &NoiseChannelIdentity,
+        http_client_factory: &HttpClientFactory,
+    ) {
+        let retry_key = uuid::Uuid::new_v4().to_string();
+        let mut retries = 0;
+        let can_retry = |error: &ExecServerError| {
+            error.application_network_policy_denial().is_none()
+                && error.is_retryable_preparation_error()
+        };
+        loop {
+            let retryable = match candidate {
+                None => match connect_noise_bundle(provider, identity).await {
+                    Ok(bundle) => {
+                        let args = initial_noise_args(bundle, identity, http_client_factory);
+                        *candidate = Some(Self::spawn(args));
+                        continue;
+                    }
+                    Err(error) => can_retry(&error),
+                },
+                Some(attempt) => match &mut attempt.handshake {
+                    SpeculativeHandshake::Connecting(task) => match task.await {
+                        Ok(Ok(ready)) => {
+                            attempt.handshake = SpeculativeHandshake::Connected(Box::new(ready));
+                            continue;
+                        }
+                        Ok(Err(error)) => can_retry(&error),
+                        Err(_) => false,
+                    },
+                    SpeculativeHandshake::Connected(ready) => {
+                        // A healthy socket needs no further registry lookups until provisioning.
+                        let _ = ready
+                            .connection
+                            .disconnected_rx
+                            .wait_for(|closed| *closed)
+                            .await;
+                        true
+                    }
+                },
+            };
+            *candidate = None;
+            if !retryable {
+                return;
+            }
+            sleep(registry_recovery_retry_delay(&retry_key, retries)).await;
+            retries += 1;
+        }
+    }
+
+    async fn reuse(
+        self,
+        bundle: &NoiseRendezvousConnectBundle,
+    ) -> Option<ReadyNoiseRendezvousConnection> {
+        if self.environment_id != bundle.environment_id
+            || self.executor_registration_id != bundle.executor_registration_id
+            || self.executor_public_key != bundle.executor_public_key
+        {
+            return None;
+        }
+        let mut ready = match self.handshake {
+            SpeculativeHandshake::Connecting(task) => task.await.ok()?.ok()?,
+            SpeculativeHandshake::Connected(ready) => *ready,
+        };
+        if *ready.connection.disconnected_rx.borrow() {
+            return None;
+        }
+        // Time spent handshaking during setup shouldn't consume the RPC's budget.
+        ready.options.initialize_timeout = DEFAULT_REMOTE_EXEC_SERVER_INITIALIZE_TIMEOUT;
+        Some(ready)
+    }
 }
 
 impl ReconnectAttempt {
@@ -370,31 +498,53 @@ impl ExecServerClient {
             transport_params => (transport_params, None),
         };
 
-        let effective_provisioning_deadline =
-            if let Some(mut readiness) = deferred_readiness {
-                let provisioning_result = readiness
-                    .wait_for(Option::is_some)
-                    .await
-                    .map_err(|_| {
-                        ExecServerError::Disconnected(
-                        "environment unavailable: environment provisioning ended before completion"
-                            .to_string(),
-                    )
-                    })?
-                    .clone()
-                    .ok_or_else(|| {
-                        ExecServerError::Disconnected(
-                        "environment unavailable: provisioning remained pending after completion"
-                            .to_string(),
-                    )
-                    })?;
-                provisioning_result.map_err(ExecServerError::ProvisioningFailed)?;
-                Some(*provisioning_deadline.get_or_insert_with(|| {
-                    Instant::now() + PROVISIONED_ENVIRONMENT_CONNECT_TIMEOUT
-                }))
-            } else {
-                None
+        let mut speculative: Option<SpeculativeNoiseConnection> = None;
+        let effective_provisioning_deadline = if let Some(mut readiness) = deferred_readiness {
+            // Release the watch guard before awaiting any other branch of the race.
+            let provisioned = async {
+                match readiness.wait_for(Option::is_some).await {
+                    Ok(status) => status.clone(),
+                    Err(_) => None,
+                }
             };
+            tokio::pin!(provisioned);
+            let report = if let ExecServerTransportParams::NoiseRendezvous { provider, identity } =
+                &transport_params
+            {
+                tokio::select! {
+                    biased;
+                    // Provisioning wins even when the retry deadline expires in the same poll.
+                    report = &mut provisioned => report,
+                    _ = sleep(SPECULATIVE_NOISE_RETRY_TIMEOUT) => {
+                        // Provisioning can wait indefinitely. Release even a healthy socket here.
+                        speculative = None;
+                        provisioned.await
+                    }
+                    () = SpeculativeNoiseConnection::maintain(
+                        &mut speculative,
+                        provider.as_ref(),
+                        identity,
+                        &http_client_factory,
+                    ) => provisioned.await,
+                }
+            } else {
+                provisioned.await
+            };
+            let Some(result) = report else {
+                return Err(ExecServerError::Disconnected(
+                    "environment unavailable: environment provisioning ended before completion"
+                        .to_string(),
+                ));
+            };
+            result.map_err(ExecServerError::ProvisioningFailed)?;
+            Some(
+                *provisioning_deadline.get_or_insert_with(|| {
+                    Instant::now() + PROVISIONED_ENVIRONMENT_CONNECT_TIMEOUT
+                }),
+            )
+        } else {
+            None
+        };
 
         *started = Some(Instant::now());
         let websocket = match transport_params {
@@ -416,10 +566,11 @@ impl ExecServerClient {
             ),
             ExecServerTransportParams::NoiseRendezvous { provider, identity } => {
                 let (ready, executor_public_key) = Self::open_initial_noise_rendezvous_connection(
-                    &provider,
+                    provider.as_ref(),
                     &identity,
-                    http_client_factory.clone(),
+                    &http_client_factory,
                     effective_provisioning_deadline,
+                    speculative,
                 )
                 .await?;
                 let reconnect_strategy = ExecServerReconnectStrategy::NoiseRendezvous {
@@ -468,28 +619,18 @@ impl ExecServerClient {
 
     #[tracing::instrument(name = "codex.exec_server.remote.noise.connect", skip_all)]
     async fn open_initial_noise_rendezvous_connection(
-        provider: &Arc<dyn NoiseRendezvousConnectProvider>,
+        provider: &dyn NoiseRendezvousConnectProvider,
         identity: &NoiseChannelIdentity,
-        http_client_factory: HttpClientFactory,
+        http_client_factory: &HttpClientFactory,
         provisioning_deadline: Option<Instant>,
+        mut speculative: Option<SpeculativeNoiseConnection>,
     ) -> Result<(ReadyNoiseRendezvousConnection, crate::NoiseChannelPublicKey), ExecServerError>
     {
-        let open_connection = |bundle: NoiseRendezvousConnectBundle| {
-            Self::open_noise_rendezvous_connection(NoiseRendezvousConnectArgs {
-                bundle,
-                harness_identity: identity.clone(),
-                client_name: ENVIRONMENT_CLIENT_NAME.to_string(),
-                connect_timeout: DEFAULT_REMOTE_EXEC_SERVER_CONNECT_TIMEOUT,
-                initialize_timeout: DEFAULT_REMOTE_EXEC_SERVER_INITIALIZE_TIMEOUT,
-                resume_session_id: None,
-                http_client_factory: http_client_factory.clone(),
-            })
-        };
         let mut deadline = Instant::now() + INITIAL_REGISTRY_OPERATION_TIMEOUT;
         let retry_key = uuid::Uuid::new_v4().to_string();
         let mut retries = 0;
         let mut refreshed_unauthorized_bundle = false;
-        let connect_bundle = || connect_noise_bundle(provider.as_ref(), identity);
+        let connect_bundle = || connect_noise_bundle(provider, identity);
         let mut result = connect_bundle().await;
         loop {
             let bundle = match result {
@@ -521,30 +662,27 @@ impl ExecServerClient {
                     continue;
                 }
             };
+            // Recovery may authorize a different registration when provisioning finishes.
+            if let Some(candidate) = speculative.take()
+                && let Some(ready) = candidate.reuse(&bundle).await
+            {
+                return Ok((ready, bundle.executor_public_key));
+            }
             let executor_public_key = bundle.executor_public_key.clone();
-            match open_connection(bundle).await {
-                Err(error)
-                    if !refreshed_unauthorized_bundle
-                        && matches!(
-                            &error,
-                            ExecServerError::WebSocketConnect { source, .. }
-                                if matches!(
-                                    source,
-                                    tokio_tungstenite::tungstenite::Error::Http(response)
-                                        if response.status().as_u16() == 401
-                                )
-                        ) =>
+            let args = initial_noise_args(bundle, identity, http_client_factory);
+            match Self::establish_noise_rendezvous_connection(args).await {
+                Err(ExecServerError::WebSocketConnect {
+                    source: WebSocketError::Http(response),
+                    ..
+                }) if !refreshed_unauthorized_bundle
+                    && response.status() == http::StatusCode::UNAUTHORIZED =>
                 {
                     refreshed_unauthorized_bundle = true;
                     deadline = Instant::now() + INITIAL_REGISTRY_OPERATION_TIMEOUT;
                     retries = 0;
                     result = connect_bundle().await;
                 }
-                result => {
-                    let opened = result?;
-                    let ready = Self::finish_noise_rendezvous_connection(opened).await?;
-                    return Ok((ready, executor_public_key));
-                }
+                result => return Ok((result?, executor_public_key)),
             }
         }
     }
@@ -625,8 +763,7 @@ impl ExecServerClient {
     pub async fn connect_noise_rendezvous(
         args: NoiseRendezvousConnectArgs,
     ) -> Result<Self, ExecServerError> {
-        let opened = Self::open_noise_rendezvous_connection(args).await?;
-        let ready = Self::finish_noise_rendezvous_connection(opened).await?;
+        let ready = Self::establish_noise_rendezvous_connection(args).await?;
         Self::connect_with_recovery_and_noise_context(
             ready.connection,
             ready.options,
@@ -634,6 +771,13 @@ impl ExecServerClient {
             ready.noise_context,
         )
         .await
+    }
+
+    async fn establish_noise_rendezvous_connection(
+        args: NoiseRendezvousConnectArgs,
+    ) -> Result<ReadyNoiseRendezvousConnection, ExecServerError> {
+        let opened = Self::open_noise_rendezvous_connection(args).await?;
+        Self::finish_noise_rendezvous_connection(opened).await
     }
 
     #[tracing::instrument(

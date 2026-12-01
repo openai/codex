@@ -2054,6 +2054,8 @@ async fn handle_server_notification(
 
 #[cfg(test)]
 mod tests {
+    use codex_exec_server_protocol::JSONRPCError;
+    use codex_exec_server_protocol::JSONRPCErrorError;
     use codex_exec_server_protocol::JSONRPCMessage;
     use codex_exec_server_protocol::JSONRPCNotification;
     use codex_exec_server_protocol::JSONRPCResponse;
@@ -2859,6 +2861,7 @@ mod tests {
         let expected_info = initial_environment_info
             .clone()
             .unwrap_or_else(EnvironmentInfo::local);
+        let legacy_server = initial_environment_info.is_none();
         let server_info = expected_info.clone();
         let server = tokio::spawn(async move {
             let mut websocket = accept_websocket(&listener).await;
@@ -2866,10 +2869,28 @@ mod tests {
                 &mut websocket,
                 "session-1",
                 /*expected_resume_session_id*/ None,
-                initial_environment_info.clone(),
+                initial_environment_info,
             )
             .await;
-            if initial_environment_info.is_none() {
+            if legacy_server {
+                // A failed lazy lookup must leave the cache empty for the next caller.
+                let JSONRPCMessage::Request(first) = read_jsonrpc_websocket(&mut websocket).await
+                else {
+                    panic!("expected first environment info request");
+                };
+                assert_eq!(first.method, "environment/info");
+                write_jsonrpc_websocket(
+                    &mut websocket,
+                    JSONRPCMessage::Error(JSONRPCError {
+                        id: first.id,
+                        error: JSONRPCErrorError {
+                            code: -32603,
+                            message: "temporarily unavailable".to_string(),
+                            data: None,
+                        },
+                    }),
+                )
+                .await;
                 let JSONRPCMessage::Request(request) = read_jsonrpc_websocket(&mut websocket).await
                 else {
                     panic!("expected environment info request");
@@ -2896,6 +2917,12 @@ mod tests {
         })
         .await?;
 
+        if legacy_server {
+            assert!(matches!(
+                client.environment_info().await,
+                Err(ExecServerError::Server { code: -32603, .. })
+            ));
+        }
         let info = client.environment_info().await?;
         assert_eq!(info.as_ref(), &expected_info);
         server.await?;

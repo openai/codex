@@ -2,20 +2,28 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use anyhow::Result;
 use codex_exec_server_protocol::JSONRPCMessage;
+use codex_exec_server_protocol::JSONRPCResponse;
 use futures::FutureExt;
 use futures::SinkExt;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use pretty_assertions::assert_eq;
+use test_case::test_case;
 use tokio::io::AsyncBufReadExt;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 use tokio::io::BufReader;
 use tokio::io::duplex;
 use tokio::net::TcpListener;
+use tokio::net::TcpStream;
+use tokio::sync::watch;
+use tokio::time::Instant;
+use tokio::time::timeout;
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::instrument::WithSubscriber;
@@ -27,6 +35,8 @@ use super::INITIAL_REGISTRY_MAX_RETRIES;
 use super::INITIAL_REGISTRY_OPERATION_TIMEOUT;
 use super::PROVISIONED_ENVIRONMENT_CONNECT_TIMEOUT;
 use super::REGISTRY_REQUEST_TIMEOUT;
+use super::SPECULATIVE_NOISE_RETRY_TIMEOUT;
+use super::initial_noise_args;
 use crate::ExecServerError;
 use crate::NoiseChannelIdentity;
 use crate::NoiseChannelPublicKey;
@@ -37,12 +47,16 @@ use crate::client::NoiseInitializeContext;
 use crate::client_api::DEFAULT_REMOTE_EXEC_SERVER_CONNECT_TIMEOUT;
 use crate::client_api::DEFAULT_REMOTE_EXEC_SERVER_INITIALIZE_TIMEOUT;
 use crate::client_api::Deferred;
+use crate::client_api::DeferredEnvironmentReadiness;
 use crate::client_api::ExecServerClientConnectOptions;
 use crate::client_api::ExecServerTransportParams;
 use crate::connection::JsonRpcConnection;
 use crate::noise_channel::PendingResponderHandshake;
 use crate::noise_channel::noise_channel_prologue;
+use crate::noise_relay::message_framing::JsonRpcMessageDecoder;
+use crate::noise_relay::message_framing::frame_jsonrpc_message;
 use crate::protocol::INITIALIZE_METHOD;
+use crate::protocol::InitializeResponse;
 use crate::relay::RelayFrameBodyKind;
 use crate::relay::decode_relay_message_frame;
 use crate::relay::encode_relay_message_frame;
@@ -74,12 +88,13 @@ impl SequenceNoiseConnectProvider {
         self.push_response(futures::future::pending());
     }
 
-    fn requested_keys(&self) -> Vec<NoiseChannelPublicKey> {
-        self.requested_keys.lock().unwrap().clone()
+    fn request_count(&self) -> usize {
+        self.requested_keys.lock().unwrap().len()
     }
 
     fn assert_requested_identity(&self, identity: &NoiseChannelIdentity, requests: usize) {
-        assert_eq!(self.requested_keys(), vec![identity.public_key(); requests]);
+        let keys = self.requested_keys.lock().unwrap();
+        assert_eq!(*keys, vec![identity.public_key(); requests]);
     }
 
     fn returned_urls(&self) -> Vec<String> {
@@ -99,14 +114,14 @@ impl SequenceNoiseConnectProvider {
         ),
         ExecServerError,
     > {
-        let provider: Arc<dyn NoiseRendezvousConnectProvider> = self.clone();
         ExecServerClient::open_initial_noise_rendezvous_connection(
-            &provider,
+            self.as_ref(),
             identity,
-            codex_http_client::HttpClientFactory::new(
+            &codex_http_client::HttpClientFactory::new(
                 codex_http_client::OutboundProxyPolicy::ReqwestDefault,
             ),
             /*provisioning_deadline*/ None,
+            /*speculative*/ None,
         )
         .await
         .map(|(ready, _)| (ready.connection, ready.options))
@@ -116,7 +131,21 @@ impl SequenceNoiseConnectProvider {
         self: &Arc<Self>,
         identity: &NoiseChannelIdentity,
     ) -> Result<ExecServerClient, ExecServerError> {
-        let (_readiness_tx, readiness) = tokio::sync::watch::channel(Some(Ok(())));
+        let (_readiness_tx, readiness) = watch::channel(Some(Ok(())));
+        self.connect_deferred(
+            identity, readiness, /*started*/ &mut None,
+            /*provisioning_deadline*/ &mut None,
+        )
+        .await
+    }
+
+    async fn connect_deferred(
+        self: &Arc<Self>,
+        identity: &NoiseChannelIdentity,
+        readiness: DeferredEnvironmentReadiness,
+        started: &mut Option<Instant>,
+        provisioning_deadline: &mut Option<Instant>,
+    ) -> Result<ExecServerClient, ExecServerError> {
         ExecServerClient::connect_for_transport(
             ExecServerTransportParams::Deferred(Box::new(Deferred {
                 readiness,
@@ -128,8 +157,8 @@ impl SequenceNoiseConnectProvider {
             codex_http_client::HttpClientFactory::new(
                 codex_http_client::OutboundProxyPolicy::ReqwestDefault,
             ),
-            /*started*/ &mut None,
-            /*provisioning_deadline*/ &mut None,
+            started,
+            provisioning_deadline,
         )
         .await
     }
@@ -179,15 +208,226 @@ fn registry_error(status: http::StatusCode, code: &str) -> ExecServerError {
     }
 }
 
+enum EarlySocket {
+    TransientFailures,
+    OldRegistration,
+    Disconnected,
+    Expired,
+    ReconnectedDuringProvisioning,
+    ReadyDuringHandshake,
+}
+
+/// Only a revalidated socket may initialize after provisioning.
+#[test_case(EarlySocket::TransientFailures, 3; "reuses socket after offline and interrupted handshake")]
+#[test_case(EarlySocket::OldRegistration, 1; "initializes only the provisioned registration")]
+#[test_case(EarlySocket::Disconnected, 1; "reopens disconnected socket after readiness")]
+#[test_case(EarlySocket::Expired, 1; "closes idle socket at cutoff and connects on late readiness")]
+#[test_case(EarlySocket::ReconnectedDuringProvisioning, 2; "replaces socket while provisioning")]
+#[test_case(EarlySocket::ReadyDuringHandshake, 1; "revalidates in flight handshake")]
 #[tokio::test]
-async fn noise_handshake_reports_disconnect_reason() -> Result<()> {
-    for (send_reset, expected_reason) in [
-        (
-            false,
-            "Noise relay transport expects binary protobuf frames",
-        ),
-        (true, "Noise relay stream reset"),
-    ] {
+async fn deferred_noise_connection(early_socket: EarlySocket, early_requests: usize) -> Result<()> {
+    async fn next_frame(websocket: &mut WebSocketStream<TcpStream>) -> Result<Message> {
+        loop {
+            match websocket.next().await.transpose()? {
+                Some(Message::Ping(_)) => websocket.flush().await?,
+                Some(message) => return Ok(message),
+                None => anyhow::bail!("websocket closed"),
+            }
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let websocket_url = format!("ws://{}", listener.local_addr()?);
+    let executor = NoiseChannelIdentity::generate()?;
+    let provider = Arc::new(SequenceNoiseConnectProvider::default());
+    // An offline registry and an interrupted handshake both precede the same
+    // successful handoff. Exercise both retries on the path to that handoff.
+    if matches!(early_socket, EarlySocket::TransientFailures) {
+        provider.push_error(registry_error(
+            http::StatusCode::CONFLICT,
+            "environment_offline",
+        ));
+    }
+    if matches!(
+        early_socket,
+        EarlySocket::TransientFailures | EarlySocket::ReconnectedDuringProvisioning
+    ) {
+        let mut bundle = test_bundle(websocket_url.clone())?;
+        bundle.executor_public_key = executor.public_key();
+        provider.push_response(async { Ok(bundle) });
+    }
+    let early_registration = if matches!(early_socket, EarlySocket::OldRegistration) {
+        "old"
+    } else {
+        "registration"
+    };
+    let mut early_bundle = test_bundle(websocket_url.clone())?;
+    early_bundle.executor_registration_id = early_registration.to_string();
+    early_bundle.executor_public_key = executor.public_key();
+    provider.push_response(async { Ok(early_bundle) });
+
+    let revalidated = Arc::new(tokio::sync::Notify::new());
+    let notify_revalidated = Arc::clone(&revalidated);
+    let mut current_bundle = test_bundle(websocket_url)?;
+    current_bundle.executor_public_key = executor.public_key();
+    provider.push_response(async move {
+        notify_revalidated.notify_one();
+        Ok(current_bundle)
+    });
+    let identity = NoiseChannelIdentity::generate()?;
+    let (readiness_tx, readiness) = watch::channel(None);
+    let accept_handshake = async |registration: &str| {
+        let (socket, _) = listener.accept().await?;
+        let mut websocket = accept_async(socket).await?;
+        let resume = next_frame(&mut websocket).await?.into_data();
+        let stream_id = decode_relay_message_frame(&resume)?.stream_id;
+        let request = next_frame(&mut websocket).await?.into_data();
+        let request = decode_relay_message_frame(&request)?.into_handshake_payload()?;
+        if matches!(early_socket, EarlySocket::ReadyDuringHandshake) {
+            provider.assert_requested_identity(&identity, early_requests);
+            readiness_tx.send(Some(Ok(())))?;
+            // Hold the handshake response until the ready path refreshes the bundle.
+            revalidated.notified().await;
+        }
+        let prologue = noise_channel_prologue("environment", registration, &stream_id);
+        let (transport, response) =
+            PendingResponderHandshake::read_request(&executor, &prologue, &request)?.complete()?;
+        let handshake = RelayMessageFrame::handshake(stream_id.clone(), response);
+        websocket
+            .send(Message::Binary(
+                encode_relay_message_frame(&handshake).into(),
+            ))
+            .await?;
+        anyhow::Ok((websocket, transport, stream_id))
+    };
+
+    let server = async {
+        if matches!(early_socket, EarlySocket::TransientFailures) {
+            let (socket, _) = listener.accept().await?;
+            let mut websocket = accept_async(socket).await?;
+            let _resume = next_frame(&mut websocket).await?;
+            let _handshake = next_frame(&mut websocket).await?;
+            websocket.close(None).await?;
+        }
+        let (mut websocket, mut transport, mut stream_id) =
+            accept_handshake(early_registration).await?;
+        if !matches!(early_socket, EarlySocket::ReadyDuringHandshake) {
+            // A Pong proves the harness has completed Noise and entered its transport loop.
+            let ping = bytes::Bytes::from_static(b"handshake complete");
+            websocket.send(Message::Ping(ping.clone())).await?;
+            assert_eq!(next_frame(&mut websocket).await?, Message::Pong(ping));
+        }
+        if matches!(early_socket, EarlySocket::Expired) {
+            // The original socket must still work past the old five-minute cutoff.
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(9 * 60)).await;
+            tokio::time::resume();
+            let ping = bytes::Bytes::from_static(b"still waiting on setup");
+            websocket.send(Message::Ping(ping.clone())).await?;
+            assert_eq!(next_frame(&mut websocket).await?, Message::Pong(ping));
+
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(60)).await;
+            tokio::time::resume();
+            // The peer must see the socket close while readiness is still pending.
+            assert!(matches!(
+                next_frame(&mut websocket).await,
+                Err(_) | Ok(Message::Close(_))
+            ));
+        }
+        if matches!(
+            early_socket,
+            EarlySocket::Disconnected | EarlySocket::ReconnectedDuringProvisioning
+        ) {
+            // A relay reset makes the transport publish its disconnect before dropping the socket.
+            let reset = RelayMessageFrame::reset(stream_id.clone(), "reset".to_string());
+            websocket
+                .send(Message::Binary(encode_relay_message_frame(&reset).into()))
+                .await?;
+            assert!(matches!(
+                next_frame(&mut websocket).await,
+                Err(_) | Ok(Message::Close(_))
+            ));
+        }
+        if matches!(early_socket, EarlySocket::ReconnectedDuringProvisioning) {
+            (websocket, transport, stream_id) = accept_handshake("registration").await?;
+            let ping = bytes::Bytes::from_static(b"replacement handshake complete");
+            websocket.send(Message::Ping(ping.clone())).await?;
+            assert_eq!(next_frame(&mut websocket).await?, Message::Pong(ping));
+        }
+        if !matches!(early_socket, EarlySocket::ReadyDuringHandshake) {
+            provider.assert_requested_identity(&identity, early_requests);
+            readiness_tx.send(Some(Ok(())))?;
+        }
+        let mut old_socket = None;
+        if matches!(
+            early_socket,
+            EarlySocket::OldRegistration | EarlySocket::Disconnected | EarlySocket::Expired
+        ) {
+            if matches!(early_socket, EarlySocket::OldRegistration) {
+                old_socket = Some(websocket);
+            }
+            (websocket, transport, stream_id) = accept_handshake("registration").await?;
+        }
+
+        // Answer only initialize. Startup must complete even when metadata is
+        // absent and the peer never answers an environment/info request.
+        let message = next_frame(&mut websocket).await?.into_data();
+        let data = decode_relay_message_frame(&message)?.into_data()?;
+        let messages = JsonRpcMessageDecoder::default().push(&transport.decrypt(&data.payload)?)?;
+        let [JSONRPCMessage::Request(request)] = messages.as_slice() else {
+            anyhow::bail!("expected initialize, got {messages:?}");
+        };
+        assert_eq!(request.method, INITIALIZE_METHOD);
+        let response = JSONRPCMessage::Response(JSONRPCResponse {
+            id: request.id.clone(),
+            result: serde_json::to_value(InitializeResponse {
+                session_id: "session".to_string(),
+                environment_info: None,
+            })?,
+        });
+        let ciphertext = transport.encrypt(&frame_jsonrpc_message(&response)?)?;
+        let frame =
+            RelayMessageFrame::data(stream_id, /*seq*/ 0, ciphertext, /*trace*/ None);
+        websocket
+            .send(Message::Binary(encode_relay_message_frame(&frame).into()))
+            .await?;
+        if let Some(mut old_socket) = old_socket {
+            // Read through shutdown so even a queued initialize on the old socket fails the test.
+            assert!(matches!(
+                next_frame(&mut old_socket).await,
+                Err(_) | Ok(Message::Close(_))
+            ));
+        }
+        anyhow::Ok(websocket)
+    };
+    let connect = async {
+        let client = provider
+            .connect_deferred(
+                &identity, readiness, /*started*/ &mut None,
+                /*provisioning_deadline*/ &mut None,
+            )
+            .await?;
+        anyhow::Ok(client)
+    };
+    let mut test_timeout = Duration::from_secs(10);
+    if matches!(early_socket, EarlySocket::Expired) {
+        test_timeout += SPECULATIVE_NOISE_RETRY_TIMEOUT;
+    }
+    timeout(test_timeout, async { tokio::try_join!(connect, server) }).await??;
+    provider.assert_requested_identity(&identity, early_requests + 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn noise_handshake_distinguishes_invalid_replies_from_resets() -> Result<()> {
+    #[derive(Clone, Copy)]
+    enum Reply {
+        Text,
+        InvalidHandshake,
+        Reset,
+    }
+    for reply in [Reply::Text, Reply::InvalidHandshake, Reply::Reset] {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let websocket_url = format!("ws://{}", listener.local_addr()?);
         let server = tokio::spawn(async move {
@@ -198,42 +438,53 @@ async fn noise_handshake_reports_disconnect_reason() -> Result<()> {
             };
             let stream_id = decode_relay_message_frame(&resume)?.stream_id;
             let _handshake = websocket.next().await.unwrap()?;
-            let response = if send_reset {
-                let frame = RelayMessageFrame::reset(stream_id, "untrusted reason".to_string());
-                Message::Binary(encode_relay_message_frame(&frame).into())
-            } else {
-                Message::Text("untrusted text".into())
+            let response = match reply {
+                Reply::Text => Message::Text("untrusted text".into()),
+                Reply::InvalidHandshake => {
+                    let frame = RelayMessageFrame::handshake(stream_id, vec![1]);
+                    Message::Binary(encode_relay_message_frame(&frame).into())
+                }
+                Reply::Reset => {
+                    let frame = RelayMessageFrame::reset(stream_id, "untrusted reason".to_string());
+                    Message::Binary(encode_relay_message_frame(&frame).into())
+                }
             };
             websocket.send(response).await?;
             anyhow::Ok(())
         });
-        let opened =
-            ExecServerClient::open_noise_rendezvous_connection(NoiseRendezvousConnectArgs {
-                bundle: test_bundle(websocket_url)?,
-                harness_identity: NoiseChannelIdentity::generate()?,
-                client_name: "test".to_string(),
-                connect_timeout: DEFAULT_REMOTE_EXEC_SERVER_CONNECT_TIMEOUT,
-                initialize_timeout: DEFAULT_REMOTE_EXEC_SERVER_INITIALIZE_TIMEOUT,
-                resume_session_id: None,
-                http_client_factory: codex_http_client::HttpClientFactory::new(
-                    codex_http_client::OutboundProxyPolicy::ReqwestDefault,
-                ),
-            })
-            .await?;
-
-        let error = ExecServerClient::finish_noise_rendezvous_connection(opened)
+        let args = initial_noise_args(
+            test_bundle(websocket_url)?,
+            &NoiseChannelIdentity::generate()?,
+            &codex_http_client::HttpClientFactory::new(
+                codex_http_client::OutboundProxyPolicy::ReqwestDefault,
+            ),
+        );
+        let error = ExecServerClient::connect_noise_rendezvous(args)
             .await
             .err()
             .expect("invalid handshake response must fail");
-        let ExecServerError::Disconnected(reason) = error else {
-            anyhow::bail!("expected disconnect, got {error:?}");
-        };
         assert_eq!(
-            reason,
-            format!(
-                "Noise harness handshake failed before connection became ready: {expected_reason}"
-            )
+            error.is_retryable_preparation_error(),
+            matches!(reply, Reply::Reset)
         );
+        match (reply, error) {
+            (Reply::Text, ExecServerError::Protocol(reason)) => {
+                assert_eq!(
+                    reason,
+                    "Noise relay transport expects binary protobuf frames"
+                );
+            }
+            (Reply::InvalidHandshake, ExecServerError::Protocol(reason)) => {
+                assert!(reason.starts_with("Noise relay handshake failed"));
+            }
+            (Reply::Reset, ExecServerError::Disconnected(reason)) => {
+                assert_eq!(
+                    reason,
+                    "Noise harness handshake failed before connection became ready: Noise relay stream reset"
+                );
+            }
+            (_, error) => anyhow::bail!("unexpected handshake error: {error:?}"),
+        }
         server.await??;
     }
     Ok(())
@@ -474,7 +725,7 @@ async fn shared_startup_does_not_restart_exhausted_registry_retries() -> Result<
     assert!(first.is_err());
     assert!(second.is_err());
     assert_eq!(
-        provider.requested_keys().len(),
+        provider.request_count(),
         INITIAL_REGISTRY_MAX_RETRIES as usize + 1
     );
     assert!(started.elapsed() <= INITIAL_REGISTRY_OPERATION_TIMEOUT);
@@ -514,7 +765,7 @@ async fn startup_retry_allows_registry_phase_to_finish_after_grace() -> Result<(
         error.to_string().contains("registry phase finished"),
         "{error}"
     );
-    assert_eq!(provider.requested_keys().len(), 2);
+    assert_eq!(provider.request_count(), 2);
     server.await?;
     Ok(())
 }
@@ -552,7 +803,7 @@ async fn initial_registry_auth_failure_remains_shared_by_readiness_and_get() -> 
             .to_string()
             .contains("expired")
     );
-    assert_eq!(provider.requested_keys().len(), 1);
+    assert_eq!(provider.request_count(), 1);
     Ok(())
 }
 
@@ -574,7 +825,7 @@ async fn initial_noise_connection_bounds_offline_retries() -> Result<()> {
         .expect("offline retries must end");
 
     assert!(crate::client::is_environment_offline_error(&error));
-    let requests = sequence.requested_keys().len();
+    let requests = sequence.request_count();
     assert!((4..=INITIAL_REGISTRY_MAX_RETRIES as usize + 1).contains(&requests));
     sequence.assert_requested_identity(&identity, requests);
     assert!(started.elapsed() <= INITIAL_REGISTRY_OPERATION_TIMEOUT);
@@ -604,7 +855,7 @@ async fn initial_noise_connection_bounds_a_stalled_retry_request() -> Result<()>
         ExecServerError::EnvironmentRegistryRequest(error) if error.is_timeout()
     ));
     assert_eq!(started.elapsed(), INITIAL_REGISTRY_OPERATION_TIMEOUT);
-    let requests = sequence.requested_keys().len();
+    let requests = sequence.request_count();
     assert!((2..=3).contains(&requests));
     sequence.assert_requested_identity(&identity, requests);
     Ok(())
@@ -630,7 +881,7 @@ async fn initial_noise_connection_bounds_a_stalled_initial_request() -> Result<(
         ExecServerError::EnvironmentRegistryRequest(error) if error.is_timeout()
     ));
     assert_eq!(started.elapsed(), INITIAL_REGISTRY_OPERATION_TIMEOUT);
-    let requests = sequence.requested_keys().len();
+    let requests = sequence.request_count();
     assert!((2..=3).contains(&requests));
     sequence.assert_requested_identity(&identity, requests);
     Ok(())
@@ -756,6 +1007,97 @@ async fn initial_noise_connection_does_not_retry_permanent_registry_errors() -> 
     Ok(())
 }
 
+/// A permanent authorization failure stops speculative traffic. A later ready
+/// report still gets an authoritative lookup under the normal startup policy.
+#[tokio::test(start_paused = true)]
+async fn deferred_noise_connection_stops_speculating_on_rejected_authorization() -> Result<()> {
+    let sequence = Arc::new(SequenceNoiseConnectProvider::default());
+    sequence.push_error(registry_error(http::StatusCode::FORBIDDEN, "forbidden"));
+    sequence.push_error(registry_error(http::StatusCode::BAD_REQUEST, "bad_request"));
+    let identity = NoiseChannelIdentity::generate()?;
+    let (readiness_tx, readiness) = watch::channel(None);
+    let mut started = None;
+    let mut deadline = None;
+    let mut connect =
+        Box::pin(sequence.connect_deferred(&identity, readiness, &mut started, &mut deadline));
+
+    assert!(
+        timeout(SPECULATIVE_NOISE_RETRY_TIMEOUT, &mut connect)
+            .await
+            .is_err()
+    );
+    sequence.assert_requested_identity(&identity, /*requests*/ 1);
+    readiness_tx.send(Some(Ok(())))?;
+    let error = connect.await.err().expect("fresh lookup should fail");
+    assert!(matches!(
+        error,
+        ExecServerError::EnvironmentRegistryHttp {
+            status: http::StatusCode::BAD_REQUEST,
+            ..
+        }
+    ));
+    sequence.assert_requested_identity(&identity, /*requests*/ 2);
+    Ok(())
+}
+
+/// The watch must interrupt a stalled retry immediately. Only a successful
+/// provisioning result should initiate a fresh, authoritative lookup.
+#[tokio::test(start_paused = true)]
+async fn deferred_noise_connection_interrupts_stalled_retry_on_provisioning_result() -> Result<()> {
+    for failed in [false, true] {
+        let sequence = Arc::new(SequenceNoiseConnectProvider::default());
+        sequence.push_error(registry_error(
+            http::StatusCode::CONFLICT,
+            "environment_offline",
+        ));
+        sequence.push_pending();
+        sequence.push_error(registry_error(http::StatusCode::FORBIDDEN, "forbidden"));
+        let identity = NoiseChannelIdentity::generate()?;
+        let (readiness_tx, readiness) = watch::channel(None);
+        let mut started = None;
+        let mut provisioning_deadline = None;
+        let mut connect = Box::pin(sequence.connect_deferred(
+            &identity,
+            readiness,
+            &mut started,
+            &mut provisioning_deadline,
+        ));
+
+        // The first lookup fails immediately, so the second request is still
+        // pending one request timeout later because it started after backoff.
+        assert!(
+            timeout(REGISTRY_REQUEST_TIMEOUT, &mut connect)
+                .await
+                .is_err()
+        );
+        sequence.assert_requested_identity(&identity, /*requests*/ 2);
+        let report = if failed {
+            Err("setup failed".to_string())
+        } else {
+            Ok(())
+        };
+        readiness_tx.send(Some(report))?;
+        let error = connect
+            .now_or_never()
+            .expect("provisioning must interrupt the lookup")
+            .err()
+            .expect("setup or the new lookup must fail");
+        match error {
+            ExecServerError::ProvisioningFailed(reason) if failed => {
+                assert_eq!(reason, "setup failed")
+            }
+            ExecServerError::EnvironmentRegistryHttp { status, .. } if !failed => {
+                assert_eq!(status, http::StatusCode::FORBIDDEN);
+            }
+            other => anyhow::bail!("unexpected failure: {other}"),
+        }
+        sequence.assert_requested_identity(&identity, if failed { 2 } else { 3 });
+    }
+    Ok(())
+}
+
+/// Speculation is bounded. Readiness triggers an immediate lookup with the full
+/// offline retry budget, even when provisioning outlasts the speculative budget.
 #[tokio::test(start_paused = true)]
 async fn provisioned_noise_connection_bounds_offline_retries() -> Result<()> {
     let sequence = Arc::new(SequenceNoiseConnectProvider::default());
@@ -767,19 +1109,54 @@ async fn provisioned_noise_connection_bounds_offline_retries() -> Result<()> {
         ));
     }
     let identity = NoiseChannelIdentity::generate()?;
-    let started = tokio::time::Instant::now();
+    let (readiness_tx, readiness) = watch::channel(None);
+    let mut started = None;
+    let mut provisioning_deadline = None;
+    let mut connect = Box::pin(sequence.connect_deferred(
+        &identity,
+        readiness,
+        &mut started,
+        &mut provisioning_deadline,
+    ));
 
+    // Retries continue beyond minute five, stop at minute ten, and resume at readiness.
+    let five_minutes = Duration::from_secs(5 * 60);
+    assert!(timeout(five_minutes, &mut connect).await.is_err());
+    let at_five_minutes = sequence.request_count();
+    assert!(timeout(five_minutes, &mut connect).await.is_err());
+    let at_cutoff = sequence.request_count();
+    assert!(at_cutoff > at_five_minutes);
+    assert!(
+        timeout(Duration::from_secs(2 * 60), &mut connect)
+            .await
+            .is_err()
+    );
+    assert_eq!(sequence.request_count(), at_cutoff);
+
+    let ready_at = Instant::now();
+    readiness_tx.send(Some(Ok(())))?;
+    assert!(connect.as_mut().now_or_never().is_none());
+    assert_eq!(sequence.request_count(), at_cutoff + 1);
+    let error = connect.await.err().expect("offline retries must end");
+    assert!(crate::client::is_environment_offline_error(&error));
+    assert_eq!(started, Some(ready_at));
+    let deadline = ready_at + PROVISIONED_ENVIRONMENT_CONNECT_TIMEOUT;
+    assert_eq!(Instant::now(), deadline);
+
+    // A second startup attempt shares the original deadline.
     let error = sequence
-        .connect_provisioned(&identity)
+        .connect_deferred(
+            &identity,
+            readiness_tx.subscribe(),
+            &mut started,
+            &mut provisioning_deadline,
+        )
         .await
         .err()
-        .expect("a provisioned executor that stays offline must time out");
-
+        .expect("a retry cannot extend the offline budget");
     assert!(crate::client::is_environment_offline_error(&error));
-    assert_eq!(started.elapsed(), PROVISIONED_ENVIRONMENT_CONNECT_TIMEOUT);
-    let requests = sequence.requested_keys().len();
-    assert!(requests > INITIAL_REGISTRY_MAX_RETRIES as usize + 1);
-    sequence.assert_requested_identity(&identity, requests);
+    assert_eq!(Instant::now(), deadline);
+    sequence.assert_requested_identity(&identity, sequence.request_count());
     Ok(())
 }
 
@@ -809,7 +1186,7 @@ async fn provisioned_noise_connection_keeps_other_registry_retry_limits() -> Res
         }
     ));
     assert!(started.elapsed() <= INITIAL_REGISTRY_OPERATION_TIMEOUT);
-    assert!(sequence.requested_keys().len() <= INITIAL_REGISTRY_MAX_RETRIES as usize + 1);
+    assert!(sequence.request_count() <= INITIAL_REGISTRY_MAX_RETRIES as usize + 1);
     Ok(())
 }
 
@@ -836,7 +1213,7 @@ async fn provisioned_noise_connection_bounds_a_stalled_retry_request() -> Result
         ExecServerError::EnvironmentRegistryRequest(error) if error.is_timeout()
     ));
     assert_eq!(started.elapsed(), INITIAL_REGISTRY_OPERATION_TIMEOUT);
-    let requests = sequence.requested_keys().len();
+    let requests = sequence.request_count();
     assert!((2..=3).contains(&requests));
     sequence.assert_requested_identity(&identity, requests);
     Ok(())

@@ -124,6 +124,7 @@ async fn provisioning_failure_reaches_model_and_turn_continues(
         .await?;
     wait_for_response_request_count(&response_mock, /*expected_count*/ 1).await;
     if !fail_before_turn {
+        provider.called.notified().await;
         manager.report_environment_provisioning_status(
             REMOTE_ENVIRONMENT_ID.to_string(),
             Err(REASON.to_string()),
@@ -169,7 +170,10 @@ async fn provisioning_failure_reaches_model_and_turn_continues(
     // A retry can fail with the same provisioning error before invoking the provider.
     // Observe attachment resolution itself so preserving the error alone cannot pass.
     assert_eq!(resolutions.load(Ordering::SeqCst), initial_resolutions);
-    assert_eq!(provider.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        provider.calls.load(Ordering::Relaxed),
+        usize::from(!fail_before_turn)
+    );
     Ok(())
 }
 

@@ -25,6 +25,7 @@ use codex_core::config::Constrained;
 use codex_core::windows_sandbox::WindowsSandboxLevelExt;
 use codex_exec_server::CopyOptions;
 use codex_exec_server::CreateDirectoryOptions;
+use codex_exec_server::EnvironmentObservedStatus;
 use codex_exec_server::EnvironmentReadyInfo;
 use codex_exec_server::ExecServerError;
 use codex_exec_server::ExecServerRuntimeOptions;
@@ -151,6 +152,7 @@ use tempfile::TempDir;
 use test_case::test_case;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
+use tokio::sync::Notify;
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::accept_async;
@@ -1605,6 +1607,7 @@ fn tool_names(body: &Value) -> Vec<String> {
 #[derive(Default)]
 struct FailingNoiseConnectProvider {
     calls: AtomicUsize,
+    called: Notify,
 }
 
 impl NoiseRendezvousConnectProvider for FailingNoiseConnectProvider {
@@ -1613,6 +1616,7 @@ impl NoiseRendezvousConnectProvider for FailingNoiseConnectProvider {
         _: NoiseChannelPublicKey,
     ) -> BoxFuture<'_, std::result::Result<NoiseRendezvousConnectBundle, ExecServerError>> {
         self.calls.fetch_add(1, Ordering::Relaxed);
+        self.called.notify_one();
         Box::pin(async {
             Err(ExecServerError::Protocol(
                 "test Noise connection failed".to_string(),
@@ -3000,7 +3004,7 @@ async fn deferred_executor_stays_pending_after_materialization() -> Result<()> {
     let test = expect_startup(builder.build(&server)).await;
     let environment_manager = test.thread_manager.environment_manager();
     let provider = Arc::new(FailingNoiseConnectProvider::default());
-    environment_manager.materialize_pending_noise_environment(
+    let environment = environment_manager.materialize_pending_noise_environment(
         REMOTE_ENVIRONMENT_ID.to_string(),
         provider.clone(),
     )?;
@@ -3026,7 +3030,11 @@ async fn deferred_executor_stays_pending_after_materialization() -> Result<()> {
         )
         .await?;
     wait_for_response_request_count(&response_mock, /*expected_count*/ 1).await;
-    assert_eq!(provider.calls.load(Ordering::Relaxed), 0);
+    provider.called.notified().await;
+    assert_eq!(
+        environment.status().await,
+        EnvironmentObservedStatus::Pending
+    );
 
     let requests = response_mock.requests();
     assert_eq!(requests.len(), 1);

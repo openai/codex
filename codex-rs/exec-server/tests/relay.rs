@@ -18,6 +18,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use codex_exec_server::EnvironmentConnectionState;
 use codex_exec_server::EnvironmentManager;
+use codex_exec_server::EnvironmentObservedStatus;
 use codex_exec_server::EnvironmentReadyInfo;
 use codex_exec_server::ExecParams;
 use codex_exec_server::ExecResponse;
@@ -99,6 +100,13 @@ impl NoiseRendezvousConnectProvider for FreshBundleNoiseConnectProvider {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[serial_test::serial]
 async fn failed_noise_environment_recovers_and_reconnects_after_ready_report() -> Result<()> {
+    use futures::StreamExt;
+    use std::io::ErrorKind;
+    use std::time::Duration;
+    use tokio_tungstenite::tungstenite::Error as WebSocketError;
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::error::ProtocolError;
+
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let rendezvous_address = listener.local_addr()?;
     let environment_rendezvous_url =
@@ -224,12 +232,44 @@ async fn failed_noise_environment_recovers_and_reconnects_after_ready_report() -
             .await
             .is_empty()
     );
-    assert_eq!(provider.calls(), 0);
+    let mut pending_websocket = accept_websocket(&listener, "pending harness").await?;
+    // Drain resume and the handshake request so setup fails while the client awaits a reply.
+    for _ in 0..2 {
+        assert!(matches!(
+            timeout(TEST_TIMEOUT, pending_websocket.next()).await?,
+            Some(Ok(Message::Binary(_)))
+        ));
+    }
+    assert_eq!(
+        timeout(TEST_TIMEOUT, proxy_request_rx.recv()).await?,
+        Some(harness_proxy_request.to_string())
+    );
+    assert_eq!(
+        environment.status().await,
+        EnvironmentObservedStatus::Pending
+    );
     manager.report_environment_provisioning_status(
         ENVIRONMENT_ID.to_string(),
         Err("first provisioning attempt failed".to_string()),
         provider.clone(),
     )?;
+    // The peer must see cancellation before the normal ten-second handshake timeout.
+    match timeout(Duration::from_secs(2), pending_websocket.next())
+        .await
+        .context("failed setup must close the early harness socket")?
+    {
+        None | Some(Ok(Message::Close(_))) => {}
+        Some(Err(WebSocketError::Protocol(ProtocolError::ResetWithoutClosingHandshake))) => {}
+        Some(Err(WebSocketError::Io(error)))
+            if matches!(
+                error.kind(),
+                ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::UnexpectedEof
+            ) => {}
+        Some(Err(error)) => return Err(error.into()),
+        Some(Ok(_)) => anyhow::bail!("unexpected frame after provisioning failure"),
+    }
     timeout(TEST_TIMEOUT, async {
         while !environment.startup_finished() {
             tokio::task::yield_now().await;
@@ -237,7 +277,7 @@ async fn failed_noise_environment_recovers_and_reconnects_after_ready_report() -
     })
     .await
     .expect("failed capability startup should record its completion");
-    assert_eq!(provider.calls(), 0);
+    assert_eq!(provider.calls(), 1);
     let reported = manager
         .report_environment_provisioning_status(
             ENVIRONMENT_ID.to_string(),
@@ -248,7 +288,7 @@ async fn failed_noise_environment_recovers_and_reconnects_after_ready_report() -
         )?
         .context("ready report should apply to the pending environment")?;
     assert!(Arc::ptr_eq(&environment, &reported));
-    assert_eq!(provider.calls(), 0);
+    assert_eq!(provider.calls(), 1);
     // Capability resolution must retry on its own, without an explicit connection call.
     let resolved_roots = tokio::spawn({
         let manager = Arc::clone(&manager);
@@ -298,7 +338,7 @@ async fn failed_noise_environment_recovers_and_reconnects_after_ready_report() -
         environment.selected_capability_roots(),
         selected_capability_roots
     );
-    assert_eq!(provider.calls(), 1);
+    assert_eq!(provider.calls(), 2);
     assert_eq!(
         next_connection_state(&mut connection_state).await?,
         EnvironmentConnectionState::Connected
@@ -344,7 +384,7 @@ async fn failed_noise_environment_recovers_and_reconnects_after_ready_report() -
         environment.selected_capability_roots(),
         selected_capability_roots
     );
-    assert_eq!(provider.calls(), 2);
+    assert_eq!(provider.calls(), 3);
     registry.verify().await;
 
     second_relay.abort();
