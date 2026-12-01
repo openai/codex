@@ -1,4 +1,4 @@
-//! Width-specific layouts retained only for recently displayed conversation entries.
+//! Width-specific layouts for the visible transcript and nearby history.
 //!
 //! Mutable cells refresh each frame, then share that frame's layout across measurement and paint.
 //! Stable cells also invalidate when animation ticks, syntax themes, or terminal colors change.
@@ -10,7 +10,9 @@ use std::sync::Weak;
 
 use super::*;
 
-const MAX_CACHED_ENTRIES: usize = 64;
+const MIN_ENTRY_LIMIT: usize = 64;
+// Bound the work of the linear lookup even for exceptionally tall viewports.
+const MAX_ENTRY_LIMIT: usize = 512;
 const MAX_CACHED_LAYOUT_BYTES: usize = 8 * 1024 * 1024;
 
 /// The selected activity presentation and any live content that follows it.
@@ -119,6 +121,7 @@ fn is_rich_user_prompt(cell: &dyn HistoryCell, mode: HistoryRenderMode) -> bool 
 pub(super) struct LayoutCache {
     pub(super) images: markdown_images::MarkdownImages,
     entries: Vec<CachedLayout>,
+    viewport_height: u16,
     document_resize_preview: bool,
     frame: u64,
     render_state: Option<RenderState>,
@@ -356,7 +359,9 @@ impl LayoutCache {
         })
     }
 
-    pub(super) fn begin_frame(&mut self) {
+    pub(super) fn begin_frame(&mut self, viewport_height: u16) {
+        self.viewport_height = viewport_height;
+        self.trim_to_viewport();
         self.frame = self.frame.wrapping_add(/*rhs*/ 1);
         let state = RenderState {
             theme: crate::render::highlight::syntax_theme_revision(),
@@ -382,6 +387,11 @@ impl LayoutCache {
         presentation: CellPresentation,
         render: impl FnOnce() -> TextLayout,
     ) -> Arc<TextLayout> {
+        // Transcript-only reasoning takes no rows in compact mode. A run of
+        // these entries should not displace layouts for the surrounding text.
+        if !presentation.detailed && crate::thread_transcript::is_hidden_activity_detail(cell) {
+            return Arc::new(TextLayout::new(Vec::new(), width));
+        }
         let source = Arc::downgrade(cell);
         let animation_tick = cell.transcript_animation_tick();
         if let Some(index) = self.entries.iter().position(|entry| {
@@ -473,7 +483,18 @@ impl LayoutCache {
         self.entries.clear();
     }
 
+    fn trim_to_viewport(&mut self) {
+        // Painting and pagination each visit a screenful. The paging check reads
+        // one entry past its threshold, and painting also checks the latest entry.
+        let limit =
+            (2 * usize::from(self.viewport_height) + 2).clamp(MIN_ENTRY_LIMIT, MAX_ENTRY_LIMIT);
+        if self.entries.len() > limit {
+            self.entries.drain(..self.entries.len() - limit);
+        }
+    }
+
     fn evict(&mut self) {
+        self.trim_to_viewport();
         let retained_bytes = |entry: &CachedLayout| {
             entry.layout.text().len()
                 + entry.layout.mapping_bytes
@@ -486,9 +507,7 @@ impl LayoutCache {
         };
         let mut bytes = self.entries.iter().map(retained_bytes).sum::<usize>();
         // Retain a single oversized entry rather than repeatedly laying it out while visible.
-        while self.entries.len() > 1
-            && (self.entries.len() > MAX_CACHED_ENTRIES || bytes > MAX_CACHED_LAYOUT_BYTES)
-        {
+        while self.entries.len() > 1 && bytes > MAX_CACHED_LAYOUT_BYTES {
             bytes -= retained_bytes(&self.entries.remove(/*index*/ 0));
         }
     }

@@ -926,7 +926,7 @@ fn wheel_scrolling_pauses_selection_autoscroll_until_the_next_drag() {
 #[test]
 fn only_visible_history_is_laid_out_and_repeated_frames_reuse_it() {
     let renders = Arc::new(AtomicUsize::new(/*v*/ 0));
-    let cells = (0..10_000)
+    let mut cells = (0..10_000)
         .map(|index| {
             Arc::new(TestCell {
                 text: format!("message {index}"),
@@ -948,6 +948,23 @@ fn only_visible_history_is_laid_out_and_repeated_frames_reuse_it() {
         render(&mut view, &cells, /*width*/ 40, /*height*/ 20);
         assert_eq!(renders.load(Ordering::Relaxed), initial);
     }
+
+    // With older pages available, the app measures the preceding screenful after painting.
+    view.history = TranscriptHistoryState::Partial;
+    cells.extend((0..100).map(|_| {
+        Arc::new(crate::history_cell::ReasoningSummaryCell::new(
+            String::new(),
+            "hidden detail".into(),
+            std::path::Path::new("."),
+            /*transcript_only*/ true,
+        )) as Arc<dyn HistoryCell>
+    }));
+    render(&mut view, &cells, /*width*/ 40, /*height*/ 88);
+    assert!(!view.needs_history(&cells));
+    let warmed = renders.load(Ordering::Relaxed);
+    render(&mut view, &cells, /*width*/ 40, /*height*/ 88);
+    assert!(!view.needs_history(&cells));
+    assert_eq!(renders.load(Ordering::Relaxed), warmed);
 }
 
 #[test]

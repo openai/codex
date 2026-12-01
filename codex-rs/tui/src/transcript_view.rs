@@ -237,7 +237,7 @@ impl TranscriptView {
             self.area.height + u16::from(self.prompt_header_target.is_some());
         self.composer_tip = None;
         self.prompt_header_target = None;
-        self.cache.begin_frame();
+        self.cache.begin_frame(area.height);
         self.sync_history_tail(cells);
         let current_cells = cells;
         let snapshot = self.snapshot_cells();

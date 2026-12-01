@@ -59,18 +59,18 @@ fn layouts_refresh_for_width_animation_and_mutable_frames() {
                 || TextLayout::new(history.transcript_hyperlink_lines(width), width),
             )
         };
-        cache.begin_frame();
+        cache.begin_frame(/*viewport_height*/ 24);
         get(&mut cache, /*width*/ 20);
         get(&mut cache, /*width*/ 20);
         assert_eq!(cell.renders.load(Ordering::Relaxed), 1);
-        cache.begin_frame();
+        cache.begin_frame(/*viewport_height*/ 24);
         get(&mut cache, /*width*/ 20);
         assert_eq!(
             cell.renders.load(Ordering::Relaxed),
             1 + usize::from(mutable)
         );
         cell.tick.store(/*val*/ 2, Ordering::Relaxed);
-        cache.begin_frame();
+        cache.begin_frame(/*viewport_height*/ 24);
         let next = get(&mut cache, /*width*/ 20);
         assert_eq!(next.text(), "tick 2");
         get(&mut cache, /*width*/ 10);
@@ -96,7 +96,7 @@ fn layouts_refresh_for_width_animation_and_mutable_frames() {
                 bg: (65, 43, 21),
             },
             || {
-                cache.begin_frame();
+                cache.begin_frame(/*viewport_height*/ 24);
                 get(&mut cache, /*width*/ 10);
                 assert_eq!(
                     cell.renders.load(Ordering::Relaxed),
@@ -111,7 +111,7 @@ fn layouts_refresh_for_width_animation_and_mutable_frames() {
 fn recent_entries_are_reused_and_old_entries_are_evicted() {
     let cells: Vec<_> = (0..100).map(|_| Arc::new(Cell::default())).collect();
     let mut cache = LayoutCache::default();
-    cache.begin_frame();
+    cache.begin_frame(/*viewport_height*/ 88);
     for cell in &cells {
         let history = cell.clone() as Arc<dyn HistoryCell>;
         cache.get(
@@ -136,6 +136,7 @@ fn recent_entries_are_reused_and_old_entries_are_evicted() {
             },
         );
     }
+    cache.begin_frame(/*viewport_height*/ 24);
     for index in [99, 98, 0] {
         let history = cells[index].clone() as Arc<dyn HistoryCell>;
         cache.get(
