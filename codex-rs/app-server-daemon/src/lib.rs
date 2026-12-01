@@ -1120,7 +1120,7 @@ impl Daemon {
 
         let managed_codex_path = self.managed_codex_bin.display();
         Err(anyhow!(
-            "daemon executable not found at {managed_codex_path}; repair the existing installation, or run `codex app-server daemon start` to install a missing daemon"
+            "daemon executable not found at {managed_codex_path}; run `codex app-server daemon update --from-cli` from a complete CLI package to repair and pin the daemon"
         ))
     }
 

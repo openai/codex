@@ -200,8 +200,24 @@ pub(super) fn validate_selection(root: &Path) -> Result<()> {
     {
         return Ok(());
     }
+    let selected = match current.canonicalize() {
+        Ok(selected) => selected,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // A dangling junction must still point directly into our releases.
+            let target = root.join(std::fs::read_link(&current)?);
+            anyhow::ensure!(
+                matches!(target.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+                "refusing to replace an unresolvable daemon release"
+            );
+            let parent = target.parent().context("missing junction target parent")?;
+            parent
+                .canonicalize()?
+                .join(target.file_name().context("missing release name")?)
+        }
+        Err(error) => return Err(error.into()),
+    };
     anyhow::ensure!(
-        current.canonicalize()?.parent() == Some(root.join("releases").canonicalize()?.as_path()),
+        selected.parent() == Some(root.join("releases").canonicalize()?.as_path()),
         "refusing to replace a daemon selection outside its releases directory"
     );
     Ok(())

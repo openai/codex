@@ -39,7 +39,12 @@ fn daemon_junction_can_be_created_retargeted_and_replaced_without_cli_links() {
     let root = home
         .path()
         .join("home & 100% ready!/packages/app-server-daemon");
-    for (version, native_denied) in [("first", true), ("second", false), ("third", true)] {
+    for (version, native_denied) in [
+        ("first", true),
+        ("second", false),
+        ("third", true),
+        ("repaired", false),
+    ] {
         let release = root.join("releases").join(version);
         std::fs::create_dir_all(&release).unwrap();
         if native_denied {
@@ -55,6 +60,9 @@ fn daemon_junction_can_be_created_retargeted_and_replaced_without_cli_links() {
             root.join("current").canonicalize().unwrap(),
             release.canonicalize().unwrap()
         );
+        if version == "third" {
+            std::fs::remove_dir(&release).unwrap();
+        }
     }
     assert!(!root.with_file_name("standalone").exists());
 }

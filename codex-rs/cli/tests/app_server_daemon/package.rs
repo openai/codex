@@ -69,6 +69,11 @@ fn packaged_daemon_launch(action: &str, initial: InitialDaemon) -> Result<()> {
     let state = daemon.home.path().join("app-server-daemon");
     if initial == InitialDaemon::Missing {
         std::fs::remove_file(state.join("app-server.stderr.log"))?;
+        if action == "start" {
+            for log in ["daemon.stderr.log", "daemon-updater.stderr.log"] {
+                std::fs::write(state.join(log), b"previous launch")?;
+            }
+        }
     }
     std::fs::write(
         state.join("settings.json"),

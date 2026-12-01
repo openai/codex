@@ -444,12 +444,12 @@ async fn explicit_selection_requires_unchanged_cli_and_pins_all_versions() {
 }
 
 #[tokio::test]
-async fn broken_selection_is_not_a_missing_installation() {
+async fn broken_selection_requires_explicit_repair() {
     let temp = tempfile::TempDir::new().unwrap();
     let home = temp.path().join("home");
     let source = temp.path().join("source");
     let bin = package(&source, "0.152.0");
-    let daemon = daemon(&home);
+    let daemon = daemon(&home).current_installation().unwrap();
     let current = home.join("packages/app-server-daemon/current");
     std::fs::create_dir_all(current.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink("missing-release", &current).unwrap();
@@ -466,12 +466,54 @@ async fn broken_selection_is_not_a_missing_installation() {
     assert!(
         error
             .to_string()
-            .contains("repair the existing installation")
+            .contains("codex app-server daemon update --from-cli")
     );
     let start_error = daemon.start(&BTreeMap::new()).await.unwrap_err();
     assert_eq!(start_error.failure_reason(), "install");
     assert_eq!(
-        std::fs::read_link(current).unwrap(),
+        std::fs::read_link(&current).unwrap(),
         PathBuf::from("missing-release")
     );
+
+    let settings = DaemonSettings::default();
+    let repair = || {
+        prepare_from_package(
+            &daemon,
+            &settings,
+            InstallMode::Replace,
+            Some(&source),
+            &bin,
+            |_| Ok(true),
+        )
+    };
+    std::fs::create_dir_all(home.join("app-server-daemon")).unwrap();
+    let updater = daemon.update_pid_file.clone();
+    std::fs::write(&updater, b"ambiguous").unwrap();
+    repair().await.expect_err("cannot verify updater");
+    assert_eq!(std::fs::read(&updater).unwrap(), b"ambiguous");
+    std::fs::remove_file(&updater).unwrap();
+    for pid in [&daemon.pid_file, &updater] {
+        let reservation = std::fs::File::create(pid.with_extension("pid.lock")).unwrap();
+        reservation.lock().unwrap();
+        repair().await.expect_err("process is starting");
+        assert_eq!(
+            std::fs::read_link(&current).unwrap(),
+            PathBuf::from("missing-release")
+        );
+    }
+
+    assert!(repair().await.unwrap());
+    let pinned = current.canonicalize().unwrap();
+    std::fs::remove_file(pinned.join("bin/codex")).unwrap();
+    assert!(repair().await.unwrap());
+    assert!(pinned.is_dir());
+    assert_eq!(
+        std::fs::read(current.join("bin/codex")).unwrap(),
+        std::fs::read(&bin).unwrap()
+    );
+    let repaired = current.canonicalize().unwrap();
+    std::fs::remove_file(&current).unwrap();
+    assert!(repair().await.unwrap());
+    assert_eq!(current.canonicalize().unwrap(), repaired);
+    assert!(!current.with_file_name("auto-update-version").exists());
 }

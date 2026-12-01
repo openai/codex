@@ -30,10 +30,17 @@ fn discovers_package_and_legacy_installs() {
     std::fs::write(&packaged, b"packaged").expect("packaged executable");
     assert_eq!(super::managed_codex_bin(home.path()), packaged);
 
+    // After migration, losing the dedicated selection must not reactivate the old CLI.
+    std::fs::write(state.join("daemon.stderr.log"), b"").unwrap();
+    assert_eq!(
+        super::package_root(home.path()),
+        home.path().join("packages/app-server-daemon")
+    );
+    std::fs::remove_file(state.join("daemon.stderr.log")).unwrap();
     std::fs::remove_dir_all(home.path().join("packages/standalone")).unwrap();
     assert_eq!(
         super::package_root(home.path()),
-        home.path().join("packages/standalone")
+        home.path().join("packages/app-server-daemon")
     );
     std::fs::remove_file(state.join("app-server.stderr.log")).unwrap();
     std::fs::write(state.join("app-server.pid"), b"running daemon").unwrap();
@@ -51,7 +58,7 @@ fn discovers_package_and_legacy_installs() {
     std::fs::write(state.join("daemon.stderr.log"), b"").unwrap();
     assert_eq!(
         super::package_root(home.path()),
-        home.path().join("packages/app-server-daemon")
+        home.path().join("packages/standalone")
     );
 
     #[cfg(unix)]

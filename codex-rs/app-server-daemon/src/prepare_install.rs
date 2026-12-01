@@ -112,17 +112,10 @@ async fn prepare_from_package(
             return Ok(true);
         }
         if !matches!(root.join("current").symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-            || ["daemon.pid", "daemon.stderr.log", "daemon-updater.pid", "daemon-updater.stderr.log"]
-                .iter().any(|name| !matches!(home.join("app-server-daemon").join(name).symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound))
         {
             daemon.ensure_managed_codex_bin()?;
             return Ok(true);
         }
-    } else {
-        anyhow::ensure!(
-            previous_root.join("current").symlink_metadata().is_ok(),
-            "no daemon package is selected; run `codex app-server daemon start` first"
-        );
     }
     std::fs::create_dir_all(&root)?;
     anyhow::ensure!(
@@ -135,17 +128,33 @@ async fn prepare_from_package(
         "app server is running but is not managed by codex app-server daemon"
     );
     let selected = managed_install::managed_codex_bin(home);
-    let previous_release = previous_root.join("current").canonicalize().ok();
-    if mode == InstallMode::Missing {
-        if selected.is_file() {
-            return Ok(true);
-        }
+    let current = previous_root.join("current");
+    let previous_release = current.canonicalize().ok();
+    // Two dangling selections can have different targets even though neither resolves.
+    let previous_link = std::fs::read_link(&current).ok();
+    let installed = selected.is_file();
+    let selection_unchanged = || {
+        current.canonicalize().ok() == previous_release
+            && std::fs::read_link(&current).ok() == previous_link
+            && managed_install::managed_codex_bin(home).is_file() == installed
+    };
+    if !installed {
         anyhow::ensure!(
-            backend.is_none()
-                && matches!(root.join("current").symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
-            "the selected daemon package is incomplete; repair its installation before starting"
+            backend.is_none(),
+            "stop the daemon with `codex app-server daemon stop` before repairing its package"
         );
+        if previous_root == root && previous_link.is_none() {
+            anyhow::ensure!(
+                matches!(current.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+                "cannot replace {}; move the incomplete selection aside before retrying",
+                current.display()
+            );
+        }
     }
+    anyhow::ensure!(
+        mode == InstallMode::Replace || (previous_link.is_none() && !installed),
+        "daemon selection changed; retry the command"
+    );
     let source = source.context(
         "this CLI has no complete local package; install a packaged Codex CLI or use the standalone installer",
     )?;
@@ -219,7 +228,7 @@ async fn prepare_from_package(
         return Ok(true);
     }
     anyhow::ensure!(
-        previous_root.join("current").canonicalize().ok() == previous_release,
+        selection_unchanged(),
         "daemon selection changed while awaiting confirmation; retry the command"
     );
     let current_backend = daemon.running_backend_instance(settings).await?;
@@ -298,12 +307,67 @@ async fn prepare_from_package(
         !stable || version == binary_version,
         "the CLI package version does not match its executable"
     );
-    let name = if stable && mode == InstallMode::Missing {
+    let mut name = if stable && mode == InstallMode::Missing {
         format!("{version}-{target}")
     } else {
         format!("local-{digest}-{target}")
     };
-    let release = releases.join(&name);
+    let mut release = releases.join(&name);
+    // A pinned copy of this very CLI may have lost its executable. Keep that
+    // directory intact and use a distinct, reusable local release name.
+    while mode == InstallMode::Replace
+        && release.is_dir()
+        && !release.join(entrypoint).try_exists()?
+    {
+        let alternate = blake3::hash(name.as_bytes());
+        name = format!("local-{alternate}-{target}");
+        release = releases.join(&name);
+    }
+    if !installed {
+        if mode == InstallMode::Replace {
+            crate::update_policy::ensure_allowed(daemon).await?;
+        }
+        // Check both PID namespaces under the locks before publishing: even
+        // creating the release can make a dangling selection live again.
+        for (pid, updater) in [
+            (
+                crate::DAEMON_PID_FILE_NAME,
+                crate::DAEMON_UPDATE_PID_FILE_NAME,
+            ),
+            (
+                crate::LEGACY_PID_FILE_NAME,
+                crate::LEGACY_UPDATE_PID_FILE_NAME,
+            ),
+        ] {
+            let mut paths = daemon.backend_paths(settings);
+            paths.pid_file.set_file_name(pid);
+            paths.update_pid_file.set_file_name(updater);
+            for path in [&paths.pid_file, &paths.update_pid_file] {
+                anyhow::ensure!(
+                    !path.is_symlink(),
+                    "cannot verify daemon PID file {}",
+                    path.display()
+                );
+            }
+            anyhow::ensure!(
+                !crate::backend::pid_backend(paths.clone())
+                    .is_starting_or_running()
+                    .await?
+                    && !crate::backend::pid_update_loop_backend(paths)
+                        .is_starting_or_running()
+                        .await?,
+                "the daemon or updater is starting or running; both must be stopped before repairing the package"
+            );
+        }
+        anyhow::ensure!(
+            managed_install::package_root(home) == previous_root
+                && selection_unchanged()
+                && crate::client::probe(&daemon.socket_path).await.is_err(),
+            "daemon selection or socket ownership changed while preparing its package; retry the command"
+        );
+    }
+    #[cfg(windows)]
+    windows::validate_selection(&root)?;
     if release.try_exists()? {
         anyhow::ensure!(
             !release.symlink_metadata()?.file_type().is_symlink()
@@ -340,17 +404,14 @@ async fn prepare_from_package(
     if backend.is_some() {
         crate::backend::windows::ensure_detached_launch(&release.join(entrypoint))?;
     }
-    #[cfg(windows)]
-    windows::validate_selection(&root)?;
-    if mode == InstallMode::Replace {
+    if mode == InstallMode::Replace && installed {
         crate::update_policy::ensure_allowed(daemon).await?;
         let stopped = async {
             crate::backend::pid_update_loop_backend(daemon.backend_paths(settings))
                 .stop()
                 .await?;
             anyhow::ensure!(
-                managed_install::package_root(home) == previous_root
-                    && previous_root.join("current").canonicalize().ok() == previous_release,
+                managed_install::package_root(home) == previous_root && selection_unchanged(),
                 "daemon selection changed while preparing its package; retry the command"
             );
             if let Some(backend) = &backend {
