@@ -3,10 +3,12 @@
 import gzip
 import hashlib
 import json
+import re
 import shutil
 import stat
 import tarfile
 import tempfile
+import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -168,6 +170,12 @@ def download_archive(url: str, archive_path: Path) -> None:
     temp_path = archive_path.with_suffix(f"{archive_path.suffix}.tmp")
     temp_path.unlink(missing_ok=True)
     try:
+        # A fresh query avoids cached GitHub redirects with expired signatures.
+        if re.fullmatch(
+            r"https://github\.com/[^/?#]+/[^/?#]+/releases/download/[^/?#]+/[^/?#]+",
+            url,
+        ):
+            url = f"{url}?cache_bust={time.time_ns()}"
         request = Request(url, headers={"User-Agent": "codex-package"})
         with urlopen(request, timeout=DOWNLOAD_TIMEOUT_SECS) as response:
             with open(temp_path, "wb") as out:

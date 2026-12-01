@@ -32,7 +32,8 @@ $Inputs = @(
         digest = "6acea47c59781c9e7f544a18d53935d59df6e44d5d52ac95ee165671b8e388820455eebf30ccc7d254b00c3d0eb694269a0f8dc84b17944c1f355dac9c5aafcc"
     },
     @{
-        url = "https://github.com/pkgconf/pkgconf/releases/download/pkgconf-3.0.6/pkgconf-$($PkgHashes[$Target][0])-3.0.6.msi"
+        # A fresh query avoids cached GitHub redirects with expired signatures.
+        url = "https://github.com/pkgconf/pkgconf/releases/download/pkgconf-3.0.6/pkgconf-$($PkgHashes[$Target][0])-3.0.6.msi?cache_bust=$([guid]::NewGuid())"
         file = "pkgconf.msi"
         algorithm = "SHA256"
         digest = $PkgHashes[$Target][1]
