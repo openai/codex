@@ -58,6 +58,10 @@ impl WorldStateSection for CommandSessionsState {
         true
     }
 
+    fn matches_legacy_fragment(role: &str, text: &str) -> bool {
+        Self::matches_retained_fragment(role, text)
+    }
+
     fn matches_retained_fragment(role: &str, text: &str) -> bool {
         role == "developer" && Self::matches_text(text)
     }
@@ -66,37 +70,15 @@ impl WorldStateSection for CommandSessionsState {
         &self,
         previous: PreviousSectionState<'_, Self::Snapshot>,
     ) -> SectionTransition<Self::Snapshot> {
-        if matches!(previous, PreviousSectionState::Known(previous) if previous == self) {
-            return (None, Vec::new());
-        }
-        (
-            Some(self.clone()),
-            vec![WorldStateUpdate::fragment(self.clone())],
-        )
-    }
-}
-
-/// Clears stale handles when disabled, or preserves live handles when polling is unavailable.
-#[derive(Default)]
-pub(crate) struct DisabledCommandSessionsState(pub(crate) CommandSessionsState);
-
-impl WorldStateSection for DisabledCommandSessionsState {
-    const ID: &'static str = CommandSessionsState::ID;
-    type Snapshot = CommandSessionsState;
-
-    fn matches_legacy_fragment(role: &str, text: &str) -> bool {
-        CommandSessionsState::matches_retained_fragment(role, text)
-    }
-
-    fn render_diff(
-        &self,
-        previous: PreviousSectionState<'_, Self::Snapshot>,
-    ) -> SectionTransition<Self::Snapshot> {
         match previous {
-            PreviousSectionState::Absent if self.0.sessions.is_empty() => (None, Vec::new()),
+            PreviousSectionState::Absent if self.sessions.is_empty() => (None, Vec::new()),
+            PreviousSectionState::Known(previous) if previous == self => (None, Vec::new()),
             PreviousSectionState::Absent
             | PreviousSectionState::Unknown
-            | PreviousSectionState::Known(_) => self.0.render_diff(previous),
+            | PreviousSectionState::Known(_) => (
+                Some(self.clone()),
+                vec![WorldStateUpdate::fragment(self.clone())],
+            ),
         }
     }
 }

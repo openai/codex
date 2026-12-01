@@ -36,7 +36,6 @@ async fn command_sessions_world_state_tracks_retained_processes() -> Result<()> 
                     Feature::CodeMode,
                     Feature::CodeModeOnly,
                     Feature::CodeModeHost,
-                    Feature::CommandSessionsWorldState,
                 ] {
                     config
                         .features
