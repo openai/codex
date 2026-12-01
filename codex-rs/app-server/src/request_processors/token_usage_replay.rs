@@ -89,7 +89,20 @@ fn latest_token_usage_turn_id_from_rollout_items(
     }
 
     if turns.is_empty() {
-        return builder.active_turn_id_if_explicit();
+        return builder.active_turn_id_if_explicit().or_else(|| {
+            // A compaction checkpoint can cut off TurnStarted. Only trust a
+            // saved context from the turn that owns this count.
+            let start = builder.active_turn_start_index()?;
+            let [RolloutItem::Compacted(_), rest @ ..] = &rollout_items[start..token_count_index]
+            else {
+                return None;
+            };
+            let context = rest.iter().rev().find_map(|item| match item {
+                RolloutItem::TurnContext(context) => Some(context),
+                _ => None,
+            })?;
+            context.turn_id.clone()
+        });
     }
 
     let active_turn_id = builder.active_turn_id()?;
