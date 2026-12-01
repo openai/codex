@@ -41,6 +41,69 @@ pub(super) fn screen(view: &AgentsOverviewView, width: u16, height: u16) -> Stri
 }
 
 #[tokio::test]
+async fn opening_feedback_follows_the_visible_status() {
+    use crate::app::agents_overview_view::OpeningTask;
+
+    let app = make_test_app().await;
+    let id = ThreadId::new();
+    let task = overview_thread(
+        id,
+        /*parent_thread_id*/ None,
+        "Investigate retry",
+        ThreadStatus::Idle,
+    );
+    let mut view = app.agents_overview_view(vec![task], Some(id));
+    view.dock_focused = Some(true);
+    view.dock_motion = Some((
+        crate::motion::MotionMode::Reduced,
+        crate::tui::FrameRequester::test_dummy(),
+    ));
+    let state = &app.agents_overview.view_state;
+    let opening = OpeningTask {
+        thread_id: id,
+        started_at: std::time::Instant::now(),
+    };
+    let compact = || screen(&view, /*width*/ 36, /*height*/ 7);
+    let before = compact();
+    state.lock().unwrap().opening_task = Some(opening);
+    let pending = compact();
+    assert!(pending.contains("Investigate retry"));
+    insta::assert_snapshot!(pending.lines().last().unwrap().trim(), @"◌ Opening task…");
+
+    // With room for the status, reverse video must keep a continuous selection fill.
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 36, /*height*/ 14,
+    );
+    let mut buf = ratatui::buffer::Buffer::empty(area);
+    crate::terminal_palette::with_test_palette(
+        /*colors*/ None,
+        || view.render(area, &mut buf),
+    );
+    let spinner = buf
+        .content
+        .iter()
+        .position(|cell| cell.symbol() == "◌")
+        .unwrap();
+    let label = &buf.content[spinner + 2];
+    assert_eq!(label.symbol(), "O");
+    assert!(label.modifier.contains(ratatui::style::Modifier::REVERSED));
+    assert_eq!(buf.content[spinner].style(), label.style());
+    assert!(buffer_text(&buf).lines().last().unwrap().contains("? help"));
+    state.lock().unwrap().opening_task = None;
+    assert_eq!(compact(), before);
+
+    // A history-only result leaves the visible list as soon as Enter clears the search.
+    state.lock().unwrap().has_more = true;
+    view.handle_key_event(KeyCode::Char('/').into());
+    view.handle_paste("Investigate retry".into());
+    view.rows[0].search_id = Some(state.lock().unwrap().history.as_ref().unwrap().id);
+    view.handle_key_event(KeyCode::Enter.into());
+    state.lock().unwrap().opening_task = Some(opening);
+    let pending = screen(&view, /*width*/ 80, /*height*/ 14);
+    insta::assert_snapshot!(pending.lines().last().unwrap().trim(), @"◌ Opening task…");
+}
+
+#[tokio::test]
 async fn live_center_home_and_end_preserve_selection_across_refreshes() {
     let mut app = make_test_app().await;
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
@@ -1514,6 +1577,17 @@ async fn workspace_navigation_preserves_the_draft_and_reading_position() -> Resu
             screens.push(format!("{label}\n{screen}"));
         }
     }
+    app.paint_docked_task_opening(&mut tui, id)?;
+    let frame = buffer_text(tui.terminal.previous_buffer());
+    let status = frame
+        .lines()
+        .find(|line| line.contains("retry-fix"))
+        .and_then(|line| line.split_once('│'))
+        .expect("docked task status")
+        .0;
+    insta::assert_snapshot!(status.trim(), @"◌ Opening… · retry-fix");
+    app.finish_docked_task_opening(&tui, id);
+
     let [center, conversation] = wide_styles.as_slice() else {
         panic!("expected both wide focus states");
     };

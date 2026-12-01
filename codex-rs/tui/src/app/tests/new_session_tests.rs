@@ -1586,15 +1586,11 @@ async fn resumed_backend_handoff_detaches_through_the_source_connection() -> Res
         }
     };
     let frame = buffer_text(tui.terminal.previous_buffer());
-    let footer = frame
+    let (opening_task, _) = frame
         .lines()
-        .last()
-        .unwrap()
-        .split('│')
-        .next()
-        .unwrap()
-        .trim();
-    insta::assert_snapshot!(footer, @"◌ Opening task…");
+        .find_map(|row| row.split_once("◌ Opening…"))
+        .expect("opening task row");
+    insta::assert_snapshot!(opening_task.trim(), @"› ○ Untitled task");
     let approval = exec_approval_request(resumed_id, "turn", "call", /*approval_id*/ None);
     let buffered = crate::app::app_server_requests::BufferedServerRequest::new(
         approval,
