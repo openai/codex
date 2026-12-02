@@ -369,13 +369,16 @@ mod tests {
         assert!(updated.archived_at.is_some());
         assert_eq!(updated.recency_at, metadata.recency_at);
         let contents = std::fs::read_to_string(&archived_path).expect("archived rollout");
-        let (header, history) = contents.split_once('\n').expect("header and history");
+        let (header, _) = contents.split_once('\n').expect("header and history");
         let mut header: serde_json::Value = serde_json::from_str(header).expect("header");
         let mut metadata = metadata;
         for mode in [ThreadHistoryMode::Legacy, ThreadHistoryMode::Paginated] {
             metadata.history_mode = mode;
             header["payload"]["history_mode"] = serde_json::to_value(mode).expect("history mode");
-            std::fs::write(&archived_path, format!("{header}\n{history}")).expect("update header");
+            // A moved rollout's header must remain readable even if its history cannot be decoded.
+            let mut contents = serde_json::to_vec(&header).expect("serialize header");
+            contents.extend_from_slice(b"\n\xff");
+            std::fs::write(&archived_path, contents).expect("update rollout");
             // The file moved, but SQLite still points to its old location.
             runtime
                 .upsert_thread(&metadata)
