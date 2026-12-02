@@ -2734,7 +2734,11 @@ async fn guardian_denial_rejects_tool_call_with_rationale(
             }),
         )
         .await?;
+    let mut review_id = None;
     wait_for_event(&test.codex, |event| {
+        if let EventMsg::GuardianAssessment(assessment) = event {
+            review_id = Some(assessment.id.clone());
+        }
         matches!(event, EventMsg::TurnComplete(_))
     })
     .await;
@@ -2808,10 +2812,13 @@ async fn guardian_denial_rejects_tool_call_with_rationale(
                     if Some(text.as_str()) == record["decision"].as_str())
             }))
         }));
+        assert_eq!(record.get("reviewer_request_id"), Some(&Value::Null));
         assert_eq!(
             json!({
+                "review_id": record["review_id"],
                 "reviewed_thread_id": record["reviewed_thread_id"],
                 "reviewer_thread_id": record["reviewer_thread_id"],
+                "reviewer_response_id": record["reviewer_response_id"],
                 "status": record["status"],
                 "decision": serde_json::from_str::<serde_json::Value>(
                     record["decision"].as_str().expect("raw Guardian decision"),
@@ -2819,8 +2826,10 @@ async fn guardian_denial_rejects_tool_call_with_rationale(
                 "context_omitted": record["context_omitted"],
             }),
             json!({
+                "review_id": review_id.expect("Guardian assessment"),
                 "reviewed_thread_id": test.session_configured.thread_id,
                 "reviewer_thread_id": guardian_request.body_json()["client_metadata"]["thread_id"],
+                "reviewer_response_id": "resp-guardian-denied",
                 "status": "denied",
                 "decision": {
                     "risk_level": "high",

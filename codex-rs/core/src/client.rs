@@ -3148,6 +3148,7 @@ where
     let settlement_started = Arc::clone(&delivery.settlement_started);
     let provider = Arc::clone(&client.provider);
     let context_ids = client.context_ids.clone();
+    let request_id = upstream_request_id.clone();
 
     tokio::spawn(async move {
         let mut logged_error = false;
@@ -3313,6 +3314,7 @@ where
     });
 
     SamplingStream {
+        upstream_request_id: request_id,
         routing_affinity: None,
         rx_event,
         interrupt: None,

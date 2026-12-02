@@ -1,5 +1,7 @@
 use super::*;
-use crate::GuardianReviewResponse;
+use crate::ReviewResponseSelection;
+use crate::ReviewTurnResult;
+use crate::SessionDisposition;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
@@ -13,9 +15,32 @@ fn capture_honors_privacy_and_keeps_oversized_context_action_and_decision(
     let thread_id = ThreadId::new();
     let reviewer_thread_id = ThreadId::new();
     let action = r#"{"command":"git push"}"#;
-    let outcome = GuardianReviewSessionOutcome::Completed(Ok(Some(GuardianReviewResponse::new(
-        decision.to_owned(),
-    ))));
+    let selection = ReviewResponseSelection::new(/*reconsider_denials*/ true);
+    let retry =
+        selection.record_completion(Some("req-review"), "resp-review", Some(decision.into()));
+    assert_eq!(retry, status == "denied");
+    // An invalid second response must preserve the first denial and its inference IDs.
+    let last_message = if retry {
+        assert!(!selection.record_completion(
+            Some("req-retry"),
+            "resp-retry",
+            /*candidate*/ None
+        ));
+        "invalid retry"
+    } else {
+        decision
+    };
+    let result = selection.finish(
+        ReviewTurnResult {
+            outcome: GuardianReviewSessionOutcome::Completed(Ok(Some(
+                GuardianReviewResponse::new(last_message.into()),
+            ))),
+            disposition: SessionDisposition::Reusable,
+            turn_completed: true,
+        },
+        /*telemetry*/ None,
+    );
+    let outcome = result.outcome;
     for settings in [
         ReviewFeedbackSettings {
             enabled: false,
@@ -37,6 +62,7 @@ fn capture_honors_privacy_and_keeps_oversized_context_action_and_decision(
     )
     .expect("denials retain feedback");
     let record = feedback.into_record(ReviewFeedbackContext {
+        review_id: Some("review"),
         reviewed_thread_id: thread_id,
         reviewed_turn_id: "parent-turn",
         target_item_id: Some("push-call"),
@@ -51,10 +77,13 @@ fn capture_honors_privacy_and_keeps_oversized_context_action_and_decision(
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&contents)?,
         json!({
+            "review_id": "review",
             "reviewed_thread_id": thread_id,
             "reviewed_turn_id": "parent-turn",
             "target_item_id": "push-call",
             "reviewer_thread_id": reviewer_thread_id,
+            "reviewer_request_id": "req-review",
+            "reviewer_response_id": "resp-review",
             "model": "review-model",
             "status": status,
             "decision": decision,

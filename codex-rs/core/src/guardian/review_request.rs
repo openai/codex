@@ -144,7 +144,7 @@ impl ReviewRuntime {
         &self,
         review_id: &str,
         request: GuardianApprovalRequest,
-        context: GuardianReviewContext,
+        mut context: GuardianReviewContext,
         deadline: ReviewDeadline,
         cancellation: &CancellationToken,
     ) -> Result<PreparedApproval, ReviewDecision> {
@@ -198,6 +198,7 @@ impl ReviewRuntime {
                 .map_err(|error| ReviewDecision::denied(error.to_string()))?;
             (root.as_ref().map(root_history_key), None)
         };
+        context.review_id = Some(review_id.to_owned());
         Ok(PreparedApproval {
             request,
             category: self.request.category,

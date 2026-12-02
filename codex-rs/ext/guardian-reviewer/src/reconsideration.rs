@@ -1,10 +1,11 @@
-//! Selects a reviewer response before it enters history. A terminal denial is
-//! resampled once; failures retain that denial and cancellation still aborts.
+//! Associates each verdict with its inference. When reconsideration is enabled,
+//! a failed retry retains the original denial and cancellation still aborts.
 
 use crate::GuardianReviewResponse;
 use crate::GuardianReviewSessionOutcome;
 use crate::ReviewTurnResult;
 use crate::SessionDisposition;
+use crate::outcome::ReviewInference;
 use codex_otel::SessionTelemetry;
 use codex_protocol::protocol::GuardianAssessmentOutcome;
 use std::sync::Mutex;
@@ -16,22 +17,57 @@ struct ProvisionalDenial {
     started: Instant,
 }
 
-/// Review-scoped selection shared by sampling and the deadline/cancellation owner.
 #[derive(Default)]
-pub struct DenialResample {
-    denial: Mutex<Option<ProvisionalDenial>>,
+struct Selection {
+    inference: Option<ReviewInference>,
+    denial: Option<ProvisionalDenial>,
 }
 
-impl DenialResample {
-    /// Resamples the first terminal denial. Tool calls must proceed normally.
-    pub fn should_resample(&self, response: GuardianReviewResponse) -> bool {
-        let mut denial = self.denial.lock().unwrap_or_else(PoisonError::into_inner);
-        if denial.is_none()
+/// One review turn can span inspection calls and a second verdict. Keep the
+/// inference identifiers with whichever response survives selection.
+pub struct ReviewResponseSelection {
+    reconsider_denials: bool,
+    selection: Mutex<Selection>,
+}
+
+impl ReviewResponseSelection {
+    pub fn new(reconsider_denials: bool) -> Self {
+        Self {
+            reconsider_denials,
+            selection: Mutex::default(),
+        }
+    }
+
+    pub fn reconsider_denials(&self) -> bool {
+        self.reconsider_denials
+    }
+
+    /// Records this inference. Returns true if the caller should resample a
+    /// terminal denial, retaining the original decision and its IDs for fallback.
+    pub fn record_completion(
+        &self,
+        request_id: Option<&str>,
+        response_id: &str,
+        candidate: Option<String>,
+    ) -> bool {
+        let candidate = candidate.map(GuardianReviewResponse::new);
+        let mut selection = self
+            .selection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        selection.inference = Some(ReviewInference {
+            request_id: request_id.map(str::to_owned),
+            response_id: response_id.to_owned(),
+        });
+        if self.reconsider_denials
+            && selection.denial.is_none()
+            && let Some(mut response) = candidate
             && response
                 .assessment()
                 .is_ok_and(|assessment| assessment.outcome == GuardianAssessmentOutcome::Deny)
         {
-            *denial = Some(ProvisionalDenial {
+            response.inference = selection.inference.take();
+            selection.denial = Some(ProvisionalDenial {
                 response,
                 started: Instant::now(),
             });
@@ -47,12 +83,16 @@ impl DenialResample {
         mut result: ReviewTurnResult,
         telemetry: Option<&SessionTelemetry>,
     ) -> ReviewTurnResult {
-        let Some(mut first) = self
-            .denial
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        else {
+        let Selection { inference, denial } = std::mem::take(
+            &mut *self
+                .selection
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        if let GuardianReviewSessionOutcome::Completed(Ok(Some(response))) = &mut result.outcome {
+            response.inference = inference;
+        }
+        let Some(mut first) = denial else {
             return result;
         };
         let assessment = match &result.outcome {

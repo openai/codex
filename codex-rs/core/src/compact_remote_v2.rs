@@ -1063,6 +1063,7 @@ mod tests {
         }
         drop(tx_event);
         SamplingStream {
+            upstream_request_id: None,
             routing_affinity: None,
             rx_event,
             interrupt: None,

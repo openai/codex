@@ -1,6 +1,7 @@
 //! Selects failed reviews for opt-in feedback and bounds each serialized record.
 //! The host supplies captured context; records outlive short-lived reviewer sessions.
 
+use crate::GuardianReviewResponse;
 use crate::GuardianReviewSessionOutcome;
 use codex_feedback::GuardianReviewRecord;
 use codex_protocol::ThreadId;
@@ -14,10 +15,13 @@ const MAX_RECORD_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Serialize)]
 struct ReviewFeedbackRecord<'a> {
+    review_id: Option<&'a str>,
     reviewed_thread_id: ThreadId,
     reviewed_turn_id: &'a str,
     target_item_id: Option<&'a str>,
     reviewer_thread_id: ThreadId,
+    reviewer_request_id: Option<&'a str>,
+    reviewer_response_id: Option<&'a str>,
     model: &'a str,
     status: &'a str,
     decision: Option<&'a str>,
@@ -30,6 +34,7 @@ struct ReviewFeedbackRecord<'a> {
 
 /// Context captured by the host only after feedback policy selects a failed review.
 pub struct ReviewFeedbackContext<'a> {
+    pub review_id: Option<&'a str>,
     pub reviewed_thread_id: ThreadId,
     pub reviewed_turn_id: &'a str,
     pub target_item_id: Option<&'a str>,
@@ -49,7 +54,7 @@ pub struct ReviewFeedbackSettings {
 
 pub struct FailedReviewFeedback<'a> {
     status: &'static str,
-    decision: Option<&'a str>,
+    response: Option<&'a GuardianReviewResponse>,
 }
 
 impl<'a> FailedReviewFeedback<'a> {
@@ -60,14 +65,14 @@ impl<'a> FailedReviewFeedback<'a> {
         if !settings.enabled || settings.ephemeral {
             return None;
         }
-        let (status, decision) = match outcome {
+        let (status, response) = match outcome {
             GuardianReviewSessionOutcome::Completed(Ok(Some(response))) => {
                 match response.assessment() {
                     Ok(assessment) if assessment.outcome == GuardianAssessmentOutcome::Allow => {
                         return None;
                     }
-                    Ok(_) => ("denied", Some(response.raw())),
-                    Err(_) => ("invalid_decision", Some(response.raw())),
+                    Ok(_) => ("denied", Some(response)),
+                    Err(_) => ("invalid_decision", Some(response)),
                 }
             }
             GuardianReviewSessionOutcome::Completed(Ok(None)) => ("missing_decision", None),
@@ -80,22 +85,28 @@ impl<'a> FailedReviewFeedback<'a> {
             // Updated authorization requires a new review, not failed-decision feedback.
             GuardianReviewSessionOutcome::StaleAuthorization => return None,
         };
-        Some(Self { status, decision })
+        Some(Self { status, response })
     }
 
     pub fn into_record(self, context: ReviewFeedbackContext<'_>) -> Option<GuardianReviewRecord> {
+        let inference = self
+            .response
+            .and_then(|response| response.inference.as_ref());
         ReviewFeedbackRecord {
+            review_id: context.review_id,
             reviewed_thread_id: context.reviewed_thread_id,
             reviewed_turn_id: context.reviewed_turn_id,
             target_item_id: context.target_item_id,
             reviewer_thread_id: context.reviewer_thread_id,
+            reviewer_request_id: inference.and_then(|ids| ids.request_id.as_deref()),
+            reviewer_response_id: inference.map(|ids| ids.response_id.as_str()),
             model: context.model,
             action: context.action,
             action_truncated: context.action_truncated,
             instructions: context.instructions,
             history: context.history,
             status: self.status,
-            decision: self.decision,
+            decision: self.response.map(GuardianReviewResponse::raw),
             context_omitted: false,
         }
         .into_record()

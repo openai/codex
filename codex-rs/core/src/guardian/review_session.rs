@@ -37,6 +37,7 @@ pub use codex_guardian_reviewer::GuardianReviewState;
 use codex_guardian_reviewer::GuardianTranscriptSource;
 use codex_guardian_reviewer::PendingNodeReplEvidenceAdmission;
 use codex_guardian_reviewer::ReviewModel;
+use codex_guardian_reviewer::ReviewResponseSelection;
 use codex_guardian_reviewer::ReviewSessionResult;
 use codex_guardian_reviewer::ReviewTurnResult;
 use codex_guardian_reviewer::SessionDisposition;
@@ -796,13 +797,12 @@ impl GuardianReviewSession {
         analytics: &mut GuardianReviewAnalyticsResult,
     ) -> Result<(ReviewTurnResult, bool), GuardianReviewSessionOutcome> {
         let store = &self.session.services.thread_extension_data;
-        if self
-            .reuse_key
-            .features
-            .enabled(Feature::GuardianDenialReconsideration)
-        {
-            store.insert(codex_guardian_reviewer::DenialResample::default());
-        }
+        let selection = Arc::new(ReviewResponseSelection::new(
+            self.reuse_key
+                .features
+                .enabled(Feature::GuardianDenialReconsideration),
+        ));
+        store.insert_arc(Arc::clone(&selection));
         store.insert(turn.evidence);
         store.insert(super::PendingReviewRouting(context.parent_response.clone()));
         let mut observation =
@@ -828,20 +828,14 @@ impl GuardianReviewSession {
         }
         .await;
         store.remove::<super::PendingReviewRouting>();
+        store.remove::<ReviewResponseSelection>();
         let admitted = store.remove::<PendingReviewContext>().is_none();
-        let resample = store.remove::<codex_guardian_reviewer::DenialResample>();
         result.map(|turn| {
-            let turn = match resample {
-                Some(resample) => {
-                    let telemetry = store
-                        .get::<crate::guardian_review::ShadowReviewSession>()
-                        .is_none()
-                        .then_some(&context.turn().session_telemetry);
-                    resample.finish(turn, telemetry)
-                }
-                None => turn,
-            };
-            (turn, admitted)
+            let telemetry = store
+                .get::<crate::guardian_review::ShadowReviewSession>()
+                .is_none()
+                .then_some(&context.turn().session_telemetry);
+            (selection.finish(turn, telemetry), admitted)
         })
     }
 

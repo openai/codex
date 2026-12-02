@@ -233,6 +233,7 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
     let redirect = Arc::clone(&held_allow_url);
     let ask_to_subscribe = AtomicBool::new(uses_board);
     let deny_first_reapproval = AtomicBool::new(reconsider);
+    let first_denial = AtomicBool::new(true);
     let first_final_sample = AtomicBool::new(true);
     let requests = responses::mount_response_handler(&server, move |request| {
         let body = request.body_json();
@@ -300,10 +301,17 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
                 "Checked the requested release action."
             };
             let text = json!({"outcome":decision,"rationale":rationale}).to_string();
+            let response_id = if final_revocation && denied {
+                "final-denial"
+            } else if denied && first_denial.swap(false, Ordering::SeqCst) {
+                "first-denial"
+            } else {
+                "verdict"
+            };
             let response = responses::sse_response(responses::sse(vec![
                 responses::ev_assistant_message("verdict", &text),
-                responses::ev_completed_with_tokens("verdict", /*total_tokens*/ 31),
-            ]));
+                responses::ev_completed_with_tokens(response_id, /*total_tokens*/ 31),
+            ])).insert_header("x-request-id", format!("req-{response_id}"));
             return if final_revocation && !denied {
                 // Only the second verdict request stalls past the shared review deadline.
                 response.set_delay(TIMEOUT)
@@ -455,7 +463,7 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
         }
     };
     let mut previous_reviewer = None;
-    let mut denied_turns = Vec::new();
+    let mut denied_reviews = Vec::new();
     let mut seen_requests = 0;
     let root_turn_id = "reviewed-root-turn";
     for (call_id, prompt, status) in turns {
@@ -604,7 +612,14 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
             (&thread.id, &completed.turn.id, status)
         );
         if status == GuardianApprovalReviewStatus::Denied {
-            denied_turns.push(review.turn_id);
+            let response_id = if call_id == AFTER_REVOCATION || prompt == FINAL_REVOCATION {
+                "final-denial"
+            } else if reconsider {
+                "verdict"
+            } else {
+                "first-denial"
+            };
+            denied_reviews.push((review.turn_id, review.review_id, response_id));
         }
         let verdict = assessments.last().expect("verdict");
         if call_id == PENDING_CALL {
@@ -772,9 +787,12 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
         let attachment = failures.attachment.expect("denial feedback");
         let mut records =
             serde_json::Deserializer::from_slice(&attachment.buffer).into_iter::<Value>();
-        for turn_id in denied_turns {
+        for (turn_id, review_id, response_id) in denied_reviews {
             let record = records.next().expect("feedback for each denied turn")?;
             assert_eq!(record["reviewed_turn_id"], turn_id);
+            assert_eq!(record["review_id"], review_id);
+            assert_eq!(record["reviewer_response_id"], response_id);
+            assert_eq!(record["reviewer_request_id"], format!("req-{response_id}"));
             assert_eq!(record["status"], "denied");
         }
         assert!(records.next().is_none(), "unexpected extra feedback record");

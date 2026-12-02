@@ -93,11 +93,18 @@ pub enum GuardianReviewSessionOutcome {
     StaleAuthorization,
 }
 
+/// Provider identifiers for the inference that produced a reviewer decision.
+pub(crate) struct ReviewInference {
+    pub request_id: Option<String>,
+    pub response_id: String,
+}
+
 /// A completed response parsed once, with its original text retained for feedback.
 /// Invalid JSON remains a completed response so history and session reuse are unchanged.
 pub struct GuardianReviewResponse {
     raw: String,
     assessment: anyhow::Result<GuardianAssessment>,
+    pub(crate) inference: Option<ReviewInference>,
     pub(crate) recovered_denial: bool,
 }
 
@@ -107,6 +114,7 @@ impl GuardianReviewResponse {
         Self {
             raw,
             assessment,
+            inference: None,
             recovered_denial: false,
         }
     }

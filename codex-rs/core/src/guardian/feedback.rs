@@ -32,6 +32,7 @@ impl GuardianReviewSession {
         let instructions = self.session.get_prompt_base_instructions().await;
         let history = self.session.clone_history().await;
         let record = feedback.into_record(codex_guardian_reviewer::ReviewFeedbackContext {
+            review_id: context.review_id.as_deref(),
             reviewed_thread_id: parent.thread_id(),
             reviewed_turn_id: guardian_request_turn_id(request, &context.turn().sub_id),
             target_item_id: guardian_request_target_item_id(request),

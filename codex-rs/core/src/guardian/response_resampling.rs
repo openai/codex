@@ -4,8 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use codex_guardian_reviewer::DenialResample;
-use codex_guardian_reviewer::GuardianReviewResponse;
+use codex_guardian_reviewer::ReviewResponseSelection;
 use codex_protocol::models::ResponseItem;
 use futures::StreamExt;
 
@@ -18,13 +17,13 @@ use crate::session::turn::get_last_assistant_message_from_turn;
 use crate::tools::ToolRouter;
 
 struct BufferedReview {
-    policy: Arc<DenialResample>,
     retry_prompt: Option<Arc<Prompt>>,
     output: Vec<ResponseItem>,
 }
 
 #[derive(Default)]
 pub(crate) struct ResponseResampling {
+    selection: Option<Arc<ReviewResponseSelection>>,
     review: Option<BufferedReview>,
     pub(crate) accepted_output: VecDeque<ResponseItem>,
     pub(crate) update_usage_boundary: bool,
@@ -32,16 +31,19 @@ pub(crate) struct ResponseResampling {
 
 impl ResponseResampling {
     pub(crate) fn new(session: &Session, prompt: &Arc<Prompt>) -> Self {
-        let policy = session
+        let selection = session
             .services
             .thread_extension_data
-            .get::<DenialResample>();
+            .get::<ReviewResponseSelection>();
         Self {
-            review: policy.map(|policy| BufferedReview {
-                policy,
-                retry_prompt: Some(Arc::clone(prompt)),
-                output: Vec::new(),
-            }),
+            review: selection
+                .as_ref()
+                .filter(|selection| selection.reconsider_denials())
+                .map(|_| BufferedReview {
+                    retry_prompt: Some(Arc::clone(prompt)),
+                    output: Vec::new(),
+                }),
+            selection,
             ..Self::default()
         }
     }
@@ -99,21 +101,24 @@ impl ResponseResampling {
         &mut self,
         end_turn: Option<bool>,
         has_usage: bool,
+        request_id: Option<&str>,
+        response_id: &str,
     ) -> Option<Arc<Prompt>> {
-        let review = self.review.as_mut()?;
-        let output = std::mem::take(&mut review.output);
-        if let Some(prompt) = review.retry_prompt.take()
-            && end_turn != Some(false)
-            && review.policy.should_resample(GuardianReviewResponse::new(
-                get_last_assistant_message_from_turn(output.iter()).unwrap_or_default(),
-            ))
-        {
+        let selection = self.selection.as_ref()?;
+        let candidate = self
+            .review
+            .as_ref()
+            .filter(|review| review.retry_prompt.is_some() && end_turn != Some(false))
+            .and_then(|review| get_last_assistant_message_from_turn(review.output.iter()));
+        if selection.record_completion(request_id, response_id, candidate) {
             // Keep buffering until the second verdict can be replayed after accounting.
-            return Some(prompt);
+            let review = self.review.as_mut()?;
+            review.output.clear();
+            return review.retry_prompt.take();
         }
-        self.review = None;
-        self.update_usage_boundary = has_usage && !output.is_empty();
-        self.accepted_output.extend(output);
+        let review = self.review.take()?;
+        self.update_usage_boundary = has_usage && !review.output.is_empty();
+        self.accepted_output.extend(review.output);
         None
     }
 }

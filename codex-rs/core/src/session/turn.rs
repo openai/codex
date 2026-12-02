@@ -3801,7 +3801,12 @@ async fn try_run_sampling_request(
                 reasoning_removals,
                 end_turn,
             } => {
-                let retry_prompt = resampling.finish_response(end_turn, token_usage.is_some());
+                let retry_prompt = resampling.finish_response(
+                    end_turn,
+                    token_usage.is_some(),
+                    stream.upstream_request_id.as_deref(),
+                    &response_id,
+                );
                 if let Some(accepted) = pending_audio.take() {
                     sess.record_retained_context(
                         codex_history::RetainedContextEvent::AcceptedFileAudio {
