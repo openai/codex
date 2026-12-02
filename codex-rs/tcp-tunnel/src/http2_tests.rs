@@ -20,9 +20,21 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 
-use super::connect_addresses as connect;
-use super::connect_through_proxy;
-use super::gateway_uri;
+use crate::tcp::gateway_uri;
+
+async fn connect(
+    target: &crate::ProxyTarget,
+    tls: Arc<rustls::ClientConfig>,
+    addresses: &[std::net::SocketAddr],
+) -> Result<(super::Sender, super::Connection)> {
+    let Connection::Http2(sender, connection) =
+        crate::tcp::connect_addresses(target, tls, addresses, crate::transport::Mode::Connect)
+            .await?
+    else {
+        anyhow::bail!("expected HTTP/2")
+    };
+    Ok((sender, *connection))
+}
 use crate::ProxyTarget;
 use crate::SetupError;
 use crate::transport::Connection;
@@ -244,8 +256,16 @@ async fn proxy_only_egress_keeps_gateway_credentials_inside_tls() -> Result<()> 
             .build()
             .intercept(&uri)
             .unwrap();
-        let (sender, mut connection) =
-            connect_through_proxy(&target, Arc::new(client), uri, intercept).await?;
+        let Connection::Http2(sender, mut connection) = crate::tcp::connect(
+            &target,
+            &client,
+            Some((uri, intercept)),
+            crate::transport::Mode::Connect,
+        )
+        .await?
+        else {
+            anyhow::bail!("expected HTTP/2")
+        };
         let request =
             target.request(HeaderMap::new(), HeaderValue::from_static("Bearer fixture"))?;
         let result = tokio::select! {

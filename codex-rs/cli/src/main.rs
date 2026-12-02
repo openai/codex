@@ -1053,6 +1053,18 @@ fn main() -> anyhow::Result<()> {
     })
 }
 
+// ProxyCommand needs to send EOF to OpenSSH while it can still read stdin.
+// Dropping tokio::io::stdout() leaves the process-wide pipe open. Give the
+// relay sole ownership of that pipe and send any later stdout to the null device.
+fn ssh_stdout() -> anyhow::Result<tokio::fs::File> {
+    let null = std::fs::File::create(if cfg!(windows) { "NUL" } else { "/dev/null" })?;
+    let stdout = filedescriptor::FileDescriptor::redirect_stdio(
+        &null,
+        filedescriptor::StdioDescriptor::Stdout,
+    )?;
+    Ok(tokio::fs::File::from_std(stdout.as_file()?))
+}
+
 async fn dispatch_cli(
     arg0_paths: Arg0DispatchPaths,
     remote_control_disabled: bool,
@@ -1172,7 +1184,7 @@ async fn dispatch_cli(
             )));
         }
         Some(Subcommand::TcpTunnel(args)) if args.token_file.is_some() => {
-            codex_tcp_tunnel::run_ssh_proxy_from_file(args, tokio::io::stdout()).await?;
+            codex_tcp_tunnel::run_ssh_proxy_from_file(args, ssh_stdout()?).await?;
         }
         Some(Subcommand::TcpTunnel(args)) => {
             let config =
@@ -1200,7 +1212,7 @@ async fn dispatch_cli(
                 .run(codex_tcp_tunnel::run_ssh_proxy(
                     args,
                     access_token,
-                    tokio::io::stdout(),
+                    ssh_stdout()?,
                 ))
                 .await??;
         }

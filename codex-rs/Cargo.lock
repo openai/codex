@@ -2698,6 +2698,7 @@ dependencies = [
  "codex-windows-sandbox",
  "core_test_support",
  "crossterm",
+ "filedescriptor",
  "flate2",
  "futures",
  "http 1.4.0",
@@ -5265,6 +5266,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "clap",
+ "futures",
  "h2",
  "h3",
  "h3-quinn",
@@ -5278,6 +5280,7 @@ dependencies = [
  "rustls-native-certs",
  "tokio",
  "tokio-rustls",
+ "tokio-tungstenite",
  "tower-service",
  "url",
 ]

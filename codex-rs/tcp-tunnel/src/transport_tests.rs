@@ -20,7 +20,7 @@ use super::Tunnel;
 use crate::http2::tests::target;
 use crate::http2::tests::tls_configs;
 
-async fn sockets() -> Result<(TcpListener, UdpSocket)> {
+pub(crate) async fn sockets() -> Result<(TcpListener, UdpSocket)> {
     for _ in 0..32 {
         let tcp = TcpListener::bind("127.0.0.1:0").await?;
         if let Ok(udp) = UdpSocket::bind(tcp.local_addr()?) {
@@ -72,7 +72,11 @@ async fn prefers_admitted_quic_without_opening_tcp() -> Result<()> {
             Ok::<_, anyhow::Error>(())
         });
         let tunnel = Config::new(client)?
-            .open(&target(address), async { request(address) })
+            .open(
+                &target(address),
+                async { request(address) },
+                super::Mode::Auto,
+            )
             .await?;
         assert!(matches!(tunnel, Tunnel::Http3(_)));
         assert!(
@@ -94,7 +98,11 @@ async fn blocked_udp_uses_admitted_h2() -> Result<()> {
     let address = tcp.local_addr()?;
     let peer = tokio::spawn(h2_peer(tcp, tls));
     let tunnel = Config::new(client)?
-        .open(&target(address), async { request(address) })
+        .open(
+            &target(address),
+            async { request(address) },
+            super::Mode::Auto,
+        )
         .await?;
     assert!(matches!(tunnel, Tunnel::Http2 { .. }));
     drop(tunnel);
@@ -116,7 +124,11 @@ async fn quic_handshake_without_working_http3_does_not_defeat_h2() -> Result<()>
         });
         let h2 = tokio::spawn(h2_peer(tcp, tls));
         let tunnel = Config::new(client)?
-            .open(&target(address), async { request(address) })
+            .open(
+                &target(address),
+                async { request(address) },
+                super::Mode::Auto,
+            )
             .await?;
         assert!(matches!(tunnel, Tunnel::Http2 { .. }));
         drop(tunnel);
@@ -127,25 +139,34 @@ async fn quic_handshake_without_working_http3_does_not_defeat_h2() -> Result<()>
     .await?
 }
 
+pub(crate) async fn reject_h3(
+    udp: UdpSocket,
+    tls: rustls::ServerConfig,
+    response: Response<()>,
+) -> Result<()> {
+    let endpoint = endpoint(udp, tls)?;
+    let quic = endpoint.accept().await.unwrap().await?;
+    let mut http: h3::server::Connection<_, Bytes> =
+        h3::server::Connection::new(h3_quinn::Connection::new(quic.clone())).await?;
+    let (_, mut stream) = http.accept().await?.unwrap().resolve_request().await?;
+    stream.send_response(response).await?;
+    quic.closed().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn admission_rejection_is_terminal() -> Result<()> {
     let (tls, client) = tls_configs()?;
     let (tcp, udp) = sockets().await?;
     let address = tcp.local_addr()?;
-    let endpoint = endpoint(udp, tls)?;
-    let peer = tokio::spawn(async move {
-        let quic = endpoint.accept().await.unwrap().await?;
-        let mut http: h3::server::Connection<_, Bytes> =
-            h3::server::Connection::new(h3_quinn::Connection::new(quic.clone())).await?;
-        let (_, mut stream) = http.accept().await?.unwrap().resolve_request().await?;
-        stream
-            .send_response(Response::builder().status(StatusCode::FORBIDDEN).body(())?)
-            .await?;
-        quic.closed().await;
-        Ok::<_, anyhow::Error>(())
-    });
+    let response = Response::builder().status(StatusCode::FORBIDDEN).body(())?;
+    let peer = tokio::spawn(reject_h3(udp, tls, response));
     let error = Config::new(client)?
-        .open(&target(address), async { request(address) })
+        .open(
+            &target(address),
+            async { request(address) },
+            super::Mode::Auto,
+        )
         .await
         .err()
         .unwrap();
@@ -187,7 +208,11 @@ async fn setup_deadline_includes_connect_response() -> Result<()> {
     });
     let result = timeout(
         crate::PROXY_CONNECT_TIMEOUT + Duration::from_secs(2),
-        Config::new(client)?.open(&target(address), async { request(address) }),
+        Config::new(client)?.open(
+            &target(address),
+            async { request(address) },
+            super::Mode::Auto,
+        ),
     )
     .await?;
     assert!(matches!(
@@ -313,7 +338,11 @@ async fn real_ssh_case(remote_exits_early: bool) -> Result<()> {
     });
     let (socket, _) = front.accept().await?;
     let tunnel = Config::new(client)?
-        .open(&target(address), async { request(address) })
+        .open(
+            &target(address),
+            async { request(address) },
+            super::Mode::Auto,
+        )
         .await?;
     assert!(matches!(tunnel, Tunnel::Http3(_)));
     let (input, output) = socket.into_split();

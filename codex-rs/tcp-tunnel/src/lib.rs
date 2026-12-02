@@ -30,7 +30,9 @@ use url::Url;
 
 mod http2;
 mod ssh;
+mod tcp;
 mod transport;
+mod websocket;
 
 pub use ssh::run_ssh_proxy;
 pub use ssh::run_ssh_proxy_from_file;
@@ -56,18 +58,50 @@ pub struct Args {
     /// One-use bearer in a private file, supplied by Desktop. Never read from SSH stdin.
     #[arg(long)]
     pub token_file: Option<PathBuf>,
+    /// Select the tunnel transport. WebSocket requires native OAuth.
+    #[arg(long, value_enum, default_value_t = transport::Mode::Auto)]
+    transport: transport::Mode,
 }
 
 #[derive(Debug)]
 enum SetupError {
     Timeout,
     Rejected(StatusCode),
+    ConnectBlocked(StatusCode),
+    UpgradeRejected(StatusCode),
+}
+impl SetupError {
+    fn connect_rejection<B>(response: &http::Response<B>) -> Self {
+        let status = response.status();
+        // An ordinary 403 is an admission decision. Only retry an unsupported
+        // method or the recognizable intermediary block response.
+        if matches!(
+            status,
+            StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
+        ) || (status == StatusCode::FORBIDDEN
+            && response
+                .headers()
+                .get(header::SERVER)
+                .is_some_and(|v| v.as_bytes().starts_with(b"Zscaler/")))
+        {
+            Self::ConnectBlocked(status)
+        } else {
+            Self::Rejected(status)
+        }
+    }
 }
 impl fmt::Display for SetupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Timeout => f.write_str("SSH tunnel setup timed out"),
-            Self::Rejected(status) => write!(f, "CONNECT rejected with status {}", status.as_u16()),
+            Self::UpgradeRejected(status) => write!(
+                f,
+                "WebSocket upgrade rejected with status {}",
+                status.as_u16()
+            ),
+            Self::Rejected(status) | Self::ConnectBlocked(status) => {
+                write!(f, "CONNECT rejected with status {}", status.as_u16())
+            }
         }
     }
 }
@@ -188,13 +222,12 @@ impl ProxyConnection {
 type H3Stream = h3::client::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>;
 
 async fn check_h3_response(stream: &mut H3Stream) -> Result<()> {
-    let status = stream
+    let response = stream
         .recv_response()
         .await
-        .context("receiving CONNECT response")?
-        .status();
-    if !status.is_success() {
-        return Err(SetupError::Rejected(status).into());
+        .context("receiving CONNECT response")?;
+    if !response.status().is_success() {
+        return Err(SetupError::connect_rejection(&response).into());
     }
     Ok(())
 }

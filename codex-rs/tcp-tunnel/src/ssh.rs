@@ -113,10 +113,19 @@ pub async fn run_ssh_proxy(
     stdout: impl AsyncWrite + Unpin,
 ) -> Result<()> {
     let (target, headers) = args.ssh_destination()?;
+    let mode = match (args.target, args.transport) {
+        (Some(_), super::transport::Mode::Websocket) => {
+            anyhow::bail!("WebSocket requires native OAuth")
+        }
+        (Some(_), _) => super::transport::Mode::Connect,
+        (None, mode) => mode,
+    };
     let tunnel = TransportConfig::new(super::tls_config()?)?
-        .open(&target, async {
-            target.request(headers, oauth_bearer(&access_token.await?)?)
-        })
+        .open(
+            &target,
+            async { target.request(headers, oauth_bearer(&access_token.await?)?) },
+            mode,
+        )
         .await
         .map_err(safe_tunnel_error)?;
 
@@ -159,8 +168,11 @@ pub async fn run_ssh_proxy(
 
 fn safe_tunnel_error(err: anyhow::Error) -> anyhow::Error {
     match err.downcast_ref::<SetupError>() {
-        Some(SetupError::Rejected(status)) => SetupError::Rejected(*status).into(),
+        Some(SetupError::Rejected(status) | SetupError::ConnectBlocked(status)) => {
+            SetupError::Rejected(*status).into()
+        }
         Some(SetupError::Timeout) => SetupError::Timeout.into(),
+        Some(SetupError::UpgradeRejected(status)) => SetupError::UpgradeRejected(*status).into(),
         _ => anyhow::anyhow!("SSH tunnel stream failed"),
     }
 }

@@ -83,6 +83,7 @@ codex-utils-path-uri = { workspace = true }
 codex-utils-redacted-string = { workspace = true }
 codex-websocket-auth = { workspace = true }
 crossterm = { workspace = true, features = ["event-stream"] }
+filedescriptor = "0.8.3"
 futures = { workspace = true }
 http = { workspace = true }
 libc = { workspace = true }
@@ -96,6 +97,7 @@ supports-color = { workspace = true }
 sys-locale = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = [
+    "fs",
     "io-std",
     "io-util",
     "macros",
