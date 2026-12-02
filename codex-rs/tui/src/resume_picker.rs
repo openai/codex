@@ -1246,7 +1246,7 @@ async fn load_app_server_page(
     params: ThreadListParams,
 ) -> std::io::Result<PickerPage> {
     let response = app_server
-        .thread_list(params)
+        .discover_threads(params)
         .await
         .map_err(std::io::Error::other)?;
     let num_scanned_files = response.data.len();
@@ -4252,6 +4252,65 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
     use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn cloud_picker_pages_send_desktop_originators() {
+        use codex_app_server_client::AppServerClient;
+        use codex_app_server_client::CloudClient;
+        use codex_app_server_client::CloudOperation;
+        use codex_app_server_protocol::ClientRequest;
+        use serde_json::json;
+
+        let (client, mut commands, _events) = CloudClient::channel(/*capacity*/ 1);
+        let mut session = AppServerSession::new(
+            BackendId::new(),
+            AppServerClient::Cloud(client),
+            crate::ThreadParamsMode::Cloud,
+        );
+        for (cursor, status) in [
+            (None, SessionStatus::Active),
+            (Some("next"), SessionStatus::Archived),
+        ] {
+            let params = thread_list_params(
+                cursor.map(str::to_string),
+                /*cwd_filter*/ None,
+                status,
+                ProviderFilter::All,
+                ThreadSortKey::UpdatedAt,
+                /*include_non_interactive*/ false,
+                /*use_state_db_only*/ false,
+            );
+            let expected = ThreadListParams {
+                originators: Some(vec![
+                    "codex_cloud".to_string(),
+                    "codex_work_cca".to_string(),
+                ]),
+                ..params.clone()
+            };
+            let serve_page = async {
+                let command =
+                    tokio::time::timeout(std::time::Duration::from_secs(10), commands.recv())
+                        .await
+                        .expect("cloud picker page timed out")
+                        .expect("cloud picker request channel closed");
+                let CloudOperation::Request(request) = command.operation else {
+                    panic!("expected a Cloud request");
+                };
+                let ClientRequest::ThreadList { params, .. } = *request else {
+                    panic!("expected thread/list");
+                };
+                assert_eq!(params, expected);
+                command
+                    .response
+                    .send(Ok(Ok(json!({"data": [], "nextCursor": "next"}))))
+                    .unwrap();
+            };
+            let (page, ()) = tokio::join!(load_app_server_page(&mut session, params), serve_page);
+            assert!(
+                matches!(page.unwrap().next_cursor, Some(PageCursor::AppServer(cursor)) if cursor == "next")
+            );
+        }
+    }
 
     pub(super) fn page(
         rows: Vec<Row>,

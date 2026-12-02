@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use crate::mention_codec::LinkedMention;
 use crate::mention_codec::decode_history_mentions_with_at_mentions;
@@ -30,6 +32,7 @@ async fn remote_task_search_uses_indexed_title_listing() {
                 }
                 Some("thread/list") => {
                     assert_eq!(request["params"]["useStateDbOnly"], true);
+                    assert!(request["params"]["originators"].is_null());
                     let thread = json!({
                         "id": "task-123", "sessionId": "task-123", "preview": "needle",
                         "name": "needle title", "ephemeral": false, "modelProvider": "openai",
@@ -129,6 +132,55 @@ async fn remote_task_search_uses_indexed_title_listing() {
     );
     rpc.abort();
     let _ = remote.shutdown().await;
+}
+
+#[tokio::test]
+async fn cloud_task_search_filters_the_recent_page_on_the_server() {
+    use codex_app_server_client::AppServerClient;
+    use codex_app_server_client::CloudClient;
+    use codex_app_server_client::CloudOperation;
+
+    let (client, mut commands, _events) = CloudClient::channel(/*capacity*/ 1);
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let mut search = TaskSearch::default();
+    search.spawn(
+        AppServerClient::Cloud(client).request_handle(),
+        "needle".to_string(),
+        ThreadId::new(),
+        std::env::temp_dir(),
+        AppEventSender::new(tx),
+    );
+    let command = tokio::time::timeout(SEARCH_TIMEOUT, commands.recv())
+        .await
+        .expect("task search request timed out")
+        .expect("task search request channel closed");
+    let CloudOperation::Request(request) = command.operation else {
+        panic!("expected a Cloud request");
+    };
+    let ClientRequest::ThreadList { params, .. } = *request else {
+        panic!("expected thread/list");
+    };
+    assert_eq!(
+        (params.originators, params.search_term),
+        (
+            Some(vec![
+                "codex_cloud".to_string(),
+                "codex_work_cca".to_string()
+            ]),
+            None
+        )
+    );
+    command
+        .response
+        .send(Ok(Ok(json!({"data": [], "nextCursor": null}))))
+        .unwrap();
+    let event = tokio::time::timeout(SEARCH_TIMEOUT, events.recv())
+        .await
+        .expect("task search results timed out");
+    assert!(matches!(
+        event,
+        Some(AppEvent::TaskSearchResult { matches, .. }) if matches.is_empty()
+    ));
 }
 
 #[test]

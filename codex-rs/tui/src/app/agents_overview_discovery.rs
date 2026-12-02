@@ -5,6 +5,7 @@
 use super::App;
 use crate::app_event::AppEvent;
 use crate::app_server_session::AppServerSession;
+use crate::app_server_session::discovery_originators;
 use crate::backend_id::BackendId;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_client::TypedRequestError;
@@ -57,7 +58,7 @@ pub(crate) async fn list_pinned_threads(
                         current_account_only: true,
                         included_thread_ids: None,
                         excluded_thread_ids: None,
-                        originators: None,
+                        originators: discovery_originators(handle),
                         cursor: cursor.clone(),
                         limit: Some(100),
                         attached_to_thread_id: None,
@@ -340,7 +341,7 @@ impl SourcePage {
                         included_thread_ids: None,
                         excluded_thread_ids: None,
                         attached_to_thread_id: None,
-                        originators: None,
+                        originators: discovery_originators(handle),
                         cursor: self.cursor.clone(),
                         limit: Some(self.page_size),
                         sort_key: Some(self.sort_key),

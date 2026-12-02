@@ -1,5 +1,7 @@
 //! Demand-driven discovery, cursor retry, and visible Show more behavior.
 
+#![cfg(test)]
+
 use super::*;
 use crate::app::agents_overview_discovery::AgentsOverviewDiscovery;
 use crate::app::backend_sessions::BackendSessions;
@@ -209,6 +211,7 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
         "Cloud task",
         ThreadStatus::NotLoaded,
     );
+    thread.originator = Some("codex_cloud".to_string());
     thread.source = SessionSource::Custom("chatgpt".into());
     thread.cwd = test_path_buf("/tmp/second-project").abs().into();
     let saved_cwd = thread.cwd.clone();
@@ -228,12 +231,13 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
             questions: None,
         }],
     )];
-    let newer_thread = overview_thread(
+    let mut newer_thread = overview_thread(
         newer_id,
         /*parent_thread_id*/ None,
         "New Cloud task",
         ThreadStatus::NotLoaded,
     );
+    newer_thread.originator = Some("codex_work_cca".to_string());
     let (cloud, mut commands, _server_events) =
         overview_session_stub(cloud_owner, ThreadParamsMode::Cloud);
     app.backend_registry.connect(&cloud);
@@ -251,6 +255,13 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
                     ClientRequest::ThreadList { params, .. } => {
                         assert!(params.section_id.is_none());
                         assert_eq!(params.source_kinds, Some(Vec::new()));
+                        assert_eq!(
+                            params.originators,
+                            Some(vec![
+                                "codex_cloud".to_string(),
+                                "codex_work_cca".to_string()
+                            ])
+                        );
                         list_calls += 1;
                         match (list_calls, params.cursor.as_deref()) {
                             (1, None) => Err(JSONRPCErrorError {
@@ -463,15 +474,102 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
 }
 
 #[tokio::test]
-async fn overview_return_to_current_chat_cancels_the_cloud_list_and_allows_reopen() -> Result<()> {
+async fn overview_cloud_search_filters_every_page_before_matching_titles() -> Result<()> {
     let (mut app, mut events, _) = make_test_app_with_channels().await;
-    let thread_id = ThreadId::new();
-    attach_thread(&mut app, thread_id);
     let owner = BackendId::new();
-    let (mut cloud, mut commands, _events) = overview_session_stub(owner, ThreadParamsMode::Cloud);
-    app.app_server_target = AppServerTarget::Cloud;
+    let (mut cloud, mut commands, _server_events) =
+        overview_session_stub(owner, ThreadParamsMode::Cloud);
     app.app_server_backend_id = Some(owner);
     app.backend_registry.connect(&cloud);
+    let mut view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
+    view.handle_key_event(KeyCode::Char('/').into());
+    view.handle_paste("Task".into());
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.pause_events();
+
+    let [other, review, cloud_task, cca_task, cli_task] = [
+        ("Notes", "codex_cloud"),
+        ("Untitled task", "github_code_review"),
+        ("Cloud task", "codex_cloud"),
+        ("CCA task", "codex_work_cca"),
+        ("CLI task", "codex_cli_rs"),
+    ]
+    .map(|(title, originator)| {
+        let mut thread = overview_thread(
+            ThreadId::new(),
+            /*parent_thread_id*/ None,
+            title,
+            ThreadStatus::NotLoaded,
+        );
+        thread.originator = Some(originator.to_string());
+        thread
+    });
+    let serve_pages = async {
+        for (cursor, rows, next_cursor) in [
+            (None, vec![&other, &review], Some("next")),
+            (Some("next"), vec![&cloud_task, &cca_task, &cli_task], None),
+        ] {
+            let command = next_cloud_page(&mut commands, cursor).await;
+            let CloudOperation::Request(request) = &command.operation else {
+                panic!("expected a Cloud request");
+            };
+            let ClientRequest::ThreadList { params, .. } = request.as_ref() else {
+                panic!("expected thread/list");
+            };
+            let data: Vec<_> = rows
+                .into_iter()
+                .filter(|row| {
+                    row.originator.as_ref().is_some_and(|originator| {
+                        params
+                            .originators
+                            .as_ref()
+                            .is_none_or(|allowed| allowed.contains(originator))
+                    })
+                })
+                .collect();
+            command
+                .response
+                .send(Ok(Ok(json!({
+                    "data": data,
+                    "nextCursor": next_cursor,
+                }))))
+                .unwrap();
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (result, ()) = tokio::join!(
+            finish_history_search(&mut app, &mut tui, &mut cloud, &mut events),
+            serve_pages
+        );
+        result
+    })
+    .await??;
+
+    let view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
+    let screen = super::command_center::screen(&view, /*width*/ 80, /*height*/ 16);
+    let mut titles: Vec<_> = screen
+        .lines()
+        .filter_map(|line| line.split_once("○ ").map(|(_, title)| title))
+        .map(|title| title.trim_start_matches(['☁', '\u{fe0f}', ' ']))
+        .map(|line| line.split_once("  ").map_or(line, |(title, _)| title))
+        .collect();
+    titles.sort_unstable();
+    insta::assert_snapshot!(titles.join("\n"), @"CCA task
+Cloud task");
+    Ok(())
+}
+
+fn attach_current_cloud_chat(
+    app: &mut App,
+    cloud: &AppServerSession,
+    owner: BackendId,
+    originator: &str,
+) -> (ThreadId, Thread) {
+    let thread_id = ThreadId::new();
+    attach_thread(app, thread_id);
+    app.app_server_target = AppServerTarget::Cloud;
+    app.app_server_backend_id = Some(owner);
+    app.backend_registry.connect(cloud);
     assert!(app.backend_registry.observe(owner, thread_id));
     let mut current = overview_thread(
         thread_id,
@@ -479,26 +577,37 @@ async fn overview_return_to_current_chat_cancels_the_cloud_list_and_allows_reope
         "Current Cloud chat",
         ThreadStatus::Idle,
     );
+    current.originator = Some(originator.to_string());
     current.history_mode = ThreadHistoryMode::Paginated;
     app.agents_overview
         .threads
         .insert(thread_id, Some(current.clone()));
+    (thread_id, current)
+}
+
+async fn next_cloud_overview_list(commands: &mut mpsc::Receiver<CloudCommand>) -> CloudCommand {
+    reject_cloud_pinned_list(commands).await;
+    let loaded = commands.recv().await.expect("Cloud loaded threads");
+    assert!(matches!(
+        loaded.operation,
+        CloudOperation::Request(request)
+            if matches!(request.as_ref(), ClientRequest::ThreadLoadedList { .. })
+    ));
+    loaded
+        .response
+        .send(Ok(Ok(json!({"data": [], "nextCursor": null}))))
+        .unwrap();
+    next_cloud_page(commands, /*cursor*/ None).await
+}
+
+#[tokio::test]
+async fn overview_return_to_current_chat_cancels_the_cloud_list_and_allows_reopen() -> Result<()> {
+    let (mut app, mut events, _) = make_test_app_with_channels().await;
+    let owner = BackendId::new();
+    let (mut cloud, mut commands, _events) = overview_session_stub(owner, ThreadParamsMode::Cloud);
+    let (thread_id, _) = attach_current_cloud_chat(&mut app, &cloud, owner, "codex_cli_rs");
 
     let timeout = Duration::from_secs(/*secs*/ 10);
-    let next_list = async |commands: &mut mpsc::Receiver<CloudCommand>| {
-        reject_cloud_pinned_list(commands).await;
-        let loaded = commands.recv().await.expect("Cloud loaded threads");
-        assert!(matches!(
-            loaded.operation,
-            CloudOperation::Request(request)
-                if matches!(request.as_ref(), ClientRequest::ThreadLoadedList { .. })
-        ));
-        loaded
-            .response
-            .send(Ok(Ok(json!({"data": [], "nextCursor": null}))))
-            .unwrap();
-        next_cloud_page(commands, /*cursor*/ None).await
-    };
     let size = Size::new(/*width*/ 115, /*height*/ 12);
     let mut tui = crate::tui::test_support::make_test_tui_with_size(size)?;
     crate::app::test_support::enable_side_retention(&mut app)?;
@@ -510,7 +619,8 @@ async fn overview_return_to_current_chat_cancels_the_cloud_list_and_allows_reope
             crate::app::test_support::use_modal_agents_overview(&mut app);
         }
         app.open_agents_overview(&cloud);
-        let held_list = tokio::time::timeout(timeout, next_list(&mut commands)).await?;
+        let held_list =
+            tokio::time::timeout(timeout, next_cloud_overview_list(&mut commands)).await?;
         if key == KeyCode::Esc {
             let frame = crate::app::test_support::side_frame(&mut app, &mut tui, size)?;
             let screen = frame
@@ -553,12 +663,35 @@ async fn overview_return_to_current_chat_cancels_the_cloud_list_and_allows_reope
         assert!(app.overview_selected_index().is_none());
     }
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn overview_recovers_a_cloud_task_after_a_missed_unarchive() -> Result<()> {
+    let (mut app, mut events, _) = make_test_app_with_channels().await;
+    let owner = BackendId::new();
+    let (mut cloud, mut commands, _events) = overview_session_stub(owner, ThreadParamsMode::Cloud);
+    let (thread_id, mut current) =
+        attach_current_cloud_chat(&mut app, &cloud, owner, "codex_cloud");
+
+    let timeout = Duration::from_secs(/*secs*/ 10);
+    let size = Size::new(/*width*/ 115, /*height*/ 12);
+    let mut tui = crate::tui::test_support::make_test_tui_with_size(size)?;
+    app.local_settings.tui.animations = false;
+    tui.set_owned_screen(/*owned*/ true)?;
+    crate::app::test_support::enable_side_retention(&mut app)?;
+    app.open_agents_overview(&cloud);
+    let held_list = tokio::time::timeout(timeout, next_cloud_overview_list(&mut commands)).await?;
+    Box::pin(app.handle_tui_event(&mut tui, &mut cloud, TuiEvent::Key(KeyCode::Esc.into())))
+        .await?;
+    assert!(held_list.response.is_closed());
+
     // The previous archive was observed, but its unarchive notification was missed.
     app.agents_overview.threads.remove(&thread_id);
     app.agents_overview.removed_threads.insert(thread_id);
     crate::app::test_support::enable_side_retention(&mut app)?;
     app.open_agents_overview(&cloud);
-    let reopened = tokio::time::timeout(timeout, next_list(&mut commands)).await?;
+    let reopened = tokio::time::timeout(timeout, next_cloud_overview_list(&mut commands)).await?;
     let mut listed = current.clone();
     listed.name = Some("Renamed in Cloud".to_string());
     listed.updated_at += 1;
@@ -604,6 +737,7 @@ async fn overview_return_to_current_chat_cancels_the_cloud_list_and_allows_reope
     assert!(screen.contains("? help · esc back"));
     assert_eq!(app.overview_selected_thread_id(), Some(thread_id));
     assert!(!app.agents_overview.refresh_failed_backends.contains(&owner));
+    assert!(!app.agents_overview.removed_threads.contains(&thread_id));
     assert_eq!(
         app.agents_overview.threads[&thread_id],
         Some(listed.clone())
@@ -1051,6 +1185,10 @@ async fn next_cloud_page(
     assert_eq!(params.sort_key, Some(ThreadSortKey::UpdatedAt));
     assert_eq!(params.cursor.as_deref(), cursor);
     assert_eq!(params.source_kinds, Some(Vec::new()));
+    assert_eq!(
+        params.originators.as_deref(),
+        Some(["codex_cloud".to_string(), "codex_work_cca".to_string()].as_slice())
+    );
     command
 }
 
@@ -1362,6 +1500,7 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
                 }
                 "thread/loaded/list" => json!({"data": [], "nextCursor": null}),
                 "thread/list" => {
+                    assert!(params["originators"].is_null());
                     if params["sortKey"] == "section_position" {
                         assert_eq!(params["sectionId"], codex_state::PINNED_THREAD_SECTION_ID);
                         let interactive = params["sourceKinds"] == json!([]);
