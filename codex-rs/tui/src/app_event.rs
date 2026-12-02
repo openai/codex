@@ -764,7 +764,7 @@ pub(crate) enum AppEvent {
 
     /// Move the empty Cloud draft to the selected environment.
     StartCloudConversation {
-        source: ThreadId,
+        source: crate::backend_id::ThreadKey,
         saved_environment: Option<codex_app_server_client::SavedEnvironment>,
     },
 

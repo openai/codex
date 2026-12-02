@@ -614,7 +614,7 @@ async fn reconnect_reconciles_offscreen_pending_profile_before_restoring_permiss
                         "activePermissionProfile": if pending { Some(json!({"id": "server-only"})) } else { None },
                         "reasoningEffort": null}})
                 }
-                "thread/read" => json!({"result": {"thread": thread(primary)}}),
+                "thread/read" => json!({"result": {"thread": thread(ThreadId::from_string(id.unwrap()).unwrap())}}),
                 "turn/start" => {
                     let params = request.params.as_ref().unwrap();
                     assert_eq!(params["permissions"], serde_json::Value::Null);

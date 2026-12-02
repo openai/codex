@@ -2656,6 +2656,7 @@ pub(super) enum HistoryCapabilities {
     ItemsAndSummaryTurnsFail,
     ThreadListFails,
     ThreadStartFails,
+    MismatchedThreadId(ThreadId),
     ThreadStartWhileShuttingDown,
     ThreadStartDuringLegacyShutdown,
     ConfigReadUnsupported(i64),
@@ -3090,7 +3091,20 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
                                 },
                             })
                         } else {
+                            let returning_thread = matches!(
+                                &request,
+                                ClientRequest::ThreadStart { .. }
+                                    | ClientRequest::ThreadResume { .. }
+                                    | ClientRequest::ThreadFork { .. }
+                            ) || matches!(&request, ClientRequest::ThreadRead { params, .. } if params.include_turns);
                             let mut result = embedded.request(request).await?;
+                            if returning_thread
+                                && let HistoryCapabilities::MismatchedThreadId(id) =
+                                    history_capabilities
+                                && let Ok(value) = &mut result
+                            {
+                                value["thread"]["id"] = serde_json::json!(id);
+                            }
                             if advertise_paginated && let Ok(value) = &mut result {
                                 value["thread"]["historyMode"] = serde_json::json!("paginated");
                             }

@@ -1750,13 +1750,13 @@ See the Codex keymap documentation for supported actions and examples."
                                     app.chat_widget.show_selection_view(super::cloud_environments::loading_view());
                                     cloud_environment_picker = Some(Box::pin(async move {
                                         let environments = handle.list_saved_environments().await.map_err(|error| error.to_string());
-                                        super::cloud_environments::cloud_environment_picker(environments, source)
+                                        super::cloud_environments::cloud_environment_picker(environments, displayed_owner.thread(source))
                                     }));
                                 }
                                 continue;
                             }
                             AppEvent::StartCloudConversation { source, saved_environment }
-                                if cloud_draft == Some(*source) =>
+                                if cloud_draft.map(|id| displayed_owner.thread(id)) == Some(*source) =>
                             {
                                 Some((displayed_owner, NewBackendSession::ChangeCloudEnvironment(saved_environment.clone())))
                             }

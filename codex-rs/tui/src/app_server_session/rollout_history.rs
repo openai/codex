@@ -195,6 +195,7 @@ impl AppServerSession {
             .map_err(|err| {
                 bootstrap_request_error("thread/resume failed during TUI bootstrap", err)
             })?;
+        Self::validate_thread_response(&response.thread, thread_id)?;
         let mut history = self.request_view();
         history.request_handle = AppServerRequestHandle::Cloud(scoped.clone());
         history
@@ -376,6 +377,11 @@ impl AppServerSession {
                 ));
             }
         };
+        // The server subscribed this connection even if we reject the payload.
+        if let Some(subscribed) = &mut self.attachment_subscribed {
+            *subscribed = true;
+        }
+        Self::validate_thread_response(&response.thread, thread_id)?;
         if permission_overrides.confirm_preset
             && let Some(settings) =
                 crate::resume_permissions::initial_resume_update(&config, &response)?
@@ -400,6 +406,7 @@ impl AppServerSession {
                     },
                 })
                 .await?;
+            Self::validate_thread_response(&response.thread, thread_id)?;
             if crate::resume_permissions::initial_resume_update(&config, &response)?.is_some() {
                 color_eyre::eyre::bail!(
                     "The server did not confirm the requested permissions for --approve-for-me."
@@ -424,9 +431,7 @@ impl AppServerSession {
         mut response: ThreadResumeResponse,
         scope: HistoryHydrationScope<'_>,
     ) -> Result<AppServerStartedThread> {
-        if let Some(subscribed) = &mut self.attachment_subscribed {
-            *subscribed = true;
-        }
+        Self::validate_thread_response(&response.thread, thread_id)?;
         self.hydrate_initial_thread_history(
             &mut response.thread,
             response.turns_backwards_cursor.clone(),

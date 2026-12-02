@@ -9,7 +9,7 @@ use pretty_assertions::assert_eq;
 #[tokio::test]
 async fn cloud_environment_picker_shows_default_and_saved_choice() {
     let (mut app, mut events, _) = make_test_app_with_channels().await;
-    let source = ThreadId::new();
+    let source = crate::backend_id::BackendId::new().thread(codex_protocol::ThreadId::new());
     let saved = SavedEnvironment {
         id: "ws~asenvcfg_saved".into(),
         name: "Team Rust".into(),
@@ -52,7 +52,10 @@ async fn dismissing_cloud_environment_loading_keeps_the_draft() {
     app.chat_widget.apply_external_edit("draft".into());
     app.chat_widget.show_selection_view(loading_view());
     app.chat_widget.handle_key_event(KeyCode::Esc.into());
-    let view = cloud_environment_picker(Ok(Vec::new()), ThreadId::new());
+    let view = cloud_environment_picker(
+        Ok(Vec::new()),
+        crate::backend_id::BackendId::new().thread(codex_protocol::ThreadId::new()),
+    );
     assert!(
         !app.chat_widget
             .replace_selection_view_if_present(LOADING_VIEW_ID, view)

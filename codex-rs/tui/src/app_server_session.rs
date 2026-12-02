@@ -1905,6 +1905,15 @@ impl AppServerSession {
             .wrap_err("failed to list loaded threads from app server")
     }
 
+    fn validate_thread_response(thread: &Thread, requested: ThreadId) -> Result<()> {
+        let id = ThreadId::from_string(&thread.id)?;
+        color_eyre::eyre::ensure!(
+            requested == id,
+            "server returned a different thread than requested"
+        );
+        Ok(())
+    }
+
     pub(crate) async fn thread_read(
         &mut self,
         thread_id: ThreadId,
@@ -1923,6 +1932,7 @@ impl AppServerSession {
             .await;
         let mut response: ThreadReadResponse = match response {
             Ok(response) => {
+                Self::validate_thread_response(&response.thread, thread_id)?;
                 // Freeze the metadata revision observed before history hydration.
                 if !include_turns {
                     self.remember_read_state(thread_id, response.read_state);
@@ -1948,6 +1958,7 @@ impl AppServerSession {
             }
             Err(err) => return Err(err).wrap_err("thread/read failed during TUI session lookup"),
         };
+        Self::validate_thread_response(&response.thread, thread_id)?;
         self.hydrate_initial_thread_history(
             &mut response.thread,
             /*turn_cursor*/ None,

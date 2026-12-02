@@ -1524,6 +1524,89 @@ async fn backend_handoff_errors_are_snapshotted() -> Result<()> {
     Ok(())
 }
 
+async fn mismatched_thread_server(config: &Config, id: ThreadId) -> Result<RecordingAppServer> {
+    start_recording_app_server_with_history(
+        config,
+        HistoryCapabilities::MismatchedThreadId(id),
+        /*blocked_thread_list*/ None,
+        /*failed_thread_name*/ None,
+        crate::app_server_session::ThreadParamsMode::Embedded,
+        LoaderOverrides::without_managed_config_for_tests(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn start_accepts_a_shared_id_but_resume_requires_the_requested_id() -> Result<()> {
+    let (mut app, _events, _) = make_test_app_with_channels().await;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let source = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    let owner = source.backend_id();
+    let current = ThreadId::new();
+    app.app_server_backend_id = Some(owner);
+    let cwd = app.config.cwd.to_path_buf();
+    let session = test_thread_session(current, cwd.clone());
+    app.enqueue_primary_thread_session(session, Vec::new())
+        .await?;
+    let draft = "private draft";
+    app.chat_widget.insert_str(draft);
+    let (destination, requests, proxy) = mismatched_thread_server(&app.config, current).await?;
+    let backend_id = destination.backend_id();
+    let mut backends = BackendSessions::from_initial(source, vec![destination]);
+    backends.settings.insert(backend_id, app.backend_settings());
+    let policy = RuntimeApprovalPolicyOverride::Explicit(AskForApproval::OnRequest);
+    app.runtime_approval_policy_override = Some(policy);
+    let slot = backends.slot(backend_id).unwrap();
+    let server = backends.session_at_mut(slot);
+    let started = server.start_thread(&app.config).await?;
+    assert_eq!(started.session.thread_id, current);
+    let loaded = server.thread_loaded_list(Default::default()).await?;
+    let thread_id = ThreadId::from_string(&loaded.data[0])?;
+    assert_ne!(thread_id, current);
+    server.thread_inject_items(thread_id, vec![serde_json::from_str(
+        r#"{"type":"message","role":"assistant","content":[{"type":"output_text","text":"history"}]}"#,
+    )?]).await?;
+    app.resume_backend_session(
+        &mut tui,
+        &mut backends,
+        SessionTarget {
+            backend_id,
+            thread_id,
+            path: None,
+            cwd: None,
+            history_mode: None,
+        },
+    )
+    .await?;
+    assert_eq!(recorded_params(&requests, "thread/resume").len(), 1);
+    assert!(recorded_params(&requests, "turn/start").is_empty());
+    assert_eq!(backends.displayed_owner(), owner);
+    assert_eq!(app.active_thread_id, Some(current));
+    assert_eq!(app.runtime_approval_policy_override, Some(policy));
+    assert_eq!(app.chat_widget.composer_text_with_pending(), draft);
+    // A loaded thread can need a settings write to confirm --approve-for-me.
+    let mut config = app.rebuild_config_for_cwd(cwd).await?;
+    config.approvals_reviewer = ApprovalsReviewer::AutoReview;
+    let model = app.resume_model_settings(&config);
+    let mut attachment = backends.session_at_mut(slot).attachment_view(thread_id);
+    let error = attachment
+        .resume_thread_with_permission_overrides(
+            &app.local_settings,
+            config,
+            thread_id,
+            model,
+            crate::resume_permissions::ResumePermissions::PRESET,
+        )
+        .await
+        .unwrap_err();
+    assert!(attachment.take_attachment_metadata(thread_id).subscribed);
+    assert!(recorded_params(&requests, "thread/settings/update").is_empty());
+    assert!(error.to_string().contains("different thread"), "{error}");
+    backends.shutdown().await?;
+    proxy.await??;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resumed_backend_handoff_detaches_through_the_source_connection() -> Result<()> {
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
