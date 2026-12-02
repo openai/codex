@@ -34,6 +34,7 @@ use tokio_tungstenite::tungstenite::handshake::client::Response;
 use tokio_tungstenite::tungstenite::http::Uri;
 use tokio_tungstenite::tungstenite::http::header::COOKIE;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tracing::instrument::WithSubscriber;
 
 /// Recovers a deterministic policy denial from Tungstenite's I/O error boundary.
 /// Callers must preserve this distinction when deciding whether to retry.
@@ -178,6 +179,8 @@ impl WebSocketConnector {
             self.tcp_nodelay,
             loopback_direct,
         )
+        // Tungstenite traces the serialized upgrade. Scope suppression to each dial poll.
+        .with_subscriber(tracing::Dispatch::none())
         .boxed()
     }
 

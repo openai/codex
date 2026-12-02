@@ -2127,6 +2127,7 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "tungstenite",
  "url",
  "uuid",
@@ -2754,9 +2755,11 @@ dependencies = [
  "async-stream",
  "bytes",
  "codex-http-client",
+ "codex-websocket-client",
  "futures",
  "http 1.4.0",
  "http-body-util",
+ "httpdate",
  "hyper",
  "hyper-util",
  "pretty_assertions",
@@ -2766,9 +2769,11 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tokio-rustls",
+ "tokio-tungstenite",
  "tonic",
  "tonic-prost",
  "tower",
+ "tracing",
  "url",
 ]
 
@@ -5986,6 +5991,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "tracing",
  "url",
 ]
 

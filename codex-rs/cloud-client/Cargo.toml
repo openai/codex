@@ -12,20 +12,24 @@ doctest = false
 workspace = true
 
 [dependencies]
-serde = { workspace = true }
-serde_json = { workspace = true }
 async-stream = { workspace = true }
 bytes = { workspace = true }
 codex-http-client = { workspace = true }
+codex-websocket-client = { workspace = true }
 futures = { workspace = true }
 http = { workspace = true }
 http-body-util = "0.1.3"
+httpdate = { workspace = true }
 prost = "0.14.3"
+serde = { workspace = true }
+serde_json = { workspace = true }
 tonic = { workspace = true }
 tonic-prost = { workspace = true }
 tower = { version = "0.5.3", features = ["util"] }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["time"] }
+tokio-tungstenite = { workspace = true }
+tracing = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]

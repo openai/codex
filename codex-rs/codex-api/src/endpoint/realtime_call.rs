@@ -21,7 +21,6 @@ use serde_json::to_string;
 use serde_json::to_value;
 use std::sync::Arc;
 use tracing::instrument;
-use tracing::trace;
 
 const MULTIPART_BOUNDARY: &str = "codex-realtime-call-boundary";
 const MULTIPART_CONTENT_TYPE: &str = "multipart/form-data; boundary=codex-realtime-call-boundary";
@@ -34,10 +33,17 @@ pub struct RealtimeCallClient<T: HttpTransport> {
 ///
 /// `sdp` configures the peer connection. `call_id` is parsed from the response `Location` header
 /// and is later used by the server-side sideband WebSocket to join this exact call.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RealtimeCallResponse {
     pub sdp: String,
     pub call_id: String,
+}
+
+impl std::fmt::Debug for RealtimeCallResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RealtimeCallResponse")
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Serialize)]
@@ -49,7 +55,8 @@ struct BackendRealtimeCallRequest<'a> {
 impl<T: HttpTransport> RealtimeCallClient<T> {
     pub fn new(transport: T, provider: Provider, auth: SharedAuthProvider) -> Self {
         Self {
-            session: EndpointSession::new(transport, provider, auth),
+            // Both the SDP offer and the response Location contain private call data.
+            session: EndpointSession::new(transport.without_request_logging(), provider, auth),
         }
     }
 
@@ -132,7 +139,6 @@ impl<T: HttpTransport> RealtimeCallClient<T> {
         session_config: RealtimeSessionConfig,
         extra_headers: HeaderMap,
     ) -> Result<RealtimeCallResponse, ApiError> {
-        trace!(target: "codex_api::realtime_websocket::wire", "realtime call request SDP: {sdp}");
         // WebRTC can begin inference as soon as the peer connection comes up, so the initial
         // session payload is sent with call creation. Legacy sidebands still send session.update
         // after joining; Frameless sidebands attach to the session that is already running.
@@ -262,7 +268,6 @@ fn decode_call_id_from_location(headers: &HeaderMap) -> Result<String, ApiError>
         .ok_or_else(|| ApiError::Stream("realtime call response missing Location".to_string()))?
         .to_str()
         .map_err(|err| ApiError::Stream(format!("invalid realtime call Location: {err}")))?;
-    trace!("realtime call Location: {location}");
 
     location
         .split('?')
@@ -272,9 +277,7 @@ fn decode_call_id_from_location(headers: &HeaderMap) -> Result<String, ApiError>
         .find(|segment| is_realtime_call_id_segment(segment))
         .map(str::to_string)
         .ok_or_else(|| {
-            ApiError::Stream(format!(
-                "realtime call Location does not contain a call id: {location}"
-            ))
+            ApiError::Stream("realtime call Location does not contain a call id".to_string())
         })
 }
 
@@ -409,6 +412,67 @@ mod tests {
         RealtimeSessionConfig {
             event_parser: RealtimeEventParser::FramelessBidi,
             ..realtime_session_config(session_id)
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn call_creation_keeps_offer_and_location_out_of_http_logs() {
+        use codex_http_client::ClientRouteClass;
+        use codex_http_client::HttpClientFactory;
+        use codex_http_client::OutboundProxyPolicy;
+        use codex_http_client::ReqwestTransport;
+        use codex_http_client::RouteAwareClientPool;
+        use tracing_subscriber::util::SubscriberInitExt;
+
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(201)
+                    .insert_header("location", "/realtime/calls/rtc_private")
+                    .set_body_string("v=answer"),
+            )
+            .mount(&server)
+            .await;
+        let url = format!("{}/backend-api", server.uri());
+        let factory = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault);
+        // Keep parallel tests from caching these callsites as disabled.
+        let _quiet = tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::level_filters::LevelFilter::OFF)
+                .finish(),
+        );
+        for transport in [
+            ReqwestTransport::from_http_client(
+                factory.build_client(&url, ClientRouteClass::Api).unwrap(),
+            ),
+            ReqwestTransport::from_route_aware_client_pool(RouteAwareClientPool::new(
+                factory,
+                ClientRouteClass::Api,
+            )),
+        ] {
+            let log = tempfile::NamedTempFile::new().unwrap();
+            let _guard = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::TRACE)
+                .with_writer(log.reopen().unwrap())
+                .finish()
+                .set_default();
+            // Warm the shared connection cache and prove both diagnostics are enabled.
+            let control = Request::new(Method::POST, url.clone()).with_json(&"control_body");
+            transport.execute(control).await.unwrap();
+            let before = std::fs::read_to_string(log.path()).unwrap();
+            assert!(before.contains("control_body"));
+            assert!(before.contains("rtc_private"));
+
+            let client = RealtimeCallClient::new(transport, provider(&url), Arc::new(DummyAuth));
+            let call = client
+                .create_with_session("private_offer".into(), realtime_session_config("session"))
+                .await
+                .unwrap();
+            assert_eq!(call.call_id, "rtc_private");
+            let after = std::fs::read_to_string(log.path()).unwrap();
+            let call_logs = &after[before.len()..];
+            assert!(!call_logs.contains("private_offer"));
+            assert!(!call_logs.contains("rtc_private"));
         }
     }
 
@@ -781,7 +845,7 @@ mod tests {
 
         assert_eq!(
             err.to_string(),
-            "stream error: realtime call Location does not contain a call id: /v1/realtime/calls"
+            "stream error: realtime call Location does not contain a call id"
         );
     }
 

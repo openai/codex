@@ -1,4 +1,4 @@
-//! Native gRPC client for the Codex cloud ThreadService, using shared HTTP transport policy.
+//! Native client for Codex Cloud threads, using shared transport policy for gRPC and voice signaling.
 //!
 //! Credentials and account selection belong to the caller. Requests are never retried:
 //! a timeout or disconnect can leave Resume admitted. Attach delivers live events only;
@@ -13,6 +13,7 @@ mod history_wire;
 mod item_wire;
 mod items;
 mod prewarm;
+mod realtime;
 mod transcript;
 mod transcript_wire;
 mod turns;
@@ -61,6 +62,7 @@ pub use items::ItemStatus;
 pub use items::ItemSummary;
 pub use prewarm::EnvironmentSelection;
 pub use prewarm::ProjectEnvironment;
+pub use realtime::RealtimeConnection;
 pub use transcript::FileUpdate;
 pub use transcript::InventoryChange;
 pub use transcript::ItemDelta;
@@ -93,7 +95,6 @@ use codex_http_client::ClientRouteClass;
 use codex_http_client::HttpClient;
 use codex_http_client::HttpClientBuilder;
 use codex_http_client::HttpClientFactory;
-use codex_http_client::NetworkPolicy;
 use codex_http_client::RouteAwareClientPool;
 use futures::StreamExt;
 use futures::stream::BoxStream;
@@ -123,7 +124,7 @@ pub struct Client {
     grpc: Grpc<Transport>,
     http: HttpClient,
     model_catalog_url: Url,
-    policy: NetworkPolicy,
+    factory: HttpClientFactory,
     credentials: Credentials,
 }
 
@@ -223,14 +224,25 @@ impl Client {
                 .max_encoding_message_size(MAX_MESSAGE_BYTES),
             http,
             model_catalog_url,
-            policy: factory.network_policy().clone(),
+            factory: factory.clone(),
             credentials,
         })
     }
 
     /// Recheck the bound account before delivering an already completed catalog read.
     pub fn model_catalog_is_current(&self) -> bool {
-        self.policy.acquire(&self.model_catalog_url).is_ok()
+        self.factory
+            .network_policy()
+            .acquire(&self.model_catalog_url)
+            .is_ok()
+    }
+
+    /// Whether the supplied account matches the credential pinned at connection time.
+    pub fn matches_account(&self, account_id: &str) -> bool {
+        self.credentials
+            .headers
+            .get(codex_http_client::CHATGPT_ACCOUNT_ID_HEADER)
+            .is_some_and(|bound| bound == account_id)
     }
 
     /// Reads one account-scoped REST catalog page through the native client's transport.

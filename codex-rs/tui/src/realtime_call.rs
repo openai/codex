@@ -30,11 +30,16 @@ pub(crate) struct Client {
     auth: LocalProviderAuth,
 }
 
-#[derive(Debug)]
 pub(crate) struct CreatedCall {
     pub(crate) call_id: String,
     pub(crate) voice_session_id: Uuid,
     pub(crate) answer_sdp: RealtimeSdp,
+}
+
+impl std::fmt::Debug for CreatedCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreatedCall").finish_non_exhaustive()
+    }
 }
 
 impl Client {

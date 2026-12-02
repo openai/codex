@@ -35,6 +35,15 @@ pub struct StreamResponse {
 }
 
 pub trait HttpTransport: Send + Sync {
+    /// Disable request and response diagnostics for this transport.
+    /// Transports that record HTTP traffic must override this method.
+    fn without_request_logging(self) -> Self
+    where
+        Self: Sized,
+    {
+        self
+    }
+
     fn execute(
         &self,
         req: Request,
@@ -178,6 +187,20 @@ fn request_body_for_trace(req: &Request) -> String {
 }
 
 impl HttpTransport for ReqwestTransport {
+    fn without_request_logging(self) -> Self {
+        match self.client {
+            TransportClient::Fixed(client) => {
+                Self::from_http_client(client.without_request_logging())
+            }
+            TransportClient::RouteAware(mut pool) => {
+                pool.client_builder.request_logging = crate::client::RequestLogging::Disabled;
+                Self {
+                    client: TransportClient::RouteAware(pool),
+                }
+            }
+        }
+    }
+
     async fn execute(&self, req: Request) -> Result<Response, TransportError> {
         self.trace_request(&req);
 

@@ -816,12 +816,51 @@ async fn https_enforces_unmanaged_endpoint_restrictions_before_connecting() {
             result = client.attach("t") => assert!(result.is_err()),
             _ = listener.accept() => panic!("denied destination was contacted"),
         }
+        tokio::select! {
+            result = client.attach_realtime() => assert!(matches!(result, Err(Error::RealtimeConnect))),
+            _ = listener.accept() => panic!("voice connected to a denied destination"),
+        }
     })
     .await
     .unwrap();
 }
 #[path = "transcript_tests.rs"]
 mod transcript;
+
+#[tokio::test]
+async fn realtime_requires_a_valid_server_clock_sample() {
+    for date in [None, Some("invalid date")] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = Client::new(
+            &HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+            &format!("http://{}", listener.local_addr().unwrap()),
+            Credentials::new("token", "account").unwrap(),
+        )
+        .unwrap();
+        let server = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_hdr_async(
+                socket,
+                |_: &_, mut response: http::Response<()>| {
+                    response.headers_mut().insert(
+                        http::header::SEC_WEBSOCKET_PROTOCOL,
+                        http::HeaderValue::from_static("codex-app-server"),
+                    );
+                    if let Some(date) = date {
+                        response
+                            .headers_mut()
+                            .insert(http::header::DATE, http::HeaderValue::from_static(date));
+                    }
+                    Ok(response)
+                },
+            )
+            .await
+            .unwrap();
+        };
+        let (_, result) = tokio::join!(server, client.attach_realtime());
+        assert!(matches!(result, Err(Error::RealtimeClockUnavailable)));
+    }
+}
 
 #[path = "discovery_tests.rs"]
 mod discovery;
@@ -844,6 +883,8 @@ fn model_catalog_delivery_rejects_a_revoked_account() {
     .unwrap();
 
     assert!(client.model_catalog_is_current());
+    assert!(client.matches_account("synthetic-account"));
+    assert!(!client.matches_account("different-account"));
     policy.invalidate();
     assert!(controller.publish(
         policy.revision(),

@@ -105,6 +105,14 @@ pub enum Error {
     ModelCatalogUnavailable,
     #[error("Cloud model catalog exceeds the response limit")]
     ModelCatalogTooLarge,
+    #[error("Could not connect to the Cloud thread for voice")]
+    RealtimeConnect,
+    #[error("Cloud voice could not determine the server time")]
+    RealtimeClockUnavailable,
+    #[error("Cloud voice connection rejected: {0}")]
+    RealtimeRejected(http::StatusCode),
+    #[error("Cloud voice connection closed")]
+    RealtimeDisconnected,
     #[error("Cloud environment catalog is unavailable")]
     EnvironmentCatalogUnavailable,
     #[error("invalid gRPC event envelope")]

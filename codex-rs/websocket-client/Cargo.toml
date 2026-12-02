@@ -11,6 +11,7 @@ rustls = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt", "time"] }
 tokio-rustls = { workspace = true }
 tokio-tungstenite = { workspace = true }
+tracing = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]

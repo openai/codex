@@ -5,6 +5,25 @@
 
 use super::*;
 
+// These targets log raw upgrade headers, signaling data, messages, or reversible frame hex.
+// Filter before *all* TUI log sinks: marking individual headers sensitive cannot redact bytes.
+fn safe_to_log(metadata: &tracing::Metadata<'_>) -> bool {
+    !matches!(
+        (*metadata.level(), metadata.target()),
+        (tracing::Level::DEBUG, "tungstenite::protocol")
+            | (
+                tracing::Level::TRACE,
+                "tungstenite::handshake::client"
+                    | "tungstenite::protocol"
+                    | "tungstenite::protocol::frame"
+            )
+    )
+}
+
+#[cfg(test)]
+#[path = "startup_orchestration_tests.rs"]
+mod tests;
+
 pub(super) async fn run_main_inner(
     mut cli: Cli,
     arg0_paths: Arg0DispatchPaths,
@@ -983,6 +1002,7 @@ pub(super) async fn run_main_inner(
         .with(log_db_layer)
         .with(otel_logger_layer)
         .with(otel_tracing_layer)
+        .with(tracing_subscriber::filter::filter_fn(safe_to_log))
         .try_init();
     if let Some(error) = state_db.as_ref().and_then(|db| db.diagnostic_logs_error()) {
         tracing::warn!(

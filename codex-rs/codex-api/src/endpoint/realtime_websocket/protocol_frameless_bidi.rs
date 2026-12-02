@@ -27,9 +27,7 @@ pub(super) fn parse_frameless_bidi_event(payload: &str) -> Option<RealtimeEvent>
         "delegation.created" => parse_delegation_created(&parsed),
         "error" => parse_error_event(&parsed),
         _ => {
-            debug!(
-                "received unsupported frameless bidi event type: {message_type}, data: {payload}"
-            );
+            debug!("received unsupported frameless bidi event type");
             None
         }
     }

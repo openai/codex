@@ -84,7 +84,7 @@ pub(super) fn parse_realtime_event_v1(payload: &str) -> Option<RealtimeEvent> {
         }
         "error" => parse_error_event(&parsed),
         _ => {
-            debug!("received unsupported realtime v1 event type: {message_type}, data: {payload}");
+            debug!("received unsupported realtime v1 event type");
             None
         }
     }
