@@ -54,7 +54,7 @@ async fn deferred_subagent_backfill_replays_parked_request() -> Result<()> {
             auto_resolution_ms: None,
         },
     };
-    app.agents_overview.dispatched_requests.insert(
+    app.threads.overview.dispatched_requests.insert(
         child_id,
         vec![BufferedServerRequest::new(
             request.clone(),
@@ -63,7 +63,8 @@ async fn deferred_subagent_backfill_replays_parked_request() -> Result<()> {
     );
     app.replay_agents_overview_requests(&cloud, root_id).await;
     assert!(
-        app.agents_overview
+        app.threads
+            .overview
             .dispatched_requests
             .contains_key(&child_id)
     );
@@ -95,7 +96,8 @@ async fn deferred_subagent_backfill_replays_parked_request() -> Result<()> {
     let (result, ()) = tokio::join!(backfill, serve_backfill);
     result?;
     assert!(
-        app.pending_app_server_requests
+        app.threads
+            .pending_app_server_requests
             .contains_server_request(&request)
     );
     Ok(())
@@ -201,7 +203,7 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
         row.updated_at += offset;
         row.recency_at = Some(row.updated_at);
         assert!(app.backend_registry.observe(local_owner, id));
-        app.agents_overview.threads.insert(id, Some(row));
+        app.threads.overview.threads.insert(id, Some(row));
     }
     let thread_id = ThreadId::new();
     let newer_id = ThreadId::new();
@@ -454,7 +456,7 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
     .await??;
     assert_eq!(app.current_displayed_thread_id(), Some(thread_id));
     assert_eq!(backends.displayed_owner(), cloud_owner);
-    let channel = &app.thread_event_channels[&thread_id];
+    let channel = &app.threads.thread_event_channels[&thread_id];
     let snapshot = channel.store.lock().await.snapshot();
     assert!(
         snapshot
@@ -466,7 +468,7 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
             })
     );
     for id in local_ids {
-        assert!(app.agents_overview.threads.contains_key(&id));
+        assert!(app.threads.overview.threads.contains_key(&id));
     }
     backends.shutdown().await?;
     assert_eq!(serve.await?, 6);
@@ -579,7 +581,8 @@ fn attach_current_cloud_chat(
     );
     current.originator = Some(originator.to_string());
     current.history_mode = ThreadHistoryMode::Paginated;
-    app.agents_overview
+    app.threads
+        .overview
         .threads
         .insert(thread_id, Some(current.clone()));
     (thread_id, current)
@@ -687,8 +690,8 @@ async fn overview_recovers_a_cloud_task_after_a_missed_unarchive() -> Result<()>
     assert!(held_list.response.is_closed());
 
     // The previous archive was observed, but its unarchive notification was missed.
-    app.agents_overview.threads.remove(&thread_id);
-    app.agents_overview.removed_threads.insert(thread_id);
+    app.threads.overview.threads.remove(&thread_id);
+    app.threads.overview.removed_threads.insert(thread_id);
     crate::app::test_support::enable_side_retention(&mut app)?;
     app.open_agents_overview(&cloud);
     let reopened = tokio::time::timeout(timeout, next_cloud_overview_list(&mut commands)).await?;
@@ -737,12 +740,12 @@ async fn overview_recovers_a_cloud_task_after_a_missed_unarchive() -> Result<()>
     assert!(screen.contains("? help · esc back"));
     assert_eq!(app.overview_selected_thread_id(), Some(thread_id));
     assert!(!app.agents_overview.refresh_failed_backends.contains(&owner));
-    assert!(!app.agents_overview.removed_threads.contains(&thread_id));
+    assert!(!app.threads.overview.removed_threads.contains(&thread_id));
     assert_eq!(
-        app.agents_overview.threads[&thread_id],
+        app.threads.overview.threads[&thread_id],
         Some(listed.clone())
     );
-    assert!(app.agents_overview.unread.contains(&thread_id));
+    assert!(app.threads.overview.unread.contains(&thread_id));
 
     app.refresh_agents_overview_threads(&cloud);
     reject_cloud_pinned_list(&mut commands).await;
@@ -761,8 +764,8 @@ async fn overview_recovers_a_cloud_task_after_a_missed_unarchive() -> Result<()>
     }
     finish_overview_refresh(&mut app, &cloud, &mut events).await;
     listed.status = current.status;
-    assert_eq!(app.agents_overview.threads[&thread_id], Some(listed));
-    assert!(app.agents_overview.unread.contains(&thread_id));
+    assert_eq!(app.threads.overview.threads[&thread_id], Some(listed));
+    assert!(app.threads.overview.unread.contains(&thread_id));
     Ok(())
 }
 
@@ -863,7 +866,7 @@ async fn cycling_from_a_blank_cloud_task_releases_its_page_before_unsubscribe() 
     let session = test_thread_session(id, app.config.cwd.to_path_buf());
     app.enqueue_primary_thread_session(session.clone(), Vec::new())
         .await?;
-    app.agents_overview.blank_sessions.insert(
+    app.threads.overview.blank_sessions.insert(
         id,
         AppServerStartedThread {
             session,
@@ -960,7 +963,7 @@ async fn overview_local_enter_drops_the_displayed_cloud_list_before_detach() -> 
         (cloud_owner, cloud_id, cloud_row.clone()),
     ] {
         assert!(app.backend_registry.observe(owner, id));
-        app.agents_overview.threads.insert(id, Some(row));
+        app.threads.overview.threads.insert(id, Some(row));
         app.agents_overview.initialized.insert(owner);
     }
     app.app_server_target = AppServerTarget::Cloud;
@@ -1228,7 +1231,7 @@ async fn overview_parked_lifecycle_reseeds_and_ignores_the_canceled_page() -> Re
     app.agents_overview
         .initialized
         .extend([displayed_owner, parked_owner]);
-    app.agents_overview.threads.extend([
+    app.threads.overview.threads.extend([
         (archived_id, Some(archived.clone())),
         (displayed_id, Some(displayed.clone())),
     ]);
@@ -1284,7 +1287,7 @@ async fn overview_parked_lifecycle_reseeds_and_ignores_the_canceled_page() -> Re
         }),
     );
     assert_eq!(app.agents_overview.active_refresh, replacement_request);
-    assert!(!app.agents_overview.threads.contains_key(&archived_id));
+    assert!(!app.threads.overview.threads.contains_key(&archived_id));
 
     let serve = tokio::spawn(async move {
         let mut pages = [
@@ -1637,13 +1640,13 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
             .unwrap()
             .refresh_failed
     );
-    assert_eq!(app.agents_overview.threads.len(), 10);
+    assert_eq!(app.threads.overview.threads.len(), 10);
     assert_eq!(
         app.agents_overview.pins_by_backend[&session.backend_id()],
         Some(vec![ids[1]])
     );
     assert!(app.agents_overview.has_more(&app.backend_registry));
-    let browse = app.agents_overview.threads.clone();
+    let browse = app.threads.overview.threads.clone();
     let browse_rows = || browse.values().flatten().cloned().collect();
     let mut view = app.agents_overview_view(browse_rows(), Some(ids[4]));
     view.handle_key_event(KeyCode::Char('/').into());
@@ -1651,7 +1654,7 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
     let mut tui = crate::tui::test_support::make_test_tui()?;
     tui.pause_events();
     finish_history_search(&mut app, &mut tui, &mut session, &mut rx).await?;
-    assert_eq!(app.agents_overview.search_matches.len(), 1);
+    assert_eq!(app.threads.overview.search_matches.len(), 1);
     view = app.agents_overview_view(browse_rows(), /*selected_thread_id*/ None);
     assert_eq!(view.thread_ids()[view.selected_index().unwrap()], ids[23]);
     let action = if mixed_sources {
@@ -1665,7 +1668,7 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
     assert!(render_bottom_popup(&app.chat_widget, /*width*/ 100).contains("Task 23"));
     view.handle_key_event(KeyCode::Esc.into());
     assert_eq!(view.thread_ids()[view.selected_index().unwrap()], ids[4]);
-    assert_eq!(app.agents_overview.threads, browse);
+    assert_eq!(app.threads.overview.threads, browse);
     view.handle_key_event(KeyCode::Char('/').into());
     view.handle_paste("TASK 22".into());
     assert!(super::command_center::screen(&view, /*width*/ 100, /*height*/ 16).contains("All 10 "));
@@ -1704,7 +1707,7 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
     assert_eq!(&order[..3], &[ids[1], ids[23], ids[22]]);
     assert_eq!(view.thread_ids()[view.selected_index().unwrap()], ids[12]);
     view.handle_key_event(KeyCode::Esc.into());
-    assert_eq!(app.agents_overview.threads, browse);
+    assert_eq!(app.threads.overview.threads, browse);
 
     if mixed_sources {
         // Queue Show more behind a metadata refresh before the archive creates a vacancy.
@@ -1723,7 +1726,7 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
     if mixed_sources {
         finish_overview_refresh(&mut app, &session, &mut rx).await;
     } else {
-        assert_eq!(app.agents_overview.threads.len(), 9);
+        assert_eq!(app.threads.overview.threads.len(), 9);
         assert!(
             app.agents_overview
                 .view_state
@@ -1734,13 +1737,14 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
         app.show_more_agents_overview(&session);
         finish_overview_refresh(&mut app, &session, &mut rx).await;
     }
-    assert_eq!(app.agents_overview.threads.len(), 10);
-    assert!(app.agents_overview.threads.contains_key(&ids[10]));
+    assert_eq!(app.threads.overview.threads.len(), 10);
+    assert!(app.threads.overview.threads.contains_key(&ids[10]));
     let retained_id = ids[14];
     let mut retained = expected[&retained_id].clone().unwrap();
     retained.name = Some("Earlier task name".to_string());
     assert!(app.backend_registry.observe(owner, retained_id));
-    app.agents_overview
+    app.threads
+        .overview
         .threads
         .insert(retained_id, Some(retained));
     let other = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
@@ -1782,11 +1786,12 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
     app.backend_registry.disconnect(other_owner);
     other.shutdown().await?;
     assert_eq!(
-        app.agents_overview.threads[&retained_id],
+        app.threads.overview.threads[&retained_id],
         expected[&retained_id]
     );
     assert_eq!(
-        app.agents_overview
+        app.threads
+            .overview
             .threads
             .keys()
             .copied()
@@ -1797,25 +1802,25 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
         app.agents_overview.refresh_recent_backends.insert(owner);
         app.refresh_agents_overview_threads(&session);
         finish_overview_refresh(&mut app, &session, &mut rx).await;
-        assert_eq!(app.agents_overview.threads.len(), 20);
+        assert_eq!(app.threads.overview.threads.len(), 20);
     }
     // Another client read this older, unloaded task while the center was closed.
-    app.agents_overview.unread.insert(ids[19]);
+    app.threads.overview.unread.insert(ids[19]);
     app.remove_agents_overview_thread(ids[1]);
     expected.remove(&ids[1]);
     app.refresh_agents_overview_threads(&session);
     finish_overview_refresh(&mut app, &session, &mut rx).await;
-    assert!(!app.agents_overview.unread.contains(&ids[19]));
-    assert_eq!(app.agents_overview.threads.len(), 20);
-    assert!(app.agents_overview.threads.contains_key(&ids[21]));
+    assert!(!app.threads.overview.unread.contains(&ids[19]));
+    assert_eq!(app.threads.overview.threads.len(), 20);
+    assert!(app.threads.overview.threads.contains_key(&ids[21]));
     for &id in &ids[2..22] {
         app.remove_agents_overview_thread(id);
         expected.remove(&id);
     }
-    assert!(app.agents_overview.threads.is_empty());
+    assert!(app.threads.overview.threads.is_empty());
     app.refresh_agents_overview_threads(&session);
     finish_overview_refresh(&mut app, &session, &mut rx).await;
-    assert_eq!(app.agents_overview.threads, expected);
+    assert_eq!(app.threads.overview.threads, expected);
     assert!(!app.agents_overview.has_more(&app.backend_registry));
     if !mixed_sources {
         app.agents_overview.refresh_recent_backends.insert(owner);
@@ -1823,7 +1828,7 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
         finish_overview_refresh(&mut app, &session, &mut rx).await;
         assert!(!app.agents_overview.has_more(&app.backend_registry));
     }
-    let old = app.agents_overview.threads[&ids[23]].as_ref().unwrap();
+    let old = app.threads.overview.threads[&ids[23]].as_ref().unwrap();
     assert_eq!(old.preview, "Task 23");
     assert_eq!(
         app.agents_overview_details(old, &HashMap::new())
@@ -1832,7 +1837,8 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
         Some("A later prompt")
     );
     assert_eq!(
-        app.agents_overview
+        app.threads
+            .overview
             .last_messages
             .get(&ids[23])
             .map(String::as_str),
@@ -1846,7 +1852,8 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
     }
     finish_history_search(&mut app, &mut tui, &mut session, &mut rx).await?;
     assert_eq!(
-        app.agents_overview
+        app.threads
+            .overview
             .search_matches
             .keys()
             .copied()
@@ -1854,7 +1861,7 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
         [reopened_pin_id],
     );
     view.handle_key_event(KeyCode::Esc.into());
-    app.agents_overview.threads.clear();
+    app.threads.overview.threads.clear();
     app.agents_overview.pins_by_backend = [(session.backend_id(), Some(Vec::new()))].into();
     app.agents_overview.refill_by_backend.clear();
     app.agents_overview.refresh_recent_backends.insert(owner);
@@ -1864,13 +1871,13 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
         app.agents_overview.pins_by_backend[&session.backend_id()],
         Some(vec![reopened_pin_id])
     );
-    assert!(app.agents_overview.threads.contains_key(&reopened_pin_id));
+    assert!(app.threads.overview.threads.contains_key(&reopened_pin_id));
     if !mixed_sources {
-        assert!(!app.agents_overview.threads.contains_key(&last_recent_id));
+        assert!(!app.threads.overview.threads.contains_key(&last_recent_id));
         assert!(app.agents_overview.has_more(&app.backend_registry));
         app.show_more_agents_overview(&session);
         finish_overview_refresh(&mut app, &session, &mut rx).await;
-        assert!(app.agents_overview.threads.contains_key(&last_recent_id));
+        assert!(app.threads.overview.threads.contains_key(&last_recent_id));
     } else {
         assert!(!app.agents_overview.has_more(&app.backend_registry));
     }

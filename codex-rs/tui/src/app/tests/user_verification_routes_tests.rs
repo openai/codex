@@ -49,9 +49,10 @@ async fn inactive_thread_user_verification_replays_queued_request_once() -> Resu
 
     app.primary_thread_id = Some(primary_thread_id);
     app.active_thread_id = Some(side_thread_id);
-    app.side_threads
+    app.threads
+        .side_threads
         .insert(side_thread_id, SideThreadState::new(primary_thread_id));
-    app.agent_navigation.upsert(
+    app.threads.agent_navigation.upsert(
         thread_id,
         Some("Verifier".to_string()),
         Some("worker".to_string()),
@@ -66,7 +67,7 @@ async fn inactive_thread_user_verification_replays_queued_request_once() -> Resu
         vec![(thread_id, request)]
     );
 
-    app.side_threads.remove(&side_thread_id);
+    app.threads.side_threads.remove(&side_thread_id);
     app.active_thread_id = Some(primary_thread_id);
     app.surface_pending_inactive_thread_interactive_requests()
         .await?;
@@ -110,9 +111,10 @@ async fn side_toggle_surfaces_pending_verification_from_an_inactive_thread() -> 
             .await?;
 
         let side_thread_id = ThreadId::new();
-        app.side_threads
+        app.threads
+            .side_threads
             .insert(side_thread_id, SideThreadState::new(primary_thread_id));
-        app.thread_event_channels.insert(
+        app.threads.thread_event_channels.insert(
             side_thread_id,
             ThreadEventChannel::new_with_session(
                 /*capacity*/ 4,
@@ -128,7 +130,7 @@ async fn side_toggle_surfaces_pending_verification_from_an_inactive_thread() -> 
         assert_eq!(app.active_thread_id, Some(side_thread_id));
 
         let agent_thread_id = ThreadId::new();
-        app.agent_navigation.upsert(
+        app.threads.agent_navigation.upsert(
             agent_thread_id,
             Some("Verifier".to_string()),
             Some("worker".to_string()),
@@ -172,13 +174,17 @@ async fn discarding_side_cancels_verification_and_ignores_late_proof() -> Result
     let side_thread_id = ThreadId::new();
     let request = user_verification_server_request(side_thread_id, /*request_id*/ 19);
     app.active_thread_id = Some(primary_thread_id);
-    app.side_threads
+    app.threads
+        .side_threads
         .insert(side_thread_id, SideThreadState::new(primary_thread_id));
-    app.thread_event_channels
+    app.threads
+        .thread_event_channels
         .insert(side_thread_id, ThreadEventChannel::new(/*capacity*/ 4));
-    app.pending_app_server_requests
+    app.threads
+        .pending_app_server_requests
         .note_server_request(&request);
     let attempt = app
+        .threads
         .pending_app_server_requests
         .user_verification
         .begin(&side_thread_id.to_string(), "deployments", request.id())
@@ -188,7 +194,8 @@ async fn discarding_side_cancels_verification_and_ignores_late_proof() -> Result
         .await;
     assert!(attempt.cancelled.is_cancelled());
     assert!(
-        !app.pending_app_server_requests
+        !app.threads
+            .pending_app_server_requests
             .contains_server_request(&request)
     );
 

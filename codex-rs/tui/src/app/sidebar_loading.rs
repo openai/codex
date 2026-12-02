@@ -200,6 +200,7 @@ impl App {
             .and_then(|pane| pane.closing_chats.get(&child))
             .is_some_and(|task| !task.is_finished())
             || self
+                .threads
                 .side_threads
                 .get(&child)
                 .is_some_and(|side| side.close_request.is_some())
@@ -211,6 +212,7 @@ impl App {
             return Ok(());
         }
         if self
+            .threads
             .side_threads
             .get(&child)
             .is_some_and(|side| side.storage == SideChatStorage::Temporary)
@@ -233,13 +235,13 @@ impl App {
                 storage: SideChatStorage::Attached,
                 ..side::SideThreadState::new(target.parent)
             };
-            self.abandoned_side_threads.remove(&child);
-            if let Some(channel) = self.thread_event_channels.get(&child)
+            self.threads.abandoned_side_threads.remove(&child);
+            if let Some(channel) = self.threads.thread_event_channels.get(&child)
                 && channel.backend_id.is_none_or(|id| id == target.backend_id)
                 && (channel.archived || !self.should_attach_live_thread_for_selection(child))
                 && channel.store.lock().await.session.is_some()
             {
-                self.side_threads.entry(child).or_insert(side);
+                self.threads.side_threads.entry(child).or_insert(side);
                 return self.select_agent_thread(tui, server, child).await;
             }
             let request = Uuid::new_v4();
@@ -305,7 +307,10 @@ impl App {
         };
         let current = wants
             && !flight.retired
-            && incoming.owns_channel(self.thread_event_channels.get(&child), target.backend_id);
+            && incoming.owns_channel(
+                self.threads.thread_event_channels.get(&child),
+                target.backend_id,
+            );
         if current
             && incoming.received.close == CloseState::Reported
             && matches!(
@@ -357,7 +362,7 @@ impl App {
         let release = incoming
             .discard(self, target, prepared.metadata.subscribed)
             .await;
-        if let Some(pane) = self.sidebars.get_mut(&Some(target.parent))
+        if let Some(pane) = self.threads.sidebars.get_mut(&Some(target.parent))
             && let Some(opening) = pane.opening.take_if(|opening| {
                 opening.target == target && matches!(opening.state, OpenState::Loading(_))
             })

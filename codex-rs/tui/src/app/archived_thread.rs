@@ -9,7 +9,7 @@ pub(super) fn update_archived_thread(
     thread_id: ThreadId,
     notification: &ServerNotification,
 ) {
-    let Some(channel) = app.thread_event_channels.get_mut(&thread_id) else {
+    let Some(channel) = app.threads.thread_event_channels.get_mut(&thread_id) else {
         return;
     };
     match notification {
@@ -39,7 +39,7 @@ pub(super) async fn resume_displayed_thread(
     thread_id: ThreadId,
 ) {
     if app.primary_thread_id != Some(thread_id) {
-        if let Some(channel) = app.thread_event_channels.get_mut(&thread_id) {
+        if let Some(channel) = app.threads.thread_event_channels.get_mut(&thread_id) {
             channel.archived = false;
         }
         if let Err(error) = app.select_agent_thread(tui, app_server, thread_id).await {
@@ -65,14 +65,14 @@ pub(super) async fn resume_displayed_thread(
     // Keep the archive flag if resume could not replace the archived view.
     if app.current_displayed_thread_id() == Some(thread_id)
         && !app.chat_widget.is_archived_view()
-        && let Some(channel) = app.thread_event_channels.get_mut(&thread_id)
+        && let Some(channel) = app.threads.thread_event_channels.get_mut(&thread_id)
     {
         channel.archived = false;
     }
 }
 
 pub(super) fn show_cached_read_only_thread(app: &mut App, thread_id: ThreadId) {
-    let Some(channel) = app.thread_event_channels.get(&thread_id) else {
+    let Some(channel) = app.threads.thread_event_channels.get(&thread_id) else {
         return;
     };
     let reason = if channel.archived {

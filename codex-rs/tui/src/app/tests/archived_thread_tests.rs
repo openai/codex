@@ -37,7 +37,9 @@ async fn archived_thread_notice_blocks_input_and_unarchives_with_draft() -> Resu
             Vec::new(),
         );
         channel.store.lock().await.input_state = Some(background_input.clone());
-        app.thread_event_channels.insert(background_id, channel);
+        app.threads
+            .thread_event_channels
+            .insert(background_id, channel);
         app.chat_widget.apply_external_edit("Retained draft".into());
         while events.try_recv().is_ok() {}
         app_server.thread_archive(thread_id).await?;
@@ -92,7 +94,7 @@ async fn archived_thread_notice_blocks_input_and_unarchives_with_draft() -> Resu
                 KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE),
             ))
             .await;
-            assert!(app.thread_event_channels[&thread_id].archived);
+            assert!(app.threads.thread_event_channels[&thread_id].archived);
             assert!(app.chat_widget.is_archived_view());
             drop(lock);
         }
@@ -265,8 +267,8 @@ async fn unarchived_child_writer_conflict_preserves_retry_notice_and_draft() -> 
     assert_eq!(
         (
             app.current_displayed_thread_id(),
-            app.thread_event_channels[&child].archived,
-            app.thread_event_channels[&child].attachment(),
+            app.threads.thread_event_channels[&child].archived,
+            app.threads.thread_event_channels[&child].attachment(),
             app.chat_widget.is_external_writer_view(),
             app.chat_widget.composer_text_with_pending(),
         ),

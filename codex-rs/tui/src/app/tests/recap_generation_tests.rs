@@ -285,7 +285,7 @@ async fn manual_recap_works_when_auto_recap_disabled() -> Result<()> {
     app.handle_event(&mut tui, &mut app_server, started_event)
         .await?;
 
-    assert_eq!(app.temporary_structured_requests.len(), 1);
+    assert_eq!(app.threads.temporary_structured_requests.len(), 1);
     assert!(
         app.handle_generated_recap(
             request,
@@ -432,7 +432,7 @@ async fn auto_recap_opt_out_blocks_requests_and_cleans_up_pending_start() -> Res
         recorded_params(&requests, "turn/start"),
         Vec::<Value>::new()
     );
-    assert!(app.temporary_structured_requests.is_empty());
+    assert!(app.threads.temporary_structured_requests.is_empty());
     app_server.shutdown().await?;
     proxy.await??;
     insta::assert_snapshot!(
@@ -510,7 +510,8 @@ async fn temporary_recap_threads_disable_memories_and_remote_mcp_servers() -> Re
     .await?;
     let thread_id = ThreadId::from_string(&response.thread.id)?;
     let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    app.temporary_structured_requests
+    app.threads
+        .temporary_structured_requests
         .insert(thread_id, (TemporaryThreadKind::Recap, sender));
     // Even if a hidden thread reaches visible routing, it must not prompt.
     app.primary_thread_id = Some(thread_id);
@@ -525,7 +526,8 @@ async fn temporary_recap_threads_disable_memories_and_remote_mcp_servers() -> Re
         )
         .await;
         assert!(
-            !app.pending_app_server_requests
+            !app.threads
+                .pending_app_server_requests
                 .contains_server_request(&request)
         );
     }
@@ -534,7 +536,8 @@ async fn temporary_recap_threads_disable_memories_and_remote_mcp_servers() -> Re
     // Its request stays unanswered and never enters the visible chat.
     let title_id = ThreadId::new();
     let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    app.temporary_structured_requests
+    app.threads
+        .temporary_structured_requests
         .insert(title_id, (TemporaryThreadKind::Title, sender));
     let question = request_user_input_request(title_id, "title-turn", "question");
     app.handle_app_server_event(
@@ -543,7 +546,8 @@ async fn temporary_recap_threads_disable_memories_and_remote_mcp_servers() -> Re
     )
     .await;
     assert!(
-        !app.pending_app_server_requests
+        !app.threads
+            .pending_app_server_requests
             .contains_server_request(&question)
     );
 

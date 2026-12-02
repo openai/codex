@@ -234,7 +234,8 @@ async fn run_verification_rpc_scenario(scenario: RpcScenario) -> color_eyre::Res
         request.clone(),
         &session.request_handle(),
     );
-    app.pending_app_server_requests
+    app.threads
+        .pending_app_server_requests
         .note_buffered_request(&buffered);
     let approval = if shows_prompt {
         event_rx.recv().await.expect("approval event")
@@ -335,7 +336,7 @@ async fn run_verification_rpc_scenario(scenario: RpcScenario) -> color_eyre::Res
     ) {
         // A failure for the background request must not enter the foreground transcript.
         assert!(event_rx.try_recv().is_err());
-        let snapshot = app.thread_event_channels[&thread_id]
+        let snapshot = app.threads.thread_event_channels[&thread_id]
             .store
             .lock()
             .await

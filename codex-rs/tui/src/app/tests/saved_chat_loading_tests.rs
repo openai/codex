@@ -8,7 +8,8 @@ async fn docked_replay_finishes_while_skills_refresh_is_pending() -> Result<()> 
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     let parent = ThreadId::new();
     let side = ThreadId::new();
-    app.side_threads
+    app.threads
+        .side_threads
         .insert(side, side::SideThreadState::new(parent));
     enable_side_retention(&mut app)?;
     let _ = app.config.features.disable(Feature::Plugins);

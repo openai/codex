@@ -187,7 +187,7 @@ async fn misalignment_continuation_requires_current_review_and_submits_once() ->
             app.continue_misalignment(&mut server, Arc::clone(&review))
                 .await;
             assert!(recorded_params(&requests, "turn/start").is_empty());
-            app.thread_event_channels.remove(&thread_id);
+            app.threads.thread_event_channels.remove(&thread_id);
         }
 
         if reject {

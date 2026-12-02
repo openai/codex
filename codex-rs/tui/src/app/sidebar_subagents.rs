@@ -114,7 +114,7 @@ impl App {
         {
             return false;
         }
-        if self.agent_navigation.is_parent_owned(agent)
+        if self.threads.agent_navigation.is_parent_owned(agent)
             && self
                 .transcript_view
                 .navigate_pager(*key, &self.transcript_cells, &self.keymap.pager)
@@ -131,7 +131,7 @@ impl App {
             self.chat_widget.add_error_message(error.to_string());
         }
         if self.current_displayed_thread_id() == Some(root) {
-            self.side_companions.remove(&agent);
+            self.threads.side_companions.remove(&agent);
             let pane = self.sidebar_mut();
             if let Some(index) = pane.chat_tabs().agent_index(agent) {
                 pane.choice = index;
@@ -146,7 +146,7 @@ impl App {
 
     pub(super) fn docked_agent(&self) -> Option<(ThreadId, ThreadId)> {
         let parent = self.primary_thread_id?;
-        let pane = self.sidebars.get(&Some(parent))?;
+        let pane = self.threads.sidebars.get(&Some(parent))?;
         (pane.visible_content() == Some(SidebarContent::Subagents))
             .then_some((parent, pane.agents.detail?))
     }
@@ -166,13 +166,13 @@ impl App {
         {
             return Ok(());
         }
-        let pane = self.sidebars.entry(Some(parent)).or_default();
+        let pane = self.threads.sidebars.entry(Some(parent)).or_default();
         let previous_content = pane.visible_content();
         let previous_agent = pane.agents.detail.replace(agent);
         pane.show(SidebarContent::Subagents, PaneFocus::Sidebar);
         let result = Box::pin(self.select_agent_thread(tui, server, agent)).await;
         if self.current_displayed_thread_id() != Some(agent) {
-            let pane = self.sidebars.entry(Some(parent)).or_default();
+            let pane = self.threads.sidebars.entry(Some(parent)).or_default();
             if previous_agent.is_none() {
                 pane.close_agents();
             }
@@ -182,7 +182,7 @@ impl App {
                 PaneFocus::Sidebar,
             );
         } else if let Some(previous) = previous_agent.filter(|previous| *previous != agent) {
-            self.side_companions.remove(&previous);
+            self.threads.side_companions.remove(&previous);
         }
         tui.frame_requester().schedule_frame();
         result
@@ -210,7 +210,8 @@ impl App {
     }
 
     pub(super) fn is_confirmed_sidebar_agent(&self, root: ThreadId, agent: ThreadId) -> bool {
-        self.sidebars
+        self.threads
+            .sidebars
             .get(&Some(root))
             .is_some_and(|pane| pane.agents.confirmed_members.contains(&agent))
     }
@@ -222,7 +223,8 @@ impl App {
         if (parent == root || self.is_confirmed_sidebar_agent(root, parent))
             && self.register_sidebar_agent(parent, agent)
         {
-            self.sidebars
+            self.threads
+                .sidebars
                 .entry(Some(root))
                 .or_default()
                 .agents
@@ -235,7 +237,7 @@ impl App {
 
     pub(super) fn is_sidebar_agent(&self, id: ThreadId) -> bool {
         self.primary_thread_id
-            .and_then(|root| self.sidebars.get(&Some(root)))
+            .and_then(|root| self.threads.sidebars.get(&Some(root)))
             .is_some_and(|pane| pane.agents.members.contains(&id))
     }
     pub(in crate::app) fn restore_sidebar_agent_outcomes(
@@ -257,7 +259,7 @@ impl App {
         for (id, state) in restored {
             if state.done()
                 && self.register_sidebar_agent(root, id)
-                && let Some(tabs) = self.sidebars.get_mut(&Some(root))
+                && let Some(tabs) = self.threads.sidebars.get_mut(&Some(root))
                 && tabs.agents.states.get(&id).is_none_or(|previous| {
                     matches!(source, OutcomeReplay::Reconnect) && previous.active()
                 })
@@ -276,7 +278,7 @@ impl App {
         child: ThreadId,
         status: &ThreadStatus,
     ) {
-        let Some(pane) = self.sidebars.get_mut(&Some(root)) else {
+        let Some(pane) = self.threads.sidebars.get_mut(&Some(root)) else {
             return;
         };
         match status {
@@ -313,7 +315,7 @@ impl App {
         if !self.local_settings.workspace_enabled(&self.config) || root == child {
             return false;
         }
-        let parents = &mut self.sidebars;
+        let parents = &mut self.threads.sidebars;
         if parent != root
             && !parents
                 .get(&Some(root))
@@ -331,7 +333,7 @@ impl App {
     fn discover_observed_sidebar_agent(&mut self, child: ThreadId) {
         if let Some(root) = self.primary_thread_id
             && !self.is_confirmed_sidebar_agent(root, child)
-            && !self.agent_navigation.queue_picker_refresh(root)
+            && !self.threads.agent_navigation.queue_picker_refresh(root)
         {
             self.app_event_tx
                 .send(AppEvent::DiscoverSidebarAgents(root));
@@ -355,16 +357,16 @@ impl App {
                         e.thread.agent_role.clone(),
                         /*is_closed*/ false,
                     );
-                    self.agent_navigation.set_agent_path(
+                    self.threads.agent_navigation.set_agent_path(
                         child,
                         crate::app_server_session::source_agent_path(&e.thread.source),
                     );
-                    self.agent_navigation.set_running(
+                    self.threads.agent_navigation.set_running(
                         child,
                         matches!(e.thread.status, ThreadStatus::Active { .. }),
                     );
                     if crate::app_server_session::thread_blocks_direct_input(&e.thread) {
-                        self.agent_navigation.mark_parent_owned(child);
+                        self.threads.agent_navigation.mark_parent_owned(child);
                     }
                 }
             }
@@ -376,7 +378,7 @@ impl App {
                     if running {
                         self.discover_observed_sidebar_agent(id);
                     }
-                    self.agent_navigation.set_running(id, running);
+                    self.threads.agent_navigation.set_running(id, running);
                     self.chat_widget.request_redraw();
                 }
             }
@@ -392,7 +394,9 @@ impl App {
                 if let Some(activity) = sub_agent_activity_display(item) {
                     if self.register_sidebar_agent(parent, activity.thread_id) {
                         self.discover_observed_sidebar_agent(activity.thread_id);
-                        self.agent_navigation.record_sub_agent_activity(activity);
+                        self.threads
+                            .agent_navigation
+                            .record_sub_agent_activity(activity);
                         self.chat_widget.request_redraw();
                     }
                 } else if let ThreadItemPayload::CollabAgentToolCall {
@@ -414,7 +418,7 @@ impl App {
                             && self.register_sidebar_agent(parent, child)
                         {
                             self.discover_observed_sidebar_agent(child);
-                            if self.agent_navigation.get(&child).is_none() {
+                            if self.threads.agent_navigation.get(&child).is_none() {
                                 self.upsert_agent_picker_thread(
                                     child, /*agent_nickname*/ None, /*agent_role*/ None,
                                     /*is_closed*/ false,
@@ -428,7 +432,7 @@ impl App {
                                 state.status,
                                 CollabAgentStatus::PendingInit | CollabAgentStatus::Running
                             );
-                            self.agent_navigation.set_running(child, running);
+                            self.threads.agent_navigation.set_running(child, running);
                             self.chat_widget.request_redraw();
                         }
                     }
@@ -437,7 +441,7 @@ impl App {
             _ => {}
         }
         let mut changed = false;
-        for tabs in self.sidebars.values_mut() {
+        for tabs in self.threads.sidebars.values_mut() {
             changed |= status::observe(event, &mut tabs.agents);
         }
         if changed {

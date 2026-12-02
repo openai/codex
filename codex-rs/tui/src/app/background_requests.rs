@@ -97,6 +97,7 @@ impl App {
         thread_id.filter(|thread_id| {
             self.active_thread_id == Some(*thread_id)
                 && self
+                    .threads
                     .agent_navigation
                     .get(thread_id)
                     .is_none_or(|entry| !entry.is_closed)
@@ -1606,7 +1607,7 @@ mod tests {
         let mut app = make_test_app().await;
         let thread_id = ThreadId::new();
         app.active_thread_id = Some(thread_id);
-        app.agent_navigation.upsert(
+        app.threads.agent_navigation.upsert(
             thread_id, /*agent_nickname*/ None, /*agent_role*/ None,
             /*is_closed*/ false,
         );
@@ -1616,7 +1617,7 @@ mod tests {
             Some(thread_id)
         );
 
-        app.agent_navigation.mark_closed(thread_id);
+        app.threads.agent_navigation.mark_closed(thread_id);
 
         assert_eq!(app.mcp_inventory_request_thread_id(Some(thread_id)), None);
     }

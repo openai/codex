@@ -81,7 +81,7 @@ impl App {
                 .conversation_frame
                 .side_pane()
                 .map(|panes| panes.passive_thread);
-            for (id, companion) in &mut self.side_companions {
+            for (id, companion) in &mut self.threads.side_companions {
                 let visible = current && passive == Some(*id);
                 if companion
                     .view
@@ -93,7 +93,7 @@ impl App {
             }
             let parent = self.sidebar_parent();
             let panel_visible = current && self.conversation_frame.panel_area().is_some();
-            for (owner, pane) in &mut self.sidebars {
+            for (owner, pane) in &mut self.threads.sidebars {
                 pane.finish_document_copy(completion, panel_visible && parent == *owner);
             }
             let follow =
@@ -119,10 +119,10 @@ impl App {
         }
         if !current || reset {
             self.transcript_view.cancel_primary();
-            for companion in self.side_companions.values_mut() {
+            for companion in self.threads.side_companions.values_mut() {
                 companion.view.cancel_primary();
             }
-            for pane in self.sidebars.values_mut() {
+            for pane in self.threads.sidebars.values_mut() {
                 pane.cancel_hidden_document_primary(/*visible*/ false);
             }
             self.chat_widget

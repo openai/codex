@@ -300,7 +300,7 @@ impl App {
         {
             return;
         }
-        let Some(channel) = self.thread_event_channels.get(&parent) else {
+        let Some(channel) = self.threads.thread_event_channels.get(&parent) else {
             return;
         };
         let mut entries = Vec::new();
@@ -397,7 +397,7 @@ impl App {
                 };
                 resolve(cwd.as_ref(), file)
             });
-        let pane = self.sidebars.entry(Some(parent)).or_default();
+        let pane = self.threads.sidebars.entry(Some(parent)).or_default();
         pane.file_preview_unavailable = file_preview_unavailable;
         if pane.files.as_ref().is_some_and(|files| files.cwd != cwd) {
             pane.clear_files();
@@ -440,6 +440,7 @@ impl App {
             return;
         }
         let Some(files) = self
+            .threads
             .sidebars
             .get_mut(&Some(parent))
             .and_then(|pane| pane.files.as_mut())
@@ -485,7 +486,7 @@ impl App {
                 item.item.payload,
                 ThreadItemPayload::FileChange { .. } | ThreadItemPayload::ImageGeneration(_)
             )
-            && let Some(pane) = self.sidebars.get_mut(&Some(thread))
+            && let Some(pane) = self.threads.sidebars.get_mut(&Some(thread))
             && let Some(files) = pane.files.as_ref()
         {
             let mut entries = Vec::new();

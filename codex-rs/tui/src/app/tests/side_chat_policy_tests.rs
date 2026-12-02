@@ -126,8 +126,10 @@ async fn temporary_side_archive_warns_about_queued_input_and_keeps_chat_on_failu
         test_thread_session(child, app.config.cwd.to_path_buf()),
         Vec::new(),
     );
-    app.thread_event_channels.insert(child, channel);
-    app.side_threads.insert(child, SideThreadState::new(parent));
+    app.threads.thread_event_channels.insert(child, channel);
+    app.threads
+        .side_threads
+        .insert(child, SideThreadState::new(parent));
     let mut tui = crate::tui::test_support::make_test_tui()?;
     app.select_agent_thread(&mut tui, &mut server, child)
         .await?;
@@ -182,10 +184,10 @@ async fn temporary_side_archive_warns_about_queued_input_and_keeps_chat_on_failu
         }
     }
     assert_eq!(app.current_displayed_thread_id(), Some(parent));
-    assert!(app.side_threads[&child].close_request.is_none());
-    assert!(!app.abandoned_side_threads.contains(&child));
+    assert!(app.threads.side_threads[&child].close_request.is_none());
+    assert!(!app.threads.abandoned_side_threads.contains(&child));
     assert!(
-        app.thread_event_channels[&child]
+        app.threads.thread_event_channels[&child]
             .store
             .lock()
             .await
@@ -255,7 +257,7 @@ async fn saved_side_chat_title_uses_only_its_first_direct_input() -> Result<()> 
 
         time::timeout(Duration::from_secs(15), async {
             let mut child_finished = false;
-            while !child_finished || !app.pending_thread_titles.is_empty() {
+            while !child_finished || !app.threads.pending_thread_titles.is_empty() {
                 tokio::select! {
                     Some(event) = events.recv() => {
                         boxed_future!(app.handle_event(&mut tui, &mut server, event)).await?;
@@ -362,7 +364,7 @@ async fn reopening_a_saved_side_chat_restores_search_only_on_cold_resume() -> Re
     ))
     .await?;
     app.primary_thread_id = Some(parent);
-    app.side_threads.insert(
+    app.threads.side_threads.insert(
         child,
         SideThreadState {
             storage: SideChatStorage::Attached,

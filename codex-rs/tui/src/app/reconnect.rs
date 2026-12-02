@@ -199,6 +199,7 @@ impl App {
     pub(super) fn thread_unavailable(&self, id: ThreadId) -> bool {
         !matches!(self.app_server_target, AppServerTarget::Embedded)
             && self
+                .threads
                 .thread_event_channels
                 .get(&id)
                 .is_some_and(|channel| channel.attachment() != ThreadEventAttachment::Live)
@@ -291,10 +292,10 @@ impl App {
                 self.retire_background_voice();
             }
             self.saved_openings.abandon();
-            for pane in self.sidebars.values_mut() {
+            for pane in self.threads.sidebars.values_mut() {
                 pane.invalidate_discovery(self.app_server_backend_id);
             }
-            if let Some(pane) = self.sidebars.get_mut(&self.sidebar_parent()) {
+            if let Some(pane) = self.threads.sidebars.get_mut(&self.sidebar_parent()) {
                 pane.opening = None;
             }
             self.reconnect.offline = true;
@@ -302,7 +303,7 @@ impl App {
             self.chat_widget.refresh_config_panel(/*notice*/ None);
             self.account_email_request_id = None;
             // Cached blank sessions are usable only while this connection owns a subscription.
-            self.agents_overview.blank_sessions.retain(|id, _| {
+            self.threads.overview.blank_sessions.retain(|id, _| {
                 self.backend_registry
                     .owner(*id)
                     .zip(self.app_server_backend_id)
@@ -328,14 +329,20 @@ impl App {
                 let registry = &self.backend_registry;
                 let other_backend =
                     |id: &ThreadId| registry.owner(*id).is_some_and(|owner| owner != backend_id);
-                self.agents_overview
+                self.threads
+                    .overview
                     .refresh_notifications
                     .retain(|id, _| other_backend(id));
-                self.agents_overview.usage.retain(|id, _| other_backend(id));
-                self.agents_overview
+                self.threads
+                    .overview
+                    .usage
+                    .retain(|id, _| other_backend(id));
+                self.threads
+                    .overview
                     .activity
                     .retain(|id, _| other_backend(id));
-                self.agents_overview
+                self.threads
+                    .overview
                     .last_messages
                     .retain(|id, _| other_backend(id));
             } else {
@@ -347,10 +354,10 @@ impl App {
                 self.agents_overview.active_refresh_recent = false;
                 self.agents_overview.active_refresh_thread_ids.clear();
                 self.agents_overview.pending_refresh_backends.clear();
-                self.agents_overview.refresh_notifications.clear();
-                self.agents_overview.usage.clear();
-                self.agents_overview.activity.clear();
-                self.agents_overview.last_messages.clear();
+                self.threads.overview.refresh_notifications.clear();
+                self.threads.overview.usage.clear();
+                self.threads.overview.activity.clear();
+                self.threads.overview.last_messages.clear();
             }
             self.agents_overview.pending_pin_change = None;
             self.agents_overview.pending_usage = None;
@@ -468,7 +475,7 @@ impl App {
         *app_event_rx = rx;
         self.pending_thread_switch_resets = 0;
         self.backtrack.revert_queued = false;
-        for (parent, pane) in &mut self.sidebars {
+        for (parent, pane) in &mut self.threads.sidebars {
             pane.focus_document_request = None;
             pane.agents.pending_link = None;
             if let Some(tab) = pane.diff_tab() {
@@ -502,7 +509,7 @@ impl App {
                 self.pending_managed_worktree_creation = false;
             }
         }
-        self.agent_navigation.picker_refresh = None;
+        self.threads.agent_navigation.picker_refresh = None;
         self.last_subagent_backfill_attempt = None;
         self.rate_limit_refresh_state.invalidate_recovery();
         session.worktree_source_config_builder = app_server.worktree_source_config_builder.clone();
@@ -541,20 +548,26 @@ impl App {
         }
         let reconnecting = app_server.backend_id();
         let registry = &self.backend_registry;
-        self.pending_app_server_requests.retain_threads(|id| {
-            ThreadId::from_string(id)
-                .ok()
-                .and_then(|id| registry.owner(id))
-                .is_some_and(|owner| owner != reconnecting)
-        });
+        self.threads
+            .pending_app_server_requests
+            .retain_threads(|id| {
+                ThreadId::from_string(id)
+                    .ok()
+                    .and_then(|id| registry.owner(id))
+                    .is_some_and(|owner| owner != reconnecting)
+            });
         // The displayed task was resumed above. Keep offscreen selections pending until those
         // tasks can be resumed from the server too; their old confirmations cannot arrive.
         let pending_displayed_profile = displayed.and_then(|id| {
-            self.pending_server_profiles.remove(&id).or_else(|| {
-                self.agents_overview
-                    .requested_permission_profiles
-                    .remove(&id)
-            })
+            self.threads
+                .pending_server_profiles
+                .remove(&id)
+                .or_else(|| {
+                    self.threads
+                        .overview
+                        .requested_permission_profiles
+                        .remove(&id)
+                })
         });
         if let Some(selection) = &pending_displayed_profile {
             self.runtime_approval_policy_override = None;
@@ -566,12 +579,15 @@ impl App {
         self.pending_primary_events.clear();
         self.pending_plugin_enabled_writes.clear();
         self.pending_hook_enabled_writes.clear();
-        self.temporary_structured_requests.retain(|thread, _| {
-            registry
-                .owner(*thread)
-                .is_some_and(|owner| owner != reconnecting)
-        });
-        self.pending_thread_titles
+        self.threads
+            .temporary_structured_requests
+            .retain(|thread, _| {
+                registry
+                    .owner(*thread)
+                    .is_some_and(|owner| owner != reconnecting)
+            });
+        self.threads
+            .pending_thread_titles
             .retain(|(thread, _), cancellation| {
                 if registry
                     .owner(*thread)
@@ -583,7 +599,8 @@ impl App {
                     false
                 }
             });
-        self.agents_overview
+        self.threads
+            .overview
             .dispatched_requests
             .retain(|thread, _| {
                 registry
@@ -601,7 +618,7 @@ impl App {
         );
         // Move cached UI state into fresh channels. Old producers retain the old sender/store,
         // so their late requests cannot leak into recovery. Background threads attach on selection.
-        for (&thread_id, channel) in &mut self.thread_event_channels {
+        for (&thread_id, channel) in &mut self.threads.thread_event_channels {
             if registry
                 .owner(thread_id)
                 .is_some_and(|owner| owner != reconnecting)
@@ -646,7 +663,7 @@ impl App {
         if let Some(mut started) = thread {
             let id = started.session.thread_id;
             if pending_displayed_profile.is_none()
-                && let Some(channel) = self.thread_event_channels.get(&id)
+                && let Some(channel) = self.threads.thread_event_channels.get(&id)
                 && let Some(cached) = channel.store.lock().await.session.as_ref()
             {
                 self.restore_runtime_permissions(&mut started.session, cached);
@@ -657,9 +674,9 @@ impl App {
                 .iter()
                 .any(|turn| turn.status == TurnStatus::InProgress)
             {
-                self.agent_navigation.mark_running(id);
+                self.threads.agent_navigation.mark_running(id);
             } else {
-                self.agent_navigation.mark_stopped(id);
+                self.threads.agent_navigation.mark_stopped(id);
             }
             if self.primary_thread_id == Some(id) {
                 self.restore_sidebar_agent_outcomes(
@@ -670,7 +687,7 @@ impl App {
                 self.primary_session_configured = Some(started.session.clone());
             }
             if started.blocks_direct_input {
-                self.agent_navigation.mark_parent_owned(id);
+                self.threads.agent_navigation.mark_parent_owned(id);
             }
             let mut channel = ThreadEventChannel::new(THREAD_EVENT_CHANNEL_CAPACITY);
             channel.backend_id = Some(app_server.backend_id());
@@ -679,7 +696,7 @@ impl App {
                 store.set_session(started.session, started.turns);
                 store.input_state = input.clone();
             }
-            self.thread_event_channels.insert(id, channel);
+            self.threads.thread_event_channels.insert(id, channel);
         }
         if let Some(id) = displayed
             && let Some(snapshot) = self.activate_thread_for_replay(id).await
@@ -701,7 +718,7 @@ impl App {
             }
             self.config = self.chat_widget.config_ref().clone();
             if self.thread_unavailable(id) && !self.chat_widget.is_read_only_view() {
-                self.agent_navigation.mark_stopped(id);
+                self.threads.agent_navigation.mark_stopped(id);
                 self.chat_widget.pause_unavailable_thread();
                 self.chat_widget.add_info_message("This conversation is unavailable. Its cached transcript and draft remain here; input is paused. Open the agent picker or return to the parent to continue.".into(), /*hint*/ None);
             } else {
@@ -728,7 +745,8 @@ impl App {
             self.repaint_agents_overview();
         } else if self.reconnect.presentation == ReconnectPresentation::Overview {
             let threads = self
-                .agents_overview
+                .threads
+                .overview
                 .threads
                 .values()
                 .flatten()

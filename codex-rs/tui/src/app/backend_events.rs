@@ -35,6 +35,7 @@ impl App {
             };
             if let Some(ServerNotification::ServerRequestResolved(resolved)) = notification
                 && let Some(task) = self
+                    .threads
                     .dynamic_tool_tasks
                     .remove(&(event.backend_id, resolved.request_id.clone()))
                 && let Some(job) = task.task
@@ -66,14 +67,18 @@ impl App {
                 if self.backend_registry.owner(thread_id) == Some(event.backend_id)
                     && let ServerNotification::ServerRequestResolved(resolved) = notification
                 {
-                    if let Some(requests) =
-                        self.agents_overview.dispatched_requests.get_mut(&thread_id)
+                    if let Some(requests) = self
+                        .threads
+                        .overview
+                        .dispatched_requests
+                        .get_mut(&thread_id)
                     {
                         requests.retain(|request| request.request.id() != &resolved.request_id);
                     }
-                    self.pending_app_server_requests
+                    self.threads
+                        .pending_app_server_requests
                         .resolve_notification(&resolved.thread_id, &resolved.request_id);
-                    if let Some(channel) = self.thread_event_channels.get(&thread_id) {
+                    if let Some(channel) = self.threads.thread_event_channels.get(&thread_id) {
                         channel
                             .store
                             .lock()
@@ -83,7 +88,8 @@ impl App {
                     self.repaint_agents_overview();
                 }
                 if self.backend_registry.owner(thread_id) == Some(event.backend_id)
-                    && let Some((_, sender)) = self.temporary_structured_requests.get(&thread_id)
+                    && let Some((_, sender)) =
+                        self.threads.temporary_structured_requests.get(&thread_id)
                     && matches!(
                         notification,
                         ServerNotification::ItemCompleted(_) | ServerNotification::TurnCompleted(_)
@@ -153,7 +159,7 @@ impl App {
         {
             self.track_agents_overview_notification(notification);
             self.repaint_agents_overview();
-            if status_changed && matches!(self.agents_overview.threads.get(&id), Some(Some(_))) {
+            if status_changed && matches!(self.threads.overview.threads.get(&id), Some(Some(_))) {
                 return;
             }
         }

@@ -75,7 +75,7 @@ impl App {
         // The widget can already belong to the destination while the transcript still replays.
         let parked = self.chat_widget.thread_id() != Some(thread_id);
         if self.awaiting_side_replay(tui)
-            || (parked && !self.side_companions.contains_key(&thread_id))
+            || (parked && !self.threads.side_companions.contains_key(&thread_id))
             || (!parked && tui.is_owned_screen() && !self.scrollback_has_older_history)
         {
             app_server.cancel_older_history_page(thread_id, cursor);
@@ -83,6 +83,7 @@ impl App {
         }
         let page = result.map_err(|err| color_eyre::eyre::eyre!(err))?;
         let Some(store) = self
+            .threads
             .thread_event_channels
             .get(&thread_id)
             .map(|channel| Arc::clone(&channel.store))
@@ -123,6 +124,7 @@ impl App {
             })
             .filter(|_| self.local_settings.transcript_mode.is_owned());
         let existing = self
+            .threads
             .side_companions
             .get(&thread_id)
             .filter(|_| parked)
@@ -144,7 +146,12 @@ impl App {
                 self.prepare_collab_history(app_server, cell);
             }
         }
-        if let Some(pane) = self.side_companions.get_mut(&thread_id).filter(|_| parked) {
+        if let Some(pane) = self
+            .threads
+            .side_companions
+            .get_mut(&thread_id)
+            .filter(|_| parked)
+        {
             let images = split_insertion.and_then(|index| {
                 if split_images.is_empty() {
                     return None;
@@ -239,7 +246,7 @@ impl App {
             .map(|((hidden, _), cell)| (hidden, cell))
             .collect();
         if self.chat_widget.thread_id() != Some(thread_id)
-            && let Some(pane) = self.side_companions.get_mut(&thread_id)
+            && let Some(pane) = self.threads.side_companions.get_mut(&thread_id)
         {
             for index in hidden_transcript_indices(&pane.cells, persisted_user_cells) {
                 pane.splice_older_cells(index..index + 1, Vec::new());
@@ -379,7 +386,8 @@ impl App {
             {
                 cells[start..].sort_by_key(|cell| generated_image(cell.as_ref()).is_some());
             }
-            if turn.status == TurnStatus::Interrupted && !self.side_threads.contains_key(&thread_id)
+            if turn.status == TurnStatus::Interrupted
+                && !self.threads.side_threads.contains_key(&thread_id)
             {
                 cells.push(Arc::new(history_cell::InterruptionNotice(Some(
                     turn.id.clone(),
@@ -387,7 +395,7 @@ impl App {
             }
             if turn.status == TurnStatus::Completed
                 && let Some(completion) = if let Some(pane) =
-                    self.side_companions.get_mut(&thread_id)
+                    self.threads.side_companions.get_mut(&thread_id)
                     && self.chat_widget.thread_id() != Some(thread_id)
                 {
                     history_cell::FinalMessageSeparator::from_turn_once(

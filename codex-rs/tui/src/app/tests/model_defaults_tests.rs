@@ -765,7 +765,8 @@ async fn changing_cloud_environment_carries_staged_settings_to_first_turn() -> R
     );
     app.app_server_target = crate::AppServerTarget::Cloud;
     app.bind_backend_workspace(&cloud, app.config.cwd.to_path_buf());
-    app.agents_overview
+    app.threads
+        .overview
         .blank_sessions
         .insert(source, blank.clone());
     app.enqueue_primary_thread_session(blank.session, blank.turns)
@@ -847,7 +848,7 @@ async fn changing_cloud_environment_carries_staged_settings_to_first_turn() -> R
         .expect("switch environment");
     let destination = app.chat_widget.thread_id().expect("new Cloud draft");
     assert_ne!(source, destination);
-    assert!(!app.agents_overview.removed_threads.contains(&source));
+    assert!(!app.threads.overview.removed_threads.contains(&source));
     assert_eq!(
         app.chat_widget.composer_text_with_pending(),
         "keep this draft"
@@ -1019,7 +1020,8 @@ async fn cloud_environment_preference_falls_back_when_catalog_is_unavailable() -
         assert_eq!(started_rx.try_recv()?, None);
         let thread_id = app.current_displayed_thread_id().expect("new Cloud draft");
         assert!(
-            !app.agents_overview
+            !app.threads
+                .overview
                 .draft_cloud_environments
                 .contains_key(&thread_id)
         );
@@ -1038,7 +1040,7 @@ async fn cloud_environment_preference_falls_back_when_catalog_is_unavailable() -
     assert_eq!(started_rx.try_recv()?, Some("asenvcfg_cli".into()));
     let draft = app.current_displayed_thread_id().expect("CLI Cloud draft");
     assert_eq!(
-        app.agents_overview.draft_cloud_environments[&draft].1.name,
+        app.threads.overview.draft_cloud_environments[&draft].1.name,
         "asenvcfg_cli"
     );
     app.backend_preference_context.cli_cloud_environment = None;
@@ -1076,7 +1078,8 @@ async fn cloud_environment_preference_falls_back_when_catalog_is_unavailable() -
         .current_displayed_thread_id()
         .expect("new Default draft");
     assert!(
-        !app.agents_overview
+        !app.threads
+            .overview
             .draft_cloud_environments
             .contains_key(&thread_id)
     );
@@ -1138,7 +1141,10 @@ async fn cloud_environment_preference_falls_back_when_catalog_is_unavailable() -
         .current_displayed_thread_id()
         .expect("first new Cloud draft");
     assert_eq!(
-        app.agents_overview.draft_cloud_environments.get(&thread_id),
+        app.threads
+            .overview
+            .draft_cloud_environments
+            .get(&thread_id),
         Some(&(cloud_owner, saved))
     );
 

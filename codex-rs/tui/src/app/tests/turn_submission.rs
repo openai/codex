@@ -135,10 +135,12 @@ async fn worktree_creation_rejects_running_agent_before_allocation() -> Result<(
     app.chat_widget
         .handle_thread_session_quiet(test_thread_session(primary, app.config.cwd.to_path_buf()));
     let child = ThreadId::new();
-    app.agent_navigation.upsert(
+    app.threads.agent_navigation.upsert(
         child, /*agent_nickname*/ None, /*agent_role*/ None, /*is_closed*/ false,
     );
-    app.agent_navigation.set_running(child, /*is_running*/ true);
+    app.threads
+        .agent_navigation
+        .set_running(child, /*is_running*/ true);
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     while events.try_recv().is_ok() {}
@@ -354,7 +356,8 @@ async fn misalignment_policy_in_parent_stops_active_side_conversation() -> Resul
     let side_thread_id = ThreadId::new();
     app.primary_thread_id = Some(parent_thread_id);
     app.active_thread_id = Some(side_thread_id);
-    app.side_threads
+    app.threads
+        .side_threads
         .insert(side_thread_id, SideThreadState::new(parent_thread_id));
     app.chat_widget.handle_thread_session(test_thread_session(
         side_thread_id,

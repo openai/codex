@@ -306,13 +306,13 @@ impl App {
         let caller_inset = self.conversation_frame.inset;
         let parent = self.sidebar_parent();
         let conversation_available = self.conversation_focus_available(tui);
-        if !conversation_available && let Some(pane) = self.sidebars.get_mut(&parent) {
+        if !conversation_available && let Some(pane) = self.threads.sidebars.get_mut(&parent) {
             pane.close = None;
         }
-        if let Some(pane) = self.sidebars.get_mut(&self.sidebar_parent())
+        if let Some(pane) = self.threads.sidebars.get_mut(&self.sidebar_parent())
             && pane.visible_content().is_some()
         {
-            pane.sync_agent_rows(&self.agent_navigation);
+            pane.sync_agent_rows(&self.threads.agent_navigation);
         }
         let viewport: Rect = screen_size.into();
         let workspace = &mut self.agents_overview.workspace;
@@ -507,10 +507,13 @@ impl App {
             match &self.conversation_frame.sidebar {
                 Some(sidebar::SidebarLayout::Chat(panes)) => {
                     let watch_only = self.docked_agent().is_some_and(|(_, id)| {
-                        id == panes.passive_thread && self.agent_navigation.is_parent_owned(id)
+                        id == panes.passive_thread
+                            && self.threads.agent_navigation.is_parent_owned(id)
                     });
                     let local_workspace = self.check_local_image_workspace(panes.passive_thread);
-                    if let Some(companion) = self.side_companions.get_mut(&panes.passive_thread) {
+                    if let Some(companion) =
+                        self.threads.side_companions.get_mut(&panes.passive_thread)
+                    {
                         companion.view.bidi_layout = self.transcript_view.bidi_layout;
                         companion.view.agent_links = self.transcript_view.agent_links;
                         companion.view.image_protocol = self.transcript_view.image_protocol;
@@ -544,6 +547,7 @@ impl App {
                     }
                     let resize_hint = self.pane_resize.map(|_| side_pane::RESIZE_HINT);
                     if let Some(doc) = self
+                        .threads
                         .sidebars
                         .get_mut(&sidebar_parent)
                         .and_then(|pane| pane.active_document())
@@ -908,7 +912,7 @@ impl App {
     ) -> PaintedConversation {
         if self.docked_agent().is_some_and(|(_, id)| {
             self.current_displayed_thread_id() == Some(id)
-                && self.agent_navigation.is_parent_owned(id)
+                && self.threads.agent_navigation.is_parent_owned(id)
         }) && self.chat_widget.no_modal_or_popup_active()
             && !self.chat_widget.is_read_only_view()
         {
@@ -1235,7 +1239,7 @@ impl App {
             }
         }
         if let Some(surface) = painted.shown_tip {
-            self.turn_tips.acknowledge(surface);
+            self.threads.turn_tips.acknowledge(surface);
         }
         let frames = tui.frame_requester();
         if painted.needs_redraw {
@@ -1364,8 +1368,8 @@ impl App {
                     .conversation_frame
                     .side_pane()
                     .filter(|panes| panes.passive.contains((mouse.column, mouse.row).into()));
-                if let Some(pane) =
-                    passive.and_then(|panes| self.side_companions.get(&panes.passive_thread))
+                if let Some(pane) = passive
+                    .and_then(|panes| self.threads.side_companions.get(&panes.passive_thread))
                 {
                     pane.can_scroll_without_refresh()
                 } else {
@@ -1395,11 +1399,12 @@ impl App {
                 if mouse.kind == MouseEventKind::ScrollUp
                     && app_server.has_older_history(id)
                     && self
+                        .threads
                         .side_companions
                         .get_mut(&id)
                         .is_some_and(|pane| pane.view.needs_history(&pane.cells))
                     && self.request_older_history_page(app_server, id)
-                    && let Some(pane) = self.side_companions.get_mut(&id)
+                    && let Some(pane) = self.threads.side_companions.get_mut(&id)
                 {
                     pane.view.history = TranscriptHistoryState::LoadingOlder;
                 }

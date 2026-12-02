@@ -63,7 +63,7 @@ pub(super) async fn try_submit_user_turn(
     let preflight = |model: &str| {
         let enabled = app.chat_widget.daybreak_enabled
             && !app.chat_widget.side_conversation_active()
-            && !app.side_threads.contains_key(&thread_id);
+            && !app.threads.side_threads.contains_key(&thread_id);
         crate::daybreak::program_for_turn(
             app.chat_widget.model_catalog().models(),
             model,
@@ -96,7 +96,7 @@ pub(super) async fn try_submit_user_turn(
         }
     }
     if active != original_active
-        && let Some(channel) = app.thread_event_channels.get(&thread_id)
+        && let Some(channel) = app.threads.thread_event_channels.get(&thread_id)
     {
         let mut store = channel.store.lock().await;
         if store.active_turn_id() == original_active.as_deref() {
@@ -202,11 +202,16 @@ fn turn_start_settings(app: &App, thread_id: ThreadId, op: &AppCommand) -> TurnS
         unreachable!("turn/start requires a user turn");
     };
     let config = app.chat_widget.config_ref();
-    let selected_profile = app.pending_server_profiles.get(&thread_id).or_else(|| {
-        app.agents_overview
-            .requested_permission_profiles
-            .get(&thread_id)
-    });
+    let selected_profile = app
+        .threads
+        .pending_server_profiles
+        .get(&thread_id)
+        .or_else(|| {
+            app.threads
+                .overview
+                .requested_permission_profiles
+                .get(&thread_id)
+        });
     let selected_active =
         selected_profile.map(|profile| ActivePermissionProfile::new(profile.profile_id.clone()));
     // Ordinary turns inherit the server reviewer; echoing its effective value loses the request.

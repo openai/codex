@@ -35,7 +35,7 @@ pub(super) struct AgentsOverviewUsage {
 
 impl App {
     pub(super) fn reset_agents_overview_usage_for_backend_switch(&mut self) {
-        self.agents_overview.usage.retain(|_, usage| {
+        self.threads.overview.usage.retain(|_, usage| {
             usage.estimate = None;
             usage.fetched_at = None;
             usage.tokens.is_some()
@@ -76,7 +76,8 @@ impl App {
             return;
         }
         if let Some(age) = self
-            .agents_overview
+            .threads
+            .overview
             .usage
             .get(&thread_id)
             .and_then(|usage| usage.fetched_at)
@@ -116,10 +117,14 @@ impl App {
             return;
         }
         self.agents_overview.pending_usage = None;
-        if self.agents_overview.threads.contains_key(&thread_id)
-            || self.agents_overview.search_matches.contains_key(&thread_id)
+        if self.threads.overview.threads.contains_key(&thread_id)
+            || self
+                .threads
+                .overview
+                .search_matches
+                .contains_key(&thread_id)
         {
-            let usage = self.agents_overview.usage.entry(thread_id).or_default();
+            let usage = self.threads.overview.usage.entry(thread_id).or_default();
             usage.fetched_at = Some(Instant::now());
             match result {
                 Ok(ThreadUsageOutcome::Available(mut estimate))
@@ -149,7 +154,7 @@ impl App {
                 Ok(ThreadUsageOutcome::Disabled) => {
                     let owner = self.app_server_backend_id;
                     self.agents_overview.usage_disabled = true;
-                    for (id, usage) in &mut self.agents_overview.usage {
+                    for (id, usage) in &mut self.threads.overview.usage {
                         if self.backend_registry.owner(*id).or(owner) == owner {
                             usage.estimate = None;
                         }

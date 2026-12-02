@@ -27,7 +27,7 @@ impl App {
         deadline: tokio::time::Instant,
     ) -> Vec<String> {
         let mut warnings = Vec::new();
-        for (thread_id, outcome) in self.agents_overview.pending_archives.drain() {
+        for (thread_id, outcome) in self.threads.overview.pending_archives.drain() {
             match tokio::time::timeout_at(deadline, outcome).await {
                 Ok(Ok(Ok(()))) => {}
                 Ok(Ok(Err(error))) => {

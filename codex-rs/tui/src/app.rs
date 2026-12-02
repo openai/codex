@@ -219,6 +219,8 @@ mod backend_banner_fallback;
 mod backend_events;
 mod backend_preferences;
 mod backend_registry;
+mod backend_threads;
+use backend_threads::BackendThreads;
 pub(crate) mod backend_selection;
 pub(crate) mod backend_sessions;
 mod background_requests;
@@ -603,14 +605,11 @@ pub(crate) struct App {
     runtime_approval_policy_override: Option<RuntimeApprovalPolicyOverride>,
     runtime_approvals_reviewer_override: Option<ApprovalsReviewer>,
     runtime_permission_profile_override: Option<RuntimePermissionProfileOverride>,
-    /// In-flight remote selections; confirmed settings live in each task's server snapshot.
-    pending_server_profiles: HashMap<ThreadId, PermissionProfileSelection>,
 
     pub(crate) file_search: FileSearchManager,
 
     pub(crate) transcript_cells: Vec<Arc<dyn HistoryCell>>,
     native_history: native_history::NativeHistory,
-    turn_tips: turn_tips::TurnTips,
     pub(crate) transcript_view: crate::transcript_view::TranscriptView,
     conversation_frame: owned_transcript::ConversationFrame,
 
@@ -672,33 +671,14 @@ pub(crate) struct App {
 
     windows_sandbox: WindowsSandboxState,
 
-    thread_event_channels: HashMap<ThreadId, ThreadEventChannel>,
-    pending_realtime_speech_replay: HashMap<ThreadId, Vec<(String, ThreadItemPayload)>>,
-    pending_realtime_transcript_replay:
-        HashMap<ThreadId, VecDeque<crate::chatwidget::RealtimeTranscriptRecord>>,
-    realtime_replay_order: VecDeque<ThreadId>,
+    threads: BackendThreads,
     background_voice: Option<Box<ChatWidget>>,
-    background_voice_error: Option<(ThreadId, String)>,
-    temporary_structured_requests: HashMap<
-        ThreadId,
-        (
-            crate::temporary_structured_request::TemporaryThreadKind,
-            mpsc::UnboundedSender<ServerNotification>,
-        ),
-    >,
     /// Track title generation across thread switches and deduplicate automatic requests.
     /// Each pending Cloud title or dynamic-tool reply holds a receiver until its write finishes.
     cloud_title_shutdown: tokio::sync::watch::Sender<()>,
-    pending_thread_titles: HashMap<(ThreadId, ThreadTitleDestination), CancellationToken>,
-    thread_event_listener_tasks: HashMap<ThreadId, JoinHandle<()>>,
-    agent_navigation: AgentNavigationState,
     agents_overview: agents_overview::AgentsOverviewState,
-    side_threads: HashMap<ThreadId, SideThreadState>,
     saved_openings: sidebar_loading::Openings,
-    sidebars: HashMap<Option<ThreadId>, sidebar::SidebarPane>,
     model_preview_load: Option<uuid::Uuid>,
-    /// A parked parent view survives child cleanup until its own replay finishes.
-    side_companions: HashMap<ThreadId, SideCompanion>,
     zoomed_thread: Option<ThreadId>,
     /// Exact sidebar allocation at the terminal width where the width preset was applied.
     exact_sidebar_width: Option<(u16, u16)>,
@@ -706,22 +686,13 @@ pub(crate) struct App {
     pane_resize: Option<side_pane::PaneResize>,
     passive_link_drag: Option<(ThreadId, Rect)>,
     sidebar_press: Option<side_focus::SidebarPress>,
-    abandoned_side_threads: HashSet<ThreadId>,
     active_thread_id: Option<ThreadId>,
     primary_thread_id: Option<ThreadId>,
     last_subagent_backfill_attempt: Option<ThreadId>,
     primary_session_configured: Option<ThreadSessionState>,
     pending_primary_events: VecDeque<ThreadBufferedEvent>,
-    pending_app_server_requests: PendingAppServerRequests,
     dynamic_tool_status_updates:
         tokio::sync::broadcast::Sender<codex_app_server_protocol::ThreadStatusChangedNotification>,
-    dynamic_tool_tasks: HashMap<
-        (
-            crate::backend_id::BackendId,
-            codex_app_server_protocol::RequestId,
-        ),
-        dynamic_tool_tasks::DynamicToolTask,
-    >,
     pending_startup_thread_start: bool,
     pending_server_version_notice: Option<crate::status::remote_connection::ServerVersionNotice>,
     /// Opens the session picker after event dispatch returns, with a fresh stack.
@@ -1281,6 +1252,7 @@ impl App {
                     return Ok(AppRunControl::Continue);
                 }
                 let draft_cursor = self
+                    .threads
                     .side_companions
                     .get_mut(&current.passive_thread)
                     .and_then(|pane| {

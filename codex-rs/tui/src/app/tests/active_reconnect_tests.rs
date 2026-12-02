@@ -226,7 +226,7 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
         let mut tui = crate::tui::test_support::make_test_tui()?;
         if pending_profile {
             app.runtime_approvals_reviewer_override = Some(ApprovalsReviewer::User);
-            app.agents_overview.requested_permission_profiles.insert(
+            app.threads.overview.requested_permission_profiles.insert(
                 id,
                 PermissionProfileSelection {
                     profile_id: "server-only".into(),
@@ -253,15 +253,19 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
         );
         let local_approval =
             exec_approval_request(id, "turn-b", "item-b", /*approval_id*/ None);
-        app.pending_app_server_requests
+        app.threads
+            .pending_app_server_requests
             .note_server_request(&foreign_approval);
-        app.pending_app_server_requests
+        app.threads
+            .pending_app_server_requests
             .note_server_request(&local_approval);
-        app.agents_overview
+        app.threads
+            .overview
             .dispatched_requests
             .entry(foreign_thread)
             .or_default();
-        app.thread_event_channels
+        app.threads
+            .thread_event_channels
             .insert(foreign_thread, ThreadEventChannel::new(/*capacity*/ 4));
         app.backend_event_generations
             .insert(foreign_owner, uuid::Uuid::new_v4());
@@ -299,7 +303,11 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
                     .recovered_queue
             );
         }
-        let stale_picker_refresh = app.agent_navigation.begin_picker_refresh(id).unwrap();
+        let stale_picker_refresh = app
+            .threads
+            .agent_navigation
+            .begin_picker_refresh(id)
+            .unwrap();
         app.last_subagent_backfill_attempt = Some(id);
         app.rate_limit_refresh_state
             .start(
@@ -342,19 +350,26 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
             .await?;
         assert_eq!(session.backend_id(), backend_id);
         assert!(
-            app.pending_app_server_requests
+            app.threads
+                .pending_app_server_requests
                 .contains_server_request(&foreign_approval)
         );
         assert!(
-            !app.pending_app_server_requests
+            !app.threads
+                .pending_app_server_requests
                 .contains_server_request(&local_approval)
         );
         assert!(
-            app.agents_overview
+            app.threads
+                .overview
                 .dispatched_requests
                 .contains_key(&foreign_thread)
         );
-        assert!(app.thread_event_channels.contains_key(&foreign_thread));
+        assert!(
+            app.threads
+                .thread_event_channels
+                .contains_key(&foreign_thread)
+        );
         source_sender.send(AppEvent::TaskToolsAvailable {
             backend_id: foreign_owner,
             thread_id: foreign_thread,
@@ -389,8 +404,13 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
                     .is_none()
             );
         }
-        assert!(app.pending_server_profiles.is_empty());
-        assert!(app.agents_overview.requested_permission_profiles.is_empty());
+        assert!(app.threads.pending_server_profiles.is_empty());
+        assert!(
+            app.threads
+                .overview
+                .requested_permission_profiles
+                .is_empty()
+        );
         if pending_profile {
             assert_eq!(
                 app.resume_permission_overrides(&app.config),
@@ -419,9 +439,15 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
                 )
                 .is_some()
         );
-        assert!(app.agent_navigation.begin_picker_refresh(id).is_some());
         assert!(
-            app.agent_navigation
+            app.threads
+                .agent_navigation
+                .begin_picker_refresh(id)
+                .is_some()
+        );
+        assert!(
+            app.threads
+                .agent_navigation
                 .finish_picker_refresh(id, stale_picker_refresh)
                 .is_none()
         );
@@ -579,7 +605,7 @@ async fn reconnect_reconciles_offscreen_pending_profile_before_restoring_permiss
             app.chat_widget.handle_thread_session(session);
         }
     }
-    app.pending_server_profiles.insert(
+    app.threads.pending_server_profiles.insert(
         primary,
         PermissionProfileSelection {
             profile_id: "server-only".into(),
@@ -662,7 +688,7 @@ async fn reconnect_reconciles_offscreen_pending_profile_before_restoring_permiss
         CODEX_CLI_VERSION,
     )
     .await?;
-    assert!(app.pending_server_profiles.contains_key(&primary));
+    assert!(app.threads.pending_server_profiles.contains_key(&primary));
     // Replay replaces the widget. Tab must still complete /config even though
     // /compact now sorts first.
     let menu = render_bottom_popup(&app.chat_widget, /*width*/ 80);
@@ -682,7 +708,7 @@ async fn reconnect_reconciles_offscreen_pending_profile_before_restoring_permiss
     app.select_agent_thread(&mut tui, &mut session, primary)
         .await?;
     assert!(!app.thread_unavailable(primary));
-    assert!(!app.pending_server_profiles.contains_key(&primary));
+    assert!(!app.threads.pending_server_profiles.contains_key(&primary));
     assert_eq!(
         app.chat_widget
             .config_ref()

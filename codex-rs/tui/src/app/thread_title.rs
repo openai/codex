@@ -48,19 +48,23 @@ impl App {
         thread_id: ThreadId,
         destination: ThreadTitleDestination,
     ) {
-        self.pending_thread_titles.remove(&(thread_id, destination));
+        self.threads
+            .pending_thread_titles
+            .remove(&(thread_id, destination));
     }
 
     /// A saved manual name supersedes any pending title generation for that thread.
     pub(super) fn cancel_thread_title_generation(&mut self, thread_id: ThreadId) {
-        self.pending_thread_titles.retain(|(id, _), cancellation| {
-            if *id == thread_id {
-                cancellation.cancel();
-                false
-            } else {
-                true
-            }
-        });
+        self.threads
+            .pending_thread_titles
+            .retain(|(id, _), cancellation| {
+                if *id == thread_id {
+                    cancellation.cancel();
+                    false
+                } else {
+                    true
+                }
+            });
     }
 
     /// Generate a title without blocking the UI loop.
@@ -80,8 +84,10 @@ impl App {
                 .apply_thread_name_suggestion(thread_id, request_id, /*suggestion*/ None);
             return;
         }
-        let std::collections::hash_map::Entry::Vacant(entry) =
-            self.pending_thread_titles.entry((thread_id, destination))
+        let std::collections::hash_map::Entry::Vacant(entry) = self
+            .threads
+            .pending_thread_titles
+            .entry((thread_id, destination))
         else {
             return;
         };
@@ -89,7 +95,7 @@ impl App {
         let (prompt, fallback_title) = match destination {
             ThreadTitleDestination::Automatic => {
                 let fallback = fallback_thread_title(source_text);
-                if !self.side_threads.contains_key(&thread_id)
+                if !self.threads.side_threads.contains_key(&thread_id)
                     && let Some(title) = &fallback
                 {
                     self.chat_widget
@@ -235,7 +241,8 @@ impl App {
             return;
         }
         let (sender, receiver) = mpsc::unbounded_channel();
-        self.temporary_structured_requests
+        self.threads
+            .temporary_structured_requests
             .insert(temporary_thread_id, (TemporaryThreadKind::Title, sender));
 
         let backend_id = app_server.backend_id();
@@ -286,7 +293,7 @@ impl App {
             return;
         }
 
-        let Some(channel) = self.thread_event_channels.get(&thread_id) else {
+        let Some(channel) = self.threads.thread_event_channels.get(&thread_id) else {
             self.chat_widget
                 .apply_thread_name_suggestion(thread_id, request_id, /*suggestion*/ None);
             return;

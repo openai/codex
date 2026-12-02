@@ -551,7 +551,9 @@ async fn switching_to_a_cached_side_chat_clears_the_previous_providers_quota() -
     let child = ThreadId::new();
     let mut session = test_thread_session(child, app.config.cwd.to_path_buf());
     session.model_provider_id = "amazon-bedrock".into();
-    app.side_threads.insert(child, SideThreadState::new(parent));
+    app.threads
+        .side_threads
+        .insert(child, SideThreadState::new(parent));
     app.ensure_thread_channel(child)
         .store
         .lock()
@@ -1676,7 +1678,8 @@ async fn resumed_backend_handoff_detaches_through_the_source_connection() -> Res
         .await?;
     app.backend_registry
         .register_started(destination_id, &resumed)?;
-    app.agents_overview
+    app.threads
+        .overview
         .threads
         .insert(resumed_id, Some(task.clone()));
     let mut tui = crate::tui::test_support::make_test_tui()?;
@@ -1711,7 +1714,8 @@ async fn resumed_backend_handoff_detaches_through_the_source_connection() -> Res
         approval,
         &destination.request_handle(),
     );
-    app.agents_overview
+    app.threads
+        .overview
         .dispatched_requests
         .insert(resumed_id, vec![buffered]);
     let mut backends = BackendSessions::from_initial(source, vec![destination]);
@@ -1837,7 +1841,7 @@ async fn same_backend_reopen_recovers_history_for_a_stale_blank() -> Result<()> 
     let thread_id = blank.session.thread_id;
     app.backend_registry
         .register_started(server.backend_id(), &blank)?;
-    app.agents_overview.blank_sessions.insert(thread_id, blank);
+    app.threads.overview.blank_sessions.insert(thread_id, blank);
 
     // Returning to the backend through another task leaves this cached blank untouched.
     let other = server.start_thread(&app.config).await?;
@@ -1851,7 +1855,7 @@ async fn same_backend_reopen_recovers_history_for_a_stale_blank() -> Result<()> 
     // The helper consumes the turn notifications without delivering them to App.
     let prompt = "Sent while the backend was parked";
     side_chat_policy_tests::ask(&mut server, &model, thread_id, prompt).await?;
-    assert!(app.agents_overview.blank_sessions.contains_key(&thread_id));
+    assert!(app.threads.overview.blank_sessions.contains_key(&thread_id));
     let mut expected_mode = app.chat_widget.effective_collaboration_mode();
     app.chat_widget.set_model("stale-model");
     app.chat_widget.apply_external_edit("saved draft".into());
@@ -1885,7 +1889,7 @@ async fn same_backend_reopen_recovers_history_for_a_stale_blank() -> Result<()> 
         app.chat_widget.effective_collaboration_mode(),
         expected_mode
     );
-    assert!(!app.agents_overview.blank_sessions.contains_key(&thread_id));
+    assert!(!app.threads.overview.blank_sessions.contains_key(&thread_id));
     server.shutdown().await?;
     Ok(())
 }
@@ -1951,10 +1955,10 @@ async fn check_retained_draft_handoff(
     app.backend_registry
         .register_started(destination_id, &blank)?;
     if retained_blank {
-        app.agents_overview.blank_sessions.insert(thread_id, blank);
+        app.threads.overview.blank_sessions.insert(thread_id, blank);
     }
     if !saved_history {
-        app.agents_overview.draft_cloud_environments.insert(
+        app.threads.overview.draft_cloud_environments.insert(
             thread_id,
             (
                 destination_id,
@@ -2089,7 +2093,8 @@ async fn check_retained_draft_handoff(
     if !saved_history {
         let draft = app.backend_draft().expect("restored blank draft");
         assert_eq!(
-            app.agents_overview
+            app.threads
+                .overview
                 .draft_cloud_environments
                 .get(&draft)
                 .map(|(_, env)| env.name.as_str()),
@@ -2140,7 +2145,7 @@ async fn check_retained_draft_handoff(
         resume_count + usize::from(saved_history),
     );
     assert_eq!(
-        app.agents_overview.blank_sessions.contains_key(&thread_id),
+        app.threads.overview.blank_sessions.contains_key(&thread_id),
         !saved_history,
     );
     backends.shutdown().await?;

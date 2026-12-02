@@ -487,7 +487,7 @@ impl App {
         let first = self.agents_overview.search_id != search.id;
         let mut cursor = std::mem::take(&mut search.cursor);
         if first {
-            self.agents_overview.search_matches.clear();
+            self.threads.overview.search_matches.clear();
             self.agents_overview.search_id = search.id;
         }
         for source in &mut cursor.sources {
@@ -541,18 +541,23 @@ impl App {
                 continue;
             };
             search.retained.remove(&id);
-            if !overview.threads.get(&id).is_some_and(Option::is_some)
-                && !overview.removed_threads.contains(&id)
-                && !overview.hidden_threads.contains(&id)
+            if !self
+                .threads
+                .overview
+                .threads
+                .get(&id)
+                .is_some_and(Option::is_some)
+                && !self.threads.overview.removed_threads.contains(&id)
+                && !self.threads.overview.hidden_threads.contains(&id)
                 && let std::collections::hash_map::Entry::Vacant(entry) =
-                    overview.search_matches.entry(id)
+                    self.threads.overview.search_matches.entry(id)
                 && self.backend_registry.observe(backend_id, id)
             {
                 entry.insert(thread);
                 if unread {
-                    overview.unread.insert(id);
+                    self.threads.overview.unread.insert(id);
                 } else {
-                    overview.unread.remove(&id);
+                    self.threads.overview.unread.remove(&id);
                 }
             }
         }

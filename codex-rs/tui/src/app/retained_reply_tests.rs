@@ -119,7 +119,8 @@ async fn direct_and_buffered_colliding_ids_reply_on_their_origin() -> color_eyre
     app.active_thread_id = Some(command_thread);
     app.ensure_thread_channel(command_thread);
     app.ensure_thread_channel(patch_thread);
-    app.agents_overview
+    app.threads
+        .overview
         .dispatched_requests
         .entry(patch_thread)
         .or_default();
@@ -186,7 +187,8 @@ async fn closed_origin_consumes_reply_without_falling_through() -> color_eyre::R
     let (original, _replies, task) = connection().await?;
     let thread = ThreadId::new();
     let request = BufferedServerRequest::new(patch_request(thread), &original.request_handle());
-    app.pending_app_server_requests
+    app.threads
+        .pending_app_server_requests
         .note_buffered_request(&request);
     app.enqueue_thread_request(thread, request.request).await?;
     original.shutdown().await?;
@@ -203,7 +205,7 @@ async fn closed_origin_consumes_reply_without_falling_through() -> color_eyre::R
         .await?
     );
     assert!(
-        app.thread_event_channels[&thread]
+        app.threads.thread_event_channels[&thread]
             .store
             .lock()
             .await

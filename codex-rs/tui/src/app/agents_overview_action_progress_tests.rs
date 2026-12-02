@@ -35,10 +35,11 @@ async fn modal_consumes_input_and_finishes_after_input_closes() -> color_eyre::R
             )?;
             let mut thread = server.thread_read(id, /*include_turns*/ false).await?;
             thread.cwd = test_path_buf("/tmp/project").abs().into();
-            app.agents_overview.threads.insert(id, Some(thread));
+            app.threads.overview.threads.insert(id, Some(thread));
         }
         let threads = app
-            .agents_overview
+            .threads
+            .overview
             .threads
             .values()
             .flatten()
@@ -49,7 +50,7 @@ async fn modal_consumes_input_and_finishes_after_input_closes() -> color_eyre::R
         app.chat_widget.show_bottom_pane_view(Box::new(view));
         let removed = app.agents_overview.visible_thread_ids[0];
         app.prepare_agents_overview_removal(&HashSet::from([removed]));
-        app.agents_overview.hidden_threads.insert(removed);
+        app.threads.overview.hidden_threads.insert(removed);
         app.agents_overview.view_state.lock().unwrap().removal = Some(action);
         app.repaint_agents_overview();
         assert!(!app.agents_overview.visible_thread_ids.contains(&removed));

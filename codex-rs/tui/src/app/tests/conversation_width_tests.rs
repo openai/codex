@@ -110,8 +110,10 @@ async fn split_status_lines_reflow_across_focus_switches() -> Result<()> {
         test_thread_session(side, app.config.cwd.to_path_buf()),
         Vec::new(),
     );
-    app.thread_event_channels.insert(side, channel);
-    app.side_threads.insert(side, SideThreadState::new(main));
+    app.threads.thread_event_channels.insert(side, channel);
+    app.threads
+        .side_threads
+        .insert(side, SideThreadState::new(main));
     app.sidebar_mut().show(
         sidebar::SidebarContent::Chat(side),
         sidebar::PaneFocus::Main,

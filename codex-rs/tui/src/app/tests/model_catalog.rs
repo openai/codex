@@ -79,7 +79,7 @@ async fn model_picker_refresh_updates_app_catalog_from_app_server() -> Result<()
     app.primary_thread_id = Some(thread_id);
     app.active_thread_id = Some(thread_id);
     app.primary_session_configured = Some(session.clone());
-    app.thread_event_channels.insert(
+    app.threads.thread_event_channels.insert(
         thread_id,
         ThreadEventChannel::new_with_session(/*capacity*/ 4, session.clone(), Vec::new()),
     );
@@ -146,7 +146,7 @@ async fn model_picker_refresh_updates_app_catalog_from_app_server() -> Result<()
     assert!(!app.chat_widget.no_modal_or_popup_active());
 
     session.service_tier = fast.map(str::to_string);
-    let channel = &app.thread_event_channels[&thread_id];
+    let channel = &app.threads.thread_event_channels[&thread_id];
     let cached = channel.store.lock().await.session.clone();
     assert_eq!(
         (&app.primary_session_configured, &cached),

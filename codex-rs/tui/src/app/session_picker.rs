@@ -4,7 +4,7 @@ use super::*;
 
 impl App {
     pub(super) async fn capture_session_inputs(&mut self, owner: crate::backend_id::BackendId) {
-        for (id, channel) in &self.thread_event_channels {
+        for (id, channel) in &self.threads.thread_event_channels {
             if channel.backend_id.is_none_or(|backend| backend == owner)
                 && let Some(input_state) = channel.store.lock().await.input_state.clone()
             {
@@ -26,7 +26,7 @@ impl App {
         input: &mut ThreadInputState,
     ) {
         if (!input.pending_steers.is_empty() || input.has_unconfirmed_messages())
-            && let Some(channel) = self.thread_event_channels.get(&thread_id)
+            && let Some(channel) = self.threads.thread_event_channels.get(&thread_id)
         {
             let store = channel.store.lock().await;
             let confirmed =

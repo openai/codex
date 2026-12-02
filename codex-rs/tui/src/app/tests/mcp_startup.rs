@@ -308,7 +308,9 @@ async fn resumed_subagent_mcp_startup_settles_while_cached_servers_remain_deferr
     let subagent_thread_id = ThreadId::new();
     app.primary_thread_id = Some(subagent_thread_id);
     app.active_thread_id = Some(subagent_thread_id);
-    app.agent_navigation.mark_parent_owned(subagent_thread_id);
+    app.threads
+        .agent_navigation
+        .mark_parent_owned(subagent_thread_id);
 
     for status in [
         McpServerStartupState::Starting,
@@ -338,7 +340,8 @@ async fn side_conversations_settle_despite_unreported_locally_configured_servers
     let root_thread_id = ThreadId::new();
     let side_thread_id = ThreadId::new();
     app.primary_thread_id = Some(root_thread_id);
-    app.side_threads
+    app.threads
+        .side_threads
         .insert(side_thread_id, SideThreadState::new(root_thread_id));
     app.active_thread_id = Some(side_thread_id);
 

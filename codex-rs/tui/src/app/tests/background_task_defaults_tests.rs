@@ -24,9 +24,10 @@ async fn confirm_permission_selection(
             ServerNotification::ThreadSettingsUpdated(settings),
         )
         .await?;
-        if !app.pending_server_profiles.contains_key(&thread_id)
+        if !app.threads.pending_server_profiles.contains_key(&thread_id)
             && !app
-                .agents_overview
+                .threads
+                .overview
                 .requested_permission_profiles
                 .contains_key(&thread_id)
         {
@@ -592,7 +593,7 @@ async fn command_center_new_read_failure_keeps_overview_and_does_not_start() -> 
         );
         assert_eq!(recorded_params(&requests, "turn/start").len(), 0);
         assert_eq!(app.local_settings.tui.status_line_use_colors, source_colors);
-        assert!(app.agents_overview.dispatched_requests.is_empty());
+        assert!(app.threads.overview.dispatched_requests.is_empty());
         assert!(
             app.chat_widget
                 .selected_index_for_present_view(AGENTS_OVERVIEW_VIEW_ID)
@@ -776,7 +777,7 @@ async fn command_center_new_preserves_only_selected_server_profiles() -> Result<
     let thread_id = app.chat_widget.thread_id().expect("new session");
     let other = server.start_thread(&app.config).await?.session.thread_id;
     // Exercise the persisted-history attachment path rather than blank-task reuse.
-    app.agents_overview.blank_sessions.remove(&thread_id);
+    app.threads.overview.blank_sessions.remove(&thread_id);
     for id in [thread_id, other] {
         server.thread_inject_items(id, vec![serde_json::from_value(serde_json::json!({
             "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "saved history"}]
@@ -876,7 +877,8 @@ async fn command_center_new_preserves_only_selected_server_profiles() -> Result<
             )
         );
         if attempt == 1 {
-            app.agents_overview
+            app.threads
+                .overview
                 .selected_permission_profiles
                 .remove(&app.chat_widget.thread_id().unwrap());
             app.select_permission_profile(&mut server, selection.clone())
@@ -968,7 +970,7 @@ async fn command_center_new_restores_blank_drafts_and_builtin_permissions() -> R
         server.thread_inject_items(id, vec![serde_json::from_value(serde_json::json!({
             "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "saved history"}]
         }))?]).await?;
-        app.agents_overview.blank_sessions.remove(&id);
+        app.threads.overview.blank_sessions.remove(&id);
     }
     for profile_id in [":read-only", ":workspace"] {
         app.select_agents_overview_thread(&mut tui, &mut server, first)

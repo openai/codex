@@ -121,7 +121,11 @@ impl App {
         let view = if let Some(panes) = self.conversation_frame.side_pane()
             && panes.passive.contains((mouse.column, mouse.row).into())
         {
-            let passive = &self.side_companions.get(&panes.passive_thread)?.view;
+            let passive = &self
+                .threads
+                .side_companions
+                .get(&panes.passive_thread)?
+                .view;
             if passive.is_select_mode() {
                 return None;
             }
@@ -138,7 +142,7 @@ impl App {
         id: ThreadId,
         event: &TuiEvent,
     ) -> bool {
-        let Some(companion) = self.side_companions.get_mut(&id) else {
+        let Some(companion) = self.threads.side_companions.get_mut(&id) else {
             return false;
         };
         let view = &mut companion.view;
@@ -190,7 +194,7 @@ impl App {
         if self.conversation_focus_available(tui) && !crate::tui::mouse_capture_disabled() {
             match event {
                 TuiEvent::Draw => {
-                    if let Some(companion) = self.side_companions.get_mut(&id)
+                    if let Some(companion) = self.threads.side_companions.get_mut(&id)
                         && companion.view.tick_selection(&companion.cells)
                     {
                         tui.frame_requester()
@@ -204,6 +208,7 @@ impl App {
                 {
                     if !matches!(mouse.kind, ScrollUp | ScrollDown)
                         || !self
+                            .threads
                             .side_companions
                             .get(&id)
                             .is_some_and(SideCompanion::can_scroll_without_refresh)
@@ -226,7 +231,7 @@ impl App {
             }
         }
         self.passive_link_drag = None;
-        if let Some(companion) = self.side_companions.get_mut(&id) {
+        if let Some(companion) = self.threads.side_companions.get_mut(&id) {
             companion.view.end_drag();
         } else if self.current_displayed_thread_id() == Some(id) {
             self.transcript_view.end_drag();

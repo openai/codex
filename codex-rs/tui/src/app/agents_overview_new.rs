@@ -129,7 +129,8 @@ impl App {
         };
         let selected_profile = self.chat_widget.thread_id().and_then(|thread_id| {
             if let Some(selection) = self
-                .agents_overview
+                .threads
+                .overview
                 .requested_permission_profiles
                 .get(&thread_id)
             {
@@ -138,7 +139,8 @@ impl App {
             let source = self.chat_widget.config_ref();
             let active = source.permissions.active_permission_profile()?;
             (self
-                .agents_overview
+                .threads
+                .overview
                 .selected_permission_profiles
                 .get(&thread_id)
                 == Some(&active.id))
@@ -209,7 +211,8 @@ impl App {
         };
         let thread_id = started.session.thread_id;
         if let Some(selected) = selected_profile {
-            self.agents_overview
+            self.threads
+                .overview
                 .selected_permission_profiles
                 .insert(thread_id, selected.profile_id);
         }
@@ -232,7 +235,8 @@ impl App {
         }
         self.backend_registry
             .register_started(app_server.backend_id(), &started)?;
-        self.agents_overview
+        self.threads
+            .overview
             .blank_sessions
             .insert(thread_id, started.clone());
         // Use the dashboard's existing attachment path, which preserves running agents
@@ -248,12 +252,13 @@ impl App {
         if self.current_displayed_thread_id() == Some(thread_id)
             && let Some(environment) = saved_environment
         {
-            self.agents_overview
+            self.threads
+                .overview
                 .draft_cloud_environments
                 .insert(thread_id, (app_server.backend_id(), environment));
         }
         if self.current_displayed_thread_id() != Some(thread_id) {
-            self.agents_overview.blank_sessions.remove(&thread_id);
+            self.threads.overview.blank_sessions.remove(&thread_id);
             let _ = app_server.thread_unsubscribe(thread_id).await;
             if let Some((_, checkout)) = &managed_worktree {
                 self.agents_overview_retained_worktree_error(

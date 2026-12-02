@@ -678,7 +678,9 @@ size 123
     app.sidebar_mut().remove_document(pointer_id);
 
     let child = ThreadId::new();
-    app.side_threads.insert(child, SideThreadState::new(parent));
+    app.threads
+        .side_threads
+        .insert(child, SideThreadState::new(parent));
     let (stream, display) = app.chat_widget.take_side_display(/*width*/ 120);
     assert!(app.transcript_view.document_links);
     Box::pin(app.handle_event(
@@ -692,7 +694,7 @@ size 123
         },
     ))
     .await?;
-    assert!(!app.side_companions[&parent].view.document_links);
+    assert!(!app.threads.side_companions[&parent].view.document_links);
     for directory in ["featureA", "featureB"] {
         std::fs::create_dir_all(dir.path().join(directory).join("shared"))?;
         std::fs::write(

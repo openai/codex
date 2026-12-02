@@ -57,7 +57,7 @@ impl App {
             self.chat_widget.show_misalignment_policy_precaution();
         }
         // The event store can be newer than the widget while UI actions are queued.
-        if let Some(channel) = self.thread_event_channels.get(&review.thread_id) {
+        if let Some(channel) = self.threads.thread_event_channels.get(&review.thread_id) {
             let store = channel.store.lock().await;
             if store.active_turn_id().is_some() {
                 return;
@@ -114,7 +114,7 @@ impl App {
         };
         let enabled = self.chat_widget.daybreak_enabled
             && !self.chat_widget.side_conversation_active()
-            && !self.side_threads.contains_key(&review.thread_id);
+            && !self.threads.side_threads.contains_key(&review.thread_id);
         let eligible_account = self.chat_widget.daybreak_account_eligible();
         let cyber_access_program = match crate::daybreak::program_for_turn(
             self.chat_widget.model_catalog().models(),

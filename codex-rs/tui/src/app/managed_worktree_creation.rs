@@ -105,19 +105,23 @@ impl App {
                     "Creating a worktree requires an idle primary session without queued input.",
                 );
             };
-            let agents = self.agent_navigation.ordered_threads();
+            let agents = self.threads.agent_navigation.ordered_threads();
             let closed_agents: HashSet<_> = agents
                 .iter()
                 .filter_map(|(id, agent)| agent.is_closed.then_some(*id))
                 .collect();
-            let active = self.thread_event_channels.iter().any(|(id, channel)| {
-                *id != thread_id
-                    && !closed_agents.contains(id)
-                    && !channel
-                        .store
-                        .try_lock()
-                        .is_ok_and(|store| store.active_turn_id().is_none())
-            });
+            let active = self
+                .threads
+                .thread_event_channels
+                .iter()
+                .any(|(id, channel)| {
+                    *id != thread_id
+                        && !closed_agents.contains(id)
+                        && !channel
+                            .store
+                            .try_lock()
+                            .is_ok_and(|store| store.active_turn_id().is_none())
+                });
             if active
                 || agents
                     .iter()
@@ -131,6 +135,7 @@ impl App {
                 && !has_rollout
                 && (!self.chat_widget.token_usage().is_zero()
                     || self
+                        .threads
                         .thread_event_channels
                         .get(&thread_id)
                         .is_some_and(|channel| {
@@ -147,6 +152,7 @@ impl App {
                 return self.working_directory_error("Conversation history is not saved.");
             }
             let mut ids: HashSet<_> = self
+                .threads
                 .thread_event_channels
                 .keys()
                 .copied()

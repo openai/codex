@@ -107,7 +107,7 @@ impl App {
         }
         let (AppServerRequestHandle::Cloud(handle), Some(channel)) = (
             app_server.request_handle(),
-            self.thread_event_channels.get(&thread_id),
+            self.threads.thread_event_channels.get(&thread_id),
         ) else {
             return;
         };
@@ -412,6 +412,7 @@ impl App {
             || !self.chat_widget.thread_stream_disconnected
             || self.reconnect.offline
             || self
+                .threads
                 .thread_event_channels
                 .get(&thread_id)
                 .is_none_or(|channel| {
@@ -594,7 +595,12 @@ impl App {
         if !matches!(thread.status, codex_app_server_protocol::ThreadStatus::Idle) {
             return None;
         }
-        let mut blank = self.agents_overview.blank_sessions.get(&thread_id)?.clone();
+        let mut blank = self
+            .threads
+            .overview
+            .blank_sessions
+            .get(&thread_id)?
+            .clone();
 
         // A turn can start while this backend is parked, without the TUI seeing it.
         let paginated = matches!(
@@ -649,7 +655,8 @@ impl App {
         source: ResumeSource<'_>,
     ) -> std::result::Result<PreparedResume, AppRunControl> {
         if self
-            .agents_overview
+            .threads
+            .overview
             .pending_archives
             .contains_key(&target_session.thread_id)
         {
@@ -681,7 +688,11 @@ impl App {
         let thread_id = target_session.thread_id;
         let live_blank = if matches!(source, ResumeSource::Backend(_))
             && self.backend_registry.owner(thread_id) == Some(app_server.backend_id())
-            && self.agents_overview.blank_sessions.contains_key(&thread_id)
+            && self
+                .threads
+                .overview
+                .blank_sessions
+                .contains_key(&thread_id)
             && let Ok(thread) = self
                 .wait_for_opening_task(
                     tui,

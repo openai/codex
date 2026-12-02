@@ -86,6 +86,7 @@ impl App {
             self.chat_widget.resume_background_voice(&mut owner);
         }
         if let Some((_, message)) = self
+            .threads
             .background_voice_error
             .take_if(|(thread_id, _)| Some(*thread_id) == self.chat_widget.thread_id())
         {
@@ -135,6 +136,7 @@ impl App {
             self.reconnect.cloud_resume = None;
         }
         let thread_ids: Vec<_> = self
+            .threads
             .thread_event_channels
             .iter()
             .filter(|(_, channel)| {
@@ -147,12 +149,17 @@ impl App {
         for thread_id in thread_ids {
             if self.voice_owner_thread_id() == Some(thread_id)
                 || destination == Some(thread_id)
-                || self.side_threads.contains_key(&thread_id)
+                || self.threads.side_threads.contains_key(&thread_id)
                 || self
-                    .agents_overview
+                    .threads
+                    .overview
                     .dispatched_requests
                     .contains_key(&thread_id)
-                || self.agents_overview.blank_sessions.contains_key(&thread_id)
+                || self
+                    .threads
+                    .overview
+                    .blank_sessions
+                    .contains_key(&thread_id)
             {
                 continue;
             }
@@ -161,7 +168,7 @@ impl App {
                 tracing::warn!("failed to unsubscribe thread {thread_id}: {err}");
             }
             self.abort_thread_event_listener(thread_id);
-            self.pending_server_profiles.remove(&thread_id);
+            self.threads.pending_server_profiles.remove(&thread_id);
         }
     }
 }

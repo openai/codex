@@ -67,7 +67,7 @@ impl App {
         {
             session.daybreak_enabled = enabled;
         }
-        if let Some(channel) = self.thread_event_channels.get(&thread_id) {
+        if let Some(channel) = self.threads.thread_event_channels.get(&thread_id) {
             let mut store = channel.store.lock().await;
             if let Some(session) = store.session.as_mut() {
                 session.daybreak_enabled = enabled;

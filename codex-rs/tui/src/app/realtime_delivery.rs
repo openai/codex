@@ -122,23 +122,30 @@ pub(super) fn replayed_voice_texts(snapshot: &ThreadEventSnapshot) -> ReplayedVo
 
 impl App {
     pub(super) fn note_realtime_replay_thread(&mut self, thread_id: ThreadId) {
-        if self.realtime_replay_order.contains(&thread_id) {
+        if self.threads.realtime_replay_order.contains(&thread_id) {
             return;
         }
-        if self.realtime_replay_order.len() >= MAX_INACTIVE_REALTIME_REPLAY_THREADS
-            && let Some(oldest) = self.realtime_replay_order.pop_front()
+        if self.threads.realtime_replay_order.len() >= MAX_INACTIVE_REALTIME_REPLAY_THREADS
+            && let Some(oldest) = self.threads.realtime_replay_order.pop_front()
         {
-            self.pending_realtime_transcript_replay.remove(&oldest);
-            self.pending_realtime_speech_replay.remove(&oldest);
+            self.threads
+                .pending_realtime_transcript_replay
+                .remove(&oldest);
+            self.threads.pending_realtime_speech_replay.remove(&oldest);
         }
-        self.realtime_replay_order.push_back(thread_id);
+        self.threads.realtime_replay_order.push_back(thread_id);
     }
 
     pub(super) fn forget_realtime_replay_thread(&mut self, thread_id: ThreadId) {
-        self.realtime_replay_order
+        self.threads
+            .realtime_replay_order
             .retain(|saved| *saved != thread_id);
-        self.pending_realtime_transcript_replay.remove(&thread_id);
-        self.pending_realtime_speech_replay.remove(&thread_id);
+        self.threads
+            .pending_realtime_transcript_replay
+            .remove(&thread_id);
+        self.threads
+            .pending_realtime_speech_replay
+            .remove(&thread_id);
     }
 
     pub(super) fn retain_inactive_realtime_transcript(
@@ -147,7 +154,10 @@ impl App {
         notification: &ServerNotification,
     ) {
         if let ServerNotification::TurnStarted(started) = notification
-            && let Some(records) = self.pending_realtime_transcript_replay.get_mut(&thread_id)
+            && let Some(records) = self
+                .threads
+                .pending_realtime_transcript_replay
+                .get_mut(&thread_id)
         {
             for record in records {
                 if record.complete && record.before_turn_id.is_none() {
@@ -169,6 +179,7 @@ impl App {
         }
         self.note_realtime_replay_thread(thread_id);
         let records = self
+            .threads
             .pending_realtime_transcript_replay
             .entry(thread_id)
             .or_default();
@@ -253,7 +264,8 @@ impl App {
                 self.note_realtime_replay_thread(thread_id);
                 // Even a session without captions can receive a final queued caption
                 // after this widget has been replaced.
-                self.pending_realtime_transcript_replay
+                self.threads
+                    .pending_realtime_transcript_replay
                     .entry(thread_id)
                     .or_default();
             }
@@ -261,6 +273,7 @@ impl App {
             if !cells.is_empty() {
                 self.note_realtime_replay_thread(thread_id);
                 let pending = self
+                    .threads
                     .pending_realtime_transcript_replay
                     .entry(thread_id)
                     .or_default();
@@ -277,6 +290,7 @@ impl App {
         {
             self.note_realtime_replay_thread(thread_id);
             let pending = self
+                .threads
                 .pending_realtime_speech_replay
                 .entry(thread_id)
                 .or_default();
@@ -303,13 +317,19 @@ impl App {
                     *count = count.saturating_sub(/*rhs*/ 1);
                 }
             }
-            self.pending_realtime_transcript_replay
+            self.threads
+                .pending_realtime_transcript_replay
                 .insert(thread_id, owner.realtime_transcript_cells_for_replay());
         }
-        self.realtime_replay_order
+        self.threads
+            .realtime_replay_order
             .retain(|saved| *saved != thread_id);
         let mut retained_assistant_captions = HashMap::<String, usize>::new();
-        if let Some(mut cells) = self.pending_realtime_transcript_replay.remove(&thread_id) {
+        if let Some(mut cells) = self
+            .threads
+            .pending_realtime_transcript_replay
+            .remove(&thread_id)
+        {
             cells.retain(|record| {
                 if !record.complete {
                     return true;
@@ -345,7 +365,11 @@ impl App {
             return;
         };
         self.chat_widget.finish_realtime_transcript_replay();
-        let Some(pending) = self.pending_realtime_speech_replay.remove(&thread_id) else {
+        let Some(pending) = self
+            .threads
+            .pending_realtime_speech_replay
+            .remove(&thread_id)
+        else {
             return;
         };
         for (turn_id, item) in pending {

@@ -694,8 +694,8 @@ impl App {
             } else {
                 None
             };
-            let mut running_side_thread_id =
-                running_thread_id.filter(|thread_id| self.side_threads.contains_key(thread_id));
+            let mut running_side_thread_id = running_thread_id
+                .filter(|thread_id| self.threads.side_threads.contains_key(thread_id));
             if running_side_thread_id.is_none() {
                 running_side_thread_id = self.running_side_thread_id().await;
             }

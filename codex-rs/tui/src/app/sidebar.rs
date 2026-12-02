@@ -653,7 +653,7 @@ impl App {
         let backend_id = server.backend_id();
         let displayed_parent = displayed.then(|| self.sidebar_parent()).flatten();
         let mut restart = None;
-        for (parent, pane) in &mut self.sidebars {
+        for (parent, pane) in &mut self.threads.sidebars {
             if let Some(cycle) = pane.invalidate_discovery(Some(backend_id))
                 && *parent == displayed_parent
                 && (cycle || pane.visible_content() == Some(SidebarContent::Chooser))
@@ -683,7 +683,7 @@ impl App {
         let area = (self.sidebar_parent() == Some(parent))
             .then(|| self.chooser_area(tui))
             .flatten();
-        let Some(pane) = self.sidebars.get_mut(&Some(parent)) else {
+        let Some(pane) = self.threads.sidebars.get_mut(&Some(parent)) else {
             return;
         };
         let ids = area.map_or_else(Vec::new, |area| {
@@ -721,6 +721,7 @@ impl App {
             _ => return,
         };
         let Some(chat) = self
+            .threads
             .sidebars
             .values_mut()
             .find_map(|pane| pane.choices.iter_mut().find(|chat| chat.id == id))
@@ -741,7 +742,7 @@ impl App {
     }
 
     fn side_creation_pending(&self, owner: crate::backend_id::BackendId) -> bool {
-        self.sidebars.values().any(|pane| {
+        self.threads.sidebars.values().any(|pane| {
             pane.creation
                 .as_ref()
                 .is_some_and(|creation| creation.owner == owner && creation.request().is_some())
@@ -785,11 +786,14 @@ impl App {
     }
 
     pub(super) fn sidebar(&self) -> Option<&SidebarPane> {
-        self.sidebars.get(&self.sidebar_parent())
+        self.threads.sidebars.get(&self.sidebar_parent())
     }
 
     pub(super) fn sidebar_mut(&mut self) -> &mut SidebarPane {
-        self.sidebars.entry(self.sidebar_parent()).or_default()
+        self.threads
+            .sidebars
+            .entry(self.sidebar_parent())
+            .or_default()
     }
 
     pub(super) fn chooser_focus(&self) -> Option<PaneFocus> {
@@ -854,7 +858,7 @@ pub(super) fn paint_layout(app: &mut App, tui: &Tui, area: Rect) -> Option<Sideb
         && app.pane_resize.is_none()
         && app.divider_drag.is_none();
     let parent = app.sidebar_parent();
-    let pane = app.sidebars.get_mut(&parent)?;
+    let pane = app.threads.sidebars.get_mut(&parent)?;
     let open = pane.focus.is_some();
     let fraction = pane
         .motion

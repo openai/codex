@@ -167,7 +167,7 @@ impl App {
         {
             return None;
         }
-        let current = self.turn_tips.current.as_mut()?;
+        let current = self.threads.turn_tips.current.as_mut()?;
         // Once painted, keep the working row stable while interacting with the transcript.
         // Initial exposure and completion tips still wait for an idle, following viewport.
         if (!self.transcript_view.is_following() || self.transcript_view.has_active_interaction())
@@ -220,7 +220,7 @@ impl App {
             current.template = templates
                 .iter()
                 .copied()
-                .filter(|template| Some(*template) != self.turn_tips.previous)
+                .filter(|template| Some(*template) != self.threads.turn_tips.previous)
                 .find(|template| render(template).is_some())
                 .or_else(|| {
                     templates

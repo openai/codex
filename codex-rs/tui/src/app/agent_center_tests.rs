@@ -187,7 +187,7 @@ async fn live_center_keeps_status_order_across_progress_refreshes() {
         thread.updated_at = 4_000_000_100 + step as i64;
         thread.preview = format!("Progress update {step}");
         threads.rotate_left(/*mid*/ 1);
-        app.agents_overview.threads = threads
+        app.threads.overview.threads = threads
             .iter()
             .cloned()
             .map(|thread| (ThreadId::from_string(&thread.id).unwrap(), Some(thread)))
@@ -516,7 +516,8 @@ async fn live_center_columns() {
         Some(vec![current, ThreadId::from_u128(/*value*/ 44)]),
     )]
     .into();
-    app.agents_overview
+    app.threads
+        .overview
         .unread
         .insert(ThreadId::from_u128(/*value*/ 47));
     let mut view = app.agents_overview_view(threads, Some(current));
@@ -1001,7 +1002,7 @@ async fn live_center_rename_retains_target_when_status_leaves_filter() -> Result
             assert!(
                 matches!(&rename, AppEvent::RenameAgentsOverviewThread { thread_id, name } if *thread_id == id && name == "Target!")
             );
-            app.agents_overview.threads = threads
+            app.threads.overview.threads = threads
                 .iter()
                 .map(|thread| {
                     (
@@ -1364,7 +1365,8 @@ async fn overview_clears_voice_badge_after_async_close() -> Result<()> {
         "Voice owner",
         ThreadStatus::Idle,
     );
-    app.agents_overview
+    app.threads
+        .overview
         .threads
         .insert(owner, Some(thread.clone()));
     let view = app.agents_overview_view(vec![thread], Some(owner));
@@ -1480,7 +1482,7 @@ async fn workspace_navigation_preserves_the_draft_and_reading_position() -> Resu
     });
     task.updated_at = 4_000_000_000;
     app.agents_overview.initialized.insert(server.backend_id());
-    app.agents_overview.threads.insert(id, Some(task));
+    app.threads.overview.threads.insert(id, Some(task));
     app.agents_overview
         .pins_by_backend
         .insert(server.backend_id(), Some(vec![id]));

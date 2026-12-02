@@ -159,7 +159,11 @@ impl App {
         let Some(thread_id) = self.chat_widget.thread_id() else {
             return;
         };
-        if self.pending_server_profiles.contains_key(&thread_id) {
+        if self
+            .threads
+            .pending_server_profiles
+            .contains_key(&thread_id)
+        {
             return self.working_directory_error(
                 "Wait for permissions to update before changing directories.",
             );
@@ -178,7 +182,8 @@ impl App {
             );
         }
         let selected_profile = self
-            .agents_overview
+            .threads
+            .overview
             .requested_permission_profiles
             .get(&thread_id)
             .cloned();
@@ -194,19 +199,23 @@ impl App {
         if cells.iter().any(|cell| cell.as_any().is::<LoadingCell>()) {
             return self.working_directory_error("MCP inventory is still loading.");
         }
-        let agents = self.agent_navigation.ordered_threads();
+        let agents = self.threads.agent_navigation.ordered_threads();
         let closed_agents: HashSet<_> = agents
             .iter()
             .filter_map(|(id, agent)| agent.is_closed.then_some(*id))
             .collect();
-        let active = self.thread_event_channels.iter().any(|(id, channel)| {
-            *id != thread_id
-                && !closed_agents.contains(id)
-                && !channel
-                    .store
-                    .try_lock()
-                    .is_ok_and(|store| store.active_turn_id().is_none())
-        });
+        let active = self
+            .threads
+            .thread_event_channels
+            .iter()
+            .any(|(id, channel)| {
+                *id != thread_id
+                    && !closed_agents.contains(id)
+                    && !channel
+                        .store
+                        .try_lock()
+                        .is_ok_and(|store| store.active_turn_id().is_none())
+            });
         if active || agents.iter().any(|(t, a)| *t != thread_id && a.is_running) {
             return self.working_directory_error("Cannot change: another agent is running.");
         }
@@ -220,7 +229,7 @@ impl App {
         );
         let rollout = self.chat_widget.rollout_path();
         let mut has_rollout = rollout.as_deref().is_some_and(rollout_path_is_resumable);
-        let channels = &self.thread_event_channels;
+        let channels = &self.threads.thread_event_channels;
         if !has_rollout
             && !is_new_worktree
             && (!self.chat_widget.token_usage().is_zero()
@@ -431,7 +440,8 @@ impl App {
             return self.working_directory_error("Cannot check agent status.");
         }
         ids.extend(
-            self.agent_navigation
+            self.threads
+                .agent_navigation
                 .ordered_threads()
                 .iter()
                 .filter_map(|(id, agent)| (!agent.is_closed).then_some(*id)),

@@ -350,7 +350,8 @@ impl App {
             return;
         }
         let (sender, receiver) = mpsc::unbounded_channel();
-        self.temporary_structured_requests
+        self.threads
+            .temporary_structured_requests
             .insert(temporary_thread_id, (TemporaryThreadKind::Recap, sender));
 
         let backend_id = app_server.backend_id();

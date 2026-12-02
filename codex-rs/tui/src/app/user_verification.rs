@@ -59,11 +59,12 @@ impl App {
             );
             return Ok(());
         }
-        let Some(attempt) = self.pending_app_server_requests.user_verification.begin(
-            &thread_id.to_string(),
-            &server_name,
-            &request_id,
-        ) else {
+        let Some(attempt) = self
+            .threads
+            .pending_app_server_requests
+            .user_verification
+            .begin(&thread_id.to_string(), &server_name, &request_id)
+        else {
             return Ok(());
         };
         let handle = app_server.request_handle();
@@ -107,8 +108,9 @@ impl App {
         attempt_id: Uuid,
         result: Result<UserVerificationProof, UserVerificationFailure>,
     ) -> color_eyre::Result<()> {
-        if self.abandoned_side_threads.contains(&thread_id)
+        if self.threads.abandoned_side_threads.contains(&thread_id)
             || !self
+                .threads
                 .pending_app_server_requests
                 .user_verification
                 .is_pending(

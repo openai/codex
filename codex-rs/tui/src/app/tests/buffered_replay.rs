@@ -87,7 +87,7 @@ async fn refreshed_active_reasoning_accepts_later_deltas_and_complete_summary() 
             }
         }
         let mut snapshot = channel.store.lock().await.snapshot();
-        app.thread_event_channels.insert(thread_id, channel);
+        app.threads.thread_event_channels.insert(thread_id, channel);
         if refreshed_item_is_partial {
             turn.items
                 .push(ThreadItem::untimed(ThreadItemPayload::Reasoning {
@@ -134,7 +134,7 @@ async fn refreshed_active_reasoning_accepts_later_deltas_and_complete_summary() 
                     ],
                     content: Vec::new(),
                 }, /*started_at_ms*/ None, /*completed_at_ms*/ 0));
-        let store = &app.thread_event_channels[&thread_id].store;
+        let store = &app.threads.thread_event_channels[&thread_id].store;
         store.lock().await.push_notification_ref(&completed);
         assert!(
             store
@@ -937,4 +937,85 @@ async fn misalignment_replay_blocks_when_turn_start_was_evicted() {
             assert!(render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("Chat stopped"));
         }
     }
+}
+
+#[tokio::test]
+async fn enqueue_thread_event_does_not_block_when_channel_full() -> Result<()> {
+    let mut app = make_test_app().await;
+    let thread_id = ThreadId::new();
+    app.threads
+        .thread_event_channels
+        .insert(thread_id, ThreadEventChannel::new(/*capacity*/ 1));
+    app.set_thread_active(thread_id, /*active*/ true).await;
+
+    let event = thread_closed_notification(thread_id);
+
+    app.enqueue_thread_notification(thread_id, event.clone())
+        .await?;
+    time::timeout(
+        Duration::from_millis(50),
+        app.enqueue_thread_notification(thread_id, event),
+    )
+    .await
+    .expect("enqueue_thread_notification blocked on a full channel")?;
+
+    let rx = &mut app
+        .threads
+        .thread_event_channels
+        .get_mut(&thread_id)
+        .expect("missing thread channel")
+        .receiver;
+
+    time::timeout(Duration::from_millis(50), rx.recv())
+        .await
+        .expect("timed out waiting for first event")
+        .expect("channel closed unexpectedly");
+    time::timeout(Duration::from_millis(50), rx.recv())
+        .await
+        .expect("timed out waiting for second event")
+        .expect("channel closed unexpectedly");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn active_history_batch_is_delivered_without_replay_buffering() -> Result<()> {
+    let mut app = make_test_app().await;
+    let thread_id = ThreadId::new();
+    app.threads
+        .thread_event_channels
+        .insert(thread_id, ThreadEventChannel::new(/*capacity*/ 4));
+    app.set_thread_active(thread_id, /*active*/ true).await;
+
+    let cursor = codex_message_history::HistoryBatchCursor::new(/*end_offset*/ 1);
+    let event = HistoryLookupResponse::Batch {
+        cursor,
+        log_id: 1,
+        entries: vec![HistoryBatchEntryResponse {
+            offset: 1,
+            entry: Some("history entry".to_string()),
+        }],
+        next_older_cursor: Some(codex_message_history::HistoryBatchCursor::new(
+            /*end_offset*/ 0,
+        )),
+    };
+    app.enqueue_thread_history_entry_response(thread_id, event.clone())
+        .await?;
+
+    let channel = app
+        .threads
+        .thread_event_channels
+        .get_mut(&thread_id)
+        .expect("missing thread channel");
+    assert!(channel.store.lock().await.buffer.is_empty());
+    let delivered = time::timeout(Duration::from_millis(50), channel.receiver.recv())
+        .await
+        .expect("timed out waiting for history batch")
+        .expect("missing history batch");
+    let ThreadBufferedEvent::HistoryEntryResponse(delivered) = delivered else {
+        panic!("expected history batch response");
+    };
+    assert_eq!(delivered, event);
+
+    Ok(())
 }

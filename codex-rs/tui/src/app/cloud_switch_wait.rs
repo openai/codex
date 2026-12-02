@@ -50,7 +50,7 @@ fn handle_cloud_switch_event(
     app.chat_widget
         .finish_image_paste(&event, app.overlay.is_none());
     if matches!(event, tui::TuiEvent::FocusLost | tui::TuiEvent::Resume) {
-        for pane in app.sidebars.values_mut() {
+        for pane in app.threads.sidebars.values_mut() {
             pane.cancel_hidden_document_primary(/*visible*/ false);
         }
     }

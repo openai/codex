@@ -107,7 +107,8 @@ async fn permission_shortcut_confirms_without_persisting() -> Result<()> {
         before
     );
     assert!(
-        app.agents_overview
+        app.threads
+            .overview
             .requested_permission_profiles
             .contains_key(&thread_id)
     );
@@ -123,7 +124,7 @@ async fn permission_shortcut_confirms_without_persisting() -> Result<()> {
         ServerNotification::ThreadSettingsUpdated(notification),
     )
     .await?;
-    assert!(!app.pending_server_profiles.contains_key(&thread_id));
+    assert!(!app.threads.pending_server_profiles.contains_key(&thread_id));
     let profile = app
         .chat_widget
         .config_ref()

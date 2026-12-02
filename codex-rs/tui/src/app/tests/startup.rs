@@ -432,6 +432,7 @@ async fn queued_startup_requests_block_terminal_input_after_draft_handoff() -> R
             exec_approval_request(thread_id, "turn-1", "call-1", /*approval_id*/ None)
         };
         let _ = app
+            .threads
             .pending_app_server_requests
             .note_server_request(&request);
         app.enqueue_primary_thread_request(request).await?;
@@ -490,6 +491,7 @@ async fn queued_startup_requests_block_draft_restore_until_drained() -> Result<(
     let thread_id = ThreadId::new();
     let request = exec_approval_request(thread_id, "turn-1", "call-1", /*approval_id*/ None);
     let _ = app
+        .threads
         .pending_app_server_requests
         .note_server_request(&request);
     app.enqueue_primary_thread_request(request).await?;
@@ -555,6 +557,7 @@ async fn startup_draft_handoff_keeps_approval_shortcuts_in_recently_active_compo
     let approval_request =
         exec_approval_request(thread_id, "turn-1", "call-1", /*approval_id*/ None);
     let _ = app
+        .threads
         .pending_app_server_requests
         .note_server_request(&approval_request);
     app.enqueue_primary_thread_request(approval_request).await?;
@@ -619,6 +622,7 @@ async fn startup_draft_delayed_approval_becomes_protected_on_redraw() -> Result<
     let approval_request =
         exec_approval_request(thread_id, "turn-1", "call-1", /*approval_id*/ None);
     let _ = app
+        .threads
         .pending_app_server_requests
         .note_server_request(&approval_request);
     app.enqueue_primary_thread_request(approval_request).await?;
@@ -697,6 +701,7 @@ async fn remotely_resolved_startup_approvals_release_the_draft_after_the_last_re
         };
         *approval_request_id = AppServerRequestId::Integer(request_id);
         let _ = app
+            .threads
             .pending_app_server_requests
             .note_server_request(&request);
         app.handle_thread_event_now(ThreadBufferedEvent::Request(Box::new(request)));
@@ -758,6 +763,7 @@ async fn later_thread_approval_preserves_input_after_startup_boundary_ends() -> 
     let approval_request =
         exec_approval_request(thread_id, "turn-1", "call-1", /*approval_id*/ None);
     let _ = app
+        .threads
         .pending_app_server_requests
         .note_server_request(&approval_request);
     app.enqueue_primary_thread_request(approval_request).await?;
@@ -874,6 +880,7 @@ async fn unattended_modals_survive_unfinished_terminal_input() -> Result<()> {
     crossterm::event::buffer_input(b"\x1b]10;")?;
     let request = exec_approval_request(thread_id, "turn-1", "call-1", /*approval_id*/ None);
     let _ = app
+        .threads
         .pending_app_server_requests
         .note_server_request(&request);
     app.enqueue_primary_thread_request(request).await?;
@@ -897,7 +904,10 @@ async fn unattended_modals_survive_unfinished_terminal_input() -> Result<()> {
         thread_id: params.thread_id.clone(),
         request_id: request_id.clone(),
     };
-    let _ = app.pending_app_server_requests.note_server_request(&other);
+    let _ = app
+        .threads
+        .pending_app_server_requests
+        .note_server_request(&other);
     app.handle_app_server_event(
         &app_server,
         codex_app_server_client::AppServerEvent::ServerNotification(Box::new(
@@ -922,7 +932,7 @@ async fn unattended_modals_survive_unfinished_terminal_input() -> Result<()> {
         );
     }
 
-    let snapshot = app.thread_event_channels[&thread_id]
+    let snapshot = app.threads.thread_event_channels[&thread_id]
         .store
         .lock()
         .await
@@ -1075,6 +1085,7 @@ async fn auto_declined_mcp_elicitations_do_not_leave_startup_quarantine_armed() 
                 },
             };
             let _ = app
+                .threads
                 .pending_app_server_requests
                 .note_server_request(&request);
             let event = ThreadBufferedEvent::Request(Box::new(request));
@@ -1135,6 +1146,7 @@ async fn startup_draft_handoff_protects_delayed_question_until_resolved() -> Res
         }]),
     });
     let _ = app
+        .threads
         .pending_app_server_requests
         .note_server_request(&request);
     app.enqueue_primary_thread_request(request).await?;
@@ -1180,6 +1192,7 @@ async fn fresh_startup_thread_drains_buffered_approval_before_draft_handoff() ->
     let approval_request =
         exec_approval_request(thread_id, "turn-1", "call-1", /*approval_id*/ None);
     let _ = app
+        .threads
         .pending_app_server_requests
         .note_server_request(&approval_request);
     app.enqueue_primary_thread_request(approval_request).await?;
@@ -1315,7 +1328,7 @@ async fn known_thread_started_preserves_session_without_reading_unmaterialized_r
     let thread_id = ThreadId::new();
     let session = test_thread_session(thread_id, temp_dir.path().to_path_buf());
     app.primary_session_configured = Some(session.clone());
-    app.thread_event_channels.insert(
+    app.threads.thread_event_channels.insert(
         thread_id,
         ThreadEventChannel::new_with_session(
             THREAD_EVENT_CHANNEL_CAPACITY,
@@ -1370,7 +1383,10 @@ async fn known_thread_started_preserves_session_without_reading_unmaterialized_r
     .expect("known sessions must not wait for rollout reads")
     .expect("thread notification should be routed");
 
-    let store = app.thread_event_channels[&thread_id].store.lock().await;
+    let store = app.threads.thread_event_channels[&thread_id]
+        .store
+        .lock()
+        .await;
     assert_eq!(store.session, Some(session));
     let Some(ThreadBufferedEvent::Notification(buffered)) = store.buffer.back() else {
         panic!("thread started notification should remain buffered");
@@ -1381,7 +1397,7 @@ async fn known_thread_started_preserves_session_without_reading_unmaterialized_r
     assert_eq!(buffered, &notification);
     drop(store);
     assert_eq!(
-        app.agent_navigation.get(&thread_id),
+        app.threads.agent_navigation.get(&thread_id),
         Some(&AgentPickerThreadEntry {
             agent_nickname: Some("Robie".to_string()),
             agent_role: Some("explorer".to_string()),
@@ -1617,7 +1633,8 @@ async fn startup_thread_started_discards_another_threads_buffered_events() {
             available_decisions: None,
         },
     };
-    app.pending_app_server_requests
+    app.threads
+        .pending_app_server_requests
         .note_server_request(&request);
     app.enqueue_primary_thread_request(request)
         .await
@@ -1689,7 +1706,8 @@ async fn startup_thread_started_does_not_replay_resolved_approval() -> Result<()
     .await?;
 
     assert!(
-        !app.pending_app_server_requests
+        !app.threads
+            .pending_app_server_requests
             .contains_server_request(&request)
     );
     Ok(())
@@ -1767,7 +1785,10 @@ async fn check_subagent_approval_routing(routing: ApprovalRouting) -> Result<()>
     }
     if !matches!(&routing, ApprovalRouting::OwnedApprovalFirst) {
         send_failed_mcp_startup(&mut app, &app_server, child_thread_id).await;
-        let has_channel = app.thread_event_channels.contains_key(&child_thread_id);
+        let has_channel = app
+            .threads
+            .thread_event_channels
+            .contains_key(&child_thread_id);
         assert_eq!(has_channel, owned_parent);
     }
 
@@ -1777,7 +1798,7 @@ async fn check_subagent_approval_routing(routing: ApprovalRouting) -> Result<()>
     )
     .await;
 
-    let requests = &app.pending_app_server_requests;
+    let requests = &app.threads.pending_app_server_requests;
     assert_eq!(requests.contains_server_request(&request), owned_parent);
     assert_eq!(app.chat_widget.has_active_view(), owned_parent);
     if !owned_parent {
@@ -1858,23 +1879,27 @@ fn stale_startup_thread_started_removes_local_routing_state() -> Result<()> {
             let primary_thread_id = ThreadId::new();
             let stale_thread_id = ThreadId::new();
             app.primary_thread_id = Some(primary_thread_id);
-            app.thread_event_channels.insert(
+            app.threads.thread_event_channels.insert(
                 primary_thread_id,
                 ThreadEventChannel::new(THREAD_EVENT_CHANNEL_CAPACITY),
             );
             app.activate_thread_channel(primary_thread_id).await;
-            app.thread_event_channels.insert(
+            app.threads.thread_event_channels.insert(
                 stale_thread_id,
                 ThreadEventChannel::new(THREAD_EVENT_CHANNEL_CAPACITY),
             );
-            app.agent_navigation.upsert(
+            app.threads.agent_navigation.upsert(
                 stale_thread_id,
                 /*agent_nickname*/ None,
                 /*agent_role*/ None,
                 /*is_closed*/ false,
             );
-            assert!(app.thread_event_channels.contains_key(&stale_thread_id));
-            assert!(app.agent_navigation.get(&stale_thread_id).is_some());
+            assert!(
+                app.threads
+                    .thread_event_channels
+                    .contains_key(&stale_thread_id)
+            );
+            assert!(app.threads.agent_navigation.get(&stale_thread_id).is_some());
 
             app.handle_startup_thread_started(
                 &mut app_server,
@@ -1887,8 +1912,12 @@ fn stale_startup_thread_started_removes_local_routing_state() -> Result<()> {
             )
             .await?;
 
-            assert!(!app.thread_event_channels.contains_key(&stale_thread_id));
-            assert_eq!(app.agent_navigation.get(&stale_thread_id), None);
+            assert!(
+                !app.threads
+                    .thread_event_channels
+                    .contains_key(&stale_thread_id)
+            );
+            assert_eq!(app.threads.agent_navigation.get(&stale_thread_id), None);
             assert_eq!(app.active_thread_id, Some(primary_thread_id));
             Ok(())
         })
@@ -1900,7 +1929,7 @@ async fn ignore_same_thread_resume_reports_noop_for_current_thread() {
     let thread_id = ThreadId::new();
     let session = test_thread_session(thread_id, test_path_buf("/tmp/project"));
     app.chat_widget.handle_thread_session(session.clone());
-    app.thread_event_channels.insert(
+    app.threads.thread_event_channels.insert(
         thread_id,
         ThreadEventChannel::new_with_session(THREAD_EVENT_CHANNEL_CAPACITY, session, Vec::new()),
     );
@@ -1958,7 +1987,7 @@ async fn ignore_same_thread_resume_allows_retrying_read_only_view() -> Result<()
         Vec::new(),
     );
     channel.mark_external_writer();
-    app.thread_event_channels.insert(thread_id, channel);
+    app.threads.thread_event_channels.insert(thread_id, channel);
     app.activate_thread_channel(thread_id).await;
 
     assert!(
@@ -2154,7 +2183,7 @@ async fn check_provider_resume_retries(reopen_via: ProviderResumeRoute) -> Resul
     Box::pin(app.resume_target_session(&mut tui, &mut server, target.clone())).await?;
     assert!(app.chat_widget.has_provider_error());
     assert_eq!(app.chat_widget.thread_id(), Some(thread_id));
-    let turns = app.thread_event_channels[&thread_id]
+    let turns = app.threads.thread_event_channels[&thread_id]
         .store
         .lock()
         .await

@@ -98,7 +98,8 @@ async fn check_fork_dispatch(mode: ThreadParamsMode) -> Result<()> {
     );
     app.enqueue_primary_thread_session(started.session, started.turns)
         .await?;
-    app.thread_event_listener_tasks
+    app.threads
+        .thread_event_listener_tasks
         .insert(source_thread_id, tokio::spawn(std::future::pending::<()>()));
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let pending = if mode == ThreadParamsMode::Remote {
@@ -142,15 +143,15 @@ async fn check_fork_dispatch(mode: ThreadParamsMode) -> Result<()> {
         .collect();
     assert_eq!(fork_roots, vec![serde_json::json!(expected_roots)]);
     assert!(recorded_params(&requests, "thread/unsubscribe").is_empty());
-    assert!(!app.thread_event_listener_tasks[&source_thread_id].is_finished());
+    assert!(!app.threads.thread_event_listener_tasks[&source_thread_id].is_finished());
     assert_eq!(
-        app.agents_overview.dispatched_requests[&source_thread_id]
+        app.threads.overview.dispatched_requests[&source_thread_id]
             .iter()
             .map(|pending| &pending.request)
             .collect::<Vec<_>>(),
         pending.iter().collect::<Vec<_>>()
     );
-    assert!(app.agents_overview.dispatched_requests[&child_id].is_empty());
+    assert!(app.threads.overview.dispatched_requests[&child_id].is_empty());
     let question = request_user_input_request(source_thread_id, "source-turn", "question");
     app.handle_app_server_event(
         &server,
@@ -158,7 +159,7 @@ async fn check_fork_dispatch(mode: ThreadParamsMode) -> Result<()> {
     )
     .await;
     assert_eq!(
-        app.agents_overview.dispatched_requests[&source_thread_id]
+        app.threads.overview.dispatched_requests[&source_thread_id]
             .last()
             .map(|pending| &pending.request),
         Some(&question)
@@ -167,7 +168,8 @@ async fn check_fork_dispatch(mode: ThreadParamsMode) -> Result<()> {
     Box::pin(app.select_agents_overview_thread(&mut tui, &mut server, source_thread_id)).await?;
     app.drain_active_thread_events(&mut tui).await?;
     assert!(
-        app.pending_app_server_requests
+        app.threads
+            .pending_app_server_requests
             .contains_server_request(&question)
     );
     app.discard_thread_local_state(source_thread_id).await;

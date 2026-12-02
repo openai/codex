@@ -85,7 +85,7 @@ pub(super) async fn open_thread_link(
     if thread_id != root && app.primary_thread_id == Some(root) {
         for ancestor in ancestors.into_iter().rev().skip(1) {
             if ancestor != thread_id
-                && app.agent_navigation.get(&ancestor).is_none()
+                && app.threads.agent_navigation.get(&ancestor).is_none()
                 && !app
                     .refresh_agent_picker_thread_liveness(app_server, ancestor)
                     .await

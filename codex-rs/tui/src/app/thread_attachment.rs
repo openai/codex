@@ -92,7 +92,10 @@ impl Incoming {
         server: &mut AppServerSession,
         target: Target,
     ) -> Self {
-        let created_channel = !app.thread_event_channels.contains_key(&target.child);
+        let created_channel = !app
+            .threads
+            .thread_event_channels
+            .contains_key(&target.child);
         let channel = app.ensure_thread_channel(target.child);
         channel.backend_id = Some(target.backend_id);
         let store = channel.store.clone();
@@ -129,10 +132,13 @@ impl Incoming {
         subscribed: bool,
     ) -> Option<BoxFuture<'static, Result<()>>> {
         let child = target.child;
-        let same_channel =
-            self.owns_channel(app.thread_event_channels.get(&child), target.backend_id);
+        let same_channel = self.owns_channel(
+            app.threads.thread_event_channels.get(&child),
+            target.backend_id,
+        );
         self.store.lock().await.attachment_prefix = None;
         let claimed = app
+            .threads
             .thread_event_channels
             .get(&child)
             .is_some_and(|channel| {
@@ -141,22 +147,28 @@ impl Incoming {
                     .is_none_or(|owner| owner == target.backend_id)
                     && (!self.uses_channel(channel)
                         || app.active_thread_id == Some(child)
-                        || (app.side_threads.contains_key(&child)
+                        || (app.threads.side_threads.contains_key(&child)
                             && channel.attachment() == ThreadEventAttachment::Live))
             });
-        let release =
-            subscribed && !claimed && !app.agents_overview.dispatched_requests.contains_key(&child);
+        let release = subscribed
+            && !claimed
+            && !app
+                .threads
+                .overview
+                .dispatched_requests
+                .contains_key(&child);
         if same_channel
             && self.created_channel
             && !claimed
-            && !app.side_threads.contains_key(&child)
+            && !app.threads.side_threads.contains_key(&child)
         {
             // A later resume can replay the same still-pending approval after we give up this buffer.
             for request in self.store.lock().await.pending_replay_requests() {
-                app.pending_app_server_requests
+                app.threads
+                    .pending_app_server_requests
                     .resolve_notification(&child.to_string(), request.id());
             }
-            app.thread_event_channels.remove(&child);
+            app.threads.thread_event_channels.remove(&child);
         }
         release.then_some(self.release)
     }
@@ -299,7 +311,8 @@ impl App {
         if updates.name.is_some() {
             server.side_chat_fork_names.remove(&child);
         }
-        self.side_threads
+        self.threads
+            .side_threads
             .entry(child)
             .or_insert_with(|| side::SideThreadState {
                 storage: SideChatStorage::Attached,
@@ -310,7 +323,7 @@ impl App {
         let live = self
             .install_thread_attachment(server, child, attachment, ChannelMode::Reuse(updates))
             .await;
-        if self.agent_navigation.get(&child).is_none() {
+        if self.threads.agent_navigation.get(&child).is_none() {
             self.upsert_agent_picker_thread(
                 child, /*agent_nickname*/ None, /*agent_role*/ None, is_closed,
             );

@@ -35,6 +35,7 @@ impl App {
             return None;
         }
         let document = self
+            .threads
             .sidebars
             .get_mut(&Some(source))?
             .pending_documents

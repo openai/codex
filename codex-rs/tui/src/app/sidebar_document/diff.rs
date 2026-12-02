@@ -134,7 +134,7 @@ impl App {
         // Looking up the request in its pane also covers the startup pane moving to the
         // first thread while Git runs.
         let Some((parent, tab, thread, owner, cwd)) =
-            self.sidebars.iter().find_map(|(&parent, pane)| {
+            self.threads.sidebars.iter().find_map(|(&parent, pane)| {
                 pane.documents.iter().find_map(|(&tab, doc)| {
                     let DocumentSource::Diff(source) = &doc.source else {
                         return None;
@@ -159,7 +159,7 @@ impl App {
         } else {
             false
         };
-        let Some(pane) = self.sidebars.get_mut(&parent) else {
+        let Some(pane) = self.threads.sidebars.get_mut(&parent) else {
             return;
         };
         if !current {

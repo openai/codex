@@ -1424,7 +1424,8 @@ async fn transcript_fixed_keys_take_precedence_over_pager_chord_prefixes() -> Re
     super::enable_side_retention(&mut app)?;
     let parent = ThreadId::new();
     app.active_thread_id = Some(parent);
-    app.side_threads
+    app.threads
+        .side_threads
         .insert(ThreadId::new(), super::SideThreadState::new(parent));
     app.keymap = RuntimeKeymap::for_session(
         &toml::from_str("[pager]\nscroll_up = 'f6 u'\nscroll_down = 'f6 d'")?,
@@ -1857,7 +1858,8 @@ async fn sidebar_chooser_preserves_the_parent_draft_and_starts_a_side_chat() -> 
     };
     let sibling = ThreadId::new();
     app.sidebar_mut().chat_ready(sibling);
-    app.side_threads
+    app.threads
+        .side_threads
         .insert(sibling, crate::app::side::SideThreadState::new(parent));
     let request = uuid::Uuid::new_v4();
     app.sidebar_mut().creation = Some(crate::app::sidebar::SideCreation {
@@ -2009,7 +2011,8 @@ async fn key_capture_receives_voice_shortcut_and_chord_prefix() -> Result<()> {
     let parent = ThreadId::new();
     app.active_thread_id = Some(parent);
     let child = ThreadId::new();
-    app.side_threads
+    app.threads
+        .side_threads
         .insert(child, super::SideThreadState::new(parent));
     let f8 = KeyCode::F(8).into();
     let f12 = KeyCode::F(12).into();

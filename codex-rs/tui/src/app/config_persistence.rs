@@ -268,7 +268,8 @@ impl App {
         }
         self.chat_widget.set_permission_network(network);
         if let Some(thread_id) = self.chat_widget.thread_id() {
-            self.agents_overview
+            self.threads
+                .overview
                 .selected_permission_profiles
                 .insert(thread_id, profile_id.clone());
         }
@@ -320,7 +321,8 @@ impl App {
         };
         let config = self.chat_widget.config_ref();
         let already_selected = !self
-            .agents_overview
+            .threads
+            .overview
             .requested_permission_profiles
             .contains_key(&thread_id)
             && config
@@ -334,7 +336,8 @@ impl App {
                 .approvals_reviewer
                 .is_none_or(|reviewer| config.approvals_reviewer == reviewer);
         if already_selected && selection.profile_id.starts_with(':') {
-            self.agents_overview
+            self.threads
+                .overview
                 .selected_permission_profiles
                 .insert(thread_id, selection.profile_id);
             self.chat_widget.submit_initial_user_message_if_pending();
@@ -352,7 +355,8 @@ impl App {
                 // Omission preserves the active value on update, but uses defaults on start.
                 // Retain effective intent across consecutive requests before confirmation.
                 let previous = self
-                    .agents_overview
+                    .threads
+                    .overview
                     .requested_permission_profiles
                     .get(&thread_id);
                 selection.approval_policy = selection
@@ -363,13 +367,15 @@ impl App {
                     .approvals_reviewer
                     .or_else(|| previous.and_then(|profile| profile.approvals_reviewer))
                     .or(Some(config.approvals_reviewer));
-                self.agents_overview
+                self.threads
+                    .overview
                     .selected_permission_profiles
                     .insert(thread_id, selection.profile_id.clone());
                 // Custom profiles still go to the server so edited definitions are reloaded.
                 // An unchanged selection may not emit a settings notification.
                 if !already_selected {
-                    self.agents_overview
+                    self.threads
+                        .overview
                         .requested_permission_profiles
                         .insert(thread_id, selection.clone());
                 }
@@ -398,11 +404,11 @@ impl App {
     }
 
     pub(super) fn reject_pending_permission_change(&mut self) -> bool {
-        if self
-            .chat_widget
-            .thread_id()
-            .is_some_and(|thread_id| self.pending_server_profiles.contains_key(&thread_id))
-        {
+        if self.chat_widget.thread_id().is_some_and(|thread_id| {
+            self.threads
+                .pending_server_profiles
+                .contains_key(&thread_id)
+        }) {
             self.chat_widget.add_error_message(
                 "Wait for permissions to update before changing permissions.".into(),
             );
@@ -413,6 +419,7 @@ impl App {
 
     pub(super) fn reject_pending_permission_root_switch(&mut self) -> bool {
         if !self
+            .threads
             .pending_server_profiles
             .keys()
             .any(|thread_id| !self.thread_unavailable(*thread_id))
@@ -432,7 +439,8 @@ impl App {
             return None;
         }
         if let Some(selection) = self
-            .agents_overview
+            .threads
+            .overview
             .requested_permission_profiles
             .get(&thread_id)
         {
@@ -447,7 +455,8 @@ impl App {
         let active = config.permissions.active_permission_profile()?;
         if active.id.starts_with(':')
             || (self
-                .agents_overview
+                .threads
+                .overview
                 .selected_permission_profiles
                 .get(&thread_id)
                 != Some(&active.id)
@@ -498,7 +507,8 @@ impl App {
                 .permissions
                 .active_permission_profile()
         {
-            self.agents_overview
+            self.threads
+                .overview
                 .selected_permission_profiles
                 .insert(thread_id, active.id);
         }

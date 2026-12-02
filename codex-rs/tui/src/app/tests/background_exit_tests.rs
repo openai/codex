@@ -44,9 +44,10 @@ async fn embedded_quit_confirms_stopping_a_running_side_conversation() -> Result
     let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
     let (mut server, mut tui) = prepare_background_exit_test(&app, &mut events, &mut ops).await?;
     let id = ThreadId::new();
-    app.side_threads
+    app.threads
+        .side_threads
         .insert(id, SideThreadState::new(ThreadId::new()));
-    app.thread_event_channels.insert(
+    app.threads.thread_event_channels.insert(
         id,
         ThreadEventChannel::new_with_session(
             THREAD_EVENT_CHANNEL_CAPACITY,
@@ -220,13 +221,15 @@ async fn daemon_disconnect_exit_summary_includes_reconnect_and_stop_instructions
     app.keymap.agents.stop = vec![crate::key_hint::plain(KeyCode::F(10))];
     let mut exit_info = app.exit_info(ExitReason::UserRequested);
     let (rejected, outcome) = tokio::sync::oneshot::channel();
-    app.agents_overview
+    app.threads
+        .overview
         .pending_archives
         .insert(thread_id, outcome);
     rejected.send(Err("permission denied".to_string())).unwrap();
     let pending_id = ThreadId::new();
     let (_pending, outcome) = tokio::sync::oneshot::channel();
-    app.agents_overview
+    app.threads
+        .overview
         .pending_archives
         .insert(pending_id, outcome);
     exit_info.archive_warnings = app
@@ -416,7 +419,8 @@ async fn run_in_background_detaches_without_interrupting_main_or_side_threads() 
     let (mut app, mut app_event_rx, mut op_rx) = make_test_app_with_channels().await;
     let parent_thread_id = prepare_running_local_daemon(&mut app)?;
     let side_thread_id = ThreadId::new();
-    app.side_threads
+    app.threads
+        .side_threads
         .insert(side_thread_id, SideThreadState::new(parent_thread_id));
     let (mut app_server, mut tui) =
         prepare_background_exit_test(&app, &mut app_event_rx, &mut op_rx).await?;
@@ -437,7 +441,7 @@ async fn run_in_background_detaches_without_interrupting_main_or_side_threads() 
     let control = app.handle_event(&mut tui, &mut app_server, event).await?;
 
     assert_matches!(control, AppRunControl::Exit(ExitReason::UserRequested));
-    assert!(app.side_threads.contains_key(&side_thread_id));
+    assert!(app.threads.side_threads.contains_key(&side_thread_id));
     assert!(op_rx.try_recv().is_err());
     assert!(app_event_rx.try_recv().is_err());
     Ok(())
@@ -537,7 +541,7 @@ async fn exit_interrupts_before_requesting_shutdown() -> Result<()> {
     })
     .await
     .expect("shell command should be running before interruption");
-    app.thread_event_channels.insert(
+    app.threads.thread_event_channels.insert(
         thread_id,
         ThreadEventChannel::new_with_session(
             THREAD_EVENT_CHANNEL_CAPACITY,
@@ -591,9 +595,10 @@ async fn daemon_ctrl_c_closes_running_side_thread_and_returns_to_parent() -> Res
     let started = app_server.start_thread(&app.config).await?;
     let parent_thread_id = started.session.thread_id;
     app.primary_thread_id = Some(parent_thread_id);
-    app.side_threads
+    app.threads
+        .side_threads
         .insert(side_thread_id, SideThreadState::new(parent_thread_id));
-    app.thread_event_channels.insert(
+    app.threads.thread_event_channels.insert(
         parent_thread_id,
         ThreadEventChannel::new_with_session(
             THREAD_EVENT_CHANNEL_CAPACITY,
@@ -606,7 +611,7 @@ async fn daemon_ctrl_c_closes_running_side_thread_and_returns_to_parent() -> Res
 
     assert!(app.chat_widget.no_modal_or_popup_active());
     assert_eq!(app.active_thread_id, Some(parent_thread_id));
-    assert!(!app.side_threads.contains_key(&side_thread_id));
+    assert!(!app.threads.side_threads.contains_key(&side_thread_id));
     assert!(op_rx.try_recv().is_err());
     Ok(())
 }
@@ -616,9 +621,10 @@ async fn daemon_ctrl_c_hides_background_exit_for_running_background_side_thread(
     let (mut app, mut app_event_rx, mut op_rx) = make_test_app_with_channels().await;
     let parent_thread_id = prepare_local_daemon_thread(&mut app)?;
     let side_thread_id = ThreadId::new();
-    app.side_threads
+    app.threads
+        .side_threads
         .insert(side_thread_id, SideThreadState::new(parent_thread_id));
-    app.thread_event_channels.insert(
+    app.threads.thread_event_channels.insert(
         side_thread_id,
         ThreadEventChannel::new_with_session(
             THREAD_EVENT_CHANNEL_CAPACITY,

@@ -281,7 +281,8 @@ async fn open_in_codex_scenario() -> Result<()> {
     let preview = |name: &str| request(caller_id, name);
     boxed_future!(app.handle_event(&mut tui, &mut server, preview("PLAN.md"))).await?;
     // Drop the pending requests in the other chat before returning to it.
-    app.sidebars
+    app.threads
+        .sidebars
         .get_mut(&Some(background_id))
         .unwrap()
         .pending_documents

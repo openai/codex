@@ -46,7 +46,7 @@ async fn overlapping_mcp_login_preserves_first_start() {
     )
     .await
     .unwrap();
-    let snapshot = app.thread_event_channels[&thread_id]
+    let snapshot = app.threads.thread_event_channels[&thread_id]
         .store
         .lock()
         .await
@@ -121,7 +121,7 @@ async fn mcp_login_retry_suppresses_old_completion_and_late_browser_open() {
     )
     .await
     .unwrap();
-    let snapshot = app.thread_event_channels[&thread_id]
+    let snapshot = app.threads.thread_event_channels[&thread_id]
         .store
         .lock()
         .await
@@ -152,7 +152,7 @@ async fn mcp_login_retry_suppresses_old_completion_and_late_browser_open() {
     )
     .await;
     assert_eq!(
-        app.thread_event_channels[&thread_id]
+        app.threads.thread_event_channels[&thread_id]
             .store
             .lock()
             .await
@@ -180,7 +180,7 @@ async fn mcp_login_retry_suppresses_old_completion_and_late_browser_open() {
             )),
         )
         .await;
-        let snapshot = app.thread_event_channels[&thread_id]
+        let snapshot = app.threads.thread_event_channels[&thread_id]
             .store
             .lock()
             .await
@@ -225,7 +225,10 @@ async fn mcp_login_results_survive_thread_switch_and_session_refresh() {
         .await;
         assert!(events.try_recv().is_err());
         let snapshot = {
-            let mut store = app.thread_event_channels[&origin].store.lock().await;
+            let mut store = app.threads.thread_event_channels[&origin]
+                .store
+                .lock()
+                .await;
             store.rebase_buffer_after_session_refresh();
             store.snapshot()
         };
@@ -279,7 +282,7 @@ async fn rejected_mcp_login_retry_preserves_previous_result() {
     .await;
     // The other server's result is already retained while this start is still pending.
     assert_eq!(
-        app.thread_event_channels[&thread_id]
+        app.threads.thread_event_channels[&thread_id]
             .store
             .lock()
             .await
@@ -298,7 +301,7 @@ async fn rejected_mcp_login_retry_preserves_previous_result() {
     )
     .await
     .unwrap();
-    let snapshot = app.thread_event_channels[&thread_id]
+    let snapshot = app.threads.thread_event_channels[&thread_id]
         .store
         .lock()
         .await

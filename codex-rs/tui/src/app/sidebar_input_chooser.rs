@@ -295,6 +295,7 @@ impl App {
                     pane.choice = index;
                 }
                 if self
+                    .threads
                     .agent_navigation
                     .visible_threads()
                     .iter()

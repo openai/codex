@@ -27,7 +27,8 @@ async fn background_archive_and_delete_remove_only_owned_rows() -> Result<()> {
         "other backend",
         ThreadStatus::Idle,
     );
-    app.agents_overview
+    app.threads
+        .overview
         .threads
         .insert(collision, Some(collision_row.clone()));
 
@@ -40,7 +41,7 @@ async fn background_archive_and_delete_remove_only_owned_rows() -> Result<()> {
             "owned row",
             ThreadStatus::Idle,
         );
-        app.agents_overview.threads.insert(id, Some(row.clone()));
+        app.threads.overview.threads.insert(id, Some(row.clone()));
         let request_id = uuid::Uuid::new_v4();
         app.agents_overview.active_refresh = Some((request_id, owner));
         for target in [id, collision] {
@@ -64,8 +65,8 @@ async fn background_archive_and_delete_remove_only_owned_rows() -> Result<()> {
             )
             .await;
         }
-        assert!(!app.agents_overview.threads.contains_key(&id));
-        assert!(app.agents_overview.threads.contains_key(&collision));
+        assert!(!app.threads.overview.threads.contains_key(&id));
+        assert!(app.threads.overview.threads.contains_key(&collision));
         assert!(app.agents_overview.active_refresh.is_none());
         assert_eq!(app.agents_overview.refill_count(displayed), 0);
         assert_eq!(app.agents_overview.refill_count(owner), index + 1);
@@ -81,9 +82,9 @@ async fn background_archive_and_delete_remove_only_owned_rows() -> Result<()> {
                 pinned_thread_ids: None,
             }),
         );
-        assert!(!app.agents_overview.threads.contains_key(&id));
+        assert!(!app.threads.overview.threads.contains_key(&id));
         assert_eq!(
-            app.agents_overview.threads.get(&collision),
+            app.threads.overview.threads.get(&collision),
             Some(&Some(collision_row.clone()))
         );
         if !deleted {
@@ -100,16 +101,17 @@ async fn background_archive_and_delete_remove_only_owned_rows() -> Result<()> {
                 },
             )
             .await;
-            assert!(!app.agents_overview.removed_threads.contains(&id));
+            assert!(!app.threads.overview.removed_threads.contains(&id));
         }
     }
     let owned = ThreadId::new();
     assert!(app.backend_registry.observe(owner, owned));
     for target in [collision, owned] {
         let request = exec_approval_request(target, "turn", "item", /*approval_id*/ None);
-        app.pending_app_server_requests
+        app.threads
+            .pending_app_server_requests
             .note_server_request(&request);
-        app.agents_overview.dispatched_requests.insert(
+        app.threads.overview.dispatched_requests.insert(
             target,
             vec![
                 super::super::app_server_requests::BufferedServerRequest::new(
@@ -120,7 +122,7 @@ async fn background_archive_and_delete_remove_only_owned_rows() -> Result<()> {
         );
         let channel = ThreadEventChannel::new(/*capacity*/ 4);
         channel.store.lock().await.push_request(request.clone());
-        app.thread_event_channels.insert(target, channel);
+        app.threads.thread_event_channels.insert(target, channel);
         app.handle_polled_backend_event(
             &server,
             displayed,
@@ -141,10 +143,11 @@ async fn background_archive_and_delete_remove_only_owned_rows() -> Result<()> {
         let remains = target == collision;
         assert_eq!(
             (
-                app.pending_app_server_requests
+                app.threads
+                    .pending_app_server_requests
                     .contains_server_request(&request),
-                !app.agents_overview.dispatched_requests[&target].is_empty(),
-                !app.thread_event_channels[&target]
+                !app.threads.overview.dispatched_requests[&target].is_empty(),
+                !app.threads.thread_event_channels[&target]
                     .store
                     .lock()
                     .await
@@ -268,14 +271,15 @@ async fn foreign_backend_events_leave_thread_cache_and_connection_untouched() ->
     assert!(!app.reconnect.offline);
     assert_eq!(app.rate_limit_hard_stop_generation, hard_stop_generation);
     assert!(
-        !app.pending_app_server_requests
+        !app.threads
+            .pending_app_server_requests
             .contains_server_request(&request)
     );
     assert_eq!(app.chat_widget.capture_thread_input_state(), input);
     assert!(requests.lock().unwrap().is_empty());
     assert!(events.try_recv().is_err());
     {
-        let store = app.thread_event_channels[&id].store.lock().await;
+        let store = app.threads.thread_event_channels[&id].store.lock().await;
         assert_eq!(store.active_turn_id(), None);
         assert!(store.pending_replay_requests().is_empty());
     }
@@ -291,7 +295,7 @@ async fn foreign_backend_events_leave_thread_cache_and_connection_untouched() ->
     )
     .await;
     assert_eq!(
-        app.thread_event_channels[&id]
+        app.threads.thread_event_channels[&id]
             .store
             .lock()
             .await
