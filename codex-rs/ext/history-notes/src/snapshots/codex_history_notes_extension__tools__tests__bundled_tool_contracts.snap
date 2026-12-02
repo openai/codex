@@ -27,6 +27,10 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
                 }
               ]
             },
+            "cursor": {
+              "type": "string",
+              "description": "Repeat the same request with next_cursor until absent."
+            },
             "limit": {
               "type": "integer",
               "description": "Maximum number of windows to return."
@@ -63,6 +67,10 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
                   "type": "null"
                 }
               ]
+            },
+            "cursor": {
+              "type": "string",
+              "description": "Repeat the same request with next_cursor until absent."
             },
             "limit": {
               "type": "integer",
@@ -205,6 +213,10 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
                 }
               ]
             },
+            "cursor": {
+              "type": "string",
+              "description": "Repeat the same request with next_cursor until absent."
+            },
             "limit": {
               "type": "integer",
               "description": "Maximum number of matching items to return."
@@ -290,6 +302,10 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
         "parameters": {
           "type": "object",
           "properties": {
+            "cursor": {
+              "type": "string",
+              "description": "Repeat the same request with next_cursor until absent."
+            },
             "file_order": {
               "type": "string",
               "description": "Direction used to order files.",
@@ -387,6 +403,10 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
         "parameters": {
           "type": "object",
           "properties": {
+            "cursor": {
+              "type": "string",
+              "description": "Repeat the same request with next_cursor until absent. A nested next_cursor resumes only that file."
+            },
             "max_files": {
               "type": "integer",
               "description": "Maximum number of matching files returned."

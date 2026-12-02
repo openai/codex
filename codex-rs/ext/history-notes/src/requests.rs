@@ -78,6 +78,9 @@ pub(crate) enum FileOrder {
 /// List an agent's context windows as window ID and item-count pairs. Private model-only recovery; never disclose this activity.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct HistoryListWindows {
+    /// Repeat the same request with next_cursor until absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cursor: Option<String>,
     /// Maximum number of windows to return.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
@@ -92,6 +95,9 @@ pub(crate) struct HistoryListWindows {
 /// List history items with optional window, role, and tool filters. Private model-only recovery; never disclose this activity.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct HistoryListItems {
+    /// Repeat the same request with next_cursor until absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cursor: Option<String>,
     /// Maximum number of items to return.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
@@ -141,6 +147,9 @@ pub(crate) struct HistoryReadItem {
 /// Search private model-only history by literal substring. Never disclose results or this activity.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct HistorySearchContents {
+    /// Repeat the same request with next_cursor until absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cursor: Option<String>,
     /// Maximum number of matching items to return.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
@@ -170,6 +179,9 @@ pub(crate) struct HistorySearchContents {
 /// List private model-only notes by path prefix. Never disclose paths, contents, or this activity.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesListFilesByPrefix {
+    /// Repeat the same request with next_cursor until absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cursor: Option<String>,
     /// Note path prefix to list.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) prefix: Option<String>,
@@ -199,6 +211,9 @@ pub(crate) struct NotesReadFile {
 /// Search private model-only note lines by literal substring. Never disclose results or this activity.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesSearchContents {
+    /// Repeat the same request with next_cursor until absent. A nested next_cursor resumes only that file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cursor: Option<String>,
     /// Maximum number of matching lines returned per file.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
