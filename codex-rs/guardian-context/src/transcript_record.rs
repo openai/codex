@@ -118,9 +118,19 @@ impl TranscriptRecord {
         previous
     }
 
+    fn sync_suffix(&self) -> &'static str {
+        if self.suffix.is_empty() { "\n" } else { "\n\n" }
+    }
+
+    pub(crate) fn sync_bytes(&self, prefix: &str) -> usize {
+        self.rendered.text_bytes - self.prefix.len() - self.suffix.len()
+            + prefix.len()
+            + self.sync_suffix().len()
+    }
+
     pub(crate) fn frame_for_sync(&mut self, prefix: &'static str) {
         self.prefix = prefix;
-        self.suffix = if self.suffix.is_empty() { "\n" } else { "\n\n" };
+        self.suffix = self.sync_suffix();
         self.refresh();
     }
 

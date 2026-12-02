@@ -221,14 +221,7 @@ fn file_images_are_selected_from_history_sources() {
     let context = CollectedContext {
         sections: vec![ContextSection::TranscriptImages(selected)],
     }
-    .compose_prepared(
-        ContextPresentation::Async,
-        PreparedTranscript {
-            items: Vec::new(),
-            omission_note: None,
-            truncations: Vec::new(),
-        },
-    )
+    .compose_prepared(ContextPresentation::Async, PreparedTranscript::default())
     .unwrap();
     assert_eq!(
         context

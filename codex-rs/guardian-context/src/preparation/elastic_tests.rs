@@ -129,6 +129,54 @@ fn entry_caps_bound_required_and_optional_text_preserving_metadata_and_opaque_pa
 }
 
 #[test]
+fn dropping_a_capped_tool_result_charges_only_the_remaining_bytes() {
+    let text = "évidence ".repeat(1000);
+    let item = Budgeted::optional(SectionContent::from(text.clone()), BudgetPriority::Tool);
+    let context = ComposedContext {
+        sections: vec![SectionOutput {
+            id: "conversation_transcript",
+            delivery: SectionDelivery::UserContent(vec![item.clone(), item]),
+        }],
+        ..Default::default()
+    };
+    let limits = ElasticSectionLimits::new(
+        /*min_total_section_tokens*/ 128, /*max_section_entry_tokens*/ 128,
+    )
+    .unwrap()
+    .with_max_total_section_tokens(/*maximum*/ 128)
+    .unwrap();
+    let config = crate::budget::tests::complete_minimum_budget(ElasticBudgetConfig {
+        sections: [(ElasticSection::TranscriptTools, limits)].into(),
+        ..Default::default()
+    });
+    let admitted = context
+        .prepare_elastic_entries(&config)
+        .unwrap()
+        .enforce_budget(
+            crate::RequestBudget {
+                max_input_tokens: 100_000,
+                existing_context_tokens: 0,
+            },
+            "omitted".to_owned(),
+        )
+        .unwrap();
+    let SectionDelivery::UserContent(items) = &admitted.sections[0].delivery else {
+        panic!("expected transcript");
+    };
+    let [kept] = items.as_slice() else {
+        panic!("expected one retained result")
+    };
+    let capped = kept.content.evidence_bytes();
+    assert_eq!(
+        admitted.truncated,
+        crate::TruncatedBytes {
+            per_item: [(ElasticSection::TranscriptTools, 2 * (text.len() - capped))].into(),
+            holistic: [(ElasticSection::TranscriptTools, capped)].into(),
+        }
+    );
+}
+
+#[test]
 fn exact_actions_and_permissions_stay_whole_while_supporting_context_is_capped() {
     const ENTRY_TOKENS: usize = 128;
     const REPEATS: usize = 1_000;
@@ -171,18 +219,19 @@ fn exact_actions_and_permissions_stay_whole_while_supporting_context_is_capped()
                 }),
             ],
         };
-        crate::preparation::prepare_sections(&mut collected, crate::ContextBudgeting::Elastic)
-            .unwrap();
+        let mut transcript = crate::PreparedTranscript::default();
+        crate::preparation::prepare_sections(
+            &mut collected,
+            crate::ContextBudgeting::Elastic,
+            &mut transcript.truncated,
+        )
+        .unwrap();
         let context = collected
             .compose_prepared(
                 crate::ContextPresentation::SyncFull {
                     session_id: "review",
                 },
-                crate::PreparedTranscript {
-                    items: Vec::new(),
-                    omission_note: None,
-                    truncations: Vec::new(),
-                },
+                transcript,
             )
             .unwrap();
         let limits = ElasticSectionLimits::new(ENTRY_TOKENS, ENTRY_TOKENS)

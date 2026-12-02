@@ -22,6 +22,7 @@ struct ReviewFeedbackRecord<'a> {
     reviewer_thread_id: ThreadId,
     reviewer_request_id: Option<&'a str>,
     reviewer_response_id: Option<&'a str>,
+    truncated: Option<&'a codex_guardian_context::TruncatedBytes>,
     model: &'a str,
     status: &'a str,
     decision: Option<&'a str>,
@@ -100,6 +101,9 @@ impl<'a> FailedReviewFeedback<'a> {
             reviewer_thread_id: context.reviewer_thread_id,
             reviewer_request_id: inference.and_then(|ids| ids.request_id.as_deref()),
             reviewer_response_id: inference.map(|ids| ids.response_id.as_str()),
+            truncated: self
+                .response
+                .and_then(|response| response.truncated.as_ref()),
             model: context.model,
             action: context.action,
             action_truncated: context.action_truncated,

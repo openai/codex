@@ -574,10 +574,14 @@ fn retain_selected(context: &mut ComposedContext, selected: &HashSet<(usize, usi
             SectionDelivery::Message(message)
                 if !message.protected && !selected.contains(&(section_index, 0)) =>
             {
+                let original_bytes = ByteCount::item(&message.content.item);
+                context
+                    .truncated
+                    .record_budget(section.id, message.retention, original_bytes);
                 context.truncations.push(TruncationObservation {
                     source: message.source.clone(),
                     component: section.id,
-                    original_bytes: ByteCount::item(&message.content.item),
+                    original_bytes,
                     retained_bytes: 0,
                 });
                 section.delivery = SectionDelivery::UserContent(Vec::new());
@@ -593,6 +597,7 @@ fn retain_selected(context: &mut ComposedContext, selected: &HashSet<(usize, usi
                 crate::enforcement::retain_content(
                     section,
                     &mut context.truncations,
+                    Some(&mut context.truncated),
                     |index, _| keep[index],
                 );
             }

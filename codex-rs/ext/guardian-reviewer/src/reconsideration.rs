@@ -1,11 +1,12 @@
-//! Associates each verdict with its inference. When reconsideration is enabled,
-//! a failed retry retains the original denial and cancellation still aborts.
+//! Associates the selected verdict with its inference IDs and the turn's input losses.
+//! A failed reconsideration retains the original denial. Cancellation still aborts.
 
 use crate::GuardianReviewResponse;
 use crate::GuardianReviewSessionOutcome;
 use crate::ReviewTurnResult;
 use crate::SessionDisposition;
 use crate::outcome::ReviewInference;
+use codex_guardian_context::TruncatedBytes;
 use codex_otel::SessionTelemetry;
 use codex_protocol::protocol::GuardianAssessmentOutcome;
 use std::sync::Mutex;
@@ -19,6 +20,7 @@ struct ProvisionalDenial {
 
 #[derive(Default)]
 struct Selection {
+    truncated: Option<TruncatedBytes>,
     inference: Option<ReviewInference>,
     denial: Option<ProvisionalDenial>,
 }
@@ -40,6 +42,14 @@ impl ReviewResponseSelection {
 
     pub fn reconsider_denials(&self) -> bool {
         self.reconsider_denials
+    }
+
+    /// Record the admitted review input once. Later inspection steps and reconsideration share it.
+    pub fn record_truncation(&self, truncated: TruncatedBytes) {
+        self.selection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .truncated = Some(truncated);
     }
 
     /// Records this inference. Returns true if the caller should resample a
@@ -83,18 +93,27 @@ impl ReviewResponseSelection {
         mut result: ReviewTurnResult,
         telemetry: Option<&SessionTelemetry>,
     ) -> ReviewTurnResult {
-        let Selection { inference, denial } = std::mem::take(
+        let selection = std::mem::take(
             &mut *self
                 .selection
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
         );
         if let GuardianReviewSessionOutcome::Completed(Ok(Some(response))) = &mut result.outcome {
-            response.inference = inference;
+            response.inference = selection.inference;
         }
-        let Some(mut first) = denial else {
-            return result;
-        };
+        if let Some(first) = selection.denial {
+            first.resolve(&mut result, telemetry);
+        }
+        if let GuardianReviewSessionOutcome::Completed(Ok(Some(response))) = &mut result.outcome {
+            response.truncated = selection.truncated;
+        }
+        result
+    }
+}
+
+impl ProvisionalDenial {
+    fn resolve(mut self, result: &mut ReviewTurnResult, telemetry: Option<&SessionTelemetry>) {
         let assessment = match &result.outcome {
             GuardianReviewSessionOutcome::Completed(Ok(Some(response))) => {
                 response.assessment().ok()
@@ -129,19 +148,18 @@ impl ReviewResponseSelection {
             );
             telemetry.record_duration(
                 "codex.guardian.review.reconsideration_duration_ms",
-                first.started.elapsed(),
+                self.started.elapsed(),
                 &tags,
             );
         }
         if assessment.is_none() && !matches!(result.outcome, GuardianReviewSessionOutcome::Aborted)
         {
-            first.response.recovered_denial = !result.turn_completed;
-            result.outcome = GuardianReviewSessionOutcome::Completed(Ok(Some(first.response)));
+            self.response.recovered_denial = !result.turn_completed;
+            result.outcome = GuardianReviewSessionOutcome::Completed(Ok(Some(self.response)));
             // Preserve the last committed reviewer context, without retaining a failed retry.
             if result.disposition == SessionDisposition::Reusable {
                 result.disposition = SessionDisposition::Rollback;
             }
         }
-        result
     }
 }

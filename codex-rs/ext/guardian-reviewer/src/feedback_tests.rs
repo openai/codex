@@ -2,6 +2,8 @@ use super::*;
 use crate::ReviewResponseSelection;
 use crate::ReviewTurnResult;
 use crate::SessionDisposition;
+use codex_guardian_context::ElasticSection;
+use codex_guardian_context::TruncatedBytes;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
@@ -16,10 +18,14 @@ fn capture_honors_privacy_and_keeps_oversized_context_action_and_decision(
     let reviewer_thread_id = ThreadId::new();
     let action = r#"{"command":"git push"}"#;
     let selection = ReviewResponseSelection::new(/*reconsider_denials*/ true);
+    selection.record_truncation(TruncatedBytes {
+        per_item: [(ElasticSection::TranscriptTools, 8192)].into(),
+        holistic: [(ElasticSection::TranscriptTools, 4096)].into(),
+    });
     let retry =
         selection.record_completion(Some("req-review"), "resp-review", Some(decision.into()));
     assert_eq!(retry, status == "denied");
-    // An invalid second response must preserve the first denial and its inference IDs.
+    // An invalid retry must preserve the first denial, its inference IDs and its input losses.
     let last_message = if retry {
         assert!(!selection.record_completion(
             Some("req-retry"),
@@ -84,6 +90,10 @@ fn capture_honors_privacy_and_keeps_oversized_context_action_and_decision(
             "reviewer_thread_id": reviewer_thread_id,
             "reviewer_request_id": "req-review",
             "reviewer_response_id": "resp-review",
+            "truncated": {
+                "per_item": {"transcript_tools": 8192},
+                "holistic": {"transcript_tools": 4096},
+            },
             "model": "review-model",
             "status": status,
             "decision": decision,

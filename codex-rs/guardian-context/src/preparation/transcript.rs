@@ -27,6 +27,7 @@ use crate::TranscriptEntryLimits;
 use crate::TranscriptFormat;
 use crate::TranscriptRetentionConfig;
 use crate::TruncationObservation;
+use crate::budget::ByteCount;
 use crate::transcript_record::TranscriptRecord;
 
 use self::window::TranscriptWindow;
@@ -60,6 +61,8 @@ struct TranscriptEntry {
     tokens: usize,
     original_bytes: usize,
     retained_bytes: usize,
+    // Native replacements need the final framing before their size is known.
+    removed_text_bytes: Option<usize>,
     source: Option<codex_history::RetainedSource>,
     tool_priority: BudgetPriority,
 }
@@ -201,10 +204,10 @@ impl ContextProfile {
                         TruncationPolicy::Bytes(record.rendered().text_bytes).token_budget();
                     (TranscriptContent::Record(record), tokens, text.len())
                 };
-                let content = if budgeting == ContextBudgeting::Fixed {
-                    prepare_fixed_content(entry, &self.transcript.entry_limits, self.target)
+                let (content, removed_text_bytes) = if budgeting == ContextBudgeting::Fixed {
+                    prepare_fixed_content(entry, self)
                 } else {
-                    std::borrow::Cow::Borrowed(&entry.content)
+                    (Cow::Borrowed(&entry.content), None)
                 };
                 let (content, tokens, retained_bytes) = match content.as_ref() {
                     TranscriptContent::Text(text) => prepare_text(text),
@@ -222,6 +225,7 @@ impl ContextProfile {
                     content,
                     original_bytes: entry.original_bytes,
                     retained_bytes,
+                    removed_text_bytes,
                     source: retained_source.map(|retained| retained.source.clone()),
                     tool_priority: match (&entry.kind, budgeting) {
                         (
@@ -291,6 +295,12 @@ impl ContextProfile {
             && included.iter().any(|included| !included))
         .then(|| crate::transcript::TRANSCRIPT_OMISSION_NOTICE.to_owned());
         let mut truncations = Vec::new();
+        let mut truncated = crate::TruncatedBytes::default();
+        let first_kept = included.iter().position(|keep| *keep);
+        // When the window removes the first entry, the new first record also loses
+        // its leading separator. Charge that byte once to the removed prefix.
+        let loses_separator = first_kept
+            .is_some_and(|i| i > 0 && matches!(entries[i].content, TranscriptContent::Record(_)));
         let mut items: Vec<_> = entries
             .into_iter()
             .enumerate()
@@ -302,6 +312,27 @@ impl ContextProfile {
                     | TranscriptEntryKind::Message => "transcript_message",
                     TranscriptEntryKind::Tool => "transcript_tool",
                 };
+                // User and approval entries bypass fixed limits. A shorter heartbeat
+                // reference, for example, is deduplication rather than a budget cut.
+                if self.target == ContextTarget::Sync && budgeting == ContextBudgeting::Fixed
+                    && !matches!(entry.kind, TranscriptEntryKind::User | TranscriptEntryKind::ManualApproval)
+                {
+                    let section = if entry.kind == TranscriptEntryKind::Tool {
+                        ElasticSection::TranscriptTools
+                    } else {
+                        ElasticSection::TranscriptMessages
+                    };
+                    let rendered = match &entry.content {
+                        TranscriptContent::Record(record) => record.sync_bytes(if index == 0 || Some(index) == first_kept { "" } else { "\n" }),
+                        _ => entry.retained_bytes,
+                    };
+                    let removed = entry.removed_text_bytes.unwrap_or_else(|| entry.original_bytes.saturating_sub(rendered));
+                    crate::truncation::add_bytes(&mut truncated.per_item, section, removed);
+                    if !included[index] {
+                        let removed = rendered.saturating_add(usize::from(index == 0 && loses_separator));
+                        crate::truncation::add_bytes(&mut truncated.holistic, section, removed);
+                    }
+                }
                 let retained_bytes = if included[index] {
                     entry.retained_bytes
                 } else {
@@ -366,6 +397,7 @@ impl ContextProfile {
             items,
             omission_note,
             truncations,
+            truncated,
         }
     }
 }
@@ -373,9 +405,9 @@ impl ContextProfile {
 /// Applies legacy entry caps before rendering or calculating fixed retention costs.
 fn prepare_fixed_content<'a>(
     entry: &'a crate::ConversationTranscriptEntry,
-    limits: &crate::TranscriptEntryLimits,
-    target: ContextTarget,
-) -> std::borrow::Cow<'a, TranscriptContent> {
+    profile: &ContextProfile,
+) -> (Cow<'a, TranscriptContent>, Option<usize>) {
+    let limits = &profile.transcript.entry_limits;
     let text = match &entry.content {
         TranscriptContent::Text(text) => text.as_str(),
         TranscriptContent::ScheduledMessage(message) => message.text.as_str(),
@@ -391,15 +423,16 @@ fn prepare_fixed_content<'a>(
                             .tool_tokens
                             .min(crate::MAX_TEXT_PART_ESTIMATED_TOKENS);
             let message_too_large = entry.original_bytes > limit
-                && (target == ContextTarget::Sync
+                && (profile.target == ContextTarget::Sync
                     || !matches!(entry.kind, ConversationTranscriptEntryKind::ToolCall(_)));
-            return if message_too_large || tool_call_too_large {
-                std::borrow::Cow::Owned(TranscriptContent::Text(
+            let content = if message_too_large || tool_call_too_large {
+                Cow::Owned(TranscriptContent::Text(
                     crate::transcript::TRANSCRIPT_OMISSION_NOTICE.to_owned(),
                 ))
             } else {
-                std::borrow::Cow::Borrowed(&entry.content)
+                Cow::Borrowed(&entry.content)
             };
+            return (content, None);
         }
     };
     let tokens = match &entry.kind {
@@ -414,10 +447,22 @@ fn prepare_fixed_content<'a>(
         ConversationTranscriptEntryKind::NodeReplToolOutput(_) => limits.node_repl_output_tokens,
         ConversationTranscriptEntryKind::SelectedExecOutput => limits.tool_tokens,
         ConversationTranscriptEntryKind::User | ConversationTranscriptEntryKind::Developer => {
-            return std::borrow::Cow::Borrowed(&entry.content);
+            return (Cow::Borrowed(&entry.content), Some(0));
         }
     };
-    std::borrow::Cow::Owned(TranscriptContent::Text(crate::truncate_text(text, tokens)))
+    let capped = crate::truncate_text(text, tokens);
+    // Only the body changes under a text cap. Count JSON escaping without
+    // allocating a second, potentially unbounded, rendered record.
+    let removed = if profile.target == ContextTarget::Sync
+        && profile.transcript_format == TranscriptFormat::Json
+        && capped != text
+    {
+        let encoded = |text: &str| ByteCount::measure(|out| serde_json::to_writer(out, text));
+        encoded(text).saturating_sub(encoded(&capped))
+    } else {
+        text.len().saturating_sub(capped.len())
+    };
+    (Cow::Owned(TranscriptContent::Text(capped)), Some(removed))
 }
 
 #[derive(Clone, PartialEq)]

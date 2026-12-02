@@ -2676,11 +2676,15 @@ async fn guardian_denial_rejects_tool_call_with_rationale(
         "sandbox_permissions": SandboxPermissions::RequireEscalated,
         "justification": "Exercise Guardian denial routing.",
     });
+    // This message exceeds the per-entry cap but fits in the transcript once shortened.
+    let prior_sentence = "Earlier investigation. ";
+    let prior_message = prior_sentence.repeat(2_000);
     let responses = mount_sse_sequence(
         &server,
         vec![
             sse(vec![
                 ev_response_created("resp-parent-tool-denied"),
+                ev_assistant_message("parent-investigation", &prior_message),
                 ev_function_call(
                     "exec-call-denied",
                     "exec_command",
@@ -2813,12 +2817,21 @@ async fn guardian_denial_rejects_tool_call_with_rationale(
             }))
         }));
         assert_eq!(record.get("reviewer_request_id"), Some(&Value::Null));
+        let transcript = guardian_request.message_input_texts("user").concat();
+        let (_, delivered) = transcript
+            .lines()
+            .filter_map(|line| line.split_once("] assistant: "))
+            .find(|(_, body)| body.starts_with(prior_sentence))
+            .expect("Guardian should receive the earlier assistant message");
+        assert!(delivered.len() < prior_message.len());
+        let removed = prior_message.len() - delivered.len();
         assert_eq!(
             json!({
                 "review_id": record["review_id"],
                 "reviewed_thread_id": record["reviewed_thread_id"],
                 "reviewer_thread_id": record["reviewer_thread_id"],
                 "reviewer_response_id": record["reviewer_response_id"],
+                "truncated": record["truncated"],
                 "status": record["status"],
                 "decision": serde_json::from_str::<serde_json::Value>(
                     record["decision"].as_str().expect("raw Guardian decision"),
@@ -2830,6 +2843,7 @@ async fn guardian_denial_rejects_tool_call_with_rationale(
                 "reviewed_thread_id": test.session_configured.thread_id,
                 "reviewer_thread_id": guardian_request.body_json()["client_metadata"]["thread_id"],
                 "reviewer_response_id": "resp-guardian-denied",
+                "truncated": {"per_item": {"transcript_messages": removed}, "holistic": {}},
                 "status": "denied",
                 "decision": {
                     "risk_level": "high",

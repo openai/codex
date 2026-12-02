@@ -15,6 +15,7 @@ use codex_guardian_context::HistoryTruncation;
 use codex_guardian_context::PreparedElasticContext;
 use codex_guardian_context::RequestBudget;
 use codex_guardian_context::effective_input_token_limit;
+use codex_guardian_reviewer::ReviewResponseSelection;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::error::CodexErr;
@@ -312,6 +313,7 @@ pub(crate) async fn finalize(
                 );
         }
     }
+    let truncated = std::mem::take(&mut context.truncated);
     let observations = std::mem::take(&mut context.truncations);
     match context.clone().into_annotated_user_inputs() {
         Ok((user_input, metadata)) => {
@@ -381,6 +383,13 @@ pub(crate) async fn finalize(
                 .collect::<CodexResult<Vec<_>>>()?;
         }
         Err(error) => return Err(CodexErr::InvalidRequest(error.to_string())),
+    }
+    if let Some(selection) = session
+        .services
+        .thread_extension_data
+        .get::<ReviewResponseSelection>()
+    {
+        selection.record_truncation(truncated);
     }
     // Match async classification accounting: one count per component/disposition
     // for this accepted input, with byte totals across all reduction stages.

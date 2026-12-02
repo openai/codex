@@ -294,8 +294,7 @@ fn sender_restrictions_survive_budget_trimming_for_both_reviewers() {
                     crate::TranscriptContent::Text("old tool output ".repeat(/*n*/ 2_000)),
                     BudgetPriority::Tool,
                 )],
-                omission_note: None,
-                truncations: Vec::new(),
+                ..Default::default()
             },
         )
         .unwrap();

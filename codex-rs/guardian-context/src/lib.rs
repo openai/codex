@@ -152,6 +152,7 @@ pub use reviews::PreviousReviews;
 pub use reviews::RenderedReviewEvidence;
 pub use reviews::ReviewEvidence;
 pub use reviews::render_review_evidence;
+pub use truncation::TruncatedBytes;
 pub use truncation::TruncationObservation;
 mod section;
 pub use permissions::PermissionContext;

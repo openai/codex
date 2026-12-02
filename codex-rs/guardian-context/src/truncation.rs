@@ -4,9 +4,13 @@
 //! marker when a token budget is too small to contain it. Content fitting measures
 //! the rendered entry so JSON escaping and record metadata count toward its limit.
 
+use crate::ElasticSection;
+use crate::Retention;
+use crate::allocation::allocation_section;
 use crate::budget::section_content_tokens;
 use crate::composition::SectionContent;
 use codex_protocol::protocol::TruncationPolicy;
+use std::collections::BTreeMap;
 
 const BINARY_SEARCH_DIVISOR: usize = 2;
 
@@ -86,4 +90,49 @@ pub struct TruncationObservation {
     pub component: &'static str,
     pub original_bytes: usize,
     pub retained_bytes: usize,
+}
+
+/// Net evidence bytes removed by item caps and by allocation across items.
+/// Empty maps mean the measured stages removed no bytes.
+#[derive(Clone, Default, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct TruncatedBytes {
+    pub per_item: BTreeMap<ElasticSection, usize>,
+    pub holistic: BTreeMap<ElasticSection, usize>,
+}
+
+impl TruncatedBytes {
+    pub(crate) fn record_item(
+        &mut self,
+        section: ElasticSection,
+        original: usize,
+        retained: usize,
+    ) {
+        add_bytes(
+            &mut self.per_item,
+            section,
+            original.saturating_sub(retained),
+        );
+    }
+
+    pub(crate) fn record_budget(
+        &mut self,
+        section: &'static str,
+        retention: Retention,
+        bytes: usize,
+    ) {
+        if let Ok(group) = allocation_section(section, retention) {
+            add_bytes(&mut self.holistic, group, bytes);
+        }
+    }
+}
+
+pub(crate) fn add_bytes(
+    totals: &mut BTreeMap<ElasticSection, usize>,
+    section: ElasticSection,
+    bytes: usize,
+) {
+    if bytes > 0 {
+        let total = totals.entry(section).or_default();
+        *total = total.saturating_add(bytes);
+    }
 }

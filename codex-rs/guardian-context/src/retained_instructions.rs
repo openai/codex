@@ -363,8 +363,24 @@ impl ComposedContext {
                 removed |= !keep;
                 if !keep && budgeting == crate::ContextBudgeting::Elastic {
                     truncations.retain(|observation| {
-                        observation.component != "retained_user_instructions"
+                        if observation.component != "retained_user_instructions"
                             || observation.source.as_ref() != item.source.as_ref()
+                        {
+                            return true;
+                        }
+                        // A complete duplicate supersedes this capped copy.
+                        let section = crate::ElasticSection::RetainedUserInstructions;
+                        if let Some(bytes) = self.truncated.per_item.get_mut(&section) {
+                            *bytes = bytes.saturating_sub(
+                                observation
+                                    .original_bytes
+                                    .saturating_sub(observation.retained_bytes),
+                            );
+                            if *bytes == 0 {
+                                self.truncated.per_item.remove(&section);
+                            }
+                        }
+                        false
                     });
                 }
                 keep

@@ -290,6 +290,64 @@ fn transcript_json_keeps_forged_roles_inside_the_original_entry() {
 }
 
 #[test]
+fn fixed_json_reports_the_same_rendered_loss_at_either_eviction_stage() {
+    let text = "\"".repeat(24_000);
+    let mut profile = ContextProfile::synchronous();
+    profile.transcript_format = TranscriptFormat::Json;
+    let capped = crate::truncate_text(&text, profile.transcript.entry_limits.message_tokens);
+    let rendered = |body: &str| {
+        let record =
+            |index| serde_json::json!({"author": "assistant", "index": index, "text": body});
+        format!("{}\n\n{}\n", record(1), record(2)).len()
+    };
+    let section = ElasticSection::TranscriptMessages;
+    let expected = crate::TruncatedBytes {
+        per_item: [(section, rendered(&text) - rendered(&capped))].into(),
+        holistic: [(section, rendered(&capped))].into(),
+    };
+    let collected = crate::CollectedContext {
+        sections: vec![crate::ContextSection::ConversationTranscript {
+            items: vec![
+                ConversationTranscriptEntry {
+                    kind: ConversationTranscriptEntryKind::Assistant,
+                    content: TranscriptContent::Text(text.clone()),
+                    original_bytes: text.len(),
+                    retained_source: None,
+                };
+                2
+            ],
+        }],
+    };
+    // Drop both, one or neither during windowing. The final budget drops the rest.
+    for window in [0, 15_000, 40_000] {
+        profile.retention.max_message_transcript_tokens = window;
+        let context = crate::prepare_context(
+            Cow::Borrowed(&collected),
+            &profile,
+            /*entry_number_offset*/ 0,
+            crate::ContextPresentation::SyncFull {
+                session_id: "review",
+            },
+            ContextBudgeting::Fixed,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(context.truncated.holistic.is_empty(), window == 40_000);
+        let admitted = context
+            .enforce_budget(
+                crate::RequestBudget {
+                    max_input_tokens: 1_000,
+                    existing_context_tokens: 0,
+                },
+                "omitted".to_owned(),
+                crate::HistoryTruncation::Allow,
+            )
+            .unwrap();
+        assert_eq!(admitted.truncated, expected);
+    }
+}
+
+#[test]
 fn build_guardian_transcript_reserves_separate_budget_for_tool_evidence() {
     let repeated = "signal ".repeat(8_000);
     let mut entries = [
@@ -317,8 +375,24 @@ fn build_guardian_transcript_reserves_separate_budget_for_tool_evidence() {
         retained_source: None,
     }));
 
-    let prepared =
-        ContextProfile::synchronous().prepare_transcript(&entries, /*entry_number_offset*/ 0);
+    let profile = ContextProfile::synchronous();
+    let prepared = profile.prepare_transcript(&entries, /*entry_number_offset*/ 0);
+    let capped = crate::truncate_text(&repeated, profile.transcript.entry_limits.tool_tokens).len();
+    let dropped = entries.len() - prepared.items.len();
+    let dropped_bytes = (0..dropped)
+        .map(|index| format!("\n[{}] tool tool_{index} call: \n", index + 3).len() + capped)
+        .sum();
+    assert_eq!(
+        prepared.truncated,
+        crate::TruncatedBytes {
+            per_item: [(
+                ElasticSection::TranscriptTools,
+                12 * (repeated.len() - capped)
+            )]
+            .into(),
+            holistic: [(ElasticSection::TranscriptTools, dropped_bytes)].into(),
+        }
+    );
     let transcript = prepared
         .items
         .into_iter()

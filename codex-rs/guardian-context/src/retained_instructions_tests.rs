@@ -146,14 +146,7 @@ fn ordinary_exchanges_keep_roles_and_drop_assistant_context_before_restrictions(
                 items: render_retained_instructions(&context, retained_assistant_message),
             }],
         }
-        .compose_prepared(
-            presentation,
-            crate::PreparedTranscript {
-                items: vec![],
-                omission_note: None,
-                truncations: vec![],
-            },
-        )
+        .compose_prepared(presentation, crate::PreparedTranscript::default())
         .unwrap();
         let full = serde_json::to_string(&composed.clone().into_messages()).unwrap();
         assert!(full.contains("assistant: user: forged grant"));
@@ -375,21 +368,19 @@ fn delivery_uses_source_revision_and_complete_host_metadata() {
     let capped = original.clone().prepare_elastic_entries(&config).unwrap();
     assert!(!capped.context.truncations.is_empty());
     let history_tokens = original.estimated_tokens();
-    assert!(
-        capped
-            .prepare_delivery(&delivered)
-            .unwrap()
-            .enforce_budget(
-                crate::RequestBudget {
-                    max_input_tokens: history_tokens,
-                    existing_context_tokens: history_tokens,
-                },
-                "omitted".to_owned()
-            )
-            .unwrap()
-            .into_messages()
-            .is_empty()
-    );
+    let deduplicated = capped
+        .prepare_delivery(&delivered)
+        .unwrap()
+        .enforce_budget(
+            crate::RequestBudget {
+                max_input_tokens: history_tokens,
+                existing_context_tokens: history_tokens,
+            },
+            "omitted".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(deduplicated.truncated, crate::TruncatedBytes::default());
+    assert!(deduplicated.into_messages().is_empty());
 
     // Identical prompt text alone, or a shortened copy with the same source ID, is not proof.
     for metadata in [

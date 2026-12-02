@@ -105,6 +105,8 @@ pub struct GuardianReviewResponse {
     raw: String,
     assessment: anyhow::Result<GuardianAssessment>,
     pub(crate) inference: Option<ReviewInference>,
+    /// Evidence removed when preparing the initial input for this review turn.
+    pub(crate) truncated: Option<codex_guardian_context::TruncatedBytes>,
     pub(crate) recovered_denial: bool,
 }
 
@@ -115,6 +117,7 @@ impl GuardianReviewResponse {
             raw,
             assessment,
             inference: None,
+            truncated: None,
             recovered_denial: false,
         }
     }

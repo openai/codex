@@ -234,6 +234,7 @@ fn build_guardian_prompt_truncates_oversized_approval_reason() -> Result<(), Sec
         codex_utils_output_truncation::TruncationPolicy::Tokens(/*tokens*/ 512),
     );
 
+    let removed = approval_reason.len() - expected_reason.len();
     let action = crate::PlannedAction {
         kind: crate::PlannedActionKind::Command {
             json: serde_json::json!({
@@ -262,6 +263,10 @@ fn build_guardian_prompt_truncates_oversized_approval_reason() -> Result<(), Sec
         &[],
     )?;
 
+    assert_eq!(
+        context.truncated.per_item,
+        [(crate::ElasticSection::PlannedAction, removed)].into()
+    );
     let items = context.into_user_inputs()?;
     let reason_item = items
         .iter()
