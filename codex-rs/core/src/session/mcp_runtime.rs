@@ -18,7 +18,6 @@ use codex_mcp::McpStartupPolicy;
 use codex_mcp::PreparedMcpCall;
 use codex_mcp::ToolInfo;
 use codex_otel::auth_storage::AuthStorageOriginator;
-use codex_protocol::capabilities::SelectedCapabilityRoot;
 
 pub(super) struct McpDesiredState {
     pub(super) config: Arc<Config>,
@@ -29,6 +28,11 @@ pub(super) struct McpDesiredState {
     pub(super) environments: TurnEnvironmentSnapshot,
     pub(super) local_process_cwd: PathBuf,
     pub(super) disabled_plugin_ids: Vec<String>,
+}
+
+struct ExecutorMcpServers<'a> {
+    environment_id: &'a str,
+    servers: Vec<(String, McpServerConfig)>,
 }
 
 impl Session {
@@ -124,7 +128,6 @@ impl Session {
         self.publish_mcp_runtime(
             &desired,
             std::future::ready(mcp_projection).boxed(),
-            /*ready_selected_capability_roots*/ &[],
             Some(self.mcp_elicitation_reviewer()),
         )
         .instrument(info_span!(
@@ -163,51 +166,16 @@ impl Session {
             let timeout_start_future = projection_done.notified().shared();
             let host_projection_future =
                 projection_future.inspect(|_| projection_done.notify_one());
-            let executor_servers_future = async {
-                let mut discovered = Vec::new();
-                for selected in environments.turn_environments() {
-                    let environment = selected.environment();
-                    if !environment.is_remote() {
-                        continue;
-                    }
-                    let environment_id = &selected.selection.environment_id;
-                    let discovery = environment
-                        .discover_http_mcp_servers(
-                            selected.cwd().clone(),
-                            timeout_start_future.clone(),
-                        )
-                        .await;
-                    let outcome = if discovery.is_ok() {
-                        "success"
-                    } else {
-                        "error"
-                    };
-                    // Count completed discovery attempts, including refreshes, before host policy
-                    // or MCP startup determines whether the server's tools become available.
-                    self.services.session_telemetry.counter(
-                        "codex.mcp.executor_discovery",
-                        /*inc*/ 1,
-                        &[("outcome", outcome)],
-                    );
-                    let servers = match discovery {
-                        Ok(servers) => servers,
-                        Err(error) => {
-                            tracing::warn!(
-                                environment_id,
-                                %error,
-                                "failed to discover executor-local MCP servers"
-                            );
-                            continue;
-                        }
-                    };
-                    discovered.push((environment_id, servers));
-                }
-                discovered
-            };
-            let (mut projection, discovered) =
-                tokio::join!(host_projection_future, executor_servers_future);
+            let (mut projection, discovered) = tokio::join!(
+                host_projection_future,
+                self.discover_selected_environment_mcp_servers(environments, timeout_start_future)
+            );
             let mut catalog = None;
-            for (environment_id, servers) in discovered {
+            for ExecutorMcpServers {
+                environment_id,
+                servers,
+            } in discovered
+            {
                 for (name, mut server) in servers {
                     let outcome = if server.enabled {
                         "found"
@@ -242,7 +210,7 @@ impl Session {
                         );
                         continue;
                     }
-                    server.environment_id = environment_id.clone();
+                    server.environment_id = environment_id.to_owned();
                     if let Some(requirements) = config
                         .config_layer_stack
                         .requirements()
@@ -277,12 +245,57 @@ impl Session {
         })
     }
 
+    async fn discover_selected_environment_mcp_servers<'a>(
+        &self,
+        environments: &'a TurnEnvironmentSnapshot,
+        timeout_start: impl Future<Output = ()> + Clone,
+    ) -> Vec<ExecutorMcpServers<'a>> {
+        let mut discovered = Vec::new();
+        for selected in environments.turn_environments() {
+            let environment = selected.environment();
+            if !environment.is_remote() {
+                continue;
+            }
+            let environment_id = selected.selection.environment_id.as_str();
+            let discovery = environment
+                .discover_http_mcp_servers(selected.cwd().clone(), timeout_start.clone())
+                .await;
+            let outcome = if discovery.is_ok() {
+                "success"
+            } else {
+                "error"
+            };
+            // Count completed discovery attempts, including refreshes, before host policy
+            // or MCP startup determines whether the server's tools become available.
+            self.services.session_telemetry.counter(
+                "codex.mcp.executor_discovery",
+                /*inc*/ 1,
+                &[("outcome", outcome)],
+            );
+            let servers = match discovery {
+                Ok(servers) => servers,
+                Err(error) => {
+                    tracing::warn!(
+                        environment_id,
+                        %error,
+                        "failed to discover executor-local MCP servers"
+                    );
+                    continue;
+                }
+            };
+            discovered.push(ExecutorMcpServers {
+                environment_id,
+                servers,
+            });
+        }
+        discovered
+    }
+
     #[tracing::instrument(name = "mcp.runtime.refresh", skip_all)]
     pub(super) async fn publish_mcp_runtime(
         &self,
         desired: &McpDesiredState,
         projection_future: BoxFuture<'_, McpRuntimeProjection>,
-        ready_selected_capability_roots: &[SelectedCapabilityRoot],
         elicitation_reviewer: Option<ElicitationReviewerHandle>,
     ) {
         let mcp_projection = self
@@ -293,12 +306,7 @@ impl Session {
             )
             .await;
         let selected_plugins = mcp_projection.selected_plugins.clone();
-        let input = self.build_mcp_runtime_input(
-            desired,
-            mcp_projection,
-            ready_selected_capability_roots,
-            elicitation_reviewer,
-        );
+        let input = self.build_mcp_runtime_input(desired, mcp_projection, elicitation_reviewer);
         AuthStorageOriginator::from_client_name(&desired.originator)
             .scope(self.services.mcp_runtime.replace(input))
             .await;
@@ -367,13 +375,13 @@ impl Session {
         &self,
         desired: &McpDesiredState,
         mcp_projection: McpRuntimeProjection,
-        ready_selected_capability_roots: &[SelectedCapabilityRoot],
         elicitation_reviewer: Option<ElicitationReviewerHandle>,
     ) -> McpRuntimeInput {
         let auth = desired.auth.clone();
         let McpRuntimeProjection {
             mut config,
             plugins_available,
+            ready_selected_capability_roots,
             selected_plugins: _,
         } = mcp_projection;
         config.host_cwd = desired.config.cwd.clone();
@@ -411,7 +419,7 @@ impl Session {
             },
             config: mcp_config,
             plugins_available,
-            ready_selected_capability_roots: ready_selected_capability_roots.to_vec(),
+            ready_selected_capability_roots,
             mcp_servers,
             submit_id: desired.submit_id.clone(),
             tx_event: Some(self.get_tx_event()),

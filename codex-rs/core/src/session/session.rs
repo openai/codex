@@ -1338,7 +1338,7 @@ impl Session {
                         disabled_plugin_ids: &mcp_disabled_plugin_ids,
                         environments: McpEnvironmentScope::Selected(environment_selections),
                     },
-                    /*ready_selected_capability_roots*/ &[],
+                    /*ready_selected_capability_roots*/ Vec::new(),
                     /*executor_capability_discovery*/ None,
                     /*executor_capability_discovery_v2*/ None,
                 )
@@ -2230,7 +2230,7 @@ impl Session {
                                 &resolved_environment_selections,
                             ),
                         },
-                        /*ready_selected_capability_roots*/ &[],
+                        /*ready_selected_capability_roots*/ Vec::new(),
                         /*executor_capability_discovery*/ None,
                         /*executor_capability_discovery_v2*/ None,
                     )

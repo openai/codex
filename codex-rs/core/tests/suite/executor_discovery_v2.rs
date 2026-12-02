@@ -54,6 +54,7 @@ use codex_skills_extension::catalog::SkillSourceKind;
 use codex_skills_extension::install_with_providers;
 use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::apps_test_server::apps_enabled_builder;
+use core_test_support::apps_test_server::recorded_apps_tool_call_by_name;
 use core_test_support::context_snapshot;
 use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::responses;
@@ -230,7 +231,7 @@ impl Executor {
             supports_v2,
             failure,
             "0.164.0",
-            /*hold_read_pair*/ None,
+            /*refresh_server_url*/ None,
         )
         .await
     }
@@ -239,7 +240,7 @@ impl Executor {
         supports_v2: bool,
         failure: DiscoveryFailure,
         version: &'static str,
-        hold_read_pair: Option<Arc<AtomicBool>>,
+        refresh_server_url: Option<Arc<OnceLock<String>>>,
     ) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("ws://{}", listener.local_addr()?);
@@ -260,10 +261,11 @@ impl Executor {
                 let inventory = Arc::clone(&served_inventory);
                 let discovery_attempts = Arc::clone(&discovery_attempts);
                 let http = Arc::clone(&http);
-                let hold_read_pair = hold_read_pair.clone();
+                let refresh_server_url = refresh_server_url.clone();
                 connections.spawn(async move {
                     let mut socket = accept_async(stream).await?;
                     let mut pending_reply = None;
+                    let mut pair_released = false;
                     while let Some(Ok(message)) = socket.next().await {
                         let request: Value = match message {
                             Message::Text(text) => serde_json::from_str(&text)?,
@@ -294,20 +296,28 @@ impl Executor {
                             Some("initialize") => Some(json!({"sessionId":"acquisition-only", "environmentInfo": {
                                 "shell":{"name":"bash","path":"/bin/bash"},
                                 "executorVersion":version,
-                                "capabilities":{"sandboxedFileStreaming":true,"capabilityDiscoverySandbox":true,"capabilityDiscoveryV2":supports_v2,"environmentConfigRead":hold_read_pair.is_some()}
+                                "capabilities":{"sandboxedFileStreaming":true,"capabilityDiscoverySandbox":true,"capabilityDiscoveryV2":supports_v2,"environmentConfigRead":refresh_server_url.is_some()}
                             }})),
                             Some("environment/info") => Some(json!({
                                 "shell":{"name":"bash","path":"/bin/bash"},
                                 "executorVersion":version,
-                                "capabilities":{"sandboxedFileStreaming":true,"capabilityDiscoverySandbox":true,"capabilityDiscoveryV2":supports_v2,"environmentConfigRead":hold_read_pair.is_some()}
+                                "capabilities":{"sandboxedFileStreaming":true,"capabilityDiscoverySandbox":true,"capabilityDiscoveryV2":supports_v2,"environmentConfigRead":refresh_server_url.is_some()}
                             })),
-                            Some("environmentConfig/read") if hold_read_pair.is_some() => Some(json!({
-                                "codexHomeDir":"file:///codex-home",
-                                "config":{"cloudInsertionIndex":0,"layers":[{"source":"fixture","baseDir":"file:///",
-                                    "toml":EXECUTOR_MCP_CONFIG}]},
-                                "requirements":{"cloudInsertionIndex":0,"layers":[{"source":"fixture","baseDir":"file:///",
-                                    "toml":"[mcp_servers.unrelated.identity]\nurl='http://127.0.0.1:1/unrelated'"}]}
-                            })),
+                            Some("environmentConfig/read") if let Some(url) = &refresh_server_url => {
+                                let mut config = EXECUTOR_MCP_CONFIG.to_owned();
+                                let mut requirements = "[mcp_servers]".to_owned();
+                                if let Some(url) = url.get() {
+                                    config.push_str(&format!("\n[mcp_servers.notes]\nurl='{url}'\nrequired=true"));
+                                    requirements.push_str(&format!("\n[mcp_servers.notes.identity]\nurl='{url}'"));
+                                }
+                                Some(json!({
+                                    "codexHomeDir":"file:///codex-home",
+                                    "config":{"cloudInsertionIndex":0,"layers":[{"source":"fixture","baseDir":"file:///",
+                                        "toml":config}]},
+                                    "requirements":{"cloudInsertionIndex":0,"layers":[{"source":"fixture","baseDir":"file:///",
+                                        "toml":requirements}]}
+                                }))
+                            }
                             Some("capabilityRoots/discoverV1") => Some(json!({
                                 "roots": request["params"]["roots"].as_array().context("V1 roots")?
                                     .iter().map(|root| json!({
@@ -370,8 +380,8 @@ impl Executor {
                         };
                         let reply = Message::Text(response.to_string().into());
                         // Hold the first reply until the other RPC reaches this connection.
-                        if let Some(armed) = &hold_read_pair
-                            && armed.load(Ordering::SeqCst)
+                        if !pair_released
+                            && refresh_server_url.as_ref().is_some_and(|url| url.get().is_some())
                             && matches!(request["method"].as_str(), Some("capabilities/discoverV2" | "capabilityRoots/discoverV1" | "environmentConfig/read"))
                         {
                             let Some(first) = pending_reply.take() else {
@@ -379,7 +389,7 @@ impl Executor {
                                 continue;
                             };
                             socket.send(first).await?;
-                            armed.store(false, Ordering::SeqCst);
+                            pair_released = true;
                         }
                         if socket.send(reply).await.is_err() { break; }
                     }
@@ -403,18 +413,27 @@ impl Executor {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn executor_config_read_overlaps_discovery(discovery_method: &'static str) -> Result<()> {
     skip_if_no_network!(Ok(()));
-    let hold_read_pair = Arc::new(AtomicBool::new(false));
+    let refresh_server_url = Arc::new(OnceLock::new());
     let executor = Executor::start_with_version(
         /*supports_v2*/ true,
         DiscoveryFailure::None,
         "0.164.0",
-        Some(hold_read_pair.clone()),
+        Some(Arc::clone(&refresh_server_url)),
     )
     .await?;
     let model = responses::start_mock_server().await;
+    let apps = AppsTestServer::mount_with_tools(
+        &model,
+        Arc::new(std::sync::Mutex::new(vec![json!({
+            "name": "echo", "description": "Read a note.", "annotations": {"readOnlyHint": true},
+            "inputSchema": {"type": "object", "properties": {}}
+        })])),
+    )
+    .await?;
     // This test needs a controlled remote executor regardless of the test runner's platform.
     let environment = TestEnv::local_with_exec_server_url(Some(executor.url.clone())).await?;
     let fixture = test_codex()
+        .with_model_info_override("gpt-5.5", |model| model.supports_search_tool = false)
         .with_config(move |config| {
             config
                 .mcp_servers
@@ -459,36 +478,45 @@ async fn executor_config_read_overlaps_discovery(discovery_method: &'static str)
         .thread;
     // Mark the runtime dirty; for V2 this also evicts the inventory prewarmed at startup.
     thread.invalidate_executor_discovery();
-    let response = responses::mount_sse_once(
+    let response = responses::mount_sse_sequence(
         &model,
-        responses::sse(vec![responses::ev_completed("overlap-turn")]),
+        vec![
+            responses::sse(vec![
+                responses::ev_function_call_with_namespace("read", "mcp__notes", "echo", "{}"),
+                responses::ev_completed("first"),
+            ]),
+            responses::sse(vec![responses::ev_completed("second")]),
+        ],
     )
     .await;
     executor.requests.lock().await.clear();
-    hold_read_pair.store(true, Ordering::SeqCst);
-    let (config, _) = tokio::time::timeout(Duration::from_secs(5), async {
-        thread
-            .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-                text: "Say hello".into(),
-                text_elements: Vec::new(),
-            }]))
-            .await?;
-        core_test_support::wait_for_event(&thread, |event| {
-            matches!(event, EventMsg::TurnComplete(_))
-        })
+    // The new tool is available only from the config read paired with this cache miss.
+    refresh_server_url
+        .set(format!("{}/api/codex/ps/mcp", apps.chatgpt_base_url))
+        .expect("arm the executor after setup");
+    thread
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "Say hello".into(),
+            text_elements: Vec::new(),
+        }]))
+        .await?;
+    core_test_support::wait_for_event(&thread, |event| matches!(event, EventMsg::TurnComplete(_)))
         .await;
-        thread
-            .mcp_server_status_snapshot(
-                "host",
-                /*environment_id*/ None,
-                codex_mcp::McpSnapshotDetail::ToolsAndAuthOnly,
-                /*expected_registration*/ None,
-            )
-            .await
-    })
-    .await
-    .context("both executor reads must be in flight before either completes")??;
-    response.single_request();
+    let requests = response.requests();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert!(request.tool_by_name("mcp__notes", "echo").is_some());
+    }
+    recorded_apps_tool_call_by_name(&model, "echo").await;
+    assert!(requests[1].function_call_output_text("read").is_some());
+    let (config, _) = thread
+        .mcp_server_status_snapshot(
+            "host",
+            /*environment_id*/ None,
+            codex_mcp::McpSnapshotDetail::ToolsAndAuthOnly,
+            /*expected_registration*/ None,
+        )
+        .await?;
     {
         let mut reads = Vec::new();
         let requests = executor.requests.lock().await;
@@ -1404,7 +1432,7 @@ pub(super) async fn check_acquisition(enabled: bool, version: &'static str) -> R
         /*supports_v2*/ true,
         DiscoveryFailure::None,
         version,
-        /*hold_read_pair*/ None,
+        /*refresh_server_url*/ None,
     )
     .await?;
     let acquires_v2 = enabled && version == "0.164.0";

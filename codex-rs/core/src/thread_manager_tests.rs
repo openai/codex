@@ -2360,7 +2360,7 @@ async fn start_thread_seeds_extension_data_for_mcp_and_lifecycle_contributors() 
                     &second_session.services.turn_environments.selections(),
                 ),
             },
-            /*ready_selected_capability_roots*/ &[],
+            /*ready_selected_capability_roots*/ Vec::new(),
             /*executor_capability_discovery*/ None,
             /*executor_capability_discovery_v2*/ None,
         )
@@ -2514,7 +2514,7 @@ async fn start_thread_seeds_extension_data_for_mcp_and_lifecycle_contributors() 
                         &first_session.services.turn_environments.selections(),
                     ),
                 },
-                /*ready_selected_capability_roots*/ &[],
+                /*ready_selected_capability_roots*/ Vec::new(),
                 /*executor_capability_discovery*/ None,
                 /*executor_capability_discovery_v2*/ None,
             )

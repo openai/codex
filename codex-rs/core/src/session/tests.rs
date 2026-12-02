@@ -6408,10 +6408,10 @@ async fn mcp_runtime_keeps_local_backend_without_a_selected_local_environment() 
         &desired,
         crate::mcp::McpRuntimeProjection {
             config: (*mcp_config_for_test(&desired.config)).clone(),
+            ready_selected_capability_roots: Vec::new(),
             plugins_available: false,
             selected_plugins: Default::default(),
         },
-        &[],
         /*elicitation_reviewer*/ None,
     );
     assert_eq!(
