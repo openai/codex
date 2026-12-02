@@ -85,6 +85,58 @@ fn turn_metadata_keeps_the_exact_boundary_and_omits_an_overlong_remote() {
 }
 
 #[test]
+fn websocket_refresh_preserves_remotes_that_fit_before_status_arrived() {
+    let with_status = |padding: usize| {
+        let mut metadata = metadata_with_remote("https://example.invalid/origin");
+        let url = format!("https://example.invalid/{}", "x".repeat(padding));
+        metadata
+            .workspaces
+            .get_mut("/workspace/東京")
+            .unwrap()
+            .associated_remote_urls
+            .as_mut()
+            .unwrap()
+            .insert(
+                "upstream".into(),
+                SanitizedGitUrl::try_from(url.as_str()).unwrap(),
+            );
+        metadata
+    };
+    let frame = |metadata: &CodexResponsesMetadata| {
+        metadata.client_metadata(/*include_internal*/ true)[X_CODEX_TURN_METADATA_HEADER].clone()
+    };
+    let boundary = MAX_TURN_METADATA_BYTES - frame(&with_status(0)).len();
+    assert_eq!(frame(&with_status(boundary)).len(), MAX_TURN_METADATA_BYTES);
+
+    // Exactly fits, one byte over, and upstream was already too long to send.
+    for (padding, keep_status) in [
+        (boundary, true),
+        (boundary + 1, false),
+        (MAX_TURN_METADATA_BYTES, true),
+    ] {
+        let mut metadata = with_status(padding);
+        let latest = metadata.workspaces.clone();
+        metadata
+            .workspaces
+            .get_mut("/workspace/東京")
+            .unwrap()
+            .has_changes = None;
+        let mut expected: Value = serde_json::from_str(&frame(&metadata)).unwrap();
+        if keep_status {
+            expected["workspaces"]["/workspace/東京"]["has_changes"] = json!(false);
+        }
+        let (sender, receiver) = watch::channel(metadata.workspaces.clone());
+        metadata.workspace_updates = Some(receiver);
+        sender.send(latest).unwrap();
+        metadata.refresh_websocket_workspaces();
+        assert_eq!(
+            serde_json::from_str::<Value>(&frame(&metadata)).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn oversized_remote_preserves_other_metadata_and_short_remote_urls() {
     let mut metadata =
         metadata_with_remote(&format!("https://example.invalid/{}é", "o".repeat(5000)));

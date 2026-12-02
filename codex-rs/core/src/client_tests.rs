@@ -1604,6 +1604,117 @@ fn build_subagent_headers_sets_internal_memory_consolidation_label() {
     );
 }
 
+#[test_case::test_case(false; "generation_picks_up_status")]
+#[test_case::test_case(true; "prewarm_keeps_initial_snapshot")]
+#[tokio::test]
+async fn websocket_git_status_published_during_handshake(warmup: bool) -> anyhow::Result<()> {
+    use crate::responses_metadata::TurnMetadataWorkspace;
+    use core_test_support::responses;
+    use tokio::sync::watch;
+
+    core_test_support::skip_if_no_network!(Ok(()));
+
+    // Attestation runs after the handshake headers have been built. Finish the
+    // turn's Git scan here so the frame can pick it up without racing a timer.
+    #[derive(Debug)]
+    struct FinishGitScan(Mutex<Option<watch::Sender<BTreeMap<String, TurnMetadataWorkspace>>>>);
+
+    impl AttestationProvider for FinishGitScan {
+        fn header_for_request(&self, _: AttestationContext) -> GenerateAttestationFuture<'_> {
+            Box::pin(async {
+                let updates = self.0.lock().unwrap().take().unwrap();
+                updates.send_modify(|workspaces| {
+                    workspaces.get_mut("/repo").unwrap().has_changes = Some(false);
+                });
+                None
+            })
+        }
+    }
+
+    let server = responses::start_websocket_server(vec![vec![vec![
+        responses::ev_response_created("resp-1"),
+        responses::ev_completed("resp-1"),
+    ]]])
+    .await;
+    let mut client = test_model_client(SessionSource::Cli);
+    let mut metadata = test_responses_metadata_for_client(
+        &client,
+        Some("turn-1"),
+        format!("{}:0", client.state.thread_id),
+        /*parent_thread_id*/ None,
+        TestCodexResponsesRequestKind::Turn,
+    );
+    metadata.workspaces.insert(
+        "/repo".into(),
+        TurnMetadataWorkspace {
+            latest_git_commit_hash: Some("abc123".into()),
+            associated_remote_urls: Some(BTreeMap::from([(
+                "origin".into(),
+                codex_git_utils::SanitizedGitUrl::try_from("https://example.invalid/repo").unwrap(),
+            )])),
+            has_changes: None,
+        },
+    );
+    let (updates, receiver) = watch::channel(metadata.workspaces.clone());
+    metadata.workspace_updates = Some(receiver);
+    let mut expected = metadata.turn_metadata_value().unwrap();
+    let state = Arc::get_mut(&mut client.state).unwrap();
+    let mut provider =
+        create_oss_provider_with_base_url(&format!("{}/v1", server.uri()), WireApi::Responses);
+    provider.supports_websockets = true;
+    state.provider = create_model_provider(provider, /*auth_manager*/ None);
+    state.include_attestation = true;
+    state.attestation_provider = Some(Arc::new(FinishGitScan(Mutex::new(Some(updates)))));
+
+    let mut session = client.new_session();
+    let prompt = Arc::new(Prompt::default());
+    let model = test_model_info();
+    let telemetry = test_session_telemetry();
+    let summary = codex_protocol::config_types::ReasoningSummary::None;
+    if warmup {
+        session
+            .prewarm_websocket(
+                &prompt, &model, &telemetry, /*effort*/ None, summary,
+                /*service_tier*/ None, &metadata, /*reuse_response*/ true,
+            )
+            .await?;
+    } else {
+        let mut stream = session
+            .stream(
+                &prompt,
+                &model,
+                &telemetry,
+                /*effort*/ None,
+                summary,
+                /*service_tier*/ None,
+                &metadata,
+                &InferenceTraceContext::disabled(),
+            )
+            .await?;
+        while let Some(event) = stream.next().await {
+            event?;
+        }
+    }
+    let header = server
+        .single_handshake()
+        .header(X_CODEX_TURN_METADATA_HEADER)
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&header)?,
+        expected
+    );
+    if !warmup {
+        expected["workspaces"]["/repo"]["has_changes"] = json!(false);
+    }
+    let body = server.single_connection()[0].body_json();
+    let frame = body["client_metadata"][X_CODEX_TURN_METADATA_HEADER]
+        .as_str()
+        .unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(frame)?, expected);
+    server.shutdown().await;
+    Ok(())
+}
+
 #[test]
 fn build_ws_client_metadata_includes_window_lineage_and_turn_metadata() {
     let parent_thread_id = ThreadId::new();

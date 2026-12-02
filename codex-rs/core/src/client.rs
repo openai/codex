@@ -2447,6 +2447,8 @@ impl ModelClientSession {
             );
             let request_session_telemetry = if warmup {
                 // `generate=false` prewarm is connection setup, not an inference request.
+                // Keep its initial snapshot even if the caller supplied turn metadata.
+                websocket_metadata.workspace_updates = None;
                 session_telemetry.clone()
             } else {
                 session_telemetry_for_request(session_telemetry, &request)
@@ -2516,8 +2518,10 @@ impl ModelClientSession {
                 }
             }
 
+            // Pick up Git results published during connection setup without waiting.
+            websocket_metadata.refresh_websocket_workspaces();
             let mut client_metadata = self.client.build_ws_client_metadata(
-                responses_metadata,
+                &websocket_metadata,
                 include_internal,
                 model_info.use_responses_lite,
             );

@@ -18,6 +18,7 @@ use http::HeaderMap as ApiHeaderMap;
 use http::HeaderValue;
 use serde::Serialize;
 use serde_json::Value;
+use tokio::sync::watch;
 
 use crate::client::X_CODEX_INSTALLATION_ID_HEADER;
 use crate::client::X_CODEX_PARENT_THREAD_ID_HEADER;
@@ -266,6 +267,10 @@ pub struct CodexResponsesMetadata {
     pub(crate) node_repl_auto_review_required: Option<bool>,
     pub(crate) node_repl_disabled: Option<bool>,
     pub(crate) workspaces: BTreeMap<String, TurnMetadataWorkspace>,
+    /// Same-turn updates for refreshing the WebSocket frame after connection setup.
+    /// The receiver does not own the Git task and is never serialized.
+    pub(crate) workspace_updates: Option<watch::Receiver<BTreeMap<String, TurnMetadataWorkspace>>>,
+    pub(crate) pre_connect_workspaces: Option<Workspaces>,
     pub(crate) tool_namespaces_info: Option<TurnToolNamespacesInfo>,
     pub(crate) turn_started_at_unix_ms: Option<i64>,
     pub(crate) history_ingest_requested: Option<bool>,
@@ -338,6 +343,8 @@ impl CodexResponsesMetadata {
             node_repl_auto_review_required: None,
             node_repl_disabled: None,
             workspaces: BTreeMap::new(),
+            workspace_updates: None,
+            pre_connect_workspaces: None,
             tool_namespaces_info: None,
             turn_started_at_unix_ms: None,
             history_ingest_requested: None,
@@ -350,8 +357,55 @@ impl CodexResponsesMetadata {
         self.request_kind.is_some()
     }
 
+    pub(crate) fn refresh_websocket_workspaces(&mut self) {
+        if let Some(updates) = &self.workspace_updates {
+            let latest = updates.borrow();
+            if latest.has_changed() {
+                self.pre_connect_workspaces =
+                    Some(std::mem::replace(&mut self.workspaces, latest.clone()));
+            }
+        }
+    }
+
+    fn frame_or_original_json(
+        &self,
+        payload: CodexTurnMetadataPayload<'_>,
+    ) -> serde_json::Result<String> {
+        let (json, fitted) = bounded_turn_metadata_json(&payload)?;
+        let Some(previous) = &self.pre_connect_workspaces else {
+            return Ok(json);
+        };
+        if fitted.is_none() && json.len() <= MAX_TURN_METADATA_BYTES {
+            return Ok(json);
+        }
+
+        // Only on overflow, compare what both snapshots can send with the same
+        // frame fields. A URL that never fit shouldn't block a late Git update.
+        let (original, old_fitted) = bounded_turn_metadata_json(&CodexTurnMetadataPayload {
+            workspaces: non_empty_workspaces(previous),
+            ..payload
+        })?;
+        if original.len() <= MAX_TURN_METADATA_BYTES && json.len() > MAX_TURN_METADATA_BYTES {
+            return Ok(original);
+        }
+        if let Some(fitted) = fitted {
+            for (path, workspace) in old_fitted.as_ref().unwrap_or(previous) {
+                let kept = fitted
+                    .get(path)
+                    .and_then(|ws| ws.associated_remote_urls.as_ref());
+                for (name, url) in workspace.associated_remote_urls.iter().flatten() {
+                    if kept.and_then(|urls| urls.get(name)) != Some(url) {
+                        return Ok(original);
+                    }
+                }
+            }
+        }
+        Ok(json)
+    }
+
     pub(crate) fn turn_metadata_json(&self) -> Option<String> {
-        bounded_turn_metadata_json(self.turn_metadata_payload()).ok()
+        self.frame_or_original_json(self.turn_metadata_payload())
+            .ok()
     }
 
     pub(crate) fn turn_metadata_value(&self) -> Option<Value> {
@@ -403,10 +457,11 @@ impl CodexResponsesMetadata {
         // Direct x-codex-turn-metadata is compatibility output. Keep the unbounded tool inventory
         // in client_metadata only so HTTP and WebSocket compatibility headers remain bounded.
         if self.has_turn_metadata()
-            && let Ok(turn_metadata_json) = bounded_turn_metadata_json(CodexTurnMetadataPayload {
-                tool_namespaces_info: None,
-                ..self.turn_metadata_payload()
-            })
+            && let Ok((turn_metadata_json, _)) =
+                bounded_turn_metadata_json(&CodexTurnMetadataPayload {
+                    tool_namespaces_info: None,
+                    ..self.turn_metadata_payload()
+                })
         {
             insert_header(
                 &mut headers,
@@ -565,13 +620,18 @@ fn non_empty_workspaces(
     (!workspaces.is_empty()).then_some(workspaces)
 }
 
-fn bounded_turn_metadata_json(payload: CodexTurnMetadataPayload<'_>) -> serde_json::Result<String> {
-    let full = to_ascii_json_string(&payload)?;
+type Workspaces = BTreeMap<String, TurnMetadataWorkspace>;
+
+/// Returns the transmitted workspaces only when remote URLs were trimmed.
+fn bounded_turn_metadata_json(
+    payload: &CodexTurnMetadataPayload<'_>,
+) -> serde_json::Result<(String, Option<Workspaces>)> {
+    let full = to_ascii_json_string(payload)?;
     if full.len() <= MAX_TURN_METADATA_BYTES {
-        return Ok(full);
+        return Ok((full, None));
     }
     let Some(original_workspaces) = payload.workspaces else {
-        return Ok(full);
+        return Ok((full, None));
     };
 
     // Reserve all non-remote metadata before fitting complete URLs. A remote must
@@ -605,7 +665,7 @@ fn bounded_turn_metadata_json(payload: CodexTurnMetadataPayload<'_>) -> serde_js
     })?
     .len();
     if projected_len > MAX_TURN_METADATA_BYTES || candidates.is_empty() {
-        return Ok(full);
+        return Ok((full, None));
     }
     candidates.sort_unstable_by(|a, b| {
         (a.1 != "origin")
@@ -630,10 +690,11 @@ fn bounded_turn_metadata_json(payload: CodexTurnMetadataPayload<'_>) -> serde_js
                 .insert(name, url);
         }
     }
-    to_ascii_json_string(&CodexTurnMetadataPayload {
+    let json = to_ascii_json_string(&CodexTurnMetadataPayload {
         workspaces: Some(&workspaces),
-        ..payload
-    })
+        ..payload.clone()
+    })?;
+    Ok((json, Some(workspaces)))
 }
 
 #[derive(Clone, Serialize)]
