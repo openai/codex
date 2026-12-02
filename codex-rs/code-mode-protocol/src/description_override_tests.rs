@@ -151,8 +151,10 @@ fn exec_override_preserves_runtime_sections() {
         (
             false,
             Some("Catalog discovery."),
-            Some("No types outside Code Mode Only."),
-            "Catalog discovery.".to_string(),
+            Some("Custom types."),
+            format!(
+                "Catalog discovery.\n\nShared MCP Types:\n```ts\nCustom types.\n```\n\n{declaration}"
+            ),
         ),
     ] {
         assert_eq!(

@@ -14,6 +14,11 @@ use crate::json_schema_types::render_json_schema_to_typescript;
 use crate::json_schema_types::render_json_schema_to_typescript_with_budget;
 
 const MAX_JS_SAFE_INTEGER: u64 = (1_u64 << 53) - 1;
+// Mixed mode adds these declarations on top of direct tools. Match the aggregate
+// agent-plugin MCP budget so a single default-sized schema (16 KB) can fit.
+const MAX_MIXED_MODE_DECLARATION_BYTES: usize = 64_000;
+const OMITTED_EXEC_TOOLS_GUIDANCE: &str =
+    "Check `ALL_TOOLS` for the signatures and instructions of exec-only tools omitted here.";
 const DEFERRED_NESTED_TOOLS_GUIDANCE: &str = r#"Some deferred nested tools may be omitted from this description. They are still available on the global `tools` object and listed in `ALL_TOOLS`.
 To find one, filter `ALL_TOOLS` by `name` and `description`.
 
@@ -385,21 +390,24 @@ pub fn build_exec_tool_description_and_definitions(
     if !guidance.is_empty() {
         sections.push(guidance.to_string());
     }
-    if !code_mode_only {
+    if !code_mode_only && enabled_tools.is_empty() {
         return (sections.join("\n\n"), definitions);
     }
 
     let preamble = messages
         .and_then(|messages| messages.mcp_typescript_preamble.as_deref())
         .unwrap_or(MCP_TYPESCRIPT_PREAMBLE);
-    if !preamble.is_empty() {
-        sections.push(format!("Shared MCP Types:\n```ts\n{preamble}\n```"));
-    }
+    let shared_types =
+        (!preamble.is_empty()).then(|| format!("Shared MCP Types:\n```ts\n{preamble}\n```"));
+    let mut remaining_bytes = MAX_MIXED_MODE_DECLARATION_BYTES
+        .saturating_sub(OMITTED_EXEC_TOOLS_GUIDANCE.len() + 2)
+        .saturating_sub(shared_types.as_ref().map_or(0, |types| types.len() + 2));
+    let mut omitted_tools = false;
+    let mut nested_tool_sections = Vec::with_capacity(enabled_tools.len());
 
     if !enabled_tools.is_empty() {
         let mut current_namespace: Option<&str> = None;
         let mut seen_namespaces = BTreeSet::new();
-        let mut nested_tool_sections = Vec::with_capacity(enabled_tools.len());
 
         for tool in enabled_tools {
             let name = tool.name.as_str();
@@ -411,6 +419,7 @@ pub fn build_exec_tool_description_and_definitions(
                 .and_then(|namespace| namespace_descriptions.get(namespace));
             let next_namespace = namespace_description
                 .map(|namespace_description| namespace_description.name.as_str());
+            let mut header = None;
             if let Some(namespace_description) = namespace_description {
                 let namespace_description_text = namespace_description.description.trim();
                 if !namespace_description_text.is_empty() {
@@ -432,12 +441,11 @@ pub fn build_exec_tool_description_and_definitions(
                             });
                         }
                         if new_group {
-                            nested_tool_sections.push(description);
+                            header = Some(description);
                         }
                     }
                 }
             }
-            current_namespace = next_namespace;
 
             let global_name = normalize_code_mode_identifier(name);
             let nested_description = nested_description.trim();
@@ -449,6 +457,18 @@ pub fn build_exec_tool_description_and_definitions(
                     render_tool_heading(&global_name, name)
                 )
             };
+            if !code_mode_only {
+                // Keep the first declaration and its namespace instructions together.
+                let bytes =
+                    header.as_ref().map_or(0, |text| text.len() + 2) + description.len() + 2;
+                if bytes > remaining_bytes {
+                    omitted_tools = true;
+                    continue;
+                }
+                remaining_bytes -= bytes;
+            }
+            current_namespace = next_namespace;
+            nested_tool_sections.extend(header);
             if incremental_exec_enabled {
                 definitions.entries.push(ExecDefinition {
                     key: format!("Tool: tools.{global_name}"),
@@ -457,8 +477,13 @@ pub fn build_exec_tool_description_and_definitions(
             }
             nested_tool_sections.push(description);
         }
-
-        sections.push(nested_tool_sections.join("\n\n"));
+    }
+    if omitted_tools {
+        sections.push(OMITTED_EXEC_TOOLS_GUIDANCE.to_string());
+    }
+    if code_mode_only || !nested_tool_sections.is_empty() {
+        sections.extend(shared_types);
+        sections.extend(nested_tool_sections);
     }
 
     (sections.join("\n\n"), definitions)
@@ -1246,12 +1271,14 @@ bar"
                 DeferredToolDiscovery::Catalog,
                 DeferredToolDiscovery::RankedSearch,
             ] {
-                let enabled_tools = match discovery {
-                    DeferredToolDiscovery::Catalog => Vec::new(),
-                    DeferredToolDiscovery::RankedSearch => vec![search_tool.clone()],
-                };
+                let enabled_tools =
+                    if code_mode_only && discovery == DeferredToolDiscovery::RankedSearch {
+                        std::slice::from_ref(&search_tool)
+                    } else {
+                        &[]
+                    };
                 let (description, _) = build_exec_tool_description_and_definitions(
-                    &enabled_tools,
+                    enabled_tools,
                     &deferred_tools,
                     &BTreeMap::new(),
                     crate::DEFAULT_EXEC_YIELD_TIME_MS,
@@ -1270,7 +1297,7 @@ bar"
                 );
 
                 let (empty_catalog_description, _) = build_exec_tool_description_and_definitions(
-                    &enabled_tools,
+                    enabled_tools,
                     &[],
                     &BTreeMap::new(),
                     crate::DEFAULT_EXEC_YIELD_TIME_MS,

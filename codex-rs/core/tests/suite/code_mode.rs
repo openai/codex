@@ -9605,9 +9605,12 @@ async fn code_mode_only_keeps_mcp_tools_direct_when_nested_exposure_is_omitted()
     Ok(())
 }
 
+#[test_case(ToolMode::CodeMode; "mixed")]
+#[test_case(ToolMode::CodeModeOnly; "code_mode_only")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn code_mode_only_can_call_mcp_tools_hidden_from_direct_and_deferred_exposure() -> Result<()>
-{
+async fn exec_describes_and_calls_mcp_tools_omitted_from_direct_and_deferred(
+    mode: ToolMode,
+) -> Result<()> {
     skip_if_wine_exec!(
         Ok(()),
         "requires a Windows test_stdio_server in the Wine-exec environment"
@@ -9617,24 +9620,33 @@ async fn code_mode_only_can_call_mcp_tools_hidden_from_direct_and_deferred_expos
     let server = responses::start_mock_server().await;
     let rmcp_test_server_bin = remote_aware_stdio_server_bin()?;
     let environment_id = remote_aware_environment_id();
+    // The oversized namespace sorts first. Use multibyte text to stay within
+    // the Windows environment variable limit while exceeding the byte budget.
+    let oversized = "界".repeat(22_000);
+    let instructions = "Use this server to echo messages.".repeat(300);
+    let servers_to_add = [("large", oversized), ("rmcp", instructions.clone())];
     let mut builder = test_codex()
-        .with_model_info_override("gpt-5.4", |model| {
+        .with_model_info_override("gpt-5.4", move |model| {
+            model.tool_mode = Some(mode);
             model.supports_search_tool = true;
         })
         .with_config(move |config| {
-            let _ = config.features.enable(Feature::CodeModeOnly);
             let mut servers = config.mcp_servers.get().clone();
-            servers.insert(
-                "rmcp".to_string(),
-                serde_json::from_value(serde_json::json!({
-                    "command": rmcp_test_server_bin,
-                    "environment_id": environment_id,
-                    "cwd": config.cwd,
-                    "omit_tools_from": ["direct", "deferred"],
-                    "supports_parallel_tool_calls": true,
-                }))
-                .expect("test MCP server config should be valid"),
-            );
+            for (name, instructions) in &servers_to_add {
+                servers.insert(
+                    name.to_string(),
+                    serde_json::from_value(serde_json::json!({
+                        "command": rmcp_test_server_bin,
+                        "environment_id": environment_id,
+                        "cwd": config.cwd,
+                        "env": {"MCP_TEST_SERVER_INSTRUCTIONS": instructions},
+                        "enabled_tools": ["echo", "cwd"],
+                        "omit_tools_from": ["direct", "deferred"],
+                        "supports_parallel_tool_calls": true,
+                    }))
+                    .expect("test MCP server config should be valid"),
+                );
+            }
             config
                 .mcp_servers
                 .set(servers)
@@ -9651,8 +9663,9 @@ async fn code_mode_only_can_call_mcp_tools_hidden_from_direct_and_deferred_expos
                 "call-1",
                 "exec",
                 r#"
+const large = ALL_TOOLS.find(({ name }) => name === "mcp__large__echo");
 const results = await Promise.all([
-  tools.mcp__rmcp__echo({ message: "ping" }),
+  tools[large.name]({ message: "ping" }),
   tools.mcp__rmcp__echo({ message: "pong" }),
 ]);
 text(results.map(({ structuredContent }) => structuredContent?.echo ?? "missing").join(","));
@@ -9689,10 +9702,19 @@ text(results.map(({ structuredContent }) => structuredContent?.echo ?? "missing"
                 .flatten()
         })
         .expect("Code Mode exec should remain available");
-    assert!(
-        exec_description.contains("mcp__rmcp__echo"),
-        "hidden MCP tool must remain available inside Code Mode"
+    assert_eq!(
+        exec_description.contains("mcp__large__echo("),
+        mode == ToolMode::CodeModeOnly
     );
+    assert_eq!(
+        exec_description.matches("Check `ALL_TOOLS`").count(),
+        usize::from(mode == ToolMode::CodeMode)
+    );
+    assert_eq!(exec_description.matches(&instructions).count(), 1);
+    assert!(
+        exec_description.contains("mcp__rmcp__echo(args: { env_var?: string; message: string; })")
+    );
+    assert!(exec_description.contains("mcp__rmcp__cwd(args:"));
 
     let request = second_mock.single_request();
     let (output, success) = custom_tool_output_body_and_success(&request, "call-1");
