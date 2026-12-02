@@ -30,6 +30,7 @@ use codex_app_server_protocol::CreditsSnapshot;
 use codex_app_server_protocol::RateLimitSnapshot;
 use codex_app_server_protocol::RateLimitWindow;
 use codex_app_server_protocol::SpendControlLimitSnapshot;
+use codex_app_server_protocol::SpendControlUnit;
 use codex_config::LoaderOverrides;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_model_provider_info::ModelProviderAwsAuthInfo;
@@ -1080,6 +1081,7 @@ async fn status_snapshot_includes_enterprise_monthly_credit_limit() {
         secondary: None,
         credits: None,
         individual_limit: Some(SpendControlLimitSnapshot {
+            unit: SpendControlUnit::Credit,
             limit: "25000".to_string(),
             used: "8000".to_string(),
             remaining_percent: 68,

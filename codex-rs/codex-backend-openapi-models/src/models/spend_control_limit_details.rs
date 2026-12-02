@@ -20,6 +20,8 @@ pub struct SpendControlLimitDetails {
         skip_serializing_if = "Option::is_none"
     )]
     pub source: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
     #[serde(rename = "limit")]
     pub limit: String,
     #[serde(rename = "used")]
@@ -48,6 +50,7 @@ impl SpendControlLimitDetails {
     ) -> SpendControlLimitDetails {
         SpendControlLimitDetails {
             source: None,
+            unit: None,
             limit,
             used,
             remaining,

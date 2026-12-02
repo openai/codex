@@ -867,6 +867,7 @@ pub(super) async fn fetch_account_rate_limits(
         .request_typed(ClientRequest::GetAccountRateLimits {
             request_id: request_id.clone(),
             params: Some(GetAccountRateLimitsParams {
+                thread_id: None,
                 supports_luna_reserve: true,
                 exclude_reset_credit_details: origin == RateLimitRefreshOrigin::Periodic,
             }),

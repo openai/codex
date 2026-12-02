@@ -142,6 +142,10 @@ base_url = "{}/v1"
     for (method, params) in [
         ("thread/resume", json!({"threadId": started.thread.id})),
         (
+            "account/rateLimits/read",
+            json!({"threadId": started.thread.id}),
+        ),
+        (
             "thread/guardianReview",
             json!({"threadId": started.thread.id, "toolCall": {
                 "type": "function_call", "name": "exec_command", "call_id": "blocked",

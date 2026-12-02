@@ -22,10 +22,13 @@ use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::SendAddCreditsNudgeEmailParams;
 use codex_app_server_protocol::SendAddCreditsNudgeEmailResponse;
 use codex_app_server_protocol::SpendControlLimitSnapshot;
+use codex_app_server_protocol::SpendControlUnit;
+use codex_app_server_protocol::ThreadStartParams;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_protocol::account::PlanType as AccountPlanType;
 use pretty_assertions::assert_eq;
 use serde_json::json;
+use std::collections::HashMap;
 use std::path::Path;
 use tempfile::TempDir;
 use test_case::test_case;
@@ -101,6 +104,7 @@ async fn get_account_rate_limits_requires_chatgpt_auth() -> Result<()> {
 }
 
 #[test_case("enterprise_cbp_automation", AccountPlanType::EnterpriseCbpAutomation; "enterprise_automation")]
+#[test_case("ent26", AccountPlanType::Ent26; "enterprise_usd")]
 #[test_case("promax", AccountPlanType::ProMax; "pro_max")]
 #[test_case("edu_plus", AccountPlanType::EduPlus; "edu_plus")]
 #[test_case("edu_pro", AccountPlanType::EduPro; "edu_pro")]
@@ -148,7 +152,7 @@ async fn get_account_rate_limits_returns_snapshot(
         "description": "View your usage.",
         "ctas": [{"action": "view_usage", "label": "View usage"}]
     });
-    let response_body = json!({
+    let mut response_body = json!({
         "account_id": "account-123",
         "user_id": "user-123",
         "rate_limit_upsell": banner,
@@ -204,6 +208,12 @@ async fn get_account_rate_limits_returns_snapshot(
         ],
         "rate_limit_reset_credits": { "available_count": 3 }
     });
+    let expected_unit = if expected_plan == AccountPlanType::Ent26 {
+        response_body["spend_control"]["individual_limit"]["unit"] = json!("usd");
+        SpendControlUnit::Usd
+    } else {
+        SpendControlUnit::Credit
+    };
 
     Mock::given(method("GET"))
         .and(path("/api/codex/usage"))
@@ -283,6 +293,7 @@ async fn get_account_rate_limits_returns_snapshot(
             }),
             credits: None,
             individual_limit: Some(SpendControlLimitSnapshot {
+                unit: expected_unit,
                 limit: "25000".to_string(),
                 used: "8000".to_string(),
                 remaining_percent: 68,
@@ -312,6 +323,7 @@ async fn get_account_rate_limits_returns_snapshot(
                         }),
                         credits: None,
                         individual_limit: Some(SpendControlLimitSnapshot {
+                            unit: expected_unit,
                             limit: "25000".to_string(),
                             used: "8000".to_string(),
                             remaining_percent: 68,
@@ -1091,5 +1103,336 @@ async fn security_setup_requires_matching_saved_chatgpt_login(kind: &str) -> Res
         timeout(DEFAULT_READ_TIMEOUT, app.read_response(id)).await??;
     assert_eq!(response.notice, None);
     server.verify().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn get_account_rate_limits_selects_the_loaded_threads_provider() -> Result<()> {
+    let home = TempDir::new()?;
+    write_chatgpt_auth(
+        home.path(),
+        ChatGptAuthFixture::new("chatgpt-token")
+            .account_id("account-123")
+            .plan_type("pro"),
+        AuthCredentialsStoreMode::File,
+    )?;
+    let account = MockServer::start().await;
+    let gateway = MockServer::start().await;
+    write_chatgpt_base_url(home.path(), &account.uri())?;
+    Mock::given(method("GET"))
+        .and(path("/api/codex/usage"))
+        .and(header("authorization", "Bearer chatgpt-token"))
+        .respond_with(ResponseTemplate::new(/*s*/ 200).set_body_json(json!({
+            "account_id": "account-123",
+            "plan_type": "pro",
+            "rate_limit": {
+                "allowed": true, "limit_reached": false,
+                "primary_window": {
+                    "used_percent": 42, "limit_window_seconds": 3600,
+                    "reset_after_seconds": 120, "reset_at": 1735689720
+                }
+            }
+        })))
+        .expect(/*r*/ 2)
+        .mount(&account)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/thread-usage"))
+        .and(header("authorization", "Bearer gateway-token"))
+        .respond_with(ResponseTemplate::new(/*s*/ 200).set_body_json(json!({
+            "reached": false,
+            "usage_periods": [{
+                "period": "month", "period_start": 1793491200, "period_end": 1796083200,
+                "current_usage_amount": {"amount": "12.00", "unit": "usd"},
+                "effective_usage_limit": {"amount": "20.00", "unit": "usd"}
+            }]
+        })))
+        .expect(/*r*/ 2)
+        .mount(&gateway)
+        .await;
+
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .with_env_overrides(app_test_support::CLEARED_OPENAI_AUTH_ENV)
+        .with_env_overrides(&[("GATEWAY_TEST_TOKEN", Some("gateway-token"))])
+        .build_initialized_with_timeout(DEFAULT_READ_TIMEOUT)
+        .await?;
+    // The account client must not send ChatGPT credentials to a thread-supplied destination.
+    let first_party = app
+        .start_thread(ThreadStartParams {
+            config: Some(HashMap::from([(
+                "chatgpt_base_url".into(),
+                json!(gateway.uri()),
+            )])),
+            ..Default::default()
+        })
+        .await?
+        .thread;
+    // This provider definition exists only in the thread's configuration.
+    let custom = app
+        .start_thread(ThreadStartParams {
+            model_provider: Some("custom".into()),
+            config: Some(HashMap::from([(
+                "model_providers.custom".into(),
+                json!({
+                    "name": "Thread gateway",
+                    "base_url": format!("{}/v1", gateway.uri()),
+                    "usage_url": format!("{}/thread-usage", gateway.uri()),
+                    "env_key": "GATEWAY_TEST_TOKEN"
+                }),
+            )])),
+            ..Default::default()
+        })
+        .await?
+        .thread;
+    let unsupported = app
+        .start_thread(ThreadStartParams {
+            model_provider: Some("no-usage".into()),
+            config: Some(HashMap::from([(
+                "model_providers.no-usage".into(),
+                json!({
+                    "name": "No usage",
+                    "base_url": format!("{}/v1", gateway.uri()),
+                    "env_key": "GATEWAY_TEST_TOKEN"
+                }),
+            )])),
+            ..Default::default()
+        })
+        .await?
+        .thread;
+
+    let method = "account/rateLimits/read";
+    let request = app
+        .send_request(
+            method,
+            Some(json!({
+                "threadId": null, "excludeResetCreditDetails": true
+            })),
+        )
+        .await?;
+    let global: GetAccountRateLimitsResponse = app.read_response(request).await?;
+    assert_eq!(global.account_id.as_deref(), Some("account-123"));
+
+    let request = app
+        .send_request(method, Some(json!({"threadId": custom.id})))
+        .await?;
+    let scoped: GetAccountRateLimitsResponse = app.read_response(request).await?;
+    assert_eq!(scoped.rate_limits.limit_id.as_deref(), Some("custom"));
+    assert_eq!(
+        scoped.rate_limits.individual_limit,
+        Some(SpendControlLimitSnapshot {
+            unit: SpendControlUnit::Usd,
+            limit: "20.00".into(),
+            used: "12.00".into(),
+            remaining_percent: 40,
+            resets_at: 1796083200,
+        })
+    );
+
+    // Change the default, including the definition of the same provider id.
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!(
+            r#"
+chatgpt_base_url = "{backend}"
+model_provider = "custom"
+[model_providers.custom]
+name = "Global gateway"
+base_url = "{gateway}/v1"
+usage_url = "{gateway}/global-usage"
+env_key = "GATEWAY_TEST_TOKEN"
+"#,
+            backend = account.uri(),
+            gateway = gateway.uri()
+        ),
+    )?;
+    let request = app
+        .send_request(
+            method,
+            Some(json!({
+                "threadId": first_party.id, "excludeResetCreditDetails": true
+            })),
+        )
+        .await?;
+    let from_first_party: GetAccountRateLimitsResponse = app.read_response(request).await?;
+    assert_eq!(from_first_party, global);
+    let request = app
+        .send_request(method, Some(json!({"threadId": custom.id})))
+        .await?;
+    let from_custom: GetAccountRateLimitsResponse = app.read_response(request).await?;
+    assert_eq!(from_custom, scoped);
+
+    for (thread_id, message, expected_data) in [
+        (
+            unsupported.id.as_str(),
+            "usage is unavailable",
+            Some(json!({ "reason": "usageUnavailable" })),
+        ),
+        ("not-a-thread", "invalid thread id", None),
+        (
+            "00000000-0000-4000-8000-000000000001",
+            "thread not found",
+            None,
+        ),
+    ] {
+        let request = app
+            .send_request(method, Some(json!({"threadId": thread_id})))
+            .await?;
+        let error = app
+            .read_stream_until_error_message(RequestId::Integer(request))
+            .await?;
+        assert_eq!(error.error.code, INVALID_REQUEST_ERROR_CODE);
+        assert_eq!(error.error.data, expected_data);
+        assert!(
+            error.error.message.contains(message),
+            "{}",
+            error.error.message
+        );
+    }
+    assert!(
+        gateway
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|req| {
+                !matches!(
+                    req.url.path(),
+                    "/global-usage" | "/api/codex/usage" | "/api/codex/rate-limit-reset-credits"
+                )
+            })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn provider_usage_takes_precedence_over_chatgpt_and_never_falls_back() -> Result<()> {
+    let home = TempDir::new()?;
+    write_chatgpt_auth(
+        home.path(),
+        ChatGptAuthFixture::new("chatgpt-token")
+            .account_id("account-123")
+            .plan_type("pro"),
+        AuthCredentialsStoreMode::File,
+    )?;
+    let account = MockServer::start().await;
+    let provider = MockServer::start().await;
+    let other = MockServer::start().await;
+    let config_path = home.path().join("config.toml");
+    write_chatgpt_base_url(home.path(), &account.uri())?;
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .without_auto_env()
+        .with_env_overrides(app_test_support::CLEARED_OPENAI_AUTH_ENV)
+        .with_env_overrides(&[("GATEWAY_TEST_TOKEN", Some("gateway-token"))])
+        .build_initialized_with_timeout(DEFAULT_READ_TIMEOUT)
+        .await?;
+    let config = |endpoint: &str| {
+        format!(
+            r#"
+chatgpt_base_url = "{backend}"
+model_provider = "custom"
+[model_providers.custom]
+name = "Gateway"
+base_url = "{gateway}/v1"
+usage_url = "{gateway}/{endpoint}?key=private-query"
+env_key = "GATEWAY_TEST_TOKEN"
+query_params = {{ tenant = "sample" }}
+"#,
+            backend = account.uri(),
+            gateway = provider.uri()
+        )
+    };
+
+    for (endpoint, limit, reached) in [
+        ("spend", json!(null), false),
+        ("near-cap", json!({"amount": "12.35", "unit": "usd"}), false),
+        ("zero", json!({"amount": "0.00", "unit": "usd"}), true),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/{endpoint}")))
+            .and(wiremock::matchers::query_param("key", "private-query"))
+            .and(wiremock::matchers::query_param("tenant", "sample"))
+            .and(header("authorization", "Bearer gateway-token"))
+            .respond_with(ResponseTemplate::new(/*s*/ 200).set_body_json(json!({
+                "reached": reached,
+                "usage_periods": [{
+                    "period": "month", "period_start": 1793491200, "period_end": 1796083200,
+                    "current_usage_amount": {"amount": "12.3456789", "unit": "usd"},
+                    "effective_usage_limit": limit
+                }]
+            })))
+            .expect(/*r*/ 1)
+            .mount(&provider)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/broken"))
+        .respond_with(ResponseTemplate::new(/*s*/ 403).set_body_string("private-response-body"))
+        .expect(/*r*/ 1)
+        .mount(&provider)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/redirect"))
+        .respond_with(
+            ResponseTemplate::new(/*s*/ 307)
+                .insert_header("location", format!("{}/token", other.uri())),
+        )
+        .expect(/*r*/ 1)
+        .mount(&provider)
+        .await;
+    for (endpoint, limit, remaining_percent, reached) in [
+        ("spend", "unlimited", 100, false),
+        ("near-cap", "12.35", 0, false),
+        ("zero", "0.00", 0, true),
+    ] {
+        std::fs::write(&config_path, config(endpoint))?;
+        let request = app.send_get_account_rate_limits_request().await?;
+        let response: GetAccountRateLimitsResponse =
+            timeout(DEFAULT_READ_TIMEOUT, app.read_response(request)).await??;
+        assert_eq!(
+            response.rate_limits.individual_limit,
+            Some(SpendControlLimitSnapshot {
+                unit: SpendControlUnit::Usd,
+                limit: limit.to_string(),
+                used: "12.3456789".into(),
+                remaining_percent,
+                resets_at: 1796083200,
+            })
+        );
+        assert_eq!(response.rate_limits.spend_control_reached, Some(reached));
+        assert_eq!(response.rate_limits.primary, None);
+        assert_eq!(response.account_id, None);
+    }
+    for endpoint in ["broken", "redirect"] {
+        std::fs::write(&config_path, config(endpoint))?;
+        let request = app.send_get_account_rate_limits_request().await?;
+        let error: JSONRPCError = timeout(
+            DEFAULT_READ_TIMEOUT,
+            app.read_stream_until_error_message(RequestId::Integer(request)),
+        )
+        .await??;
+        assert_eq!(error.error.code, INTERNAL_ERROR_CODE);
+        assert_eq!(error.error.data, None);
+        assert!(!error.error.message.contains("private-"));
+        assert!(!error.error.message.contains("gateway-token"));
+        if endpoint == "broken" {
+            assert!(error.error.message.contains("403"));
+        }
+    }
+    assert!(other.received_requests().await.unwrap().is_empty());
+    assert!(
+        account
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|req| {
+                !matches!(
+                    req.url.path(),
+                    "/api/codex/usage" | "/api/codex/rate-limit-reset-credits"
+                )
+            })
+    );
     Ok(())
 }

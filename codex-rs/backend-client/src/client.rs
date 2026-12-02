@@ -27,6 +27,7 @@ use codex_protocol::protocol::RateLimitReachedType;
 use codex_protocol::protocol::RateLimitSnapshot;
 use codex_protocol::protocol::RateLimitWindow;
 use codex_protocol::protocol::SpendControlLimitSnapshot;
+use codex_protocol::protocol::SpendControlUnit;
 use codex_runtime_agent_instance::RuntimeAuthManager;
 use http::Method;
 use http::StatusCode;
@@ -754,7 +755,7 @@ impl Client {
         let spend_control_reached = spend_control.as_ref().map(|details| details.reached);
         let individual_limit = spend_control
             .and_then(|details| details.individual_limit.flatten())
-            .map(|details| Self::map_individual_limit(*details));
+            .and_then(|details| Self::map_individual_limit(*details));
         RateLimitSnapshot {
             limit_id,
             limit_name,
@@ -848,13 +849,20 @@ impl Client {
 
     fn map_individual_limit(
         details: crate::types::SpendControlLimitDetails,
-    ) -> SpendControlLimitSnapshot {
-        SpendControlLimitSnapshot {
+    ) -> Option<SpendControlLimitSnapshot> {
+        let unit = match details.unit.as_deref() {
+            None | Some("credit") => SpendControlUnit::Credit,
+            Some("usd") => SpendControlUnit::Usd,
+            // Keep the rest of the account snapshot without mislabeling an unknown unit.
+            Some(_) => return None,
+        };
+        Some(SpendControlLimitSnapshot {
+            unit,
             limit: details.limit,
             used: details.used,
             remaining_percent: details.remaining_percent,
             resets_at: i64::from(details.reset_at),
-        }
+        })
     }
 
     fn map_plan_type(plan_type: crate::types::PlanType) -> AccountPlanType {
@@ -993,6 +1001,7 @@ mod tests {
                     individual_limit: Some(Some(Box::new(
                         crate::types::SpendControlLimitDetails {
                             source: None,
+                            unit: Some("usd".to_string()),
                             limit: "25000".to_string(),
                             used: "8000".to_string(),
                             remaining: "17000".to_string(),
@@ -1039,6 +1048,7 @@ mod tests {
         assert_eq!(
             snapshots[0].individual_limit,
             Some(SpendControlLimitSnapshot {
+                unit: SpendControlUnit::Usd,
                 limit: "25000".to_string(),
                 used: "8000".to_string(),
                 remaining_percent: 68,

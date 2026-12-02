@@ -6,6 +6,7 @@ use codex_protocol::ThreadId;
 use codex_protocol::protocol::CreditsSnapshot;
 use codex_protocol::protocol::RateLimitWindow;
 use codex_protocol::protocol::SpendControlLimitSnapshot;
+use codex_protocol::protocol::SpendControlUnit;
 use codex_protocol::protocol::TokenUsage;
 use codex_protocol::protocol::TokenUsageRecord;
 use pretty_assertions::assert_eq;
@@ -207,6 +208,7 @@ async fn set_rate_limits_carries_account_metadata_from_codex_to_codex_other() {
             balance: Some("50".to_string()),
         }),
         individual_limit: Some(SpendControlLimitSnapshot {
+            unit: SpendControlUnit::Credit,
             limit: "25000".to_string(),
             used: "8000".to_string(),
             remaining_percent: 68,
@@ -252,6 +254,7 @@ async fn set_rate_limits_carries_account_metadata_from_codex_to_codex_other() {
                 balance: Some("50".to_string()),
             }),
             individual_limit: Some(SpendControlLimitSnapshot {
+                unit: SpendControlUnit::Credit,
                 limit: "25000".to_string(),
                 used: "8000".to_string(),
                 remaining_percent: 68,
