@@ -507,7 +507,7 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
 }
 
 #[test]
-fn inbox_trims_only_the_large_text_in_tool_calls_and_results() -> anyhow::Result<()> {
+fn inbox_trims_only_the_largest_serialized_text_in_tool_calls_and_results() -> anyhow::Result<()> {
     use codex_protocol::protocol::TruncationPolicy;
     use serde_json::json;
 
@@ -516,9 +516,11 @@ fn inbox_trims_only_the_large_text_in_tool_calls_and_results() -> anyhow::Result
         "type": "function_call", "call_id": "build", "name": "shell",
         "arguments": json!({"cmd": log}).to_string()
     });
+    // The quotes are shorter than the build log in memory but larger after JSON escaping.
     let result = json!({
         "type": "function_call_output", "call_id": "build", "output": [
             {"type": "input_text", "text": "Build failed with exit code 1"},
+            {"type": "input_text", "text": "\"".repeat(1000)},
             {"type": "input_text", "text": log}
         ]
     });

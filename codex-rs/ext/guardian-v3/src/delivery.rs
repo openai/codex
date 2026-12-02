@@ -88,14 +88,16 @@ fn fit_record(original: &RawValue, budget: usize) -> anyhow::Result<Value> {
         && record["type"] == "response_item"
     {
         let mut bytes = serialized_json_bytes(&record)?;
-        let mut texts = text_fields(&mut record["payload"]);
+        let mut texts = text_fields(&mut record["payload"])
+            .into_iter()
+            .map(|text| Ok((serialized_json_bytes(text)?, text)))
+            .collect::<serde_json::Result<Vec<_>>>()?;
         // Sort references so smaller parts can stay intact and retain their positions.
-        texts.sort_by_key(|text| Reverse(text.len()));
-        for text in texts {
+        texts.sort_by_key(|(size, _)| Reverse(*size));
+        for (size, text) in texts {
             if bytes <= budget {
                 break;
             }
-            let size = serialized_json_bytes(text)?;
             if size > MARKER.len() + 2 {
                 let target = size.saturating_sub(bytes - budget).max(MARKER.len() + 2);
                 *text = fit_text(text, target)?;
