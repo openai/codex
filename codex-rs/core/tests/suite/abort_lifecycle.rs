@@ -168,9 +168,11 @@ async fn abort_lifecycle_finishes_before_terminal_event(
     if let Some(wake) = wake {
         wait_for_event(&thread, |event| matches!(event, EventMsg::TurnStarted(_))).await;
         wait_for_event(&thread, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-        assert_eq!(
-            wake.single_request().inputs_of_type("agent_message").len(),
-            1
+        let wake_request = wake.single_request();
+        assert_eq!(wake_request.inputs_of_type("agent_message").len(), 1);
+        assert!(
+            !wake_request.body_contains_text("<turn_aborted>"),
+            "a planned sleep should not look interrupted to the waking model"
         );
     }
     if !matches!(operation, AbortOperation::Shutdown) {
