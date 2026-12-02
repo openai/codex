@@ -980,7 +980,13 @@ pub(super) async fn run_main_inner(
                 // Provider setup may print progress or block in an external downloader.
                 // Restore ordinary signal handling so Ctrl+C can interrupt that process.
                 crossterm::terminal::disable_raw_mode()?;
-                ensure_oss_provider_ready(provider_id, &config).await
+                ensure_oss_provider_ready(
+                    provider_id,
+                    config.model_providers.get(provider_id),
+                    config.model.as_deref(),
+                    config.http_client_factory(),
+                )
+                .await
             })
             .await?;
     }

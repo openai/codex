@@ -8,10 +8,14 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-codex-core = { workspace = true }
+codex-http-client = { workspace = true }
 codex-lmstudio = { workspace = true }
 codex-model-provider-info = { workspace = true }
 codex-ollama = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lib]
 doctest = false

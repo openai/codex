@@ -5,7 +5,6 @@ mod pull;
 mod url;
 
 pub use client::OllamaClient;
-use codex_core::config::Config;
 pub use pull::CliProgressReporter;
 pub use pull::PullEvent;
 pub use pull::PullProgressReporter;
@@ -19,12 +18,8 @@ pub const DEFAULT_OSS_MODEL: &str = "gpt-oss:20b";
 ///
 /// - Ensures a local Ollama server is reachable.
 /// - Checks if the model exists locally and pulls it if missing.
-pub async fn ensure_oss_ready(config: &Config, client: &OllamaClient) -> std::io::Result<()> {
-    // Only download when the requested model is the default OSS model (or when -m is not provided).
-    let model = match config.model.as_ref() {
-        Some(model) => model,
-        None => DEFAULT_OSS_MODEL,
-    };
+pub async fn ensure_oss_ready(model: Option<&str>, client: &OllamaClient) -> std::io::Result<()> {
+    let model = model.unwrap_or(DEFAULT_OSS_MODEL);
 
     // If the model is not present locally, pull it.
     match client.fetch_models().await {
@@ -74,9 +69,6 @@ mod tests {
     use super::*;
     use codex_http_client::HttpClientFactory;
     use codex_http_client::OutboundProxyPolicy;
-    use codex_model_provider_info::WireApi;
-    use codex_model_provider_info::create_oss_provider_with_base_url;
-    use pretty_assertions::assert_eq;
 
     #[tokio::test]
     async fn version_check_reuses_existing_ollama_client() {
@@ -93,7 +85,7 @@ mod tests {
             .and(wiremock::matchers::path("/api/tags"))
             .respond_with(
                 wiremock::ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({"models": [{"name": "gpt-oss:20b"}]})),
+                    .set_body_json(serde_json::json!({"models": [{"name": "custom-model"}]})),
             )
             .expect(2)
             .mount(&server)
@@ -108,9 +100,8 @@ mod tests {
             .mount(&server)
             .await;
 
-        let provider = create_oss_provider_with_base_url(&server.uri(), WireApi::Responses);
-        let client = OllamaClient::try_from_provider(
-            &provider,
+        let client = OllamaClient::connect(
+            &server.uri(),
             HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
         )
         .await
@@ -119,10 +110,9 @@ mod tests {
         ensure_responses_supported(&client)
             .await
             .expect("version check should reuse the existing client");
-        assert_eq!(
-            client.fetch_models().await.expect("fetch models"),
-            vec!["gpt-oss:20b"]
-        );
+        ensure_oss_ready(Some("custom-model"), &client)
+            .await
+            .expect("the selected model is already installed");
 
         server.verify().await;
     }

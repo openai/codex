@@ -1,7 +1,6 @@
-use codex_core::config::Config;
 use codex_http_client::ClientRouteClass;
+use codex_http_client::HttpClientFactory;
 use codex_http_client::RouteAwareClientPool;
-use codex_model_provider_info::LMSTUDIO_OSS_PROVIDER_ID;
 use std::io;
 use std::path::Path;
 use std::time::Duration;
@@ -16,25 +15,13 @@ const LMSTUDIO_CONNECTION_ERROR: &str = "LM Studio is not responding. Install fr
 const LMSTUDIO_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl LMStudioClient {
-    pub async fn try_from_provider(config: &Config) -> std::io::Result<Self> {
-        let provider = config
-            .model_providers
-            .get(LMSTUDIO_OSS_PROVIDER_ID)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("Built-in provider {LMSTUDIO_OSS_PROVIDER_ID} not found",),
-                )
-            })?;
-        let base_url = provider.base_url.as_ref().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "oss provider must have a base_url",
-            )
-        })?;
-
+    /// Connect to the configured LM Studio endpoint and verify it is reachable.
+    pub async fn connect(
+        base_url: &str,
+        http_client_factory: HttpClientFactory,
+    ) -> std::io::Result<Self> {
         let client = RouteAwareClientPool::with_connect_timeout(
-            config.http_client_factory(),
+            http_client_factory,
             ClientRouteClass::Other,
             LMSTUDIO_CONNECTION_TIMEOUT,
         );
@@ -244,7 +231,12 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client = client_from_host_root(server.uri(), LMSTUDIO_CONNECTION_TIMEOUT);
+        let client = LMStudioClient::connect(
+            &server.uri(),
+            HttpClientFactory::new(codex_http_client::OutboundProxyPolicy::ReqwestDefault),
+        )
+        .await
+        .expect("connect to configured endpoint");
         let models = client.fetch_models().await.expect("fetch models");
         assert!(models.contains(&"openai/gpt-oss-20b".to_string()));
     }

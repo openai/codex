@@ -948,9 +948,14 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
                 ));
             }
         };
-        ensure_oss_provider_ready(provider_id, &config)
-            .await
-            .map_err(|e| anyhow::anyhow!("OSS setup failed: {e}"))?;
+        ensure_oss_provider_ready(
+            provider_id,
+            config.model_providers.get(provider_id),
+            config.model.as_deref(),
+            config.http_client_factory(),
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("OSS setup failed: {e}"))?;
     }
 
     let default_cwd = config.cwd.to_path_buf();

@@ -12,19 +12,12 @@ use crate::pull::PullEvent;
 use crate::pull::PullProgressReporter;
 use crate::url::base_url_to_host_root;
 use crate::url::is_openai_compatible_base_url;
-use codex_core::config::Config;
 use codex_http_client::ClientRouteClass;
 use codex_http_client::HttpClientFactory;
 #[cfg(test)]
 use codex_http_client::OutboundProxyPolicy;
 use codex_http_client::RouteAwareClientPool;
 use codex_http_client::RouteAwareRequestError;
-use codex_model_provider_info::ModelProviderInfo;
-use codex_model_provider_info::OLLAMA_OSS_PROVIDER_ID;
-#[cfg(test)]
-use codex_model_provider_info::WireApi;
-#[cfg(test)]
-use codex_model_provider_info::create_oss_provider_with_base_url;
 
 const OLLAMA_CONNECTION_ERROR: &str = "No running Ollama server detected. Start it with: `ollama serve` (after installing). Install instructions: https://github.com/ollama/ollama?tab=readme-ov-file#ollama";
 const OLLAMA_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -37,46 +30,11 @@ pub struct OllamaClient {
 }
 
 impl OllamaClient {
-    /// Construct a client for the built‑in open‑source ("oss") model provider
-    /// and verify that a local Ollama server is reachable. If no server is
-    /// detected, returns an error with helpful installation/run instructions.
-    pub async fn try_from_oss_provider(config: &Config) -> io::Result<Self> {
-        // Note that we must look up the provider from the Config to ensure that
-        // any overrides the user has in their config.toml are taken into
-        // account.
-        let provider = config
-            .model_providers
-            .get(OLLAMA_OSS_PROVIDER_ID)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("Built-in provider {OLLAMA_OSS_PROVIDER_ID} not found",),
-                )
-            })?;
-
-        Self::try_from_provider(provider, config.http_client_factory()).await
-    }
-
-    #[cfg(test)]
-    async fn try_from_provider_with_base_url(base_url: &str) -> io::Result<Self> {
-        let provider = create_oss_provider_with_base_url(base_url, WireApi::Responses);
-        Self::try_from_provider(
-            &provider,
-            HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
-        )
-        .await
-    }
-
-    /// Build a client from a provider definition and verify the server is reachable.
-    pub(crate) async fn try_from_provider(
-        provider: &ModelProviderInfo,
+    /// Connect to the configured Ollama endpoint and verify it is reachable.
+    pub async fn connect(
+        base_url: &str,
         http_client_factory: HttpClientFactory,
     ) -> io::Result<Self> {
-        #![expect(clippy::expect_used)]
-        let base_url = provider
-            .base_url
-            .as_ref()
-            .expect("oss provider must have a base_url");
         let uses_openai_compat = is_openai_compatible_base_url(base_url);
         let host_root = base_url_to_host_root(base_url);
         let client = RouteAwareClientPool::with_connect_timeout(
@@ -294,6 +252,14 @@ mod tests {
     use assert_matches::assert_matches;
     use pretty_assertions::assert_eq;
 
+    async fn connect(base_url: &str) -> io::Result<OllamaClient> {
+        OllamaClient::connect(
+            base_url,
+            HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+        )
+        .await
+    }
+
     // Happy-path tests using a mock HTTP server; skip if sandbox network is disabled.
     #[tokio::test]
     async fn test_fetch_models_happy_path() {
@@ -354,9 +320,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client = OllamaClient::try_from_provider_with_base_url(server.uri().as_str())
-            .await
-            .expect("client");
+        let client = connect(&server.uri()).await.expect("client");
 
         let version = client.fetch_version().await.expect("version fetch");
         assert_eq!(version, Some(Version::new(0, 14, 1)));
@@ -433,10 +397,9 @@ mod tests {
             .respond_with(wiremock::ResponseTemplate::new(200))
             .mount(&server)
             .await;
-        let ollama_client =
-            OllamaClient::try_from_provider_with_base_url(&format!("{}/v1", server.uri()))
-                .await
-                .expect("probe OpenAI compat");
+        let ollama_client = connect(&format!("{}/v1", server.uri()))
+            .await
+            .expect("probe OpenAI compat");
         ollama_client
             .probe_server()
             .await
@@ -462,7 +425,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        OllamaClient::try_from_provider_with_base_url(&format!("{}/v1", server.uri()))
+        connect(&format!("{}/v1", server.uri()))
             .await
             .expect("client should be created when probe succeeds");
     }
@@ -489,9 +452,8 @@ mod tests {
             .mount(&proxy)
             .await;
 
-        let provider = create_oss_provider_with_base_url(base_url, WireApi::Responses);
-        let client = OllamaClient::try_from_provider(
-            &provider,
+        let client = OllamaClient::connect(
+            base_url,
             HttpClientFactory::new(OutboundProxyPolicy::RespectSystemProxy),
         )
         .await
@@ -563,12 +525,9 @@ mod tests {
             .mount(&server)
             .await;
 
-        let provider = create_oss_provider_with_base_url(&server.uri(), WireApi::Responses);
-        let result = OllamaClient::try_from_provider(
-            &provider,
-            HttpClientFactory::new(outbound_proxy_policy),
-        )
-        .await;
+        let result =
+            OllamaClient::connect(&server.uri(), HttpClientFactory::new(outbound_proxy_policy))
+                .await;
 
         match outbound_proxy_policy {
             OutboundProxyPolicy::ReqwestDefault => {
@@ -618,7 +577,7 @@ mod tests {
         }
 
         let server = wiremock::MockServer::start().await;
-        let err = OllamaClient::try_from_provider_with_base_url(&format!("{}/v1", server.uri()))
+        let err = connect(&format!("{}/v1", server.uri()))
             .await
             .err()
             .expect("expected error");

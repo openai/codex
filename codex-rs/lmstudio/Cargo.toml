@@ -9,17 +9,27 @@ name = "codex_lmstudio"
 path = "src/lib.rs"
 doctest = false
 
+[package.metadata.cargo-shear]
+# Enable the existing key exchange preference for HTTPS with a custom CA.
+ignored = ["rustls"]
 
 [dependencies]
-codex-core = { path = "../core" }
 codex-http-client = { workspace = true }
-codex-model-provider-info = { path = "../model-provider-info" }
-serde_json = "1"
+rustls = { workspace = true, features = ["prefer-post-quantum"] }
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
 tokio = { version = "1", features = ["rt"] }
 tracing = { version = "0.1.44", features = ["log"] }
 which = "8.0"
 
+# Build OpenSSL from source for standalone musl builds.
+[target.x86_64-unknown-linux-musl.dependencies]
+openssl-sys = { workspace = true, features = ["vendored"] }
+
+[target.aarch64-unknown-linux-musl.dependencies]
+openssl-sys = { workspace = true, features = ["vendored"] }
+
 [dev-dependencies]
+codex-core = { workspace = true }
 wiremock = "0.6"
 tokio = { version = "1", features = ["full"] }
 

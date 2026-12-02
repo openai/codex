@@ -12,16 +12,19 @@ doctest = false
 [lints]
 workspace = true
 
+[package.metadata.cargo-shear]
+# Enable the existing key exchange preference for HTTPS with a custom CA.
+ignored = ["rustls"]
+
 [dependencies]
 async-stream = { workspace = true }
 bytes = { workspace = true }
-codex-core = { workspace = true }
 codex-http-client = { workspace = true }
-codex-model-provider-info = { workspace = true }
 futures = { workspace = true }
 memchr = { workspace = true }
+rustls = { workspace = true, features = ["prefer-post-quantum"] }
 semver = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
 tokio = { workspace = true, features = [
     "io-std",
     "macros",
@@ -30,8 +33,16 @@ tokio = { workspace = true, features = [
     "signal",
 ] }
 tracing = { workspace = true, features = ["log"] }
-wiremock = { workspace = true }
+
+# Build OpenSSL from source for standalone musl builds.
+[target.x86_64-unknown-linux-musl.dependencies]
+openssl-sys = { workspace = true, features = ["vendored"] }
+
+[target.aarch64-unknown-linux-musl.dependencies]
+openssl-sys = { workspace = true, features = ["vendored"] }
 
 [dev-dependencies]
+codex-core = { workspace = true }
 assert_matches = { workspace = true }
 pretty_assertions = { workspace = true }
+wiremock = { workspace = true }
