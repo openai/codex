@@ -20,6 +20,7 @@ use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
 use core_test_support::test_codex::test_codex;
+use core_test_support::tracing::run_in_trace_subprocess;
 use core_test_support::wait_for_event;
 use opentelemetry::KeyValue;
 use opentelemetry::trace::TracerProvider as _;
@@ -30,10 +31,7 @@ use opentelemetry_sdk::trace::SpanData;
 use pretty_assertions::assert_eq;
 use std::time::Duration;
 use test_case::test_case;
-use tokio::process::Command;
 use tracing_subscriber::prelude::*;
-
-const SUBPROCESS_ENV_VAR: &str = "CODEX_TURN_PHASE_TRACE_TEST_SUBPROCESS";
 
 fn attribute(attributes: &[KeyValue], key: &str) -> Option<String> {
     attributes
@@ -72,31 +70,7 @@ async fn steer_joins_existing_turn_without_extending_sampling(
     finish: Finish,
     critical_path_timing: bool,
 ) -> anyhow::Result<()> {
-    if std::env::var_os(SUBPROCESS_ENV_VAR).is_none() {
-        let case = match finish {
-            Finish::Reply => "reply",
-            Finish::Interrupt => "interrupt",
-        };
-        let capture = if critical_path_timing {
-            "enabled"
-        } else {
-            "disabled"
-        };
-        let test_name = format!(
-            "suite::turn_phase_trace::steer_joins_existing_turn_without_extending_sampling::{case}_{capture}"
-        );
-        let output = Command::new(std::env::current_exe()?)
-            .arg("--exact")
-            .arg(&test_name)
-            .env(SUBPROCESS_ENV_VAR, "1")
-            .output()
-            .await?;
-        assert!(
-            output.status.success(),
-            "subprocess test `{test_name}` failed\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
+    if run_in_trace_subprocess().await? {
         return Ok(());
     }
 

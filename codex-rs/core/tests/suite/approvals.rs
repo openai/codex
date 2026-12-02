@@ -2973,6 +2973,7 @@ ZDOTDIR = "{}"
             EnvironmentVariablePattern::new_case_insensitive("EXCLUDED_SETTING"),
         );
         if request_extra_permissions {
+            config.approvals_reviewer = ApprovalsReviewer::User;
             config
                 .features
                 .enable(Feature::ExecPermissionApprovals)

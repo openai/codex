@@ -23,6 +23,7 @@ use codex_protocol::protocol::GuardianAssessmentStatus;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::TurnEnvironmentRequests;
+use codex_protocol::protocol::W3cTraceContext;
 use codex_protocol::user_input::UserInput;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use core_test_support::apps_test_server::apps_enabled_builder;
@@ -34,10 +35,15 @@ use core_test_support::skip_if_wine_exec;
 use core_test_support::test_codex::local_request;
 use core_test_support::test_codex::local_requests;
 use core_test_support::test_codex::test_codex;
+use core_test_support::tracing::run_in_trace_subprocess;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_mcp_server;
+use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_sdk::metrics::data::AggregatedMetrics;
 use opentelemetry_sdk::metrics::data::MetricData;
+use opentelemetry_sdk::propagation::TraceContextPropagator;
+use opentelemetry_sdk::trace::InMemorySpanExporter;
+use opentelemetry_sdk::trace::SdkTracerProvider;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
@@ -46,6 +52,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 use test_case::test_case;
+use tracing::Instrument;
+use tracing_subscriber::prelude::*;
 use wiremock::matchers::body_partial_json;
 
 // The tool itself needs no approval. Its server requests a separate Guardian
@@ -101,6 +109,12 @@ for line in sys.stdin:
             if len(sys.argv) > 2 and sys.argv[2] in ("forward", "browser", "rewrite"):
                 key = "_codex_apps" if browser else "callId"
                 invocation_meta[key] = request["params"]["_meta"][key]
+                if parent := request["params"]["_meta"].get("traceparent"):
+                    invocation_meta["traceparent"] = (
+                        f"00-{parent.split('-')[1]}-2222222222222222-00" if index == 0
+                        else "00-33333333333333333333333333333333-4444444444444444-01"
+                    )
+                    invocation_meta["tracestate"] = "vendor=callback"
             pending_elicitations.append({
                 "id": f"server-approval-{index}" if multiple else "server-approval",
                 "method": "elicitation/create", "params": {
@@ -635,7 +649,6 @@ enum NestedApprovalContext {
 
 #[test_case("codex_apps", false, CallIdSource::Host; "browser_connector")]
 #[test_case("codex_apps", true, CallIdSource::Host; "strict_browser_connector")]
-#[test_case("node_repl", true, CallIdSource::Host; "strict_node_repl")]
 #[test_case("cua_repl", false, CallIdSource::Host; "ordinary_cua_repl")]
 #[test_case("cua_repl", true, CallIdSource::Host; "strict_cua_repl")]
 #[test_case("node_repl", false, CallIdSource::Missing; "missing_call_id")]
@@ -681,6 +694,72 @@ pub(super) async fn nested_elicitation_request_history() -> Result<Vec<Responses
         NestedApprovalContext::Enabled,
     )
     .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guardian_inference_continues_the_verified_node_elicitation_trace() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_wine_exec!(Ok(()), "the MCP fixture requires a host Python interpreter");
+    if run_in_trace_subprocess().await? {
+        return Ok(());
+    }
+
+    opentelemetry::global::set_text_map_propagator(TraceContextPropagator::new());
+    let exported = InMemorySpanExporter::default();
+    let telemetry = SdkTracerProvider::builder()
+        .with_simple_exporter(exported.clone())
+        .build();
+    tracing_subscriber::registry()
+        .with(tracing_opentelemetry::layer().with_tracer(telemetry.tracer("guardian-elicitation")))
+        .try_init()?;
+
+    let trace_id = "11111111111111111111111111111111";
+    let turn = tracing::info_span!("browser_turn");
+    assert!(codex_otel::set_parent_from_w3c_trace_context(
+        &turn,
+        &W3cTraceContext {
+            traceparent: Some(format!("00-{trace_id}-1111111111111111-01")),
+            tracestate: Some("vendor=original".to_string()),
+        }
+    ));
+    let requests = assert_nested_elicitation_reviews(
+        "node_repl",
+        /*strict_auto_review*/ true,
+        CallIdSource::Host,
+        NestedApprovalContext::Enabled,
+    )
+    .instrument(turn)
+    .await?;
+    let reviews = requests
+        .iter()
+        .filter(|request| request.header("x-openai-subagent").as_deref() == Some("guardian"))
+        .collect::<Vec<_>>();
+    let [verified, unrelated] = reviews.as_slice() else {
+        anyhow::bail!("expected two Guardian requests");
+    };
+    let parent = verified
+        .header("traceparent")
+        .context("Guardian inference traceparent")?;
+    assert!(parent.starts_with(&format!("00-{trace_id}-")));
+    assert!(parent.ends_with("-01"));
+    assert_eq!(
+        verified.header("tracestate").as_deref(),
+        Some("vendor=original")
+    );
+    assert!(
+        !unrelated
+            .header("traceparent")
+            .is_some_and(|parent| parent.contains("33333333333333333333333333333333"))
+    );
+
+    let parents = exported
+        .get_finished_spans()?
+        .into_iter()
+        .filter(|span| span.name == "guardian.mcp.elicitation")
+        .map(|span| format!("{}-{}", span.span_context.trace_id(), span.parent_span_id))
+        .collect::<Vec<_>>();
+    assert_eq!(parents, [format!("{trace_id}-2222222222222222")]);
+    Ok(())
 }
 
 async fn assert_nested_elicitation_reviews(
@@ -785,8 +864,8 @@ async fn assert_nested_elicitation_reviews(
     let test = builder.build_with_remote_and_local_env(&server).await?;
     wait_for_mcp_server(&test.codex, server_name).await?;
     let attributed = call_id_source == CallIdSource::Host && server_name != "elicitation";
-    let capture_history = attributed && server_name == "node_repl" && !strict_auto_review;
-    if capture_history
+    let capture_history = attributed && server_name == "node_repl";
+    if (capture_history && !strict_auto_review)
         || matches!(
             call_id_source,
             CallIdSource::WrongServer | CallIdSource::PreviousTurn
@@ -1137,11 +1216,15 @@ async fn user_review_preserves_unsupported_guardian_elicitations(mode: &str) -> 
     } else {
         json!({"requestedSchema": form_schema})
     };
+    let meta = json!({
+        "traceparent": "00-11111111111111111111111111111111-2222222222222222-01",
+        "tracestate": "vendor=callback",
+    });
     let mcp_servers = serde_json::from_value(json!({
         "elicitation": {
             "command": if cfg!(windows) { "python" } else { "python3" },
             "cwd": std::env::current_dir()?,
-            "args": ["-u", "-c", ELICITATION_SERVER, "{}", "", params.to_string()],
+            "args": ["-u", "-c", ELICITATION_SERVER, meta.to_string(), "", params.to_string()],
             "default_tools_approval_mode": "approve",
         }
     }))?;
@@ -1201,17 +1284,25 @@ async fn user_review_preserves_unsupported_guardian_elicitations(mode: &str) -> 
     let EventMsg::ElicitationRequest(request) = event else {
         panic!("expected a user elicitation, got {event:?}");
     };
-    match &request.request {
+    let meta = match &request.request {
         codex_protocol::approvals::ElicitationRequest::Form {
-            requested_schema, ..
+            requested_schema,
+            meta,
+            ..
         } => {
             assert_eq!(requested_schema, &form_schema);
+            meta
         }
-        codex_protocol::approvals::ElicitationRequest::Url { url, .. } => {
+        codex_protocol::approvals::ElicitationRequest::Url { url, meta, .. } => {
             assert_eq!(url, "https://example.com/approve");
+            meta
         }
         other => panic!("unexpected elicitation: {other:?}"),
-    }
+    };
+    let meta = meta.as_ref().context("elicitation metadata")?;
+    assert_eq!(meta["tool_name"], "write_record");
+    assert!(meta.get("traceparent").is_none());
+    assert!(meta.get("tracestate").is_none());
     test.codex
         .submit(Op::ResolveElicitation {
             server_name: request.server_name,

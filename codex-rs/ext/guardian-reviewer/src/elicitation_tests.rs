@@ -35,6 +35,7 @@ fn form_request(meta: Option<RequestMetaObject>) -> ElicitationReviewRequest {
         server_name: "browser-use".to_string(),
         server_key: McpServerKey::unscoped("browser-use"),
         request_id: rmcp::model::NumberOrString::Number(7),
+        traceparent: None,
         elicitation: Elicitation::Mcp(rmcp::model::ElicitRequestParams::FormElicitationParams {
             meta,
             message: "Allow origin?".to_string(),
@@ -114,6 +115,7 @@ fn guardian_elicitation_review_request_declines_unsupported_opt_in_shapes() {
         server_name: "browser-use".to_string(),
         server_key: McpServerKey::unscoped("browser-use"),
         request_id: rmcp::model::NumberOrString::Number(8),
+        traceparent: None,
         elicitation: Elicitation::Mcp(rmcp::model::ElicitRequestParams::UrlElicitationParams {
             meta: guardian_meta(Some(json!({}))),
             message: "Open URL".to_string(),
@@ -130,6 +132,7 @@ fn guardian_elicitation_review_request_declines_unsupported_opt_in_shapes() {
         server_name: "browser-use".to_string(),
         server_key: McpServerKey::unscoped("browser-use"),
         request_id: rmcp::model::NumberOrString::Number(9),
+        traceparent: None,
         elicitation: Elicitation::Mcp(rmcp::model::ElicitRequestParams::FormElicitationParams {
             meta: guardian_meta(Some(json!({}))),
             message: "Allow origin?".to_string(),

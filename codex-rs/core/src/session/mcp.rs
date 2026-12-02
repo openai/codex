@@ -1092,18 +1092,27 @@ async fn review_guardian_mcp_elicitation(
 
     // The invocation identifies the tool event, but a nested elicitation can
     // review a different action and connector than the enclosing JavaScript.
-    let (originating_call_id, guardian_scope) = if let Some(call_id) = call_id
+    let (originating_call_id, guardian_scope, invocation_trace) = if let Some(call_id) = call_id
         && let Some(McpToolApprovalContext {
             invocation: Some(invocation),
+            invocation_trace,
             metadata,
             ..
         }) = approval_context.as_deref()
         && invocation.server == request.server_name
         && is_node_repl_backed_connector(&invocation.server, metadata.connector_id.as_deref())
     {
-        (Some(call_id), GuardianScope::ComputerUse)
+        (
+            Some(call_id),
+            GuardianScope::ComputerUse,
+            invocation_trace.as_ref(),
+        )
     } else {
-        (None, GuardianScope::for_mcp_server(&request.server_name))
+        (
+            None,
+            GuardianScope::for_mcp_server(&request.server_name),
+            None,
+        )
     };
 
     let require_synchronous_review = approval_context.is_none()
@@ -1324,6 +1333,16 @@ async fn review_guardian_mcp_elicitation(
         *prompt_permissions = Some(permissions);
     }
     let declined_reason = guardian_request.request.as_ref().err().cloned();
+    let review_span = if let Some(invocation) = invocation_trace
+        && let Some(traceparent) = request.traceparent.as_deref()
+        && let Some(parent) = invocation.verified_callback_parent(traceparent)
+    {
+        let span = info_span!("guardian.mcp.elicitation");
+        codex_otel::set_parent_from_context(&span, parent);
+        span
+    } else {
+        tracing::Span::none()
+    };
     // Release the registry entry before awaiting review. The tool owns its lifetime.
     drop(approval_context);
     let decision = crate::guardian::decide_approval(
@@ -1343,6 +1362,7 @@ async fn review_guardian_mcp_elicitation(
             require_synchronous_review,
         },
     )
+    .instrument(review_span)
     .await;
     Ok(decision.map(|decision| {
         if let Some(reason) = declined_reason {

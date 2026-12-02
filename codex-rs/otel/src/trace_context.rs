@@ -31,6 +31,38 @@ static TRACESTATE_ENTRIES: OnceLock<RwLock<BTreeMap<String, BTreeMap<String, Str
 pub struct SpanLink(SpanContext);
 
 impl SpanLink {
+    /// Trust only the callback's span ID, and only within the captured trace.
+    pub fn verified_callback_parent(&self, traceparent: &str) -> Option<Context> {
+        // OpenTelemetry parses IDs as numbers and silently zero-pads short IDs.
+        // Check the wire format before letting it interpret the parent.
+        let mut fields = traceparent.split('-');
+        for width in [2, 32, 16, 2] {
+            let field = fields.next()?;
+            if field.len() != width
+                || !field
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            {
+                return None;
+            }
+        }
+        if traceparent.starts_with("00-") && fields.next().is_some() {
+            return None;
+        }
+        let callback = context_from_trace_headers(Some(traceparent), /*tracestate*/ None)?;
+        let span = callback.span();
+        let parent = span.span_context();
+        (self.0.trace_id() == parent.trace_id()).then(|| {
+            Context::new().with_remote_span_context(SpanContext::new(
+                self.0.trace_id(),
+                parent.span_id(),
+                self.0.trace_flags(),
+                /*is_remote*/ true,
+                self.0.trace_state().clone(),
+            ))
+        })
+    }
+
     /// Captures the span's own context if OpenTelemetry assigned it valid IDs.
     pub fn capture(span: &Span) -> Option<Self> {
         let context = span.context();
@@ -354,6 +386,10 @@ fn merge_tracestate_member_fields(
     );
     fields.join(";")
 }
+
+#[cfg(test)]
+#[path = "callback_parent_tests.rs"]
+mod callback_parent_tests;
 
 #[cfg(test)]
 mod tests {

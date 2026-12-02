@@ -7,6 +7,29 @@ use tracing::dispatcher::DefaultGuard;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
+/// Runs this libtest case alone so its process-wide subscriber sees worker spans.
+/// Returns true in the parent once the child has passed. The child runs the test body.
+pub async fn run_in_trace_subprocess() -> anyhow::Result<bool> {
+    const CHILD: &str = "CODEX_TRACE_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return Ok(false);
+    }
+    let thread = std::thread::current();
+    let name = thread.name().context("libtest case name")?;
+    let output = tokio::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", name])
+        .env(CHILD, "1")
+        .output()
+        .await?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    anyhow::ensure!(
+        output.status.success() && stdout.contains("1 passed"),
+        "isolated {name} failed: {stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(true)
+}
+
 /// Receives named trace events on a test's current-thread runtime.
 pub struct NamedTraceEvents {
     events: tokio::sync::mpsc::UnboundedReceiver<()>,

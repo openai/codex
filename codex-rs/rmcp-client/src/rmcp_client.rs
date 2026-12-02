@@ -410,14 +410,28 @@ pub enum Elicitation {
 }
 
 impl Elicitation {
-    pub fn meta(&self) -> Option<&serde_json::Map<String, serde_json::Value>> {
+    pub fn meta(&self) -> Option<&serde_json::Map<String, Value>> {
         match self {
-            Self::Mcp(request) => request.meta().map(|meta| &meta.0.0),
+            Self::Mcp(request) => Some(request.meta()?),
             Self::OpenAiForm { meta, .. }
             | Self::OpenAiElicitationForm { meta, .. }
-            | Self::UserVerification { meta, .. } => {
-                meta.as_ref().and_then(serde_json::Value::as_object)
-            }
+            | Self::UserVerification { meta, .. } => meta.as_ref()?.as_object(),
+        }
+    }
+
+    /// Strip transport tracing fields before exposing metadata to approvals or user prompts.
+    /// Return the parent for verification. The invocation supplies trusted trace state.
+    pub fn take_traceparent(&mut self) -> Option<String> {
+        let meta: &mut serde_json::Map<String, Value> = match self {
+            Self::Mcp(request) => request.meta_mut().as_mut()?,
+            Self::OpenAiForm { meta, .. }
+            | Self::OpenAiElicitationForm { meta, .. }
+            | Self::UserVerification { meta, .. } => meta.as_mut()?.as_object_mut()?,
+        };
+        meta.remove("tracestate");
+        match meta.remove("traceparent")? {
+            Value::String(parent) => Some(parent),
+            _ => None,
         }
     }
 }
