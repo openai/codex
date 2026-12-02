@@ -626,6 +626,10 @@ impl App {
             {
                 return Ok(AppRunControl::Continue);
             }
+            if self.voice_owner_thread_id().is_some() {
+                self.add_session_picker_error("End the voice call before switching.".into());
+                return Ok(AppRunControl::Continue);
+            }
             if let Some(thread_id) = self.current_displayed_thread_id()
                 && self.active_turn_id_for_thread(thread_id).await.is_some()
             {

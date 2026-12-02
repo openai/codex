@@ -179,6 +179,7 @@ impl App {
                     | AppEvent::BeginInitialHistoryReplayBuffer
                     | AppEvent::BeginThreadSwitchHistoryReplayBuffer
                     | AppEvent::EndInitialHistoryReplayBuffer
+                    | AppEvent::UserVerificationFinished { .. }
                     | AppEvent::DynamicToolCallCompleted { .. }
                     | AppEvent::DynamicToolThreadStarted { .. }
                     | AppEvent::TaskToolsAvailable { .. }
@@ -293,6 +294,7 @@ impl App {
             event => (event, None),
         };
         match event {
+            AppEvent::BackendCompletion { .. } => {}
             AppEvent::OpenDaemonMenu => {
                 let policy_error = if self.daemon_cli_executable.is_some()
                     && !matches!(self.app_server_target, AppServerTarget::Remote { .. } | AppServerTarget::Cloud)
@@ -330,12 +332,16 @@ impl App {
                 self.pending_update_action = Some(UpdateAction::Daemon(source));
                 return Ok(self.handle_exit_mode(app_server, ExitMode::Immediate).await);
             }
-            AppEvent::UserVerificationApproved { thread_id, server_name, request_id } => {
-                Box::pin(self.start_user_verification(app_server, thread_id, server_name, request_id)).await?;
+            AppEvent::UserVerificationApproved { prompt_cancelled, thread_id, server_name, request_id } => {
+                if !prompt_cancelled.is_cancelled() {
+                    Box::pin(self.start_user_verification(app_server, thread_id, server_name, request_id, prompt_cancelled)).await?;
+                }
             }
-            AppEvent::UserVerificationFinished { thread_id, server_name, request_id, attempt_id, result } => {
+            AppEvent::UserVerificationFinished { prompt_cancelled, backend_id: _, thread_id, server_name, request_id, attempt_id, result } => {
                 // Keep this RPC future out of the event loop's stack frame.
-                Box::pin(self.finish_user_verification(app_server, thread_id, server_name, request_id, attempt_id, result)).await?;
+                if !prompt_cancelled.is_cancelled() {
+                    Box::pin(self.finish_user_verification(app_server, thread_id, server_name, request_id, attempt_id, result)).await?;
+                }
             }
             AppEvent::ReviewMisalignment(review) => {
                 self.open_misalignment_review(tui, review);

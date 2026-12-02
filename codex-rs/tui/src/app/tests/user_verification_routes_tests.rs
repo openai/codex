@@ -284,6 +284,7 @@ async fn inactive_thread_user_verification_preserves_foreground_stream() -> Resu
                 thread_id,
                 server_name,
                 request_id,
+                ..
             } => approved.push((thread_id, server_name, request_id)),
             AppEvent::InsertHistoryCell(cell) => app.insert_history_cell(&mut tui, cell),
             AppEvent::ConsolidateAgentMessage {

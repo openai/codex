@@ -364,6 +364,11 @@ impl std::fmt::Debug for OriginRequestHandle {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, IntoStaticStr)]
 pub(crate) enum AppEvent {
+    BackendCompletion {
+        backend_id: BackendId,
+        generation: Uuid,
+        event: Box<AppEvent>,
+    },
     StatuslineRead(crate::chatwidget::StatuslineReadEvent),
     AccountEmailLoaded {
         request_id: uuid::Uuid,
@@ -620,12 +625,15 @@ pub(crate) enum AppEvent {
 
     /// Sign the challenge associated with an approved elicitation.
     UserVerificationApproved {
+        prompt_cancelled: tokio_util::sync::CancellationToken,
         thread_id: ThreadId,
         server_name: String,
         request_id: AppServerRequestId,
     },
     /// Return a controller-owned verification result, never a native provider handle.
     UserVerificationFinished {
+        prompt_cancelled: tokio_util::sync::CancellationToken,
+        backend_id: BackendId,
         thread_id: ThreadId,
         server_name: String,
         request_id: AppServerRequestId,

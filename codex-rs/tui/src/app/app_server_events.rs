@@ -792,9 +792,9 @@ impl App {
                 });
                 return;
             }
+            let app_event_tx = self.backend_completion_sender(backend_id);
             let generation = uuid::Uuid::new_v4();
             let request_handle = app_server_client.request_handle();
-            let app_event_tx = self.app_event_tx.for_backend(backend_id);
             let status_updates = self.dynamic_tool_status_updates.subscribe();
             let request_id = request_id.clone();
             let task_request_id = request_id.clone();

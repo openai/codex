@@ -88,13 +88,20 @@ impl PendingAppServerRequests {
             .unwrap_or_else(|_| thread_id.to_string())
     }
 
+    #[cfg(test)]
     pub(super) fn clear(&mut self) {
-        self.exec_approvals.clear();
-        self.file_change_approvals.clear();
-        self.permissions_approvals.clear();
-        self.user_inputs.clear();
-        self.mcp_requests.clear();
-        self.user_verification.clear();
+        self.retain_threads(|_| false);
+    }
+
+    pub(super) fn retain_threads(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.exec_approvals.retain(|(thread, _), _| keep(thread));
+        self.file_change_approvals
+            .retain(|(thread, _), _| keep(thread));
+        self.permissions_approvals
+            .retain(|(thread, _), _| keep(thread));
+        self.user_inputs.retain(|(thread, _), _| keep(thread));
+        self.mcp_requests.retain(|key, _| keep(&key.thread_id));
+        self.user_verification.retain_threads(keep);
     }
 
     pub(super) fn cancel_thread_verification(&mut self, thread_id: &str) {

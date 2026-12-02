@@ -64,6 +64,25 @@ impl App {
                     server_notification_thread_target(notification)
             {
                 if self.backend_registry.owner(thread_id) == Some(event.backend_id)
+                    && let ServerNotification::ServerRequestResolved(resolved) = notification
+                {
+                    if let Some(requests) =
+                        self.agents_overview.dispatched_requests.get_mut(&thread_id)
+                    {
+                        requests.retain(|request| request.request.id() != &resolved.request_id);
+                    }
+                    self.pending_app_server_requests
+                        .resolve_notification(&resolved.thread_id, &resolved.request_id);
+                    if let Some(channel) = self.thread_event_channels.get(&thread_id) {
+                        channel
+                            .store
+                            .lock()
+                            .await
+                            .push_notification_ref(notification);
+                    }
+                    self.repaint_agents_overview();
+                }
+                if self.backend_registry.owner(thread_id) == Some(event.backend_id)
                     && let Some((_, sender)) = self.temporary_structured_requests.get(&thread_id)
                     && matches!(
                         notification,

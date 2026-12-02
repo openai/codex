@@ -13,7 +13,40 @@ pub(super) struct DynamicToolTask {
 }
 
 impl App {
+    pub(super) fn backend_completion_sender(
+        &mut self,
+        owner: BackendId,
+    ) -> crate::app_event_sender::AppEventSender {
+        #[cfg(test)]
+        if self.backend_event_generations.is_empty() {
+            return self.app_event_tx.for_backend(owner);
+        }
+        let generation = *self
+            .backend_event_generations
+            .entry(owner)
+            .or_insert_with(uuid::Uuid::new_v4);
+        self.saved_openings.tx.for_connection(owner, generation)
+    }
+
+    pub(super) fn accept_backend_completion(
+        &self,
+        event: crate::app_event::AppEvent,
+    ) -> Option<crate::app_event::AppEvent> {
+        match event {
+            crate::app_event::AppEvent::BackendCompletion {
+                backend_id,
+                generation,
+                event,
+            } if self.backend_event_generations.get(&backend_id) == Some(&generation) => {
+                Some(*event)
+            }
+            crate::app_event::AppEvent::BackendCompletion { .. } => None,
+            event => Some(event),
+        }
+    }
+
     pub(super) fn cancel_dynamic_tools_for_backend(&mut self, owner: BackendId) {
+        self.backend_event_generations.remove(&owner);
         for (_, task) in self
             .dynamic_tool_tasks
             .extract_if(|(backend, _), _| *backend == owner)

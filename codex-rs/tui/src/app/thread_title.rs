@@ -116,7 +116,7 @@ impl App {
         };
         let effort = (model == THREAD_TITLE_MODEL).then_some(ReasoningEffort::Low);
         let backend_id = app_server.backend_id();
-        let event_sender = self.app_event_tx.clone();
+        let event_sender = self.backend_completion_sender(backend_id);
         if let AppServerRequestHandle::Cloud(handle) = request_handle {
             let writer = app_server.automatic_thread_name_writer(thread_id, expected_name);
             let mut shutdown = self.cloud_title_shutdown.subscribe();
@@ -239,7 +239,7 @@ impl App {
             .insert(temporary_thread_id, (TemporaryThreadKind::Title, sender));
 
         let backend_id = app_server.backend_id();
-        let event_sender = self.app_event_tx.clone();
+        let event_sender = self.backend_completion_sender(backend_id);
         tokio::spawn(async move {
             let result = run_temporary_structured_turn(
                 request_handle,

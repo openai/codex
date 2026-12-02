@@ -343,6 +343,7 @@ impl super::BottomPane {
         let app_event_tx = self.app_event_tx.clone();
         let server_name = request.server_name.clone();
         let request_id = request.request_id.clone();
+        let prompt_cancelled = tokio_util::sync::CancellationToken::new();
         let view = UserVerificationView::new(
             request,
             self.app_event_tx.clone(),
@@ -351,17 +352,22 @@ impl super::BottomPane {
             Box::new(move |decision| match decision {
                 UserVerificationDecision::Verify => {
                     app_event_tx.send(crate::app_event::AppEvent::UserVerificationApproved {
+                        prompt_cancelled: prompt_cancelled.clone(),
                         thread_id,
                         server_name: server_name.clone(),
                         request_id: request_id.clone(),
                     });
                 }
-                UserVerificationDecision::Cancel => app_event_tx.resolve_user_verification(
-                    thread_id,
-                    server_name.clone(),
-                    request_id.clone(),
-                    crate::app_command::UserVerificationResponse::Cancel,
-                ),
+                UserVerificationDecision::Cancel => {
+                    // A signing result can already be waiting on the other event queue.
+                    prompt_cancelled.cancel();
+                    app_event_tx.resolve_user_verification(
+                        thread_id,
+                        server_name.clone(),
+                        request_id.clone(),
+                        crate::app_command::UserVerificationResponse::Cancel,
+                    );
+                }
             }),
         );
         self.pause_status_timer_for_modal();

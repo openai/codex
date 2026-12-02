@@ -2458,7 +2458,7 @@ async fn provider_continuation_starts_current_provider_and_drafts_saved_referenc
 #[tokio::test]
 async fn backend_cycling_waits_for_foreground_and_parked_voice_calls() -> Result<()> {
     for parked in [false, true] {
-        let (mut app, _events, _ops) = make_test_app_with_channels().await;
+        let (mut app, mut events, _ops) = make_test_app_with_channels().await;
         let source = crate::start_embedded_app_server_for_picker(&app.config).await?;
         let destination = crate::start_embedded_app_server_for_picker(&app.config).await?;
         let source_id = source.backend_id();
@@ -2472,9 +2472,10 @@ async fn backend_cycling_waits_for_foreground_and_parked_voice_calls() -> Result
         assert!(app.backend_draft().is_some());
         crate::chatwidget::activate_voice_for_thread(&mut app.chat_widget, thread_id);
         if parked {
-            let (visible, _, _, _) =
+            let (visible, _, visible_events, _) =
                 crate::chatwidget::tests::make_chatwidget_manual_with_sender().await;
             app.background_voice = Some(Box::new(std::mem::replace(&mut app.chat_widget, visible)));
+            events = visible_events;
         }
         app.chat_widget
             .restore_user_message_to_composer("keep draft".into());
@@ -2492,6 +2493,22 @@ async fn backend_cycling_waits_for_foreground_and_parked_voice_calls() -> Result
             .unwrap_err();
         insta::allow_duplicates! {
             insta::assert_snapshot!(error, @"End the voice call before switching.");
+        }
+        while events.try_recv().is_ok() {}
+        app.resume_backend_session(
+            &mut tui,
+            &mut backends,
+            crate::resume_picker::SessionTarget {
+                backend_id: destination_id,
+                path: None,
+                thread_id: ThreadId::new(),
+                cwd: None,
+                history_mode: None,
+            },
+        )
+        .await?;
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(next_history_message(&mut events), @"■ End the voice call before switching.");
         }
         assert_eq!(backends.displayed_owner(), source_id);
         assert_eq!(app.voice_owner_thread_id(), Some(thread_id));

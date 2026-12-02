@@ -36,6 +36,7 @@ enum RpcScenario {
         expected_reason: &'static str,
     },
     CancelWhilePending,
+    CancelWithQueuedProof,
     RemoteWorkspace,
 }
 
@@ -53,7 +54,8 @@ async fn user_verification_controller_cancels_for_an_older_binary() -> color_eyr
 #[tokio::test]
 async fn user_verification_controller_suppresses_a_late_proof_after_cancellation()
 -> color_eyre::Result<()> {
-    run_verification_rpc_scenario(RpcScenario::CancelWhilePending).await
+    run_verification_rpc_scenario(RpcScenario::CancelWhilePending).await?;
+    run_verification_rpc_scenario(RpcScenario::CancelWithQueuedProof).await
 }
 
 #[tokio::test]
@@ -166,7 +168,8 @@ async fn run_verification_rpc_scenario(scenario: RpcScenario) -> color_eyre::Res
                         _ => {
                             let reason = match scenario {
                                 RpcScenario::MethodNotFound => "serviceError",
-                                RpcScenario::CancelWhilePending => "userCancelled",
+                                RpcScenario::CancelWhilePending
+                                | RpcScenario::CancelWithQueuedProof => "userCancelled",
                                 RpcScenario::RemoteWorkspace => "providerUnavailable",
                                 RpcScenario::VerificationError {
                                     expected_reason, ..
@@ -198,7 +201,11 @@ async fn run_verification_rpc_scenario(scenario: RpcScenario) -> color_eyre::Res
         color_eyre::eyre::bail!("connection closed before the elicitation response");
     });
     let client = crate::connect_remote_app_server(endpoint).await?;
-    let mode = if scenario == RpcScenario::RemoteWorkspace {
+    let shows_prompt = matches!(
+        scenario,
+        RpcScenario::Success | RpcScenario::CancelWithQueuedProof | RpcScenario::RemoteWorkspace
+    );
+    if shows_prompt {
         app.chat_widget
             .handle_elicitation_request_now(request_id.clone(), params.clone());
         app.chat_widget
@@ -213,21 +220,27 @@ async fn run_verification_rpc_scenario(scenario: RpcScenario) -> color_eyre::Res
             )
             .contains("Waiting for verification")
         );
+    }
+    let mode = if scenario == RpcScenario::RemoteWorkspace {
         crate::app_server_session::ThreadParamsMode::Remote
     } else {
         crate::app_server_session::ThreadParamsMode::Embedded
     };
     let mut session = AppServerSession::new(crate::backend_id::BackendId::new(), client, mode);
+    if scenario == RpcScenario::Success {
+        app.app_server_backend_id = Some(session.backend_id());
+    }
     let buffered = crate::app::app_server_requests::BufferedServerRequest::new(
         request.clone(),
         &session.request_handle(),
     );
     app.pending_app_server_requests
         .note_buffered_request(&buffered);
-    let approval = if scenario == RpcScenario::RemoteWorkspace {
+    let approval = if shows_prompt {
         event_rx.recv().await.expect("approval event")
     } else {
         AppEvent::UserVerificationApproved {
+            prompt_cancelled: Default::default(),
             thread_id,
             server_name: "deployments".to_string(),
             request_id: request_id.clone(),
@@ -266,9 +279,9 @@ async fn run_verification_rpc_scenario(scenario: RpcScenario) -> color_eyre::Res
         )
         .await?;
     }
-    if matches!(
+    if !matches!(
         scenario,
-        RpcScenario::Success | RpcScenario::MethodNotFound | RpcScenario::VerificationError { .. }
+        RpcScenario::RemoteWorkspace | RpcScenario::CancelWhilePending
     ) {
         let completion =
             tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 5), event_rx.recv())
@@ -278,7 +291,26 @@ async fn run_verification_rpc_scenario(scenario: RpcScenario) -> color_eyre::Res
             &completion,
             AppEvent::UserVerificationFinished { .. }
         ));
+        if scenario == RpcScenario::CancelWithQueuedProof {
+            app.chat_widget
+                .handle_key_event(crossterm::event::KeyCode::Esc.into());
+        }
         app.handle_event(&mut tui, &mut session, completion).await?;
+        if scenario == RpcScenario::CancelWithQueuedProof {
+            let AppEvent::SubmitThreadOp { thread_id, op } = event_rx.try_recv()? else {
+                panic!("expected queued Cancel");
+            };
+            app.submit_thread_op(&mut session, thread_id, op).await?;
+        }
+        if scenario == RpcScenario::Success {
+            assert!(
+                !crate::chatwidget::tests::helpers::render_bottom_popup(
+                    &app.chat_widget,
+                    /*width*/ 80
+                )
+                .contains("Waiting for verification")
+            );
+        }
     }
     if scenario == RpcScenario::CancelWhilePending {
         // Flush the client command queue after processing the late proof. The mock rejects any

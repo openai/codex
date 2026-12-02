@@ -370,6 +370,7 @@ impl App {
             startup_try!(target.ensure_backend(app_server.backend_id()));
         }
         let (app_event_tx, mut app_event_rx) = unbounded_channel();
+        let saved_openings = super::sidebar_loading::Openings::default();
         let app_event_tx = AppEventSender::new(app_event_tx);
         if let Some(message) = project_config_warning(&config) {
             app_event_tx.send(AppEvent::InsertHistoryCell(Box::new(
@@ -620,6 +621,7 @@ impl App {
                 .cloud_config_bundle(cloud_config_bundle.clone()),
         ));
         let dynamic_tool_status_updates = tokio::sync::broadcast::channel(/*capacity*/ 64).0;
+        let initial_generation = uuid::Uuid::new_v4();
         if matches!(
             &app_server_target,
             AppServerTarget::LocalDaemon { .. } | AppServerTarget::Embedded
@@ -630,7 +632,9 @@ impl App {
             .start_dynamic_tool_mcp(
                 config.clone(),
                 local_settings.workspace_enabled(&config),
-                app_event_tx.for_backend(app_server.backend_id()),
+                saved_openings
+                    .tx
+                    .for_connection(app_server.backend_id(), initial_generation),
                 dynamic_tool_status_updates.clone(),
             )
             .await
@@ -1122,6 +1126,10 @@ See the Codex keymap documentation for supported actions and examples."
             session_telemetry: session_telemetry.clone(),
             terminal_size_tags: tui.terminal_size_tags.clone(),
             app_event_tx,
+            backend_event_generations: HashMap::from([(
+                app_server.backend_id(),
+                initial_generation,
+            )]),
             chat_widget,
             workspace_command_runner: Some(workspace_command_runner),
             backend_preference_context,
@@ -1209,7 +1217,7 @@ See the Codex keymap documentation for supported actions and examples."
             ),
             agents_overview,
             side_threads: HashMap::new(),
-            saved_openings: Default::default(),
+            saved_openings,
             sidebars: HashMap::new(),
             model_preview_load: None,
             side_companions: HashMap::new(),
@@ -1717,6 +1725,7 @@ See the Codex keymap documentation for supported actions and examples."
                         AppRunControl::Continue
                     }
                     Some(event) = app.saved_openings.next_event(&mut app_event_rx) => {
+                        let Some(event) = app.accept_backend_completion(event) else { continue };
                         if let AppEvent::ArchiveFinished { backend_id, thread_id, result: Ok(()) } = &event
                             && *backend_id != displayed_owner
                             && let Some(slot) = backends.slot(*backend_id)
@@ -1794,6 +1803,7 @@ See the Codex keymap documentation for supported actions and examples."
                             }
                             AppEvent::DynamicToolThreadStarted { backend_id: Some(backend_id), .. }
                             | AppEvent::TaskToolsAvailable { backend_id, .. }
+                            | AppEvent::UserVerificationFinished { backend_id, .. }
                             | AppEvent::ThreadTitleStarted { backend_id, .. }
                             | AppEvent::GeneratedThreadTitle { backend_id, .. }
                             | AppEvent::RecapStarted { backend_id, .. }

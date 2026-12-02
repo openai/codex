@@ -1098,9 +1098,12 @@ impl App {
         };
 
         if let Err(err) = reply.resolve(resolution.result).await {
-            self.chat_widget.add_error_message(format!(
-                "Failed to resolve app-server request for thread {thread_id}: {err}"
-            ));
+            tracing::warn!(%thread_id, %err, "failed to resolve app-server request");
+            if self.current_displayed_thread_id() == Some(thread_id) {
+                self.chat_widget.add_error_message(format!(
+                    "Failed to resolve app-server request for thread {thread_id}: {err}"
+                ));
+            }
         }
         if ThreadEventStore::op_can_change_pending_replay_state(op) {
             self.note_thread_outbound_op(thread_id, op).await;

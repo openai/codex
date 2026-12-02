@@ -279,11 +279,17 @@ impl App {
             {
                 self.chat_widget.restore_user_message_to_composer(message);
             }
-            if let Some(owner) = self.background_voice.as_mut() {
-                owner.record_realtime_disconnect_failure();
-                owner.reset_realtime_conversation();
+            if self
+                .voice_owner_thread_id()
+                .and_then(|thread| self.backend_registry.owner(thread))
+                == self.app_server_backend_id
+            {
+                if let Some(owner) = self.background_voice.as_mut() {
+                    owner.record_realtime_disconnect_failure();
+                    owner.reset_realtime_conversation();
+                }
+                self.retire_background_voice();
             }
-            self.retire_background_voice();
             self.saved_openings.abandon();
             for pane in self.sidebars.values_mut() {
                 pane.invalidate_discovery(self.app_server_backend_id);
@@ -528,7 +534,19 @@ impl App {
                 .for_backend(app_server.backend_id(), &mut self.provider_writes)
                 .with_collaboration_modes(bootstrap.collaboration_modes),
         );
-        self.pending_app_server_requests.clear();
+        let interrupted_overview_owner =
+            self.agents_overview.active_refresh.map(|(_, owner)| owner);
+        if let Some(owner) = interrupted_overview_owner {
+            self.cancel_agents_overview_refresh(owner);
+        }
+        let reconnecting = app_server.backend_id();
+        let registry = &self.backend_registry;
+        self.pending_app_server_requests.retain_threads(|id| {
+            ThreadId::from_string(id)
+                .ok()
+                .and_then(|id| registry.owner(id))
+                .is_some_and(|owner| owner != reconnecting)
+        });
         // The displayed task was resumed above. Keep offscreen selections pending until those
         // tasks can be resumed from the server too; their old confirmations cannot arrive.
         let pending_displayed_profile = displayed.and_then(|id| {
@@ -548,18 +566,34 @@ impl App {
         self.pending_primary_events.clear();
         self.pending_plugin_enabled_writes.clear();
         self.pending_hook_enabled_writes.clear();
-        self.temporary_structured_requests.clear();
-        for (_, cancellation) in self.pending_thread_titles.drain() {
-            cancellation.cancel();
-        }
-        self.agents_overview.dispatched_requests.clear();
-        let interrupted_overview_owner =
-            self.agents_overview.active_refresh.map(|(_, owner)| owner);
-        if let Some(owner) = interrupted_overview_owner {
-            self.cancel_agents_overview_refresh(owner);
-        }
-        for input in self.agents_overview.input_states.values_mut() {
-            input.reconnect_pending = true;
+        self.temporary_structured_requests.retain(|thread, _| {
+            registry
+                .owner(*thread)
+                .is_some_and(|owner| owner != reconnecting)
+        });
+        self.pending_thread_titles
+            .retain(|(thread, _), cancellation| {
+                if registry
+                    .owner(*thread)
+                    .is_some_and(|owner| owner != reconnecting)
+                {
+                    true
+                } else {
+                    cancellation.cancel();
+                    false
+                }
+            });
+        self.agents_overview
+            .dispatched_requests
+            .retain(|thread, _| {
+                registry
+                    .owner(*thread)
+                    .is_some_and(|owner| owner != reconnecting)
+            });
+        for (thread, input) in &mut self.agents_overview.input_states {
+            if registry.owner(*thread) == Some(reconnecting) {
+                input.reconnect_pending = true;
+            }
         }
         self.pending_startup_thread_start = matches!(
             self.reconnect.presentation,
@@ -568,6 +602,12 @@ impl App {
         // Move cached UI state into fresh channels. Old producers retain the old sender/store,
         // so their late requests cannot leak into recovery. Background threads attach on selection.
         for (&thread_id, channel) in &mut self.thread_event_channels {
+            if registry
+                .owner(thread_id)
+                .is_some_and(|owner| owner != reconnecting)
+            {
+                continue;
+            }
             let mut replacement = ThreadEventChannel::new(THREAD_EVENT_CHANNEL_CAPACITY);
             replacement.archived = channel.archived || archived_thread == Some(thread_id);
             replacement.backend_id = channel.backend_id;
@@ -709,11 +749,9 @@ impl App {
             );
         }
         // Only accept fresh task-tool calls once this connection and its event queue are adopted.
+        let sender = self.backend_completion_sender(app_server.backend_id());
         if let ThreadToolTransport::Mcp(server) = app_server.thread_tool_transport() {
-            server.reconnect(
-                app_server.request_handle(),
-                self.app_event_tx.for_backend(app_server.backend_id()),
-            );
+            server.reconnect(app_server.request_handle(), sender);
         }
         self.reconnect.offline = false;
         if self.chat_widget.refresh_config_panel(/*notice*/ None) {

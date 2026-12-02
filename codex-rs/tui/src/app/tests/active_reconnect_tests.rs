@@ -5,6 +5,7 @@ use crate::app::reconnect::ReconnectPresentation;
 use crate::app::reconnect::reconnect;
 use codex_config::types::KeybindingSpec;
 use codex_config::types::KeybindingsSpec;
+use futures::FutureExt;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -239,6 +240,33 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
             let view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
             app.chat_widget.show_bottom_pane_view(Box::new(view));
         }
+        app.app_server_backend_id = Some(session.backend_id());
+        let foreign_owner = crate::backend_id::BackendId::new();
+        let foreign_thread = ThreadId::new();
+        app.backend_registry.observe(foreign_owner, foreign_thread);
+        app.backend_registry.observe(session.backend_id(), id);
+        let foreign_approval = exec_approval_request(
+            foreign_thread,
+            "turn-a",
+            "item-a",
+            /*approval_id*/ None,
+        );
+        let local_approval =
+            exec_approval_request(id, "turn-b", "item-b", /*approval_id*/ None);
+        app.pending_app_server_requests
+            .note_server_request(&foreign_approval);
+        app.pending_app_server_requests
+            .note_server_request(&local_approval);
+        app.agents_overview
+            .dispatched_requests
+            .entry(foreign_thread)
+            .or_default();
+        app.thread_event_channels
+            .insert(foreign_thread, ThreadEventChannel::new(/*capacity*/ 4));
+        app.backend_event_generations
+            .insert(foreign_owner, uuid::Uuid::new_v4());
+        let source_sender = app.backend_completion_sender(foreign_owner);
+        let stale_sender = app.backend_completion_sender(session.backend_id());
         app.begin_reconnect();
         if deferred_notice {
             assert_eq!(
@@ -313,6 +341,43 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
         app.finish_reconnect(&mut tui, &mut session, &mut events, connected, "2.1.0")
             .await?;
         assert_eq!(session.backend_id(), backend_id);
+        assert!(
+            app.pending_app_server_requests
+                .contains_server_request(&foreign_approval)
+        );
+        assert!(
+            !app.pending_app_server_requests
+                .contains_server_request(&local_approval)
+        );
+        assert!(
+            app.agents_overview
+                .dispatched_requests
+                .contains_key(&foreign_thread)
+        );
+        assert!(app.thread_event_channels.contains_key(&foreign_thread));
+        source_sender.send(AppEvent::TaskToolsAvailable {
+            backend_id: foreign_owner,
+            thread_id: foreign_thread,
+        });
+        stale_sender.send(AppEvent::TaskToolsAvailable {
+            backend_id,
+            thread_id: id,
+        });
+        let (_tx, mut empty_events) = tokio::sync::mpsc::unbounded_channel();
+        let queued: Vec<_> = std::iter::from_fn(|| {
+            app.saved_openings
+                .next_event(&mut empty_events)
+                .now_or_never()
+                .flatten()
+        })
+        .collect();
+        let completions: Vec<_> = queued
+            .into_iter()
+            .filter_map(|event| app.accept_backend_completion(event))
+            .collect();
+        assert!(
+            matches!(completions.as_slice(), [AppEvent::TaskToolsAvailable { backend_id, thread_id }] if *backend_id == foreign_owner && *thread_id == foreign_thread)
+        );
         if edit_offline {
             assert!(!app.chat_widget.has_active_view());
             assert!(

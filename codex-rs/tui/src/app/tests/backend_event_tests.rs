@@ -103,6 +103,57 @@ async fn background_archive_and_delete_remove_only_owned_rows() -> Result<()> {
             assert!(!app.agents_overview.removed_threads.contains(&id));
         }
     }
+    let owned = ThreadId::new();
+    assert!(app.backend_registry.observe(owner, owned));
+    for target in [collision, owned] {
+        let request = exec_approval_request(target, "turn", "item", /*approval_id*/ None);
+        app.pending_app_server_requests
+            .note_server_request(&request);
+        app.agents_overview.dispatched_requests.insert(
+            target,
+            vec![
+                super::super::app_server_requests::BufferedServerRequest::new(
+                    request.clone(),
+                    &server.request_handle(),
+                ),
+            ],
+        );
+        let channel = ThreadEventChannel::new(/*capacity*/ 4);
+        channel.store.lock().await.push_request(request.clone());
+        app.thread_event_channels.insert(target, channel);
+        app.handle_polled_backend_event(
+            &server,
+            displayed,
+            &mut HashMap::new(),
+            AppServerSessionEvent {
+                backend_id: owner,
+                event: AppServerEvent::ServerNotification(Box::new(
+                    ServerNotification::ServerRequestResolved(
+                        codex_app_server_protocol::ServerRequestResolvedNotification {
+                            thread_id: target.to_string(),
+                            request_id: request.id().clone(),
+                        },
+                    ),
+                )),
+            },
+        )
+        .await;
+        let remains = target == collision;
+        assert_eq!(
+            (
+                app.pending_app_server_requests
+                    .contains_server_request(&request),
+                !app.agents_overview.dispatched_requests[&target].is_empty(),
+                !app.thread_event_channels[&target]
+                    .store
+                    .lock()
+                    .await
+                    .pending_replay_requests()
+                    .is_empty()
+            ),
+            (remains, remains, remains),
+        );
+    }
     app.backend_registry.connect(&server);
     app.agents_overview
         .discovery

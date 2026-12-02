@@ -127,8 +127,8 @@ impl UserVerificationRequests {
         discarded
     }
 
-    pub(super) fn clear(&mut self) {
-        self.pending.clear();
+    pub(super) fn retain_threads(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.pending.retain(|(thread, _, _), _| keep(thread));
     }
 }
 

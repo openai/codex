@@ -247,7 +247,7 @@ impl App {
                 .map(|profile| profile.id),
         };
         let backend_id = app_server.backend_id();
-        let event_sender = self.app_event_tx.clone();
+        let event_sender = self.backend_completion_sender(backend_id);
         let task = tokio::spawn(async move {
             let result = start_temporary_thread(&request_handle, options)
                 .await
@@ -354,7 +354,7 @@ impl App {
             .insert(temporary_thread_id, (TemporaryThreadKind::Recap, sender));
 
         let backend_id = app_server.backend_id();
-        let event_sender = self.app_event_tx.clone();
+        let event_sender = self.backend_completion_sender(backend_id);
         let task = tokio::spawn(async move {
             let result = run_temporary_structured_turn(
                 request_handle,
