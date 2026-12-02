@@ -293,6 +293,10 @@ async fn startup_typeahead_pty_child() {
     assert!(draft.local_images.is_empty());
 
     tui.draw(u16::MAX, |_| {}).expect("draw actionable screen");
+    // This fixture does not answer the startup color queries. Complete them before
+    // checking ordinary Escape timing, then arm a separate short budget below.
+    crossterm::event::buffer_input(b"\x1b]10;unsupported\x07\x1b]11;unsupported\x07")
+        .expect("complete the initial startup color replies");
     crossterm::event::buffer_input(b"\x1b").expect("buffer a standalone escape");
     let escape_started_at = Instant::now();
     assert!(
@@ -304,6 +308,40 @@ async fn startup_typeahead_pty_child() {
         Event::Key(key) if key.code == KeyCode::Esc
     ));
     assert!(escape_started_at.elapsed() < Duration::from_millis(/*millis*/ 250));
+
+    // A missing startup color can extend Escape beyond the normal 20 ms. Transition
+    // retries must let its deadline expire without quarantining it until another key.
+    crossterm::event::buffer_input_with_pending_color_replies(
+        b"\x1b",
+        crossterm::event::PendingColorReplies {
+            foreground: false,
+            background: true,
+        },
+        Duration::from_millis(/*millis*/ 400),
+    )
+    .expect("buffer an ambiguous startup Escape");
+    assert!(
+        tui.discard_pending_input_after_thread_transition()
+            .is_pending()
+    );
+    let transition_deadline = Instant::now() + Duration::from_secs(/*secs*/ 1);
+    while tui
+        .discard_pending_input_after_thread_transition()
+        .is_pending()
+    {
+        assert!(
+            Instant::now() < transition_deadline,
+            "startup Escape stranded the input transition"
+        );
+    }
+    crossterm::event::buffer_input(b"q").expect("buffer fresh input after grace expiry");
+    assert!(
+        crossterm::event::poll(Duration::from_millis(/*millis*/ 100))
+            .expect("fresh key after transition")
+    );
+    assert!(
+        matches!(crossterm::event::read().expect("read fresh transition key"), Event::Key(key) if key.code == KeyCode::Char('q'))
+    );
 
     // Focus changes buffered alongside typeahead must still reach the app in order.
     crossterm::event::buffer_input(b"\x1b[O\r\x1b[I\x1b")
@@ -408,8 +446,10 @@ async fn startup_typeahead_pty_child() {
     );
     std::fs::write(signals.join("boundary-ready"), []).expect("signal paste-boundary readiness");
     wait_for_unread_input(PASTE_BOUNDARY);
+    // Allow both Unix readers to consume the queued boundary before the next action.
     assert!(
-        !crossterm::event::poll(Duration::ZERO).expect("poll a completed paste with unread input")
+        !crossterm::event::poll(Duration::from_millis(/*millis*/ 50))
+            .expect("poll a completed paste with unread input")
     );
     assert_eq!(
         crossterm::event::discard_buffered_input().expect("discard completed paste boundary"),

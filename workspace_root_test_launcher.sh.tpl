@@ -91,9 +91,18 @@ test_shard_index() {
   echo $(( hash % TOTAL_SHARDS ))
 }
 
+partition_cases="${CODEX_BAZEL_INCLUDE_CASES:-${CODEX_BAZEL_EXCLUDE_CASES:-}}"
+
 run_selected_libtest() {
   if [[ -n "${TEST_SHARD_STATUS_FILE:-}" && "${TEST_TOTAL_SHARDS:-0}" != "0" ]]; then
     touch "${TEST_SHARD_STATUS_FILE}"
+  fi
+
+  # Some targets configure a fixed libtest concurrency. Keep that setting
+  # without treating it as an explicit request to override case selection.
+  if [[ -n "${partition_cases}" && "${libtest_args[0]:-}" == --test-threads=* ]]; then
+    export RUST_TEST_THREADS="${libtest_args[0]#*=}"
+    libtest_args=("${libtest_args[@]:1}")
   fi
 
   # Extra libtest args are usually ad-hoc local filters. Preserve those exactly
@@ -116,6 +125,30 @@ run_selected_libtest() {
   local test_list
   list_output="$(run_test_bin --list --format terse)"
   test_list="$(printf '%s\n' "${list_output}" | grep ': test$' | sed 's/: test$//' | LC_ALL=C sort || true)"
+
+  if [[ -n "${partition_cases}" ]]; then
+    # Check the complete list before sharding. An exact name belongs to one
+    # launcher only, and a renamed or removed case must update the partition.
+    test_list="$(awk -v cases="${partition_cases}" -v want_local="${CODEX_BAZEL_INCLUDE_CASES:+1}" '
+      BEGIN {
+        split(cases, names, ",")
+        for (i in names) selected[names[i]] = 0
+      }
+      {
+        local_case = ($0 in selected)
+        if (local_case) selected[$0]++
+        if (local_case == (want_local == "1")) print
+      }
+      END {
+        for (name in selected) {
+          if (!selected[name]) {
+            print "Missing local libtest case: " name > "/dev/stderr"
+            exit 1
+          }
+        }
+      }
+    ' <<< "${test_list}")"
+  fi
 
   if [[ -z "${test_list}" ]]; then
     exit 0
@@ -158,7 +191,7 @@ __WORKSPACE_ROOT_SETUP__
 
 TOTAL_SHARDS="${RULES_RUST_TEST_TOTAL_SHARDS:-${TEST_TOTAL_SHARDS:-}}"
 SHARD_INDEX="${RULES_RUST_TEST_SHARD_INDEX:-${TEST_SHARD_INDEX:-}}"
-if [[ -n "${CODEX_BAZEL_TEST_SKIP_FILTERS:-}" || ( -n "${TOTAL_SHARDS}" && "${TOTAL_SHARDS}" != "0" ) ]]; then
+if [[ -n "${partition_cases}" || -n "${CODEX_BAZEL_TEST_SKIP_FILTERS:-}" || ( -n "${TOTAL_SHARDS}" && "${TOTAL_SHARDS}" != "0" ) ]]; then
   run_selected_libtest
 fi
 

@@ -28,6 +28,10 @@ mod external_editor;
 mod gov_cloud_guidance;
 #[path = "job_control_tests.rs"]
 mod job_control;
+#[path = "startup_color_replay_tests.rs"]
+mod startup_color_replay;
+#[path = "startup_idle_escape_tests.rs"]
+mod startup_idle_escape;
 #[path = "tui_mode_picker_tests.rs"]
 mod tui_mode_picker;
 

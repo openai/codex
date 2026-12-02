@@ -242,7 +242,8 @@ def codex_rust_crate(
         extra_binaries_non_windows = [],
         run_tests_with_wine_exec = False,
         integration_test_tags = {},
-        local_linux_cases = {}):
+        local_linux_cases = {},
+        exclusive_linux_cases = {}):
     """Defines a Rust crate with library, binaries, and tests wired for Bazel + Cargo parity.
 
     The macro mirrors Cargo conventions: it builds a library when `src/` exists,
@@ -301,6 +302,9 @@ def codex_rust_crate(
         linux_python_tests: Unit and integration test names that run python3 on Linux.
         local_linux_cases: Exact libtest names keyed by test launcher. On Linux,
             run these cases in a companion launcher with no-remote-exec.
+        exclusive_linux_cases: Exact libtest names keyed by native integration
+            test launcher. On Linux, run these cases serially after other Bazel
+            builds and tests, without changing their behavioral deadlines.
         test_tags: Tags applied to unit + integration test targets.
             Typically used to disable the sandbox, but see https://bazel.build/reference/be/common-definitions#common.tags
         integration_test_tags: Extra execution tags keyed by native integration
@@ -605,7 +609,7 @@ def codex_rust_crate(
 
         integration_test_binary = test_name + "-bin"
         execution_tags = integration_test_tags.get(test_name, [])
-        use_test_launcher = test_shard_count or execution_tags or test_name in linux_python_tests or test_name in local_linux_cases
+        use_test_launcher = test_shard_count or execution_tags or test_name in linux_python_tests or test_name in local_linux_cases or test_name in exclusive_linux_cases
 
         # There are four generated integration-test shapes:
         #
@@ -652,6 +656,7 @@ def codex_rust_crate(
             _partitioned_workspace_test(
                 name = test_name,
                 local_cases = local_linux_cases.get(test_name, []),
+                exclusive_cases = exclusive_linux_cases.get(test_name, []),
                 # Unsharded rust_test binaries can embed paths relative to
                 # Bazel's runfiles workspace. Preserve that working directory.
                 chdir_workspace_root = bool(test_shard_count),
@@ -783,13 +788,15 @@ def codex_rust_crate(
             **windows_cross_test_kwargs
         )
 
-def _partitioned_workspace_test(name, local_cases, env, tags, **kwargs):
+def _partitioned_workspace_test(name, local_cases, env, tags, exclusive_cases = [], **kwargs):
     """Share one binary between complementary Linux test launchers."""
-    if not local_cases:
+    if not local_cases and not exclusive_cases:
         workspace_root_test(name = name, env = env, tags = tags, **kwargs)
         return
 
-    cases = ",".join(local_cases)
+    if any([case in local_cases for case in exclusive_cases]):
+        fail("{} has overlapping local and exclusive test cases".format(name))
+    cases = ",".join(local_cases + exclusive_cases)
     workspace_root_test(
         name = name,
         env = select({
@@ -809,12 +816,24 @@ def _partitioned_workspace_test(name, local_cases, env, tags, **kwargs):
     else:
         compatible = ["@platforms//os:linux"]
     local_kwargs["target_compatible_with"] = compatible
-    workspace_root_test(
-        name = name + "-linux-local",
-        env = env | {"CODEX_BAZEL_INCLUDE_CASES": cases},
-        tags = tags + ["no-remote-exec"],
-        **local_kwargs
-    )
+    if local_cases:
+        workspace_root_test(
+            name = name + "-linux-local",
+            env = env | {"CODEX_BAZEL_INCLUDE_CASES": ",".join(local_cases)},
+            tags = tags + ["no-remote-exec"],
+            **local_kwargs
+        )
+    if exclusive_cases:
+        # These cases must meet their original deadlines on the first run.
+        exclusive_kwargs = dict(local_kwargs)
+        exclusive_kwargs.pop("flaky", None)
+        exclusive_kwargs["test_threads"] = 1
+        workspace_root_test(
+            name = name + "-linux-exclusive",
+            env = env | {"CODEX_BAZEL_INCLUDE_CASES": ",".join(exclusive_cases)},
+            tags = tags + ["exclusive"],
+            **exclusive_kwargs
+        )
 
 def _test_python_runtime(linux_python_tests, test_name):
     if test_name not in linux_python_tests:

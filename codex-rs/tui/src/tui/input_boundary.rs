@@ -65,7 +65,7 @@ pub(super) fn drain_pending_input(mut focus_events: Option<&mut VecDeque<Event>>
         }
 
         #[cfg(unix)]
-        if focus_events.is_some() {
+        let status = if focus_events.is_some() {
             // Crossterm may have read a bare Escape just before poll returned.
             // Wait for its 20 ms parser timeout without consuming more bytes.
             // New bytes restart the drain. Poll once more to resolve the Escape.
@@ -78,12 +78,14 @@ pub(super) fn drain_pending_input(mut focus_events: Option<&mut VecDeque<Event>>
             if crossterm::event::poll(Duration::ZERO)? {
                 continue;
             }
-        }
+            // A split color reply can extend the Escape timeout past the usual 20 ms.
+            crossterm::event::discard_buffered_input_after_poll()?
+        } else {
+            crossterm::event::discard_buffered_input()?
+        };
 
         #[cfg(unix)]
-        if crossterm::event::discard_buffered_input()?
-            != crossterm::event::InputDiscardStatus::Complete
-        {
+        if status != crossterm::event::InputDiscardStatus::Complete {
             continue;
         }
 

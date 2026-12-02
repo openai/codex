@@ -7,6 +7,14 @@ codex_rust_crate(
         "assets/**",
     ]),
     crate_name = "codex_tui",
+    # Startup reply budgets must not compete with unrelated builds or PTY tests.
+    exclusive_linux_cases = {
+        "tui-all-test": [
+            "suite::focus_palette::startup_color_replay::startup_color_reply_consumed_inside_paste_does_not_delay_escape",
+            "suite::focus_palette::startup_idle_escape::startup_color_reply_idle_escape_preserves_open_typing",
+            "suite::focus_palette::startup_idle_escape::startup_color_reply_idle_escape_preserves_x_typing",
+        ],
+    },
     extra_binaries = [
         "//codex-rs/bwrap:bwrap",
         "//codex-rs/cli:codex",

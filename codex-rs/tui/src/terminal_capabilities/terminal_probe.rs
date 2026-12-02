@@ -337,6 +337,7 @@ mod imp {
         if query_identity {
             query.extend_from_slice(b"\x1B[>c");
         }
+        let color_reply_deadline = Instant::now() + Duration::from_secs(/*secs*/ 2);
         tty.write_all(&query)?;
 
         let mut buffer = Vec::new();
@@ -348,9 +349,17 @@ mod imp {
             probe_kitty_graphics,
             &mut buffer,
         );
-        let (replay, kitty_graphics, implicit_bidi) =
-            parse_startup_input(&buffer, probe_kitty_graphics, probe_bidi);
-        crossterm::event::buffer_input(&replay)?;
+        let super::startup_replay::StartupInput {
+            replay,
+            kitty_graphics,
+            implicit_bidi,
+            pending_color_replies,
+        } = parse_startup_input(&buffer, probe_kitty_graphics, probe_bidi);
+        crossterm::event::buffer_input_with_pending_color_replies(
+            &replay,
+            pending_color_replies,
+            color_reply_deadline.saturating_duration_since(Instant::now()),
+        )?;
         let saw_da1 = find_primary_device_attributes(&buffer).is_some();
         DA1_SUPPORTED.store(saw_da1, Ordering::Relaxed);
         result.map(|probe| StartupProbe {
@@ -865,12 +874,15 @@ mod imp {
             );
             let mut expected_replay = vec![b'x'; 2_048];
             expected_replay.extend_from_slice(b"\x1B[20;10R\x1B[?64;1;2c\x1B[?7u");
+            let parsed = parse_startup_input(
+                &buffer, /*probe_kitty_graphics*/ false, /*probe_bidi*/ false,
+            );
             assert_eq!(
-                parse_startup_input(
-                    &buffer, /*probe_kitty_graphics*/ false, /*probe_bidi*/ false
-                ),
+                (parsed.replay, parsed.kitty_graphics, parsed.implicit_bidi),
                 (expected_replay, false, None)
             );
+            assert!(!parsed.pending_color_replies.foreground);
+            assert!(!parsed.pending_color_replies.background);
         }
 
         #[test]
