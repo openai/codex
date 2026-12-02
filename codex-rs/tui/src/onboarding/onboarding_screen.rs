@@ -770,6 +770,7 @@ async fn run_onboarding_screen_inner(
                     tui.screen_size_for_event(&event)?;
                     match event {
                         TuiEvent::Key(key_event) => {
+                            let key_event = crate::key_hint::base_layout_shortcut(key_event).unwrap_or(key_event);
                             let copy_link = if key_event.kind == KeyEventKind::Press
                                 && keys::COPY_LINK.is_pressed(key_event)
                                 && let Some(Step::Auth(widget)) = onboarding_screen.current_steps().last()

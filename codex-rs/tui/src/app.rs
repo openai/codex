@@ -903,8 +903,11 @@ impl App {
         &mut self,
         tui: &mut tui::Tui,
         app_server: &mut AppServerSession,
-        event: TuiEvent,
+        mut event: TuiEvent,
     ) -> Result<AppRunControl> {
+        if let TuiEvent::Key(key) = &mut event {
+            *key = self.resolve_key_layout(tui, *key);
+        }
         if matches!(event, TuiEvent::Draw) && tui::mouse_capture_disabled() {
             self.sidebar_press = None;
             self.chat_widget.end_composer_drag();

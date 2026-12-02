@@ -145,6 +145,10 @@ impl KeymapContextSet {
         Self(RAW_KEY_CAPTURE)
     }
 
+    pub(super) fn captures_raw_keys(self) -> bool {
+        self.0 & RAW_KEY_CAPTURE != 0
+    }
+
     /// Only function-key voice bindings extend beyond chat; other surfaces own editing keys.
     /// Existing surface bindings and chord prefixes still win.
     pub(crate) fn with_voice_toggle(self, keymap: &RuntimeKeymap) -> Self {
@@ -184,7 +188,7 @@ impl KeymapContextSet {
                         && completion.is_none_or(|key| key == binding.chord.completion)
                 })
         });
-        if self.0 & RAW_KEY_CAPTURE != 0 || conflicts {
+        if self.captures_raw_keys() || conflicts {
             Self(self.0 | VOICE_TOGGLE_BLOCKED)
         } else {
             Self(self.0 | VOICE_TOGGLE)

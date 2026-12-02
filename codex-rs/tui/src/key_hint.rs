@@ -166,6 +166,22 @@ impl KeyBinding {
     }
 }
 
+/// The terminal can identify the physical Ctrl+C/D keys even when the active
+/// layout produces another character. Check the original modifiers because a
+/// shifted character can already have consumed Shift in `event.modifiers`.
+pub(crate) fn base_layout_shortcut(event: KeyEvent) -> Option<KeyEvent> {
+    let (KeyCode::Char(active), Some((base @ ('c' | 'd'), KeyModifiers::CONTROL))) =
+        (event.code, event.base_layout)
+    else {
+        return None;
+    };
+    (!active.is_ascii()).then_some(KeyEvent {
+        code: KeyCode::Char(base),
+        base_layout: None,
+        ..event
+    })
+}
+
 pub(crate) fn normalize_key_parts(
     key: KeyCode,
     mut modifiers: KeyModifiers,

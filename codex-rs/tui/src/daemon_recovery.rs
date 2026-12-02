@@ -81,16 +81,15 @@ pub(super) async fn check(
             if let crate::tui::TuiEvent::Key(key) = event
                 && matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
             {
+                let contexts =
+                    crate::keymap::KeymapContextSet::new(crate::keymap::KeymapContext::List);
+                let key = keymap.resolve_layout(key, &chord_matcher, || contexts);
                 if key.modifiers.contains(KeyModifiers::CONTROL)
                     && matches!(key.code, KeyCode::Char('c' | 'd'))
                 {
                     break None;
                 }
-                let key = match chord_matcher.advance(
-                    key,
-                    &keymap.chords,
-                    crate::keymap::KeymapContextSet::new(crate::keymap::KeymapContext::List),
-                ) {
+                let key = match chord_matcher.advance(key, &keymap.chords, contexts) {
                     crate::keymap::KeyChordMatch::PassThrough => key,
                     crate::keymap::KeyChordMatch::Completed(key) => key,
                     crate::keymap::KeyChordMatch::Pending(_)

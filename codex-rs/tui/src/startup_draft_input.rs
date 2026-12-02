@@ -82,6 +82,16 @@ impl StartupDraftPump {
         }
         match event {
             TuiEvent::Key(key) => {
+                let key =
+                    self.bottom_pane
+                        .keymap()
+                        .resolve_layout(key, &self.key_chord_matcher, || {
+                            if self.initial_screen == StartupDraftInitialScreen::Composer {
+                                self.bottom_pane.keymap_contexts()
+                            } else {
+                                crate::keymap::KeymapContextSet::default()
+                            }
+                        });
                 if self.initial_screen != StartupDraftInitialScreen::Composer
                     && !key_hint::ctrl(KeyCode::Char('c')).is_press(key)
                     && !key_hint::ctrl(KeyCode::Char('d')).is_press(key)

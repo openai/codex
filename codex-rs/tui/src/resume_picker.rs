@@ -19,6 +19,7 @@ use crate::legacy_core::config::Config;
 use crate::legacy_core::config::edit::ConfigEditsBuilder;
 use crate::markdown_render::render_streaming_markdown_lines_with_width_and_cwd as render_assistant;
 use crate::pager_overlay::Overlay;
+use crate::pager_overlay::TranscriptOverlay;
 use crate::status::format_directory_display;
 use crate::style::footer_hint_label_style;
 use crate::style::readable_color_on;
@@ -1429,45 +1430,47 @@ impl PickerState {
         use crate::keymap::KeymapContext;
         use crate::keymap::KeymapContextSet;
 
-        let mut contexts = KeymapContextSet::new(if self.overlay.is_some() {
+        let transcript = self.overlay.as_ref().and_then(Overlay::input_transcript);
+        let searching = transcript.is_some_and(TranscriptOverlay::is_search_editing);
+        let selecting = !searching && transcript.is_some_and(TranscriptOverlay::is_select_mode);
+        let mut contexts = KeymapContextSet::new(if searching {
+            KeymapContext::Editor
+        } else if self.overlay.is_some() {
             KeymapContext::Pager
         } else {
             KeymapContext::List
         });
-        if let Some(Overlay::Transcript(overlay)) = &self.overlay {
-            if overlay.is_search_editing() {
-                contexts = KeymapContextSet::new(KeymapContext::Editor);
-            }
-            let selecting = overlay.is_select_mode() && !overlay.is_search_editing();
-            if selecting {
-                contexts = contexts.with_transcript_select();
-            }
-            if overlay.owns_interaction_key(key) {
-                let markdown_chord = selecting
-                    && match self
-                        .chord_matcher
-                        .clone()
-                        .advance(key, &self.keymap.chords, contexts)
-                    {
-                        KeyChordMatch::Completed(key) => {
-                            self.keymap.pager.mark_markdown.is_pressed(key)
-                        }
-                        KeyChordMatch::Pending(prefix) => {
-                            self.keymap.chords.bindings.iter().any(|binding| {
-                                binding.action.action == "mark_markdown"
-                                    && binding.chord.prefix == prefix
-                            })
-                        }
-                        KeyChordMatch::PassThrough
-                        | KeyChordMatch::Cancelled
-                        | KeyChordMatch::Ignored => false,
-                    };
-                if !markdown_chord {
-                    if self.chord_matcher.cancel() {
-                        self.requester.schedule_frame();
+        if selecting {
+            contexts = contexts.with_transcript_select();
+        }
+        let key = self
+            .keymap
+            .resolve_layout(key, &self.chord_matcher, || contexts);
+        if transcript.is_some_and(|view| view.owns_interaction_key(key)) {
+            let markdown_chord = selecting
+                && match self
+                    .chord_matcher
+                    .clone()
+                    .advance(key, &self.keymap.chords, contexts)
+                {
+                    KeyChordMatch::Completed(key) => {
+                        self.keymap.pager.mark_markdown.is_pressed(key)
                     }
-                    return Some(key);
+                    KeyChordMatch::Pending(prefix) => {
+                        self.keymap.chords.bindings.iter().any(|binding| {
+                            binding.action.action == "mark_markdown"
+                                && binding.chord.prefix == prefix
+                        })
+                    }
+                    KeyChordMatch::PassThrough
+                    | KeyChordMatch::Cancelled
+                    | KeyChordMatch::Ignored => false,
+                };
+            if !markdown_chord {
+                if self.chord_matcher.cancel() {
+                    self.requester.schedule_frame();
                 }
+                return Some(key);
             }
         }
         let was_pending = self.chord_matcher.is_pending();

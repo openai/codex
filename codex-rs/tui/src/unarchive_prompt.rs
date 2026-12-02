@@ -46,7 +46,7 @@ pub(crate) async fn run_unarchive_prompt(
     guard
         .tui
         .discard_pending_input_before_interactive_screen()?;
-    let events = guard.tui.event_stream();
+    let events = guard.tui.prompt_event_stream();
     tokio::pin!(events);
     guard.draw(&screen)?;
     loop {

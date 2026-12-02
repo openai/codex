@@ -7,12 +7,17 @@
 use super::*;
 use crate::app_backtrack::SIDE_EDIT_PREVIOUS_UNAVAILABLE_MESSAGE;
 use crate::keymap::KeymapContextSet;
-use crate::keymap::bindings_for_action;
-use crate::keymap::keymap_action_ids;
 
 mod select_mode;
 
 impl App {
+    pub(super) fn resolve_key_layout(&self, tui: &tui::Tui, key: KeyEvent) -> KeyEvent {
+        self.keymap
+            .resolve_layout(key, &self.key_chord_matcher, || {
+                self.key_chord_contexts(tui)
+            })
+    }
+
     pub(super) fn overlay_owns_input(&self) -> bool {
         self.overlay.is_some()
     }
@@ -59,12 +64,7 @@ impl App {
                 && self.chat_widget.composer_text_with_pending().is_empty()
                 && (previous_agent_shortcut_matches(key_event, /*allow_word_motion_fallback*/ true)
                     || next_agent_shortcut_matches(key_event, /*allow_word_motion_fallback*/ true)))
-            && !keymap_action_ids()
-                .filter(|action| active_contexts.contains_action(*action))
-                .any(|action| {
-                    bindings_for_action(&self.keymap, action.context.config_name(), action.action)
-                        .is_some_and(|bindings| bindings.is_pressed(key_event))
-                })
+            && !self.keymap.has_single_binding(key_event, active_contexts)
             && !matches!(
                 self.key_chord_matcher.clone().advance(
                     key_event,

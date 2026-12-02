@@ -666,6 +666,50 @@ macro_rules! default_bindings {
 }
 
 impl RuntimeKeymap {
+    /// Resolve the layout before a fixed shortcut can intercept a configured
+    /// binding on the focused surface. Key capture needs the original character.
+    pub(crate) fn resolve_layout(
+        &self,
+        event: KeyEvent,
+        matcher: &KeyChordMatcher,
+        contexts: impl FnOnce() -> KeymapContextSet,
+    ) -> KeyEvent {
+        let Some(fallback) = key_hint::base_layout_shortcut(event) else {
+            return event;
+        };
+        let contexts = contexts();
+        if contexts.captures_raw_keys() {
+            return event;
+        }
+        // List and approval surfaces reserve Ctrl+C for cancellation even when
+        // the active layout character is configured as an approval shortcut.
+        if (contexts.contains(KeymapContext::Approval) || contexts.contains(KeymapContext::List))
+            && fallback.code == KeyCode::Char('c')
+        {
+            return fallback;
+        }
+        // Use the press identity for matching even when the terminal reports
+        // a repeat or release. The dispatched event keeps its original kind.
+        let press = KeyEvent {
+            kind: crossterm::event::KeyEventKind::Press,
+            ..event
+        };
+        if self.has_single_binding(press, contexts) {
+            return event;
+        }
+        match matcher.clone().advance(press, &self.chords, contexts) {
+            KeyChordMatch::Pending(_) | KeyChordMatch::Completed(_) | KeyChordMatch::Cancelled => {
+                event
+            }
+            KeyChordMatch::Ignored | KeyChordMatch::PassThrough => fallback,
+        }
+    }
+
+    pub(crate) fn has_single_binding(&self, event: KeyEvent, contexts: KeymapContextSet) -> bool {
+        runtime_action_bindings(self)
+            .any(|action| contexts.contains_action(action.id) && action.bindings.is_pressed(event))
+    }
+
     /// Return built-in defaults.
     ///
     /// This is a convenience for tests and bootstrapping UI state before user

@@ -68,7 +68,8 @@ fn handle_cloud_switch_event(
         }
     }
     match event {
-        tui::TuiEvent::Key(mut key) => {
+        tui::TuiEvent::Key(key) => {
+            let mut key = app.resolve_key_layout(tui, key);
             if key.kind == KeyEventKind::Press
                 && crate::key_hint::ctrl(KeyCode::Char('c')).is_press(key)
             {

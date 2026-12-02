@@ -131,7 +131,7 @@ pub(crate) async fn run_cwd_selection_prompt(
     })?;
 
     tui.discard_pending_input_before_interactive_screen()?;
-    let events = tui.event_stream();
+    let events = tui.prompt_event_stream();
     tokio::pin!(events);
 
     while !screen.is_done() {

@@ -151,7 +151,7 @@ pub(crate) async fn run_model_migration_prompt(
     })?;
 
     alt.tui.discard_pending_input_before_interactive_screen()?;
-    let events = alt.tui.event_stream();
+    let events = alt.tui.prompt_event_stream();
     tokio::pin!(events);
 
     while !screen.is_done() {

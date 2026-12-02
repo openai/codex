@@ -1194,6 +1194,19 @@ impl Tui {
         Box::pin(self.input_stream())
     }
 
+    /// Standalone prompts have fixed shortcuts. Surfaces with a keymap
+    /// resolve the layout after determining which bindings have focus.
+    pub(crate) fn prompt_event_stream(&self) -> impl Stream<Item = TuiEvent> + Send + use<> {
+        tokio_stream::StreamExt::map(self.input_stream(), |mut event| {
+            if let TuiEvent::Key(key) = &mut event
+                && let Some(fallback) = crate::key_hint::base_layout_shortcut(*key)
+            {
+                *key = fallback;
+            }
+            event
+        })
+    }
+
     pub(crate) fn input_stream(&self) -> TuiEventStream {
         TuiEventStream::new(
             self.event_broker.clone(),

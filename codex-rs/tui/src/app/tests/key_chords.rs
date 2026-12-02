@@ -46,14 +46,19 @@ async fn chord_app() -> Result<(Box<App>, Tui, AppServerSession)> {
     config.list.accept = Some(KeybindingsSpec::One(KeybindingSpec(
         "ctrl-x enter".to_string(),
     )));
-    let runtime =
-        RuntimeKeymap::from_config(&config).map_err(|error| color_eyre::eyre::eyre!(error))?;
-    app.chat_widget.apply_keymap_update(config, &runtime);
-    app.keymap = runtime;
+    apply_keymap(&mut app, config)?;
 
     let app_server = start_config_write_test_app_server(&app).await?;
     let tui = crate::tui::test_support::make_test_tui()?;
     Ok((app, tui, app_server))
+}
+
+fn apply_keymap(app: &mut App, config: TuiKeymap) -> Result<()> {
+    let runtime =
+        RuntimeKeymap::from_config(&config).map_err(|error| color_eyre::eyre::eyre!(error))?;
+    app.chat_widget.apply_keymap_update(config, &runtime);
+    app.keymap = runtime;
+    Ok(())
 }
 
 pub(super) async fn press(
@@ -67,8 +72,84 @@ pub(super) async fn press(
     Ok(())
 }
 
-fn ctrl(ch: char) -> KeyEvent {
+const fn ctrl(ch: char) -> KeyEvent {
     KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL)
+}
+
+const RUSSIAN_CTRL_C: KeyEvent = KeyEvent {
+    base_layout: Some(('c', KeyModifiers::CONTROL)),
+    ..ctrl('с')
+};
+const RUSSIAN_CTRL_D: KeyEvent = KeyEvent {
+    base_layout: Some(('d', KeyModifiers::CONTROL)),
+    ..ctrl('в')
+};
+
+#[tokio::test]
+async fn kitty_control_keys_fall_back_with_default_keymap() -> Result<()> {
+    let (mut app, mut events, mut operations) = make_test_app_with_channels().await;
+    let mut app_server = start_config_write_test_app_server(&app).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let thread_id = ThreadId::new();
+    app.chat_widget.handle_server_notification(
+        super::turn_started_notification(thread_id, "turn-1"),
+        /*replay_kind*/ None,
+    );
+
+    press(&mut app, &mut tui, &mut app_server, RUSSIAN_CTRL_C).await?;
+    assert!(matches!(operations.try_recv()?, super::Op::Interrupt));
+    app.chat_widget.handle_server_notification(
+        super::turn_completed_notification(thread_id, "turn-1", TurnStatus::Interrupted),
+        /*replay_kind*/ None,
+    );
+    press(&mut app, &mut tui, &mut app_server, RUSSIAN_CTRL_D).await?;
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(event, AppEvent::Exit(super::ExitMode::ShutdownFirst)))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn kitty_physical_ctrl_c_cancels_approval_with_safe_layout_accept_binding() -> Result<()> {
+    let (mut app, mut events, _operations) = make_test_app_with_channels().await;
+    let mut app_server = start_config_write_test_app_server(&app).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    apply_keymap(&mut app, toml::from_str("[approval]\napprove = 'alt-y'")?)?;
+    let thread_id = ThreadId::new();
+    app.chat_widget
+        .handle_thread_session(test_thread_session(thread_id, app.config.cwd.to_path_buf()));
+    app.active_thread_id = Some(thread_id);
+    app.chat_widget.handle_server_request(
+        super::exec_approval_request(thread_id, "turn-1", "call-1", /*approval_id*/ None),
+        /*replay_kind*/ None,
+    );
+    assert!(app.chat_widget.has_active_modal());
+    assert!(
+        app.chat_widget
+            .keymap_contexts()
+            .contains(KeymapContext::Approval)
+    );
+
+    press(&mut app, &mut tui, &mut app_server, RUSSIAN_CTRL_C).await?;
+    let decisions = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event {
+            AppEvent::SubmitThreadOp {
+                thread_id,
+                op: super::Op::ExecApproval { decision, .. },
+            } => Some((thread_id, decision)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        decisions,
+        vec![(
+            thread_id,
+            codex_app_server_protocol::CommandExecutionApprovalDecision::Cancel
+        )]
+    );
+    assert!(!app.chat_widget.has_active_modal());
+    Ok(())
 }
 
 #[tokio::test]
