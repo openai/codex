@@ -54,6 +54,7 @@ pub(super) struct RetainedCompletion {
     pub(super) output: Option<Vec<ResponseItem>>,
     pub(super) remaining_tokens: usize,
     pub(super) early_score: Option<String>,
+    pub(super) reported_tokens: Option<usize>,
 }
 
 impl RetainedCompletion {
@@ -377,6 +378,12 @@ impl SamplingExecution {
                         }
                     }
                     ResponseEvent::Completed { token_usage, .. } => {
+                        completion.reported_tokens = token_usage
+                            .as_ref()
+                            .and_then(|usage| {
+                                usize::try_from(usage.tokens_in_context_window()).ok()
+                            })
+                            .filter(|tokens| *tokens > 0);
                         response.reuse(token_usage.as_ref()).await;
                         if !output.is_empty() {
                             return Ok(output);

@@ -18,6 +18,7 @@ use std::borrow::Cow;
 use super::sampler::INPUT_TOKEN_MARGIN;
 use super::sampler::LunaSampler;
 use super::sampler::LunaSamplingRequest;
+use super::sampler::RetainedHistory;
 use super::transcript::CollectedTranscript;
 
 impl LunaSamplingRequest {
@@ -25,7 +26,7 @@ impl LunaSamplingRequest {
     pub(super) fn prepare_retained(
         &self,
         evidence: &CollectedTranscript,
-        conversation: &mut ConversationState<Vec<ResponseItemEnvelope>>,
+        conversation: &mut ConversationState<RetainedHistory>,
         max_input_tokens: usize,
     ) -> Option<PreparedRequest> {
         let cursor = conversation.cursor();
@@ -41,7 +42,7 @@ impl LunaSamplingRequest {
         }
         let history = conversation
             .snapshot()
-            .map(|snapshot| snapshot.history().as_slice())
+            .map(|snapshot| snapshot.history().items.as_slice())
             .unwrap_or_default();
         let setup = if conversation.snapshot().is_none() {
             LunaSampler::prepare_setup(self)
@@ -102,8 +103,8 @@ impl LunaSamplingRequest {
             return None;
         }
         if let Some(mut history) = conversation.take_history() {
-            history.append(&mut input);
-            input = history;
+            history.items.append(&mut input);
+            input = history.items;
         }
         Some(PreparedRequest {
             input,

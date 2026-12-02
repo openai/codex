@@ -25,7 +25,6 @@ use codex_core::config::Config;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionMetrics;
 use codex_guardian_reviewer::ConversationState;
-use codex_history::ResponseItemEnvelope;
 use codex_protocol::models::ResponseItem;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::Semaphore;
@@ -37,6 +36,7 @@ use super::sampler::ConversationSample;
 use super::sampler::LunaSampler;
 use super::sampler::LunaSamplerError;
 use super::sampler::LunaSamplingRequest;
+use super::sampler::RetainedHistory;
 use super::sampler::SampledScore;
 use super::score::GuardianV2ScoreProgress;
 use super::score::PendingScore;
@@ -57,7 +57,7 @@ pub(super) struct ConversationBackend {
 struct CompletedConversation {
     index: usize,
     key: ReuseKey,
-    state: ConversationState<Vec<ResponseItemEnvelope>>,
+    state: ConversationState<RetainedHistory>,
 }
 
 pub(super) struct Reservation {
@@ -88,7 +88,7 @@ pub(super) struct PreparedConversation {
     pub(super) request: PreparedRequest,
     sampling: LunaSamplingRequest,
     key: ReuseKey,
-    state: ConversationState<Vec<ResponseItemEnvelope>>,
+    state: ConversationState<RetainedHistory>,
     thread: Arc<CodexThread>,
     ready: oneshot::Sender<Result<SampledScore, LunaSamplerError>>,
     metrics: Option<Arc<dyn ExtensionMetrics>>,
@@ -278,13 +278,20 @@ impl Reservation {
             .and_then(|previous| previous.state.snapshot().cloned())
             .map(ConversationState::from)
             .unwrap_or_default();
-        let had_history = state.snapshot().is_some();
+        let snapshot = state.snapshot();
+        let had_history = snapshot.is_some();
+        let reported_prefix = snapshot.and_then(|snapshot| snapshot.history().reported_tokens);
         let review_request = request
             .sampling
             .prepare_retained(&request.evidence, &mut state, request.max_input_tokens)
             .filter(|review_request| {
-                review_request.existing_context_tokens == 0
-                    || review_request.input_tokens <= request.reset_token_limit
+                // Hard admission and metrics keep the conservative full-request estimate.
+                let estimated_prefix = review_request.existing_context_tokens;
+                let new_tokens = review_request.input_tokens.saturating_sub(estimated_prefix);
+                let reset_tokens = reported_prefix
+                    .unwrap_or(estimated_prefix)
+                    .saturating_add(new_tokens);
+                estimated_prefix == 0 || reset_tokens <= request.reset_token_limit
             })
             .or_else(|| {
                 if !had_history {

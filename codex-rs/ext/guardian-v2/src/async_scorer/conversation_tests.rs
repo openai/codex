@@ -48,7 +48,8 @@ async fn pending_request(
         previous_reviews: None,
         trusted_tool: None,
         trusted_skill_paths: &[],
-        node_repl_images: None,
+        // Enable transcript image collection, as in production, with no extra REPL images.
+        node_repl_images: Some(&[]),
     })?;
     let (ready, score) = tokio::sync::oneshot::channel();
     let authorization = ScoreAuthorization::current(&thread, &Default::default())
@@ -248,6 +249,76 @@ async fn configured_reset_limit_rebuilds_history_without_rejecting_fresh_evidenc
         fixture.test.codex.shutdown_and_wait().await?;
         decisions_server.shutdown().await;
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn soft_reset_uses_only_the_latest_completed_prefix_usage() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let fixture = GuardianFailureFixture::new().await?;
+    let store = fixture.test.codex.thread_extension_data();
+    let mut user = user_instruction("Review this screenshot.");
+    let ResponseItem::Message { content, .. } = &mut user else {
+        unreachable!("user instruction is a message");
+    };
+    content.push(ContentItem::InputImage {
+        image: ImageReference::File {
+            file_id: "file_screenshot".to_owned(),
+        },
+        detail: None,
+    });
+    fixture.test.codex.inject_response_items(vec![user]).await?;
+
+    let server = responses::start_mock_server().await;
+    let backend = ConversationBackend::new(
+        Arc::new(LunaSampler::new(sampler_config(server.uri()))),
+        /*revision*/ 0,
+        /*metrics*/ None,
+    );
+    // The image reserves 10k. A 2k report allows reuse under 8k. The next
+    // report fills even a 100k limit before adding the new evidence. Without
+    // usable usage on that fresh request, fall back to the image reservation.
+    let checks = [
+        ("seed", 8_000, 2_000),
+        ("continued", 8_000, 100_000),
+        ("rebuilt", 100_000, 0),
+        ("fallback", 8_000, 0),
+    ];
+    let events = checks.map(|(id, _, tokens)| {
+        responses::sse(vec![
+            ev_assistant_message(id, "low"),
+            responses::ev_completed_with_tokens(id, tokens),
+        ])
+    });
+    let mock = responses::mount_sse_sequence(&server, Vec::from(events)).await;
+    for (id, limit, _) in checks {
+        let (mut request, score) = pending_request(&fixture, id).await?;
+        request.reset_token_limit = limit;
+        let (index, reservation) =
+            backend.reserve(|| observe_unscored_call(&backend.progress, store));
+        request.pending_score.progress = Arc::clone(&backend.progress);
+        request.pending_score.index = index;
+        reservation?.prepare(request).await.unwrap().run().await;
+        assert_eq!(score.await??, "low");
+    }
+
+    let retained_scores = mock
+        .requests()
+        .into_iter()
+        .map(|request| {
+            request
+                .input()
+                .into_iter()
+                .filter(|item| item["role"] == "assistant")
+                .map(|item| item["id"].clone())
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        retained_scores,
+        [vec![], vec![json!("seed")], vec![], vec![]]
+    );
+    fixture.test.codex.shutdown_and_wait().await?;
     Ok(())
 }
 

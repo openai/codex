@@ -9,14 +9,19 @@ use pretty_assertions::assert_eq;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retained_websocket_requests_preserve_model_output_and_ids() -> Result<()> {
     skip_if_no_network!(Ok(()));
-    let events = vec![
+    let usage = json!({
+        "input_tokens": 1000,
+        "input_tokens_details": {"cached_tokens": 768},
+        "output_tokens": 12,
+        "total_tokens": 1012,
+    });
+    let events = [Some(usage), None].map(|usage| vec![
         ev_output_text_delta("low"),
         json!({"type":"response.output_item.done", "item":{"type":"reasoning", "id":"rs_score", "summary":[], "encrypted_content":"opaque reasoning"}}),
         ev_assistant_message("msg_score", "low"),
-        ev_completed("resp_score"),
-    ];
-    let ws =
-        responses::start_websocket_server(vec![Vec::new(), vec![events.clone(), events]]).await;
+        json!({"type":"response.completed", "response":{"id":"resp_score", "usage":usage}}),
+    ]);
+    let ws = responses::start_websocket_server(vec![Vec::new(), Vec::from(events)]).await;
     let mut config = sampler_config(format!(
         "http://{}/v1",
         ws.uri().trim_start_matches("ws://")
@@ -38,7 +43,7 @@ async fn retained_websocket_requests_preserve_model_output_and_ids() -> Result<(
     )));
     committed.push(child);
     let mut output = Vec::new();
-    for _ in 0..2 {
+    for reported_tokens in [Some(1012), None] {
         let (ready, score) = tokio::sync::oneshot::channel();
         let mut request = sample_request("parent");
         request.input = committed.clone();
@@ -70,8 +75,10 @@ async fn retained_websocket_requests_preserve_model_output_and_ids() -> Result<(
         };
         let (completed, score) = tokio::join!(sampler.sample_retained(request, ready), score);
         assert_eq!(score??.accept(), "low");
+        let completed = completed.expect("completed model history");
+        assert_eq!(completed.reported_tokens, reported_tokens);
         let completed = completed
-            .expect("completed model history")
+            .items
             .into_iter()
             .map(ResponseItemEnvelope::into_item)
             .collect::<Vec<_>>();
