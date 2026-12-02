@@ -56,6 +56,10 @@ impl TranscriptReflowState {
         self.visible_history_rows
     }
 
+    pub(crate) fn last_observed_width(&self) -> Option<u16> {
+        self.last_observed_width
+    }
+
     /// Record the width observed during a draw and report whether it is new or changed.
     ///
     /// The first observed width initializes the state without scheduling a rebuild because no

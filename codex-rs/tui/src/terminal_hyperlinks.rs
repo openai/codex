@@ -565,6 +565,33 @@ pub(crate) fn annotate_web_urls_in_line(line: Line<'static>) -> HyperlinkLine {
     out
 }
 
+/// Hard newlines defeat terminal URL detection. Discover destinations on the source
+/// before projecting them onto wrapped rows, preserving any explicit link targets.
+pub(crate) fn with_detected_web_links(
+    line: &HyperlinkLine,
+    truncated: bool,
+) -> std::borrow::Cow<'_, HyperlinkLine> {
+    use std::borrow::Cow;
+
+    let mut text = line_text(&line.line);
+    if truncated {
+        // The final whitespace-delimited token may be only a prefix of a URL.
+        text.truncate(text.rfind(char::is_whitespace).unwrap_or_default());
+    }
+    let mut source = Cow::Borrowed(line);
+    for link in web_links_in_text(&text) {
+        if !line.hyperlinks.iter().any(|existing| {
+            existing.columns.start < link.columns.end && link.columns.start < existing.columns.end
+        }) {
+            source.to_mut().hyperlinks.push(link);
+        }
+    }
+    if let Cow::Owned(annotated) = &mut source {
+        annotated.hyperlinks.sort_by_key(|link| link.columns.start);
+    }
+    source
+}
+
 /// Project annotations from the exact source slices used by the existing wrapping algorithm.
 pub(crate) fn remap_source_wrapped_line(
     source: &HyperlinkLine,

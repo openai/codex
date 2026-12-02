@@ -343,6 +343,7 @@ impl App {
                 ((!main.is_empty()).then_some(*main), None)
             }
             None if chat == TabState::Active
+                && !self.agents_overview_present()
                 && caller_inset.is_none()
                 && self.side_retention_enabled(tui) =>
             {
@@ -516,7 +517,7 @@ impl App {
                         panes.paint_companion(
                             companion,
                             frame,
-                            self.local_settings.tui.collapse_turn_details,
+                            &self.local_settings,
                             &frames,
                             watch_only,
                         );
@@ -939,6 +940,7 @@ impl App {
         } else {
             self.prompt_navigation_footer(area.width.saturating_sub(/*rhs*/ 2))
         };
+        let agents_overview_present = self.agents_overview_present();
         let unfocused = self.workspace_center_owns_input()
             || matches!(
                 self.conversation_frame.sidebar,
@@ -974,9 +976,6 @@ impl App {
             composer_gap: composer_gap.as_ref(),
             ..options(view.has_active_interaction())
         });
-        let agents_overview_present = chat_widget
-            .selected_index_for_present_view(AGENTS_OVERVIEW_VIEW_ID)
-            .is_some();
         let measure_bottom = |bottom: &dyn Renderable| {
             if agents_overview_present {
                 area.height
@@ -1280,9 +1279,14 @@ impl App {
     }
 
     pub(super) fn conversation_area(&self, viewport: Rect) -> Rect {
-        self.conversation_frame
+        let mut area = self
+            .conversation_frame
             .inset
-            .map_or(viewport, |area| area.intersection(viewport))
+            .map_or(viewport, |area| area.intersection(viewport));
+        if !self.agents_overview_present() {
+            area.width = self.local_settings.conversation_width(area.width);
+        }
+        area
     }
 
     pub(super) fn refresh_owned_transcript(&mut self, tui: &mut tui::Tui) -> Result<()> {

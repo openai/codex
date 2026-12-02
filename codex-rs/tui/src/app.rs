@@ -1620,19 +1620,17 @@ impl App {
             .borrow_mut()
             .pause_clock();
         self.chat_widget.sync_warnings(&self.transcript_cells);
-        let dashboard_visible = self
-            .chat_widget
-            .selected_index_for_present_view(AGENTS_OVERVIEW_VIEW_ID)
-            .is_some();
+        let dashboard_visible = self.agents_overview_present();
         let dashboard_was_visible = std::mem::replace(
             &mut self.agents_overview.rendered_full_screen,
             dashboard_visible,
         );
+        let width = self.inline_backdrop_width(screen_size.width);
         // Full-height inline overlays scroll history off screen without a terminal resize.
         // Rebuild it once when returning to a content-height chat viewport.
         let restoring_inline_viewport = !tui.is_alt_screen_active()
             && tui.terminal.viewport_area.height == screen_size.height
-            && self.with_chat_widget_frame(screen_size.width, |height, _| height)
+            && self.with_chat_widget_frame(screen_size.width, width, |height, _| height)
                 < screen_size.height;
         if !dashboard_visible && (dashboard_was_visible || restoring_inline_viewport) {
             self.schedule_immediate_resize_reflow(tui);
@@ -1641,22 +1639,26 @@ impl App {
         let hud = self.workspace_hud(tui, screen_size.into());
         self.chat_widget.begin_steer_hint_draw();
         let mut rendered_area = Rect::default();
-        self.with_chat_widget_frame(screen_size.width, |desired_height, chat_widget| {
+        self.with_chat_widget_frame(screen_size.width, width, |desired_height, chat_widget| {
             let desired_height = if dashboard_visible {
                 screen_size.height
             } else {
                 desired_height
             };
             tui.draw_with_resize_reflow(desired_height, screen_size, hud, |frame| {
-                let area = frame.area();
+                let area = Rect {
+                    width: frame.area().width.min(width),
+                    ..frame.area()
+                };
                 rendered_area = area;
-                chat_widget.render(area, frame.buffer);
+                let widget_area = frame.area();
+                chat_widget.render(widget_area, frame.buffer);
                 if let Some(previews) = &self.chat_widget.composer_images {
                     frame.image_placements = previews.placements.take();
                 }
                 self.chat_widget.note_rendered_width(area.width);
-                if let Some((x, y)) = chat_widget.cursor_pos(area) {
-                    frame.set_cursor_style(chat_widget.cursor_style(area));
+                if let Some((x, y)) = chat_widget.cursor_pos(widget_area) {
+                    frame.set_cursor_style(chat_widget.cursor_style(widget_area));
                     frame.set_cursor_position((x, y));
                 }
             })
@@ -1665,23 +1667,33 @@ impl App {
         Ok(rendered_area)
     }
 
+    fn inline_backdrop_width(&self, viewport_width: u16) -> u16 {
+        if self.agents_overview_present() {
+            viewport_width
+        } else {
+            self.local_settings.conversation_width(viewport_width)
+        }
+    }
+
     fn with_chat_widget_frame<T>(
         &self,
+        viewport_width: u16,
         width: u16,
         render: impl FnOnce(u16, &dyn Renderable) -> T,
     ) -> T {
         let footer = self.scrollback_cycle_footer(width);
-        let chat_widget = match &footer {
-            Some(footer) => self.chat_widget.as_renderable_with_options(
-                crate::bottom_pane::ComposerRenderOptions {
-                    footer: Some(footer),
-                    command_popup_placement: crate::bottom_pane::CommandPopupPlacement::Hidden,
-                    ..Default::default()
-                },
-            ),
-            None => self.chat_widget.as_renderable(),
+        let options = match &footer {
+            Some(footer) => crate::bottom_pane::ComposerRenderOptions {
+                footer: Some(footer),
+                command_popup_placement: crate::bottom_pane::CommandPopupPlacement::Hidden,
+                ..Default::default()
+            },
+            None => Default::default(),
         };
-        render(chat_widget.desired_height(width), &chat_widget)
+        let chat_widget = self
+            .chat_widget
+            .as_renderable_with_options(options, viewport_width.saturating_sub(width));
+        render(chat_widget.desired_height(viewport_width), &chat_widget)
     }
 }
 

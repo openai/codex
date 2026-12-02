@@ -248,6 +248,8 @@ impl App {
     pub(crate) fn history_line_wrap_policy(&self) -> HistoryLineWrapPolicy {
         if self.chat_widget.raw_output_mode() {
             HistoryLineWrapPolicy::Terminal
+        } else if let Some(max_width) = self.local_settings.tui.max_conversation_width {
+            HistoryLineWrapPolicy::PreWrapAtWidth(max_width)
         } else {
             HistoryLineWrapPolicy::PreWrap
         }
@@ -281,9 +283,13 @@ impl App {
     }
 
     pub(super) fn update_visible_history_rows(&mut self, screen_size: Size) {
-        let width = screen_size.width.max(/*other*/ 1);
+        let viewport_width = screen_size.width.max(1);
         let viewport_height = self
-            .with_chat_widget_frame(width, |desired_height, _| desired_height)
+            .with_chat_widget_frame(
+                viewport_width,
+                self.inline_backdrop_width(viewport_width),
+                |desired_height, _| desired_height,
+            )
             .min(screen_size.height);
         self.transcript_reflow.set_visible_history_rows(
             screen_size

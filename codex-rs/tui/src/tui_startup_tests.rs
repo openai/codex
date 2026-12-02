@@ -215,6 +215,7 @@ async fn startup_typeahead_pty_child() {
             welcome_motion: crate::motion::MotionMode::Animated,
             keymap: crate::keymap::RuntimeKeymap::defaults(),
             disable_paste_burst: false,
+            max_conversation_width: None,
         },
     )
     .expect("initialize the real startup composer");

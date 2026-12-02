@@ -61,6 +61,25 @@ auto_provision = true
 }
 
 #[test]
+fn max_conversation_width_is_optional_and_accepts_columns() {
+    let default: Tui = toml::from_str("").unwrap();
+    assert_eq!(default.max_conversation_width, None);
+    let configured: Tui = toml::from_str("max_conversation_width = 80").unwrap();
+    assert_eq!(configured.max_conversation_width, Some(80));
+}
+
+#[test]
+fn max_conversation_width_rejects_values_below_minimum() {
+    let error = toml::from_str::<Tui>("max_conversation_width = 19").unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("tui.max_conversation_width must be at least 20 columns"),
+        "{error}"
+    );
+}
+
+#[test]
 fn mouse_scroll_speed_accepts_integer_and_fractional_multipliers() {
     for (value, expected) in [("1", 1.0), ("0.5", 0.5), ("3.0", 3.0)] {
         let tui: Tui = toml::from_str(&format!("mouse_scroll_speed = {value}")).unwrap();

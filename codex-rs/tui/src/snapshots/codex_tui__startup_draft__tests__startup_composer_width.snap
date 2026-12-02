@@ -1,0 +1,10 @@
+---
+source: tui/src/startup_draft_tests.rs
+expression: "snapshots.join(\"\\n\")"
+---
+inline (80/164 shaded): › Ask Codex to do anything
+inline (80/164 shaded): › draft draft draft draft draft draft draft draft draft draft draft draft draft
+inline (80/164 shaded):   draft draft last startup word
+owned (80/164 shaded): › Ask Codex to do anything
+owned (80/164 shaded): › draft draft draft draft draft draft draft draft draft draft draft draft draft
+owned (80/164 shaded):   draft draft last startup word

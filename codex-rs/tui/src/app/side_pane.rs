@@ -1,7 +1,6 @@
 //! Lay out paired conversations and handle pointer resizing for both workspace dividers.
 
 use super::App;
-use super::agents_overview::AGENTS_OVERVIEW_VIEW_ID;
 use super::side_companion::SideCompanion;
 use super::sidebar;
 use super::sidebar::PaneFocus;
@@ -12,6 +11,7 @@ use crate::bottom_pane::StatusLineFocus;
 use crate::custom_terminal::Frame;
 use crate::legacy_core::config::edit::ConfigEdit;
 use crate::legacy_core::config::edit::ConfigEditsBuilder;
+use crate::local_settings::LocalSettings;
 use crate::render::renderable::Renderable;
 use crate::tui::FrameRequester;
 use crate::tui::Tui;
@@ -170,12 +170,7 @@ pub(super) fn pair_layout(
     child: ThreadId,
     [parent, sidebar]: [Rect; 2],
 ) -> Option<SidePaneLayout> {
-    if parent.is_empty()
-        || app
-            .chat_widget
-            .selected_index_for_present_view(AGENTS_OVERVIEW_VIEW_ID)
-            .is_some()
-    {
+    if parent.is_empty() || app.agents_overview_present() {
         return None;
     }
     let active = app.current_displayed_thread_id()?;
@@ -543,12 +538,16 @@ impl SidePaneLayout {
         &self,
         companion: &mut SideCompanion,
         frame: &mut Frame<'_>,
-        collapse_turn_details: bool,
+        settings: &LocalSettings,
         frames: &FrameRequester,
         watch_only: bool,
     ) {
         companion.flush_answer();
-        let area = self.passive;
+        // Only the content is capped; keep the split and focus hit area unchanged.
+        let area = Rect {
+            width: settings.conversation_width(self.passive.width),
+            ..self.passive
+        };
         // Keep the live composer's bottom hint row blank on the inactive side.
         let hint_rows = 1;
         let composer_height = if watch_only {
@@ -593,7 +592,7 @@ impl SidePaneLayout {
                 &companion.cells,
                 companion.display.active.as_deref(),
                 &companion.display.auxiliary,
-                collapse_turn_details,
+                settings.tui.collapse_turn_details,
             );
         });
         frame

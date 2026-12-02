@@ -35,6 +35,7 @@ where
         header,
         blossom: std::cell::RefCell::new(blossom),
         motion: crate::motion::MotionMode::Animated,
+        max_conversation_width: None,
         bottom_pane: startup_draft_bottom_pane(
             AppEventSender::new(tx),
             FrameRequester::test_dummy(),
@@ -405,6 +406,70 @@ async fn startup_draft_clears_loading_status_when_starting_fresh() {
         "startup_draft_fresh_session_transitions",
         snapshots.join("\n---\n")
     );
+}
+
+#[tokio::test]
+async fn first_startup_frame_caps_the_draft_without_resizing_the_viewport() -> anyhow::Result<()> {
+    use ratatui::layout::Size;
+    use ratatui::style::Color;
+
+    let size = Size::new(/*width*/ 164, /*height*/ 57);
+    let draft = format!("{}last startup word", "draft ".repeat(15));
+    let colors = crate::terminal_probe::DefaultColors {
+        fg: (225, 225, 225),
+        bg: (32, 37, 49),
+    };
+    crate::terminal_palette::with_test_default_colors(colors, || {
+        let composer_bg = crate::style::user_message_bg(colors.bg);
+        let mut snapshots = Vec::new();
+        for (mode, owned) in [("inline", false), ("owned", true)] {
+            let mut tui = crate::tui::test_support::make_test_tui_with_size(size)?;
+            tui.set_owned_screen(owned)?;
+            let mut pump = quiet_startup_test_pump();
+            pump.motion = crate::motion::MotionMode::Reduced;
+            pump.max_conversation_width = Some(80);
+            for (text, line) in [("", "Ask Codex"), (&draft, "› draft")] {
+                pump.bottom_pane.insert_str(text);
+                pump.show(&mut tui)?;
+
+                let buffer = tui.terminal.previous_buffer();
+                assert_eq!(buffer.area.width, size.width);
+                let rows = buffer
+                    .content()
+                    .chunks(usize::from(size.width))
+                    .collect::<Vec<_>>();
+                let row_text = |row: &[ratatui::buffer::Cell]| {
+                    row.iter()
+                        .map(ratatui::buffer::Cell::symbol)
+                        .collect::<String>()
+                };
+                let composer_row = rows
+                    .iter()
+                    .position(|row| row_text(row).contains(line))
+                    .expect("the first frame displays the placeholder or draft");
+                assert_eq!(rows[composer_row][79].bg, composer_bg);
+                assert_eq!(rows[composer_row][80].bg, Color::Reset);
+                assert!(tui.terminal.last_known_cursor_pos.x < 80);
+                if !text.is_empty() {
+                    assert!(row_text(rows[composer_row + 1]).contains("last startup word"));
+                    assert_eq!(rows[composer_row + 1][79].bg, composer_bg);
+                    assert_eq!(rows[composer_row + 1][80].bg, Color::Reset);
+                }
+
+                for row in &rows[composer_row..composer_row + 1 + usize::from(!text.is_empty())] {
+                    let shaded = row.iter().filter(|cell| cell.bg == composer_bg).count();
+                    snapshots.push(format!(
+                        "{mode} ({shaded}/{} shaded): {}",
+                        row.len(),
+                        row_text(row).trim_end()
+                    ));
+                }
+            }
+            tui.set_owned_screen(/*owned*/ false)?;
+        }
+        insta::assert_snapshot!("startup_composer_width", snapshots.join("\n"));
+        Ok(())
+    })
 }
 
 #[tokio::test]

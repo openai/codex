@@ -133,6 +133,12 @@ impl Drop for AgentsOverviewState {
 }
 
 impl App {
+    pub(super) fn agents_overview_present(&self) -> bool {
+        self.chat_widget
+            .selected_index_for_present_view(AGENTS_OVERVIEW_VIEW_ID)
+            .is_some()
+    }
+
     /// Read the selected row from its host, even while a dialog has focus.
     pub(super) fn overview_selected_index(&self) -> Option<usize> {
         let workspace = &self.agents_overview.workspace;
