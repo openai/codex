@@ -458,6 +458,7 @@ impl Session {
             codex.turn.token_usage.total_tokens = field::Empty,
         );
         let storage_originator = AuthStorageOriginator::from_client_name(&turn_context.originator);
+        let span_link = codex_otel::SpanLink::capture(&task_span);
         let task_future = async move {
             let ctx_for_finish = Arc::clone(&ctx);
             let mut _tool_result_capture = None;
@@ -542,6 +543,7 @@ impl Session {
             .start_timer(TURN_E2E_DURATION_METRIC, &[])
             .ok();
         let running_task = RunningTask {
+            span_link,
             done,
             handle: AbortOnDropHandle::new(handle),
             kind: task_kind,

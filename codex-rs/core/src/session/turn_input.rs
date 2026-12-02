@@ -269,29 +269,13 @@ pub(super) async fn handle(
     mode: TurnInputMode,
     submission_id: String,
 ) -> CodexResult<TurnInputSubmission> {
-    handle_inner(
+    admit(
         session,
+        &tracing::Span::none(),
         request.into(),
         mode,
         submission_id,
         /*realtime_handoff_id*/ None,
-    )
-    .await
-}
-
-pub(super) async fn handle_realtime_handoff(
-    session: &Arc<Session>,
-    request: TurnInputRequest,
-    mode: TurnInputMode,
-    submission_id: String,
-    handoff_id: uuid::Uuid,
-) -> CodexResult<TurnInputSubmission> {
-    handle_inner(
-        session,
-        request.into(),
-        mode,
-        submission_id,
-        Some(handoff_id),
     )
     .await
 }
@@ -302,8 +286,9 @@ pub(super) async fn handle_realtime_handoff(
     skip_all,
     fields(conversation.id = %session.thread_id, turn.id)
 )]
-async fn handle_inner(
+pub(super) async fn admit(
     session: &Arc<Session>,
+    dispatch_span: &tracing::Span,
     mut request: WithTurnExtensionData<TurnInputRequest>,
     mode: TurnInputMode,
     submission_id: String,
@@ -347,7 +332,14 @@ async fn handle_inner(
     }
     let result = match mode {
         TurnInputMode::StartOrSteer => {
-            start_or_steer(session, request, submission_id, realtime_handoff_id).await
+            start_or_steer(
+                session,
+                dispatch_span,
+                request,
+                submission_id,
+                realtime_handoff_id,
+            )
+            .await
         }
         TurnInputMode::StartIfIdle => {
             let kind = match &request.request.input {
@@ -402,6 +394,7 @@ async fn handle_inner(
         TurnInputMode::Steer { expected_turn_id } => {
             steer(
                 session,
+                dispatch_span,
                 request,
                 expected_turn_id,
                 submission_id,
@@ -410,7 +403,7 @@ async fn handle_inner(
             .await
         }
     };
-    // Link this request's trace to the accepted turn, which may have an older trace.
+    // Record the turn ID on the input span, including when it starts a new turn.
     if let Ok(
         TurnInputSubmission::Started { turn_id, .. } | TurnInputSubmission::Steered { turn_id, .. },
     ) = &result
@@ -484,8 +477,9 @@ fn user_input_metadata(
     }
 }
 
-pub(super) async fn start_or_steer(
+async fn start_or_steer(
     session: &Arc<Session>,
+    dispatch_span: &tracing::Span,
     request: WithTurnExtensionData<TurnInputRequest>,
     submission_id: String,
     realtime_handoff_id: Option<uuid::Uuid>,
@@ -538,6 +532,7 @@ pub(super) async fn start_or_steer(
     let sender_messages = capture_sender_user_messages(session, &mut input).await;
     match session
         .steer_input(
+            dispatch_span,
             &mut input,
             sender_messages.as_ref(),
             &mut additional_context,
@@ -808,6 +803,7 @@ async fn start_if_idle(
 
 async fn steer(
     session: &Arc<Session>,
+    dispatch_span: &tracing::Span,
     request: WithTurnExtensionData<TurnInputRequest>,
     expected_turn_id: String,
     submission_id: String,
@@ -842,6 +838,7 @@ async fn steer(
     .await?;
     match session
         .steer_input(
+            dispatch_span,
             &mut input,
             /*sender_messages*/ None,
             &mut additional_context,
@@ -1066,6 +1063,7 @@ impl Session {
     )]
     async fn steer_input(
         &self,
+        dispatch_span: &tracing::Span,
         input: &mut SubmittedTurnInput,
         sender_messages: Option<&GuardianSenderMessages>,
         additional_context: &mut Option<BTreeMap<String, AdditionalContextEntry>>,
@@ -1173,6 +1171,9 @@ impl Session {
                 }],
             )
             .await;
+        if let Some(link) = active_task.span_link.clone() {
+            link.add_to(dispatch_span);
+        }
         Ok((
             active_turn_id.clone(),
             active_task.turn_context.root_turn_id(),

@@ -104,6 +104,7 @@ pub(crate) enum TaskKind {
 }
 
 pub(crate) struct RunningTask {
+    pub(crate) span_link: Option<codex_otel::SpanLink>,
     pub(crate) done: Arc<Notify>,
     pub(crate) kind: TaskKind,
     pub(crate) task: Arc<dyn AnySessionTask>,

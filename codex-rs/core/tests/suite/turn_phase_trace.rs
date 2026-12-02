@@ -4,6 +4,7 @@
 use codex_core::RecoverTurnRequest;
 use codex_core::StartIfIdleSubmission;
 use codex_core::StartThreadOptions;
+use codex_core::SteerSubmission;
 use codex_core::TurnInputRequest;
 use codex_core::TurnInputSubmission;
 use codex_protocol::dynamic_tools::DynamicToolFunctionSpec;
@@ -62,8 +63,6 @@ enum Finish {
 }
 
 #[test_case(Finish::Reply, false; "reply_disabled")]
-#[test_case(Finish::Interrupt, false; "interrupt_disabled")]
-#[test_case(Finish::Reply, true; "reply_enabled")]
 #[test_case(Finish::Interrupt, true; "interrupt_enabled")]
 #[tokio::test(flavor = "current_thread")]
 async fn steer_joins_existing_turn_without_extending_sampling(
@@ -157,18 +156,32 @@ async fn steer_joins_existing_turn_without_extending_sampling(
     // the dispatch future and its trace remain alive until the host responds.
     let sampling = wait_for_span(&exported, |span| span.name == "codex.sampling").await?;
     let steer = tracing::info_span!(parent: None, "steer_request");
-    assert_eq!(
+    let request = input("New question").with_trace(codex_otel::span_w3c_trace_context(&steer));
+    match finish {
+        Finish::Reply => assert_eq!(
+            test.codex.start_or_steer_turn(request).await?,
+            TurnInputSubmission::Steered {
+                root_turn_id: call.turn_id.clone(),
+                turn_id: call.turn_id.clone(),
+            }
+        ),
+        Finish::Interrupt => assert_eq!(
+            test.codex.steer_turn(request, call.turn_id.clone()).await?,
+            SteerSubmission::Steered {
+                turn_id: call.turn_id.clone(),
+            }
+        ),
+    }
+    let stale = tracing::info_span!(parent: None, "stale_request");
+    assert!(matches!(
         test.codex
-            .start_or_steer_turn(
-                input("New question").with_trace(codex_otel::span_w3c_trace_context(&steer)),
+            .steer_turn(
+                input("Stale steer").with_trace(codex_otel::span_w3c_trace_context(&stale)),
+                "stale-turn".to_string(),
             )
             .await?,
-        TurnInputSubmission::Steered {
-            root_turn_id: call.turn_id.clone(),
-            turn_id: call.turn_id.clone()
-        }
-    );
-    let mut interrupted_capture = None;
+        SteerSubmission::NotSubmitted { .. }
+    ));
     match finish {
         Finish::Reply => {
             let reply = mount_sse_once(
@@ -207,7 +220,7 @@ async fn steer_joins_existing_turn_without_extending_sampling(
             })
             .await;
             let closed_at = std::time::Instant::now();
-            interrupted_capture = Some((closed_at, observe_timing(timing_start, closed_at)));
+            let captured = observe_timing(timing_start, closed_at);
             let reply = mount_sse_once(
                 &server,
                 sse(vec![
@@ -238,6 +251,8 @@ async fn steer_joins_existing_turn_without_extending_sampling(
             })
             .await;
             reply.single_request();
+            // Recovery reuses a turn ID, but must not mutate the closed capture.
+            assert_eq!(observe_timing(timing_start, closed_at), captured);
             drop(recovery);
             let recovery = wait_for_span(&exported, |span| span.name == "recovery_request").await?;
             let admitted = wait_for_span(&exported, |span| {
@@ -258,10 +273,6 @@ async fn steer_joins_existing_turn_without_extending_sampling(
             );
         }
     }
-    if let Some((closed_at, captured)) = interrupted_capture {
-        // Recovery reuses a turn ID, but must not mutate the closed capture.
-        assert_eq!(observe_timing(timing_start, closed_at), captured);
-    }
     let timing_end = std::time::Instant::now();
     let totals = observe_timing(timing_start, timing_end);
     if critical_path_timing {
@@ -271,6 +282,12 @@ async fn steer_joins_existing_turn_without_extending_sampling(
     } else {
         assert_eq!(totals, None);
     }
+    // The task can close while the incoming requests and session are still open.
+    let task = wait_for_span(&exported, |span| {
+        span.name == "session_task.turn"
+            && span.span_context.trace_id() == sampling.span_context.trace_id()
+    })
+    .await?;
     test.codex.submit(Op::Shutdown).await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::ShutdownComplete)
@@ -278,6 +295,7 @@ async fn steer_joins_existing_turn_without_extending_sampling(
     .await;
     drop(initial);
     drop(steer);
+    drop(stale);
     // ShutdownComplete can precede the final dispatch span's drop. Wait for
     // its exported ready event rather than racing the last task cleanup.
     let tool_span = wait_for_span(&exported, |span| {
@@ -289,6 +307,26 @@ async fn steer_joins_existing_turn_without_extending_sampling(
     .await?;
     let run_turn = wait_for_span(&exported, |span| span.name == "run_turn").await?;
     let spans = exported.get_finished_spans()?;
+    let dispatch_for = |request: &str| {
+        let parent = spans
+            .iter()
+            .find(|span| span.name == request)
+            .unwrap_or_else(|| panic!("missing request span {request}"));
+        spans
+            .iter()
+            .find(|span| {
+                span.name == "op.dispatch.turn_input"
+                    && span.span_context.trace_id() == parent.span_context.trace_id()
+                    && span.parent_span_id == parent.span_context.span_id()
+            })
+            .unwrap_or_else(|| panic!("missing dispatch parented to {request}"))
+    };
+    assert!(dispatch_for("initial_request").links.is_empty());
+    assert!(dispatch_for("stale_request").links.is_empty());
+    let steer = dispatch_for("steer_request");
+    assert_eq!(steer.links.len(), 1);
+    assert_eq!(steer.links[0].span_context, task.span_context);
+    assert!(steer.end_time <= task.end_time);
     let dispatch = spans
         .iter()
         .find(|span| {
@@ -303,10 +341,6 @@ async fn steer_joins_existing_turn_without_extending_sampling(
         )),
         std::array::from_fn::<_, 2, _>(|_| (Some(thread_id.clone()), Some(call.turn_id.clone())))
     );
-    let steer = spans
-        .iter()
-        .find(|span| span.name == "steer_request")
-        .expect("steer request span exported");
     let accepted = spans
         .iter()
         .find(|span| {

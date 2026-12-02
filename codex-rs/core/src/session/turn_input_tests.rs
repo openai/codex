@@ -3,6 +3,7 @@ use crate::config::Constrained;
 use crate::session::step_settings::StepSettingsUpdate;
 use crate::session::tests::make_session_and_context;
 use crate::session::tests::make_session_and_context_with_rx;
+use crate::session::tests::submit_steer_only;
 use crate::session::turn_context::TurnContext;
 use crate::state::TaskKind;
 use crate::tasks::SessionTask;
@@ -92,26 +93,6 @@ async fn submit_start_only(
     )
     .await
     .expect("start-only submission should be valid")
-}
-
-async fn submit_steer_only(
-    session: &Arc<Session>,
-    input: Vec<ResolvedUserInput>,
-    expected_turn_id: &str,
-) -> TurnInputSubmission {
-    handle(
-        session,
-        TurnInputRequest::new(SubmittedTurnInput::UserInput {
-            content: input,
-            client_id: None,
-        }),
-        TurnInputMode::Steer {
-            expected_turn_id: expected_turn_id.to_string(),
-        },
-        "test-submission".to_string(),
-    )
-    .await
-    .expect("steer-only submission should be valid")
 }
 
 #[tokio::test]

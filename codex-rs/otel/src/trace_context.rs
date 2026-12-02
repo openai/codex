@@ -28,6 +28,7 @@ static TRACESTATE_ENTRIES: OnceLock<RwLock<BTreeMap<String, BTreeMap<String, Str
     OnceLock::new();
 
 /// A native OpenTelemetry link target that can outlive the source span.
+#[derive(Clone)]
 pub struct SpanLink(SpanContext);
 
 impl SpanLink {

@@ -838,7 +838,16 @@ pub(super) async fn submission_loop(
                         request: *request,
                         turn_extension_init: sub.turn_extension_init,
                     };
-                    let result = turn_input::handle(&sess, request, mode, sub.id.clone()).await;
+                    // Keep the link on the dispatch even when trace-level input spans are enabled.
+                    let result = turn_input::admit(
+                        &sess,
+                        &dispatch_span,
+                        request,
+                        mode,
+                        sub.id.clone(),
+                        /*realtime_handoff_id*/ None,
+                    )
+                    .await;
                     let _ = reply.send(result);
                     return false;
                 }
@@ -1133,7 +1142,7 @@ pub(super) async fn submission_loop(
                 _ => false, // Ignore unknown ops; enum is non_exhaustive to allow extensions.
             }
         }
-        .instrument(dispatch_span)
+        .instrument(dispatch_span.clone())
         .await;
         drop(sub.residency_guard);
         if should_exit {

@@ -238,12 +238,13 @@ impl Session {
                     ..Default::default()
                 });
         request.user_item_uuid = Some(prepared.id);
-        match turn_input::handle_realtime_handoff(
+        match turn_input::admit(
             self,
-            request,
+            &tracing::Span::none(),
+            request.into(),
             mode,
             submission_id.clone(),
-            prepared.id,
+            Some(prepared.id),
         )
         .await
         {

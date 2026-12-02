@@ -12497,7 +12497,7 @@ async fn abort_gracefully_emits_marker_before_turn_aborted() {
     assert!(rx.try_recv().is_err());
 }
 
-async fn submit_steer_only(
+pub(super) async fn submit_steer_only(
     sess: &Arc<Session>,
     input: Vec<ResolvedUserInput>,
     expected_turn_id: &str,
