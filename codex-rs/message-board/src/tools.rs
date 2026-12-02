@@ -9,6 +9,7 @@ use crate::AgentMessageBoard;
 use crate::AppendRequest;
 use crate::ChannelQuery;
 use crate::CreateChannelRequest;
+use crate::Page;
 use crate::PageRequest;
 use crate::PermissionDenied;
 use crate::PostDestination;
@@ -38,6 +39,7 @@ use codex_utils_cached_str::CodexCachedStr;
 use futures::future::BoxFuture;
 use serde::Serialize;
 use serde_json::Value;
+use serde_json::json;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -199,7 +201,7 @@ impl BoardTool {
                         .await,
                 )
             }
-            MessageBoardTool::GetChannels => {
+            MessageBoardTool::GetChannels | MessageBoardTool::GetChannelNames => {
                 let arguments::GetChannels {
                     query,
                     recent_first,
@@ -207,15 +209,33 @@ impl BoardTool {
                     cursor,
                 } = serde_json::from_str(raw).map_err(model_error)?;
                 let limit = page_limit(limit);
-                bounded_read(budget, limit, |scale| {
+                let list = |scale| {
                     let request = ChannelQuery {
                         query: query.clone(),
                         direction: direction(recent_first),
                         page: page(limit, cursor.clone(), scale),
                     };
                     board.list_channels(caller, request)
-                })
-                .await
+                };
+                if self.tool == MessageBoardTool::GetChannelNames {
+                    bounded_read(budget, limit, |scale| {
+                        let listing = list(scale);
+                        Box::pin(async move {
+                            let page = listing.await?.channels;
+                            Ok(Page {
+                                results: page
+                                    .results
+                                    .into_iter()
+                                    .map(|channel| json!({ "channel_name": channel.channel_name }))
+                                    .collect(),
+                                next_cursor: page.next_cursor,
+                            })
+                        })
+                    })
+                    .await
+                } else {
+                    bounded_read(budget, limit, list).await
+                }
             }
             MessageBoardTool::ListThreads => {
                 let arguments::ListThreads {

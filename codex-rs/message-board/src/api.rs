@@ -70,6 +70,15 @@ pub trait AgentMessageBoard: Send + Sync {
         request: UpsertChannelRequest,
     ) -> BoxFuture<'_, Result<()>>;
 
+    /// Read the description of one exact channel. Missing channels and descriptions return None.
+    fn channel_description<'a>(
+        &'a self,
+        _caller: ThreadId,
+        _name: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>>> {
+        unsupported("reading a channel description")
+    }
+
     fn list_channels(
         &self,
         caller: ThreadId,

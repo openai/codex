@@ -19,7 +19,7 @@ const NAMESPACE: &str = "guardian_board";
 const JSON_ARGUMENTS: &str = "/original/payload/arguments";
 const LIVE_DESCRIPTION: &str = "Live original evidence by topic. Search and read any channel. Subscribe to receive future evidence from that channel.";
 const LIVE_READ_TOOLS: [MessageBoardTool; 5] = [
-    MessageBoardTool::GetChannels,
+    MessageBoardTool::GetChannelNames,
     MessageBoardTool::ListThreads,
     MessageBoardTool::SearchPosts,
     MessageBoardTool::ReadThread,
@@ -31,9 +31,9 @@ struct RetrievalTools;
 /// Actor-scoped live board tools in an isolated Guardian verdict conversation.
 #[derive(Clone)]
 pub struct LiveRetrievalBinding {
-    board: Arc<dyn AgentMessageBoard>,
+    pub(super) board: Arc<dyn AgentMessageBoard>,
     pub(super) inbox: Arc<ActorInbox>,
-    path: AgentPath,
+    pub(super) path: AgentPath,
 }
 
 impl LiveRetrievalBinding {
@@ -79,8 +79,7 @@ impl LiveRetrievalBinding {
             /*tool_messages*/ None,
         );
         tools.extend(crate::subscription_tools::tools(
-            &self.inbox,
-            &self.path,
+            self,
             NAMESPACE,
             LIVE_DESCRIPTION,
         ));

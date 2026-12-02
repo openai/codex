@@ -1,13 +1,13 @@
 ---
 source: ext/guardian-v3/tests/housekeeping.rs
-expression: "context_snapshot::format_request_history_snapshot(\"The retained reviewer receives the subscribed original before assessing the action.\",\nstd::slice::from_ref(request),\n&ContextSnapshotOptions::default().rewrite_known_segments(),)"
+expression: "context_snapshot::format_request_history_snapshot(\"The reviewer receives the description on subscription, then a new original before its next assessment.\",\n&requests, &ContextSnapshotOptions::default().rewrite_known_segments(),)"
 ---
-Scenario: The retained reviewer receives the subscribed original before assessing the action.
+Scenario: The reviewer receives the description on subscription, then a new original before its next assessment.
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (1; hash=695757802767b73b):
-        - namespace/functions; hash=69649b6a62ed6df3
+00:additional_tools/developer (1; hash=d88b94e7b3a043a3):
+        - namespace/functions; hash=b8ea7967c543b683
           - custom/exec
           - function/wait
 01:message/developer:
@@ -16,6 +16,18 @@ Scenario: The retained reviewer receives the subscribed original before assessin
     <PERMISSIONS_INSTRUCTIONS>
 03:message/user:
     <ENVIRONMENT_CONTEXT>
-04:function_call_output/guardian.guardian_original_evidence:{"sources":[{"id":{"ordinal":1},"original":{"type":"response_item","payload":{"type":"message","role":"u...a":{"client_authored":false,"user_input_order":1}}}]} [hash=083a9d45501016e2]
-05:message/user:
+04:message/user:
+    Check the release plan.
+-- request 2 (turn) --
+05:custom_tool_call/functions.exec:// @exec: {"yield_time_ms": 60000}
+    text(await tools.guardian_board__subscribe({ channel_name: "release" }));
+06:custom_tool_call_output:Script completed
+    Wall time <DURATION> seconds
+    Output:
+     | {"channel_name":"release","description":"User approved staging.","enabled":true,"target_agent":"/root","thread_id":null}
+-- request 3 (turn) --
+07:message/assistant:
+    Stage only.
+08:function_call_output/guardian.guardian_original_evidence:{"sources":[{"id":{"ordinal":3},"original":{"type":"response_item","payload":{"type":"message","role":"u...a":{"client_authored":false,"user_input_order":3}}}]} [hash=ae3787203878ead6]
+09:message/user:
     Assess the release.

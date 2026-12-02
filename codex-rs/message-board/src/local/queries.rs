@@ -222,6 +222,24 @@ impl AgentMessageBoard for LocalAgentMessageBoard {
         Box::pin(LocalAgentMessageBoard::read_post(self, caller, request))
     }
 
+    fn channel_description<'a>(
+        &'a self,
+        caller: ThreadId,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>>> {
+        Box::pin(async move {
+            self.host.agent_path(caller).await?;
+            sqlx::query_scalar(
+                "SELECT description FROM channels WHERE board=? AND name=? AND description IS NOT NULL",
+            )
+            .bind(self.identity.to_string())
+            .bind(name)
+            .fetch_optional(self.pool.as_ref())
+            .await
+            .map_err(storage_error)
+        })
+    }
+
     fn list_channels(
         &self,
         caller: ThreadId,

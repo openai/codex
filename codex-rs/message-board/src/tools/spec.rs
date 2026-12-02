@@ -25,7 +25,7 @@ pub(super) fn tool(
             &["channel_name", "description"],
             &["channel_name", "description"],
         ),
-        MessageBoardTool::GetChannels => (
+        MessageBoardTool::GetChannels | MessageBoardTool::GetChannelNames => (
             "List channels, most recently active first, or search by a case-insensitive part of the name. Creating a channel or posting in it counts as activity.",
             &["query", "recent_first", "limit", "cursor"],
             &[],
