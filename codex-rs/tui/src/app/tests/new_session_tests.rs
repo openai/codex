@@ -849,11 +849,11 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
         let client_home = tempdir()?;
         std::fs::write(
             server_home.path().join("work.config.toml"),
-            "model = \"server-model\"\nmodel_reasoning_effort = \"high\"\ndeveloper_instructions = 'server instructions'\n",
+            "approvals_reviewer = 'user'\nmodel = \"server-model\"\nmodel_reasoning_effort = \"high\"\ndeveloper_instructions = 'server instructions'\n",
         )?;
         std::fs::write(
             client_home.path().join("config.toml"),
-            "model = \"stale-client-model\"\nmodel_reasoning_effort = \"low\"\nmodel_reasoning_summary = \"detailed\"\nfeatures.concurrent_reasoning_summaries = true\nfeatures.terminal_visualization_instructions = true\ndeveloper_instructions = 'client instructions'\n",
+            "default_permissions = ':workspace'\nmodel = \"stale-client-model\"\nmodel_reasoning_effort = \"low\"\nmodel_reasoning_summary = \"detailed\"\nfeatures.concurrent_reasoning_summaries = true\nfeatures.terminal_visualization_instructions = true\ndeveloper_instructions = 'client instructions'\n",
         )?;
         if let Some(effort) = managed_effort {
             let effort = if effort.is_empty() {
@@ -1000,6 +1000,7 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
             assert!(starts[0]["config"].get("model_reasoning_effort").is_none());
         }
         if explicit == "saved" {
+            assert_eq!(starts[0]["approvalsReviewer"], "user");
             assert_eq!(
                 starts[0]["developerInstructions"],
                 format!(

@@ -12807,18 +12807,28 @@ fn retired_feature_requirements_do_not_pin_configured_values(
     Ok(())
 }
 
+#[test_case::test_case("", ApprovalsReviewer::AutoReview; "workspace")]
+#[test_case::test_case("approval_policy = 'never'", ApprovalsReviewer::User; "never")]
+#[test_case::test_case("model_provider = 'ollama'", ApprovalsReviewer::User; "other_provider")]
+#[test_case::test_case("approvals_reviewer = 'user'", ApprovalsReviewer::User; "explicit_manual")]
+#[test_case::test_case("[features]\nguardian_approval = false", ApprovalsReviewer::User; "disabled")]
 #[tokio::test]
-async fn approvals_reviewer_defaults_to_manual_only_without_guardian_feature() -> std::io::Result<()>
-{
+async fn approvals_reviewer_workspace_default(
+    contents: &str,
+    expected: ApprovalsReviewer,
+) -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
-
+    std::fs::write(
+        codex_home.path().join(CONFIG_TOML_FILE),
+        format!("default_permissions = ':workspace'\n{contents}"),
+    )?;
     let config = ConfigBuilder::without_managed_config_for_tests()
         .codex_home(codex_home.path().to_path_buf())
         .fallback_cwd(Some(codex_home.path().to_path_buf()))
         .build()
         .await?;
 
-    assert_eq!(config.approvals_reviewer, ApprovalsReviewer::User);
+    assert_eq!(config.approvals_reviewer, expected);
     Ok(())
 }
 
@@ -12853,16 +12863,16 @@ include_instructions = false
     Ok(())
 }
 
+#[test_case::test_case("default_permissions = ':read-only'"; "read_only")]
+#[test_case::test_case("default_permissions = ':danger-full-access'"; "full_access")]
+#[test_case::test_case("approval_policy = { granular = { sandbox_approval = false, rules = false, request_permissions = true, mcp_elicitations = false } }"; "granular_request_permissions")]
+#[test_case::test_case("approval_policy = { granular = { sandbox_approval = false, rules = false, request_permissions = false, mcp_elicitations = false } }"; "granular_no_requests")]
 #[tokio::test]
-async fn approvals_reviewer_stays_manual_only_when_guardian_feature_is_enabled()
--> std::io::Result<()> {
+async fn approvals_reviewer_stays_manual_outside_workspace_write(
+    contents: &str,
+) -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        r#"[features]
-guardian_approval = true
-"#,
-    )?;
+    std::fs::write(codex_home.path().join(CONFIG_TOML_FILE), contents)?;
 
     let config = ConfigBuilder::without_managed_config_for_tests()
         .codex_home(codex_home.path().to_path_buf())
@@ -12874,42 +12884,32 @@ guardian_approval = true
     Ok(())
 }
 
+#[test_case::test_case("default_permissions = ':workspace'", "allowed_approvals_reviewers = ['user']", ApprovalsReviewer::User; "require_manual")]
+#[test_case::test_case("default_permissions = ':read-only'", "allowed_approvals_reviewers = ['guardian_subagent']", ApprovalsReviewer::AutoReview; "require_auto_review")]
+#[test_case::test_case("default_permissions = ':workspace'\napproval_policy = 'never'", "allowed_approval_policies = ['on-request']", ApprovalsReviewer::AutoReview; "effective_approval_policy")]
 #[tokio::test]
-async fn approvals_reviewer_can_be_set_in_config_without_guardian_approval() -> std::io::Result<()>
-{
+async fn approvals_reviewer_defaults_follow_requirements(
+    contents: &str,
+    requirements: &str,
+    expected: ApprovalsReviewer,
+) -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        r#"approvals_reviewer = "user"
-"#,
-    )?;
-
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await?;
-
-    assert_eq!(config.approvals_reviewer, ApprovalsReviewer::User);
-    Ok(())
-}
-
-#[tokio::test]
-async fn requirements_disallowing_default_approvals_reviewer_falls_back_to_required_default()
--> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-
+    std::fs::write(codex_home.path().join(CONFIG_TOML_FILE), contents)?;
     let config = ConfigBuilder::without_managed_config_for_tests()
         .codex_home(codex_home.path().to_path_buf())
         .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"allowed_approvals_reviewers = ["guardian_subagent"]"#,
-            ),
+            CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements),
         )
         .build()
         .await?;
 
-    assert_eq!(config.approvals_reviewer, ApprovalsReviewer::AutoReview);
+    assert_eq!(
+        (
+            config.approvals_reviewer,
+            config.requested_approvals_reviewer
+        ),
+        (expected, None)
+    );
     Ok(())
 }
 

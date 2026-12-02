@@ -7,6 +7,7 @@ use app_test_support::TestAppServer;
 use app_test_support::create_mock_responses_server_repeating_assistant;
 use app_test_support::to_response;
 use app_test_support::write_chatgpt_auth;
+use codex_app_server_protocol::ApprovalsReviewer;
 use codex_app_server_protocol::AskForApproval;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ConfigWarningNotification;
@@ -499,6 +500,64 @@ async fn thread_start_provider_model_fallback_ignores_dynamic_catalog() -> Resul
     .await?;
 
     assert_eq!(response.model, "unlisted-dynamic-model");
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_start_defaults_to_auto_review_and_respects_manual_override() -> Result<()> {
+    let mut server = TestAppServer::builder()
+        .without_managed_config()
+        .build_initialized()
+        .await?;
+    let params = ThreadStartParams {
+        permissions: Some(":workspace".to_string()),
+        ..Default::default()
+    };
+    let default = server.start_thread(params.clone()).await?;
+    let manual = server
+        .start_thread(ThreadStartParams {
+            approvals_reviewer: Some(ApprovalsReviewer::User),
+            ..params
+        })
+        .await?;
+    assert_eq!(
+        (default.approvals_reviewer, manual.approvals_reviewer),
+        (ApprovalsReviewer::AutoReview, ApprovalsReviewer::User)
+    );
+    assert_eq!(default.approval_policy, manual.approval_policy);
+    assert_eq!(default.sandbox, manual.sandbox);
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_start_defaults_to_manual_review_without_writable_workspace_roots() -> Result<()> {
+    let mut server = TestAppServer::builder()
+        .without_managed_config()
+        .build_initialized()
+        .await?;
+    let profile = json!({ "filesystem": { ":root": "read", ":workspace_roots": "write" } });
+    // An explicit test environment would supply its own workspace roots.
+    let response: ThreadStartResponse = server
+        .request(|request_id| ClientRequest::ThreadStart {
+            request_id,
+            params: ThreadStartParams {
+                config: Some([("permissions".into(), json!({ "dev": profile }))].into()),
+                permissions: Some("dev".into()),
+                runtime_workspace_roots: Some(Vec::new()),
+                ..Default::default()
+            },
+        })
+        .await?;
+
+    assert_eq!(
+        (response.sandbox, response.approvals_reviewer),
+        (
+            codex_app_server_protocol::SandboxPolicy::ReadOnly {
+                network_access: false,
+            },
+            ApprovalsReviewer::User,
+        )
+    );
     Ok(())
 }
 
