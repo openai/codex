@@ -1,16 +1,101 @@
-//! Local registry lookups for startup, legacy context and loaded descendant checks.
+//! Local identity lookups for startup, legacy context and session ownership checks.
 //! These use the same local registry and thread manager as lifecycle operations.
 
+use super::LocalAgentControl;
 use super::LocalAgentRuntime;
 use crate::agent::types::AgentMetadata;
 use crate::session_prefix::format_subagent_context_line;
 use crate::thread_manager::ThreadManagerState;
+use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
 use codex_protocol::error::AgentErrorContext;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
+use codex_protocol::protocol::MultiAgentVersion;
+use codex_protocol::protocol::SessionMeta;
+use codex_thread_store::LoadThreadHistoryParams;
+use codex_thread_store::ThreadStoreError;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
+
+impl LocalAgentControl {
+    /// Validate ownership before V1 tools can interrupt, reload or operate on a target.
+    pub(crate) async fn ensure_agent_in_session(&self, agent_id: ThreadId) -> CodexResult<()> {
+        let owner = self
+            .resolve_agent_session_id(agent_id, /*resumed_meta*/ None)
+            .await?;
+        if owner == Some(self.session_id()) {
+            return Ok(());
+        }
+        Err(CodexErr::ThreadNotFound(agent_id))
+    }
+
+    /// Look up an agent's owning session, following parents for legacy self-ID metadata.
+    /// Returns `None` when there is no live thread or saved metadata for the target itself.
+    pub(crate) async fn resolve_agent_session_id(
+        &self,
+        agent_id: ThreadId,
+        mut resumed_meta: Option<&SessionMeta>,
+    ) -> CodexResult<Option<SessionId>> {
+        let state = self.runtime.upgrade()?;
+        let mut current = agent_id;
+        let mut visited = HashSet::new();
+        while visited.insert(current) {
+            // Startup may have selected a rollout outside the store's lookup paths.
+            let stored_meta;
+            let meta = if let Some(meta) = resumed_meta.take() {
+                meta
+            } else if let Ok(thread) = state.get_thread(current).await {
+                return Ok(Some(thread.session.session_id()));
+            } else {
+                stored_meta = match state
+                    .thread_store
+                    .read_session_meta(LoadThreadHistoryParams {
+                        thread_id: current,
+                        include_archived: true,
+                    })
+                    .await
+                {
+                    Ok(meta) => meta,
+                    Err(ThreadStoreError::ThreadNotFound { thread_id })
+                        if thread_id == agent_id && current == agent_id =>
+                    {
+                        return Ok(None);
+                    }
+                    Err(_) => return Err(CodexErr::ThreadNotFound(agent_id)),
+                };
+                &stored_meta
+            };
+            if meta.id != current {
+                break;
+            }
+            let source_parent = meta.source.parent_thread_id();
+            if meta.session_id != current.into()
+                || matches!(
+                    meta.multi_agent_version,
+                    Some(MultiAgentVersion::Disabled | MultiAgentVersion::V2)
+                )
+                || (meta.source.is_non_root_agent() && source_parent.is_none())
+            {
+                return Ok(Some(meta.session_id));
+            }
+            // Before session_id was persisted, decoding defaults it to the thread's own ID.
+            if meta
+                .parent_thread_id
+                .zip(source_parent)
+                .is_some_and(|(stored, source)| stored != source)
+            {
+                break;
+            }
+            let Some(parent) = meta.parent_thread_id.or(source_parent) else {
+                return Ok(Some(meta.session_id));
+            };
+            current = parent;
+        }
+        Err(CodexErr::ThreadNotFound(agent_id))
+    }
+}
 
 impl LocalAgentRuntime {
     pub(crate) fn register_session_root(

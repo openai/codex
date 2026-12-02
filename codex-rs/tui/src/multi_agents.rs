@@ -294,6 +294,7 @@ fn render_tool_call(
                 Some(waiting_begin(receiver_thread_ids, &mut agent_metadata))
             } else {
                 Some(waiting_end(
+                    status,
                     receiver_thread_ids,
                     agents_states,
                     &mut agent_metadata,
@@ -449,12 +450,18 @@ fn waiting_begin(
 }
 
 fn waiting_end(
+    status: &CollabAgentToolCallStatus,
     receiver_thread_ids: &[String],
     agents_states: &std::collections::HashMap<String, CollabAgentState>,
     agent_metadata: &mut impl FnMut(ThreadId) -> AgentMetadata,
 ) -> WebHyperlinkHistoryCell {
+    let title = if matches!(status, CollabAgentToolCallStatus::Failed) {
+        "Finished waiting with an error"
+    } else {
+        "Finished waiting"
+    };
     let details = wait_complete_lines(receiver_thread_ids, agents_states, agent_metadata);
-    collab_event(title_text("Finished waiting"), details)
+    collab_event(title_text(title), details)
 }
 
 fn close_end(
@@ -600,7 +607,7 @@ fn wait_complete_lines(
             let parsed_thread_id = parse_thread_id(thread_id)?;
             let status = agents_states.get(thread_id)?;
             seen.insert(parsed_thread_id);
-            Some((parsed_thread_id, agent_metadata(parsed_thread_id), status))
+            Some((parsed_thread_id, status))
         })
         .collect::<Vec<_>>();
 
@@ -608,20 +615,20 @@ fn wait_complete_lines(
         .iter()
         .filter_map(|(thread_id, status)| {
             let parsed_thread_id = parse_thread_id(thread_id)?;
-            (!seen.contains(&parsed_thread_id))
-                .then(|| (parsed_thread_id, agent_metadata(parsed_thread_id), status))
+            (!seen.contains(&parsed_thread_id)).then_some((parsed_thread_id, status))
         })
         .collect::<Vec<_>>();
     extras.sort_by_key(|entry| entry.0.to_string());
     entries.extend(extras);
+    entries.retain(|(_, status)| status.status != CollabAgentStatus::NotFound);
 
     if entries.is_empty() {
         vec!["No agents completed yet".into()]
     } else {
         entries
             .into_iter()
-            .map(|(thread_id, metadata, status)| {
-                let mut line = agent_label_line(agent_label(thread_id, &metadata));
+            .map(|(thread_id, status)| {
+                let mut line = agent_label_line(agent_label(thread_id, &agent_metadata(thread_id)));
                 line.line.push_span(": ".dim());
                 line.line.spans.extend(status_summary_spans(status));
                 line
@@ -843,6 +850,37 @@ mod tests {
             .map(|link| (link.agent_id(), link.terminal_destination()))
             .collect();
         assert_eq!(targets, vec![(Some(robie_id), None), (Some(bob_id), None)]);
+
+        let finished_with_error = tool_call_history_cell(
+            &ThreadItemPayload::CollabAgentToolCall {
+                id: "call-wait-mixed".to_string(),
+                tool: CollabAgentTool::Wait,
+                status: CollabAgentToolCallStatus::Failed,
+                sender_thread_id: sender_thread_id.to_string(),
+                receiver_thread_ids: vec![robie_id.to_string(), bob_id.to_string()],
+                prompt: None,
+                model: None,
+                reasoning_effort: None,
+                agents_states: HashMap::from([
+                    (
+                        robie_id.to_string(),
+                        agent_state(CollabAgentStatus::Completed, Some("39916800")),
+                    ),
+                    (
+                        bob_id.to_string(),
+                        agent_state(CollabAgentStatus::NotFound, /*message*/ None),
+                    ),
+                    (
+                        "00000000-0000-0000-0000-000000000004".to_string(),
+                        agent_state(CollabAgentStatus::NotFound, /*message*/ None),
+                    ),
+                ]),
+            },
+            /*cached_spawn_request*/ None,
+            |thread_id| metadata_for(thread_id, robie_id, bob_id),
+        )
+        .expect("wait with a rejected target renders");
+
         let close = tool_call_history_cell(
             &ThreadItemPayload::CollabAgentToolCall {
                 id: "call-close".to_string(),
@@ -887,7 +925,7 @@ mod tests {
             )
             .expect("wait without targets renders")
         });
-        let snapshot = [spawn, send, waiting, finished, close]
+        let snapshot = [spawn, send, waiting, finished, finished_with_error, close]
             .iter()
             .chain(&waits_without_targets)
             .map(cell_to_text)

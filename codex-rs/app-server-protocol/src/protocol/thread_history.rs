@@ -1269,6 +1269,21 @@ impl ThreadHistoryBuilder {
         &mut self,
         payload: &codex_protocol::protocol::CollabWaitingEndEvent,
     ) {
+        // The compatibility event can omit rejected targets from the completed wait.
+        if let Some(turn) = &mut self.current_turn
+            && let Some(index) = turn.item_index.position(&turn.items, &payload.call_id)
+            && matches!(
+                &turn.items[index],
+                ThreadItemPayload::CollabAgentToolCall {
+                    tool: CollabAgentTool::Wait,
+                    status: CollabAgentToolCallStatus::Completed
+                        | CollabAgentToolCallStatus::Failed,
+                    ..
+                }
+            )
+        {
+            return;
+        }
         let status = if payload
             .statuses
             .values()
@@ -5606,6 +5621,48 @@ mod tests {
                     },
                 ],
             }
+        );
+    }
+
+    #[test]
+    fn legacy_wait_end_preserves_canonical_failure() {
+        use codex_protocol::items::CollabAgentTool as CoreCollabAgentTool;
+        use codex_protocol::items::CollabAgentToolCallItem;
+        use codex_protocol::items::CollabAgentToolCallStatus as CoreCollabAgentToolCallStatus;
+        use codex_protocol::protocol::HasLegacyEvent;
+
+        let mut builder = ThreadHistoryBuilder::new();
+        let thread_id = ThreadId::new();
+        let completed = ItemCompletedEvent {
+            content_token_count: None,
+            thread_id,
+            turn_id: builder.ensure_turn().id.clone(),
+            item: CoreTurnItem::CollabAgentToolCall(CollabAgentToolCallItem {
+                id: "wait-1".into(),
+                tool: CoreCollabAgentTool::Wait,
+                status: CoreCollabAgentToolCallStatus::Failed,
+                sender_thread_id: thread_id,
+                receiver_thread_ids: Vec::new(),
+                receiver_agents: Vec::new(),
+                prompt: None,
+                model: None,
+                reasoning_effort: None,
+                agents_states: HashMap::new(),
+            }),
+            started_at_ms: None,
+            completed_at_ms: 1,
+        };
+        let legacy = completed
+            .as_legacy_events(/*show_raw_agent_reasoning*/ false)
+            .pop()
+            .expect("legacy wait completion");
+        let expected = ThreadItem::from(&completed);
+        builder.handle_event(&EventMsg::ItemCompleted(completed));
+
+        assert!(builder.handle_event_with_changes(&legacy).is_empty());
+        assert_eq!(
+            builder.active_turn_snapshot().expect("active turn").items,
+            [expected]
         );
     }
 

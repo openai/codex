@@ -14,6 +14,9 @@ expression: snapshot
   └ Robie [explorer]: Completed - 39916800
     Bob [worker]: Error - tool timeout
 
+• Finished waiting with an error
+  └ Robie [explorer]: Completed - 39916800
+
 • Closed Robie [explorer]
 
 • Waiting

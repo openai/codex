@@ -65,7 +65,7 @@ impl LocalAgentControl {
         // If eviction won, pinning returns ThreadNotFound and the worker is already idle.
         let _resident = self.runtime.pin_v2_residency(&thread).await?;
         let result = thread.stop_worker().await;
-        self.handle_thread_request_result(target, &state, result)
+        self.handle_thread_request_result(&thread, &state, result)
             .await
     }
 }

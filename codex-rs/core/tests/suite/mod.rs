@@ -169,6 +169,8 @@ mod models_etag_responses;
 mod multi_agent_mode;
 mod multi_agent_resume;
 mod multi_agent_tool_descriptions;
+#[path = "multi_agent_v1_ownership_tests.rs"]
+mod multi_agent_v1_ownership;
 #[cfg(unix)]
 mod multi_exec_server_sandbox;
 mod network_approval;

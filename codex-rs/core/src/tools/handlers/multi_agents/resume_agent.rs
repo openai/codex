@@ -57,6 +57,11 @@ async fn handle_resume_agent(
         ));
     }
 
+    local_agent_control
+        .ensure_agent_in_session(receiver_thread_id)
+        .await
+        .map_err(|err| collab_agent_error(receiver_thread_id, err))?;
+
     session
         .emit_turn_item_started(
             &turn,
@@ -96,11 +101,16 @@ async fn handle_resume_agent(
     .await;
     let (status, receiver_agent, error) = match result {
         Ok((agent, _)) => (agent.status, agent.metadata, None),
-        Err(err) => (
-            local_agent_control.get_status(receiver_thread_id).await,
-            receiver_agent,
-            Some(err),
-        ),
+        Err(err) => {
+            let status = match local_agent_control
+                .owned_live_thread(receiver_thread_id)
+                .await
+            {
+                Ok(thread) => thread.agent_status().await,
+                Err(_) => AgentStatus::NotFound,
+            };
+            (status, receiver_agent, Some(err))
+        }
     };
     session
         .emit_turn_item_completed(

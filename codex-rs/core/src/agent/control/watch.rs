@@ -2,9 +2,11 @@
 //! Subscriptions retain no runtime handle and preserve the watch channel's coalescing.
 
 use super::LocalAgentControl;
+use crate::CodexThread;
 use crate::agent::api::AgentInfo;
 use crate::agent::types::LiveAgent;
 use codex_protocol::ThreadId;
+use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use futures::StreamExt;
 use futures::stream;
@@ -22,6 +24,25 @@ impl LocalAgentControl {
     ) -> CodexResult<StatusSubscription> {
         let manager = self.runtime.upgrade()?;
         let thread = manager.get_thread(agent_id).await?;
+        Ok(self.subscribe_thread_status(thread).await)
+    }
+
+    pub(crate) async fn owned_live_thread(
+        &self,
+        agent_id: ThreadId,
+    ) -> CodexResult<Arc<CodexThread>> {
+        let thread = self.runtime.upgrade()?.get_thread(agent_id).await?;
+        if thread.session.session_id() != self.session_id() {
+            return Err(CodexErr::ThreadNotFound(agent_id));
+        }
+        Ok(thread)
+    }
+
+    pub(crate) async fn subscribe_thread_status(
+        &self,
+        thread: Arc<CodexThread>,
+    ) -> StatusSubscription {
+        let agent_id = thread.session.thread_id;
         // Subscribe before reading settings; mark the initial status seen only afterward.
         let mut receiver = thread.subscribe_status();
         let config = Box::new(thread.config_snapshot().await);
@@ -53,13 +74,13 @@ impl LocalAgentControl {
                 }
             },
         );
-        Ok(stream::once(async move {
+        stream::once(async move {
             Ok(AgentInfo::Loaded {
                 agent: initial,
                 config,
             })
         })
         .chain(changes)
-        .boxed())
+        .boxed()
     }
 }

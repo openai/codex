@@ -1,6 +1,7 @@
 use super::*;
 use crate::tools::handlers::multi_agents_spec::create_close_agent_tool_v1;
 use codex_otel::SubagentStopAction;
+use codex_protocol::error::CodexErr;
 use codex_tools::ToolSpec;
 
 pub(crate) struct Handler;
@@ -44,6 +45,22 @@ async fn handle_close_agent(
         .local_agent_runtime
         .control(session.session_id());
     let receiver_agent = local_agent_control.get_agent_metadata(agent_id);
+    let owner = if receiver_agent.is_some() {
+        local_agent_control
+            .resolve_agent_session_id(agent_id, /*resumed_meta*/ None)
+            .await
+    } else {
+        local_agent_control
+            .owned_live_thread(agent_id)
+            .await
+            .map(|thread| Some(thread.session.session_id()))
+    }
+    .map_err(|err| collab_agent_error(agent_id, err))?;
+    let close_unloaded = owner.is_none() && receiver_agent.is_some();
+    if owner != Some(session.session_id()) && !close_unloaded {
+        let error = CodexErr::ThreadNotFound(agent_id);
+        return Err(collab_agent_error(agent_id, error));
+    }
     let receiver_agent = receiver_agent.unwrap_or_default();
     session
         .emit_turn_item_started(
@@ -62,12 +79,20 @@ async fn handle_close_agent(
             }),
         )
         .await;
-    // Shutdown may remove the target before a descendant fails to close.
-    let previous_status = local_agent_control.get_status(agent_id).await;
-    let result = local_agent_control.close_agent(agent_id).await;
+    let (previous_status, result) = if close_unloaded {
+        let result = local_agent_control.close_unloaded_agent(agent_id).await;
+        (AgentStatus::NotFound, result)
+    } else {
+        // Shutdown may remove the target before a descendant fails to close.
+        let previous_status = match local_agent_control.owned_live_thread(agent_id).await {
+            Ok(thread) => thread.agent_status().await,
+            Err(_) => AgentStatus::NotFound,
+        };
+        let result = local_agent_control.close_agent(agent_id).await;
+        (previous_status, result)
+    };
     let (status, receiver_agent) = match &result {
         Ok(snapshot) => {
-            // Legacy close can also address unrelated loaded threads.
             if snapshot.metadata().agent_id.is_some()
                 && agent_id != ThreadId::from(session.session_id())
             {

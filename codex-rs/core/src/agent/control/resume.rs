@@ -110,10 +110,16 @@ impl LocalAgentControl {
     ) -> CodexResult<(LiveAgent, ThreadConfigSnapshot)> {
         let manager = self.runtime.upgrade()?;
         let thread = match manager.get_thread(thread_id).await {
-            Ok(thread) => thread,
+            Ok(thread) if thread.session.session_id() == self.session_id() => thread,
+            Ok(_) => return Err(CodexErr::ThreadNotFound(thread_id)),
             Err(err) if matches!(err.details(), CodexErrorDetails::ThreadNotFound(_)) => {
-                Box::pin(self.resume_agent_from_rollout(config, thread_id, source)).await?;
-                manager.get_thread(thread_id).await?
+                Box::pin(self.resume_agent_tree_from_rollout(
+                    config,
+                    thread_id,
+                    source,
+                    self.session_id(),
+                ))
+                .await?
             }
             Err(err) => return Err(err),
         };

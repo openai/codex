@@ -1,9 +1,9 @@
 use super::*;
-use crate::agent::api::AgentTarget;
 use crate::agent::child_config::build_agent_resume_config;
 use crate::agent::control::render_input_preview;
 use crate::tools::handlers::multi_agents_spec::create_send_input_tool_v1;
-use codex_protocol::protocol::MultiAgentVersion;
+use codex_protocol::error::CodexErrorDetails;
+use codex_protocol::protocol::Op;
 use codex_tools::ToolSpec;
 use codex_user_input::ResolvedUserInput;
 
@@ -57,6 +57,10 @@ impl Handler {
             .control(session.session_id());
         let receiver_agent = local_agent_control.get_agent_metadata(receiver_thread_id);
         let residency_pin = if receiver_agent.is_some() {
+            local_agent_control
+                .ensure_agent_in_session(receiver_thread_id)
+                .await
+                .map_err(|err| collab_agent_error(receiver_thread_id, err))?;
             let resume_config = build_agent_resume_config(turn.as_ref())
                 .map_err(FunctionCallError::RespondToModel)?;
             local_agent_control
@@ -67,15 +71,13 @@ impl Handler {
             None
         };
         let receiver_agent = receiver_agent.unwrap_or_default();
+        let thread = local_agent_control
+            .owned_live_thread(receiver_thread_id)
+            .await
+            .map_err(|err| collab_agent_error(receiver_thread_id, err))?;
         if args.interrupt {
-            session
-                .services
-                .agent_control
-                .interrupt(
-                    session.thread_id,
-                    AgentTarget::Id(receiver_thread_id),
-                    MultiAgentVersion::V1,
-                )
+            local_agent_control
+                .interrupt_thread(&thread, Op::Interrupt)
                 .await
                 .map_err(|err| collab_agent_error(receiver_thread_id, err))?;
         }
@@ -97,8 +99,8 @@ impl Handler {
             )
             .await;
         let result = local_agent_control
-            .send_input(
-                receiver_thread_id,
+            .send_input_to_thread(
+                &thread,
                 input_items,
                 crate::TurnStartOptions {
                     parent_turn_id: Some(turn.sub_id.clone()),
@@ -108,10 +110,16 @@ impl Handler {
                     ..Default::default()
                 },
             )
-            .await
-            .map_err(|err| collab_agent_error(receiver_thread_id, err));
+            .await;
         drop(residency_pin);
-        let status = local_agent_control.get_status(receiver_thread_id).await;
+        let status = if result
+            .as_ref()
+            .is_err_and(|err| matches!(err.details(), CodexErrorDetails::InternalAgentDied))
+        {
+            AgentStatus::NotFound
+        } else {
+            thread.agent_status().await
+        };
         session
             .emit_turn_item_completed(
                 &turn,
@@ -133,7 +141,7 @@ impl Handler {
                 }),
             )
             .await;
-        let submission_id = result?;
+        let submission_id = result.map_err(|err| collab_agent_error(receiver_thread_id, err))?;
 
         Ok(boxed_tool_output(SendInputResult { submission_id }))
     }

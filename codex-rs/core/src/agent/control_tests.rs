@@ -132,6 +132,21 @@ use toml::Value as TomlValue;
 mod spawn_publication;
 
 impl LocalAgentControl {
+    async fn resume_agent_from_rollout(
+        &self,
+        config: Config,
+        thread_id: ThreadId,
+        source: SessionSource,
+    ) -> CodexResult<ThreadId> {
+        let session_id = self
+            .resolve_agent_session_id(thread_id, /*resumed_meta*/ None)
+            .await?
+            .unwrap_or(self.session_id());
+        self.resume_agent_tree_from_rollout(config, thread_id, source, session_id)
+            .await
+            .map(|thread| thread.session.thread_id())
+    }
+
     /// Create a child fixture through the production spawn entry point.
     pub(crate) async fn spawn_agent_with_metadata(
         &self,
@@ -896,7 +911,7 @@ async fn resume_agent_errors_when_manager_dropped() {
     let control = LocalAgentControl::default();
     let (_home, config) = test_config().await;
     let err = control
-        .resume_agent_from_rollout(config, ThreadId::new(), SessionSource::Exec)
+        .resume_agent(config, ThreadId::new(), SessionSource::Exec)
         .await
         .expect_err("resume_agent should fail without a manager");
     assert_eq!(
@@ -4224,10 +4239,24 @@ async fn spawn_agent_releases_slot_after_shutdown() {
         )
         .await
         .expect("spawn_agent should succeed after shutdown");
+
+    // Close the writer before the runtime reports shutdown.
+    manager
+        .get_thread(second_agent_id)
+        .await
+        .expect("agent thread should be loaded")
+        .session
+        .live_thread()
+        .expect("agent should have a rollout writer")
+        .shutdown()
+        .await
+        .expect("close agent rollout writer");
     let _ = control
         .shutdown_live_agent(second_agent_id)
         .await
-        .expect("shutdown agent");
+        .expect("finish agent cleanup after shutdown");
+    let registry = &control.runtime.registry;
+    assert!(registry.reserve_spawn_slot(Some(max_threads)).is_ok());
 }
 
 #[tokio::test]
@@ -5415,7 +5444,7 @@ async fn list_agent_subtree_thread_ids_finds_live_descendants_of_unloaded_root()
 }
 
 #[tokio::test]
-async fn shutdown_agent_tree_closes_live_descendants() {
+async fn shutdown_owned_descendants_releases_unloaded_slots() -> anyhow::Result<()> {
     let harness = AgentControlHarness::new().await;
     let (parent_thread_id, _parent_thread) = harness.start_thread().await;
 
@@ -5467,11 +5496,16 @@ async fn shutdown_agent_tree_closes_live_descendants() {
     wait_for_live_thread_spawn_children(&harness.control, child_thread_id, &[grandchild_thread_id])
         .await;
 
-    let _ = harness
-        .control
-        .shutdown_agent_tree(parent_thread_id)
-        .await
-        .expect("tree shutdown should succeed");
+    let control = &harness.control;
+    let descendants = control
+        .runtime
+        .live_thread_spawn_descendants(parent_thread_id)
+        .await?;
+    grandchild_thread.shutdown_and_wait().await?;
+    harness.manager.remove_thread(&grandchild_thread_id).await;
+
+    control.shutdown_live_agent(parent_thread_id).await?;
+    control.shutdown_descendants(descendants).await?;
 
     assert_eq!(
         harness.control.get_status(parent_thread_id).await,
@@ -5481,10 +5515,8 @@ async fn shutdown_agent_tree_closes_live_descendants() {
         harness.control.get_status(child_thread_id).await,
         AgentStatus::NotFound
     );
-    assert_eq!(
-        harness.control.get_status(grandchild_thread_id).await,
-        AgentStatus::NotFound
-    );
+    let registry = &control.runtime.registry;
+    assert!(registry.reserve_spawn_slot(/*max_threads*/ Some(1)).is_ok());
 
     let shutdown_ids = harness
         .manager
@@ -5492,11 +5524,12 @@ async fn shutdown_agent_tree_closes_live_descendants() {
         .into_iter()
         .filter_map(|(thread_id, op)| matches!(op, Op::Shutdown).then_some(thread_id))
         .collect::<Vec<_>>();
-    let mut expected_shutdown_ids = vec![parent_thread_id, child_thread_id, grandchild_thread_id];
+    let mut expected_shutdown_ids = vec![parent_thread_id, child_thread_id];
     expected_shutdown_ids.sort_by_key(std::string::ToString::to_string);
     let mut shutdown_ids = shutdown_ids;
     shutdown_ids.sort_by_key(std::string::ToString::to_string);
     assert_eq!(shutdown_ids, expected_shutdown_ids);
+    Ok(())
 }
 
 #[tokio::test]
@@ -5592,9 +5625,10 @@ async fn shutdown_agent_tree_closes_descendants_when_started_at_child() {
 
 #[tokio::test]
 async fn resume_agent_from_rollout_does_not_reopen_closed_descendants() {
-    let harness = AgentControlHarness::new().await;
+    let mut harness = AgentControlHarness::new().await;
     let (parent_thread_id, parent_thread) = harness.start_thread().await;
 
+    harness.control = harness.control.runtime.control(parent_thread_id.into());
     let child_thread_id = harness
         .control
         .spawn_agent(
@@ -5784,9 +5818,10 @@ async fn resume_closed_child_reopens_open_descendants() {
 
 #[tokio::test]
 async fn resume_agent_from_rollout_reopens_open_descendants_after_manager_shutdown() {
-    let harness = AgentControlHarness::new().await;
+    let mut harness = AgentControlHarness::new().await;
     let (parent_thread_id, parent_thread) = harness.start_thread().await;
 
+    harness.control = harness.control.runtime.control(parent_thread_id.into());
     let child_thread_id = harness
         .control
         .spawn_agent(
@@ -5836,6 +5871,20 @@ async fn resume_agent_from_rollout_reopens_open_descendants_after_manager_shutdo
     wait_for_live_thread_spawn_children(&harness.control, child_thread_id, &[grandchild_thread_id])
         .await;
 
+    let (foreign_thread_id, foreign_thread) = harness.start_thread().await;
+    persist_thread_for_tree_resume(&foreign_thread, "foreign thread persisted").await;
+    harness
+        .state_db
+        .as_ref()
+        .expect("agent graph store")
+        .upsert_thread_spawn_edge(
+            child_thread_id,
+            foreign_thread_id,
+            codex_state::DirectionalThreadSpawnEdgeStatus::Open,
+        )
+        .await
+        .expect("persist cross-session edge");
+
     let report = harness
         .manager
         .shutdown_all_threads_bounded(Duration::from_secs(5))
@@ -5866,6 +5915,22 @@ async fn resume_agent_from_rollout_reopens_open_descendants_after_manager_shutdo
         AgentStatus::NotFound
     );
 
+    assert_thread_not_loaded(&harness.manager, foreign_thread_id).await;
+    let error = harness
+        .control
+        .resume_agent(
+            harness.config.clone(),
+            foreign_thread_id,
+            child_thread.session_source().clone(),
+        )
+        .await
+        .expect_err("cold resume must check the rollout's owner");
+    assert!(matches!(
+        error.details(),
+        CodexErrorDetails::ThreadNotFound(id) if *id == foreign_thread_id
+    ));
+    assert_thread_not_loaded(&harness.manager, foreign_thread_id).await;
+
     let _ = harness
         .control
         .shutdown_agent_tree(parent_thread_id)
@@ -5875,9 +5940,10 @@ async fn resume_agent_from_rollout_reopens_open_descendants_after_manager_shutdo
 
 #[tokio::test]
 async fn resume_agent_from_rollout_uses_edge_data_when_descendant_metadata_source_is_stale() {
-    let harness = AgentControlHarness::new().await;
+    let mut harness = AgentControlHarness::new().await;
     let (parent_thread_id, parent_thread) = harness.start_thread().await;
 
+    harness.control = harness.control.runtime.control(parent_thread_id.into());
     let child_thread_id = harness
         .control
         .spawn_agent(
@@ -6006,9 +6072,10 @@ async fn resume_agent_from_rollout_uses_edge_data_when_descendant_metadata_sourc
 
 #[tokio::test]
 async fn resume_agent_from_rollout_skips_descendants_when_parent_resume_fails() {
-    let harness = AgentControlHarness::new().await;
+    let mut harness = AgentControlHarness::new().await;
     let (parent_thread_id, parent_thread) = harness.start_thread().await;
 
+    harness.control = harness.control.runtime.control(parent_thread_id.into());
     let child_thread_id = harness
         .control
         .spawn_agent(
