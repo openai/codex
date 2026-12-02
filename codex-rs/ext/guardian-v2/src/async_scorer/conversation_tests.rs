@@ -104,7 +104,14 @@ async fn configured_reset_limit_rebuilds_history_without_rejecting_fresh_evidenc
 
     skip_if_no_network!(Ok(()));
     let elastic = budgeting == ContextBudgeting::Elastic;
-    for (limit, reused) in [(1, false), (100_000, true)] {
+    let large_entry = "evidence ".repeat(/*n*/ 6_000);
+    for (limit, tokens, entry, reused) in [
+        (1, 0, None, false),
+        (1, 101_000, None, true),
+        (100_000, 0, None, true),
+        (100_000, 101_000, None, true),
+        (100_000, 101_000, Some(large_entry), !elastic),
+    ] {
         let server = responses::start_mock_server().await;
         let fixture = GuardianFailureFixture::with_config(&format!(
             "[features]\nguardianv2_decisions_comparison = true\n[features.guardianv2]\nasync_classifier_mode = 'conversation'\nasync_classifier_conversation_token_limit = {limit}\nasync_elastic_budgeting = {elastic}\n{}",
@@ -126,7 +133,7 @@ async fn configured_reset_limit_rebuilds_history_without_rejecting_fresh_evidenc
         let backend = ConversationBackend::for_turn(store, store).unwrap();
         let events = responses::sse(vec![
             ev_assistant_message("score", "low"),
-            ev_completed("score"),
+            responses::ev_completed_with_tokens("score", tokens),
         ]);
         let mock = responses::mount_sse_sequence(&server, vec![events; 2]).await;
         let (finish_decisions, decisions_gate) = tokio::sync::oneshot::channel();
@@ -144,6 +151,15 @@ async fn configured_reset_limit_rebuilds_history_without_rejecting_fresh_evidenc
             format!("{}/v1/responses", decisions_server.uri()),
             /*auth_context*/ None,
         )?);
+        if let Some(entry) = entry {
+            // The fresh review truncates this entry. The next delta starts past it.
+            let mut event = ev_assistant_message("large", &entry);
+            fixture
+                .test
+                .codex
+                .inject_response_items(vec![serde_json::from_value(event["item"].take())?])
+                .await?;
+        }
         let (mut request, score) = pending_request(&fixture, "parent").await?;
         request.metrics = Some(metrics.clone());
         let reservation = backend.reserve(|| 0).1.unwrap();
@@ -253,7 +269,7 @@ async fn configured_reset_limit_rebuilds_history_without_rejecting_fresh_evidenc
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn soft_reset_uses_only_the_latest_completed_prefix_usage() -> Result<()> {
+async fn soft_reset_uses_latest_usage_but_bounds_growth_from_the_fresh_request() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let fixture = GuardianFailureFixture::new().await?;
     let store = fixture.test.codex.thread_extension_data();
@@ -275,25 +291,44 @@ async fn soft_reset_uses_only_the_latest_completed_prefix_usage() -> Result<()> 
         /*revision*/ 0,
         /*metrics*/ None,
     );
-    // The image reserves 10k. A 2k report allows reuse under 8k. The next
-    // report fills even a 100k limit before adding the new evidence. Without
-    // usable usage on that fresh request, fall back to the image reservation.
+    // A 2k report beats the 10k image reservation. Crossing the limit on a
+    // continuation still resets. Only the fresh 150k request gets room to grow,
+    // and the next two completions must not move its 170k ceiling.
+    // Request, soft limit, reported total after completion, expected prior scores.
     let checks = [
-        ("seed", 8_000, 2_000),
-        ("continued", 8_000, 100_000),
-        ("rebuilt", 100_000, 0),
-        ("fallback", 8_000, 0),
+        ("seed", 8_000, 2_000, &[] as &[&str]),
+        ("continued", 8_000, 100_000, &["seed"]),
+        ("oversized", 100_000, 150_000, &[]),
+        ("first_delta", 100_000, 160_000, &["oversized"]),
+        (
+            "second_delta",
+            100_000,
+            169_999,
+            &["oversized", "first_delta"],
+        ),
+        // The rebuild sets a new ceiling of 130k.
+        ("rebuilt", 100_000, 110_000, &[]),
+        ("new_delta", 100_000, 130_000, &["rebuilt"]),
+        ("rebuilt_again", 100_000, 120_000, &[]),
+        // An extension needs a usage report on every continuation.
+        ("missing", 100_000, 0, &["rebuilt_again"]),
+        ("at_hard_limit", 100_000, 200_000, &[]),
+        // The reported prefix now fills the hard budget.
+        ("no_room", 100_000, 0, &[]),
+        // Missing usage falls back to the image reservation.
+        ("fallback", 8_000, 0, &[]),
     ];
-    let events = checks.map(|(id, _, tokens)| {
+    let events = checks.map(|(id, _, tokens, _)| {
         responses::sse(vec![
             ev_assistant_message(id, "low"),
             responses::ev_completed_with_tokens(id, tokens),
         ])
     });
     let mock = responses::mount_sse_sequence(&server, Vec::from(events)).await;
-    for (id, limit, _) in checks {
+    for (id, limit, _, _) in checks {
         let (mut request, score) = pending_request(&fixture, id).await?;
         request.reset_token_limit = limit;
+        request.max_input_tokens = 200_000;
         let (index, reservation) =
             backend.reserve(|| observe_unscored_call(&backend.progress, store));
         request.pending_score.progress = Arc::clone(&backend.progress);
@@ -314,10 +349,62 @@ async fn soft_reset_uses_only_the_latest_completed_prefix_usage() -> Result<()> 
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    assert_eq!(
-        retained_scores,
-        [vec![], vec![json!("seed")], vec![], vec![]]
+    assert_eq!(retained_scores, checks.map(|(_, _, _, expected)| expected));
+    fixture.test.codex.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[test_case::test_case(101_000, ["C", "D", "E", "F"]; "rebuild above the soft limit")]
+#[test_case::test_case(2_000, ["A", "D", "E", "F"]; "ordinary reuse below the soft limit")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fixed_window_eviction_limits_growth(tokens: i64, expected: [&str; 4]) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let fixture = GuardianFailureFixture::with_config(
+        "[features.guardianv2.transcript]\nmax_recent_non_user_entries = 4\n",
+    )
+    .await?;
+    let store = fixture.test.codex.thread_extension_data();
+    let server = responses::start_mock_server().await;
+    let backend = ConversationBackend::new(
+        Arc::new(LunaSampler::new(sampler_config(server.uri()))),
+        /*revision*/ 0,
+        /*metrics*/ None,
     );
+    let events = ["seed", "next"].map(|id| {
+        responses::sse(vec![
+            ev_assistant_message(id, "low"),
+            responses::ev_completed_with_tokens(id, tokens),
+        ])
+    });
+    let mock = responses::mount_sse_sequence(&server, Vec::from(events)).await;
+    // The full window evicts A and B together. The delta starts at B and evicts B and C.
+    for (id, entries) in [("seed", "A"), ("next", "BCDEF")] {
+        let items = entries
+            .chars()
+            .map(|label| {
+                let mut call = responses::ev_function_call(
+                    &label.to_string(),
+                    "read_file",
+                    &format!("evidence-{label}"),
+                );
+                serde_json::from_value(call["item"].take())
+            })
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        fixture.test.codex.inject_response_items(items).await?;
+        let (mut request, score) = pending_request(&fixture, id).await?;
+        let (index, reservation) =
+            backend.reserve(|| observe_unscored_call(&backend.progress, store));
+        request.pending_score.progress = Arc::clone(&backend.progress);
+        request.pending_score.index = index;
+        reservation?.prepare(request).await.unwrap().run().await;
+        assert_eq!(score.await??, "low");
+    }
+    let texts = mock.requests()[1].message_input_texts("user");
+    let evidence = texts
+        .iter()
+        .filter_map(|text| text.split_once("evidence-").map(|(_, label)| label.trim()))
+        .collect::<Vec<_>>();
+    assert_eq!(evidence, expected);
     fixture.test.codex.shutdown_and_wait().await?;
     Ok(())
 }

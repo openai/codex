@@ -5,7 +5,8 @@
 //! Permits bound preparation and sampling through full response completion.
 //! Policy caches isolate history and generations while sharing admission and action progress.
 //! Thread stop retires every retained policy backend.
-//! Oversized retained requests rebuild from fresh evidence before the model's hard limit.
+//! A large fresh request can grow within a fixed allowance before the next soft reset.
+//! Every request still passes hard admission before reuse.
 //! Preparation exposes the complete input without starting model execution.
 //! Each request owns its fork; failed or cancelled requests leave committed history intact.
 //! Host-only instruction delivery metadata is committed with its completed input messages.
@@ -57,6 +58,8 @@ pub(super) struct ConversationBackend {
 struct CompletedConversation {
     index: usize,
     key: ReuseKey,
+    /// Reported usage of the first request, if eligible for growth.
+    fresh_tokens: Option<usize>,
     state: ConversationState<RetainedHistory>,
 }
 
@@ -88,6 +91,8 @@ pub(super) struct PreparedConversation {
     pub(super) request: PreparedRequest,
     sampling: LunaSamplingRequest,
     key: ReuseKey,
+    fresh_tokens: Option<usize>,
+    elastic_truncation: bool,
     state: ConversationState<RetainedHistory>,
     thread: Arc<CodexThread>,
     ready: oneshot::Sender<Result<SampledScore, LunaSamplerError>>,
@@ -282,9 +287,11 @@ impl Reservation {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let mut state = previous
+        let previous = previous
             // Delayed preparation must never import a later action's evidence.
-            .filter(|previous| previous.index < self.index && previous.key == key)
+            .filter(|previous| previous.index < self.index && previous.key == key);
+        let fresh_tokens = previous.as_ref().and_then(|previous| previous.fresh_tokens);
+        let mut state = previous
             .and_then(|previous| previous.state.snapshot().cloned())
             .map(ConversationState::from)
             .unwrap_or_default();
@@ -295,13 +302,12 @@ impl Reservation {
             .sampling
             .prepare_retained(&request.evidence, &mut state, request.max_input_tokens)
             .filter(|review_request| {
-                // Hard admission and metrics keep the conservative full-request estimate.
-                let estimated_prefix = review_request.existing_context_tokens;
-                let new_tokens = review_request.input_tokens.saturating_sub(estimated_prefix);
-                let reset_tokens = reported_prefix
-                    .unwrap_or(estimated_prefix)
-                    .saturating_add(new_tokens);
-                estimated_prefix == 0 || reset_tokens <= request.reset_token_limit
+                review_request.fits_reset_limit(
+                    &request.evidence,
+                    request.reset_token_limit,
+                    reported_prefix,
+                    fresh_tokens,
+                )
             })
             .or_else(|| {
                 if !had_history {
@@ -327,12 +333,15 @@ impl Reservation {
             review_request.existing_context_tokens,
             review_request.input_tokens,
         );
+        let elastic_truncation = review_request.has_elastic_truncation(&request.evidence);
         drop(request.evidence);
         Some(PreparedConversation {
             reservation: self,
             request: review_request,
             sampling: request.sampling,
             key,
+            fresh_tokens,
+            elastic_truncation,
             state,
             thread: request.thread,
             ready: request.ready,
@@ -401,6 +410,12 @@ impl PreparedConversation {
             let mut truncations = super::truncation::ClassificationTruncations::default();
             truncations.extend(pending_truncations);
             truncations.emit(self.metrics.as_deref());
+            let fresh_tokens = if self.state.completed_review_count() == 0 {
+                // The cursor advances past omitted entries. A rebuild might recover them.
+                history.reported_tokens.filter(|_| !self.elastic_truncation)
+            } else {
+                self.fresh_tokens
+            };
             self.state.complete_review(cursor);
             self.state.commit_snapshot(history);
             let mut latest = self
@@ -415,6 +430,7 @@ impl PreparedConversation {
                 *latest = Some(Arc::new(CompletedConversation {
                     index: self.reservation.index,
                     key: self.key,
+                    fresh_tokens,
                     state: self.state,
                 }));
             }

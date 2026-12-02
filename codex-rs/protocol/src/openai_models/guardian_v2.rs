@@ -22,7 +22,8 @@ pub struct GuardianV2ModelConfig {
     /// Deprecated and ignored; asynchronous classification always uses conversations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub async_classifier_mode: Option<AsyncClassifierMode>,
-    /// Reset retained async history when the next request exceeds this token estimate.
+    /// Soft reset limit for retained async history. If a fresh review reaches this limit,
+    /// projected input may grow up to 20,000 tokens beyond that review's reported usage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub async_classifier_conversation_token_limit: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

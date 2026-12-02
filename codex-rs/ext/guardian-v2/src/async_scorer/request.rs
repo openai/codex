@@ -21,6 +21,8 @@ use super::sampler::LunaSamplingRequest;
 use super::sampler::RetainedHistory;
 use super::transcript::CollectedTranscript;
 
+const OVERSIZED_FRESH_GROWTH_TOKENS: usize = 20_000;
+
 impl LunaSamplingRequest {
     /// Takes committed history only after admission; rejection leaves the checkpoint intact.
     pub(super) fn prepare_retained(
@@ -127,4 +129,48 @@ pub(super) struct PreparedRequest {
     pub(super) existing_context_tokens: usize,
     pub(super) input_tokens: usize,
     pub(super) max_input_tokens: usize,
+}
+
+impl PreparedRequest {
+    pub(super) fn has_elastic_truncation(&self, evidence: &CollectedTranscript) -> bool {
+        evidence.elastic.is_some() && !self.truncations.is_empty()
+    }
+
+    /// Hard admission has already checked the conservative full-request estimate.
+    pub(super) fn fits_reset_limit(
+        &self,
+        evidence: &CollectedTranscript,
+        limit: usize,
+        reported_prefix: Option<usize>,
+        fresh_tokens: Option<usize>,
+    ) -> bool {
+        if self.existing_context_tokens == 0 {
+            return true;
+        }
+        let new_tokens = self
+            .input_tokens
+            .saturating_sub(self.existing_context_tokens);
+        let Some(fresh) = fresh_tokens.filter(|&tokens| tokens >= limit) else {
+            return reported_prefix
+                .unwrap_or(self.existing_context_tokens)
+                .saturating_add(new_tokens)
+                <= limit;
+        };
+
+        // Rebuilding can replay the same oversized prompt on every check. Anchor the
+        // allowance to the first completion so continuing never moves the ceiling.
+        let Some(prefix) = reported_prefix else {
+            return false;
+        };
+        // Fixed windows evict in batches. Replaying the full transcript can recover
+        // entries the delta dropped before the cursor advances past them.
+        let projected = prefix.saturating_add(new_tokens);
+        projected <= fresh.saturating_add(OVERSIZED_FRESH_GROWTH_TOKENS)
+            && projected <= self.max_input_tokens.saturating_sub(INPUT_TOKEN_MARGIN)
+            && !self.has_elastic_truncation(evidence)
+            && !self
+                .truncations
+                .iter()
+                .any(TruncationObservation::is_omitted_transcript_entry)
+    }
 }

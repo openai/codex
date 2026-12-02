@@ -205,8 +205,10 @@ pub struct GuardianV2ConfigToml {
     /// Deprecated and ignored; asynchronous classification always uses conversations.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub async_classifier_mode: Option<codex_protocol::openai_models::AsyncClassifierMode>,
-    /// Reset retained async history when the next request exceeds this token estimate.
-    /// Defaults to 100,000. Fresh requests remain subject to the model's input limit.
+    /// Soft reset limit for retained async history. Defaults to 100,000 tokens.
+    /// If a fresh review reaches this limit, projected input may grow up to 20,000
+    /// tokens beyond that review's reported usage. Even a limit of 1 can allow reuse.
+    /// The model's input limit still applies.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub async_classifier_conversation_token_limit: Option<usize>,

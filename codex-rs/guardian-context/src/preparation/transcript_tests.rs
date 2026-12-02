@@ -130,9 +130,10 @@ fn profiles_preserve_distinct_retention_and_original_numbering() {
                 observation.component,
                 observation.original_bytes,
                 observation.retained_bytes,
+                observation.is_omitted_transcript_entry(),
             ))
             .collect::<Vec<_>>(),
-        vec![("transcript_message", "working".len(), 0)],
+        vec![("transcript_message", "working".len(), 0, true)],
     );
 }
 

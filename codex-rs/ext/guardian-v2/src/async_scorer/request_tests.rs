@@ -337,6 +337,12 @@ fn elastic_fits_ids_without_resetting_committed_history() {
     let bounded = config
         .prepare_retained(&evidence, &mut state, maximum + INPUT_TOKEN_MARGIN)
         .expect("allocate evidence with room for IDs");
+    // Both candidates fit hard admission. Only the one that kept the image can
+    // extend a conversation that started at the soft limit.
+    let limit = first.input_tokens;
+    let reported = Some(limit);
+    assert!(full.fits_reset_limit(&evidence, limit, reported, reported));
+    assert!(!bounded.fits_reset_limit(&evidence, limit, reported, reported));
     assert_eq!(&bounded.input[..first.input.len()], first.input);
     assert!(bounded.input_tokens <= maximum);
     assert!(bounded.input.iter().all(|item| item.id().is_some()));
