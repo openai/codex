@@ -445,6 +445,8 @@ mod slash_argument;
 mod slash_input;
 mod sparkle;
 mod status_surface;
+#[cfg(test)]
+mod test_support;
 mod vim_register;
 mod vim_search;
 mod warning_notice;
@@ -767,23 +769,6 @@ impl ChatComposer {
             self.draft.is_bash_mode,
             self.builtin_command_flags(),
             &self.service_tier_commands,
-        )
-    }
-
-    pub fn new(
-        has_input_focus: bool,
-        app_event_tx: AppEventSender,
-        enhanced_keys_supported: bool,
-        placeholder_text: String,
-        disable_paste_burst: bool,
-    ) -> Self {
-        Self::new_with_config(
-            has_input_focus,
-            app_event_tx,
-            enhanced_keys_supported,
-            placeholder_text,
-            disable_paste_burst,
-            ChatComposerConfig::default(),
         )
     }
 
@@ -5165,6 +5150,7 @@ mod skill_completion_tests;
 
 #[cfg(test)]
 mod tests {
+    pub(super) use super::test_support::new_test_composer;
     use super::*;
     use crate::test_support::PathBufExt;
     use crate::test_support::test_path_buf;
@@ -5182,23 +5168,7 @@ mod tests {
     use crate::bottom_pane::chat_composer::LARGE_PASTE_CHAR_THRESHOLD;
     use crate::bottom_pane::textarea::TextArea;
     use codex_protocol::models::local_image_label_text;
-    use tokio::sync::mpsc::UnboundedReceiver;
     use tokio::sync::mpsc::unbounded_channel;
-
-    pub(super) fn new_test_composer() -> (ChatComposer, UnboundedReceiver<AppEvent>) {
-        let (tx, rx) = unbounded_channel::<AppEvent>();
-        let sender = AppEventSender::new(tx);
-        (
-            ChatComposer::new(
-                /*has_input_focus*/ true,
-                sender,
-                /*enhanced_keys_supported*/ false,
-                "Ask Codex to do anything".to_string(),
-                /*disable_paste_burst*/ false,
-            ),
-            rx,
-        )
-    }
 
     #[test]
     fn parent_owned_thread_placeholder_snapshot() {

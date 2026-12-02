@@ -12,6 +12,27 @@ pub(super) fn try_parse_from(
 ) -> Result<MultitoolCli, clap::Error> {
     let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
     let mut command = MultitoolCli::command();
+    // A retired command can otherwise become a prompt, even in `cloud exec work`.
+    // Let clap distinguish root prompts from option values and subcommand arguments.
+    for (index, arg) in args
+        .iter()
+        .enumerate()
+        .skip(1)
+        .take_while(|(_, arg)| *arg != "--")
+    {
+        if let Some(name @ ("cloud" | "cloud-tasks" | "apply" | "a")) = arg.to_str()
+            && let Ok(prefix) = command.clone().try_get_matches_from(&args[..=index])
+            && prefix.subcommand().is_none()
+            && prefix
+                .get_one::<String>("prompt")
+                .is_some_and(|prompt| prompt == name)
+        {
+            return Err(command.error(
+                clap::error::ErrorKind::InvalidSubcommand,
+                format!("unrecognized subcommand '{name}'"),
+            ));
+        }
+    }
     let mut matches = command.try_get_matches_from_mut(&args)?;
     crate::queue_cmd::validate_options(&command, &matches)?;
     let mut cli = MultitoolCli::from_arg_matches_mut(&mut matches)

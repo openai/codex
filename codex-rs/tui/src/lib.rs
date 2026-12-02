@@ -206,7 +206,6 @@ mod open_in_codex;
 mod oss_selection;
 mod pager_overlay;
 mod projectless;
-pub(crate) mod public_widgets;
 mod render;
 mod resume_permissions;
 mod resume_picker;
@@ -305,8 +304,6 @@ pub use cli::Cli;
 pub use cli::ResumeApprovalPreset;
 use codex_arg0::Arg0DispatchPaths;
 pub use markdown_render::render_markdown_text;
-pub use public_widgets::composer_input::ComposerAction;
-pub use public_widgets::composer_input::ComposerInput;
 // (tests access modules directly within the crate)
 
 const TUI_LOG_FILE_NAME: &str = "codex-tui.log";

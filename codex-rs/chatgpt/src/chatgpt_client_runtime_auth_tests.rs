@@ -2,7 +2,9 @@
 
 use super::*;
 use base64::Engine;
+use codex_features::Feature;
 use codex_features::RuntimeAuthMode;
+use codex_login::AuthManager;
 use codex_runtime_agent_instance::AgentHostAuthorization;
 use codex_runtime_agent_instance::RuntimeAuthManager;
 use codex_runtime_agent_instance::RuntimeRegistrationMetadata;
@@ -178,45 +180,6 @@ fn actor_token() -> String {
 }
 
 #[tokio::test]
-async fn standalone_apply_keeps_custom_backend_auth_when_runtime_feature_is_enabled() {
-    let server = MockServer::start().await;
-    let token = actor_token();
-    Mock::given(path("/task"))
-        .and(wiremock::matchers::header(
-            "authorization",
-            format!("Bearer {token}"),
-        ))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let home = tempfile::TempDir::new().unwrap();
-    codex_login::auth::login_with_chatgpt_auth_tokens(
-        home.path(),
-        &token,
-        "workspace-a",
-        /*chatgpt_plan_type*/ None,
-    )
-    .unwrap();
-    let mut config = codex_core::config::ConfigBuilder::default()
-        .codex_home(home.path().to_path_buf())
-        .build()
-        .await
-        .unwrap();
-    config.chatgpt_base_url = server.uri();
-    config
-        .features
-        .enable(Feature::RuntimeAgentInstances)
-        .unwrap();
-    let response: serde_json::Value = chatgpt_get_request(&config, "task".into()).await.unwrap();
-    assert_eq!(response, json!({"ok": true}));
-    let requests = server.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 1);
-    assert!(!requests[0].headers.contains_key("x-openai-agent-assertion"));
-    server.verify().await;
-}
-
-#[tokio::test]
 async fn connector_requests_reject_unsupported_openai_destinations() {
     for mode in [RuntimeAuthMode::DualHeader, RuntimeAuthMode::AssertionOnly] {
         for base_url in [
@@ -293,29 +256,4 @@ async fn connector_requests_reject_unsupported_openai_destinations() {
             }
         }
     }
-}
-
-#[tokio::test]
-async fn standalone_apply_rejects_unsupported_openai_destination() {
-    let home = tempfile::TempDir::new().unwrap();
-    let mut config = codex_core::config::ConfigBuilder::default()
-        .codex_home(home.path().to_path_buf())
-        .build()
-        .await
-        .unwrap();
-    config.chatgpt_base_url = "https://future.openai.com/backend-api".into();
-    config
-        .features
-        .enable(Feature::RuntimeAgentInstances)
-        .unwrap();
-
-    let error = chatgpt_get_request::<serde_json::Value>(&config, "task".into())
-        .await
-        .unwrap_err();
-    assert!(matches!(
-        error
-            .downcast_ref::<codex_protocol::error::CodexErr>()
-            .map(codex_protocol::error::CodexErr::details),
-        Some(codex_protocol::error::CodexErrorDetails::UnsupportedOperation(_))
-    ));
 }

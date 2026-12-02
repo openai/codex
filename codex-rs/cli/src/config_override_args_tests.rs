@@ -6,6 +6,26 @@ use crate::mcp_cmd::McpSubcommand;
 use pretty_assertions::assert_eq;
 
 #[test]
+fn retired_command_names_require_an_explicit_root_prompt() {
+    for name in ["cloud", "cloud-tasks", "apply", "a"] {
+        for args in [
+            vec!["codex", name],
+            vec!["codex", name, "--help"],
+            vec!["codex", name, "exec", "work"],
+            vec!["codex", "--remote", "cloud", name, "exec", "--help"],
+        ] {
+            assert_eq!(
+                try_parse_from(args).unwrap_err().kind(),
+                clap::error::ErrorKind::InvalidSubcommand,
+            );
+        }
+        let cli =
+            try_parse_from(["codex", "--remote", "cloud", "--", name]).expect("explicit prompt");
+        assert_eq!(cli.interactive.prompt.as_deref(), Some(name));
+    }
+}
+
+#[test]
 fn preserves_scoped_overrides_and_forwarded_arguments() {
     let mut cli = try_parse_from([
         "codex",

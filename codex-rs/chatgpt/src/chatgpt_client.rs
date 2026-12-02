@@ -1,9 +1,7 @@
 use codex_core::config::Config;
-use codex_features::Feature;
 use codex_features::RuntimeAuthMode;
 use codex_http_client::HttpClient;
 use codex_http_client::HttpClientFactory;
-use codex_login::AuthManager;
 use codex_login::CodexAuth;
 use codex_login::default_client::RESIDENCY_HEADER_NAME;
 use codex_login::default_client::create_client_with_chatgpt_cookies;
@@ -52,56 +50,6 @@ fn chatgpt_client(factory: HttpClientFactory) -> HttpClient {
         client: client.clone(),
     });
     client
-}
-
-/// Make a GET request to the ChatGPT backend API.
-pub(crate) async fn chatgpt_get_request<T: DeserializeOwned>(
-    config: &Config,
-    path: String,
-) -> anyhow::Result<T> {
-    let mut config = config.clone();
-    let (auth, runtime) = standalone_auth(&mut config).await?;
-    chatgpt_get_request_with_timeout(
-        &config,
-        &auth,
-        runtime.as_ref(),
-        path,
-        /*timeout*/ None,
-    )
-    .await
-}
-
-pub(crate) async fn standalone_auth(
-    config: &mut Config,
-) -> anyhow::Result<(
-    CodexAuth,
-    Option<(Arc<RuntimeAuthManager>, RuntimeAuthMode)>,
-)> {
-    // Standalone commands create one owner. Freeze the caller's account policy before loading
-    // credentials; this temporary manager does not own later account changes.
-    config.application_network_policy = config
-        .application_network_policy
-        .clone()
-        .for_current_account();
-    if config.features.enabled(Feature::RuntimeAgentInstances) {
-        codex_model_provider::validate_runtime_destination(Some(&config.chatgpt_base_url))?;
-    }
-    let auth_manager =
-        AuthManager::shared_from_config(config, /*enable_codex_api_key_env*/ false).await?;
-    let runtime = if config.features.enabled(Feature::RuntimeAgentInstances)
-        && codex_runtime_agent_instance::is_openai_api_url(&config.chatgpt_base_url)
-    {
-        let installation_id = codex_core::resolve_installation_id(&config.codex_home).await?;
-        codex_core::build_runtime_auth_manager(config, auth_manager.clone(), &installation_id)
-            .map(|runtime| (runtime, config.runtime_auth_mode))
-    } else {
-        None
-    };
-    let auth = auth_manager
-        .auth()
-        .await
-        .ok_or_else(|| anyhow::anyhow!("ChatGPT auth not available"))?;
-    Ok((auth, runtime))
 }
 
 pub(crate) async fn chatgpt_get_request_with_timeout<T: DeserializeOwned>(
