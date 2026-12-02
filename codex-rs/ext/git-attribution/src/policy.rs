@@ -10,23 +10,19 @@ use codex_login::AuthManager;
 use codex_runtime_agent_instance::RuntimeAuthManager;
 use tokio::time::timeout;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct GitAttributionPolicy {
     pub(super) auth_generation: u64,
     pub(super) enabled: bool,
+    /// A timed-out fetch supplies a disabled policy until this deadline.
+    pub(super) retry_at: Option<Instant>,
 }
 
-pub(super) struct GitAttributionRetry {
-    pub(super) auth_generation: u64,
-    pub(super) retry_at: Instant,
-}
-
-pub(super) fn retry_deferred(thread_store: &ExtensionData, auth_generation: u64) -> bool {
-    thread_store
-        .get::<GitAttributionRetry>()
-        .is_some_and(|retry| {
-            retry.auth_generation == auth_generation && retry.retry_at > Instant::now()
-        })
+impl GitAttributionPolicy {
+    pub(super) fn is_fresh(&self) -> bool {
+        self.retry_at
+            .is_none_or(|retry_at| retry_at > Instant::now())
+    }
 }
 
 pub(super) fn cached_attribution_policy(
@@ -34,31 +30,29 @@ pub(super) fn cached_attribution_policy(
     turn_store: &ExtensionData,
     auth_generation: u64,
 ) -> Option<GitAttributionPolicy> {
-    thread_store
-        .get::<GitAttributionPolicy>()
-        .filter(|policy| policy.auth_generation == auth_generation)
-        .or_else(|| {
-            turn_store
-                .get::<GitAttributionPolicy>()
-                .filter(|policy| policy.auth_generation == auth_generation)
-        })
-        .map(|policy| policy.as_ref().clone())
+    [thread_store, turn_store].into_iter().find_map(|store| {
+        store
+            .get::<GitAttributionPolicy>()
+            .filter(|policy| policy.auth_generation == auth_generation && policy.is_fresh())
+            .map(|policy| *policy)
+    })
 }
 
 #[cfg(not(test))]
 const POLICY_RESOLUTION_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const POLICY_RESOLUTION_TIMEOUT: Duration = Duration::from_millis(500);
-pub(super) const POLICY_RETRY_DELAY: Duration = Duration::from_secs(30);
+const POLICY_RETRY_DELAY: Duration = Duration::from_secs(30);
 
 pub(super) async fn resolve_attribution_policy(
     auth_manager: &Arc<AuthManager>,
     base_url: &str,
     http_client_factory: &HttpClientFactory,
     runtime_auth: Option<&(Arc<RuntimeAuthManager>, RuntimeAuthMode)>,
-) -> Result<Option<GitAttributionPolicy>, tokio::time::error::Elapsed> {
+) -> Option<GitAttributionPolicy> {
+    let initial_auth_generation = auth_generation(auth_manager);
     timeout(POLICY_RESOLUTION_TIMEOUT, async {
-        let mut recovery_generation = auth_generation(auth_manager);
+        let mut recovery_generation = initial_auth_generation;
         let mut auth_recovery = auth_manager.unauthorized_recovery();
         loop {
             let auth_generation_at_start = auth_generation(auth_manager);
@@ -111,10 +105,18 @@ pub(super) async fn resolve_attribution_policy(
             return enabled.map(|enabled| GitAttributionPolicy {
                 auth_generation: auth_generation_at_start,
                 enabled,
+                retry_at: None,
             });
         }
     })
     .await
+    .unwrap_or_else(|_| {
+        Some(GitAttributionPolicy {
+            auth_generation: initial_auth_generation,
+            enabled: false,
+            retry_at: Some(Instant::now() + POLICY_RETRY_DELAY),
+        })
+    })
 }
 
 pub(super) fn auth_generation(auth_manager: &AuthManager) -> u64 {

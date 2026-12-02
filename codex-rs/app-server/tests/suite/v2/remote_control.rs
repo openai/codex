@@ -506,7 +506,7 @@ async fn stdio_eof_releases_thread_writer_with_pending_remote_control_enable() -
     let mut backend = BlockingRemoteControlBackend::start(codex_home.path()).await?;
     let config_path = codex_home.path().join("config.toml");
     let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&config_path)?)?;
-    // Keep thread initialization from using the enrollment-only backend for unrelated requests.
+    // Keep unrelated plugin requests out of the remote control fixture.
     let features = config["features"]
         .as_table_mut()
         .context("fixture features should be a table")?;
@@ -1494,6 +1494,14 @@ async fn read_http_request(listener: &TcpListener) -> Result<HttpRequest> {
         let request_line = request_line.trim_end().to_string();
         if request_line.starts_with("GET ") && request_line.contains("/v1/models?") {
             respond_with_json(reader.into_inner(), serde_json::json!({ "models": [] })).await?;
+            continue;
+        }
+        if request_line.starts_with("GET /backend-api/wham/settings/user ") {
+            respond_with_json(
+                reader.into_inner(),
+                serde_json::json!({ "commit_attribution_enabled": false }),
+            )
+            .await?;
             continue;
         }
 

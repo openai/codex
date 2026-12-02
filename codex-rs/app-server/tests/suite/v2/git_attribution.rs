@@ -32,6 +32,7 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 use tempfile::TempDir;
 use test_case::test_case;
+use tokio::sync::Notify;
 use tokio::time::Duration;
 use tokio::time::timeout;
 use wiremock::Mock;
@@ -239,13 +240,16 @@ async fn git_attribution_follows_authenticated_workspace_policy() -> Result<()> 
         .mount(&server)
         .await;
     let enabled_settings_requests = Arc::new(AtomicUsize::new(0));
+    let settings_requested = Arc::new(Notify::new());
     Mock::given(method("GET"))
         .and(path("/backend-api/wham/settings/user"))
         .and(header("chatgpt-account-id", "workspace-enabled"))
         .respond_with({
-            let enabled_settings_requests = enabled_settings_requests.clone();
+            let enabled_settings_requests = Arc::clone(&enabled_settings_requests);
+            let settings_requested = Arc::clone(&settings_requested);
             move |_request: &wiremock::Request| {
                 if enabled_settings_requests.fetch_add(1, Ordering::SeqCst) == 0 {
+                    settings_requested.notify_one();
                     ResponseTemplate::new(503)
                 } else {
                     ResponseTemplate::new(200).set_body_json(json!({
@@ -299,6 +303,9 @@ async fn git_attribution_follows_authenticated_workspace_policy() -> Result<()> 
         })
         .await?;
     let ThreadStartResponse { thread, .. } = read_response(&mut app_server, request_id).await?;
+    timeout(DEFAULT_READ_TIMEOUT, settings_requested.notified())
+        .await
+        .context("thread startup should request settings before the first turn")?;
     run_turn(&mut app_server, &thread.id, "First turn").await?;
     run_turn(&mut app_server, &thread.id, "Second turn").await?;
     run_turn(&mut app_server, &thread.id, "Third turn").await?;
