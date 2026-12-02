@@ -2151,6 +2151,10 @@ async fn chatgpt_auth_sends_correct_request() {
     assert_eq!(request_originator, originator().value);
     assert_eq!(request_authorization, "Bearer Access Token");
     assert_eq!(request_chatgpt_account_id, "account_id");
+    assert_eq!(
+        request.header(codex_core::X_CODEX_INSTALLATION_ID_HEADER),
+        None
+    );
     assert_codex_client_metadata(
         &request_body,
         installation_id.as_str(),
