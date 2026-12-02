@@ -83,10 +83,11 @@ async fn slash_diff_opens_one_reader_and_only_the_latest_result_updates_it() -> 
     assert!(refreshing.contains("Refreshing…"));
     assert!(refreshing.contains("+const FEE: u32 = 7;"));
     app.focus_workspace_composer(&mut tui);
-    let updated = patch.replace("= 7", "= 8");
+    let updated =
+        crate::get_git_diff::format_diff(patch, patch.replace("= 7", "= 8").replace("= 5", "= 7"));
     boxed_future!(app.handle_event(&mut tui, &mut server, complete(refresh, &updated))).await?;
     assert_eq!(app.panel_focus(), Some(PaneFocus::Main));
-    let split = side_frame(&mut app, &mut tui, wide)?;
+    let split = side_frame(&mut app, &mut tui, Size { height: 14, ..wide })?;
     assert!(!split.contains("Refreshing…"));
     let sidebar_text = |frame: &str| {
         frame

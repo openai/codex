@@ -32,15 +32,17 @@ Refreshing at 42 columns
 
 Refreshed beside chat
  Diff       ×                 +  ›
+ Staged
  diff --git a/fees.rs b/fees.rs
  @@ -1 +1 @@
  -const FEE: u32 = 5;
+ +const FEE: u32 = 7;
+
+ Unstaged and untracked
+ diff --git a/fees.rs b/fees.rs
+ @@ -1 +1 @@
+ -const FEE: u32 = 7;
  +const FEE: u32 = 8;
-
-
-
-
-
 
  ⌃x s focus sidebar
 
