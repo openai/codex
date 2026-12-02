@@ -160,10 +160,17 @@ pub fn trusted_config_layer_stack(
         let hook_state_table = hook_state
             .as_table_mut()
             .expect("hook state should be a table");
-        hook_state_table.insert(
-            "trusted_hash".to_string(),
-            TomlValue::String(hook.current_hash),
-        );
+        // Match the config writer: plugin approvals pin both the declaration and the bundle.
+        let declaration = if let Some((declaration, content)) = hook.current_hash.split_once('/') {
+            hook_state_table.insert(
+                "trusted_content_hash".to_string(),
+                TomlValue::String(content.to_owned()),
+            );
+            declaration.to_owned()
+        } else {
+            hook.current_hash
+        };
+        hook_state_table.insert("trusted_hash".to_string(), TomlValue::String(declaration));
         state_table.insert(hook.key, hook_state);
     }
 

@@ -567,8 +567,14 @@ apps = true
     Ok(())
 }
 
+#[test_case(None, false; "not installed")]
+#[test_case(Some("plugins~Plugin_11111111111111111111111111111111"), true; "matching installed bundle")]
+#[test_case(Some("plugins~Plugin_22222222222222222222222222222222"), false; "different installed bundle")]
 #[tokio::test]
-async fn plugin_read_returns_share_context_for_shared_remote_plugin() -> Result<()> {
+async fn plugin_read_returns_share_context_for_shared_remote_plugin(
+    installed_bundle_id: Option<&str>,
+    expect_hook: bool,
+) -> Result<()> {
     let codex_home = TempDir::new()?;
     let server = MockServer::start().await;
     write_remote_plugin_catalog_config(
@@ -618,13 +624,34 @@ async fn plugin_read_returns_share_context_for_shared_remote_plugin() -> Result<
     "skills": []
   }
 }"#;
-    let installed_body = r#"{
-  "plugins": [],
-  "pagination": {
-    "limit": 50,
-    "next_page_token": null
-  }
-}"#;
+    let mut installed = Vec::new();
+    if let Some(bundle_id) = installed_bundle_id {
+        let mut plugin: serde_json::Value = serde_json::from_str(detail_body)?;
+        plugin["enabled"] = json!(true);
+        installed.push(plugin);
+        let store = codex_core_plugins::store::PluginStore::new(codex_home.path().to_path_buf());
+        let id = codex_plugin::PluginId::parse("shared-linear@workspace-shared-with-me")?;
+        let root = store.plugin_root(&id, "2.3.4");
+        std::fs::create_dir_all(&root)?;
+        std::fs::write(
+            root.join("plugin.json"),
+            serde_json::to_vec(&json!({
+                "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+                "name": "shared-linear",
+                "extensions": {"com.openai": {"hooks": "./check.json"}},
+            }))?,
+        )?;
+        std::fs::write(
+            root.join("check.json"),
+            r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"echo check"}]}]}}"#,
+        )?;
+        store.write_remote_plugin_id(&id, bundle_id)?;
+    }
+    let installed_body = json!({
+        "plugins": installed,
+        "pagination": {"limit": 50, "next_page_token": null}
+    })
+    .to_string();
 
     Mock::given(method("GET"))
         .and(path(
@@ -666,6 +693,16 @@ async fn plugin_read_returns_share_context_for_shared_remote_plugin() -> Result<
             timeout(DEFAULT_TIMEOUT, mcp.read_response(request_id)).await??;
 
         assert_eq!(response.plugin.marketplace_name, "workspace-shared-with-me");
+        let expected_hooks = if expect_hook {
+            vec![codex_app_server_protocol::PluginHookSummary {
+                key: "shared-linear@workspace-shared-with-me:check.json:pre_tool_use:0:0"
+                    .to_string(),
+                event_name: HookEventName::PreToolUse,
+            }]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(response.plugin.hooks, expected_hooks);
         assert_eq!(
             response.plugin.summary.id,
             "shared-linear@workspace-shared-with-me"

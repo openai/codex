@@ -191,6 +191,8 @@ pub(super) fn parse_agent_plugin_manifest_uri(
             overlay_path,
             overlay_contents,
         )?;
+        // A root manifest must opt in to hooks through its own OpenAI extension.
+        resolved.paths.hooks = None;
     }
     Ok(resolved)
 }

@@ -1,6 +1,7 @@
 //! Covers local capability accumulation and removal hints from the shared bundle sync.
 
 use super::*;
+use crate::manifest::PluginManifestFormat;
 use crate::remote::RemoteInstalledPluginBundleSyncOutcome;
 use crate::remote::RemotePluginChange;
 use crate::remote::RemotePluginServiceConfig;
@@ -29,7 +30,7 @@ async fn agent_plugin_capabilities_do_not_require_runtime_data_directory() {
         &json!({
             "$schema": AGENT_PLUGIN_SCHEMA_URI,
             "name": "example",
-            "extensions": {"com.openai": {"apps": "./connectors.json"}},
+            "extensions": {"com.openai": {"apps": "./connectors.json", "hooks": "./hooks.json"}},
         })
         .to_string(),
     );
@@ -45,7 +46,12 @@ async fn agent_plugin_capabilities_do_not_require_runtime_data_directory() {
         root.join("connectors.json").as_path(),
         &json!({"apps": {"example": {"id": "connector_example"}}}).to_string(),
     );
-    let data_root = store.mcp_data_root(&plugin_id, PluginManifestFormat::AgentPlugin);
+    write_file(
+        root.join("hooks.json").as_path(),
+        r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"echo example"}]}]}}"#,
+    );
+    let data_root =
+        store.plugin_data_root_for_format(&plugin_id, PluginManifestFormat::AgentPlugin);
 
     for block_data_root in [false, true] {
         if block_data_root {
@@ -60,7 +66,7 @@ async fn agent_plugin_capabilities_do_not_require_runtime_data_directory() {
                 has_apps: true,
                 // Agent Plugins declare a conventional skills root even if it is absent.
                 has_skills: true,
-                ..Default::default()
+                has_hooks: true,
             }
         );
         assert_eq!(data_root.as_path().exists(), block_data_root);

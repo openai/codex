@@ -396,12 +396,25 @@ async fn legacy_manifest_can_point_at_root_mcp_json() {
 }
 
 #[tokio::test]
-async fn installed_agent_plugin_uses_isolated_data_root_for_stdio_mcp() {
+async fn installed_agent_plugin_shares_its_isolated_data_root_with_declared_hooks() {
     let temp_dir = TempDir::new().expect("tempdir");
     let plugin_root = temp_dir.path().join("plugins/cache/c/a-b/local");
     write_file(
         &plugin_root.join("plugin.json"),
-        &format!(r#"{{"$schema":"{AGENT_PLUGIN_SCHEMA_URI}","name":"a-b"}}"#),
+        &serde_json::json!({
+            "$schema": AGENT_PLUGIN_SCHEMA_URI,
+            "name": "a-b",
+            "extensions": {"com.openai": {"hooks": "./.codex-plugin/hooks.json"}},
+        })
+        .to_string(),
+    );
+    write_file(
+        &plugin_root.join(".codex-plugin/plugin.json"),
+        r#"{"name":"a-b","hooks":"./hooks/legacy.json"}"#,
+    );
+    write_file(
+        &plugin_root.join(".codex-plugin/hooks.json"),
+        r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"echo check"}]}]}}"#,
     );
     write_file(
         &plugin_root.join("mcp.json"),
@@ -452,9 +465,18 @@ async fn installed_agent_plugin_uses_isolated_data_root_for_stdio_mcp() {
         .expect("absolute Agent Plugin data root")
         .canonicalize()
         .expect("canonical Agent Plugin data root");
-    let server = plugins
-        .first()
-        .and_then(|plugin| plugin.mcp_servers.get("example"))
+    let plugin = plugins.first().expect("loaded Agent plugin");
+    let [hook] = plugin.hook_sources.as_slice() else {
+        panic!("expected exactly one declared hook source");
+    };
+    assert_eq!(hook.source_relative_path, ".codex-plugin/hooks.json");
+    assert_eq!(
+        hook.plugin_data_root.canonicalize().unwrap(),
+        expected_data_root
+    );
+    let server = plugin
+        .mcp_servers
+        .get("example")
         .expect("Agent plugin stdio MCP server");
     let McpServerTransportConfig::Stdio { env, .. } = &server.transport else {
         panic!("expected stdio MCP server");
@@ -923,6 +945,7 @@ fn load_sources(plugin_root: &AbsolutePathBuf) -> (Vec<PluginHookSource>, Vec<St
         &plugin_id(),
         &plugin_data_root,
         &loaded_manifest.manifest.paths,
+        loaded_manifest.format,
     )
 }
 
@@ -948,6 +971,87 @@ fn assert_sources(sources: &[PluginHookSource], expected_relative_paths: &[&str]
             .collect::<Vec<_>>(),
         vec![1; expected_relative_paths.len()]
     );
+}
+
+#[test]
+fn agent_plugin_requires_a_regular_hook_file() {
+    let (_tmp, root) = plugin_root();
+    fs::write(
+        root.join("plugin.json"),
+        serde_json::json!({
+            "$schema": AGENT_PLUGIN_SCHEMA_URI,
+            "name": "demo-plugin",
+            "extensions": {"com.openai": {"hooks": "./hooks"}},
+        })
+        .to_string(),
+    )
+    .expect("write root manifest");
+    write_hook_file(&root, "hooks/hooks.json", "SessionStart", "echo default");
+
+    let (sources, warnings) = load_sources(&root);
+
+    assert_sources(&sources, &[]);
+    assert_eq!(
+        warnings,
+        vec![format!(
+            "expected a regular hooks file inside the plugin root: {}",
+            root.join("hooks").display()
+        )]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_plugin_skips_hook_paths_with_symlinked_components() {
+    let (_tmp, root) = plugin_root();
+    write_hook_file(&root, "hooks/check.json", "PreToolUse", "echo check");
+    std::os::unix::fs::symlink("hooks", root.join("linked-dir")).unwrap();
+    std::os::unix::fs::symlink("hooks/check.json", root.join("linked-file.json")).unwrap();
+    write_file(
+        root.join("plugin.json").as_path(),
+        &serde_json::json!({
+            "$schema": AGENT_PLUGIN_SCHEMA_URI,
+            "name": "demo-plugin",
+            "extensions": {"com.openai": {"hooks": [
+                "./linked-dir/check.json", "./linked-file.json", "./hooks/check.json"
+            ]}},
+        })
+        .to_string(),
+    );
+
+    let (sources, warnings) = load_sources(&root);
+
+    assert_sources(&sources, &["hooks/check.json"]);
+    assert_eq!(warnings.len(), 2);
+    assert!(warnings[0].contains("linked-dir"));
+    assert!(warnings[1].contains("linked-file.json"));
+}
+
+#[tokio::test]
+async fn hooks_only_load_warns_when_agent_plugin_data_directory_cannot_be_created() {
+    let home = TempDir::new().unwrap();
+    let store = PluginStore::new(home.path().to_path_buf());
+    let id = PluginId::parse("example@test").unwrap();
+    let root = store.plugin_root(&id, "local");
+    write_file(
+        root.join("plugin.json").as_path(),
+        &serde_json::json!({
+            "$schema": AGENT_PLUGIN_SCHEMA_URI,
+            "name": "example",
+            "extensions": {"com.openai": {"hooks": "./check.json"}},
+        })
+        .to_string(),
+    );
+    write_hook_file(&root, "check.json", "PreToolUse", "echo check");
+    let data_root = store.agent_plugin_data_root(&id);
+    write_file(data_root.as_path(), "not a directory");
+
+    let config = toml::from_str("enabled = true").unwrap();
+    let plugin = load_plugin(id.as_key(), &config, &store, &PluginLoadScope::HooksOnly).await;
+
+    assert!(plugin.hook_sources.is_empty());
+    assert_eq!(plugin.hook_load_warnings.len(), 1);
+    assert!(plugin.hook_load_warnings[0].contains(&data_root.display().to_string()));
 }
 
 #[test]

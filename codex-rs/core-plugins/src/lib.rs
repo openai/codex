@@ -90,6 +90,7 @@ pub use manager::EffectivePluginsChange;
 pub use manager::InstalledPluginSyncSource;
 pub use manager::PluginDetail;
 pub use manager::PluginDetailsUnavailableReason;
+pub use manager::PluginHookSummary;
 pub use manager::PluginInstallError;
 pub use manager::PluginInstallOutcome;
 pub use manager::PluginInstallRequest;

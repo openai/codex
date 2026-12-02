@@ -7,7 +7,6 @@ use crate::loader::load_plugin_apps_from_manifest;
 use crate::loader::load_plugin_hooks;
 use crate::loader::load_plugin_mcp_servers_from_manifest_with_format;
 use crate::loader::plugin_skill_roots;
-use crate::manifest::PluginManifestFormat;
 use crate::store::PluginStore;
 use codex_hooks::plugin_hook_declarations;
 use codex_plugin::PluginId;
@@ -51,11 +50,14 @@ impl RemotePluginCapabilities {
         self.has_apps |= !load_plugin_apps_from_manifest(root.as_path(), paths)
             .await
             .is_empty();
-        if loaded.format == PluginManifestFormat::Legacy {
-            let (sources, _) =
-                load_plugin_hooks(&root, plugin_id, &store.plugin_data_root(plugin_id), paths);
-            self.has_hooks |= !plugin_hook_declarations(&sources).is_empty();
-        }
+        let (sources, _) = load_plugin_hooks(
+            &root,
+            plugin_id,
+            &store.plugin_data_root_for_format(plugin_id, loaded.format),
+            paths,
+            loaded.format,
+        );
+        self.has_hooks |= !plugin_hook_declarations(&sources).is_empty();
     }
 }
 

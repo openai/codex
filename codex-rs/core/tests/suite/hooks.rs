@@ -9,6 +9,7 @@ use codex_config::McpServerConfig;
 use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core::AgentRuntimeOwnership;
 use codex_core::AgentTurnAdmission;
+use codex_core::ConfigRefreshOutcome;
 use codex_core::ForkSnapshot;
 use codex_core::InheritedSessionId;
 use codex_core::RestrictRootCapabilities;
@@ -39,6 +40,7 @@ use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::HookEventName;
 use codex_protocol::protocol::HookRunStatus;
+use codex_protocol::protocol::HookTrustStatus;
 use codex_protocol::protocol::InternalSessionSource;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::SessionSource;
@@ -58,6 +60,7 @@ use core_test_support::TestTargetOs;
 use core_test_support::fs_wait;
 use core_test_support::hooks::mount_hook_mcp;
 use core_test_support::hooks::trust_discovered_hooks;
+use core_test_support::hooks::trust_hooks;
 pub(super) use core_test_support::hooks::write_updating_pre_tool_use_hook;
 use core_test_support::responses;
 use core_test_support::responses::ev_apply_patch_custom_tool_call;
@@ -4794,6 +4797,91 @@ async fn local_bundled_cleanup_hook_runs_without_saved_trust(
         } else {
             Vec::new()
         }
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_plugin_hook_requires_approval_and_writes_to_isolated_data() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = start_mock_server().await;
+    let mut turns = Vec::new();
+    for id in ["before", "after"] {
+        turns.push(sse(vec![
+            ev_response_created(&format!("call-{id}")),
+            ev_function_call(id, "exec_command", r#"{"cmd":"echo ok"}"#),
+            ev_completed(&format!("call-{id}")),
+        ]));
+        turns.push(sse(vec![
+            ev_response_created(&format!("done-{id}")),
+            ev_assistant_message(&format!("msg-{id}"), "done"),
+            ev_completed(&format!("done-{id}")),
+        ]));
+    }
+    let _responses = mount_sse_sequence(&server, turns).await;
+    let home = Arc::new(TempDir::new()?);
+    let root = home.path().join("plugins/cache/test/sample/local");
+    fs::create_dir_all(root.join(".codex-plugin"))?;
+    fs::write(
+        root.join("plugin.json"),
+        serde_json::to_vec(&json!({
+            "$schema": codex_utils_plugins::AGENT_PLUGIN_SCHEMA_URI,
+            "name": "sample",
+            "extensions": {"com.openai": {"hooks": "./.codex-plugin/hooks.json"}},
+        }))?,
+    )?;
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    fs::write(
+        root.join(".codex-plugin/hooks.json"),
+        serde_json::to_vec(&json!({
+            "hooks": {"PreToolUse": [{"matcher": "^Bash$", "hooks": [{
+                "type": "command",
+                "command": format!(r#"{python} -I -S "${{PLUGIN_ROOT}}/record.py""#),
+            }]}]},
+        }))?,
+    )?;
+    fs::write(
+        root.join("record.py"),
+        r#"import json, os, sys
+from pathlib import Path
+with (Path(os.environ["PLUGIN_DATA"]) / "calls").open("a", encoding="utf-8") as log:
+    print(json.load(sys.stdin)["tool_use_id"], file=log)
+print("{}")
+"#,
+    )?;
+    fs::write(
+        home.path().join("config.toml"),
+        "[features]\nplugins = true\nhooks = true\n[plugins.\"sample@test\"]\nenabled = true\n",
+    )?;
+    let test = test_codex()
+        .with_home(Arc::clone(&home))
+        .build(&server)
+        .await?;
+    let hooks = test.codex.list_hooks().hooks;
+    assert_eq!(hooks.len(), 1);
+    assert_eq!(hooks[0].trust_status, HookTrustStatus::Untrusted);
+    let data_root = fs::read_dir(home.path().join("plugins/data/agent-plugins"))?
+        .next()
+        .context("isolated data directory for hooks-only plugin")??
+        .path();
+    let log = data_root.join("calls");
+    test.submit_turn_with_permission_profile("before approval", PermissionProfile::Disabled)
+        .await?;
+    assert!(!log.exists(), "the unapproved hook must not run");
+
+    let current = test.codex.config().await;
+    let mut approved = (*current).clone();
+    trust_hooks(&mut approved, hooks);
+    assert_eq!(
+        test.codex.refresh_runtime_config(current, approved).await,
+        ConfigRefreshOutcome::Published
+    );
+    test.submit_turn_with_permission_profile("after approval", PermissionProfile::Disabled)
+        .await?;
+    assert_eq!(
+        fs::read_to_string(log)?.lines().collect::<Vec<_>>(),
+        vec!["after"]
     );
     Ok(())
 }

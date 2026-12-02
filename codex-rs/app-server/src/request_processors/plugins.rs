@@ -1226,10 +1226,7 @@ impl PluginRequestProcessor {
                         .plugin
                         .hooks
                         .into_iter()
-                        .map(|hook| codex_app_server_protocol::PluginHookSummary {
-                            key: hook.key,
-                            event_name: hook.event_name.into(),
-                        })
+                        .map(plugin_hook_summary_to_info)
                         .collect(),
                     apps: app_summaries,
                     app_templates: Vec::new(),
@@ -2419,13 +2416,27 @@ fn remote_plugin_share_discoverability_to_info(
     }
 }
 
+fn plugin_hook_summary_to_info(
+    hook: codex_core_plugins::PluginHookSummary,
+) -> codex_app_server_protocol::PluginHookSummary {
+    codex_app_server_protocol::PluginHookSummary {
+        key: hook.key,
+        event_name: hook.event_name.into(),
+    }
+}
+
 fn remote_plugin_detail_to_info(
     detail: RemoteCatalogPluginDetail,
     apps: Vec<AppSummary>,
     plugin_policy: &PluginsConfigToml,
     manager: &codex_core_plugins::PluginsManager,
 ) -> PluginDetail {
-    let summary = installed_remote_plugin_summary_to_info(detail.summary, plugin_policy, manager);
+    let (local_version, hooks) = if detail.summary.installed {
+        manager.local_remote_plugin_details(&detail.summary.id, &detail.summary.remote_plugin_id)
+    } else {
+        (None, Vec::new())
+    };
+    let summary = remote_plugin_summary_to_info(detail.summary, plugin_policy, local_version);
     let app_templates = detail
         .app_templates
         .into_iter()
@@ -2481,7 +2492,7 @@ fn remote_plugin_detail_to_info(
         description: detail.description,
         skills,
         onboarding_skill,
-        hooks: Vec::new(),
+        hooks: hooks.into_iter().map(plugin_hook_summary_to_info).collect(),
         apps,
         app_templates,
         mcp_servers: detail.mcp_servers,
