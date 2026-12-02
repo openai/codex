@@ -37,6 +37,33 @@ use tokio::sync::OwnedMutexGuard;
 use tokio::sync::broadcast::error::TryRecvError;
 use uuid::Uuid;
 
+/// Input and caller options for adding a user message to the queue.
+#[derive(Debug)]
+pub struct EnqueueRequest {
+    thread_id: ThreadId,
+    input: TurnInput,
+    responsesapi_client_metadata: Option<HashMap<String, String>>,
+}
+
+impl EnqueueRequest {
+    pub fn new(thread_id: ThreadId, input: TurnInput) -> Self {
+        Self {
+            thread_id,
+            input,
+            responsesapi_client_metadata: None,
+        }
+    }
+
+    /// Carries Responses client metadata through to the turn started by this message.
+    pub fn with_responses_metadata(
+        mut self,
+        responsesapi_client_metadata: Option<HashMap<String, String>>,
+    ) -> Self {
+        self.responsesapi_client_metadata = responsesapi_client_metadata;
+        self
+    }
+}
+
 /// One user message waiting to start on its thread.
 #[derive(Clone, Debug, PartialEq)]
 pub struct QueuedItem {
@@ -263,21 +290,15 @@ impl QueuedItemService {
         self.dispatch_lock(thread_id).lock_owned().await
     }
 
-    pub async fn enqueue(
+    pub async fn enqueue_item(
         &self,
-        thread_id: ThreadId,
-        input: TurnInput,
+        request: EnqueueRequest,
     ) -> Result<QueuedItem, QueueServiceError> {
-        self.enqueue_with_metadata(thread_id, input, /*responsesapi_client_metadata*/ None)
-            .await
-    }
-
-    pub async fn enqueue_with_metadata(
-        &self,
-        thread_id: ThreadId,
-        input: TurnInput,
-        responsesapi_client_metadata: Option<HashMap<String, String>>,
-    ) -> Result<QueuedItem, QueueServiceError> {
+        let EnqueueRequest {
+            thread_id,
+            input,
+            responsesapi_client_metadata,
+        } = request;
         let input = prepare_queued_user_input(input).await?;
         let payload = queued_input_payload(&input, responsesapi_client_metadata.as_ref())?;
         let item = {
@@ -288,6 +309,30 @@ impl QueuedItemService {
         };
         self.wake_if_loaded(thread_id).await;
         Ok(item)
+    }
+
+    #[deprecated(note = "use enqueue_item with EnqueueRequest::new")]
+    pub async fn enqueue(
+        &self,
+        thread_id: ThreadId,
+        input: TurnInput,
+    ) -> Result<QueuedItem, QueueServiceError> {
+        self.enqueue_item(EnqueueRequest::new(thread_id, input))
+            .await
+    }
+
+    #[deprecated(note = "use enqueue_item with EnqueueRequest::with_responses_metadata")]
+    pub async fn enqueue_with_metadata(
+        &self,
+        thread_id: ThreadId,
+        input: TurnInput,
+        responsesapi_client_metadata: Option<HashMap<String, String>>,
+    ) -> Result<QueuedItem, QueueServiceError> {
+        self.enqueue_item(
+            EnqueueRequest::new(thread_id, input)
+                .with_responses_metadata(responsesapi_client_metadata),
+        )
+        .await
     }
 
     pub async fn list(&self, thread_id: ThreadId) -> Result<Vec<QueuedItem>, QueueServiceError> {

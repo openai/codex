@@ -33,6 +33,7 @@ use codex_core::TurnInput;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
+use codex_queue_extension::EnqueueRequest;
 use codex_queue_extension::QueueServiceError;
 use codex_queue_extension::QueuedItem;
 use codex_queue_extension::QueuedItemService;
@@ -86,14 +87,16 @@ impl ThreadQueueRequestProcessor {
         ensure_direct_input_allowed(loaded_thread.as_deref(), &source)?;
         let queued_item = self
             .service()?
-            .enqueue_with_metadata(
-                thread_id,
-                submission_into_turn_input(
-                    params.input,
-                    Some(params.client_user_message_id),
-                    &cwd,
-                )?,
-                params.responsesapi_client_metadata,
+            .enqueue_item(
+                EnqueueRequest::new(
+                    thread_id,
+                    submission_into_turn_input(
+                        params.input,
+                        Some(params.client_user_message_id),
+                        &cwd,
+                    )?,
+                )
+                .with_responses_metadata(params.responsesapi_client_metadata),
             )
             .await
             .map_err(queue_error)?;
