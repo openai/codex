@@ -153,6 +153,7 @@ static FORCE_TEST_THREAD_MANAGER_BEHAVIOR: AtomicBool = AtomicBool::new(false);
 type CapturedOps = Vec<(ThreadId, Op)>;
 type SharedCapturedOps = Arc<std::sync::Mutex<CapturedOps>>;
 pub(crate) type ThreadIdGenerator = Arc<dyn Fn() -> ThreadId + Send + Sync>;
+type ChildThreadIdGenerator = Box<dyn Fn(ThreadId) -> ThreadId + Send + Sync>;
 type AgentControlFactory =
     Arc<dyn Fn(ThreadId) -> BoxFuture<'static, CodexResult<Arc<dyn AgentControl>>> + Send + Sync>;
 
@@ -669,6 +670,7 @@ pub(crate) struct ThreadManagerState {
     shared_thread_instructions: shared_instructions::SharedThreadInstructionsProviders,
     thread_created_tx: broadcast::Sender<ThreadId>,
     thread_id_generator: ThreadIdGenerator,
+    pub(crate) child_thread_id_generator: Option<ChildThreadIdGenerator>,
     agent_control_factory: Option<AgentControlFactory>,
     auth_manager: Arc<AuthManager>,
     runtime_auth: crate::runtime_auth::RuntimeAuthSlot,
@@ -774,6 +776,7 @@ impl ThreadManager {
                 shared_thread_instructions: Default::default(),
                 thread_created_tx,
                 thread_id_generator: default_thread_id_generator(),
+                child_thread_id_generator: None,
                 agent_control_factory: None,
                 model_catalog,
                 git_root_discovery: Arc::default(),
@@ -802,7 +805,7 @@ impl ThreadManager {
         }
     }
 
-    /// Generate every new thread identifier with the caller-provided factory.
+    /// Generate new thread IDs unless a local child has its own generator.
     pub fn with_thread_id_generator(
         mut self,
         generator: impl Fn() -> ThreadId + Send + Sync + 'static,
@@ -811,6 +814,20 @@ impl ThreadManager {
             unreachable!("thread ID generator must be set before thread manager is shared");
         };
         state.thread_id_generator = Arc::new(generator);
+        self
+    }
+
+    /// Use the parent's ID to allocate a local child ID before saving the spawn edge.
+    /// Install the generator before sharing the manager.
+    /// Without a parent or this callback, Core uses the regular thread ID generator.
+    pub fn with_child_thread_id_generator(
+        mut self,
+        generator: impl Fn(ThreadId) -> ThreadId + Send + Sync + 'static,
+    ) -> Self {
+        let Some(state) = Arc::get_mut(&mut self.state) else {
+            unreachable!("child thread ID generator must be set before thread manager is shared");
+        };
+        state.child_thread_id_generator = Some(Box::new(generator));
         self
     }
 
@@ -997,6 +1014,7 @@ impl ThreadManager {
                 shared_thread_instructions: Default::default(),
                 thread_created_tx,
                 thread_id_generator: default_thread_id_generator(),
+                child_thread_id_generator: None,
                 agent_control_factory: None,
                 model_catalog: model_catalog::ThreadModelCatalog::new(
                     provider,

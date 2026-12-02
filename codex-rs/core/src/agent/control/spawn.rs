@@ -905,7 +905,13 @@ impl LocalAgentControl {
         };
         // Fork startup can persist copied history before returning a live child.
         // Publish its deletion relationship before any child storage is created.
-        let child_thread_id = self.runtime.generate_thread_id();
+        let child_thread_id = if let (Some(parent), Some(generate)) =
+            (parent_thread_id, &state.child_thread_id_generator)
+        {
+            generate(parent)
+        } else {
+            self.runtime.generate_thread_id()
+        };
         if state.threads.read().await.contains_key(&child_thread_id) {
             return Err(CodexErr::InvalidRequest(format!(
                 "thread {child_thread_id} is already running",

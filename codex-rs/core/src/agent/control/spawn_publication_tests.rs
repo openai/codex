@@ -114,7 +114,7 @@ impl AgentGraphStore for FaultingGraphStore {
 async fn publication_harness(
     failure: SpawnEdgeFailure,
     history: PublicationHistory,
-    generate_thread_id: impl Fn() -> ThreadId + Send + Sync + 'static,
+    generate_child_id: impl Fn(ThreadId) -> ThreadId + Send + Sync + 'static,
 ) -> (AgentControlHarness, Arc<FaultingGraphStore>) {
     let mut harness = AgentControlHarness::new().await;
     let graph = Arc::new(FaultingGraphStore {
@@ -152,7 +152,7 @@ async fn publication_harness(
         /*attestation_provider*/ None,
         /*external_time_provider*/ None,
     )
-    .with_thread_id_generator(generate_thread_id);
+    .with_child_thread_id_generator(generate_child_id);
     harness.control = harness.manager.agent_control();
     (harness, graph)
 }
@@ -226,9 +226,12 @@ async fn cancelled_spawn_edge_publication_cleanup(
     failure: SpawnEdgeFailure,
     committed_children: usize,
 ) {
-    let (harness, graph) =
-        publication_harness(failure, PublicationHistory::Local, ThreadId::new).await;
     let parent = ThreadId::new();
+    let (harness, graph) = publication_harness(failure, PublicationHistory::Local, move |id| {
+        assert_eq!(id, parent);
+        ThreadId::new()
+    })
+    .await;
     let mut spawn = Box::pin(spawn_publication_child(
         &harness,
         parent,
@@ -278,8 +281,10 @@ impl SpanExporter for SpawnSpanExporter {
 #[test_case::test_case(PublicationHistory::InMemory; "span_timing")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn failed_spawn_edge_publication_cleanup(history: PublicationHistory) {
-    let (harness, graph) =
-        publication_harness(SpawnEdgeFailure::ErrorAfterCommit, history, ThreadId::new).await;
+    let (harness, graph) = publication_harness(SpawnEdgeFailure::ErrorAfterCommit, history, |_| {
+        ThreadId::new()
+    })
+    .await;
     let (parent, thread) = match history {
         PublicationHistory::Local => harness.start_paginated_thread().await,
         PublicationHistory::InMemory => harness.start_thread().await,
@@ -364,7 +369,7 @@ async fn failed_spawn_without_publication_does_not_close_graph(skipped: SkippedP
     let (mut harness, graph) = publication_harness(
         SpawnEdgeFailure::ErrorAfterCommit,
         PublicationHistory::Local,
-        ThreadId::new,
+        |_| ThreadId::new(),
     )
     .await;
     let parent = ThreadId::new();
@@ -421,15 +426,13 @@ async fn failed_spawn_without_publication_does_not_close_graph(skipped: SkippedP
 
 #[tokio::test]
 async fn repeated_child_id_preserves_existing_thread_and_graph() {
-    let repeated_id = ThreadId::new();
     let (harness, graph) = publication_harness(
         SpawnEdgeFailure::ErrorAfterCommit,
         PublicationHistory::Local,
-        move || repeated_id,
+        |parent| parent, // Reuse the parent's ID to force a collision.
     )
     .await;
     let (parent, existing_thread) = harness.start_thread().await;
-    assert_eq!(parent, repeated_id);
     let children_before = graph
         .list_thread_spawn_children(parent, /*status_filter*/ None)
         .await
