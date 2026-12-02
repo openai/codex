@@ -247,7 +247,7 @@ async fn routes_captured_originals_and_updates_descriptions(
     };
     if window_pressure {
         // Leave room for two of the three later originals in the model window.
-        settings.routing_instructions = Some(custom_strategy.repeat(160));
+        settings.routing_instructions = Some(custom_strategy.repeat(156));
     } else if matches!(case, RoutingCase::InstructionsExceedWindow) {
         settings.routing_instructions = Some(custom_strategy.repeat(1024));
     } else if matches!(case, RoutingCase::UpsertDeadline) {

@@ -331,7 +331,7 @@ fn routing_schema(source_count: usize) -> serde_json::Value {
         "properties":{
             "routes":{"type":"array","minItems":source_count,"maxItems":source_count,
                 "items":{"type":"array","description":"Distinct destinations for this one original.","minItems":1,
-                    "items":{"type":"string","description":"Channel name, 1–128 UTF-8 bytes without edge whitespace or control characters."}}},
+                    "items":{"type":"string","description":"Stable, descriptive topic name, 1–128 UTF-8 bytes without edge whitespace or control characters."}}},
             "descriptions":{"type":"array","description":"New or changed descriptions for channels used in routes.",
                 "items":{"type":"object","additionalProperties":false,"required":["channel","description"],
                     "properties":{"channel":{"type":"string"},
