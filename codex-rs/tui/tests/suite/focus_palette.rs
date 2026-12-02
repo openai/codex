@@ -475,7 +475,6 @@ impl PtyCodex {
         let mut command = Command::new(codex);
         if let Some(editor) = editor {
             command.env("VISUAL", editor);
-            command.env("CODEX_TUI_DISABLE_KEYBOARD_ENHANCEMENT", "0");
         }
         let child = command
             .args(extra_args)
@@ -496,6 +495,8 @@ impl PtyCodex {
             .env_remove("VTE_VERSION")
             .env("TERM_PROGRAM", "kitty")
             .env_remove("TERM_PROGRAM_VERSION")
+            // This synthetic terminal supports enhanced keys, regardless of the host policy.
+            .env("CODEX_TUI_DISABLE_KEYBOARD_ENHANCEMENT", "0")
             // Exercise the fixture's login state even on hosts configured with workload identity.
             .env_remove(codex_protocol::shell_environment::OPENAI_FEDERATION_RULE_ID_ENV_VAR)
             .env_remove(codex_protocol::shell_environment::OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR)

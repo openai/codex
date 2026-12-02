@@ -1003,13 +1003,24 @@ impl Tui {
         self.event_broker.resume_events();
     }
 
-    /// Discover the visible Windows theme only after protected startup decisions have completed.
-    #[cfg(windows)]
+    /// Defer interactive color queries until protected startup decisions have completed.
     pub(crate) fn probe_default_colors_after_protected_startup(&mut self) {
-        self.pause_events();
-        probe_windows_default_colors();
-        self.resume_events();
-        self.frame_requester.schedule_frame();
+        // A legacy Escape key can look like the start of a delayed OSC reply.
+        #[cfg(unix)]
+        if self.enhanced_keys_supported
+            && crate::terminal_probe::da1_supported()
+            && terminal_capabilities::supports_live_palette()
+        {
+            self.event_broker
+                .enable_palette_source(self.frame_requester());
+        }
+        #[cfg(windows)]
+        {
+            self.pause_events();
+            probe_windows_default_colors();
+            self.resume_events();
+            self.frame_requester.schedule_frame();
+        }
     }
 
     /// Reclaim terminal modes and stderr after a panic hook ran inside a recovery boundary.
@@ -1168,16 +1179,6 @@ impl Tui {
         }
 
         crate::terminal_program_status::invalidate_terminal_program_status();
-        // A legacy Escape key can look like the start of a delayed OSC reply.
-        #[cfg(unix)]
-        if matches!(handoff, TerminalHandoff::KeepScreen)
-            && self.enhanced_keys_supported
-            && crate::terminal_probe::da1_supported()
-            && terminal_capabilities::supports_live_palette()
-        {
-            self.event_broker
-                .enable_palette_source(self.frame_requester());
-        }
         self.resume_events();
         self.schedule_screen_size_recheck(Duration::ZERO);
         output

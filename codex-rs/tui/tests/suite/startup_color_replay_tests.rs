@@ -113,6 +113,14 @@ fn prepare_consumed_color_paste() -> Result<(PtyCodex, Instant)> {
     terminal.keyboard_answered = true;
     terminal.wait_for_screen("paste-kept")?;
     terminal.wait_for_screen("GPT-5.6-Terra")?;
+    // Retire the live-palette mode probe without supplying another RGB reply or
+    // handoff marker: neither outstanding startup color slot may be masked here.
+    while !contains_bytes(&terminal.output, b"\x1b[?2031$p") {
+        terminal.ensure_running()?;
+        ensure!(Instant::now() < deadline, "missing live-palette mode query");
+        terminal.read_output(Duration::from_millis(/*millis*/ 5))?;
+    }
+    terminal.write_input(b"\x1b[?2031;0$y")?;
     terminal.write_input(b"\x12")?;
     terminal.wait_for_screen("reverse-i-search:")?;
     Ok((terminal, query_observed_at))
@@ -243,6 +251,7 @@ fn check_split_color_reply(continuation: Continuation) -> Result<()> {
         );
         terminal.ensure_running()?;
         // Intentionally invoke the editor now to verify its sentinel and the entire draft.
+        terminal.answer_handoff_queries = true;
         terminal.write_input(b"\x07")?;
         let editor_deadline = Instant::now() + STARTUP_TIMEOUT;
         let draft = editor.with_extension("sh.draft");
