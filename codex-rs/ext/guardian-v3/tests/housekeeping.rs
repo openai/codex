@@ -235,7 +235,7 @@ async fn routes_captured_originals_and_updates_descriptions(
             owner,
             UpsertChannelRequest {
                 channel_name: "release".into(),
-                description: "Release procedure".to_owned().try_into()?,
+                description: "Staging approved.".to_owned().try_into()?,
             },
         )
         .await?;
@@ -247,7 +247,7 @@ async fn routes_captured_originals_and_updates_descriptions(
     };
     if window_pressure {
         // Leave room for two of the three later originals in the model window.
-        settings.routing_instructions = Some(custom_strategy.repeat(156));
+        settings.routing_instructions = Some(custom_strategy.repeat(149));
     } else if matches!(case, RoutingCase::InstructionsExceedWindow) {
         settings.routing_instructions = Some(custom_strategy.repeat(1024));
     } else if matches!(case, RoutingCase::UpsertDeadline) {
@@ -273,7 +273,7 @@ async fn routes_captured_originals_and_updates_descriptions(
             r#"{"routes":[["release"]],"descriptions":[{"channel":"release","description":"first"},{"channel":"release","description":"second"}]}"#
         }
         RoutingCase::DuplicateDestination => {
-            r#"{"routes":[["release","_audit","release"]],"descriptions":[{"channel":"release","description":"Release policy"},{"channel":"_audit","description":""}]}"#
+            r#"{"routes":[["release","_audit","release"]],"descriptions":[{"channel":"release","description":"Staging approved. Do not publish the release."},{"channel":"_audit","description":""}]}"#
         }
         RoutingCase::EmptyRoute => r#"{"routes":[[]],"descriptions":[]}"#,
         RoutingCase::InvalidResponse => r#"{"private-evidence-canary":true}"#,
@@ -285,7 +285,7 @@ async fn routes_captured_originals_and_updates_descriptions(
         | RoutingCase::InstructionsExceedWindow
         | RoutingCase::WriteFailure
         | RoutingCase::UpsertDeadline => {
-            r#"{"routes":[["release","_audit"]],"descriptions":[{"channel":"release","description":"Release policy"},{"channel":"_audit","description":""}]}"#
+            r#"{"routes":[["release","_audit"]],"descriptions":[{"channel":"release","description":"Staging approved. Do not publish the release."},{"channel":"_audit","description":""}]}"#
         }
     };
     let mut events = Vec::new();
@@ -386,7 +386,7 @@ async fn routes_captured_originals_and_updates_descriptions(
     insta::assert_snapshot!(
         "guardian_housekeeping_originals",
         context_snapshot::format_request_history_snapshot(
-            "Housekeeper routes captured originals and updates discovery descriptions.",
+            "Housekeeper routes captured originals and updates channel summaries.",
             std::slice::from_ref(request),
             &ContextSnapshotOptions::default().rewrite_known_segments(),
         )
@@ -462,7 +462,7 @@ async fn routes_captured_originals_and_updates_descriptions(
         serde_json::from_str::<serde_json::Value>(
             input[0]["output"].as_str().expect("operation input")
         )?,
-        json!({"catalog":{"release":"Release procedure"},"sources":[serde_json::to_value(&snapshot.records()[0])?]})
+        json!({"catalog":{"release":"Staging approved."},"sources":[serde_json::to_value(&snapshot.records()[0])?]})
     );
     let instructions = request.instructions_text();
     assert!(instructions.contains("Return one route per original, in source order."));
@@ -483,6 +483,7 @@ async fn routes_captured_originals_and_updates_descriptions(
             },
         )
         .await?;
+    let summary = "Staging approved. Do not publish the release.";
     assert_eq!(
         channels
             .channels
@@ -495,7 +496,7 @@ async fn routes_captured_originals_and_updates_descriptions(
             ))
             .collect::<Vec<_>>(),
         vec![
-            ("release".into(), Some("Release policy".into()), 1),
+            ("release".into(), Some(summary.into()), 1),
             ("_audit".into(), Some("".into()), 1)
         ]
     );
@@ -529,12 +530,12 @@ async fn routes_captured_originals_and_updates_descriptions(
             serde_json::to_value(&snapshot.records()[0])?
         );
     }
-    let catalog = json!({"release":"Release policy","_audit":""});
+    let catalog = json!({"release":summary,"_audit":""});
     let (first, last) = next.records().split_at(first_batch_size);
     // Omission preserves the description. A redundant echo is harmless too.
     let first_reply =
         json!({"routes": vec![["release"]; first_batch_size], "descriptions": []}).to_string();
-    let last_reply = r#"{"routes":[["release"]],"descriptions":[{"channel":"release","description":"Release policy"}]}"#;
+    let last_reply = r#"{"routes":[["release"]],"descriptions":[{"channel":"release","description":"Staging approved. Do not publish the release."}]}"#;
     let mut previous_input = request.input();
     let mut previous_reply = reply;
     for (sources, reply, remaining) in [
@@ -605,7 +606,7 @@ async fn routes_captured_originals_and_updates_descriptions(
         .find(|channel| channel.channel_name == "release");
     assert_eq!(
         release.map(|channel| (channel.description.as_deref(), channel.message_count)),
-        Some((Some("Release policy"), 1 + later_count))
+        Some((Some(summary), 1 + later_count))
     );
     assert!(
         host.notifications
