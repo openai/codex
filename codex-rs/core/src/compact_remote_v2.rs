@@ -104,7 +104,10 @@ const MAX_REMOTE_COMPACTION_V2_STREAM_RETRIES: u64 = 2;
 #[derive(Clone, Copy)]
 enum CompactionRequestKind<'a> {
     Foreground(&'a CancellationToken),
-    Background(&'a CancellationToken),
+    Background {
+        cancellation: &'a CancellationToken,
+        model: &'a str,
+    },
 }
 
 enum CompactionRequestTransport<'a> {
@@ -348,7 +351,10 @@ async fn run_remote_compaction_request_v2(
                 sess,
                 turn_context,
                 stream,
-                CompactionRequestKind::Background(&cancellation),
+                CompactionRequestKind::Background {
+                    cancellation: &cancellation,
+                    model: &settings.model_info.slug,
+                },
             )
             .await;
         }
@@ -452,7 +458,7 @@ async fn collect_compaction_output(
             CompactionRequestKind::Foreground(cancellation) => {
                 stream.next_for_turn(cancellation).await
             }
-            CompactionRequestKind::Background(cancellation) => tokio::select! {
+            CompactionRequestKind::Background { cancellation, .. } => tokio::select! {
                 biased;
                 // Charge completed usage even when cancellation arrives at the same time.
                 event = stream.next() => event,
@@ -467,7 +473,19 @@ async fn collect_compaction_output(
             Err(err) => {
                 if let CodexErrorDetails::ResponseIncomplete(incomplete) = err.details() {
                     match request_kind {
-                        CompactionRequestKind::Background(_) => {
+                        CompactionRequestKind::Background { model, .. } => {
+                            if let (Some(id), Some(tokens)) =
+                                (&incomplete.response_id, &incomplete.token_usage)
+                            {
+                                sess.forward_guardian_usage(
+                                    turn_context,
+                                    model,
+                                    id,
+                                    tokens,
+                                    /*incomplete_error*/ true,
+                                )
+                                .await;
+                            }
                             // Match completed background requests without replacing the terminal error.
                             let usage = SamplingUsage {
                                 provider: incomplete.token_usage.clone(),
@@ -512,15 +530,30 @@ async fn collect_compaction_output(
                     provider: token_usage,
                     charge: hook_output,
                 };
-                if matches!(request_kind, CompactionRequestKind::Foreground(_)) {
-                    sess.record_observed_response_completed(
-                        turn_context,
-                        /*sampling_settings*/ None,
-                        &response_id,
-                        usage.provider.as_ref(),
-                        usage_metadata.as_ref(),
-                    )
-                    .await;
+                match request_kind {
+                    CompactionRequestKind::Foreground(_) => {
+                        sess.record_observed_response_completed(
+                            turn_context,
+                            /*sampling_settings*/ None,
+                            &response_id,
+                            usage.provider.as_ref(),
+                            usage_metadata.as_ref(),
+                        )
+                        .await;
+                    }
+                    CompactionRequestKind::Background { model, .. } => {
+                        // Count the request even if its summary is never installed.
+                        if let Some(tokens) = &usage.provider {
+                            sess.forward_guardian_usage(
+                                turn_context,
+                                model,
+                                &response_id,
+                                tokens,
+                                /*incomplete_error*/ false,
+                            )
+                            .await;
+                        }
+                    }
                 }
                 // Both callers consumed this response. Whether it contains an
                 // installable summary is a separate decision below.
@@ -1589,6 +1622,81 @@ mod tests {
         assert_eq!(truncated, vec![newest]);
     }
 
+    #[test_case::test_case(false; "completed without an installable summary")]
+    #[test_case::test_case(true; "incomplete with reported tokens")]
+    #[tokio::test]
+    async fn background_compaction_forwards_guardian_usage(incomplete: bool) {
+        let (mut parent, _) = crate::session::tests::make_session_and_context().await;
+        let path = crate::session::tests::attach_thread_persistence(&mut parent).await;
+        let parent = Arc::new(parent);
+        let (reviewer, turn) = crate::session::tests::make_session_and_context().await;
+        reviewer
+            .services
+            .thread_extension_data
+            .insert(crate::guardian_review::GuardianParent(Arc::downgrade(
+                &parent,
+            )));
+        turn.turn_metadata_state
+            .set_parent_turn_id("owner-turn".into());
+
+        let usage = TokenUsage {
+            input_tokens: 30,
+            output_tokens: 12,
+            total_tokens: 42,
+            ..Default::default()
+        };
+        let terminal = if incomplete {
+            Err(CodexErr::new(CodexErrorDetails::ResponseIncomplete(
+                Box::new(codex_protocol::error::ResponseIncompleteError {
+                    partial_output: Vec::new(),
+                    reason: "max_output_tokens".into(),
+                    response_id: Some("compact".into()),
+                    token_usage: Some(usage.clone()),
+                }),
+            )))
+        } else {
+            Ok(ResponseEvent::Completed {
+                response_id: "compact".into(),
+                token_usage: Some(usage.clone()),
+                usage_metadata: None,
+                reasoning_removals: None,
+                end_turn: Some(true),
+            })
+        };
+        // Neither response produces a usable summary. Both consumed tokens.
+        let result = collect_compaction_output(
+            &reviewer,
+            &turn,
+            response_stream(vec![terminal]),
+            CompactionRequestKind::Background {
+                cancellation: &CancellationToken::new(),
+                model: "background-reviewer",
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        let history = crate::session::tests::read_review_history(&parent, &path).await;
+        let records = history
+            .get_rollout_items()
+            .iter()
+            .filter_map(|item| match item.event_msg()? {
+                EventMsg::RawResponseCompleted(event) => Some(event),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [record] = records.as_slice() else {
+            panic!("expected exactly one forwarded response, got {records:?}");
+        };
+        assert_eq!(record.response_id, "compact");
+        assert_eq!(record.token_usage.as_ref(), Some(&usage));
+        let owner = record.guardian.as_ref().expect("Guardian attribution");
+        assert_eq!(owner.parent_turn_id, "owner-turn");
+        assert_eq!(owner.model, "background-reviewer");
+        assert_eq!(owner.incomplete_error, incomplete);
+        assert_eq!(parent.token_usage_info().await, None);
+        assert_eq!(reviewer.token_usage_info().await, None);
+    }
+
     #[test_case::test_case(false; "turn interrupt discards queued incomplete usage")]
     #[test_case::test_case(true; "session shutdown preserves queued incomplete usage without foreground updates")]
     #[tokio::test]
@@ -1631,7 +1739,10 @@ mod tests {
             &turn_context,
             stream,
             if background {
-                CompactionRequestKind::Background(&cancellation)
+                CompactionRequestKind::Background {
+                    cancellation: &cancellation,
+                    model: &turn_context.model_info().slug,
+                }
             } else {
                 CompactionRequestKind::Foreground(&cancellation)
             },
@@ -1710,7 +1821,10 @@ mod tests {
             cancellation.cancel();
         }
         let kind = if background {
-            CompactionRequestKind::Background(&cancellation)
+            CompactionRequestKind::Background {
+                cancellation: &cancellation,
+                model: &turn.model_info().slug,
+            }
         } else {
             CompactionRequestKind::Foreground(&cancellation)
         };

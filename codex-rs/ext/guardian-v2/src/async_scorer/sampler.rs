@@ -80,6 +80,13 @@ pub struct LunaSamplerConfig {
     pub metrics: Option<Arc<dyn ExtensionMetrics>>,
 }
 
+/// Shutdown must wait for a cancelled stream and any detached usage write.
+pub(super) struct ClassifierUsage {
+    pub(super) thread: Arc<codex_core::CodexThread>,
+    pub(super) parent_turn_id: String,
+    pub(super) _active: tokio::sync::watch::Receiver<bool>,
+}
+
 /// One tool-less Luna classification request.
 pub struct LunaSamplingRequest {
     /// Generator selected by the owning session for response items.
@@ -101,6 +108,7 @@ pub struct LunaSamplingRequest {
     pub parent_turn_id: String,
     /// Trusted causal root of the owning turn, absent when unknown or ambiguous.
     pub root_turn_id: Option<String>,
+    pub(super) usage: Option<Arc<ClassifierUsage>>,
     /// Sampling expiry remains active until its response finishes draining.
     pub(super) pending_score: Option<PendingScore>,
     /// Responses turn ID for this classifier execution.
@@ -310,6 +318,7 @@ impl LunaSampler {
             parent_response_id: request.parent_response_id.clone(),
             parent_turn_id: request.parent_turn_id.clone(),
             root_turn_id: request.root_turn_id.clone(),
+            usage: request.usage.clone(),
         }
     }
 

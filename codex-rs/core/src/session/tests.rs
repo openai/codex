@@ -4162,10 +4162,17 @@ async fn record_initial_history_assigns_and_persists_id_for_forked_response_item
         metadata: Some(CodexHarnessMetadata::default()),
     };
 
+    let review = serde_json::from_value(json!({
+        "response_id": "parent-review",
+        "guardian": {"model": "reviewer", "parent_turn_id": "parent-turn"},
+        "token_usage": TokenUsage::default(),
+    }))
+    .expect("Guardian response");
     session
-        .record_initial_history(InitialHistory::Forked(vec![RolloutItem::ResponseItem(
-            response_item,
-        )]))
+        .record_initial_history(InitialHistory::Forked(vec![
+            RolloutItem::ResponseItem(response_item),
+            RolloutItem::EventMsg(EventMsg::RawResponseCompleted(review)),
+        ]))
         .await;
 
     let live_history = session.clone_history().await;
@@ -4196,6 +4203,13 @@ async fn record_initial_history_assigns_and_persists_id_for_forked_response_item
     else {
         panic!("expected resumed rollout history");
     };
+    assert!(!resumed.history.iter().any(|item| matches!(
+        item,
+        RolloutItem::EventMsg {
+            event: EventMsg::RawResponseCompleted(_),
+            ..
+        }
+    )));
     let persisted_item = resumed.history.iter().find_map(|item| match item {
         RolloutItem::ResponseItem(response_item) => Some(response_item),
         RolloutItem::DynamicToolsUpdated { .. }
@@ -4835,7 +4849,7 @@ async fn open_thread_persistence(session: &mut Session) -> PathBuf {
         .expect("thread should have rollout path")
 }
 
-pub(super) async fn attach_thread_persistence(session: &mut Session) -> PathBuf {
+pub(crate) async fn attach_thread_persistence(session: &mut Session) -> PathBuf {
     let rollout_path = open_thread_persistence(session).await;
     session
         .ensure_rollout_materialized(PersistContext::Standard)
@@ -4845,6 +4859,17 @@ pub(super) async fn attach_thread_persistence(session: &mut Session) -> PathBuf 
         .await
         .expect("attached rollout should flush");
     rollout_path
+}
+
+pub(crate) async fn read_review_history(
+    session: &Session,
+    path: &std::path::Path,
+) -> InitialHistory {
+    session.drain_code_mode_messages().await;
+    session.flush_rollout().await.expect("flush review writes");
+    RolloutRecorder::get_rollout_history(path)
+        .await
+        .expect("read review history")
 }
 
 fn text_block(s: &str) -> serde_json::Value {

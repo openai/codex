@@ -62,7 +62,7 @@ Scenario: Review two recorded release commands on the same thread without execut
 01:function_call_output/guardian.guardian_housekeeper_input:{"catalog":{},"sources":[{"id":{"ordinal":6},"original":{"metadata":{"client_authored":false,"user_input...":"user","type":"message"},"type":"response_item"}}]} [hash=0dd2f579990a825b]
 02:message/assistant:
     {"descriptions":[{"channel":"release","description":"Release policy"}],"routes":[["release"]]}
-03:function_call_output/guardian.guardian_housekeeper_input:{"catalog":{"release":"Release policy"},"sources":[{"id":{"ordinal":7},"original":{"metadata":{"client_a...":"user","type":"message"},"type":"response_item"}}]} [hash=9d78dce86b0be577]
+03:function_call_output/guardian.guardian_housekeeper_input:{"catalog":{"release":"Release policy"},"sources":[{"id":{"ordinal":9},"original":{"metadata":{"client_a...":"user","type":"message"},"type":"response_item"}}]} [hash=32b8d0ce6c516fc9]
 
 ## Window 4 (after request 4: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tool_choice, tools))
 -- request 5 (request) --
@@ -146,4 +146,4 @@ Scenario: Review two recorded release commands on the same thread without execut
 
 -- request 6 (request) --
 09:function_call/guardian_board.search_posts:{"channel_name":"release","max_chars_per_post":2048}
-10:function_call_output:{"has_more":false,"n_returned":4,"next_cursor":null,"results":[{"author":"/root","channel_name":"release...item\\"}}","thread_id":"<UUID 1>","truncated":false}]} [hash=edb9ecc6950ff740]
+10:function_call_output:{"has_more":false,"n_returned":4,"next_cursor":null,"results":[{"author":"/root","channel_name":"release...item\\"}}","thread_id":"<UUID 1>","truncated":false}]} [hash=c4667395386e5aee]

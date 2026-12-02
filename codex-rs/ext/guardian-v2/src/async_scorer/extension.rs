@@ -153,7 +153,7 @@ impl ThreadLifecycleContributor<Config> for GuardianV2Extension {
     }
     fn on_thread_stop<'a>(&'a self, input: ThreadStopInput<'a>) -> ExtensionFuture<'a, ()> {
         Box::pin(async move {
-            ConversationBackend::stop(input.thread_store);
+            ConversationBackend::stop(input.thread_store).await;
         })
     }
 }

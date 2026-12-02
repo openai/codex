@@ -15,8 +15,6 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::Weak;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
 use codex_context_fragments::RenderedFragment;
@@ -30,6 +28,7 @@ use codex_protocol::models::ResponseItem;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::Semaphore;
 use tokio::sync::oneshot;
+use tokio::sync::watch;
 
 use super::authorization::ScoreAuthorization;
 use super::request::PreparedRequest;
@@ -52,7 +51,7 @@ pub(super) struct ConversationBackend {
     sampler: Arc<LunaSampler>,
     capacity: Arc<Mutex<Arc<Semaphore>>>,
     generation: Arc<()>,
-    active: Arc<AtomicBool>,
+    active: watch::Sender<bool>,
 }
 
 struct CompletedConversation {
@@ -67,7 +66,7 @@ pub(super) struct Reservation {
     sampler: Arc<LunaSampler>,
     _permit: OwnedSemaphorePermit,
     pub(super) generation: Weak<()>,
-    pub(super) active: Arc<AtomicBool>,
+    pub(super) active: watch::Sender<bool>,
 }
 
 pub(super) struct ConversationRequest {
@@ -119,22 +118,30 @@ impl ConversationBackend {
             sampler,
             capacity: Arc::new(Mutex::new(Arc::new(Semaphore::new(MAX_OUTSTANDING)))),
             generation: Arc::new(()),
-            active: Arc::new(AtomicBool::new(/*v*/ true)),
+            active: watch::Sender::new(/*init*/ true),
         }
     }
 
     pub(super) fn install(thread: &ExtensionData, backend: Self) {
-        Self::stop(thread);
+        Self::retire(thread);
         thread.insert(Mutex::new(Arc::new(backend)));
     }
 
-    pub(super) fn stop(thread: &ExtensionData) {
-        if let Some(owner) = thread.remove::<Mutex<Arc<Self>>>() {
-            owner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .active
-                .store(/*val*/ false, Ordering::Release);
+    fn retire(thread: &ExtensionData) -> Option<watch::Sender<bool>> {
+        let owner = thread.remove::<Mutex<Arc<Self>>>()?;
+        let active = owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active
+            .clone();
+        active.send_replace(/*value*/ false);
+        Some(active)
+    }
+
+    pub(super) async fn stop(thread: &ExtensionData) {
+        if let Some(active) = Self::retire(thread) {
+            // Each classifier keeps a receiver through its final usage write.
+            active.closed().await;
         }
     }
 
@@ -191,12 +198,12 @@ impl ConversationBackend {
             sampler: Arc::clone(&self.sampler),
             capacity: Arc::clone(&self.capacity),
             generation: Arc::new(()),
-            active: Arc::clone(&self.active),
+            active: self.active.clone(),
         }
     }
 
     fn is_active(&self) -> bool {
-        self.active.load(Ordering::Acquire)
+        *self.active.borrow()
     }
 
     pub(super) fn reserve(
@@ -219,7 +226,7 @@ impl ConversationBackend {
                 sampler: Arc::clone(&self.sampler),
                 _permit: permit,
                 generation: Arc::downgrade(&self.generation),
-                active: Arc::clone(&self.active),
+                active: self.active.clone(),
             })
         })();
         (index, reservation)
@@ -233,7 +240,7 @@ impl Reservation {
         thread: &CodexThread,
         pending: &PendingScore,
     ) -> Result<(), LunaSamplerError> {
-        let active = || self.active.load(Ordering::Acquire) && self.generation.strong_count() > 0;
+        let active = || *self.active.borrow() && self.generation.strong_count() > 0;
         if !active() {
             return Err(LunaSamplerError::Superseded);
         }
@@ -339,6 +346,7 @@ impl Reservation {
 impl PreparedConversation {
     /// Publishes the first score, then drains and commits only valid completed history.
     pub(super) async fn run(mut self) {
+        let mut active = self.reservation.active.subscribe();
         // A caller can retain prepared input while authorization or admission expires.
         let authorization = self
             .reservation
@@ -369,18 +377,25 @@ impl PreparedConversation {
         }
         let cursor = self.request.cursor;
         let pending_truncations = std::mem::take(&mut self.request.truncations);
+        self.sampling.usage = Some(Arc::new(super::sampler::ClassifierUsage {
+            thread: Arc::clone(&self.thread),
+            parent_turn_id: self.sampling.parent_turn_id.clone(),
+            _active: active.clone(),
+        }));
         let sample = ConversationSample {
             input: self.request,
             sampling: self.sampling,
         };
         let history = tokio::select! {
             biased;
+            _ = active.changed() => None,
             () = self.pending_score.expired() => None,
             history = self.reservation.sampler.sample_retained(sample, self.ready) => history,
         };
+        drop(active);
         if let Some(history) = history
             && let Ok(true) = self.key.authorization.is_current(&self.thread).await
-            && self.reservation.active.load(Ordering::Acquire)
+            && *self.reservation.active.borrow()
             && self.reservation.generation.strong_count() > 0
         {
             let mut truncations = super::truncation::ClassificationTruncations::default();

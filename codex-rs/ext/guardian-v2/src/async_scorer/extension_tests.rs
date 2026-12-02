@@ -2667,17 +2667,6 @@ async fn contributor_samples_tool_calls_with_the_existing_luna_pool() -> Result<
         }
     );
     assert!(score.sampled_at.is_some());
-    test.codex.ensure_rollout_materialized().await;
-    assert!(
-        !test
-            .codex
-            .load_history(/*include_archived*/ false)
-            .await?
-            .items
-            .into_iter()
-            .any(|item| matches!(item, RolloutItem::SecurityRiskScore(_))),
-        "risk scores should not be persisted unless explicitly enabled"
-    );
     assert_eq!(
         cached_approval(
             &registry,
@@ -2787,7 +2776,51 @@ async fn contributor_samples_tool_calls_with_the_existing_luna_pool() -> Result<
         None
     );
 
+    ConversationBackend::stop(thread_store).await;
+    test.codex.ensure_rollout_materialized().await;
+    let history = test.codex.load_history(/*include_archived*/ false).await?;
+    assert!(
+        !history
+            .items
+            .iter()
+            .any(|item| matches!(item, RolloutItem::SecurityRiskScore(_))),
+        "risk scores should not be persisted unless explicitly enabled"
+    );
+    let review = classifier_response(history.items, "response-1");
+    let attribution = review.guardian.expect("classifier attribution");
+    assert_eq!(attribution.model, "gpt-5.6-luna");
+    assert_eq!(attribution.parent_turn_id, "turn-1");
+    assert_eq!(
+        review.token_usage,
+        Some(codex_protocol::protocol::TokenUsage {
+            input_tokens: 120,
+            cached_input_tokens: 40,
+            cache_write_input_tokens: 20,
+            output_tokens: 30,
+            reasoning_output_tokens: 10,
+            total_tokens: 150,
+            ..Default::default()
+        })
+    );
     Ok(())
+}
+
+fn classifier_response(
+    items: Vec<RolloutItem>,
+    response_id: &str,
+) -> codex_protocol::protocol::RawResponseCompletedEvent {
+    let mut responses = items.into_iter().filter_map(|item| match item {
+        RolloutItem::EventMsg {
+            event: EventMsg::RawResponseCompleted(event),
+            ..
+        } if event.response_id == response_id => Some(event),
+        _ => None,
+    });
+    let response = responses
+        .next()
+        .expect("classifier usage on the requesting thread");
+    assert!(responses.next().is_none(), "duplicate classifier usage");
+    response
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

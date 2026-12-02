@@ -5,6 +5,7 @@
 //! Dropped responses interrupt and drain before their transport can return to the pool.
 
 use super::CLASSIFICATION_TOKEN_USAGE_METRIC;
+use super::ClassifierUsage;
 use super::ConnectionPool;
 use super::LunaSamplerConfig;
 use super::LunaSamplerError;
@@ -47,6 +48,7 @@ pub(super) struct SamplingExecution {
     pub(super) parent_response_id: Option<String>,
     pub(super) parent_turn_id: String,
     pub(super) root_turn_id: Option<String>,
+    pub(super) usage: Option<Arc<ClassifierUsage>>,
 }
 
 pub(super) struct RetainedCompletion {
@@ -322,7 +324,12 @@ impl SamplingExecution {
                 }
             };
 
-            let mut response = PendingResponse::new(stream, lease, self.config.metrics.clone());
+            let mut response = PendingResponse::new(
+                stream,
+                lease,
+                self.config.metrics.clone(),
+                self.usage.clone(),
+            );
             let mut output = String::new();
             while let Some(event) = tokio::select! {
                 biased;
@@ -384,7 +391,7 @@ impl SamplingExecution {
                                 usize::try_from(usage.tokens_in_context_window()).ok()
                             })
                             .filter(|tokens| *tokens > 0);
-                        response.reuse(token_usage.as_ref()).await;
+                        response.reuse().await;
                         if !output.is_empty() {
                             return Ok(output);
                         }

@@ -197,16 +197,19 @@ impl PreparedGuardianContext {
         cancellation: CancellationToken,
     ) -> GuardianReviewSession {
         let session = Arc::clone(&thread.session);
-        if self.parent.enabled(Feature::GuardianRecordedItems)
-            && session
-                .services
-                .thread_extension_data
-                .get::<crate::guardian_review::ShadowReviewSession>()
-                .is_none()
+        let extensions = &session.services.thread_extension_data;
+        if extensions
+            .get::<crate::guardian_review::ShadowReviewSession>()
+            .is_none()
         {
-            session
-                .parent_observer_event_tx
-                .get_or_init(|| self.parent.get_tx_event());
+            extensions.get_or_init(|| {
+                crate::guardian_review::GuardianParent(Arc::downgrade(&self.parent))
+            });
+            if self.parent.enabled(Feature::GuardianRecordedItems) {
+                session
+                    .parent_observer_event_tx
+                    .get_or_init(|| self.parent.get_tx_event());
+            }
         }
         let io = SessionIo {
             tx_sub: thread.io.tx_sub.clone(),

@@ -7,6 +7,31 @@ use crate::async_scorer::sampler::tests::RecordingMetrics;
 use crate::async_scorer::sampler::tests::sampler_config;
 use pretty_assertions::assert_eq;
 
+async fn install_sampler(
+    store: &ExtensionData,
+    server: &responses::WebSocketTestServer,
+) -> Result<Arc<RecordingMetrics>> {
+    let metrics = Arc::new(RecordingMetrics::default());
+    let mut config = sampler_config(
+        proxy_websocket_servers_with_http(
+            &[server],
+            ProxyPrewarmLimit::AllConnections,
+            /*http_url*/ None,
+        )
+        .await?,
+    );
+    config.metrics = Some(metrics.clone());
+    store.insert(LunaSampler::new(config));
+    let sampler = store.get::<LunaSampler>().unwrap();
+    sampler.prewarm().await;
+    store.remove::<ConversationBackend>();
+    ConversationBackend::install(
+        store,
+        ConversationBackend::new(sampler, /*revision*/ 0, /*metrics*/ None),
+    );
+    Ok(metrics)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stale_classifications_close_the_transport_without_invalidating_scores() -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -38,28 +63,7 @@ async fn stale_classifications_close_the_transport_without_invalidating_scores()
             }])
             .await;
         let store = fixture.test.codex.thread_extension_data();
-        let metrics = Arc::new(RecordingMetrics::default());
-        let mut config = sampler_config(
-            proxy_websocket_servers_with_http(
-                &[&server],
-                ProxyPrewarmLimit::AllConnections,
-                /*http_url*/ None,
-            )
-            .await?,
-        );
-        config.metrics = Some(metrics.clone());
-        store.insert(LunaSampler::new(config));
-        let sampler = store.get::<LunaSampler>().unwrap();
-        sampler.prewarm().await;
-        store.remove::<ConversationBackend>();
-        ConversationBackend::install(
-            store,
-            ConversationBackend::new(
-                Arc::clone(&sampler),
-                /*revision*/ 0,
-                /*metrics*/ None,
-            ),
-        );
+        let metrics = install_sampler(store, &server).await?;
         let progress = ConversationBackend::for_turn(store, store)
             .map(|cache| Arc::clone(&cache.progress))
             .unwrap();
@@ -116,6 +120,61 @@ async fn stale_classifications_close_the_transport_without_invalidating_scores()
         tokio::time::timeout(ASYNC_TEST_TIMEOUT, metrics.1.notified()).await?;
         metrics.assert_outcome(outcome, /*attempts*/ 1, failure_reason);
 
+        fixture.test.codex.shutdown_and_wait().await?;
+        server.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn thread_stop_waits_for_interrupted_classifier_usage() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    // The transport treats an acknowledged interruption as a normal stop.
+    for (reason, incomplete_error) in [("interrupted", false), ("max_output_tokens", true)] {
+        let fixture = GuardianFailureFixture::new().await?;
+        let mut incomplete =
+            responses::ev_completed_with_tokens("interrupted", /*total_tokens*/ 42);
+        incomplete["type"] = json!("response.incomplete");
+        incomplete["response"]["incomplete_details"] = json!({"reason": reason});
+        let server = responses::start_websocket_server(vec![vec![
+            vec![responses::ev_response_created("interrupted")],
+            vec![
+                json!({"type": "response.interrupt.accepted", "response_id": "interrupted"}),
+                incomplete,
+            ],
+        ]])
+        .await;
+        let store = fixture.test.codex.thread_extension_data();
+        install_sampler(store, &server).await?;
+        fixture.score_tool(ToolName::plain("read_file")).await;
+        tokio::time::timeout(
+            ASYNC_TEST_TIMEOUT,
+            server.wait_for_request(/*connection_index*/ 0, /*request_index*/ 0),
+        )
+        .await?;
+        tokio::time::timeout(
+            ASYNC_TEST_TIMEOUT,
+            fixture.registry.thread_lifecycle_contributors()[0].on_thread_stop(
+                codex_extension_api::ThreadStopInput {
+                    session_store: &fixture.session_store,
+                    thread_store: store,
+                },
+            ),
+        )
+        .await?;
+        fixture.test.codex.ensure_rollout_materialized().await;
+        let history = fixture
+            .test
+            .codex
+            .load_history(/*include_archived*/ false)
+            .await?;
+        let response = classifier_response(history.items, "interrupted");
+        let attribution = response.guardian.expect("classifier attribution");
+        assert_eq!(attribution.incomplete_error, incomplete_error);
+        assert_eq!(
+            response.token_usage.expect("reported usage").total_tokens,
+            42
+        );
         fixture.test.codex.shutdown_and_wait().await?;
         server.shutdown().await;
     }
