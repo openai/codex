@@ -220,6 +220,7 @@ impl Session {
         let extension_metrics = super::extension_metrics::from_session_telemetry(
             step_context.session_telemetry.clone(),
         );
+        // Prediction forks keep the parent's tool declarations and announce disabled MCP separately.
         let preserve_parent_tool_declarations =
             !new_window && self.preserve_parent_tool_declarations();
         if incremental_tools && !preserve_parent_tool_declarations {
@@ -464,6 +465,7 @@ impl Session {
             .config
             .features
             .enabled(Feature::DeferredToolWorldState)
+            && !preserve_parent_tool_declarations
         {
             world_state.add_section(ToolsState::new(
                 step_context.tool_router.deferred_tool_namespaces(),

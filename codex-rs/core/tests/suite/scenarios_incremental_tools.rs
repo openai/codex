@@ -1,6 +1,7 @@
 //! Request-history coverage for incremental tools on Responses and Responses Lite.
 
 use anyhow::Result;
+use codex_config::types::McpServerConfig;
 use codex_core::ForkSnapshot;
 use codex_core::McpServersDisabled;
 use codex_core::compact::AutoCompactionDisabled;
@@ -14,6 +15,7 @@ use codex_otel::MetricsConfig;
 use codex_otel::TOOL_INCREMENTAL_UPDATES_METRIC;
 use codex_otel::TOOL_REGISTRATIONS_METRIC;
 use codex_otel::TOOL_SPEC_DESCRIPTION_BYTES_METRIC;
+use codex_protocol::config_types::ToolExposureSurface;
 use codex_protocol::openai_models::CodeModeToolMessages;
 use codex_protocol::openai_models::IncrementalToolMessages;
 use codex_protocol::openai_models::ToolMessage;
@@ -49,16 +51,18 @@ async fn prediction_fork_keeps_inherited_tools() -> Result<()> {
     );
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
-    let mcp = serde_json::from_value(json!({
+    let deferred: McpServerConfig = serde_json::from_value(json!({
         "command": remote_aware_stdio_server_bin()?,
         "environment_id": remote_aware_environment_id(),
         "enabled_tools": ["echo"],
         "required": true,
     }))?;
+    let mut inline = deferred.clone();
+    inline.omit_tools_from = Some(vec![ToolExposureSurface::Deferred]);
     let mut test = test_codex()
         .with_model_info_override("gpt-5.4", |model| {
             model.use_responses_lite = true;
-            model.supports_search_tool = false;
+            model.supports_search_tool = true;
             model.tool_mode = Some(ToolMode::CodeModeOnly);
         })
         .with_config(move |config| {
@@ -70,15 +74,15 @@ async fn prediction_fork_keeps_inherited_tools() -> Result<()> {
                 .expect("enable incremental tools");
             config
                 .mcp_servers
-                .set(std::collections::HashMap::from([(
-                    "echo_service".into(),
-                    mcp,
-                )]))
-                .expect("set MCP server");
+                .set(std::collections::HashMap::from([
+                    ("echo_service".into(), inline),
+                    ("deferred_echo".into(), deferred),
+                ]))
+                .expect("set MCP servers");
         })
         .build_with_auto_env(&server)
         .await?;
-    wait_for_mcp_server(&test.codex, "echo_service").await?;
+    wait_for_mcp_server(&test.codex, "deferred_echo").await?;
     let mock = responses::mount_sse_sequence(
         &server,
         ["parent", "prediction", "continued-parent"]
@@ -139,6 +143,20 @@ async fn prediction_fork_keeps_inherited_tools() -> Result<()> {
         &child["input"].as_array().expect("child input")[..prefix.len()],
         prefix
     );
+    let tool_lists = |request: &responses::ResponsesRequest| {
+        request
+            .message_input_texts("developer")
+            .into_iter()
+            .filter(|text| text.starts_with("<tools>"))
+            .collect::<Vec<_>>()
+    };
+    let parent_lists = tool_lists(&requests[0]);
+    assert!(
+        parent_lists
+            .iter()
+            .any(|text| text.contains("mcp__deferred_echo"))
+    );
+    assert_eq!(tool_lists(&requests[1]), parent_lists);
     insta::assert_snapshot!(
         "prediction_fork_inherited_tools",
         context_snapshot::format_request_history_snapshot(
