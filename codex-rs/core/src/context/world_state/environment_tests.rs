@@ -3,6 +3,7 @@ use super::super::test_support::render_section_cases;
 use super::*;
 use crate::context::world_state::test_support::FragmentSectionTestExt as _;
 use anyhow::Result;
+use codex_environment_id::RegisteredEnvironmentId;
 use codex_exec_server::LOCAL_ENVIRONMENT_ID;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::permissions::NetworkSandboxPolicy;
@@ -299,6 +300,67 @@ fn legacy_single_environment_snapshot_preserves_environment_and_refreshes_date(
             .is_none()
     );
 
+    Ok(())
+}
+
+/// Removal after resume uses the recorded alias, and an empty window keeps its naming mode.
+#[test]
+fn assigned_snapshot_survives_resume_and_last_removal() -> Result<()> {
+    let mut saved = json!({
+        "uses_model_ids": true,
+        "current_date": null,
+        "timezone": null,
+        "network": null,
+        "filesystem": null,
+        "subagents": null,
+        "environments": {
+            "ci": { "model_id": 731, "cwd": "/repo", "status": "available", "shell": "bash" }
+        }
+    });
+    let previous: EnvironmentsSnapshot = serde_json::from_value(saved.clone())?;
+    assert_eq!(serde_json::to_value(&previous)?, saved);
+
+    let empty = EnvironmentsState {
+        environments: Environments::Assigned(Vec::new()),
+        ..Default::default()
+    };
+    let (snapshot, removal) = empty.render_fragment_diff(PreviousSectionState::Known(&previous));
+    assert_eq!(
+        removal.unwrap().render().expect_text(),
+        "<environment_context>\n  <environments>\n    <environment id=\"env731\" status=\"unavailable\" />\n  </environments>\n</environment_context>"
+    );
+    let snapshot: EnvironmentsSnapshot =
+        serde_json::from_value(serde_json::to_value(snapshot.unwrap())?)?;
+    saved["environments"] = json!({});
+    assert_eq!(serde_json::to_value(snapshot)?, saved);
+    Ok(())
+}
+
+/// A mismatched naming mode gives us no reliable name for a detached executor.
+#[test]
+fn inconsistent_saved_names_refresh_context_without_guessing_removals() -> Result<()> {
+    let current = EnvironmentsState {
+        environments: [(
+            RegisteredEnvironmentId::new("local"),
+            primary("file:///repo", "bash")?,
+        )]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    };
+    for (uses_model_ids, model_id) in [(true, None), (false, Some(731))] {
+        let previous = serde_json::from_value(json!({
+            "uses_model_ids": uses_model_ids,
+            "environments": {
+                "ci": { "model_id": model_id, "cwd": "/repo", "status": "available", "shell": "bash" }
+            }
+        }))?;
+        let (_, update) = current.render_fragment_diff(PreviousSectionState::Known(&previous));
+        assert_eq!(
+            update.unwrap().render().expect_text(),
+            current.render().expect_text()
+        );
+    }
     Ok(())
 }
 

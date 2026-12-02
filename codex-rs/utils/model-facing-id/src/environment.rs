@@ -29,7 +29,8 @@ impl fmt::Display for RegisteredEnvironmentId {
 }
 
 /// The environment namespace supplies the prefix when this value is displayed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct ModelEnvironmentId(u64);
 
 impl ModelEnvironmentId {

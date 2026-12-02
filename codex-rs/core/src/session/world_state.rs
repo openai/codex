@@ -412,8 +412,9 @@ impl Session {
                     turn_context,
                     &step_context.environments,
                     current_date,
+                    /*mapping*/ None,
                 )
-                .await
+                .await?
                 .with_subagents(environment_subagents),
             );
         }

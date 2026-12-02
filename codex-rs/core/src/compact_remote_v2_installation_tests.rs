@@ -119,8 +119,10 @@ async fn prepared_prefix_rejection_respects_caller_intent(
                 &step.turn,
                 &step.environments,
                 /*current_date*/ Some("2026-01-01".into()),
+                /*mapping*/ None,
             )
-            .await,
+            .await
+            .unwrap(),
         );
         cutoff_world_state.host_roster_reader = Some(roster.clone());
     }

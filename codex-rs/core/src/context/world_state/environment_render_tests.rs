@@ -3,6 +3,7 @@ use crate::shell::ShellType;
 use codex_protocol_test_support::ContentItemTestExt;
 
 use super::*;
+use codex_environment_id::RegisteredEnvironmentId;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemPath;
@@ -107,24 +108,13 @@ fn serialize_workspace_write_environment_context() {
 
 #[test]
 fn serialize_environment_context_with_foreign_windows_cwd() {
-    let mut context = environment_state(
-        [environment(
-            "remote",
-            PathUri::parse("file:///C:/windows").expect("Windows cwd URI"),
-            "powershell",
-        )],
-        /*current_date*/ None,
-        /*timezone*/ None,
-        /*network*/ None,
-        /*subagents*/ None,
+    let (id, mut remote) = environment(
+        "remote",
+        PathUri::parse("file:///C:/windows").expect("Windows cwd URI"),
+        "powershell",
     );
-    context.per_environment = true;
-    let environment = context
-        .environments
-        .get_mut(&RegisteredEnvironmentId::new("remote"))
-        .unwrap();
-    environment.network_access = Some(NetworkAccess::Enabled);
-    environment.filesystem = Some(
+    remote.network_access = Some(NetworkAccess::Enabled);
+    remote.filesystem = Some(
         FileSystemContext::from_permission_profile(
             &PermissionProfile::Disabled,
             &[PathUri::parse("file:///D:/workspace").expect("Windows workspace root URI")],
@@ -132,6 +122,14 @@ fn serialize_environment_context_with_foreign_windows_cwd() {
         )
         .render(),
     );
+    let mut context = environment_state(
+        [(id, remote)],
+        /*current_date*/ None,
+        /*timezone*/ None,
+        /*network*/ None,
+        /*subagents*/ None,
+    );
+    context.per_environment = true;
 
     assert_eq!(
         context.render().expect_text(),
@@ -466,7 +464,7 @@ fn serialize_environment_context_prefers_environment_shell_when_present() {
 fn powershell_environment() -> EnvironmentsState {
     let cwd = PathUri::from_abs_path(&test_abs_path("/repo"));
     EnvironmentsState {
-        environments: [environment("local", cwd, "powershell")].into(),
+        environments: Environments::Registered(vec![environment("local", cwd, "powershell")]),
         shell_version: Some("5.1".to_string()),
         ..Default::default()
     }
