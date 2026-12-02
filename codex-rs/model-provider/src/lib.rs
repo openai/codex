@@ -18,6 +18,7 @@ mod request_setup;
 mod runtime_auth;
 mod shared_state;
 pub mod test_support;
+mod usage_endpoint;
 mod workspace_routing;
 pub use workspace_routing::ACCOUNT_ROUTING_HEADER;
 pub use workspace_routing::ResolvedResponsesProvider;
@@ -62,6 +63,7 @@ pub use provider::create_model_provider;
 pub use provider::create_model_provider_from_local_config;
 pub use provider::provider_uses_first_party_auth_path;
 pub use provider::resolve_api_provider;
+pub use usage_endpoint::read_provider_usage;
 
 pub use request_preparation::prepare_provider_request;
 pub use request_setup::ResolvedProviderRequest;
