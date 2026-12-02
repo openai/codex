@@ -1517,10 +1517,12 @@ fn hostname_resolver_is_not_called_without_remote_sandbox_config() {
 allowed_sandbox_modes = ["read-only"]
 "#,
         )],
+        /*resolution*/ None,
         || {
             calls.set(calls.get() + 1);
             Some("build-01.example.com".to_string())
         },
+        HookDirectoryField::current_platform(),
     )
     .expect("compose requirements")
     .expect("requirements present")
@@ -1561,10 +1563,12 @@ allowed_sandbox_modes = ["workspace-write"]
 "#,
             ),
         ],
+        /*resolution*/ None,
         || {
             calls.set(calls.get() + 1);
             Some("build-01.example.com".to_string())
         },
+        HookDirectoryField::current_platform(),
     )
     .expect("compose requirements")
     .expect("requirements present")
@@ -2323,10 +2327,6 @@ fn gateway_rejects_invalid_enrollment() {
         (named_gateway(" "), "gateway.name"),
         (named_gateway("OpenAI"), "gateway.name"),
         (named_gateway("Azure"), "gateway.name"),
-        (
-            "[gateway]\nbase_url = 'https://gateway.example'".to_string(),
-            "auth",
-        ),
         (
             format!(
                 "[gateway]\nbase_url = 'http://gateway.example'\n[gateway.auth]\n{GATEWAY_AUTH}"

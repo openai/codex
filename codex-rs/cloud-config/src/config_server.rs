@@ -197,7 +197,7 @@ fn config_server_loader_after_failure(
                 None => {
                     initialized
                         .get_or_try_init(|| async move {
-                            let (mut service, _) = create_config_server_service(
+                            let (mut service, resolution) = create_config_server_service(
                                 &config,
                                 &codex_home,
                                 &routes,
@@ -206,7 +206,7 @@ fn config_server_loader_after_failure(
                             .await?;
                             service.policy = policy;
                             let (loader, _) = managed_config_bundle_loader_for_service(service);
-                            Ok(loader)
+                            Ok(loader.with_config_server_resolution(resolution))
                         })
                         .await
                 }

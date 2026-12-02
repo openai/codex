@@ -52,6 +52,78 @@ fn oauth_config(base_url: &str) -> OAuthSessionConfig {
 }
 
 #[tokio::test]
+async fn gateway_policy_snapshot_preserves_provider_auth_only_for_the_enrolled_root() {
+    let home = tempdir().unwrap();
+    let path = home.path().join("requirements.toml");
+    let gateway = "[gateway]\nbase_url = 'https://gateway.example/team/'";
+    let config = || {
+        codex_core::config::ConfigBuilder::default()
+            .codex_home(home.path().into())
+            .loader_overrides(
+                codex_config::LoaderOverrides::with_managed_config_path_for_tests(
+                    home.path().join("managed_config.toml"),
+                ),
+            )
+    };
+    std::fs::write(
+        &path,
+        format!(
+            r#"{gateway}
+[gateway.auth]
+authorization_url = "https://login.example/authorize"
+token_url = "https://login.example/token"
+client_id = "codex"
+"#
+        ),
+    )
+    .unwrap();
+    let explicit = config().build().await.unwrap();
+    let resolved = explicit
+        .config_layer_stack
+        .requirements_toml()
+        .config_server
+        .clone()
+        .unwrap();
+
+    std::fs::write(&path, gateway).unwrap();
+    let mut configured = resolved.clone();
+    configured.oauth = None;
+    let factory = transport_default_auth_route_config();
+    let loader = CloudConfigBundleLoader::new(async { Ok(Some(Default::default())) })
+        .with_config_server_resolution(ConfigServerResolution {
+            outbound_proxy_policy: factory.http_client_factory().outbound_proxy_policy(),
+            system_proxy_fallback: false,
+            resolved,
+            configured,
+        });
+    let frozen = CloudConfigBundleLoader::from_snapshot(loader.get_snapshot().await);
+    let loaded = config()
+        .cloud_config_bundle(frozen.clone())
+        .build()
+        .await
+        .unwrap();
+    loaded
+        .config_layer_stack
+        .ensure_config_server_applied()
+        .unwrap();
+    assert_eq!(loaded.model_provider, explicit.model_provider);
+
+    std::fs::write(
+        path,
+        "[gateway]\nbase_url = 'https://gateway.example/other'",
+    )
+    .unwrap();
+    let changed = config().cloud_config_bundle(frozen).build().await.unwrap();
+    assert!(changed.model_provider.gateway_oauth.is_none());
+    assert!(
+        changed
+            .config_layer_stack
+            .ensure_config_server_applied()
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn a_supplied_chatgpt_token_does_not_replace_config_server_sign_in() {
     let server = MockServer::start().await;
     let home = tempdir().unwrap();

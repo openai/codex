@@ -5,6 +5,7 @@ use super::layer::ComposableRequirementsLayer;
 use super::stack::RequirementsCompositionError;
 use crate::ConfigServer;
 use crate::ConfigServerOAuth;
+use crate::ConfigServerResolution;
 use codex_model_provider_info::GatewayOAuthConfig;
 use codex_model_provider_info::GatewayOAuthSettings;
 use codex_model_provider_info::ModelProviderInfo;
@@ -21,15 +22,17 @@ use toml::Value;
 pub struct GatewayRequirementsToml {
     name: Option<String>,
     base_url: RedactedString,
-    auth: ConfigServerOAuth,
+    auth: Option<Box<ConfigServerOAuth>>,
 }
 
 impl GatewayRequirementsToml {
-    fn into_requirements(self) -> Result<toml::Table, String> {
-        let auth = self.auth;
+    fn into_requirements(
+        self,
+        resolution: Option<&ConfigServerResolution>,
+    ) -> Result<toml::Table, String> {
         let mut server = ConfigServer {
             base_url: self.base_url.into_inner(),
-            oauth: Some(Box::new(auth.clone())),
+            oauth: self.auth,
         };
         let root = server
             .validated_base_url()
@@ -43,23 +46,32 @@ impl GatewayRequirementsToml {
             return Err("gateway.name must be a non-empty, non-reserved provider name".into());
         }
 
+        // Keep the enrolled server unchanged for policy matching. Inference uses the same
+        // OAuth settings that fetched the policy, once discovery has run for this enrollment.
+        let auth = server.oauth.as_deref().or_else(|| {
+            resolution
+                .filter(|resolution| resolution.configured == server)
+                .and_then(|resolution| resolution.resolved.oauth.as_deref())
+        });
         let provider = ModelProviderInfo {
             name: name.to_owned(),
             base_url: Some(format!("{root}/v1")),
             model_catalog_url: Some(format!("{root}/v1/models").into()),
             wire_api: WireApi::Responses,
             requires_openai_auth: false,
-            gateway_oauth: Some(GatewayOAuthConfig::OAuth(GatewayOAuthSettings {
-                authorization_url: auth.authorization_url,
-                token_url: auth.token_url,
-                device_authorization_url: auth.device_authorization_url,
-                client_id: auth.client_id,
-                resource: auth.resource,
-                scopes: auth.scopes,
-                redirect_port: auth.redirect_port,
-                credentials_store: auth.credentials_store,
-                delivery: Default::default(),
-            })),
+            gateway_oauth: auth.cloned().map(|auth| {
+                GatewayOAuthConfig::OAuth(GatewayOAuthSettings {
+                    authorization_url: auth.authorization_url,
+                    token_url: auth.token_url,
+                    device_authorization_url: auth.device_authorization_url,
+                    client_id: auth.client_id,
+                    resource: auth.resource,
+                    scopes: auth.scopes,
+                    redirect_port: auth.redirect_port,
+                    credentials_store: auth.credentials_store,
+                    delivery: Default::default(),
+                })
+            }),
             ..Default::default()
         };
 
@@ -76,19 +88,19 @@ impl GatewayRequirementsToml {
 
 pub(super) fn expand(
     layers: &mut [ComposableRequirementsLayer],
+    resolution: Option<&ConfigServerResolution>,
 ) -> Result<(), RequirementsCompositionError> {
     let mut enrollment = None;
     for (index, layer) in layers.iter_mut().enumerate() {
         let Some(gateway) = layer.domain_fields.gateway.take() else {
             continue;
         };
-        let requirements =
-            gateway
-                .into_requirements()
-                .map_err(|message| RequirementsCompositionError::Parse {
-                    layer_source: layer.source.clone(),
-                    message,
-                })?;
+        let requirements = gateway.into_requirements(resolution).map_err(|message| {
+            RequirementsCompositionError::Parse {
+                layer_source: layer.source.clone(),
+                message,
+            }
+        })?;
         enrollment = Some((index, requirements));
     }
 

@@ -76,6 +76,7 @@ pub use browser_computer_use_requirements::ComputerUseWindowsRequirementsToml;
 pub use browser_computer_use_requirements::RequestHeaderToml;
 pub use browser_use::BrowserUseConfigToml;
 pub use browser_use::BrowserUseOriginPolicyConfigToml;
+pub use cloud_config_bundle::BundleConfigServer;
 pub use cloud_config_bundle::CloudConfigBundle;
 pub use cloud_config_bundle::CloudConfigBundleBinding;
 pub use cloud_config_bundle::CloudConfigBundleBindingGuard;

@@ -247,6 +247,7 @@ pub async fn load_config_layers_state(
             &overrides,
             strict_config,
             bundle_requirements_layers,
+            applied_config_server.as_ref(),
         )
         .await?;
     let mut startup_warnings = loaded_config_layers.startup_warnings.clone();
@@ -525,7 +526,9 @@ pub async fn load_config_layers_state(
     let mut config_layer_stack =
         ConfigLayerStack::new(layers, requirements, config_requirements_toml.into_toml())?
             .with_cloud_config_binding(cloud_config_binding)
-            .with_applied_config_server(applied_config_server)
+            .with_applied_config_server(
+                applied_config_server.map(|server| server.configured().clone()),
+            )
             .with_user_and_project_exec_policy_rules_ignored(
                 ignore_user_and_project_exec_policy_rules,
             );
