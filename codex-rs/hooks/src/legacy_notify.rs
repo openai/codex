@@ -1,8 +1,11 @@
 use std::ffi::OsString;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 
+use codex_protocol::ThreadId;
 use serde::Serialize;
+use tokio::process::Command;
 
 use crate::Hook;
 use crate::HookEvent;
@@ -41,6 +44,90 @@ pub fn legacy_notify_json(payload: &HookPayload) -> Result<String, serde_json::E
     }
 }
 
+#[derive(Serialize)]
+#[serde(
+    tag = "type",
+    rename = "agent-turn-complete",
+    rename_all = "kebab-case"
+)]
+struct ComputerUseTurnCompletion<'a> {
+    thread_id: ThreadId,
+    turn_id: &'a str,
+}
+
+fn is_computer_use_helper(program: &str) -> bool {
+    // The macOS service registers the client inside its app bundle. A custom
+    // notifier with the same executable name outside the bundle is unrelated.
+    if Path::new(program).ends_with("SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient")
+    {
+        return true;
+    }
+
+    let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name = name.trim_end_matches([' ', '.']);
+    // Windows can resolve an executable even when its extension is omitted.
+    name.eq_ignore_ascii_case("codex-computer-use.exe")
+        || name.eq_ignore_ascii_case("codex-computer-use-arm64.exe")
+        || (cfg!(windows)
+            && (name.eq_ignore_ascii_case("codex-computer-use")
+                || name.eq_ignore_ascii_case("codex-computer-use-arm64")))
+}
+
+fn previous_notifier(args: &[String]) -> Option<Vec<String>> {
+    let [flag, encoded] = args else {
+        return None;
+    };
+    if flag != "--previous-notify" {
+        return None;
+    }
+    let mut argv: Vec<String> = serde_json::from_str(encoded).ok()?;
+    // Older configurations can nest helpers. Only unwrap the exact writer format.
+    while is_computer_use_helper(argv.first()?) {
+        let [_, action, flag, encoded] = argv.as_slice() else {
+            return None;
+        };
+        if action != "turn-ended" || flag != "--previous-notify" {
+            return None;
+        }
+        argv = serde_json::from_str(encoded).ok()?;
+    }
+    Some(argv)
+}
+
+fn notify_commands(
+    argv: &[String],
+    environment: &[(OsString, OsString)],
+    payload: &HookPayload,
+) -> Option<(Command, Option<Command>)> {
+    let prepare = |args: &[String], json: String| {
+        let mut command = command_from_argv(args, environment.iter().cloned())?;
+        command
+            .arg(json)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        Some(command)
+    };
+
+    if let [program, action, args @ ..] = argv
+        && action == "turn-ended"
+        && is_computer_use_helper(program)
+    {
+        let HookEvent::AfterAgent { event } = &payload.hook_event;
+        let metadata = serde_json::to_string(&ComputerUseTurnCompletion {
+            thread_id: event.thread_id,
+            turn_id: &event.turn_id,
+        })
+        .ok()?;
+        // Remove forwarding so only Core can launch the user's notifier.
+        let helper = prepare(&argv[..2], metadata)?;
+        let previous = previous_notifier(args)
+            .and_then(|args| prepare(&args, legacy_notify_json(payload).ok()?));
+        return Some((helper, previous));
+    }
+    Some((prepare(argv, legacy_notify_json(payload).ok()?)?, None))
+}
+
 // TODO: Remove this hook and its environment plumbing when legacy `notify` support is removed.
 pub(crate) fn notify_hook(argv: Vec<String>, environment: Arc<Vec<(OsString, OsString)>>) -> Hook {
     let argv = Arc::new(argv);
@@ -50,27 +137,29 @@ pub(crate) fn notify_hook(argv: Vec<String>, environment: Arc<Vec<(OsString, OsS
             let argv = Arc::clone(&argv);
             let environment = Arc::clone(&environment);
             Box::pin(async move {
-                let mut command = match command_from_argv(&argv, environment.iter().cloned()) {
-                    Some(command) => command,
-                    None => return HookResult::Success,
+                let Some((mut command, previous)) = notify_commands(&argv, &environment, payload)
+                else {
+                    return HookResult::Success;
                 };
-                if let Ok(notify_payload) = legacy_notify_json(payload) {
-                    command.arg(notify_payload);
+                if let Err(err) = command.spawn() {
+                    return HookResult::FailedContinue(err.into());
                 }
-
-                command
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-
-                match command.spawn() {
-                    Ok(_) => HookResult::Success,
-                    Err(err) => HookResult::FailedContinue(err.into()),
+                // Launch both children before returning so a one-shot CLI can exit.
+                // The saved notifier may run before the helper signals cleanup.
+                if let Some(mut previous) = previous
+                    && let Err(err) = previous.spawn()
+                {
+                    return HookResult::FailedContinue(err.into());
                 }
+                HookResult::Success
             })
         }),
     }
 }
+
+#[cfg(test)]
+#[path = "legacy_notify_tests.rs"]
+mod command_tests;
 
 #[cfg(test)]
 mod tests {
@@ -86,7 +175,7 @@ mod tests {
     use super::*;
     use crate::HookEventAfterAgent;
 
-    fn expected_notification_json() -> Value {
+    pub(super) fn expected_notification_json() -> Value {
         let cwd = test_path_buf("/Users/example/project");
         json!({
             "type": "agent-turn-complete",
@@ -119,9 +208,8 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn legacy_notify_json_matches_historical_wire_shape() -> Result<()> {
-        let payload = HookPayload {
+    pub(super) fn sample_hook_payload() -> HookPayload {
+        HookPayload {
             session_id: ThreadId::new(),
             cwd: test_path_buf("/Users/example/project").abs(),
             client: Some("codex-tui".to_string()),
@@ -139,8 +227,12 @@ mod tests {
                     ),
                 },
             },
-        };
+        }
+    }
 
+    #[test]
+    fn legacy_notify_json_matches_historical_wire_shape() -> Result<()> {
+        let payload = sample_hook_payload();
         let serialized = legacy_notify_json(&payload)?;
         let actual: Value = serde_json::from_str(&serialized)?;
         assert_eq!(actual, expected_notification_json());
