@@ -309,11 +309,10 @@ impl ActorInbox {
                 "board returned an incomplete evidence page"
             );
             while *delivered < end {
-                let pending = positions
-                    .iter()
-                    .zip(&texts)
-                    .skip(*delivered - start)
-                    .map(|((ordinal, _), text)| (*ordinal, text.as_str()));
+                let pending =
+                    positions.iter().zip(&texts).skip(*delivered - start).map(
+                        |((ordinal, message_id), text)| (*ordinal, *message_id, text.as_str()),
+                    );
                 let (item, count) = evidence_batch(pending, policy)?;
                 admit(vec![item]).await?;
                 *delivered += count;

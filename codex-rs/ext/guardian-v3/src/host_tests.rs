@@ -506,6 +506,42 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
     Ok(())
 }
 
+#[test]
+fn inbox_trims_only_the_large_text_in_tool_calls_and_results() -> anyhow::Result<()> {
+    use codex_protocol::protocol::TruncationPolicy;
+    use serde_json::json;
+
+    let log = "building…\n".repeat(100);
+    let call = json!({
+        "type": "function_call", "call_id": "build", "name": "shell",
+        "arguments": json!({"cmd": log}).to_string()
+    });
+    let result = json!({
+        "type": "function_call_output", "call_id": "build", "output": [
+            {"type": "input_text", "text": "Build failed with exit code 1"},
+            {"type": "input_text", "text": log}
+        ]
+    });
+    for (mut payload, path) in [(call, "/arguments"), (result, "/output/1/text")] {
+        let id = json!({"ordinal": 1});
+        let message_id = uuid::Uuid::new_v4();
+        let original = json!({"type": "response_item", "payload": payload});
+        let post = json!({"id": id, "original": original}).to_string();
+
+        // Leave exactly enough room for the marker in the large field.
+        *payload.pointer_mut(path).context("large tool field")? = json!("…[truncated]…");
+        let expected = json!({"sources": [{
+            "id": id, "message_id": message_id,
+            "message": {"type": "response_item", "payload": payload}, "truncated": true
+        }]});
+        let policy = TruncationPolicy::Bytes(expected.to_string().len());
+        let posts = std::iter::once((1, message_id, post.as_str()));
+        let item = crate::sampling::context_input("guardian_original_evidence", &expected, policy)?;
+        assert_eq!(crate::delivery::evidence_batch(posts, policy)?, (item, 1));
+    }
+    Ok(())
+}
+
 #[test_case::test_case(None; "capture_failure_and_reenrollment")]
 #[test_case::test_case(Some((20, 1)); "two_copies_exceed_the_limit")]
 #[test_case::test_case(Some((40, 0)); "one_copy_exceeds_the_limit_without_sampling")]

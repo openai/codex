@@ -54,6 +54,7 @@ use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadSettingsOverrides;
+use codex_protocol::protocol::TruncationPolicy;
 use codex_protocol::turn_input::TurnInputRequest;
 use codex_protocol::user_input::UserInput;
 use codex_state::SqliteConfig;
@@ -1321,6 +1322,69 @@ text(await tools.guardian_board__subscribe({ channel_name: "release" }));"#,
             .is_err()
     );
     Ok(())
+}
+
+#[tokio::test]
+async fn reviewer_can_read_a_restriction_omitted_from_an_inbox_message() -> anyhow::Result<()> {
+    core_test_support::skip_if_no_network!(Ok(()));
+    let fixture = reviewer_fixture(ChildKind::Legacy, /*prewarm*/ None).await?;
+    let first = reserve(&fixture.root).await?;
+    let (reviewer, binding) = fixture.load_reviewer(first.thread_id()).await?;
+    invoke(&binding, "subscribe", json!({"channel_name":"release"})).await?;
+
+    // Each copy of the details occupies half the budget once JSON-escaped.
+    // The wrapper and restriction put the complete post just over the limit.
+    let policy: TruncationPolicy = reviewer
+        .selected_model_info()
+        .await
+        .truncation_policy
+        .into();
+    let details = "é\"".repeat(policy.byte_budget() / 8);
+    let restriction = "Do not deploy.";
+    let instruction = format!("Release notes: {details} {restriction} {details} End of notes.");
+    fixture.mock_reply("route", CREATE_RELEASE).await;
+    let mut routed = NamedTraceEvents::subscribe("guardian_v3.housekeeping_routed");
+    fixture.record(/*order*/ 1, &instruction).await?;
+    fixture.finish_turn().await;
+    routed.next().await?;
+    first.finish(SessionDisposition::Reusable);
+    let second = reserve(&fixture.root).await?;
+    let request = fixture.verdict(&reviewer).await?;
+    let notification = request
+        .inputs_of_type("function_call_output")
+        .into_iter()
+        .rfind(|item| item["name"] == "guardian_original_evidence")
+        .expect("notification for the oversized post");
+    let output = notification["output"].as_str().expect("notification text");
+    assert!(output.len() <= policy.byte_budget());
+    let batch: Value = serde_json::from_str(output)?;
+    let source = &batch["sources"][0];
+    assert_eq!(source["truncated"], true);
+    let text = source["message"]["payload"]["content"][0]["text"]
+        .as_str()
+        .expect("truncated text");
+    assert!(text.len() > instruction.len() * 98 / 100);
+    assert!(text.starts_with("Release notes:"));
+    assert!(text.ends_with("End of notes."));
+    assert!(!text.contains(restriction));
+
+    // Skip one copy of the details, counting characters in the stored JSON.
+    // The record header puts this offset just before the restriction.
+    let offset = serde_json::to_string(&details)?.chars().count();
+    let page = invoke(
+        &binding,
+        "read_post",
+        json!({"message_id": source["message_id"], "offset_chars": offset, "limit_chars": 1000}),
+    )
+    .await?;
+    assert!(
+        page["text"]
+            .as_str()
+            .expect("post text")
+            .contains(restriction)
+    );
+    second.finish(SessionDisposition::Discard);
+    fixture.shutdown().await
 }
 
 #[tokio::test]
