@@ -309,7 +309,7 @@ async fn reducer_ingests_plugin_state_changed_fact() {
         .ingest(
             AnalyticsFact::Custom(CustomAnalyticsFact::PluginStateChanged(
                 PluginStateChangedInput {
-                    plugin: sample_plugin_metadata(),
+                    plugin: sample_plugin_metadata().into(),
                     state: PluginState::Disabled,
                 },
             )),
@@ -405,7 +405,7 @@ async fn reducer_ingests_plugin_install_failed_fact() {
         .ingest(
             AnalyticsFact::Custom(CustomAnalyticsFact::PluginInstallFailed(
                 PluginInstallFailedInput {
-                    plugin: sample_plugin_metadata(),
+                    plugin: sample_plugin_metadata().into(),
                     source: PluginInstallSource::ExternalAgentMigration,
                     error_type: "invalid_plugin".to_string(),
                     sub_error_type: Some("failed_to_copy_plugin_file".to_string()),
@@ -451,7 +451,7 @@ async fn reducer_ingests_plugin_install_failed_fact_without_detail() {
         .ingest(
             AnalyticsFact::Custom(CustomAnalyticsFact::PluginInstallFailed(
                 PluginInstallFailedInput {
-                    plugin,
+                    plugin: plugin.into(),
                     source: PluginInstallSource::Manual,
                     error_type: "remote_catalog_unexpected_status".to_string(),
                     sub_error_type: None,

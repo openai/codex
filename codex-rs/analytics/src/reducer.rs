@@ -74,7 +74,6 @@ use crate::events::codex_compaction_event_params;
 use crate::events::codex_goal_event_params;
 use crate::events::codex_hook_run_metadata;
 use crate::events::codex_plugin_install_requested_metadata;
-use crate::events::codex_plugin_metadata;
 use crate::events::codex_plugin_used_metadata;
 use crate::events::plugin_state_event_type;
 use crate::events::subagent_source_name;
@@ -1672,8 +1671,8 @@ impl AnalyticsReducer {
     ) {
         let PluginStateChangedInput { plugin, state } = input;
         let event = CodexPluginEventRequest {
-            event_type: plugin_state_event_type(state),
-            event_params: codex_plugin_metadata(plugin),
+            event_type: plugin_state_event_type(&state),
+            event_params: plugin.into(),
         };
         out.push(match state {
             PluginState::Installed => TrackEventRequest::PluginInstalled(event),
@@ -1698,7 +1697,7 @@ impl AnalyticsReducer {
             CodexPluginInstallFailedEventRequest {
                 event_type: "codex_plugin_install_failed",
                 event_params: CodexPluginInstallFailedMetadata {
-                    plugin: codex_plugin_metadata(plugin),
+                    plugin: plugin.into(),
                     source,
                     error_type,
                     sub_error_type,

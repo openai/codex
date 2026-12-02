@@ -444,14 +444,15 @@ async fn plugin_install_keeps_account_binding_through_storage_download() {
                 assert!(
                     matches!(
                         *error.kind,
-                        RemotePluginOperationErrorKind::Bundle(
-                            RemotePluginBundleInstallError::DownloadRequest {
+                        RemotePluginOperationErrorKind::Bundle {
+                            source: RemotePluginBundleInstallError::DownloadRequest {
                                 source: RouteAwareRequestError::Policy(
                                     NetworkPolicyDenied::Revoked
                                 ),
                                 ..
-                            }
-                        )
+                            },
+                            ..
+                        }
                     ),
                     "{error:?}"
                 );
@@ -460,9 +461,11 @@ async fn plugin_install_keeps_account_binding_through_storage_download() {
                 assert!(
                     matches!(
                         *error.kind,
-                        RemotePluginOperationErrorKind::Bundle(
-                            RemotePluginBundleInstallError::UnsupportedBundleDownloadFinalUrl { .. }
-                        )
+                        RemotePluginOperationErrorKind::Bundle {
+                            source:
+                                RemotePluginBundleInstallError::UnsupportedBundleDownloadFinalUrl { .. },
+                            ..
+                        }
                     ),
                     "{error:?}"
                 );

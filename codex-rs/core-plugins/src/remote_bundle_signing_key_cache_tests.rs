@@ -74,7 +74,7 @@ async fn signed_downloads_reuse_keys_only_within_the_same_plugin_manager() -> an
             .for_current_account();
         assert_eq!(
             download_remote_plugin_bundle(&service, Some(&auth), &bundle).await?,
-            archive
+            (archive.clone(), PluginArchiveVerification::Verified)
         );
         let requests = server.received_requests().await.unwrap();
         assert_eq!(

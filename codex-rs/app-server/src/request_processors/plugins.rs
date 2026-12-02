@@ -3,6 +3,7 @@ use super::config_processor::reload_user_config;
 use super::*;
 use crate::error_code::internal_error;
 use crate::error_code::invalid_request;
+use codex_analytics::PluginEventMetadata;
 use codex_analytics::PluginInstallSource;
 use codex_app_server_protocol::PluginAvailability;
 use codex_app_server_protocol::PluginSharePrincipalRole;
@@ -30,6 +31,7 @@ use codex_core_plugins::remote::RemotePluginCatalogCacheMode;
 use codex_core_plugins::remote::RemotePluginScope;
 use codex_core_plugins::remote::is_valid_remote_plugin_id;
 use codex_core_plugins::remote::validate_remote_plugin_id;
+use codex_core_plugins::remote_bundle::PluginInstallTelemetry;
 use codex_core_plugins::remote_bundle::RemotePluginBundleInstallError;
 use codex_mcp::McpOAuthLoginSupport;
 use codex_mcp::McpRuntimeContext;
@@ -1700,35 +1702,47 @@ impl PluginRequestProcessor {
                     RemotePluginOperationErrorKind::Catalog { source, .. } => Some((
                         remote_plugin_catalog_error_type(source),
                         source.sub_error_type(),
+                        PluginInstallTelemetry::default(),
                     )),
-                    RemotePluginOperationErrorKind::Bundle(source) => Some((
-                        remote_plugin_bundle_install_error_type(source),
-                        source.sub_error_type(),
-                    )),
+                    RemotePluginOperationErrorKind::Bundle { source, .. } => {
+                        Some(remote_plugin_bundle_install_failure(source))
+                    }
                     RemotePluginOperationErrorKind::DisabledByAdmin(_) => Some((
                         "remote_plugin_not_available",
                         Some("disabled_by_admin".to_string()),
+                        PluginInstallTelemetry::default(),
                     )),
                     RemotePluginOperationErrorKind::NotAvailable(_) => Some((
                         "remote_plugin_not_available",
                         Some("install_policy_not_available".to_string()),
+                        PluginInstallTelemetry::default(),
                     )),
                     RemotePluginOperationErrorKind::Sync { .. }
                     | RemotePluginOperationErrorKind::InvalidRequest(_)
                     | RemotePluginOperationErrorKind::Internal(_) => None,
                 };
-                if let Some((error_type, sub_error_type)) = classification {
+                if let Some((error_type, sub_error_type, install_telemetry)) = classification {
                     let marketplace = err
                         .plugin_id
                         .as_ref()
                         .map(|id| id.marketplace_name.as_str())
                         .unwrap_or(&remote_marketplace_name);
-                    self.track_plugin_install_failed_for_remote_plugin(
+                    let catalog_plugin_id = match err.kind.as_ref() {
+                        RemotePluginOperationErrorKind::Bundle {
+                            catalog_plugin_id, ..
+                        } => Some(catalog_plugin_id.as_str()),
+                        _ => None,
+                    };
+                    let remote_plugin_id = PluginInstallTelemetry::remote_plugin_id(
                         &remote_plugin_id,
+                        catalog_plugin_id,
+                    );
+                    self.track_plugin_install_failed_for_remote_plugin(
+                        remote_plugin_id,
                         marketplace,
                         err.plugin_id.as_ref(),
-                        error_type,
-                        sub_error_type,
+                        (error_type, sub_error_type),
+                        install_telemetry,
                         err.to_string(),
                     );
                 }
@@ -1743,11 +1757,19 @@ impl PluginRequestProcessor {
             .plugins_manager()
             .telemetry_metadata_for_installed_plugin_with_remote_id(
                 &result.plugin_id,
-                &remote_plugin_id,
+                PluginInstallTelemetry::remote_plugin_id(
+                    &remote_plugin_id,
+                    Some(&remote_detail.summary.remote_plugin_id),
+                ),
             )
             .await;
         self.analytics_events_client
-            .track_plugin_installed(plugin_metadata);
+            .track_plugin_installed(PluginEventMetadata {
+                plugin: plugin_metadata,
+                install_telemetry: PluginInstallTelemetry::installed(
+                    installation.archive_verification,
+                ),
+            });
 
         let config = match self.load_latest_config(/*fallback_cwd*/ None).await {
             Ok(mut reloaded_config) => {
@@ -1841,8 +1863,8 @@ impl PluginRequestProcessor {
         remote_plugin_id: &str,
         marketplace_name: &str,
         plugin_id: Option<&PluginId>,
-        error_type: &'static str,
-        sub_error_type: Option<String>,
+        (error_type, sub_error_type): (&'static str, Option<String>),
+        install_telemetry: PluginInstallTelemetry,
         error_message: String,
     ) {
         tracing::warn!(
@@ -1865,7 +1887,10 @@ impl PluginRequestProcessor {
             }
         };
         self.analytics_events_client.track_plugin_install_failed(
-            plugin,
+            PluginEventMetadata {
+                plugin,
+                install_telemetry,
+            },
             PluginInstallSource::Manual,
             error_type.to_string(),
             sub_error_type,
@@ -2534,8 +2559,10 @@ fn remote_plugin_catalog_error_type(err: &RemotePluginCatalogError) -> &'static 
     }
 }
 
-fn remote_plugin_bundle_install_error_type(err: &RemotePluginBundleInstallError) -> &'static str {
-    match err {
+fn remote_plugin_bundle_install_failure(
+    err: &RemotePluginBundleInstallError,
+) -> (&'static str, Option<String>, PluginInstallTelemetry) {
+    let error_type = match err {
         RemotePluginBundleInstallError::MissingReleaseVersion { .. } => {
             "remote_bundle_missing_release_version"
         }
@@ -2561,8 +2588,12 @@ fn remote_plugin_bundle_install_error_type(err: &RemotePluginBundleInstallError)
         RemotePluginBundleInstallError::UnsupportedBundleDownloadFinalUrl { .. } => {
             "remote_bundle_unsupported_download_final_url"
         }
-        RemotePluginBundleInstallError::ArchiveVerification { .. } => {
-            "remote_bundle_archive_verification"
+        RemotePluginBundleInstallError::ArchiveVerification {
+            plugin_release_id,
+            source,
+            ..
+        } => {
+            return PluginInstallTelemetry::archive_failed(*source, plugin_release_id.clone());
         }
         RemotePluginBundleInstallError::ExtractedBundleTooLarge { .. } => {
             "remote_bundle_extracted_too_large"
@@ -2570,7 +2601,12 @@ fn remote_plugin_bundle_install_error_type(err: &RemotePluginBundleInstallError)
         RemotePluginBundleInstallError::Io { .. } => "remote_bundle_io",
         RemotePluginBundleInstallError::InvalidBundle(_) => "remote_bundle_invalid_bundle",
         RemotePluginBundleInstallError::Store(_) => "remote_bundle_store",
-    }
+    };
+    (
+        error_type,
+        err.sub_error_type(),
+        PluginInstallTelemetry::default(),
+    )
 }
 
 fn remote_plugin_catalog_error_to_jsonrpc(
@@ -2618,7 +2654,7 @@ fn remote_plugin_operation_error_to_jsonrpc(err: RemotePluginOperationError) -> 
         RemotePluginOperationErrorKind::Catalog { context, source } => {
             remote_plugin_catalog_error_to_jsonrpc(source, context)
         }
-        RemotePluginOperationErrorKind::Bundle(source) => {
+        RemotePluginOperationErrorKind::Bundle { source, .. } => {
             remote_plugin_bundle_install_error_to_jsonrpc(source)
         }
         RemotePluginOperationErrorKind::Sync { context, source } => {

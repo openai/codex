@@ -7,6 +7,8 @@ use anyhow::Result;
 use app_test_support::ChatGptAuthFixture;
 use app_test_support::TestAppServer;
 use app_test_support::TestAppServerBuilder;
+use app_test_support::mount_backend_analytics_events;
+use app_test_support::wait_for_plugin_analytics_payload;
 use app_test_support::write_chatgpt_auth;
 use codex_app_server_protocol::PluginAuthPolicy;
 use codex_app_server_protocol::PluginInstallParams;
@@ -440,40 +442,46 @@ async fn share_checkout_verifies_before_writing_local_files() -> Result<()> {
 #[tokio::test]
 async fn install_verifies_eval_archives_before_cloud_mutation() -> Result<()> {
     let mut fixture = PluginArchiveSigningFixture::load()?;
+    let release_id = "pluginrel_0123456789abcdef0123456789abcdef";
     let mut eval_key = fixture.signing_keys_response["keys"][0].clone();
     eval_key["key_id"] = json!("scoped-eval-key");
     eval_key["purpose"] = json!("EVAL_PLUGIN_RELEASE_ARCHIVE_SIGNING");
     fixture.signing_keys_response["eval_keys"] = json!([eval_key]);
     fixture.signing["key_id"] = json!("scoped-eval-key");
-    for tampered in [false, true] {
+    for (archive, expected_outcome, backend_rejects) in [
+        (fixture.archive.clone(), Some("verified"), false),
+        (fixture.archive.clone(), None, true),
+        (tampered_archive(fixture.archive.clone()), None, false),
+    ] {
+        let materialized = expected_outcome.is_some() || backend_rejects;
         let server = MockServer::start().await;
         let codex_home = TempDir::new()?;
         let installed = codex_home.path().join(CACHE_DIR).join("1.2.3");
         let requested_id = "linear-alias";
         let mut plugin = catalog_plugin(&server, "1.2.3");
+        plugin["release"]["id"] = json!(release_id);
         plugin["release"]["signing"] = fixture.signing.clone();
         catalog_detail(requested_id, plugin).mount(&server).await;
         installed_snapshot(query_param("scope", "GLOBAL"), Vec::new())
             .mount(&server)
             .await;
-        let archive = fixture.archive.clone();
-        bundle(if tampered {
-            tampered_archive(archive)
-        } else {
-            archive
-        })
-        .expect(1)
-        .mount(&server)
-        .await;
+        bundle(archive).expect(1).mount(&server).await;
         signing_keys(ResponseTemplate::new(200).set_body_json(&fixture.signing_keys_response))
-            .expect(u64::from(!tampered))
+            .expect(u64::from(materialized))
             .mount(&server)
             .await;
+        let install_response = if backend_rejects {
+            ResponseTemplate::new(429)
+        } else {
+            remote_plugin_install_response(requested_id)
+        };
         remote_plugin_install(requested_id)
             .and(CacheManifestExists(installed.join(MANIFEST)))
-            .respond_with(remote_plugin_install_response(requested_id))
+            .respond_with(install_response)
+            .expect(u64::from(materialized))
             .mount(&server)
             .await;
+        mount_backend_analytics_events(&server).await;
         let mut app = app_server(&server, codex_home.path())?
             .build_initialized()
             .await?;
@@ -486,7 +494,14 @@ async fn install_verifies_eval_archives_before_cloud_mutation() -> Result<()> {
                 plugin_name: requested_id.to_owned(),
             })
             .await?;
-        if tampered {
+        if backend_rejects {
+            let err = timeout(
+                DEFAULT_TIMEOUT,
+                app.read_stream_until_error_message(RequestId::Integer(id)),
+            )
+            .await??;
+            assert!(err.error.message.contains("failed with status 429"));
+        } else if !materialized {
             assert_digest_error(&mut app, id).await?;
         } else {
             let response: PluginInstallResponse =
@@ -499,17 +514,65 @@ async fn install_verifies_eval_archives_before_cloud_mutation() -> Result<()> {
                 }
             );
         }
-        assert_eq!(installed.is_dir(), !tampered);
+        let event_type = if expected_outcome.is_some() {
+            "codex_plugin_installed"
+        } else {
+            "codex_plugin_install_failed"
+        };
+        let payload = wait_for_plugin_analytics_payload(&server, event_type).await?;
+        let params = &payload["events"][0]["event_params"];
+        assert_eq!(
+            params["remote_plugin_id"],
+            if backend_rejects {
+                requested_id
+            } else {
+                REMOTE_PLUGIN_ID
+            }
+        );
+        assert_eq!(
+            params.get("plugin_release_id"),
+            (!materialized).then_some(&json!(release_id)),
+        );
+        if let Some(outcome) = expected_outcome {
+            assert_eq!(params["archive_verification"], outcome);
+        } else {
+            assert!(params.get("archive_verification").is_none());
+            let (error_type, sub_error_type) = if backend_rejects {
+                ("remote_catalog_unexpected_status", "http_429")
+            } else {
+                ("remote_bundle_archive_verification", "digest_mismatch")
+            };
+            assert_eq!(params["error_type"], error_type);
+            assert_eq!(params["sub_error_type"], sub_error_type);
+        }
+        assert_eq!(installed.is_dir(), materialized);
         let requests = server
             .received_requests()
             .await
             .context("recorded requests")?;
+        if expected_outcome.is_none() {
+            // The analytics worker sends facts in order. A premature success would
+            // have reached the server by the time the failure was observed above.
+            for request in requests
+                .iter()
+                .filter(|req| req.url.path().ends_with("/codex/analytics-events/events"))
+            {
+                let batch = request.body_json::<Value>()?;
+                assert!(
+                    batch["events"]
+                        .as_array()
+                        .context("analytics events")?
+                        .iter()
+                        .all(|event| event["event_type"] != "codex_plugin_installed")
+                );
+            }
+        }
         assert_eq!(
             requests
                 .iter()
                 .filter(|req| req.method == "POST" && req.url.path().ends_with("/install"))
                 .count(),
-            usize::from(!tampered)
+            usize::from(materialized)
         );
     }
     Ok(())

@@ -2627,7 +2627,7 @@ impl PluginsManager {
         };
         if let Some(analytics_events_client) = analytics_events_client {
             analytics_events_client.track_plugin_install_failed(
-                plugin,
+                plugin.into(),
                 self.plugin_install_source,
                 error_type.to_string(),
                 sub_error_type,
@@ -2700,7 +2700,8 @@ impl PluginsManager {
         if let Some(analytics_events_client) = analytics_events_client {
             analytics_events_client.track_plugin_installed(
                 self.telemetry_metadata_for_installed_plugin(&result.plugin_id)
-                    .await,
+                    .await
+                    .into(),
             );
         }
 

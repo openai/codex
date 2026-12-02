@@ -11,6 +11,7 @@ use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ServerRequest;
 use codex_app_server_protocol::ServerResponse;
 use codex_plugin::PluginTelemetryMetadata;
+use codex_plugin_archive_verification::PluginInstallTelemetry;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Personality;
@@ -734,8 +735,23 @@ pub(crate) struct PluginInstallRequestedInput {
     pub request: PluginInstallRequested,
 }
 
-pub(crate) struct PluginStateChangedInput {
+/// Plugin identity and verification details carried by plugin lifecycle events.
+pub struct PluginEventMetadata {
     pub plugin: PluginTelemetryMetadata,
+    pub install_telemetry: PluginInstallTelemetry,
+}
+
+impl From<PluginTelemetryMetadata> for PluginEventMetadata {
+    fn from(plugin: PluginTelemetryMetadata) -> Self {
+        Self {
+            plugin,
+            install_telemetry: PluginInstallTelemetry::default(),
+        }
+    }
+}
+
+pub(crate) struct PluginStateChangedInput {
+    pub plugin: PluginEventMetadata,
     pub state: PluginState,
 }
 
@@ -747,7 +763,7 @@ pub enum PluginInstallSource {
 }
 
 pub(crate) struct PluginInstallFailedInput {
-    pub plugin: PluginTelemetryMetadata,
+    pub plugin: PluginEventMetadata,
     pub source: PluginInstallSource,
     pub error_type: String,
     pub sub_error_type: Option<String>,
@@ -772,7 +788,6 @@ pub struct ExternalAgentConfigImportFailureInput {
     pub sub_error_type: Option<String>,
 }
 
-#[derive(Clone, Copy)]
 pub(crate) enum PluginState {
     Installed,
     Uninstalled,

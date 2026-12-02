@@ -25,14 +25,37 @@ const MAX_SIGNATURE_BASE64_BYTES: usize = 2048;
 const MAX_KEY_ID_BYTES: usize = 512;
 pub(super) const ARCHIVE_VERIFICATION_EVENT: &str = "codex.plugins.archive_verification";
 
+/// A service-generated Plugin Service release ID that identifies an exact plugin release.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct PluginReleaseId(String);
+
 /// Download metadata supplied with an authorized Plugin Service archive URL.
-/// Signing metadata is deliberately omitted when catalog responses are persisted.
+/// Verification metadata is deliberately omitted when catalog responses are persisted.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct RemotePluginArchiveDownload {
     #[serde(default)]
     pub bundle_download_url: Option<String>,
+    #[serde(
+        default,
+        rename = "id",
+        deserialize_with = "deserialize_release_id",
+        skip_serializing
+    )]
+    release_id: Option<PluginReleaseId>,
     #[serde(default, skip_serializing)]
     signing: ArchiveVerification,
+}
+
+// Malformed or missing telemetry metadata must not affect verification.
+fn deserialize_release_id<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<PluginReleaseId>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    let Value::String(id) = value else {
+        return Ok(None);
+    };
+    Ok((!id.is_empty()).then_some(PluginReleaseId(id)))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -187,8 +210,12 @@ impl RemotePluginArchiveDownload {
     pub fn new(bundle_download_url: Option<String>) -> Self {
         Self {
             bundle_download_url,
-            signing: ArchiveVerification::Absent,
+            ..Self::default()
         }
+    }
+
+    pub fn release_id(&self) -> Option<&PluginReleaseId> {
+        self.release_id.as_ref()
     }
 
     /// Checks the downloaded bytes before they can be extracted. The key request must
@@ -261,6 +288,15 @@ impl RemotePluginArchiveDownload {
                 &tags,
             );
         }
+        tracing::event!(
+            name: ARCHIVE_VERIFICATION_EVENT,
+            target: "codex_otel.log_only",
+            tracing::Level::INFO,
+            event.name = ARCHIVE_VERIFICATION_EVENT,
+            outcome,
+            archive_kind,
+            plugin_release_id = self.release_id().map(|id| id.0.as_str()),
+        );
         result
     }
 }

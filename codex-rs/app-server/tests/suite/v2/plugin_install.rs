@@ -11,7 +11,9 @@ use anyhow::bail;
 use app_test_support::ChatGptAuthFixture;
 use app_test_support::DEFAULT_CLIENT_NAME;
 use app_test_support::TestAppServer;
+use app_test_support::mount_backend_analytics_events;
 use app_test_support::start_analytics_events_server;
+use app_test_support::wait_for_plugin_analytics_payload;
 use app_test_support::write_chatgpt_auth;
 use axum::Json;
 use axum::Router;
@@ -1169,6 +1171,7 @@ async fn plugin_install_tracks_remote_plugin_analytics_event() -> Result<()> {
                     "plugin_name": "linear",
                     "marketplace_name": "openai-curated-remote",
                     "has_skills": true,
+                    "archive_verification": "not_required",
                     "mcp_server_count": 0,
                     "connector_ids": [],
                     "product_client_id": DEFAULT_CLIENT_NAME,
@@ -2872,47 +2875,6 @@ fn write_analytics_config(codex_home: &std::path::Path, base_url: &str) -> std::
         codex_home.join("config.toml"),
         format!("chatgpt_base_url = \"{base_url}\"\n"),
     )
-}
-
-async fn mount_backend_analytics_events(server: &MockServer) {
-    Mock::given(method("POST"))
-        .and(path("/backend-api/codex/analytics-events/events"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"status":"ok"}"#))
-        .mount(server)
-        .await;
-}
-
-async fn wait_for_plugin_analytics_payload(
-    server: &MockServer,
-    event_type: &str,
-) -> Result<serde_json::Value> {
-    timeout(DEFAULT_TIMEOUT, async {
-        loop {
-            let Some(requests) = server.received_requests().await else {
-                tokio::time::sleep(Duration::from_millis(25)).await;
-                continue;
-            };
-            for request in requests.iter().filter(|request| {
-                request.method == "POST"
-                    && request
-                        .url
-                        .path()
-                        .ends_with("/codex/analytics-events/events")
-            }) {
-                let mut payload: serde_json::Value = serde_json::from_slice(&request.body)
-                    .map_err(|err| anyhow::anyhow!("invalid analytics payload: {err}"))?;
-                let events = payload["events"]
-                    .as_array_mut()
-                    .ok_or_else(|| anyhow::anyhow!("analytics payload missing events array"))?;
-                events.retain(|event| event["event_type"] == event_type);
-                if !events.is_empty() {
-                    return Ok(payload);
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await?
 }
 
 #[tokio::test]

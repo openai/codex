@@ -209,7 +209,9 @@ impl RemotePluginMeasurementCache {
                     biased;
                     _ = sender.closed() => return,
                     reference = async {
-                        let bytes = download_remote_plugin_bundle(&service, Some(&auth), &bundle).await?;
+                        let (bytes, _) = download_remote_plugin_bundle(
+                            &service, Some(&auth), &bundle,
+                        ).await?;
                         // Blocking extraction cannot be aborted once started. Its
                         // owner must keep the store alive even if this task stops.
                         tokio::task::spawn_blocking(move || {

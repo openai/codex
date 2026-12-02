@@ -18,6 +18,7 @@ use crate::facts::GoalEventKind;
 use crate::facts::HookRunFact;
 use crate::facts::ImagePreparationMetadata;
 use crate::facts::InvocationType;
+use crate::facts::PluginEventMetadata;
 use crate::facts::PluginInstallRequested;
 use crate::facts::PluginState;
 use crate::facts::SubAgentThreadStartedInput;
@@ -35,6 +36,7 @@ use codex_app_server_protocol::CommandExecutionSource;
 use codex_login::default_client::originator;
 use codex_plugin::PluginId;
 use codex_plugin::PluginTelemetryMetadata;
+use codex_plugin_archive_verification::PluginInstallTelemetry;
 use codex_protocol::approvals::NetworkApprovalProtocol;
 use codex_protocol::models::AdditionalPermissionProfile;
 use codex_protocol::models::SandboxPermissions;
@@ -1287,6 +1289,8 @@ pub(crate) struct CodexTurnSteerEventRequest {
 
 #[derive(Serialize)]
 pub(crate) struct CodexPluginMetadata {
+    #[serde(flatten)]
+    pub(crate) install_telemetry: PluginInstallTelemetry,
     pub(crate) plugin_id: Option<String>,
     pub(crate) remote_plugin_id: Option<String>,
     pub(crate) plugin_name: Option<String>,
@@ -1398,7 +1402,7 @@ pub(crate) struct CodexPluginUsedEventRequest {
     pub(crate) event_params: CodexPluginUsedMetadata,
 }
 
-pub(crate) fn plugin_state_event_type(state: PluginState) -> &'static str {
+pub(crate) fn plugin_state_event_type(state: &PluginState) -> &'static str {
     match state {
         PluginState::Installed => "codex_plugin_installed",
         PluginState::Uninstalled => "codex_plugin_uninstalled",
@@ -1424,6 +1428,15 @@ pub(crate) fn codex_app_metadata(
     }
 }
 
+impl From<PluginEventMetadata> for CodexPluginMetadata {
+    fn from(metadata: PluginEventMetadata) -> Self {
+        Self {
+            install_telemetry: metadata.install_telemetry,
+            ..codex_plugin_metadata(metadata.plugin)
+        }
+    }
+}
+
 pub(crate) fn codex_plugin_metadata(plugin: PluginTelemetryMetadata) -> CodexPluginMetadata {
     codex_plugin_metadata_with_product_client_id(plugin, originator().value)
 }
@@ -1438,6 +1451,7 @@ fn codex_plugin_metadata_with_product_client_id(
         capability_summary,
     } = plugin;
     CodexPluginMetadata {
+        install_telemetry: PluginInstallTelemetry::default(),
         plugin_id: plugin_id.as_ref().map(PluginId::as_key),
         remote_plugin_id,
         plugin_name: plugin_id
