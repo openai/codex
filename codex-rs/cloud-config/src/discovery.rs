@@ -80,6 +80,12 @@ async fn resolve_oauth(
         return Ok(None);
     };
     let overrides = overrides.cloned().unwrap_or_default();
+    let client_id = overrides.client_id.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "OAuth discovery requires a client ID. Set gateway.auth.client_id or config_server.oauth.client_id in requirements.toml.",
+        )
+    })?;
     let device_authorization_url = match overrides.device_authorization_url {
         Some(url) => Some(url),
         None => metadata
@@ -95,7 +101,7 @@ async fn resolve_oauth(
         authorization_url: metadata.authorization_endpoint,
         token_url: metadata.token_endpoint,
         device_authorization_url,
-        client_id: overrides.client_id.unwrap_or_else(|| String::from("codex")),
+        client_id,
         resource: overrides.resource,
         scopes: overrides.scopes,
         redirect_port: overrides.redirect_port,
