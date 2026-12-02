@@ -1288,15 +1288,29 @@ async fn subscribed_evidence_reaches_the_retained_reviewer_when_it_becomes_idle(
 }
 
 #[tokio::test]
-async fn first_approval_reuses_the_prewarmed_root_reviewer() -> anyhow::Result<()> {
+async fn first_approval_and_retry_reuse_the_prewarmed_root_reviewer() -> anyhow::Result<()> {
     core_test_support::skip_if_no_network!(Ok(()));
-    // Only Guardian uses this endpoint. Leave room for an unexpected child reviewer.
+    // The reviewer subscribes before a transient overload interrupts its verdict.
     let warmup = vec![ev_response_created("warm"), ev_completed("warm")];
+    let subscribe = vec![
+        ev_function_call_with_namespace(
+            "follow",
+            "guardian_board",
+            "subscribe",
+            r#"{"channel_name":"release"}"#,
+        ),
+        ev_completed("follow"),
+    ];
+    let overload = vec![json!({
+        "type": "response.failed",
+        "response": {"error": {"code": "server_is_overloaded", "message": "temporary reviewer overload"}}
+    })];
     let verdict = vec![
         ev_assistant_message("allow", r#"{"outcome":"allow"}"#),
         ev_completed("allow"),
     ];
-    let server = start_websocket_server(vec![vec![warmup, verdict]; 2]).await;
+    let server =
+        start_websocket_server(vec![vec![warmup, subscribe, overload], vec![verdict]]).await;
     let fixture = reviewer_fixture(ChildKind::Named, Some(&server)).await?;
     let warm = tokio::time::timeout(
         Duration::from_secs(15),
@@ -1380,12 +1394,31 @@ async fn first_approval_reuses_the_prewarmed_root_reviewer() -> anyhow::Result<(
     assert_eq!(grant["permissions"]["network"]["enabled"], true);
 
     fixture.shutdown().await?;
-    // An eager child reviewer or a replacement root would open a second connection.
-    assert_eq!(server.handshakes().len(), 1);
     let connections = server.connections();
-    let [_, review] = connections[0].as_slice() else {
-        anyhow::bail!("expected one warmup and one verdict");
+    let [first, reconnected] = connections.as_slice() else {
+        anyhow::bail!("expected one reconnect after the overload");
     };
+    let [_, review, failed] = first.as_slice() else {
+        anyhow::bail!("expected warmup, subscription and failed verdict on the first connection");
+    };
+    let [retry] = reconnected.as_slice() else {
+        anyhow::bail!("expected a single retry on the new connection");
+    };
+    let retry = retry.body_json();
+    assert_eq!(retry["client_metadata"]["thread_id"], reviewer);
+    let failed = failed.body_json();
+    let subscription = failed["input"]
+        .as_array()
+        .expect("verdict input")
+        .iter()
+        .find(|item| item["type"] == "function_call_output" && item["call_id"] == "follow")
+        .expect("subscription result");
+    assert!(
+        retry["input"]
+            .as_array()
+            .expect("retry input")
+            .contains(subscription)
+    );
     let review = review.body_json();
     assert_eq!(review["text"]["format"]["type"], "json_schema");
     assert_eq!(review["client_metadata"]["thread_id"], reviewer);

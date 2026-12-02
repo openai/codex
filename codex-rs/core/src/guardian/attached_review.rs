@@ -14,6 +14,7 @@ use codex_analytics::GuardianReviewSessionKind;
 use codex_guardian_context::ComposedContext;
 use codex_guardian_reviewer::GuardianReviewSessionOutcome;
 use codex_guardian_reviewer::SessionDisposition;
+use codex_guardian_reviewer::should_retry_guardian_review;
 use codex_protocol::user_input::UserInput;
 use tokio::sync::Mutex;
 
@@ -256,11 +257,14 @@ impl AttachedApproval {
             )
             .await;
         let outcome = GuardianReviewOutcome::from(outcome);
-        model.finish(if matches!(outcome, GuardianReviewOutcome::Completed(_)) {
-            disposition
-        } else {
+        let disposition = if matches!(outcome, GuardianReviewOutcome::Error(_))
+            && !should_retry_guardian_review(&outcome)
+        {
             SessionDisposition::Discard
-        });
+        } else {
+            disposition
+        };
+        model.finish(disposition);
         (outcome, analytics)
     }
 }
