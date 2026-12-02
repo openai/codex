@@ -8,6 +8,7 @@ use crate::service::CLOUD_CONFIG_BUNDLE_TIMEOUT;
 use crate::service::CloudConfigBundleService;
 use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigServer;
+use codex_config::ConfigServerOAuth;
 use codex_config::test_support::CloudConfigBundleFixture;
 use codex_keyring_store::tests::MockKeyringStore;
 use codex_login::test_support::transport_default_auth_route_config;
@@ -138,7 +139,9 @@ async fn a_supplied_chatgpt_token_does_not_replace_config_server_sign_in() {
     let requirements = codex_config::ConfigRequirementsToml {
         config_server: Some(ConfigServer {
             base_url: format!("{endpoint}/settings"),
-            oauth: Some(Box::new(oauth_config(&endpoint))),
+            oauth: Some(Box::new(ConfigServerOAuth::Explicit(oauth_config(
+                &endpoint,
+            )))),
         }),
         ..Default::default()
     };
@@ -215,7 +218,9 @@ async fn policy_reload_reuses_discovery_only_for_the_same_config_server() {
         config_server: Some(server(base_url)),
         ..Default::default()
     };
-    let oauth = Box::new(oauth_config("https://login.example"));
+    let oauth = Box::new(ConfigServerOAuth::Explicit(oauth_config(
+        "https://login.example",
+    )));
     let system = HttpClientFactory::new(codex_http_client::OutboundProxyPolicy::RespectSystemProxy);
     let fallback = default.clone().with_system_proxy_fallback();
     for (previous_url, discovered_oauth, factory, reuse) in [

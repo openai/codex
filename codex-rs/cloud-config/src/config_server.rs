@@ -240,7 +240,7 @@ pub async fn config_server_auth_manager(
     let resolution = resolve_config_server(service_config, routes, previous).await?;
     let factory = config_server_http_client_factory(&resolution.resolved, routes);
     let manager =
-        oauth_session_manager(resolution.resolved.oauth.as_deref(), codex_home, &factory)?;
+        oauth_session_manager(resolution.resolved.explicit_oauth(), codex_home, &factory)?;
     Ok((resolution, manager))
 }
 
@@ -255,11 +255,14 @@ fn config_server_http_client_factory(
     let endpoints = endpoint
         .as_deref()
         .into_iter()
-        .chain(config.oauth.as_ref().map(|oauth| oauth.token_url.as_str()))
         .chain(
             config
-                .oauth
-                .as_ref()
+                .explicit_oauth()
+                .map(|oauth| oauth.token_url.as_str()),
+        )
+        .chain(
+            config
+                .explicit_oauth()
                 .and_then(|oauth| oauth.device_authorization_url.as_deref()),
         )
         .filter_map(|endpoint| endpoint.parse().ok());
@@ -305,7 +308,7 @@ impl ConfigServerSource {
         })?;
         Self::new(
             base_url,
-            config.oauth.map(|oauth| *oauth),
+            config.explicit_oauth().cloned(),
             codex_home,
             factory,
         )

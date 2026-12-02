@@ -7,6 +7,7 @@ use crate::ConfigServer;
 use crate::ConfigServerOAuth;
 use crate::ConfigServerResolution;
 use codex_model_provider_info::GatewayOAuthConfig;
+use codex_model_provider_info::GatewayOAuthDelivery;
 use codex_model_provider_info::GatewayOAuthSettings;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::WireApi;
@@ -22,7 +23,17 @@ use toml::Value;
 pub struct GatewayRequirementsToml {
     name: Option<String>,
     base_url: RedactedString,
-    auth: Option<Box<ConfigServerOAuth>>,
+    #[serde(default)]
+    requires_openai_auth: bool,
+    auth: Option<Box<GatewayAuth>>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct GatewayAuth {
+    #[serde(default)]
+    delivery: GatewayOAuthDelivery,
+    #[serde(flatten)]
+    oauth: ConfigServerOAuth,
 }
 
 impl GatewayRequirementsToml {
@@ -30,9 +41,13 @@ impl GatewayRequirementsToml {
         self,
         resolution: Option<&ConfigServerResolution>,
     ) -> Result<toml::Table, String> {
+        let (oauth, delivery) = match self.auth {
+            Some(auth) => (Some(Box::new(auth.oauth)), auth.delivery),
+            None => (None, GatewayOAuthDelivery::default()),
+        };
         let mut server = ConfigServer {
             base_url: self.base_url.into_inner(),
-            oauth: self.auth,
+            oauth,
         };
         let root = server
             .validated_base_url()
@@ -48,17 +63,17 @@ impl GatewayRequirementsToml {
 
         // Keep the enrolled server unchanged for policy matching. Inference uses the same
         // OAuth settings that fetched the policy, once discovery has run for this enrollment.
-        let auth = server.oauth.as_deref().or_else(|| {
+        let auth = server.explicit_oauth().or_else(|| {
             resolution
                 .filter(|resolution| resolution.configured == server)
-                .and_then(|resolution| resolution.resolved.oauth.as_deref())
+                .and_then(|resolution| resolution.resolved.explicit_oauth())
         });
         let provider = ModelProviderInfo {
             name: name.to_owned(),
             base_url: Some(format!("{root}/v1")),
             model_catalog_url: Some(format!("{root}/v1/models").into()),
             wire_api: WireApi::Responses,
-            requires_openai_auth: false,
+            requires_openai_auth: self.requires_openai_auth,
             gateway_oauth: auth.cloned().map(|auth| {
                 GatewayOAuthConfig::OAuth(GatewayOAuthSettings {
                     authorization_url: auth.authorization_url,
@@ -69,11 +84,13 @@ impl GatewayRequirementsToml {
                     scopes: auth.scopes,
                     redirect_port: auth.redirect_port,
                     credentials_store: auth.credentials_store,
-                    delivery: Default::default(),
+                    delivery,
                 })
             }),
             ..Default::default()
         };
+
+        provider.validate()?;
 
         let server = Value::try_from(server).map_err(|err| err.to_string())?;
         let provider = Value::try_from(provider).map_err(|err| err.to_string())?;
