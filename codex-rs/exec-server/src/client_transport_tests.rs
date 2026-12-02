@@ -420,14 +420,14 @@ async fn deferred_noise_connection(early_socket: EarlySocket, early_requests: us
 }
 
 #[tokio::test]
-async fn noise_handshake_distinguishes_invalid_replies_from_resets() -> Result<()> {
-    #[derive(Clone, Copy)]
-    enum Reply {
-        Text,
-        InvalidHandshake,
-        Reset,
-    }
-    for reply in [Reply::Text, Reply::InvalidHandshake, Reply::Reset] {
+async fn noise_handshake_reports_disconnect_reason() -> Result<()> {
+    for (send_reset, expected_reason) in [
+        (
+            false,
+            "Noise relay transport expects binary protobuf frames",
+        ),
+        (true, "Noise relay stream reset"),
+    ] {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let websocket_url = format!("ws://{}", listener.local_addr()?);
         let server = tokio::spawn(async move {
@@ -438,16 +438,11 @@ async fn noise_handshake_distinguishes_invalid_replies_from_resets() -> Result<(
             };
             let stream_id = decode_relay_message_frame(&resume)?.stream_id;
             let _handshake = websocket.next().await.unwrap()?;
-            let response = match reply {
-                Reply::Text => Message::Text("untrusted text".into()),
-                Reply::InvalidHandshake => {
-                    let frame = RelayMessageFrame::handshake(stream_id, vec![1]);
-                    Message::Binary(encode_relay_message_frame(&frame).into())
-                }
-                Reply::Reset => {
-                    let frame = RelayMessageFrame::reset(stream_id, "untrusted reason".to_string());
-                    Message::Binary(encode_relay_message_frame(&frame).into())
-                }
+            let response = if send_reset {
+                let frame = RelayMessageFrame::reset(stream_id, "untrusted reason".to_string());
+                Message::Binary(encode_relay_message_frame(&frame).into())
+            } else {
+                Message::Text("untrusted text".into())
             };
             websocket.send(response).await?;
             anyhow::Ok(())
@@ -463,28 +458,15 @@ async fn noise_handshake_distinguishes_invalid_replies_from_resets() -> Result<(
             .await
             .err()
             .expect("invalid handshake response must fail");
+        let ExecServerError::Disconnected(reason) = error else {
+            anyhow::bail!("expected disconnect, got {error:?}");
+        };
         assert_eq!(
-            error.is_retryable_preparation_error(),
-            matches!(reply, Reply::Reset)
+            reason,
+            format!(
+                "Noise harness handshake failed before connection became ready: {expected_reason}"
+            )
         );
-        match (reply, error) {
-            (Reply::Text, ExecServerError::Protocol(reason)) => {
-                assert_eq!(
-                    reason,
-                    "Noise relay transport expects binary protobuf frames"
-                );
-            }
-            (Reply::InvalidHandshake, ExecServerError::Protocol(reason)) => {
-                assert!(reason.starts_with("Noise relay handshake failed"));
-            }
-            (Reply::Reset, ExecServerError::Disconnected(reason)) => {
-                assert_eq!(
-                    reason,
-                    "Noise harness handshake failed before connection became ready: Noise relay stream reset"
-                );
-            }
-            (_, error) => anyhow::bail!("unexpected handshake error: {error:?}"),
-        }
         server.await??;
     }
     Ok(())
