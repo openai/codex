@@ -15,6 +15,7 @@ use codex_features::Feature;
 use codex_history::RolloutItem;
 use codex_models_manager::bundled_models_response;
 use codex_protocol::approvals::ElicitationRequest;
+use codex_protocol::approvals::ElicitationRequestEvent;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ModeKind;
@@ -64,6 +65,7 @@ use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
 use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::TestCodex;
+use core_test_support::test_codex::TestCodexBuilder;
 use core_test_support::test_codex::turn_permission_fields;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_event_match;
@@ -226,14 +228,10 @@ async fn mcp_app_ui_survives_tool_events_and_resume(
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn auto_session_approval_is_scoped_to_tool_link_id() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let apps_server = AppsTestServer::mount(&server).await?;
-    let has_link_selector = Arc::new(Mutex::new(true));
-    let lists_link_selector = Arc::clone(&has_link_selector);
+async fn mount_calendar_write_tool(
+    server: &wiremock::MockServer,
+    has_link_selector: Arc<Mutex<bool>>,
+) {
     Mock::given(method("POST"))
         .and(path_regex("^/api/codex/ps/mcp/?$"))
         .and(body_partial_json(json!({ "method": "tools/list" })))
@@ -261,7 +259,7 @@ async fn auto_session_approval_is_scoped_to_tool_link_id() -> Result<()> {
                     }
                 }
             });
-            if *lists_link_selector.lock().unwrap() {
+            if *has_link_selector.lock().unwrap() {
                 // The catalog account stays fixed while each call selects its account.
                 tool["_meta"]["link_id"] = json!("link_a");
                 tool["_meta"]["_codex_apps"]["requires_explicit_link_id"] = json!(true);
@@ -275,8 +273,110 @@ async fn auto_session_approval_is_scoped_to_tool_link_id() -> Result<()> {
             }))
         })
         .with_priority(/*priority*/ 1)
-        .mount(&server)
+        .mount(server)
         .await;
+}
+
+fn calendar_responses(call_id: &str, link_id: Option<&str>) -> [String; 2] {
+    let mut calendar_args = json!({
+        "title": "Lunch",
+        "starts_at": "2026-03-10T12:00:00Z"
+    });
+    if let Some(link_id) = link_id {
+        calendar_args["link_id"] = json!(link_id);
+    }
+    [
+        sse(vec![
+            ev_response_created(call_id),
+            ev_function_call_with_namespace(
+                call_id,
+                SEARCH_CALENDAR_NAMESPACE,
+                SEARCH_CALENDAR_CREATE_TOOL,
+                &calendar_args.to_string(),
+            ),
+            ev_completed(call_id),
+        ]),
+        sse(vec![
+            ev_response_created("resp-done"),
+            ev_assistant_message("msg-done", "done"),
+            ev_completed("resp-done"),
+        ]),
+    ]
+}
+
+fn calendar_approval_builder(apps_base_url: &str) -> TestCodexBuilder {
+    search_capable_apps_builder(apps_base_url).with_config(|config| {
+        set_calendar_approval_mode(config, AppToolApproval::Auto);
+        config.approvals_reviewer = ApprovalsReviewer::User;
+        config
+            .features
+            .enable(Feature::ToolCallMcpElicitation)
+            .expect("enable MCP elicitation");
+    })
+}
+
+async fn start_calendar_event(test: &TestCodex) -> Result<Option<ElicitationRequestEvent>> {
+    submit_user_turn(
+        test,
+        "Use [$calendar](app://calendar) to create a calendar event.",
+        AskForApproval::OnRequest,
+        PermissionProfile::Disabled,
+        /*collaboration_mode*/ None,
+    )
+    .await?;
+    let event = wait_for_event(&test.codex, |event| {
+        matches!(
+            event,
+            EventMsg::ElicitationRequest(_) | EventMsg::TurnComplete(_)
+        )
+    })
+    .await;
+    Ok(match event {
+        EventMsg::ElicitationRequest(request) => Some(request),
+        _ => None,
+    })
+}
+
+async fn resolve_calendar_approval(
+    test: &TestCodex,
+    request: ElicitationRequestEvent,
+    decision: ElicitationAction,
+    persist: Option<&str>,
+) -> Result<()> {
+    test.codex
+        .submit(Op::ResolveElicitation {
+            server_name: request.server_name,
+            request_id: request.id,
+            decision,
+            content: None,
+            meta: persist.map(|scope| json!({ "persist": scope })),
+        })
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    Ok(())
+}
+
+async fn create_calendar_event(test: &TestCodex, expected_prompt: bool) -> Result<()> {
+    let prompt = start_calendar_event(test).await?;
+    assert_eq!(prompt.is_some(), expected_prompt);
+    if let Some(request) = prompt {
+        resolve_calendar_approval(test, request, ElicitationAction::Accept, Some("session"))
+            .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_session_approval_is_scoped_to_tool_link_id() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = start_mock_server().await;
+    let apps_server = AppsTestServer::mount(&server).await?;
+    let has_link_selector = Arc::new(Mutex::new(true));
+    mount_calendar_write_tool(&server, Arc::clone(&has_link_selector)).await;
 
     let cases = [
         (Some("link_a"), true),
@@ -290,86 +390,20 @@ async fn auto_session_approval_is_scoped_to_tool_link_id() -> Result<()> {
             .iter()
             .enumerate()
             .flat_map(|(index, (selected_link_id, _))| {
-                let call_id = format!("calendar-call-{index}");
-                let mut calendar_args = json!({
-                    "title": "Lunch",
-                    "starts_at": "2026-03-10T12:00:00Z"
-                });
-                if let Some(selected_link_id) = selected_link_id {
-                    calendar_args["link_id"] = json!(selected_link_id);
-                }
-                [
-                    sse(vec![
-                        ev_response_created(&call_id),
-                        ev_function_call_with_namespace(
-                            &call_id,
-                            SEARCH_CALENDAR_NAMESPACE,
-                            SEARCH_CALENDAR_CREATE_TOOL,
-                            &calendar_args.to_string(),
-                        ),
-                        ev_completed(&call_id),
-                    ]),
-                    sse(vec![
-                        ev_response_created("resp-done"),
-                        ev_assistant_message("msg-done", "done"),
-                        ev_completed("resp-done"),
-                    ]),
-                ]
+                calendar_responses(&format!("calendar-call-{index}"), *selected_link_id)
             })
             .collect(),
     )
     .await;
-    let test = search_capable_apps_builder(apps_server.chatgpt_base_url)
-        .with_config(move |config| {
-            set_calendar_approval_mode(config, AppToolApproval::Auto);
-            config.approvals_reviewer = ApprovalsReviewer::User;
-            config
-                .features
-                .enable(Feature::ToolCallMcpElicitation)
-                .expect("test config should allow feature update");
-        })
+    let test = calendar_approval_builder(&apps_server.chatgpt_base_url)
         .build_with_auto_env(&server)
         .await?;
 
-    for (index, (selected_link_id, expects_prompt)) in cases.into_iter().enumerate() {
+    for (selected_link_id, expects_prompt) in cases {
         *has_link_selector.lock().unwrap() = selected_link_id.is_some();
         // Reconnect to publish the account selector or legacy metadata without a link.
         test.codex.submit(Op::RefreshMcpServers).await?;
-        submit_user_turn(
-            &test,
-            "Use [$calendar](app://calendar) to create a calendar event.",
-            AskForApproval::OnRequest,
-            PermissionProfile::Disabled,
-            /*collaboration_mode*/ None,
-        )
-        .await?;
-        let event = wait_for_event(&test.codex, |event| {
-            matches!(
-                event,
-                EventMsg::ElicitationRequest(_) | EventMsg::TurnComplete(_)
-            )
-        })
-        .await;
-        assert_eq!(
-            matches!(event, EventMsg::ElicitationRequest(_)),
-            expects_prompt,
-            "unexpected approval for call {index} with link {selected_link_id:?}"
-        );
-        if let EventMsg::ElicitationRequest(request) = event {
-            test.codex
-                .submit(Op::ResolveElicitation {
-                    server_name: request.server_name,
-                    request_id: request.id,
-                    decision: ElicitationAction::Accept,
-                    content: None,
-                    meta: Some(json!({ "persist": "session" })),
-                })
-                .await?;
-            wait_for_event(&test.codex, |event| {
-                matches!(event, EventMsg::TurnComplete(_))
-            })
-            .await;
-        }
+        create_calendar_event(&test, expects_prompt).await?;
     }
 
     let requests = responses.requests();
@@ -1907,3 +1941,6 @@ async fn mcp_tool_call_metadata_uses_captured_step_after_request_user_input() ->
 
     Ok(())
 }
+
+#[path = "mcp_conversation_approval_tests.rs"]
+mod mcp_conversation_approval_tests;

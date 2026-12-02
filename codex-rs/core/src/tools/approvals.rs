@@ -481,7 +481,7 @@ pub(crate) struct ApprovalResolution {
 }
 
 impl ApprovalResolution {
-    pub(super) fn user(decision: ReviewDecision) -> Self {
+    pub(crate) fn user(decision: ReviewDecision) -> Self {
         Self {
             decision,
             source: ApprovalResolutionSource::User,
@@ -562,7 +562,7 @@ impl Session {
         .await
     }
 
-    pub(super) async fn request_approval_with_user_prompt(
+    pub(crate) async fn request_approval_with_user_prompt(
         self: &Arc<Self>,
         action: &ApprovalAction,
         ctx: &ApprovalContext,
@@ -950,6 +950,7 @@ impl Session {
                     ctx.review_context.turn(),
                     &ctx.call_id,
                     action,
+                    /*allow_conversation_grant*/ false,
                 )
                 .await;
             }

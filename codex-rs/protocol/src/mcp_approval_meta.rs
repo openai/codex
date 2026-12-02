@@ -3,6 +3,9 @@
 /// form-forwarding safeguards.
 pub const APPROVAL_KIND_KEY: &str = "codex_approval_kind";
 pub const APPROVAL_KIND_MCP_TOOL_CALL: &str = "mcp_tool_call";
+/// Set by Core on a privileged MCP tool approval that can save a conversation grant.
+/// This flag is meaningful only alongside `APPROVAL_KIND_MCP_TOOL_CALL`.
+pub const CONVERSATION_GRANT_KEY: &str = "codex_conversation_grant";
 pub const APPROVAL_KIND_BROWSER_AUTH: &str = "browser_auth";
 pub const APPROVAL_KIND_TOOL_SUGGESTION: &str = "tool_suggestion";
 /// Marks requests that need user input even when their form schema is empty.
