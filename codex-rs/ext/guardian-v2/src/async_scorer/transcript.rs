@@ -159,7 +159,7 @@ impl TranscriptConfig {
 /// Captured evidence stays typed until the owning conversation selects its delta.
 pub(super) struct CollectedTranscript {
     context: CollectedContext,
-    profile: ContextProfile,
+    pub(super) profile: ContextProfile,
     history_version: u64,
     pub(super) elastic: Option<codex_guardian_context::ElasticBudgetConfig>,
 }

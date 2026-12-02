@@ -24,6 +24,7 @@ use codex_core::CodexThread;
 use codex_core::config::Config;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionMetrics;
+use codex_guardian_context::ContextProfile;
 use codex_guardian_reviewer::ConversationState;
 use codex_protocol::models::ResponseItem;
 use tokio::sync::OwnedSemaphorePermit;
@@ -96,10 +97,11 @@ pub(super) struct PreparedConversation {
     sampled_at: SystemTime,
 }
 
-// Authorization covers model settings; local config changes replace the backend.
 #[derive(PartialEq)]
 struct ReuseKey {
     authorization: ScoreAuthorization,
+    // A catalog refresh can change which entries the cursor counts without changing the parent model.
+    profile: ContextProfile,
     instructions: RenderedFragment,
     parent_compaction: Option<ResponseItem>,
 }
@@ -264,6 +266,7 @@ impl Reservation {
         }
         let key = ReuseKey {
             authorization: request.authorization,
+            profile: request.evidence.profile.clone(),
             instructions: request.sampling.instructions.clone(),
             parent_compaction: request.sampling.parent_compaction.clone(),
         };

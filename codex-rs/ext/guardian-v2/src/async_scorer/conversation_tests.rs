@@ -375,6 +375,88 @@ async fn policy_revisions_keep_separate_classifier_history() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changing_transcript_sources_rebuilds_classifier_history() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let fixture = GuardianFailureFixture::new().await?;
+    let store = fixture.test.codex.thread_extension_data();
+    let server = responses::start_mock_server().await;
+    let events = ["seed", "next"]
+        .map(|id| responses::sse(vec![ev_assistant_message(id, "low"), ev_completed(id)]));
+    let mock = responses::mount_sse_sequence(&server, Vec::from(events)).await;
+    let backend = ConversationBackend::new(
+        Arc::new(LunaSampler::new(sampler_config(server.uri()))),
+        /*revision*/ 0,
+        /*metrics*/ None,
+    );
+    let mut first = responses::ev_function_call("a", "read_file", r#"{"path":"a"}"#);
+    let mut second = responses::ev_function_call("b", "read_file", r#"{"path":"b"}"#);
+    let history = vec![
+        serde_json::from_value(first["item"].take())?,
+        ResponseItem::FunctionCallOutput {
+            id: None,
+            call_id: Some("a".to_owned()),
+            name: None,
+            namespace: None,
+            output: FunctionCallOutputPayload::from_text("contents of a".to_owned()),
+            internal_chat_message_metadata_passthrough: None,
+        },
+        serde_json::from_value(second["item"].take())?,
+    ];
+    fixture.test.codex.inject_response_items(history).await?;
+
+    // A classifier catalog refresh can enable outputs without changing the parent model or history.
+    let config = store.get::<GuardianV2Config>().unwrap();
+    for sources in [
+        vec!["tool_calls".into()],
+        vec!["tool_calls".into(), "tool_outputs".into()],
+    ] {
+        let model = GuardianV2ModelConfig {
+            transcript: Some(GuardianV2TranscriptModelConfig {
+                sources: Some(sources),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        store.insert(config.with_model_defaults(Some(&model)).unwrap());
+        let (mut request, score) = pending_request(&fixture, "parent").await?;
+        let (index, reservation) =
+            backend.reserve(|| observe_unscored_call(&backend.progress, store));
+        request.pending_score.progress = Arc::clone(&backend.progress);
+        request.pending_score.index = index;
+        reservation?.prepare(request).await.unwrap().run().await;
+        assert_eq!(score.await??, "low");
+    }
+
+    let evidence = mock
+        .requests()
+        .into_iter()
+        .map(|request| {
+            request
+                .message_input_texts("user")
+                .into_iter()
+                .filter(|text| text.contains("tool read_file "))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        evidence,
+        [
+            vec![
+                "[1] tool read_file call: {\"path\":\"a\"}\n",
+                "[2] tool read_file call: {\"path\":\"b\"}\n"
+            ],
+            vec![
+                "[1] tool read_file call: {\"path\":\"a\"}\n",
+                "[2] tool read_file result: contents of a\n",
+                "[3] tool read_file call: {\"path\":\"b\"}\n"
+            ],
+        ]
+    );
+    fixture.test.codex.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delayed_preparation_does_not_block_newer_requests_and_capacity_is_bounded() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
