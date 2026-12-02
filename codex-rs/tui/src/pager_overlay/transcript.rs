@@ -89,8 +89,7 @@ impl TranscriptOverlay {
     pub(crate) fn render(&mut self, area: Rect, buf: &mut Buffer) {
         Clear.render(area, buf);
         let browsing = self.browsing_footer.is_some()
-            && !self.pending_select_mode
-            && !self.view.has_active_interaction()
+            && !self.has_active_interaction()
             && self.view.history != TranscriptHistoryState::Failed;
         let mut body = area;
         {
