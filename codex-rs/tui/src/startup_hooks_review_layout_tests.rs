@@ -11,6 +11,8 @@ use pretty_assertions::assert_eq;
 
 #[test]
 fn physical_ctrl_c_cannot_confirm_startup_hook_trust_through_layout_binding() {
+    let ambiguous = toml::from_str("[list]\naccept = 'ctrl-с'").unwrap();
+    assert!(RuntimeKeymap::from_config(&ambiguous).is_err());
     let config = toml::from_str("[list]\naccept = 'alt-y'").unwrap();
     let keymap = RuntimeKeymap::from_config(&config).unwrap();
     for (code, base_layout, modifiers, expected) in [

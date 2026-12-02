@@ -154,6 +154,19 @@ impl BottomPaneView for KeymapCaptureView {
             return;
         }
 
+        // Serializing the active character loses Kitty's physical-key metadata.
+        // Lists reserve physical Ctrl+C before matching configured shortcuts.
+        if self.context == "list"
+            && crate::key_hint::base_layout_shortcut(key_event)
+                .is_some_and(|fallback| fallback.code == KeyCode::Char('c'))
+        {
+            self.error_message = Some(
+                "Your terminal reports this as Ctrl+C, which exits list pickers. Choose another key."
+                    .to_string(),
+            );
+            return;
+        }
+
         match key_event_to_config_key_spec(key_event) {
             Ok(key) => {
                 self.error_message = None;

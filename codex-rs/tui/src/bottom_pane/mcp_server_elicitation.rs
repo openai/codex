@@ -1801,6 +1801,10 @@ fn wrap_footer_tips(width: u16, tips: Vec<Line<'static>>) -> Vec<Vec<Line<'stati
 }
 
 #[cfg(test)]
+#[path = "mcp_server_elicitation_consent_tests.rs"]
+mod consent_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::app_event::AppEvent;
@@ -1812,12 +1816,12 @@ mod tests {
     use tokio::sync::mpsc::UnboundedReceiver;
     use tokio::sync::mpsc::unbounded_channel;
 
-    fn test_sender() -> (AppEventSender, UnboundedReceiver<AppEvent>) {
+    pub(super) fn test_sender() -> (AppEventSender, UnboundedReceiver<AppEvent>) {
         let (tx_raw, rx) = unbounded_channel::<AppEvent>();
         (AppEventSender::new(tx_raw), rx)
     }
 
-    fn form_request(
+    pub(super) fn form_request(
         message: &str,
         requested_schema: Value,
         meta: Option<Value>,
@@ -1840,7 +1844,7 @@ mod tests {
         AppServerRequestId::String(value.to_string())
     }
 
-    fn from_form_request(
+    pub(super) fn from_form_request(
         thread_id: ThreadId,
         request: McpServerElicitationRequestParams,
     ) -> Option<McpServerElicitationFormRequest> {

@@ -255,3 +255,124 @@ fn replacing_one_list_binding_with_chord_preserves_other_alternatives() {
         }
     );
 }
+
+#[test]
+fn physical_cancel_capture_warns_and_allows_another_list_key() {
+    let physical_cancel = KeyEvent {
+        base_layout: Some(('c', KeyModifiers::CONTROL)),
+        ..ctrl_key(KeyCode::Char('с'))
+    };
+    for (mode, first_stroke, expected) in [
+        (KeymapCaptureMode::SingleKey, None, "alt-j"),
+        (KeymapCaptureMode::LeaderChord, None, "leader alt-j"),
+        (KeymapCaptureMode::Chord, None, "alt-j alt-j"),
+        (KeymapCaptureMode::Chord, Some("ctrl-x"), "ctrl-x alt-j"),
+    ] {
+        for action in ["move_down", "cancel"] {
+            let (mut view, mut rx) = capture_view();
+            view.action = action.to_string();
+            view.label = if action == "move_down" {
+                "Move Down"
+            } else {
+                "Cancel"
+            }
+            .to_string();
+            view.capture_mode = mode;
+            view.first_stroke = first_stroke.map(str::to_string);
+            view.handle_key_event(physical_cancel);
+            assert!(!view.is_complete());
+            assert!(rx.try_recv().is_err());
+            assert_eq!(view.first_stroke.as_deref(), first_stroke);
+            let screen = capture_lines_at_width(&view, /*width*/ 100);
+            assert!(screen.contains("Ctrl+C, which exits list pickers"));
+            assert!(screen.contains("Choose another key."));
+            if mode == KeymapCaptureMode::SingleKey && action == "move_down" {
+                insta::assert_snapshot!(screen, @r"
+                Remap Shortcut
+                Action: Move Down  list.move_down
+                Current: home
+                Press the new key now. Esc cancels.
+
+                Error: Your terminal reports this as Ctrl+C, which exits list pickers. Choose another key.
+                ");
+            }
+
+            let replacement = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::ALT);
+            view.handle_key_event(replacement);
+            if mode == KeymapCaptureMode::Chord && first_stroke.is_none() {
+                view.handle_key_event(replacement);
+            }
+            let AppEvent::KeymapCaptured { key, .. } = rx.try_recv().expect("replacement captured")
+            else {
+                panic!("expected captured replacement");
+            };
+            assert_eq!(key, expected);
+            assert_eq!(view.error_message, None);
+            assert!(view.is_complete());
+        }
+    }
+}
+
+#[test]
+fn capture_preserves_unicode_keys_without_a_list_cancellation_conflict() {
+    for (context, base_layout, modifiers, expected) in [
+        (
+            "composer",
+            Some(('c', KeyModifiers::CONTROL)),
+            KeyModifiers::CONTROL,
+            "ctrl-с",
+        ),
+        ("list", None, KeyModifiers::CONTROL, "ctrl-с"),
+        (
+            "list",
+            Some(('d', KeyModifiers::CONTROL)),
+            KeyModifiers::CONTROL,
+            "ctrl-с",
+        ),
+        (
+            "list",
+            Some(('c', KeyModifiers::CONTROL | KeyModifiers::SHIFT)),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            "ctrl-shift-с",
+        ),
+        (
+            "list",
+            Some(('c', KeyModifiers::CONTROL | KeyModifiers::ALT)),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+            "ctrl-alt-с",
+        ),
+    ] {
+        let (mut view, mut rx) = capture_view();
+        view.context = context.to_string();
+        view.capture_mode = KeymapCaptureMode::SingleKey;
+        view.handle_key_event(KeyEvent {
+            base_layout,
+            ..KeyEvent::new(KeyCode::Char('с'), modifiers)
+        });
+        let AppEvent::KeymapCaptured { key, .. } = rx.try_recv().expect("supported shortcut")
+        else {
+            panic!("expected captured key");
+        };
+        assert_eq!(key, expected);
+        assert!(view.is_complete());
+    }
+}
+
+#[test]
+fn formatting_character_capture_keeps_the_view_open() {
+    for ch in ['\u{200b}', '\u{202e}', '\u{2066}', '\u{feff}', '\u{e0001}'] {
+        let (mut view, mut rx) = capture_view();
+        view.capture_mode = KeymapCaptureMode::SingleKey;
+        view.handle_key_event(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        assert!(!view.is_complete());
+        assert!(rx.try_recv().is_err());
+        assert!(capture_lines_at_width(&view, /*width*/ 100).contains("Only printable keys"));
+        view.handle_key_event(KeyEvent::new(KeyCode::Char('界'), KeyModifiers::NONE));
+        let AppEvent::KeymapCaptured { key, .. } = rx.try_recv().expect("visible replacement")
+        else {
+            panic!("expected captured replacement");
+        };
+        assert_eq!(key, "界");
+        assert_eq!(view.error_message, None);
+    }
+}

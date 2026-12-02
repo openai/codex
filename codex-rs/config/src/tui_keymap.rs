@@ -25,6 +25,8 @@ use serde::de::SeqAccess;
 use serde::de::Visitor;
 use std::collections::BTreeMap;
 use std::fmt;
+use unicode_general_category::GeneralCategory;
+use unicode_general_category::get_general_category;
 
 /// Highest function key supported by portable TUI keymap configuration.
 pub const MAX_FUNCTION_KEY: u8 = 24;
@@ -43,6 +45,14 @@ const MAX_KEY_CHORD_STROKES: usize = 2;
 pub struct KeybindingSpec(#[schemars(with = "String")] pub String);
 
 impl KeybindingSpec {
+    /// Whether a character can be written literally in a keybinding stroke.
+    pub fn is_literal_character(ch: char) -> bool {
+        !ch.is_control()
+            && !ch.is_whitespace()
+            && ch != '-'
+            && get_general_category(ch) != GeneralCategory::Format
+    }
+
     /// Returns the canonical key-spec string (for example `ctrl-x ctrl-s`).
     pub fn as_str(&self) -> &str {
         self.0.as_str()
@@ -777,11 +787,11 @@ fn normalize_key_name(key: &str, original: &str) -> Result<String, String> {
         other => other,
     };
 
-    if alias.len() == 1 {
-        let ch = alias.chars().next().unwrap_or_default();
-        if ch.is_ascii() && !ch.is_ascii_control() && ch != '-' {
-            return Ok(alias.to_string());
-        }
+    if alias
+        .parse()
+        .is_ok_and(KeybindingSpec::is_literal_character)
+    {
+        return Ok(alias.to_string());
     }
 
     if matches!(
@@ -824,6 +834,26 @@ See the Codex keymap documentation for supported actions and examples."
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn formatting_characters_cannot_replace_list_shortcuts() {
+        for ch in ['\u{200b}', '\u{202e}', '\u{2066}', '\u{feff}', '\u{e0001}'] {
+            for binding in [ch.to_string(), format!("ctrl-{ch}"), format!("ctrl-x {ch}")] {
+                let config = format!("[list]\nmove_down = '{binding}'");
+                let error = toml::from_str::<TuiKeymap>(&config)
+                    .expect_err("formatting characters must not replace navigable shortcuts");
+                assert!(error.to_string().contains("unknown key"));
+            }
+        }
+        for binding in ["с", "ctrl-с", "界", "shift-Ф", "ctrl-x é", "alt-y"] {
+            let config = format!("[list]\nmove_down = '{binding}'");
+            let parsed = toml::from_str::<TuiKeymap>(&config).expect("visible shortcut");
+            assert_eq!(
+                parsed.list.move_down,
+                Some(KeybindingsSpec::One(KeybindingSpec(binding.to_owned())))
+            );
+        }
+    }
 
     #[test]
     fn action_under_global_context_is_accepted() {

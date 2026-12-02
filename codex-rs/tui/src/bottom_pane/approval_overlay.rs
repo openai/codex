@@ -2591,6 +2591,21 @@ mod tests {
             keymap.approval,
             keymap.list,
         );
+        let ambiguous = toml::from_str("[approval]\napprove = 'т'").unwrap();
+        assert!(crate::keymap::RuntimeKeymap::from_config(&ambiguous).is_err());
+        assert!(render_overlay_lines(&view, /*width*/ 80).contains("Decline and continue (n)"));
+        // Plain UTF-8 has no physical-key metadata: Russian N must not approve.
+        view.handle_key_event(KeyEvent::new(KeyCode::Char('т'), KeyModifiers::NONE));
+        assert!(!view.is_complete());
+        assert!(
+            !std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(
+                event,
+                AppEvent::SubmitThreadOp {
+                    op: Op::ResolveElicitation { .. },
+                    ..
+                }
+            ))
+        );
         view.handle_key_event(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
         let mut n_decision = None;
         while let Ok(ev) = rx.try_recv() {
