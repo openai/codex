@@ -5316,6 +5316,26 @@
           "properties": {
             "method": {
               "enum": [
+                "thread/sample/textDelta"
+              ],
+              "title": "Thread/sample/textDeltaNotificationMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/v2/ThreadSampleTextDeltaNotification"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "title": "Thread/sample/textDeltaNotification",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
                 "turn/started"
               ],
               "title": "Turn/startedNotificationMethod",
@@ -26791,6 +26811,29 @@
           "threadId"
         ],
         "title": "ThreadRevertedNotification",
+        "type": "object"
+      },
+      "ThreadSampleTextDeltaNotification": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "delta": {
+            "description": "Provisional text. The final RPC response determines whether the sample is usable.",
+            "type": "string"
+          },
+          "requestId": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/v2/RequestId"
+              }
+            ],
+            "description": "The ID of the `thread/sample` request on this connection."
+          }
+        },
+        "required": [
+          "delta",
+          "requestId"
+        ],
+        "title": "ThreadSampleTextDeltaNotification",
         "type": "object"
       },
       "ThreadSearchPartialNotification": {

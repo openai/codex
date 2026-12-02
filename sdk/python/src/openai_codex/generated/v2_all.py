@@ -6802,6 +6802,25 @@ class ThreadRevertedNotification(BaseModel):
     thread_id: Annotated[str, Field(alias="threadId")]
 
 
+class ThreadSampleTextDeltaNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    delta: Annotated[
+        str,
+        Field(
+            description="Provisional text. The final RPC response determines whether the sample is usable."
+        ),
+    ]
+    request_id: Annotated[
+        RequestId,
+        Field(
+            alias="requestId",
+            description="The ID of the `thread/sample` request on this connection.",
+        ),
+    ]
+
+
 class ThreadSearchSortKey(Enum):
     created_at = "created_at"
     updated_at = "updated_at"
@@ -10533,6 +10552,23 @@ class ThreadProjectUpdatedServerNotification(BaseModel):
         Literal["thread/project/updated"], Field(title="Thread/project/updatedNotificationMethod")
     ]
     params: ThreadProjectUpdatedNotification
+
+
+class ThreadSampleTextDeltaServerNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    emitted_at_ms: Annotated[
+        int | None,
+        Field(
+            alias="emittedAtMs",
+            description="Unix timestamp (in milliseconds) when app-server emitted this notification.",
+        ),
+    ] = None
+    method: Annotated[
+        Literal["thread/sample/textDelta"], Field(title="Thread/sample/textDeltaNotificationMethod")
+    ]
+    params: ThreadSampleTextDeltaNotification
 
 
 class HookStartedServerNotification(BaseModel):
@@ -14608,6 +14644,7 @@ class ServerNotification(
         | ThreadEnvironmentDisconnectedServerNotification
         | ThreadSettingsUpdatedServerNotification
         | ThreadTokenUsageUpdatedServerNotification
+        | ThreadSampleTextDeltaServerNotification
         | TurnStartedServerNotification
         | HookStartedServerNotification
         | TurnCompletedServerNotification
@@ -14698,6 +14735,7 @@ class ServerNotification(
         | ThreadEnvironmentDisconnectedServerNotification
         | ThreadSettingsUpdatedServerNotification
         | ThreadTokenUsageUpdatedServerNotification
+        | ThreadSampleTextDeltaServerNotification
         | TurnStartedServerNotification
         | HookStartedServerNotification
         | TurnCompletedServerNotification

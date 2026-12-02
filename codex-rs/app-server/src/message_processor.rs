@@ -1487,7 +1487,12 @@ impl MessageProcessor {
             }
             ClientRequest::ThreadSample { params, .. } => self
                 .thread_processor
-                .thread_sample(params, Arc::clone(&session.rpc_gate), request_context)
+                .thread_sample(
+                    &request_id,
+                    params,
+                    Arc::clone(&session.rpc_gate),
+                    request_context,
+                )
                 .await
                 .map(|response| Some(response.into())),
             ClientRequest::ThreadSampleCancel { params, .. } => {

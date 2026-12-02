@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "RequestId": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "format": "int64",
+          "type": "integer"
+        }
+      ]
+    }
+  },
+  "properties": {
+    "delta": {
+      "description": "Provisional text. The final RPC response determines whether the sample is usable.",
+      "type": "string"
+    },
+    "requestId": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/RequestId"
+        }
+      ],
+      "description": "The ID of the `thread/sample` request on this connection."
+    }
+  },
+  "required": [
+    "delta",
+    "requestId"
+  ],
+  "title": "ThreadSampleTextDeltaNotification",
+  "type": "object"
+}

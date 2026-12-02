@@ -20,6 +20,9 @@ pub struct ThreadSampleParams {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_in_progress_turn: bool,
     pub prompt: String,
+    /// Send provisional assistant text via `thread/sample/textDelta` before the RPC completes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stream: bool,
     /// Override the model for this sample.
     /// Omit or pass `null` to inherit the source thread's model.
     #[ts(optional = nullable)]
@@ -53,6 +56,16 @@ pub struct ThreadSampleResponse {
     pub input_tokens: Option<i64>,
     pub cached_input_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadSampleTextDeltaNotification {
+    /// The ID of the `thread/sample` request on this connection.
+    pub request_id: RequestId,
+    /// Provisional text. The final RPC response determines whether the sample is usable.
+    pub delta: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]

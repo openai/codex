@@ -1,13 +1,17 @@
 //! Captures one model response on an inherited ephemeral fork before Core can act on it.
-//! Tool calls produce a null sample; an owned task retains startup and cleanup.
+//! Opt-in text deltas are provisional. An owned task retains startup and cleanup.
 
 use crate::connection_rpc_gate::ConnectionRpcGate;
 use crate::error_code::internal_error;
 use crate::error_code::invalid_request;
+use crate::outgoing_message::ConnectionRequestId;
+use crate::outgoing_message::OutgoingMessageSender;
 use crate::request_processors::build_legacy_api_turns_from_rollout_items;
 use codex_app_server_protocol::JSONRPCErrorError;
+use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ThreadSampleParams;
 use codex_app_server_protocol::ThreadSampleResponse;
+use codex_app_server_protocol::ThreadSampleTextDeltaNotification;
 use codex_app_server_protocol::TurnStatus;
 use codex_core::CodexThread;
 use codex_core::ForkSnapshot;
@@ -49,6 +53,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
+use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -62,7 +67,6 @@ const THREAD_SNAPSHOT_NOTE: &str = concat!(
     "A tool call that was pending at capture may appear as \"aborted\" in this copy.\n",
 );
 type SampleResult = Result<ThreadSampleResponse, JSONRPCErrorError>;
-type SampleSender = Arc<Mutex<Option<oneshot::Sender<SampleResult>>>>;
 
 /// Marks private sample children from startup through cleanup.
 pub(crate) struct SampleThread;
@@ -81,6 +85,8 @@ pub(crate) async fn generate_sample(
     task: SampleTask,
     tasks: &TaskTracker,
     rpc_gate: Arc<ConnectionRpcGate>,
+    outgoing: &OutgoingMessageSender,
+    request_id: &ConnectionRequestId,
 ) -> SampleResult {
     let deadline = Instant::now() + SAMPLE_TIMEOUT;
     if task.params.expected_turn_id.trim().is_empty() || task.params.prompt.trim().is_empty() {
@@ -89,23 +95,56 @@ pub(crate) async fn generate_sample(
         ));
     }
     let (sender, receiver) = oneshot::channel();
+    let (delta_sender, deltas) = task
+        .params
+        .stream
+        .then(|| mpsc::channel(/*buffer*/ 16))
+        .unzip();
+    let cancellation = task.cancellation.clone();
     let originator = AuthStorageOriginator::current();
     tasks.spawn(async move {
         rpc_gate
             .run(originator.scope(async move {
-                let result = Box::pin(task.run(deadline)).await;
+                let result = Box::pin(task.run(deadline, delta_sender)).await;
                 let _ = sender.send(result);
             }))
             .await;
     });
-    tokio::time::timeout_at(deadline, receiver)
-        .await
-        .map_err(|_| internal_error("sample timed out"))?
-        .map_err(|_| internal_error("sample task stopped"))?
+    // The request owns delivery so deltas are queued before its final reply and stop on timeout.
+    tokio::time::timeout_at(deadline, async {
+        if let Some(mut deltas) = deltas {
+            cancellation
+                .run_until_cancelled(async {
+                    while let Some(delta) = deltas.recv().await {
+                        outgoing
+                            .send_server_notification_to_connections(
+                                &[request_id.connection_id],
+                                ServerNotification::ThreadSampleTextDelta(
+                                    ThreadSampleTextDeltaNotification {
+                                        request_id: request_id.request_id.clone(),
+                                        delta,
+                                    },
+                                ),
+                            )
+                            .await;
+                    }
+                })
+                .await;
+        }
+        receiver
+            .await
+            .map_err(|_| internal_error("sample task stopped"))?
+    })
+    .await
+    .map_err(|_| internal_error("sample timed out"))?
 }
 
 impl SampleTask {
-    async fn run(self, deadline: Instant) -> SampleResult {
+    async fn run(
+        self,
+        deadline: Instant,
+        delta_sender: Option<mpsc::Sender<String>>,
+    ) -> SampleResult {
         let Self {
             manager,
             store,
@@ -256,7 +295,10 @@ impl SampleTask {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(
                 fork.thread_id.to_string(),
-                Arc::new(Mutex::new(Some(sender))),
+                Arc::new(SampleCapture {
+                    result: Mutex::new(Some(sender)),
+                    deltas: delta_sender,
+                }),
             );
         let sample = async {
             Box::pin(fork.thread.restore_thread_settings(*settings))
@@ -360,7 +402,13 @@ impl SampleTask {
 
 #[derive(Debug, Default)]
 pub(crate) struct SampleResponseRegistry {
-    captures: Mutex<HashMap<String, SampleSender>>,
+    captures: Mutex<HashMap<String, Arc<SampleCapture>>>,
+}
+
+#[derive(Debug)]
+struct SampleCapture {
+    result: Mutex<Option<oneshot::Sender<SampleResult>>>,
+    deltas: Option<mpsc::Sender<String>>,
 }
 
 impl ModelRequestContributor for SampleResponseRegistry {
@@ -373,22 +421,23 @@ impl ModelRequestContributor for SampleResponseRegistry {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(input.thread_id)
             .cloned()
-            .map(|sender| {
-                Box::new(SampleInterceptor { sender }) as Box<dyn ModelResponseInterceptor>
+            .map(|capture| {
+                Box::new(SampleInterceptor { capture }) as Box<dyn ModelResponseInterceptor>
             })
     }
 }
 
 struct SampleInterceptor {
-    sender: SampleSender,
+    capture: Arc<SampleCapture>,
 }
 
 impl ModelResponseInterceptor for SampleInterceptor {
     fn intercept(self: Box<Self>, upstream: ModelResponseStream) -> ModelResponseStream {
         Box::pin(futures::stream::once(async move {
-            let result = collect_response(upstream).await;
+            let result = collect_response(upstream, self.capture.deltas.as_ref()).await;
             if let Some(sender) = self
-                .sender
+                .capture
+                .result
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take()
@@ -401,11 +450,46 @@ impl ModelResponseInterceptor for SampleInterceptor {
     }
 }
 
-async fn collect_response(mut upstream: ModelResponseStream) -> SampleResult {
+async fn collect_response(
+    mut upstream: ModelResponseStream,
+    deltas: Option<&mpsc::Sender<String>>,
+) -> SampleResult {
     let mut text = String::new();
     let mut text_only = true;
+    let mut streamed_item = None::<String>;
+    let mut streamed_bytes = 0usize;
     while let Some(event) = upstream.next().await {
-        match event.map_err(|error| internal_error(format!("sample failed: {error}")))? {
+        let event = event.map_err(|error| internal_error(format!("sample failed: {error}")))?;
+        let prefix = match &event {
+            ResponseEvent::OutputItemAdded(_) => {
+                streamed_item = None;
+                None
+            }
+            ResponseEvent::OutputItemDone(_) => streamed_item.take(),
+            _ => None,
+        };
+        let mut delta = String::new();
+        match event {
+            ResponseEvent::OutputItemAdded(ResponseItem::Message {
+                role,
+                phase,
+                content,
+                ..
+            }) if deltas.is_some()
+                && text_only
+                && role == "assistant"
+                && phase != Some(MessagePhase::Commentary) =>
+            {
+                streamed_item = Some(String::new());
+                delta = content
+                    .into_iter()
+                    .filter_map(|item| match item {
+                        ContentItem::OutputText { text, .. } => Some(text),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            ResponseEvent::OutputTextDelta(part) if streamed_item.is_some() => delta = part,
             ResponseEvent::OutputItemDone(ResponseItem::Message {
                 phase: Some(MessagePhase::Commentary),
                 ..
@@ -413,6 +497,7 @@ async fn collect_response(mut upstream: ModelResponseStream) -> SampleResult {
             ResponseEvent::OutputItemDone(ResponseItem::Message { role, content, .. })
                 if role == "assistant" =>
             {
+                let start = text.len();
                 for item in content {
                     match item {
                         ContentItem::OutputText { text: part, .. } => {
@@ -423,6 +508,14 @@ async fn collect_response(mut upstream: ModelResponseStream) -> SampleResult {
                         }
                         _ => text_only = false,
                     }
+                }
+                // A provider can supply the whole message only when its item finishes.
+                if text_only
+                    && deltas.is_some()
+                    && let Some(tail) =
+                        text[start..].strip_prefix(prefix.as_deref().unwrap_or_default())
+                {
+                    delta = tail.to_owned();
                 }
             }
             ResponseEvent::OutputItemDone(ResponseItem::Reasoning { .. }) => {}
@@ -450,6 +543,18 @@ async fn collect_response(mut upstream: ModelResponseStream) -> SampleResult {
                 });
             }
             _ => {}
+        }
+        if let Some(deltas) = deltas
+            && !delta.is_empty()
+        {
+            streamed_bytes = streamed_bytes.saturating_add(delta.len());
+            if streamed_bytes > MAX_OUTPUT_BYTES {
+                return Err(internal_error("sample output exceeds limit"));
+            }
+            if let Some(item) = &mut streamed_item {
+                item.push_str(&delta);
+            }
+            let _ = deltas.send(delta).await;
         }
     }
     Err(internal_error("sample stream ended before completion"))

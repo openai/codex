@@ -325,6 +325,18 @@ The result measures the supplied recording under the thread's current policy,
 tool catalog and environment. It grants no permission to execute the call.
 Direct client input to V2 workers remains restricted.
 
+## Thread sampling
+
+`thread/sample` requires the `experimentalApi` opt-in. Set `stream: true` to
+receive `thread/sample/textDelta` notifications on the requesting connection.
+Each notification contains the original JSON-RPC `requestId` and a text
+`delta`. Commentary and reasoning are excluded.
+
+The final RPC response still contains the complete sample and token usage.
+Treat deltas as provisional and discard them if the request fails or the final
+`text` is null. Omit `stream` or set it to `false` to receive just the final
+response.
+
 # Thread removal
 
 `thread/archive` and `thread/delete` reject attempts to remove a live internal
