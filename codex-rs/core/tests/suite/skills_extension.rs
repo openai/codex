@@ -1170,7 +1170,7 @@ pub(super) async fn repository_skill_grant_history(
     let (extensions, _events) =
         catalog_extensions(SkillCatalog::default(), /*include_host_provider*/ true);
     let harness = TestCodexHarness::with_auto_env_builder(
-        test_codex()
+        super::current_time_reminder::test_codex_with_fixed_clock()
             .with_extensions(extensions)
             .with_model_info_override("gpt-5.5", |model| {
                 model.include_skills_usage_instructions = false

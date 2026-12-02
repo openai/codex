@@ -1156,7 +1156,7 @@ pub(super) async fn catalog_permission_paths_model_change_requests(
         })
         .collect();
     let include_denied_reads = matches!(scenario, PermissionPathScenario::DeniedReads);
-    let mut builder = test_codex()
+    let mut builder = super::current_time_reminder::test_codex_with_fixed_clock()
         .with_model(first_slug)
         .with_workspace_setup(move |cwd, fs| async move {
             if include_denied_reads {

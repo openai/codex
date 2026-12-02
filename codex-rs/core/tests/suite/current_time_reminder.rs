@@ -68,7 +68,23 @@ enum ClockSetup {
     RequiredOff,
 }
 
+/// Keep the environment date stable across turns without enabling time reminders.
+pub(super) fn test_codex_with_fixed_clock() -> core_test_support::test_codex::TestCodexBuilder {
+    test_codex()
+        .with_config(|config| {
+            config.current_time_reminder = Some(CurrentTimeReminderConfig {
+                clock_source: CurrentTimeSource::External,
+                ..Default::default()
+            });
+        })
+        .with_external_time_provider(Arc::new(TestTimeProvider {
+            step_seconds: 0,
+            ..Default::default()
+        }))
+}
+
 struct TestTimeProvider {
+    step_seconds: i64,
     current_time: AtomicI64,
     sleep_seconds: AtomicU64,
     scripted_current_time: Option<Mutex<VecDeque<Result<i64, &'static str>>>>,
@@ -77,6 +93,7 @@ struct TestTimeProvider {
 impl Default for TestTimeProvider {
     fn default() -> Self {
         Self {
+            step_seconds: 60,
             current_time: AtomicI64::new(FIRST_TIME_UNIX_SECONDS),
             sleep_seconds: AtomicU64::new(0),
             scripted_current_time: None,
@@ -93,7 +110,9 @@ impl TimeProvider for TestTimeProvider {
                 .pop_front()
                 .expect("unexpected test clock read")
         } else {
-            Ok(self.current_time.fetch_add(60, Ordering::Relaxed))
+            Ok(self
+                .current_time
+                .fetch_add(self.step_seconds, Ordering::Relaxed))
         };
 
         let timestamp = timestamp.map_err(anyhow::Error::msg)?;
