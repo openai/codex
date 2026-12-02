@@ -212,6 +212,19 @@ impl Debug for ApiKeyAuth {
     }
 }
 
+/// Account metadata from the selected workload identity exchange.
+pub enum WorkloadIdentityAccount {
+    Chatgpt {
+        principal_id: String,
+        workspace_id: String,
+        email: Option<String>,
+    },
+    Api {
+        service_account_id: String,
+        project_id: String,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub struct ChatgptAuth {
     state: ChatgptAuthState,
@@ -3343,6 +3356,27 @@ impl AuthManager {
 
     pub fn is_workload_identity_selected(&self) -> bool {
         self.workload_identity_selected
+    }
+
+    /// Returns cached workload identity account details without refreshing credentials.
+    pub fn workload_identity_account(&self) -> Option<WorkloadIdentityAccount> {
+        if !self.is_workload_identity_selected() {
+            return None;
+        }
+
+        let auth = self.auth_cached()?;
+        if let Some(metadata) = auth.api_workload_identity() {
+            return Some(WorkloadIdentityAccount::Api {
+                service_account_id: metadata.user_id.clone(),
+                project_id: metadata.api_project_id.clone(),
+            });
+        }
+
+        Some(WorkloadIdentityAccount::Chatgpt {
+            principal_id: auth.get_chatgpt_user_id()?,
+            workspace_id: auth.get_account_id()?,
+            email: auth.get_account_email(),
+        })
     }
 
     pub fn is_external_chatgpt_auth_active(&self) -> bool {

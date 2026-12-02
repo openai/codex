@@ -18,6 +18,7 @@ use codex_login::AuthRouteConfig;
 use codex_login::CLIENT_ID;
 use codex_login::OAuthDeviceCodePrompt;
 use codex_login::ServerOptions;
+use codex_login::WorkloadIdentityAccount;
 use codex_login::is_workload_identity_selected;
 use codex_login::login_with_access_token;
 use codex_login::login_with_api_key;
@@ -577,8 +578,11 @@ pub async fn run_login_status(cli_config_overrides: CliConfigOverrides) -> ! {
 
     if is_workload_identity_selected() {
         match AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false).await {
-            Ok(_) => {
-                eprintln!("Logged in using workload identity");
+            Ok(manager) => {
+                eprintln!(
+                    "{}",
+                    workload_identity_status(manager.workload_identity_account())
+                );
                 std::process::exit(0);
             }
             Err(err) => {
@@ -638,6 +642,32 @@ pub async fn run_login_status(cli_config_overrides: CliConfigOverrides) -> ! {
             std::process::exit(1);
         }
     }
+}
+
+fn workload_identity_status(account: Option<WorkloadIdentityAccount>) -> String {
+    let mut lines = vec!["Logged in using workload identity".to_string()];
+    match account {
+        Some(WorkloadIdentityAccount::Chatgpt {
+            principal_id,
+            workspace_id,
+            email,
+        }) => {
+            lines.push(format!("ChatGPT principal ID: {principal_id}"));
+            lines.push(format!("Workspace ID: {workspace_id}"));
+            if let Some(email) = email {
+                lines.push(format!("Account email: {email}"));
+            }
+        }
+        Some(WorkloadIdentityAccount::Api {
+            service_account_id,
+            project_id,
+        }) => {
+            lines.push(format!("API service account ID: {service_account_id}"));
+            lines.push(format!("API project ID: {project_id}"));
+        }
+        None => {}
+    }
+    lines.join("\n")
 }
 
 async fn logout_config_server(
@@ -811,6 +841,10 @@ fn safe_format_key(key: &str) -> String {
     let suffix = &key[key.len() - 5..];
     format!("{prefix}***{suffix}")
 }
+
+#[cfg(test)]
+#[path = "login_status_tests.rs"]
+mod status_tests;
 
 #[cfg(test)]
 #[path = "login_storage_tests.rs"]
