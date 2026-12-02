@@ -20,6 +20,7 @@ use codex_protocol::config_types::ServiceTier;
 use codex_protocol::error::CodexErr;
 pub use codex_protocol::error::CodexErrKind;
 use codex_protocol::error::CodexErrorDetails;
+use codex_protocol::error::CodexErrorSubreason;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::AskForApproval;
@@ -285,6 +286,7 @@ impl TurnCodexErrorFact {
 #[derive(Clone)]
 pub(crate) struct TurnCodexError {
     pub(crate) kind: CodexErrKind,
+    pub(crate) subreason: Option<CodexErrorSubreason>,
     pub(crate) http_status_code: Option<u16>,
     pub(crate) usage_limit_window_minutes: Option<u16>,
 }
@@ -293,6 +295,7 @@ impl TurnCodexError {
     fn from_codex_err(error: &CodexErr) -> Self {
         Self {
             kind: error.into(),
+            subreason: error.subreason(),
             http_status_code: error.http_status_code_value(),
             usage_limit_window_minutes: match error.details() {
                 CodexErrorDetails::UsageLimitReached(error) => error.limit_window_minutes,

@@ -1374,6 +1374,7 @@ mod tests {
     use crate::common::ResponseCreateWsRequest;
     use crate::common::ResponsesApiRequest;
     use codex_protocol::ResponseItemId;
+    use codex_protocol::error::CodexErrorSubreason;
     use codex_protocol::models::ContentItem;
     use codex_protocol::models::ResponseItem;
     use http::HeaderValue;
@@ -1606,27 +1607,43 @@ mod tests {
 
     #[test]
     fn parse_wrapped_websocket_error_event_with_status_maps_invalid_request() {
-        let payload = json!({
-            "type": "error",
-            "status": 400,
-            "error": {
-                "type": "invalid_request_error",
-                "message": "Model does not support image inputs"
-            }
-        })
-        .to_string();
-
-        let wrapped_error = parse_wrapped_websocket_error_event(&payload)
-            .expect("expected websocket error payload to be parsed");
-        let api_error = map_wrapped_websocket_error_event(wrapped_error, payload)
-            .expect("expected websocket error payload to map to ApiError");
-        let ApiError::Transport(TransportError::Http { status, body, .. }) = api_error else {
-            panic!("expected ApiError::Transport(Http)");
-        };
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        let body = body.expect("expected body");
-        assert!(body.contains("invalid_request_error"));
-        assert!(body.contains("Model does not support image inputs"));
+        for (error_body, subreason) in [
+            (
+                json!({
+                    "type": "invalid_request_error",
+                    "message": "Model does not support image inputs",
+                }),
+                None,
+            ),
+            (
+                json!({
+                    "type": "invalid_request_error",
+                    "code": "unsupported_value",
+                    "param": "reasoning.effort",
+                    "message": "Unsupported value for reasoning.effort",
+                }),
+                Some(CodexErrorSubreason::UnsupportedValue),
+            ),
+        ] {
+            let payload = json!({"type": "error", "status": 400, "error": error_body}).to_string();
+            let wrapped_error = parse_wrapped_websocket_error_event(&payload)
+                .expect("expected websocket error payload to be parsed");
+            let api_error = map_wrapped_websocket_error_event(wrapped_error, payload.clone())
+                .expect("expected websocket error payload to map to ApiError");
+            assert!(matches!(
+                api_error,
+                ApiError::Transport(TransportError::Http {
+                    status: StatusCode::BAD_REQUEST,
+                    ..
+                })
+            ));
+            let error = crate::api_bridge::map_api_error(api_error);
+            assert_eq!(error.subreason(), subreason);
+            assert_eq!(
+                serde_json::to_value(error.to_error_event(/*message_prefix*/ None)).unwrap(),
+                json!({"message": payload, "codex_error_info": "other"}),
+            );
+        }
     }
 
     #[test]

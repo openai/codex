@@ -429,6 +429,122 @@ fn map_api_error_maps_http_and_wrapped_websocket_typed_errors() {
 }
 
 #[test]
+fn map_api_error_retains_only_the_catalog_miss_subreason() {
+    let catalog_miss = "model_not_in_accessible_catalog";
+    for (status, subreason, expected) in [
+        (
+            http::StatusCode::BAD_REQUEST,
+            Some(catalog_miss),
+            Some(CodexErrorSubreason::ModelNotInAccessibleCatalog),
+        ),
+        (http::StatusCode::BAD_REQUEST, None, None),
+        (
+            http::StatusCode::BAD_REQUEST,
+            Some("unrecognized_reason"),
+            None,
+        ),
+        (http::StatusCode::NOT_FOUND, Some(catalog_miss), None),
+    ] {
+        let error = map_api_error(ApiError::Transport(TransportError::Http {
+            status,
+            url: None,
+            headers: None,
+            body: Some(
+                serde_json::json!({
+                    "error": {
+                        "code": "model_not_found",
+                        "message": catalog_miss,
+                        "subreason": subreason,
+                    }
+                })
+                .to_string(),
+            ),
+            retry_after: None,
+        }));
+        assert!(matches!(
+            error.details(),
+            CodexErrorDetails::ModelNotFound { .. }
+        ));
+        assert_eq!(error.subreason(), expected);
+        assert_eq!(error.to_string(), catalog_miss);
+        assert_eq!(
+            error.to_codex_protocol_error(),
+            CodexErrorInfo::ModelNotFound
+        );
+        assert_eq!(error.retry_delay(/*retry_count*/ 1), None);
+    }
+}
+
+#[test]
+fn map_api_error_preserves_the_unsupported_value_subreason() {
+    let bad_request = http::StatusCode::BAD_REQUEST;
+    let unsupported = Some(CodexErrorSubreason::UnsupportedValue);
+    for (status, error_type, code, param, expected) in [
+        (
+            bad_request,
+            "invalid_request_error",
+            "unsupported_value",
+            Some("text.verbosity"),
+            unsupported,
+        ),
+        (
+            bad_request,
+            "invalid_request_error",
+            "unsupported_value",
+            None,
+            unsupported,
+        ),
+        (
+            bad_request,
+            "invalid_request_error",
+            "invalid_value",
+            None,
+            None,
+        ),
+        (bad_request, "server_error", "unsupported_value", None, None),
+        (
+            http::StatusCode::FORBIDDEN,
+            "invalid_request_error",
+            "unsupported_value",
+            None,
+            None,
+        ),
+    ] {
+        let mut body = serde_json::json!({
+            "error": {
+                "type": error_type,
+                "code": code,
+                "message": "Unsupported value",
+            },
+        });
+        if let Some(param) = param {
+            body["error"]["param"] = serde_json::json!(param);
+        }
+        let body = body.to_string();
+        let error = map_api_error(ApiError::Transport(TransportError::Http {
+            status,
+            url: None,
+            headers: None,
+            body: Some(body.clone()),
+            retry_after: None,
+        }));
+
+        assert_eq!(error.subreason(), expected);
+        if status == http::StatusCode::BAD_REQUEST {
+            assert!(
+                matches!(error.details(), CodexErrorDetails::InvalidRequest(message) if message == &body)
+            );
+            assert_eq!(
+                serde_json::to_value(error.to_error_event(/*message_prefix*/ None)).unwrap(),
+                serde_json::json!({"message": body, "codex_error_info": "other"}),
+            );
+            assert!(!error.requires_http_fallback());
+            assert_eq!(error.retry_delay(/*retry_count*/ 1), None);
+        }
+    }
+}
+
+#[test]
 fn map_api_error_maps_misalignment_policy_violation_from_400_body() {
     assert_misalignment_policy_violation_from_http_body(http::StatusCode::BAD_REQUEST);
 }
@@ -584,6 +700,55 @@ fn map_api_error_keeps_other_400_errors_generic() {
             panic!("expected CodexErrorDetails::InvalidRequest, got {err:?}");
         };
         assert_eq!(message, &body);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn route_rate_limit_subreason_preserves_the_429_error_and_retry_advice() {
+    use std::time::Duration;
+
+    let retry_after = RetryAfter::from_delay(Duration::from_secs(3));
+    let map_429 = |code: Option<&str>| {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            REQUEST_ID_HEADER,
+            http::HeaderValue::from_static("gateway-request"),
+        );
+        let mut body = serde_json::json!({"detail": "Rate limit exceeded"});
+        if let Some(code) = code {
+            body["error"] = serde_json::json!({"code": code, "message": "Rate limit exceeded"});
+        }
+        map_api_error(ApiError::Transport(TransportError::Http {
+            status: http::StatusCode::TOO_MANY_REQUESTS,
+            url: None,
+            headers: Some(headers),
+            body: Some(body.to_string()),
+            retry_after,
+        }))
+    };
+
+    let legacy = map_429(/*code*/ None);
+    assert_eq!(legacy.subreason(), None);
+    for (code, expected) in [
+        (
+            "route_rate_limit_exceeded",
+            Some(CodexErrorSubreason::RouteRateLimitExceeded),
+        ),
+        ("rate_limit_exceeded", None),
+    ] {
+        let error = map_429(Some(code));
+        assert!(matches!(error.details(), CodexErrorDetails::RetryLimit(_)));
+        assert_eq!(error.subreason(), expected);
+        assert_eq!(
+            error.to_error_event(/*message_prefix*/ None),
+            legacy.to_error_event(/*message_prefix*/ None),
+        );
+        assert_eq!(error.retry_after(), retry_after);
+        assert_eq!(
+            error.retry_delay(/*retry_count*/ 1),
+            Some(Duration::from_secs(3))
+        );
+        assert!(!error.requires_http_fallback());
     }
 }
 

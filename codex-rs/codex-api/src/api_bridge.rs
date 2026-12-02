@@ -11,6 +11,7 @@ use codex_http_client::CodexHeaderMap;
 use codex_protocol::auth::PlanType;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
+use codex_protocol::error::CodexErrorSubreason;
 use codex_protocol::error::ConnectionFailedError;
 use codex_protocol::error::ProviderRejection;
 use codex_protocol::error::RetryLimitReachedError;
@@ -108,9 +109,12 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
             message,
             per_recording,
         }),
-        ApiError::ModelNotFound { message, status } => {
-            CodexErr::new(CodexErrorDetails::ModelNotFound { message, status })
-        }
+        ApiError::ModelNotFound {
+            message,
+            status,
+            subreason,
+        } => CodexErr::new(CodexErrorDetails::ModelNotFound { message, status })
+            .with_subreason(subreason),
         ApiError::InvalidPrompt { message } => {
             CodexErr::new(CodexErrorDetails::InvalidPrompt { message })
         }
@@ -223,7 +227,12 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
                     {
                         CodexErr::InvalidImageRequest()
                     } else {
-                        CodexErr::InvalidRequest(body_text)
+                        let subreason = provider_error.and_then(|error| {
+                            (error.get("type")?.as_str()? == "invalid_request_error"
+                                && error.get("code")?.as_str()? == "unsupported_value")
+                                .then_some(CodexErrorSubreason::UnsupportedValue)
+                        });
+                        CodexErr::InvalidRequest(body_text).with_subreason(subreason)
                     }
                 } else if status == http::StatusCode::INTERNAL_SERVER_ERROR {
                     CodexErr::InternalServerError
@@ -274,6 +283,9 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
                         }
                     }
 
+                    let code = provider_error.and_then(|error| error.get("code")?.as_str());
+                    let subreason = (code == Some("route_rate_limit_exceeded"))
+                        .then_some(CodexErrorSubreason::RouteRateLimitExceeded);
                     CodexErr::RetryLimit(RetryLimitReachedError {
                         status,
                         request_id: response_headers
@@ -282,6 +294,7 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
                             })
                             .map(str::to_owned),
                     })
+                    .with_subreason(subreason)
                 } else {
                     let response = UnexpectedResponseError {
                         status,

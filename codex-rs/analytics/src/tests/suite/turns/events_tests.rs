@@ -151,6 +151,7 @@ fn turn_event_serializes_expected_shape() {
             explicit_client_interrupt_requested_at_ms: None,
             turn_error: None,
             codex_error_kind: None,
+            codex_error_subreason: None,
             codex_error_http_status_code: None,
             usage_limit_window_minutes: None,
             steer_count: Some(0),
@@ -256,6 +257,7 @@ fn turn_event_serializes_expected_shape() {
                 "explicit_client_interrupt_requested_at_ms": null,
                 "turn_error": null,
                 "codex_error_kind": null,
+                "codex_error_subreason": null,
                 "codex_error_http_status_code": null,
                 "usage_limit_window_minutes": null,
                 "steer_count": 0,
@@ -894,6 +896,135 @@ async fn turn_lifecycle_emits_failed_turn_event() {
         payload["event_params"]["usage_limit_window_minutes"],
         json!(null)
     );
+}
+
+#[tokio::test]
+async fn turn_event_records_a_subreason_for_the_matching_terminal_failure() {
+    use codex_app_server_protocol::CodexErrorInfo;
+    use codex_protocol::error::CodexErrorDetails;
+    use codex_protocol::error::CodexErrorSubreason;
+    use codex_protocol::error::RetryLimitReachedError;
+
+    let catalog_miss = || {
+        CodexErr::new(CodexErrorDetails::ModelNotFound {
+            message: "Model not found".to_string(),
+            status: None,
+        })
+        .with_subreason(Some(CodexErrorSubreason::ModelNotInAccessibleCatalog))
+    };
+    let unsupported_value = || {
+        CodexErr::InvalidRequest("Unsupported value".to_string())
+            .with_subreason(Some(CodexErrorSubreason::UnsupportedValue))
+    };
+    let route_rate_limit = || {
+        CodexErr::RetryLimit(RetryLimitReachedError {
+            status: http::StatusCode::TOO_MANY_REQUESTS,
+            request_id: Some("gateway-request".to_string()),
+        })
+        .with_subreason(Some(CodexErrorSubreason::RouteRateLimitExceeded))
+    };
+
+    for (error, status, terminal_error, expected) in [
+        (
+            catalog_miss(),
+            AppServerTurnStatus::Failed,
+            Some(CodexErrorInfo::ModelNotFound),
+            json!("model_not_in_accessible_catalog"),
+        ),
+        (
+            catalog_miss(),
+            AppServerTurnStatus::Failed,
+            Some(CodexErrorInfo::Other),
+            json!(null),
+        ),
+        (
+            catalog_miss(),
+            AppServerTurnStatus::Completed,
+            None,
+            json!(null),
+        ),
+        (
+            unsupported_value(),
+            AppServerTurnStatus::Failed,
+            Some(CodexErrorInfo::Other),
+            json!("unsupported_value"),
+        ),
+        (
+            unsupported_value(),
+            AppServerTurnStatus::Failed,
+            Some(CodexErrorInfo::ModelNotFound),
+            json!(null),
+        ),
+        (
+            unsupported_value(),
+            AppServerTurnStatus::Completed,
+            None,
+            json!(null),
+        ),
+        (
+            route_rate_limit(),
+            AppServerTurnStatus::Failed,
+            Some(CodexErrorInfo::ResponseTooManyFailedAttempts {
+                http_status_code: Some(429),
+            }),
+            json!("route_rate_limit_exceeded"),
+        ),
+        (
+            route_rate_limit(),
+            AppServerTurnStatus::Failed,
+            Some(CodexErrorInfo::ResponseTooManyFailedAttempts {
+                http_status_code: Some(500),
+            }),
+            json!(null),
+        ),
+        (
+            route_rate_limit(),
+            AppServerTurnStatus::Completed,
+            None,
+            json!(null),
+        ),
+    ] {
+        let mut reducer = AnalyticsReducer::default();
+        let mut out = Vec::new();
+        ingest_turn_prerequisites(
+            &mut reducer,
+            &mut out,
+            /*include_initialize*/ true,
+            /*include_resolved_config*/ true,
+            /*include_started*/ true,
+            /*include_token_usage*/ false,
+        )
+        .await;
+        reducer
+            .ingest(
+                AnalyticsFact::Custom(CustomAnalyticsFact::TurnCodexError(Box::new(
+                    TurnCodexErrorFact::from_codex_err(
+                        "thread-2".to_string(),
+                        "turn-2".to_string(),
+                        &error,
+                    ),
+                ))),
+                &mut out,
+            )
+            .await;
+        reducer
+            .ingest(
+                AnalyticsFact::Notification(Box::new(sample_turn_completed_notification(
+                    "thread-2",
+                    "turn-2",
+                    status,
+                    terminal_error,
+                ))),
+                &mut out,
+            )
+            .await;
+
+        let [event] = out.as_slice() else {
+            panic!("expected one turn event");
+        };
+        let payload = serde_json::to_value(event).expect("serialize turn event");
+        assert_eq!(payload["event_params"]["codex_error_subreason"], expected);
+    }
 }
 
 #[tokio::test]

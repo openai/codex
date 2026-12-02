@@ -1,6 +1,7 @@
 use crate::rate_limits::RateLimitError;
 use codex_client::TransportError;
 use codex_http_client::RetryAfter;
+use codex_protocol::error::CodexErrorSubreason;
 use codex_protocol::error::ResponseIncompleteError;
 use codex_protocol::error::SpendLimitScope;
 use codex_protocol::protocol::MisalignmentErrorDetails;
@@ -58,6 +59,7 @@ pub enum ApiError {
     ModelNotFound {
         message: String,
         status: Option<StatusCode>,
+        subreason: Option<CodexErrorSubreason>,
     },
     #[error("invalid prompt: {message}")]
     InvalidPrompt { message: String },
@@ -196,6 +198,12 @@ pub(crate) fn parse_terminal_provider_error(
         ) => Some(ApiError::ModelNotFound {
             message: message.unwrap_or(code).to_owned(),
             status,
+            subreason: match (status, error.get("subreason").and_then(Value::as_str)) {
+                (Some(StatusCode::BAD_REQUEST), Some("model_not_in_accessible_catalog")) => {
+                    Some(CodexErrorSubreason::ModelNotInAccessibleCatalog)
+                }
+                _ => None,
+            },
         }),
         _ => None,
     }

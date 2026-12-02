@@ -342,18 +342,29 @@ async fn responses_http_uses_retry_after() -> Result<()> {
 }
 
 /// A 429 with server advice retries in the sampling loop and completes without a terminal error.
+#[test_case::test_case(false; "unclassified")]
+#[test_case::test_case(true; "gateway_route_limit")]
 #[tokio::test(flavor = "current_thread")]
-async fn responses_http_429_uses_retry_after() -> Result<()> {
+async fn responses_http_429_uses_retry_after(gateway_route_limit: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let mut telemetry = RetryTelemetryCapture::install();
     let server = responses::start_mock_server().await;
+    let body = if gateway_route_limit {
+        json!({
+            "detail": "Rate limit exceeded",
+            "error": {"code": "route_rate_limit_exceeded", "message": "Rate limit exceeded"}
+        })
+    } else {
+        json!({"error": {"code": "rate_limit_exceeded"}})
+    };
+    let rate_limit = ResponseTemplate::new(429)
+        .insert_header("Retry-After", "1")
+        .set_body_json(body);
     let response_mock = responses::mount_response_sequence(
         &server,
         vec![
-            ResponseTemplate::new(429)
-                .insert_header("Retry-After", "1")
-                .set_body_json(json!({ "error": { "code": "rate_limit_exceeded" } })),
+            rate_limit,
             responses::sse_response(responses::sse(vec![
                 responses::ev_response_created("recovered"),
                 responses::ev_completed("recovered"),

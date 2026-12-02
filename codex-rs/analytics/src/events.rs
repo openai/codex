@@ -38,6 +38,7 @@ use codex_plugin::PluginId;
 use codex_plugin::PluginTelemetryMetadata;
 use codex_plugin_archive_verification::PluginInstallTelemetry;
 use codex_protocol::approvals::NetworkApprovalProtocol;
+use codex_protocol::error::CodexErrorSubreason;
 use codex_protocol::models::AdditionalPermissionProfile;
 use codex_protocol::models::SandboxPermissions;
 use codex_protocol::protocol::GuardianAssessmentOutcome;
@@ -1223,6 +1224,7 @@ pub(crate) struct CodexTurnEventParams {
     pub(crate) explicit_client_interrupt_requested_at_ms: Option<u64>,
     pub(crate) turn_error: Option<CodexErrorInfo>,
     pub(crate) codex_error_kind: Option<CodexErrKind>,
+    pub(crate) codex_error_subreason: Option<CodexErrorSubreason>,
     pub(crate) codex_error_http_status_code: Option<u16>,
     /// The server-selected window responsible for a usage limit, when known.
     pub(crate) usage_limit_window_minutes: Option<u16>,
