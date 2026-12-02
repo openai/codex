@@ -12,25 +12,21 @@ Commands:
 
 Options:
   -c, --config <key=value>
-          Override a configuration value that would otherwise be loaded from
-          `~/.codex/config.toml`. Use a dotted path (`foo.bar.baz`) to override
-          nested values. The `value` portion is parsed as TOML. If it fails to
-          parse as TOML, the raw string is used as a literal.
+          Deprecated. Override a legacy configuration key.
 
-          Examples: - `-c model="o3"` - `-c
-          'sandbox_permissions=["disk-full-read-access"]'` - `-c
-          shell_environment_policy.inherit=all`
+          Prefer a dedicated flag or set the key in `config.toml`. Use dotted
+          paths for nested keys. Values are parsed as TOML or, if parsing fails,
+          as literal strings.
 
       --enable <FEATURE>
-          Enable a feature (repeatable). Equivalent to `-c features.<name>=true`
+          Enable a feature (repeatable)
 
       --strict-config
           Error out when config.toml contains fields that are not recognized by
           this version of Codex
 
       --disable <FEATURE>
-          Disable a feature (repeatable). Equivalent to `-c
-          features.<name>=false`
+          Disable a feature (repeatable)
 
       --linux-sandbox-pid-namespace <MODE>
           Linux PID namespace: isolate (default) or inherit. Inherit allows

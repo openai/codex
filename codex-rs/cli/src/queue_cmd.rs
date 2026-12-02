@@ -60,7 +60,7 @@ fn configure_help(command: Command) -> Command {
     let interactive = TuiCli::command();
     command.mut_args(|arg| {
         if arg.get_long() == Some("config") {
-            arg.long_help(None).help("Override a startup configuration value (key=value). Queued messages use the thread's model.")
+            arg.long_help(None).help("Deprecated. Override a legacy startup configuration key. Queued messages use the thread's model.")
         } else if !restricted_options(&interactive).any(|shared| shared.get_id() == arg.get_id()) {
             arg
         } else if arg.get_long() == Some("cd") {

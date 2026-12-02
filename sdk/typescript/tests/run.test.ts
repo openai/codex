@@ -479,8 +479,8 @@ describe("Codex", () => {
       config: {
         approval_policy: "never",
         sandbox_workspace_write: { network_access: true },
-        retry_budget: 3,
-        tool_rules: { allow: ["git status", "git diff"] },
+        project_doc_max_bytes: 4096,
+        shell_environment_policy: { exclude: ["VAR_A", "VAR_B"] },
       },
     });
 
@@ -492,8 +492,8 @@ describe("Codex", () => {
       expect(commandArgs).toBeDefined();
       expectPair(commandArgs, ["--config", 'approval_policy="never"']);
       expectPair(commandArgs, ["--config", "sandbox_workspace_write.network_access=true"]);
-      expectPair(commandArgs, ["--config", "retry_budget=3"]);
-      expectPair(commandArgs, ["--config", 'tool_rules.allow=["git status", "git diff"]']);
+      expectPair(commandArgs, ["--config", "project_doc_max_bytes=4096"]);
+      expectPair(commandArgs, ["--config", 'shell_environment_policy.exclude=["VAR_A", "VAR_B"]']);
     } finally {
       cleanup();
       restore();

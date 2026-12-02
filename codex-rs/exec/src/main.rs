@@ -13,12 +13,15 @@
 //!
 //! This allows us to ship a completely separate set of functionality as part
 //! of the `codex-exec` binary.
+use clap::CommandFactory;
 use clap::Parser;
 use codex_arg0::Arg0DispatchPaths;
 use codex_arg0::arg0_dispatch_or_else;
 use codex_exec::Cli;
 use codex_exec::run_main;
 use codex_utils_cli::CliConfigOverrides;
+use codex_utils_cli::collect_config_overrides;
+use std::ffi::OsString;
 
 #[derive(Parser, Debug)]
 struct TopCli {
@@ -29,15 +32,26 @@ struct TopCli {
     inner: Cli,
 }
 
+fn parse_cli(args: impl IntoIterator<Item = impl Into<OsString>>) -> anyhow::Result<Cli> {
+    let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    let mut top_cli = TopCli::parse_from(&args);
+    if top_cli.inner.command.is_some() && !top_cli.config_overrides.raw_overrides.is_empty() {
+        top_cli.config_overrides = collect_config_overrides(TopCli::command(), args)?;
+    }
+    top_cli
+        .config_overrides
+        .legacy_keys()
+        .map_err(anyhow::Error::msg)?;
+    let mut inner = top_cli.inner;
+    inner
+        .config_overrides
+        .prepend_root_overrides(top_cli.config_overrides);
+    Ok(inner)
+}
+
 fn main() -> anyhow::Result<()> {
     arg0_dispatch_or_else(|arg0_paths: Arg0DispatchPaths| async move {
-        let top_cli = TopCli::parse();
-        // Merge root-level overrides into inner CLI struct so downstream logic remains unchanged.
-        let mut inner = top_cli.inner;
-        inner
-            .config_overrides
-            .prepend_root_overrides(top_cli.config_overrides);
-
+        let inner = parse_cli(std::env::args_os())?;
         run_main(inner, arg0_paths).await?;
         Ok(())
     })

@@ -2,6 +2,7 @@ mod approval_mode_cli_arg;
 mod cloud_options;
 mod config_override;
 pub(crate) mod format_env_display;
+mod legacy_fields;
 mod resume_command;
 mod sandbox_mode_cli_arg;
 mod shared_options;

@@ -26,19 +26,30 @@ fn codex_command(codex_home: &Path) -> Result<assert_cmd::Command> {
 }
 
 #[test]
-fn strict_config_rejects_unknown_config_override() -> Result<()> {
+fn config_overrides_reject_new_fields_even_without_strict_config() -> Result<()> {
     for (config_override, ignored_path) in [
         ("foo=bar", "foo"),
         ("tui.bogus_key_xyz=1", "tui.bogus_key_xyz"),
+        ("tui={bogus_key_xyz=1}", "tui.bogus_key_xyz"),
+        (
+            "skills.config=[{future_key=true}]",
+            "skills.config.future_key",
+        ),
     ] {
         let codex_home = TempDir::new()?;
         let mut cmd = codex_command(codex_home.path())?;
-        cmd.args(["--strict-config", "-c", config_override, "exec", "hello"])
-            .assert()
-            .failure()
-            .stderr(contains(format!(
-                "unknown configuration field `{ignored_path}`"
-            )));
+        cmd.args([
+            "-c",
+            config_override,
+            "exec",
+            "--config=model=example",
+            "hello",
+        ])
+        .assert()
+        .failure()
+        .stderr(contains(format!(
+            "unknown configuration field `{ignored_path}`"
+        )));
     }
 
     Ok(())

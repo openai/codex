@@ -25,6 +25,10 @@ fn main() -> anyhow::Result<()> {
     codex_build_info::initialize!();
     arg0_dispatch_or_else(|arg0_paths: Arg0DispatchPaths| async move {
         let top_cli = TopCli::parse();
+        top_cli
+            .config_overrides
+            .legacy_keys()
+            .map_err(anyhow::Error::msg)?;
         let mut inner = top_cli.inner;
         inner
             .config_overrides

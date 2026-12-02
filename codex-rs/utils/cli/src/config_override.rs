@@ -10,6 +10,7 @@
 use clap::ArgAction;
 use clap::Parser;
 use serde::de::Error as SerdeError;
+use std::collections::BTreeSet;
 use toml::Value;
 
 /// CLI option that captures arbitrary configuration overrides specified as
@@ -17,15 +18,11 @@ use toml::Value;
 /// calling code can decide how to interpret the right-hand side.
 #[derive(Parser, Debug, Default, Clone)]
 pub struct CliConfigOverrides {
-    /// Override a configuration value that would otherwise be loaded from
-    /// `~/.codex/config.toml`. Use a dotted path (`foo.bar.baz`) to override
-    /// nested values. The `value` portion is parsed as TOML. If it fails to
-    /// parse as TOML, the raw string is used as a literal.
+    /// Deprecated. Override a legacy configuration key.
     ///
-    /// Examples:
-    ///   - `-c model="o3"`
-    ///   - `-c 'sandbox_permissions=["disk-full-read-access"]'`
-    ///   - `-c shell_environment_policy.inherit=all`
+    /// Prefer a dedicated flag or set the key in `config.toml`.
+    /// Use dotted paths for nested keys. Values are parsed as TOML
+    /// or, if parsing fails, as literal strings.
     #[arg(
         short = 'c',
         long = "config",
@@ -37,6 +34,22 @@ pub struct CliConfigOverrides {
 }
 
 impl CliConfigOverrides {
+    /// Validate explicit `-c` arguments before dedicated flags are expanded.
+    /// Returned names come from the frozen vocabulary, never from user data.
+    pub fn legacy_keys(&self) -> Result<BTreeSet<String>, String> {
+        let mut keys = BTreeSet::new();
+        // Leave syntax errors to each command's usual channel, including startup JSON.
+        for entry in self.entries(/*validating*/ true) {
+            let (path, value) = entry?;
+            let mut field = String::new();
+            for segment in path.split('.') {
+                field = legacy_field(&field, segment)?;
+            }
+            collect_legacy_keys(&field, &value, &mut keys)?;
+        }
+        Ok(keys)
+    }
+
     /// Prepend root-level config flags so they have lower precedence than
     /// command-specific flags parsed after a subcommand.
     pub fn prepend_root_overrides(&mut self, root_overrides: Self) {
@@ -44,12 +57,20 @@ impl CliConfigOverrides {
             .splice(0..0, root_overrides.raw_overrides);
     }
 
-    /// Parse the raw strings captured from the CLI into a list of `(path,
-    /// value)` tuples where `value` is a `serde_json::Value`.
+    /// Parse CLI overrides into ordered paths and TOML values.
     pub fn parse_overrides(&self) -> Result<Vec<(String, Value)>, String> {
+        self.entries(/*validating*/ false).collect()
+    }
+
+    fn entries(&self, validating: bool) -> impl Iterator<Item = Result<(String, Value), String>> {
         self.raw_overrides
             .iter()
-            .map(|s| {
+            .filter(move |s| {
+                !validating
+                    || s.split_once('=')
+                        .is_some_and(|(key, _)| !key.trim().is_empty())
+            })
+            .map(move |s| {
                 // Only split on the *first* '=' so values are free to contain
                 // the character.
                 let mut parts = s.splitn(2, '=');
@@ -69,7 +90,7 @@ impl CliConfigOverrides {
                 // Attempt to parse as TOML. If that fails, treat it as a raw
                 // string. This allows convenient usage such as
                 // `-c model=o3` without the quotes.
-                let value: Value = match parse_toml_value(value_str) {
+                let mut value: Value = match parse_toml_value(value_str) {
                     Ok(v) => v,
                     Err(_) => {
                         // Strip leading/trailing quotes if present
@@ -78,10 +99,95 @@ impl CliConfigOverrides {
                     }
                 };
 
+                name_guardian_positions(key, &mut value, validating)?;
                 Ok((canonicalize_override_key(key), value))
             })
-            .collect()
     }
+}
+
+fn legacy_field(parent: &str, segment: &str) -> Result<String, String> {
+    let fields = crate::legacy_fields::fields(parent);
+    if fields == "**" {
+        return Ok(parent.to_owned());
+    }
+    let separator = if parent.is_empty() { "" } else { "." };
+    let name = fields
+        .split_ascii_whitespace()
+        .find(|name| *name == segment)
+        .or_else(|| fields.split_ascii_whitespace().find(|name| *name == "*"))
+        .ok_or_else(|| format!(
+            "unknown configuration field `{parent}{separator}{segment}` for -c/--config. Use a dedicated flag or set the key in config.toml."
+        ))?;
+    Ok(format!("{parent}{separator}{name}"))
+}
+
+// Serde positions depend on declaration order. Name the frozen fields before
+// loading so inserted fields cannot reinterpret an existing positional override.
+fn name_guardian_positions(path: &str, value: &mut Value, validating: bool) -> Result<(), String> {
+    let path = match path.strip_prefix("profiles.") {
+        Some(profile) => profile.split_once('.').map_or("", |(_, key)| key),
+        None => path,
+    };
+    if matches!(
+        path,
+        "features.guardianv3" | "features.guardianv3.housekeeper" | "features.guardianv3.reviewer"
+    ) && let Value::Array(items) = value
+    {
+        let mut fields = crate::legacy_fields::fields(path).split_ascii_whitespace();
+        // Arrays replace lower layers. Only the housekeeper layout changed
+        // (batch_limit was inserted before batch_timeout_ms).
+        if !validating && path != "features.guardianv3.housekeeper" {
+            for (item, field) in items.iter_mut().zip(fields) {
+                name_guardian_positions(&format!("{path}.{field}"), item, validating)?;
+            }
+            return Ok(());
+        }
+        let mut table = toml::Table::new();
+        for item in std::mem::take(items) {
+            let field = fields
+                .next()
+                .ok_or_else(|| format!("too many positional fields for `{path}` in -c/--config"))?;
+            table.insert(field.to_string(), item);
+        }
+        *value = Value::Table(table);
+    }
+    if let Value::Table(table) = value {
+        for (name, child) in table.iter_mut() {
+            let child_path = match (path, name.as_str()) {
+                ("profiles", _) => "",
+                ("", "features") => "features",
+                ("features", "guardianv3") => "features.guardianv3",
+                ("features.guardianv3", "housekeeper") => "features.guardianv3.housekeeper",
+                ("features.guardianv3", "reviewer") => "features.guardianv3.reviewer",
+                _ => continue,
+            };
+            name_guardian_positions(child_path, child, validating)?;
+        }
+    }
+    Ok(())
+}
+
+fn collect_legacy_keys(
+    path: &str,
+    value: &Value,
+    keys: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    match value {
+        Value::Table(table) if !table.is_empty() && crate::legacy_fields::fields(path) != "**" => {
+            for (name, child) in table {
+                collect_legacy_keys(&legacy_field(path, name)?, child, keys)?;
+            }
+        }
+        Value::Array(items) if !items.is_empty() => {
+            for item in items {
+                collect_legacy_keys(path, item, keys)?;
+            }
+        }
+        _ => {
+            keys.insert(path.to_owned());
+        }
+    }
+    Ok(())
 }
 
 fn canonicalize_override_key(key: &str) -> String {
@@ -137,6 +243,66 @@ fn localize_config_arg(mut command: clap::Command) -> clap::Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_override_labels_mask_names_and_deduplicate_spellings() {
+        let overrides = CliConfigOverrides {
+            raw_overrides: [
+                "mcp_servers.dev.env.SECRET='example'",
+                "mcp_servers.dev.http_headers_helper_env_vars=[]",
+                "mcp_servers = { 'example.org' = { env = { OTHER = 'value' } } }",
+                "use_legacy_landlock=true",
+                "tui.whimsy=false",
+                "hooks.Stop=[{hooks=[{command_windows='example'}]}]",
+                "permissions.local.filesystem = { '/tmp/example' = 'read' }",
+                "skills.config = [{path='example', enabled=true}]",
+                "features = {'guardianv3.shadow_enabled'=true, 'guardianv2.thread_context'=false}",
+                "profiles.dev.features = {'guardianv3.shadow_enabled'=true}",
+            ]
+            .map(String::from)
+            .into(),
+        };
+        pretty_assertions::assert_eq!(
+            overrides.legacy_keys().expect("legacy keys"),
+            BTreeSet::from([
+                "features.guardianv2.thread_context".to_string(),
+                "features.guardianv3.shadow_enabled".to_string(),
+                "features.use_legacy_landlock".to_string(),
+                "hooks.Stop.hooks.command_windows".to_string(),
+                "mcp_servers.*.env.*".to_string(),
+                "mcp_servers.*.http_headers_helper_env_vars".to_string(),
+                "permissions.*.filesystem.*".to_string(),
+                "profiles.*.features.guardianv3.shadow_enabled".to_string(),
+                "skills.config.enabled".to_string(),
+                "skills.config.path".to_string(),
+                "tui.whimsy".to_string(),
+            ])
+        );
+    }
+
+    #[test]
+    fn malformed_overrides_do_not_hide_unknown_fields() {
+        let overrides = CliConfigOverrides {
+            raw_overrides: vec!["missing-equals".into(), "future_setting=true".into()],
+        };
+        let error = overrides.legacy_keys().expect_err("unknown field");
+        assert!(error.contains("unknown configuration field `future_setting`"));
+    }
+
+    #[test]
+    fn guardian_positions_follow_the_frozen_field_order() {
+        let overrides = CliConfigOverrides {
+            raw_overrides: vec!["features.guardianv3=[512,true,true,true,['route',100],{retrieval_instructions='read'},1]".into()],
+        };
+        let parsed = overrides.parse_overrides().expect("named positions");
+        assert_eq!(parsed[0].1[4]["batch_timeout_ms"].as_integer(), Some(100));
+        let keys = overrides.legacy_keys().expect("positional settings");
+        assert!(keys.contains("features.guardianv3.housekeeper.batch_timeout_ms"));
+        let extra = CliConfigOverrides {
+            raw_overrides: vec!["profiles.dev.features.guardianv3.reviewer=['read',true]".into()],
+        };
+        assert!(extra.legacy_keys().is_err());
+    }
 
     #[test]
     fn parses_basic_scalar() {
