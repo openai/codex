@@ -6,6 +6,7 @@ use codex_features::Feature;
 use codex_login::CodexAuth;
 use codex_login::auth::BedrockApiKeyAuth;
 use codex_model_provider_info::AMAZON_BEDROCK_GPT_5_5_MODEL_ID;
+use codex_model_provider_info::AMAZON_BEDROCK_GPT_5_6_SOL_MODEL_ID;
 use codex_model_provider_info::AMAZON_BEDROCK_PROVIDER_ID;
 use codex_model_provider_info::AMAZON_BEDROCK_RUNTIME_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
@@ -75,11 +76,13 @@ async fn amazon_bedrock_web_search_uses_text_only_hosted_tools() {
 
     enum ModelCatalog {
         BuiltIn,
+        BuiltInCodeMode,
         Configured,
     }
 
     for (case, config_toml, model_catalog) in [
         ("cached by default", "", ModelCatalog::BuiltIn),
+        ("cached with Code Mode", "", ModelCatalog::BuiltInCodeMode),
         (
             "unsupported explicit live search falls back to cached",
             "web_search = \"live\"",
@@ -119,6 +122,9 @@ async fn amazon_bedrock_web_search_uses_text_only_hosted_tools() {
             });
         builder = match model_catalog {
             ModelCatalog::BuiltIn => builder.with_model(AMAZON_BEDROCK_GPT_5_5_MODEL_ID),
+            ModelCatalog::BuiltInCodeMode => {
+                builder.with_model(AMAZON_BEDROCK_GPT_5_6_SOL_MODEL_ID)
+            }
             ModelCatalog::Configured => builder.with_model_info_override("gpt-5.5", |model_info| {
                 model_info.web_search_tool_type = WebSearchToolType::TextAndImage;
             }),
@@ -142,7 +148,18 @@ async fn amazon_bedrock_web_search_uses_text_only_hosted_tools() {
         .await
         .expect("submit Bedrock turn");
 
-        let body = resp_mock.single_request().body_json();
+        let request = resp_mock.single_request();
+        let body = request.body_json();
+        if matches!(model_catalog, ModelCatalog::BuiltInCodeMode) {
+            assert!(
+                request
+                    .inputs_of_type("additional_tools")
+                    .iter()
+                    .any(
+                        |item| responses::namespace_child_tool(item, "functions", "exec").is_some()
+                    )
+            );
+        }
         assert_eq!(
             find_web_search_tool(&body),
             &json!({

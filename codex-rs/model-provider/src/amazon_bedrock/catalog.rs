@@ -94,6 +94,8 @@ pub(crate) fn static_model_catalog() -> ModelsResponse {
                 "GPT-5.6 Luna",
                 /*priority*/ 9,
             ),
+            // GPT-5.5 has no bundled tool mode. Inherit that unset value so
+            // the user's Code Mode settings determine how tools are exposed.
             gpt_5_bedrock_model(
                 GPT_5_5_OPENAI_MODEL_ID,
                 AMAZON_BEDROCK_GPT_5_5_MODEL_ID,
@@ -113,6 +115,9 @@ pub(super) fn static_gov_model_catalog() -> ModelsResponse {
             AMAZON_BEDROCK_GPT_5_6_TERRA_MODEL_ID | AMAZON_BEDROCK_GPT_5_6_LUNA_MODEL_ID
         )
     });
+    for model in &mut catalog.models {
+        model.tool_mode = None;
+    }
     catalog
 }
 
@@ -192,8 +197,8 @@ fn bedrock_model(
     model.visibility = ModelVisibility::List;
     model.availability_nux = None;
     model.upgrade = None;
+    // Codex omits hosted tools in Lite, including Mantle's cached web search.
     model.use_responses_lite = false;
-    model.tool_mode = None;
     model
 }
 
@@ -435,7 +440,17 @@ mod tests {
                 "GPT-6-Astra",
                 4,
             ),
+            (
+                bundled_openai_model(GPT_5_5_OPENAI_MODEL_ID),
+                AMAZON_BEDROCK_GPT_5_5_MODEL_ID,
+                "GPT-5.5",
+                10,
+            ),
         ] {
+            if slug == AMAZON_BEDROCK_GPT_5_5_MODEL_ID {
+                expected.context_window = Some(GPT_5_BEDROCK_CONTEXT_WINDOW);
+                expected.max_context_window = Some(GPT_5_BEDROCK_CONTEXT_WINDOW);
+            }
             expected.slug = slug.to_string();
             expected.display_name = display_name.to_string();
             expected.priority = priority;
@@ -443,7 +458,6 @@ mod tests {
             expected.availability_nux = None;
             expected.upgrade = None;
             expected.use_responses_lite = false;
-            expected.tool_mode = None;
             expected.additional_speed_tiers.clear();
             expected.service_tiers = if matches!(
                 slug,

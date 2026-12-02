@@ -715,6 +715,30 @@ mod tests {
     }
 
     #[test]
+    fn govcloud_mantle_keeps_its_existing_tool_and_responses_modes() {
+        let mut info = ModelProviderInfo::create_amazon_bedrock_provider(/*aws*/ None);
+        info.base_url = Some("https://bedrock-mantle.us-gov-west-1.api.aws/openai/v1".to_string());
+        let provider = AmazonBedrockModelProvider::new(info, /*auth_manager*/ None);
+        let catalog = provider.default_model_catalog();
+
+        assert_eq!(
+            catalog
+                .models
+                .iter()
+                .map(|model| (
+                    model.slug.as_str(),
+                    model.tool_mode,
+                    model.use_responses_lite,
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                ("openai.gpt-5.6-terra", None, false),
+                ("openai.gpt-5.6-luna", None, false),
+            ],
+        );
+    }
+
+    #[test]
     fn capabilities_enable_web_search_but_disable_image_generation() {
         let provider = AmazonBedrockModelProvider::new(
             ModelProviderInfo::create_amazon_bedrock_provider(/*aws*/ None),

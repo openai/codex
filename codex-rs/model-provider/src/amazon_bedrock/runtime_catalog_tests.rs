@@ -1,6 +1,6 @@
-use codex_protocol::protocol::MultiAgentVersion;
 use pretty_assertions::assert_eq;
 
+use super::static_model_catalog;
 use super::static_runtime_model_catalog;
 
 #[test]
@@ -59,141 +59,32 @@ fn runtime_catalog_includes_supported_cross_region_models_in_priority_order() {
 }
 
 #[test]
-fn runtime_catalog_disables_web_search_without_overriding_review_models() {
-    let catalog = static_runtime_model_catalog();
-
-    assert_eq!(
-        catalog
+fn runtime_profiles_inherit_model_capabilities() {
+    let base = static_model_catalog();
+    for profile in static_runtime_model_catalog().models {
+        let (_, slug) = profile.slug.split_once('.').expect("routing prefix");
+        let model = base
             .models
             .iter()
-            .map(|model| (
-                model.slug.as_str(),
-                model.auto_review_model_override.as_deref(),
+            .find(|model| model.slug == slug)
+            .expect("base model");
+        assert_eq!(
+            (
+                profile.supports_search_tool,
+                profile.multi_agent_version,
+                profile.auto_review_model_override,
+                profile.tool_mode,
+                profile.use_responses_lite,
+            ),
+            (
                 model.supports_search_tool,
                 model.multi_agent_version,
-            ))
-            .collect::<Vec<_>>(),
-        vec![
-            (
-                "global.openai.gpt-6.2-sol",
                 None,
-                false,
-                Some(MultiAgentVersion::V2),
+                model.tool_mode,
+                model.use_responses_lite,
             ),
-            (
-                "global.openai.gpt-6.2-astra",
-                None,
-                false,
-                Some(MultiAgentVersion::V2),
-            ),
-            (
-                "global.openai.gpt-6.1-terra",
-                None,
-                false,
-                Some(MultiAgentVersion::V2),
-            ),
-            (
-                "global.openai.gpt-6.1-sol",
-                None,
-                false,
-                Some(MultiAgentVersion::V2),
-            ),
-            (
-                "global.openai.gpt-6-astra",
-                None,
-                false,
-                Some(MultiAgentVersion::V2),
-            ),
-            (
-                "global.openai.gpt-6-sol",
-                None,
-                false,
-                Some(MultiAgentVersion::V2),
-            ),
-            (
-                "global.openai.gpt-6-luna",
-                None,
-                false,
-                Some(MultiAgentVersion::V2),
-            ),
-            (
-                "global.openai.gpt-5.6-sol",
-                None,
-                false,
-                Some(MultiAgentVersion::V2),
-            ),
-            (
-                "global.openai.gpt-5.6-terra",
-                None,
-                false,
-                Some(MultiAgentVersion::V2),
-            ),
-            (
-                "global.openai.gpt-5.6-luna",
-                None,
-                false,
-                Some(MultiAgentVersion::V1),
-            ),
-            (
-                "us.openai.gpt-6.2-sol",
-                None,
-                false,
-                Some(MultiAgentVersion::V2),
-            ),
-            (
-                "us.openai.gpt-6.2-astra",
-                None,
-                false,
-                Some(MultiAgentVersion::V2),
-            ),
-            (
-                "us.openai.gpt-6.1-terra",
-                None,
-                false,
-                Some(MultiAgentVersion::V2),
-            ),
-            (
-                "us.openai.gpt-6.1-sol",
-                None,
-                false,
-                Some(MultiAgentVersion::V2),
-            ),
-            (
-                "us.openai.gpt-6-astra",
-                None,
-                false,
-                Some(MultiAgentVersion::V2),
-            ),
-            (
-                "us.openai.gpt-6-sol",
-                None,
-                false,
-                Some(MultiAgentVersion::V2),
-            ),
-            (
-                "us.openai.gpt-6-luna",
-                None,
-                false,
-                Some(MultiAgentVersion::V2),
-            ),
-            (
-                "us.openai.gpt-5.6-sol",
-                None,
-                false,
-                Some(MultiAgentVersion::V2),
-            ),
-            (
-                "us.openai.gpt-5.6-terra",
-                None,
-                false,
-                Some(MultiAgentVersion::V2),
-            ),
-            (
-                "us.openai.gpt-5.6-luna",
-                None,
-                false,
-                Some(MultiAgentVersion::V1),
-            ),
-        ]
-    );
+            "{}",
+            profile.slug
+        );
+    }
 }
