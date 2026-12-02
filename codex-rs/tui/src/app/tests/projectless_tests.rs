@@ -8,6 +8,42 @@ use codex_context_fragments::side_conversation_boundary;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
+async fn projectless_new_uses_the_reviewer_for_the_final_permissions() -> Result<()> {
+    let (mut app, _events, _) = make_test_app_with_channels().await;
+    let home = tempfile::tempdir()?;
+    let cwd = tempfile::tempdir()?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[windows]\nsandbox = 'unelevated'\n",
+    )?;
+    app.config.codex_home = home.path().abs();
+    app.config = app.rebuild_config_for_cwd(cwd.path().to_path_buf()).await?;
+    assert_eq!(app.config.approvals_reviewer, ApprovalsReviewer::User);
+    app.chat_widget
+        .handle_thread_session_quiet(test_thread_session(
+            ThreadId::new(),
+            cwd.path().to_path_buf(),
+        ));
+    let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.pause_events();
+    app.start_fresh_session(
+        &mut tui,
+        &mut server,
+        FreshSessionStart::PreserveCurrentView(None),
+        /*initial_user_message*/ None,
+        /*new_thread_name*/ None,
+    )
+    .await;
+    assert_eq!(
+        app.chat_widget.config_ref().approvals_reviewer,
+        ApprovalsReviewer::AutoReview
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn projectless_permissions_survive_session_transitions_without_trust() -> Result<()> {
     let (mut app, mut events, _) = make_test_app_with_channels().await;
     let home = tempfile::tempdir()?;

@@ -246,7 +246,7 @@ async fn command_center_new_reads_server_defaults_for_actual_destination() -> Re
         std::fs::write(
             server_home.path().join("config.toml"),
             format!(
-                "{}model_reasoning_effort = \"high\"\nservice_tier = \"fast\"\n{}",
+                "{}model_reasoning_effort = \"high\"\nservice_tier = \"fast\"\napprovals_reviewer = 'user'\n{}",
                 if mode == "remote-null-fast" {
                     ""
                 } else {
@@ -390,6 +390,11 @@ async fn command_center_new_reads_server_defaults_for_actual_destination() -> Re
         assert_eq!(reads.last().expect("defaults read")["cwd"], cwd);
         let starts = recorded_params(&requests, "thread/start");
         assert_eq!(starts.len(), 1, "{mode} {expected_cwd}");
+        assert!(starts[0]["approvalsReviewer"].is_null());
+        assert_eq!(
+            app.chat_widget.config_ref().approvals_reviewer,
+            ApprovalsReviewer::User
+        );
         assert_eq!(
             (
                 &starts[0]["cwd"],
@@ -649,7 +654,7 @@ async fn command_center_new_preserves_permissions_across_sessions() -> Result<()
         /*blocked_thread_list*/ None,
         /*failed_thread_name*/ None,
         crate::app_server_session::ThreadParamsMode::Embedded,
-        LoaderOverrides::default(),
+        LoaderOverrides::without_managed_config_for_tests(),
     )
     .await?;
     assert!(
@@ -666,6 +671,10 @@ async fn command_center_new_preserves_permissions_across_sessions() -> Result<()
     for _ in 0..2 {
         app.new_agents_overview_session(&mut tui, &mut server, /*cwd*/ None)
             .await?;
+        assert_eq!(
+            app.chat_widget.config_ref().approvals_reviewer,
+            ApprovalsReviewer::User
+        );
         assert_eq!(
             (
                 app.chat_widget
@@ -689,7 +698,13 @@ async fn command_center_new_preserves_permissions_across_sessions() -> Result<()
             ),
         );
     }
-    assert_eq!(recorded_params(&requests, "thread/start").len(), 2);
+    let starts = recorded_params(&requests, "thread/start");
+    assert_eq!(starts.len(), 2);
+    assert!(
+        starts
+            .iter()
+            .all(|start| start["approvalsReviewer"] == "user")
+    );
     server.shutdown().await?;
     proxy.await??;
     Ok(())

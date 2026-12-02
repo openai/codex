@@ -1326,12 +1326,17 @@ impl AppServerSession {
                 local_settings,
             );
         }
-        let mut params = thread_start_params_from_config(
+        let mut params = thread_start_params_with_reviewer(
             launch,
             config,
             self.thread_params_mode(),
             remote_cwd_override.or(self.remote_cwd_override.as_deref()),
             session_start_source,
+            choices.as_ref().map_or(
+                startup_launch::StartupApprovalsReviewer::Config,
+                |choices| choices.approvals_reviewer,
+            ),
+            &startup_launch::StartupApprovalPolicy::ResolvedConfig,
         );
         // Visualization text alone would replace any instructions the server couldn't report.
         if defaults_unavailable && config.developer_instructions.is_none() {
@@ -1729,22 +1734,18 @@ impl AppServerSession {
                     .collect(),
                 None => LegacyAppPathString::from_abs_paths(&config.workspace_roots),
             });
-            if permission_mode == ForkPermissionMode::InheritSaved && selected_profile.is_none() {
-                params.approvals_reviewer = None;
-                if let Some(overrides) = params.config.as_mut() {
-                    overrides.remove("approvals_reviewer");
-                }
-            }
         }
-        if self.thread_params_mode() == ThreadParamsMode::Remote
-            && permission_mode == ForkPermissionMode::InheritSaved
-            && selected_profile.is_none()
-        {
-            params.approval_policy = None;
+        if permission_mode == ForkPermissionMode::InheritSaved && selected_profile.is_none() {
             params.approvals_reviewer = None;
-            params.sandbox = None;
-            params.permissions = None;
-            remove_permission_config_overrides(&mut params.config);
+            if let Some(overrides) = params.config.as_mut() {
+                overrides.remove("approvals_reviewer");
+            }
+            if self.thread_params_mode() == ThreadParamsMode::Remote {
+                params.approval_policy = None;
+                params.sandbox = None;
+                params.permissions = None;
+                remove_permission_config_overrides(&mut params.config);
+            }
         } else if let Some(selected_profile) = selected_profile {
             params.runtime_workspace_roots = None;
             params.permissions = Some(selected_profile.profile_id.clone());

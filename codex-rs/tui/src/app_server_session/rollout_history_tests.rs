@@ -146,6 +146,21 @@ async fn resume_with_saved_server_profile() -> Result<()> {
             ),
         );
     }
+    // A local CLI fork also leaves the saved reviewer to the server.
+    server.thread_params_mode = ThreadParamsMode::Embedded;
+    let local_fork = server
+        .fork_thread_with_permission_mode(
+            &local_settings,
+            client_config.clone(),
+            thread_id,
+            ForkPermissionMode::InheritSaved,
+        )
+        .await?;
+    assert_eq!(
+        local_fork.session.approvals_reviewer,
+        codex_protocol::config_types::ApprovalsReviewer::AutoReview
+    );
+    server.thread_params_mode = ThreadParamsMode::Remote;
     // With no new selection, remote forks retain the saved profile.
     let forked = server
         .fork_thread_at(

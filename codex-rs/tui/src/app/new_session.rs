@@ -96,6 +96,11 @@ impl App {
             &self.loader_overrides,
             &config.config_layer_stack,
         );
+        choices.apply_configured_reviewer(
+            &config.config_layer_stack,
+            self.runtime_approvals_reviewer_override
+                .or(self.harness_overrides.approvals_reviewer),
+        );
         let managed = server.managed_new_thread_defaults();
         choices.apply_model_defaults(managed);
         choices.apply_tier_defaults(managed, defaults);
@@ -218,17 +223,6 @@ impl App {
             }
         };
         if let Some(defaults) = defaults.as_ref() {
-            // A local fallback must not override a reviewer configured on the remote host.
-            if app_server.thread_params_mode() == crate::ThreadParamsMode::Remote
-                && let Some(reviewer) = defaults.config.approvals_reviewer
-                && self.harness_overrides.approvals_reviewer.is_none()
-                && !config
-                    .config_layer_stack
-                    .layers_high_to_low()
-                    .any(|layer| layer.config.get("approvals_reviewer").is_some())
-            {
-                config.approvals_reviewer = reviewer.to_core();
-            }
             crate::projectless::apply_defaults(
                 &mut config,
                 &self.harness_overrides,

@@ -303,6 +303,7 @@ async fn fresh_startup_uses_server_defaults_with_explicit_and_managed_precedence
         ("cli_effort", true, None, Some("low"), None),
         ("cli_provider", false, None, None, Some("openai")),
         ("kv_provider", false, None, None, Some("openai")),
+        ("profile_workspace", false, None, None, None),
         ("profile_model", false, Some("profile-model"), None, None),
         ("profile_effort", false, None, Some("low"), None),
         ("managed", true, Some("managed-model"), Some("medium"), None),
@@ -398,16 +399,20 @@ requires_openai_auth = false
                         .map(|key| (format!("approval_policy.granular.{key}"), true.into())),
                 );
             }
-            "profile_model" | "profile_effort" => {
+            "profile_model" | "profile_effort" | "profile_workspace" => {
                 let path = client_home.path().join("work.config.toml");
-                std::fs::write(
-                    &path,
-                    if choice == "profile_model" {
-                        "model = \"profile-model\"\n"
-                    } else {
-                        "model_reasoning_effort = \"low\"\n"
-                    },
-                )?;
+                let profile = match choice {
+                    "profile_model" => "model = \"profile-model\"\n",
+                    "profile_effort" => "model_reasoning_effort = \"low\"\n",
+                    _ => {
+                        std::fs::write(
+                            client_home.path().join("config.toml"),
+                            "model = 'client-model'\n",
+                        )?;
+                        "default_permissions = ':workspace'\n"
+                    }
+                };
+                std::fs::write(&path, profile)?;
                 loader_overrides.user_config_path = Some(path.abs());
                 loader_overrides.user_config_profile = Some("work".parse()?);
             }
@@ -455,7 +460,7 @@ requires_openai_auth = false
             LoaderOverrides {
                 user_config_path: Some(server_home.path().join("config.toml").abs()),
                 system_requirements_path: Some(server_home.path().join("requirements.toml")),
-                ..LoaderOverrides::default()
+                ..LoaderOverrides::without_managed_config_for_tests()
             },
         )
         .await?;
@@ -536,8 +541,11 @@ requires_openai_auth = false
             serde_json::json!(expected_reviewer),
             "{choice}"
         );
+        if choice == "profile_workspace" {
+            assert_eq!(started.session.approvals_reviewer, ApprovalsReviewer::User);
+        }
         let expected_policy = match choice {
-            "typed_reviewer" => Some(AskForApproval::OnRequest),
+            "typed_reviewer" | "profile_workspace" => Some(AskForApproval::OnRequest),
             "kv_model" | "profile_model" | "profile_effort" => Some(AskForApproval::Never),
             _ => None,
         };

@@ -826,6 +826,7 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
         (None, "shadowed", "server-model", "high"),
         (None, "shadowed_overview", "server-model", "high"),
         (None, "saved", "server-model", "high"),
+        (None, "other_provider", "server-model", "high"),
         (Some("medium"), "model", "cli-model", "high"),
         (Some("medium"), "effort", "server-model", "low"),
         (None, "profile_model", "profile-model", "high"),
@@ -847,9 +848,16 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
         let (mut app, mut events, _ops) = make_test_app_with_channels().await;
         let server_home = tempdir()?;
         let client_home = tempdir()?;
+        let reviewer_settings = if explicit == "other_provider" {
+            "model_provider = 'ollama'"
+        } else {
+            "approvals_reviewer = 'user'"
+        };
         std::fs::write(
             server_home.path().join("work.config.toml"),
-            "approvals_reviewer = 'user'\nmodel = \"server-model\"\nmodel_reasoning_effort = \"high\"\ndeveloper_instructions = 'server instructions'\n",
+            format!(
+                "{reviewer_settings}\nmodel = \"server-model\"\nmodel_reasoning_effort = \"high\"\ndeveloper_instructions = 'server instructions'\n"
+            ),
         )?;
         std::fs::write(
             client_home.path().join("config.toml"),
@@ -889,7 +897,7 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
                 user_config_path: Some(server_home.path().join("work.config.toml").abs()),
                 user_config_profile: Some("work".parse()?),
                 system_requirements_path: Some(server_home.path().join("requirements.toml")),
-                ..LoaderOverrides::default()
+                ..LoaderOverrides::without_managed_config_for_tests()
             },
         )
         .await?;
@@ -989,7 +997,10 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
             ),
         );
         assert_eq!(
-            recorded_params(&requests, "config/read"),
+            recorded_params(&requests, "config/read")
+                .into_iter()
+                .filter(|params| params["includeLayers"] == true)
+                .collect::<Vec<_>>(),
             vec![serde_json::json!({"cwd": if overview {
                     client_home.path().display().to_string()
                 } else {
@@ -999,8 +1010,26 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
         if explicit.starts_with("shadowed") {
             assert!(starts[0]["config"].get("model_reasoning_effort").is_none());
         }
+        assert!(starts[0]["approvalsReviewer"].is_null(), "{explicit}");
+        if explicit == "other_provider" {
+            let session = app
+                .primary_session_configured
+                .as_ref()
+                .expect("started thread");
+            assert_eq!(
+                (
+                    session.model_provider_id.as_str(),
+                    session.approvals_reviewer
+                ),
+                ("ollama", ApprovalsReviewer::User)
+            );
+        }
+        assert_eq!(
+            app.chat_widget.config_ref().approvals_reviewer,
+            ApprovalsReviewer::User,
+            "{explicit}"
+        );
         if explicit == "saved" {
-            assert_eq!(starts[0]["approvalsReviewer"], "user");
             assert_eq!(
                 starts[0]["developerInstructions"],
                 format!(
@@ -1047,11 +1076,13 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
             (
                 expected_model,
                 Some(expected_effort.to_owned()),
-                serde_json::json!(if explicit.starts_with("profile_summary") {
-                    "detailed"
+                if explicit == "other_provider" {
+                    serde_json::Value::Null
+                } else if explicit.starts_with("profile_summary") {
+                    serde_json::json!("detailed")
                 } else {
-                    "auto"
-                })
+                    serde_json::json!("auto")
+                }
             ),
             "{explicit}"
         );
