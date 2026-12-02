@@ -83,6 +83,7 @@ mod residency;
 pub use residency::ThreadEvictionOutcome;
 mod resume;
 mod root_handoff;
+pub(crate) use root_handoff::guardian_mcp_handoff;
 mod runtime;
 mod runtime_context;
 mod sender_context;

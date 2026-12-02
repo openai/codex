@@ -21,6 +21,7 @@ pub(crate) use invocation::create;
 pub(crate) use invocation::prepare;
 pub(crate) use invocation::tool_invocation;
 pub use mcp_metadata::AgentMcpMetadataRecipient;
+pub use mcp_metadata::GuardianMcpHandoffRecipient;
 pub use ownership::AgentRuntimeOwnership;
 pub(crate) use ownership::AgentRuntimeServices;
 pub use service_tier::AgentServiceTier;

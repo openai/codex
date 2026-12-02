@@ -182,6 +182,7 @@ pub use agent::host::AgentTurnAdmissionRequest;
 pub use agent::host::AgentTurnOutcomeReporter;
 pub use agent::host::AgentUsageAccounting;
 pub use agent::host::AgentUsageReport;
+pub use agent::host::GuardianMcpHandoffRecipient;
 pub use agent::host::HostThreadSpawnReservation;
 pub use agent::host::HostToolInvocationLookup;
 pub use agent::host::InheritedSessionId;

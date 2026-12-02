@@ -97,17 +97,21 @@ pub(crate) async fn record_completed_response_item_with_finalized_facts(
     finalized_facts: Option<&FinalizedTurnItemFacts>,
 ) {
     let turn_context = &step_context.turn;
+    let mut metadata = step_context
+        .sampled_through_sequence
+        .map(|sequence| CodexHarnessMetadata {
+            sampled_through_sequence: Some(sequence),
+            ..Default::default()
+        });
+    if let Some(handoff) = crate::agent::control::guardian_mcp_handoff(sess, step_context, item) {
+        metadata.get_or_insert_default().guardian_mcp_handoff = Some(handoff);
+    }
     sess.record_annotated_conversation_items(
         turn_context,
         &step_context.settings.model_info,
         vec![ResponseItemEnvelope {
             item: item.clone(),
-            metadata: step_context
-                .sampled_through_sequence
-                .map(|sequence| CodexHarnessMetadata {
-                    sampled_through_sequence: Some(sequence),
-                    ..Default::default()
-                }),
+            metadata,
         }],
     )
     .await;

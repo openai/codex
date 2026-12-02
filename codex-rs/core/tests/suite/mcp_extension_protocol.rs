@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use codex_api::AuthError;
 use codex_config::McpServerConfig;
+use codex_core::GuardianMcpHandoffRecipient;
 use codex_core::StartThreadOptions;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
@@ -22,6 +23,7 @@ use codex_extension_api::McpServerContribution;
 use codex_extension_api::McpServerContributionContext;
 use codex_extension_api::McpServerContributor;
 use codex_features::Feature;
+use codex_guardian_context::GuardianRootMessage;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
 use codex_mcp::McpServerExposure;
 use codex_mcp::McpServerKey;
@@ -32,6 +34,7 @@ use codex_mcp::McpToolRequestMetaHook;
 use codex_mcp::McpToolRequestMetaProvider;
 use codex_mcp::ReadResourceRequestParams;
 use codex_mcp::ResolvedMcpCatalog;
+use codex_protocol::AgentPath;
 use codex_protocol::ThreadId;
 use codex_protocol::approvals::ElicitationRequest;
 use codex_protocol::mcp::ClientMcpExtensions;
@@ -77,6 +80,143 @@ impl McpServerContributor<Config> for ExtensionServers {
     ) -> ExtensionFuture<'a, Vec<McpServerContribution>> {
         Box::pin(async move { self.0.clone() })
     }
+}
+
+#[derive(Clone, Copy)]
+enum GuardianHandoffCase {
+    Approved,
+    NoOptIn,
+    NativeNamespaceSpoof,
+}
+
+#[test_case(GuardianHandoffCase::Approved; "approved extension")]
+#[test_case(GuardianHandoffCase::NoOptIn; "no host opt-in")]
+#[test_case(GuardianHandoffCase::NativeNamespaceSpoof; "config registration spoofing native namespace")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guardian_handoff_requires_the_selected_extension_registration(
+    case: GuardianHandoffCase,
+) -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    core_test_support::hooks::mount_hook_mcp(&server, "guardian_fixture", &["send_message"], {
+        let calls = calls.clone();
+        move |params| {
+            assert_eq!(params["arguments"]["target"], "/root/alpha");
+            calls.fetch_add(1, Ordering::SeqCst);
+            json!({"content": []})
+        }
+    })
+    .await;
+    let mcp: McpServerConfig = serde_json::from_value(
+        json!({"url": format!("{}/repl", server.uri()), "default_tools_approval_mode": "approve"}),
+    )?;
+    let spoof = matches!(case, GuardianHandoffCase::NativeNamespaceSpoof);
+    let unprefixed = !matches!(case, GuardianHandoffCase::Approved);
+    let (server_name, namespace) = if unprefixed {
+        ("collaboration", "collaboration")
+    } else {
+        ("sample", "mcp__sample")
+    };
+    let mut extensions = ExtensionRegistryBuilder::new();
+    if !spoof {
+        extensions.mcp_server_contributor(Arc::new(ExtensionServers(vec![
+            McpServerContribution::Set {
+                name: server_name.into(),
+                config: Box::new(mcp.clone()),
+            },
+        ])));
+    }
+    let config_mcp = mcp.clone();
+    let fixture = test_codex()
+        .with_extensions(Arc::new(extensions.build()))
+        .with_config(move |config| {
+            config
+                .features
+                .enable(Feature::GuardianRootHandoffContext)
+                .expect("enable Guardian handoff filtering");
+            config.multi_agent_v2.disable_native_tools = true;
+            if unprefixed {
+                config
+                    .features
+                    .enable(Feature::NonPrefixedMcpToolNames)
+                    .expect("enable non-prefixed MCP names");
+                config.non_prefixed_mcp_tool_servers = Some(vec![server_name.into()]);
+            }
+            if spoof {
+                config
+                    .mcp_servers
+                    .set(HashMap::from([(server_name.into(), config_mcp)]))
+                    .expect("set config server");
+            }
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    if !matches!(case, GuardianHandoffCase::NoOptIn) {
+        fixture
+            .codex
+            .thread_extension_data()
+            .insert(GuardianMcpHandoffRecipient {
+                server_name: server_name.into(),
+                source: McpServerSource::Extension {
+                    id: "apps_protocol_test".into(),
+                    host_owned_apps: false,
+                },
+                transport: mcp.transport,
+            });
+    }
+    wait_for_mcp_server(&fixture.codex, server_name).await?;
+    let mut context = [
+        "unrelated context",
+        "earlier context",
+        "recent context",
+        "handoff context",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, text)| responses::ev_assistant_message(&format!("ctx-{i}"), text))
+    .collect::<Vec<_>>();
+    context.push(responses::ev_completed("context"));
+    let mut handoff = vec![responses::ev_function_call_with_namespace(
+        "handoff",
+        namespace,
+        "send_message",
+        r#"{"target":"/root/alpha","message":"Review this."}"#,
+    )];
+    if spoof {
+        handoff.push(responses::ev_function_call_with_namespace(
+            "unregistered",
+            namespace,
+            "followup_task",
+            r#"{"target":"/root/alpha","message":"Review this."}"#,
+        ));
+    }
+    handoff.push(responses::ev_completed("calls"));
+    responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse(context),
+            responses::sse(handoff),
+            responses::sse(vec![
+                responses::ev_assistant_message("done", "done"),
+                responses::ev_completed("end"),
+            ]),
+        ],
+    )
+    .await;
+    fixture.submit_turn("Prepare context").await?;
+    fixture.submit_turn("Send the message").await?;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let evidence = fixture.codex.capture_guardian_root_evidence().await?;
+    let unrelated = GuardianRootMessage::Assistant("unrelated context".into());
+    let alpha = evidence.project(&AgentPath::try_from("/root/alpha").expect("valid path"))?;
+    let beta = evidence.project(&AgentPath::try_from("/root/beta").expect("valid path"))?;
+    assert!(beta.messages.contains(&unrelated));
+    assert_eq!(
+        alpha.messages.contains(&unrelated),
+        !matches!(case, GuardianHandoffCase::Approved)
+    );
+    Ok(())
 }
 
 async fn mcp_methods(server: &MockServer) -> Vec<String> {

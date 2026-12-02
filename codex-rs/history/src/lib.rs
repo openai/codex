@@ -67,6 +67,13 @@ pub struct ResponseItemEnvelope {
     pub metadata: Option<CodexHarnessMetadata>,
 }
 
+/// A direct MCP handoff proposal; only a host-selected registration has a recipient.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct GuardianMcpHandoff {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<codex_protocol::AgentPath>,
+}
+
 /// Metadata owned by the Codex harness and persisted with a response item.
 ///
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
@@ -102,6 +109,10 @@ pub struct CodexHarnessMetadata {
     /// Completed sync reviews delivered by this complete Guardian message. Host-only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guardian_review_ids: Vec<codex_protocol::ResponseItemId>,
+
+    /// Direct MCP handoff classification, persisted with the call and never model-visible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guardian_mcp_handoff: Option<GuardianMcpHandoff>,
 
     /// This complete message delivered the meaning of retained source-order labels.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
