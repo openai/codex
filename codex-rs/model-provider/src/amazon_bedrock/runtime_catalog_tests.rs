@@ -59,7 +59,7 @@ fn runtime_catalog_includes_supported_cross_region_models_in_priority_order() {
 }
 
 #[test]
-fn runtime_profiles_inherit_model_capabilities() {
+fn runtime_profiles_inherit_model_capabilities_and_enable_lite() {
     let base = static_model_catalog();
     for profile in static_runtime_model_catalog().models {
         let (_, slug) = profile.slug.split_once('.').expect("routing prefix");
@@ -81,7 +81,7 @@ fn runtime_profiles_inherit_model_capabilities() {
                 model.multi_agent_version,
                 None,
                 model.tool_mode,
-                model.use_responses_lite,
+                true,
             ),
             "{}",
             profile.slug

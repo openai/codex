@@ -215,19 +215,25 @@ async fn amazon_bedrock_runtime_preserves_cross_region_models_without_web_search
         .await
         .expect("submit Bedrock Runtime turn");
 
-        let body = response.single_request().body_json();
-        let web_search_tool = body
-            .get("tools")
-            .and_then(Value::as_array)
-            .and_then(|tools| {
-                tools
-                    .iter()
-                    .find(|tool| tool.get("type").and_then(Value::as_str) == Some("web_search"))
-            });
+        let request = response.single_request();
+        assert_eq!(request.body_json()["model"], model);
         assert_eq!(
-            (body["model"].as_str(), web_search_tool),
-            (Some(model), None)
+            request
+                .header("x-openai-internal-codex-responses-lite")
+                .as_deref(),
+            Some("true")
         );
+        let declarations = request.inputs_of_type("additional_tools");
+        assert!(
+            declarations
+                .iter()
+                .any(|item| responses::namespace_child_tool(item, "functions", "exec").is_some())
+        );
+        assert!(!declarations.iter().any(|item| {
+            item["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|tool| tool["type"] == "web_search"))
+        }));
     }
 }
 
