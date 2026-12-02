@@ -3640,6 +3640,7 @@ impl Config {
             allow_managed_hooks_only: _,
             allow_appshots: _,
             allow_remote_control: _,
+            allow_local: _,
             computer_use: _,
             feature_requirements,
             managed_hooks: _,

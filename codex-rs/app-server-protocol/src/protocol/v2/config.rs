@@ -437,6 +437,11 @@ pub struct ConfigRequirements {
     pub allow_browser_and_computer_use: Option<bool>,
     pub allow_appshots: Option<bool>,
     pub allow_remote_control: Option<bool>,
+    /// Whether managed requirements allow local Codex sessions. Defaults to true,
+    /// including when an older server omits this field.
+    #[serde(default = "default_enabled")]
+    #[ts(as = "Option<_>", optional)]
+    pub allow_local: bool,
     pub computer_use: Option<ComputerUseRequirements>,
     pub browser_use: Option<BrowserUseRequirements>,
     pub in_app_browser: Option<InAppBrowserRequirements>,

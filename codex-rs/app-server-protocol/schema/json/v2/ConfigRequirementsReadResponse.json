@@ -447,6 +447,11 @@
             "null"
           ]
         },
+        "allowLocal": {
+          "default": true,
+          "description": "Whether managed requirements allow local Codex sessions. Defaults to true, including when an older server omits this field.",
+          "type": "boolean"
+        },
         "allowLoginShell": {
           "type": [
             "boolean",

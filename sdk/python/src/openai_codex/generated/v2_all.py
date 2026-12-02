@@ -13270,6 +13270,13 @@ class ConfigRequirements(BaseModel):
     allow_browser_and_computer_use: Annotated[
         bool | None, Field(alias="allowBrowserAndComputerUse")
     ] = None
+    allow_local: Annotated[
+        bool | None,
+        Field(
+            alias="allowLocal",
+            description="Whether managed requirements allow local Codex sessions. Defaults to true, including when an older server omits this field.",
+        ),
+    ] = True
     allow_login_shell: Annotated[bool | None, Field(alias="allowLoginShell")] = None
     allow_managed_hooks_only: Annotated[bool | None, Field(alias="allowManagedHooksOnly")] = None
     allow_remote_control: Annotated[bool | None, Field(alias="allowRemoteControl")] = None

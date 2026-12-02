@@ -189,6 +189,7 @@ pub struct ConfigRequirements {
     pub web_search_mode: ConstrainedWithSource<WebSearchMode>,
     pub allow_managed_hooks_only: Option<Sourced<bool>>,
     pub allow_appshots: Option<Sourced<bool>>,
+    pub allow_local: Option<Sourced<bool>>,
     pub allow_remote_control: Option<Sourced<bool>>,
     pub computer_use: Option<Sourced<ComputerUseRequirementsToml>>,
     pub feature_requirements: Option<Sourced<FeatureRequirementsToml>>,
@@ -252,6 +253,7 @@ impl Default for ConfigRequirements {
             ),
             allow_managed_hooks_only: None,
             allow_appshots: None,
+            allow_local: None,
             allow_remote_control: None,
             computer_use: None,
             feature_requirements: None,
@@ -276,6 +278,11 @@ impl Default for ConfigRequirements {
 }
 
 impl ConfigRequirements {
+    /// An omitted requirement leaves local Codex available.
+    pub fn local_allowed(&self) -> bool {
+        self.allow_local.as_ref().is_none_or(|policy| policy.value)
+    }
+
     /// Returns whether a model slug or its supported provider alias requires auto-review.
     pub fn auto_review_required_for_model(&self, model: &str) -> bool {
         let Some(protected_models) = self.auto_review_required_models.as_ref() else {
@@ -1262,6 +1269,8 @@ pub struct ConfigRequirementsToml {
     pub allow_managed_hooks_only: Option<bool>,
     pub allow_browser_and_computer_use: Option<bool>,
     pub allow_appshots: Option<bool>,
+    /// Whether policy permits Codex to run locally. Omission defaults to true after merging.
+    pub allow_local: Option<bool>,
     pub allow_remote_control: Option<bool>,
     pub computer_use: Option<ComputerUseRequirementsToml>,
     pub browser_use: Option<BrowserUseRequirementsToml>,
@@ -1464,6 +1473,7 @@ pub struct ConfigRequirementsWithSources {
     pub allow_managed_hooks_only: Option<Sourced<bool>>,
     pub allow_browser_and_computer_use: Option<Sourced<bool>>,
     pub allow_appshots: Option<Sourced<bool>>,
+    pub allow_local: Option<Sourced<bool>>,
     pub allow_remote_control: Option<Sourced<bool>>,
     pub computer_use: Option<Sourced<ComputerUseRequirementsToml>>,
     pub browser_use: Option<Sourced<BrowserUseRequirementsToml>>,
@@ -1552,6 +1562,7 @@ impl ConfigRequirementsWithSources {
             allow_managed_hooks_only: _,
             allow_browser_and_computer_use: _,
             allow_appshots: _,
+            allow_local: _,
             allow_remote_control: _,
             computer_use: _,
             browser_use: _,
@@ -1624,6 +1635,7 @@ impl ConfigRequirementsWithSources {
                 allow_managed_hooks_only,
                 allow_browser_and_computer_use,
                 allow_appshots,
+                allow_local,
                 allow_remote_control,
                 computer_use,
                 browser_use,
@@ -1720,6 +1732,7 @@ impl ConfigRequirementsWithSources {
             allow_managed_hooks_only,
             allow_browser_and_computer_use,
             allow_appshots,
+            allow_local,
             allow_remote_control,
             computer_use,
             browser_use,
@@ -1783,6 +1796,7 @@ impl ConfigRequirementsWithSources {
             allow_browser_and_computer_use: allow_browser_and_computer_use
                 .map(|sourced| sourced.value),
             allow_appshots: allow_appshots.map(|sourced| sourced.value),
+            allow_local: allow_local.map(|sourced| sourced.value),
             allow_remote_control: allow_remote_control.map(|sourced| sourced.value),
             computer_use: computer_use.map(|sourced| sourced.value),
             browser_use: browser_use.map(|sourced| sourced.value),
@@ -1851,6 +1865,11 @@ impl From<SandboxMode> for SandboxModeRequirement {
 }
 
 impl ConfigRequirementsToml {
+    /// Apply the default only after the requirements layers have been merged.
+    pub fn local_allowed(&self) -> bool {
+        self.allow_local.unwrap_or(true)
+    }
+
     /// Whether local administration requires a remotely delivered managed bundle.
     pub fn requires_remote_config(&self) -> bool {
         self.config_server.is_some() || self.gateway.is_some()
@@ -1901,6 +1920,7 @@ impl ConfigRequirementsToml {
             && self.allow_managed_hooks_only.is_none()
             && self.allow_browser_and_computer_use.is_none()
             && self.allow_appshots.is_none()
+            && self.allow_local.is_none()
             && self.allow_remote_control.is_none()
             && self
                 .computer_use
@@ -2338,6 +2358,7 @@ impl TryFrom<ConfigRequirementsWithSources> for ConfigRequirements {
             allow_managed_hooks_only,
             allow_browser_and_computer_use: _,
             allow_appshots,
+            allow_local,
             allow_remote_control,
             computer_use,
             browser_use: _,
@@ -2734,6 +2755,7 @@ impl TryFrom<ConfigRequirementsWithSources> for ConfigRequirements {
             web_search_mode,
             allow_managed_hooks_only,
             allow_appshots,
+            allow_local,
             allow_remote_control,
             computer_use,
             feature_requirements,
@@ -3002,6 +3024,7 @@ tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { kee
             allow_managed_hooks_only,
             allow_browser_and_computer_use,
             allow_appshots,
+            allow_local,
             allow_remote_control,
             computer_use,
             browser_use,
@@ -3072,6 +3095,7 @@ tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { kee
                 .map(|value| Sourced::new(value, RequirementSource::Unknown)),
             allow_appshots: allow_appshots
                 .map(|value| Sourced::new(value, RequirementSource::Unknown)),
+            allow_local: allow_local.map(|value| Sourced::new(value, RequirementSource::Unknown)),
             allow_remote_control: allow_remote_control
                 .map(|value| Sourced::new(value, RequirementSource::Unknown)),
             computer_use: computer_use.map(|value| Sourced::new(value, RequirementSource::Unknown)),
@@ -3619,6 +3643,7 @@ tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { kee
             allow_managed_hooks_only: Some(true),
             allow_browser_and_computer_use: Some(false),
             allow_appshots: Some(false),
+            allow_local: Some(false),
             allow_remote_control: Some(false),
             computer_use: Some(computer_use.clone()),
             browser_use: Some(browser_use.clone()),
@@ -3710,6 +3735,7 @@ tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { kee
                     enforce_source.clone(),
                 )),
                 allow_appshots: Some(Sourced::new(/*value*/ false, enforce_source.clone(),)),
+                allow_local: Some(Sourced::new(/*value*/ false, enforce_source.clone(),)),
                 allow_remote_control: Some(Sourced::new(
                     /*value*/ false,
                     enforce_source.clone(),
@@ -3781,6 +3807,7 @@ tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { kee
                 allowed_web_search_modes: None,
                 allow_managed_hooks_only: None,
                 allow_appshots: None,
+                allow_local: None,
                 allow_remote_control: None,
                 computer_use: None,
                 browser_use: None,
@@ -3849,6 +3876,7 @@ tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { kee
                 allowed_web_search_modes: None,
                 allow_managed_hooks_only: None,
                 allow_appshots: None,
+                allow_local: None,
                 allow_remote_control: None,
                 computer_use: None,
                 browser_use: None,

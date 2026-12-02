@@ -445,6 +445,13 @@ any files were compressed; failures are reported through existing logs and metri
 There are no progress notifications or cancellation API. Clients sharing this
 Codex home must support compressed rollout files, including shared histories.
 
+## Local Codex policy
+
+`configRequirements/read` reports the effective `allow_local` requirement in
+`requirements.allowLocal`. Clients should use `true` when `requirements` is
+`null` or an older server omits the field. The server does not yet block local
+sessions when the value is `false`.
+
 ## Model provider admission
 
 `configRequirements/read` reports `supportsIndependentSpeedModes: true` when
