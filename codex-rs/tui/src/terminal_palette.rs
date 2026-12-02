@@ -53,6 +53,35 @@ pub struct DefaultColors {
     pub(crate) bg: (u8, u8, u8),
 }
 
+#[cfg(unix)]
+pub(crate) const DEFAULT_COLOR_QUERY: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\";
+
+/// One query's replies. A usable background is sufficient for the composer tint.
+#[cfg(any(unix, test))]
+#[derive(Default)]
+pub(crate) struct ColorReplies {
+    fg: Option<(u8, u8, u8)>,
+    bg: Option<(u8, u8, u8)>,
+}
+
+#[cfg(any(unix, test))]
+impl ColorReplies {
+    pub(crate) fn record(&mut self, slot: u8, rgb: (u8, u8, u8)) {
+        match slot {
+            10 => self.fg = Some(rgb),
+            11 => self.bg = Some(rgb),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn colors(self) -> Option<DefaultColors> {
+        Some(DefaultColors {
+            fg: self.fg,
+            bg: self.bg?,
+        })
+    }
+}
+
 #[cfg(any(windows, test))]
 impl From<crate::terminal_probe::DefaultColors> for DefaultColors {
     fn from(colors: crate::terminal_probe::DefaultColors) -> Self {
@@ -107,8 +136,8 @@ pub fn default_bg() -> Option<(u8, u8, u8)> {
 }
 
 #[cfg(any(unix, windows))]
-pub(crate) fn set_default_colors_from_startup_probe(colors: Option<DefaultColors>) {
-    imp::set_default_colors_from_startup_probe(colors);
+pub(crate) fn set_default_colors(colors: Option<DefaultColors>) -> bool {
+    imp::set_default_colors(colors)
 }
 
 #[cfg(any(all(unix, not(test)), windows))]
@@ -152,11 +181,12 @@ mod imp {
         cache.get_or_init_with(query_default_colors)
     }
 
-    pub(super) fn set_default_colors_from_startup_probe(colors: Option<DefaultColors>) {
-        if let Ok(mut cache) = default_colors_cache().lock() {
-            cache.value = colors;
-            cache.attempted = true;
-        }
+    pub(super) fn set_default_colors(colors: Option<DefaultColors>) -> bool {
+        let Ok(mut cache) = default_colors_cache().lock() else {
+            return false;
+        };
+        cache.attempted = true;
+        std::mem::replace(&mut cache.value, colors) != colors
     }
 
     /// Queries terminal default colors through the bounded startup probe path.
@@ -180,7 +210,9 @@ mod imp {
     }
 
     #[cfg(any(unix, windows))]
-    pub(super) fn set_default_colors_from_startup_probe(_colors: Option<DefaultColors>) {}
+    pub(super) fn set_default_colors(_colors: Option<DefaultColors>) -> bool {
+        false
+    }
 }
 
 /// The subset of Xterm colors that are usually consistent across terminals.

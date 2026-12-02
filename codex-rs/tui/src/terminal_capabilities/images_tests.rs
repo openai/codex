@@ -280,7 +280,7 @@ fn pet_image_support_rejects_unknown_terminals() {
     );
 }
 
-fn terminal_info_for_test(
+pub(in crate::terminal_capabilities) fn terminal_info_for_test(
     name: TerminalName,
     multiplexer: Option<Multiplexer>,
     term_program: Option<&str>,

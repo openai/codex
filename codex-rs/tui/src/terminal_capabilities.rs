@@ -8,6 +8,9 @@ mod resize_reflow_cap;
 #[cfg(unix)]
 mod terminal_identity;
 pub(crate) mod terminal_probe;
+#[cfg(all(test, unix))]
+#[path = "terminal_capabilities_tests.rs"]
+mod tests;
 mod tmux;
 mod tmux_clipboard;
 
@@ -105,6 +108,25 @@ fn direct_terminal_name() -> Option<TerminalName> {
     let terminal = terminal_info();
     (direct_stdout() && is_direct_terminal(&terminal, std::env::var("TERM").ok().as_deref()))
         .then_some(terminal.name)
+}
+
+#[cfg(unix)]
+pub(crate) fn supports_live_palette() -> bool {
+    direct_stdout()
+        && live_palette_supported(
+            &terminal_info(),
+            std::env::var("TERM").ok().as_deref(),
+            is_ssh_session(),
+        )
+}
+
+#[cfg(unix)]
+fn live_palette_supported(terminal: &TerminalInfo, term: Option<&str>, ssh: bool) -> bool {
+    !ssh && is_direct_terminal(terminal, term)
+        && matches!(
+            terminal.name,
+            TerminalName::Kitty | TerminalName::Ghostty | TerminalName::Rex
+        )
 }
 
 /// A terminal's explicit bidi mode overrides assumptions about its renderer.

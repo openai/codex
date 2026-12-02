@@ -466,7 +466,7 @@ mod tests {
             _ => unreachable!(),
         };
         assert_eq!(effective_stdout_color_level(), expected_level);
-        crate::terminal_palette::set_default_colors_from_startup_probe(/*colors*/ None);
+        crate::terminal_palette::set_default_colors(/*colors*/ None);
         // Preserve configured theme accents when the terminal can represent their palette.
         assert_eq!(
             accent_style(),

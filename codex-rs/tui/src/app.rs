@@ -905,6 +905,10 @@ impl App {
         app_server: &mut AppServerSession,
         mut event: TuiEvent,
     ) -> Result<AppRunControl> {
+        #[cfg(unix)]
+        if let Some(message) = tui.event_broker.take_suspend_timeout_message() {
+            self.chat_widget.add_error_message(message.into());
+        }
         if let TuiEvent::Key(key) = &mut event {
             *key = self.resolve_key_layout(tui, *key);
         }

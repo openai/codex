@@ -28,6 +28,8 @@ mod external_editor;
 mod gov_cloud_guidance;
 #[path = "job_control_tests.rs"]
 mod job_control;
+#[path = "live_palette_tests.rs"]
+mod live_palette;
 #[path = "startup_color_replay_tests.rs"]
 mod startup_color_replay;
 #[path = "startup_idle_escape_tests.rs"]
@@ -402,6 +404,7 @@ pub(super) struct PtyCodex {
     cursor_answered: bool,
     palette_answered: bool,
     keyboard_answered: bool,
+    answer_handoff_queries: bool,
     _codex_home: TempDir,
 }
 
@@ -472,6 +475,7 @@ impl PtyCodex {
         let mut command = Command::new(codex);
         if let Some(editor) = editor {
             command.env("VISUAL", editor);
+            command.env("CODEX_TUI_DISABLE_KEYBOARD_ENHANCEMENT", "0");
         }
         let child = command
             .args(extra_args)
@@ -482,6 +486,13 @@ impl PtyCodex {
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
             .env_remove("STY")
+            .env_remove("SSH_TTY")
+            .env_remove("SSH_CONNECTION")
+            .env_remove("ZELLIJ")
+            .env_remove("ZELLIJ_SESSION_NAME")
+            .env_remove("ZELLIJ_VERSION")
+            .env_remove("NO_COLOR")
+            .env("COLORTERM", "truecolor")
             .env_remove("VTE_VERSION")
             .env("TERM_PROGRAM", "kitty")
             .env_remove("TERM_PROGRAM_VERSION")
@@ -507,6 +518,7 @@ impl PtyCodex {
             cursor_answered: false,
             palette_answered: false,
             keyboard_answered: false,
+            answer_handoff_queries: false,
             _codex_home: codex_home,
         })
     }
@@ -613,8 +625,12 @@ impl PtyCodex {
 
         let mut chunk = [0_u8; 8192];
         let count = self.master.read(&mut chunk)?;
+        let start = self.output.len().saturating_sub(2);
         self.output.extend_from_slice(&chunk[..count]);
         self.parser.process(&chunk[..count]);
+        if self.answer_handoff_queries && contains_bytes(&self.output[start..], b"\x1b[c") {
+            self.write_input(b"\x1b[?1;2c")?;
+        }
         Ok(())
     }
 

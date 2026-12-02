@@ -748,8 +748,9 @@ pub(super) async fn run_main_inner(
                     {
                         eprintln!("Could not create otel exporter: {e}");
                     }
+                    Ok::<(), std::io::Error>(())
                 })
-                .await;
+                .await?;
             None
         }
         Err(_) => {

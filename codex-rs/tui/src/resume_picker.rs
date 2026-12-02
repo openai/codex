@@ -807,6 +807,10 @@ async fn run_session_picker_event_loop(
     loop {
         tokio::select! {
             Some(ev) = tui_events.next() => {
+                #[cfg(unix)]
+                if let Some(message) = alt.tui.event_broker.take_suspend_timeout_message() {
+                    state.inline_error = Some(message.into());
+                }
                 alt.tui.clipboard.poll();
                 let screen_size = alt.tui.screen_size_for_event(&ev)?;
                 if alt.tui.dismiss_shortcut_on_input(&ev, &mut state.chord_matcher) { continue; }
@@ -5350,6 +5354,16 @@ mod tests {
 
         let snapshot = terminal.backend().to_string();
         assert_snapshot!("resume_picker_search_error", snapshot);
+
+        #[cfg(unix)]
+        {
+            state.inline_error = Some(crate::tui::EventBroker::SUSPEND_TIMEOUT_MESSAGE.into());
+            let mut frame = terminal.get_frame();
+            let line = search_line(&state, frame.area().width);
+            frame.render_widget_ref(&line, frame.area());
+            terminal.flush().expect("flush");
+            assert_snapshot!(terminal.backend().to_string(), @"Press Ctrl+Z to retry. Timed out waiting for terminal color reports.");
+        }
     }
 
     #[test]
