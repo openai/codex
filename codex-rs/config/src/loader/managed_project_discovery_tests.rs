@@ -6,7 +6,7 @@ use crate::loader::LocalConfigLayers;
 use crate::loader::load_config_layers_state;
 use crate::loader::local::load_local_config_layers_with_overrides;
 use crate::loader::project_trust_key;
-use crate::loader::tests::TestFileSystem;
+use crate::loader::test_support::TestFileSystem;
 use crate::merge_toml_values;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use pretty_assertions::assert_eq;

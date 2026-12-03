@@ -1,10 +1,16 @@
 mod application;
+#[cfg(test)]
+#[path = "diagnostics_tests.rs"]
+mod diagnostics_tests;
 mod layer_io;
 mod local;
 #[cfg(target_os = "macos")]
 mod macos;
 mod managed_requirements;
 mod project_discovery;
+#[cfg(test)]
+#[path = "test_support.rs"]
+mod test_support;
 #[cfg(test)]
 mod tests;
 

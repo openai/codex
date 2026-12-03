@@ -7,5 +7,6 @@ codex_rust_crate(
     unit_test_srcs = glob([
         "src/**/*_tests.rs",
         "src/**/tests.rs",
+        "src/loader/test_support.rs",
     ]),
 )

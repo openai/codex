@@ -25,7 +25,6 @@ use codex_config::StaticThreadConfigLoader;
 use codex_config::ThreadConfigSource;
 use codex_config::compose_requirements;
 use codex_config::config_error_from_ignored_toml_fields;
-use codex_config::config_error_from_toml;
 use codex_config::config_error_from_typed_toml;
 use codex_config::config_toml::ConfigToml;
 use codex_config::config_toml::ProjectConfig;
@@ -171,32 +170,6 @@ async fn cli_overrides_resolve_relative_paths_against_cwd() -> std::io::Result<(
 }
 
 #[tokio::test]
-async fn returns_config_error_for_invalid_user_config_toml() {
-    let tmp = tempdir().expect("tempdir");
-    let contents = r#"model = "gpt-4"
-invalid = ["#;
-    let config_path = tmp.path().join(CONFIG_TOML_FILE);
-    std::fs::write(&config_path, contents).expect("write config");
-
-    let cwd = AbsolutePathBuf::try_from(tmp.path()).expect("cwd");
-    let err = load_config_layers_state(
-        LOCAL_FS.as_ref(),
-        tmp.path(),
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
-        LoaderOverrides::default(),
-        &codex_config::NoopThreadConfigLoader,
-    )
-    .await
-    .expect_err("expected error");
-
-    let config_error = config_error_from_io(&err);
-    let expected_toml_error = toml::from_str::<TomlValue>(contents).expect_err("parse error");
-    let expected_config_error = config_error_from_toml(&config_path, contents, expected_toml_error);
-    assert_eq!(config_error, &expected_config_error);
-}
-
-#[tokio::test]
 async fn ignore_user_config_keeps_empty_user_layer() -> std::io::Result<()> {
     let tmp = tempdir().expect("tempdir");
     std::fs::write(
@@ -314,35 +287,6 @@ async fn ignore_rules_marks_config_stack_for_exec_policy_rule_skip() -> std::io:
 
     assert!(layers.ignore_user_and_project_exec_policy_rules());
     Ok(())
-}
-
-#[tokio::test]
-async fn returns_config_error_for_invalid_managed_config_toml() {
-    let tmp = tempdir().expect("tempdir");
-    let managed_path = tmp.path().join("managed_config.toml");
-    let contents = r#"model = "gpt-4"
-invalid = ["#;
-    std::fs::write(&managed_path, contents).expect("write managed config");
-
-    let overrides = LoaderOverrides::with_managed_config_path_for_tests(managed_path.clone());
-
-    let cwd = AbsolutePathBuf::try_from(tmp.path()).expect("cwd");
-    let err = load_config_layers_state(
-        LOCAL_FS.as_ref(),
-        tmp.path(),
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
-        overrides,
-        &codex_config::NoopThreadConfigLoader,
-    )
-    .await
-    .expect_err("expected error");
-
-    let config_error = config_error_from_io(&err);
-    let expected_toml_error = toml::from_str::<TomlValue>(contents).expect_err("parse error");
-    let expected_config_error =
-        config_error_from_toml(&managed_path, contents, expected_toml_error);
-    assert_eq!(config_error, &expected_config_error);
 }
 
 #[tokio::test]
@@ -814,43 +758,6 @@ async fn strict_config_accepts_removed_shared_compression_key_without_changing_c
             enabled
         );
     }
-}
-
-#[test]
-fn strict_config_points_to_unknown_nested_key() {
-    let tmp = tempdir().expect("tempdir");
-    let contents = r#"[mcp_servers.local]
-command = "echo"
-unknown_key = true"#;
-    let config_path = tmp.path().join(CONFIG_TOML_FILE);
-    std::fs::write(&config_path, contents).expect("write config");
-
-    let error = config_error_from_ignored_toml_fields::<ConfigToml>(&config_path, contents)
-        .expect("unknown field error");
-
-    assert_eq!(
-        error.message,
-        "unknown configuration field `mcp_servers.local.unknown_key`"
-    );
-    assert_eq!(error.range.start.line, 3);
-    assert_eq!(error.range.start.column, 1);
-}
-#[test]
-fn schema_error_points_to_feature_value() {
-    let tmp = tempdir().expect("tempdir");
-    let contents = r#"[features]
-collaboration_modes = "true""#;
-    let config_path = tmp.path().join(CONFIG_TOML_FILE);
-    std::fs::write(&config_path, contents).expect("write config");
-
-    let _guard = codex_utils_absolute_path::AbsolutePathBufGuard::new(tmp.path());
-    let error =
-        codex_config::config_error_from_typed_toml(&config_path, contents).expect("schema error");
-
-    let value_line = contents.lines().nth(1).expect("value line");
-    let value_column = value_line.find("\"true\"").expect("value") + 1;
-    assert_eq!(error.range.start.line, 2);
-    assert_eq!(error.range.start.column, value_column);
 }
 
 #[tokio::test]
