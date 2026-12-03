@@ -1439,7 +1439,9 @@ fn add_core_utility_tools(context: &CoreToolPlanContext<'_>, registry: &mut Tool
         registry.add(SleepHandler);
     }
 
-    if tool_suggest_enabled(turn_context)
+    // Exec cancels every elicitation, so it cannot fulfill plugin or connector install requests.
+    if turn_context.app_server_client_name.as_deref() != Some("codex_exec")
+        && tool_suggest_enabled(turn_context)
         && let Some(candidates) = context
             .tool_suggest_candidates
             .filter(|candidates| !candidates.tools.is_empty())
