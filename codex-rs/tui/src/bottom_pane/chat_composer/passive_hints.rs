@@ -317,7 +317,8 @@ impl ChatComposer {
             } else {
                 SideNav
             };
-            hints.add(kind, [side_conversation_context_line(label)]);
+            let forms = std::iter::once(side_conversation_context_line(label));
+            hints.add(kind, forms);
         }
         if !self.footer.status_line_enabled
             && let Some(agent) = &self.footer.active_agent_label
