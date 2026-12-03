@@ -12,6 +12,30 @@ use wiremock::matchers::header;
 use wiremock::matchers::method;
 use wiremock::matchers::path;
 
+#[test]
+fn exec_requires_a_login_for_inference_but_not_for_a_promptless_fork() {
+    let test = test_codex_exec();
+    // A missing source exercises the signed-out lookup without starting a session.
+    for (args, expected) in [
+        (vec!["hello"], "Run `codex login` or set CODEX_API_KEY"),
+        (vec!["fork", "missing"], "Session not found: missing"),
+    ] {
+        let mut cmd = test.cmd();
+        for key in codex_protocol::shell_environment::NON_INHERITABLE_ENV_VARS {
+            cmd.env_remove(key);
+        }
+        cmd.env_remove("CODEX_API_KEY")
+            .env_remove("CODEX_ACCESS_TOKEN")
+            .env_remove("OPENAI_API_KEY")
+            .args(["--skip-git-repo-check", "--ignore-user-config", "--json"])
+            .args(args)
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr(predicates::str::contains(expected));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_uses_codex_api_key_env_var() -> anyhow::Result<()> {
     let test = test_codex_exec();

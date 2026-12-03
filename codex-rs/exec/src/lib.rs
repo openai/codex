@@ -29,6 +29,8 @@ use codex_app_server_client::InProcessClientStartArgs;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ConfigWarningNotification;
+use codex_app_server_protocol::GetAuthStatusParams;
+use codex_app_server_protocol::GetAuthStatusResponse;
 use codex_app_server_protocol::JSONRPCErrorError;
 use codex_app_server_protocol::McpServerElicitationAction;
 use codex_app_server_protocol::McpServerElicitationRequest;
@@ -100,6 +102,7 @@ use codex_login::enforce_login_restrictions;
 use codex_login::is_workload_identity_selected;
 use codex_model_provider_info::LMSTUDIO_OSS_PROVIDER_ID;
 use codex_model_provider_info::OLLAMA_OSS_PROVIDER_ID;
+use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_otel::set_parent_from_context;
 use codex_otel::traceparent_context_from_env;
 use codex_protocol::SessionId;
@@ -1128,6 +1131,38 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
                 anyhow::anyhow!("failed to initialize in-process app-server client: {err}")
             })?,
     );
+
+    // An overridden endpoint may supply credentials upstream. Only reject a
+    // confirmed missing login for the built-in provider's default endpoint.
+    if !matches!(initial_operation, InitialOperation::ForkOnly)
+        && config.model_provider_id == OPENAI_PROVIDER_ID
+        && config.model_provider.base_url.is_none()
+        && !is_workload_identity_selected()
+        && let Ok(status) = client
+            .request_typed::<GetAuthStatusResponse>(ClientRequest::GetAuthStatus {
+                request_id: request_ids.next(),
+                params: GetAuthStatusParams {
+                    include_token: Some(false),
+                    refresh_token: Some(false),
+                },
+            })
+            .await
+        && status.requires_openai_auth == Some(true)
+        && status.auth_method.is_none()
+    {
+        let message = "Not logged in. Run `codex login` or set CODEX_API_KEY.";
+        if let Some(worktree) = &managed_worktree
+            && let Err(err) = worktree
+                .manager
+                .remove(&worktree.source_cwd, &worktree.checkout)
+        {
+            anyhow::bail!(
+                "{message} Could not remove unused checkout at {}: {err}. Remove it manually with `git worktree remove` when safe.",
+                worktree.checkout.display()
+            );
+        }
+        anyhow::bail!(message);
+    }
 
     let mut daybreak_enabled = config.daybreak_enabled;
     let mut resumed_workspace_roots = None;

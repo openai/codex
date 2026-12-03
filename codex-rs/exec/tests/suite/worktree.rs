@@ -98,6 +98,20 @@ async fn worktree_start_and_fork_use_host_pool_and_preserve_legacy_resume() -> a
         base: None,
     })?;
     let manager = WorktreeManager::new(settings);
+    let mut signed_out = test.cmd();
+    for key in codex_protocol::shell_environment::NON_INHERITABLE_ENV_VARS {
+        signed_out.env_remove(key);
+    }
+    signed_out
+        .env_remove("CODEX_API_KEY")
+        .env_remove("CODEX_ACCESS_TOKEN")
+        .env_remove("OPENAI_API_KEY")
+        .args(["--worktree", "hello"])
+        .assert()
+        .code(1)
+        .stderr(predicates::str::contains("Not logged in"));
+    assert!(manager.list(&source)?.is_empty());
+
     let body = responses::sse(vec![
         responses::ev_response_created("response_1"),
         responses::ev_assistant_message("message_1", "done"),
