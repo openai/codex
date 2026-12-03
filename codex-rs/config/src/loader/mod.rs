@@ -3,6 +3,9 @@ mod application;
 #[path = "diagnostics_tests.rs"]
 mod diagnostics_tests;
 mod layer_io;
+#[cfg(test)]
+#[path = "layer_precedence_tests.rs"]
+mod layer_precedence_tests;
 mod local;
 #[cfg(target_os = "macos")]
 mod macos;
