@@ -103,6 +103,7 @@ enum RoutingCase {
     UnroutedDescription,
     DuplicateDescription,
     IncompleteRoutes,
+    MissingAfterRecovery,
     DuplicateDestination,
     EmptyRoute,
     UpsertDeadline,
@@ -120,6 +121,7 @@ enum RoutingCase {
 #[test_case::test_case(RoutingCase::UnroutedDescription; "ignores_description_updates_for_unrouted_channels")]
 #[test_case::test_case(RoutingCase::DuplicateDescription; "writes_only_the_last_description_for_each_channel")]
 #[test_case::test_case(RoutingCase::DuplicateDestination; "writes_once_per_distinct_destination_and_continues_routing")]
+#[test_case::test_case(RoutingCase::MissingAfterRecovery; "missing_after_recovery_leaves_entire_batch_pending")]
 #[test_case::test_case(RoutingCase::IncompleteRoutes; "recovers_incomplete_routes_before_publication")]
 #[test_case::test_case(RoutingCase::EmptyRoute; "skips_an_empty_route_and_publishes_the_rest")]
 #[test_case::test_case(RoutingCase::UpsertDeadline; "stalled_channel_creation")]
@@ -183,7 +185,9 @@ async fn routes_captured_originals_and_updates_descriptions(
                 NonZeroU32::new(9).expect("positive limit"),
             )),
         ),
-        RoutingCase::EmptyRoute | RoutingCase::IncompleteRoutes => (
+        RoutingCase::EmptyRoute
+        | RoutingCase::IncompleteRoutes
+        | RoutingCase::MissingAfterRecovery => (
             3,
             "Release update.".to_owned(),
             Some(GuardianV3HousekeeperBatchLimit::Messages(
@@ -299,6 +303,7 @@ async fn routes_captured_originals_and_updates_descriptions(
         | RoutingCase::EmptyRoute
         | RoutingCase::WriteFailure
         | RoutingCase::IncompleteRoutes
+        | RoutingCase::MissingAfterRecovery
         | RoutingCase::UnroutedDescription
         | RoutingCase::UpsertDeadline => {
             r#"{"routes":[["release","_audit"]],"descriptions":[{"channel":"release","description":"Staging approved. Do not publish the release."},{"channel":"_audit","description":""}]}"#
@@ -414,6 +419,7 @@ async fn routes_captured_originals_and_updates_descriptions(
             | RoutingCase::MessageBatchLimit
             | RoutingCase::WindowPressure
             | RoutingCase::IncompleteRoutes
+            | RoutingCase::MissingAfterRecovery
             | RoutingCase::UnroutedDescription
             | RoutingCase::EmptyRoute
             | RoutingCase::DuplicateDescription
@@ -565,7 +571,9 @@ async fn routes_captured_originals_and_updates_descriptions(
     } else {
         json!([])
     };
-    let mut first_routes = vec![vec!["release"]; first_batch_size];
+    let unresolved = matches!(case, RoutingCase::MissingAfterRecovery);
+    let recovering = unresolved || matches!(case, RoutingCase::IncompleteRoutes);
+    let mut first_routes = vec![vec!["release"]; first_batch_size - usize::from(unresolved)];
     if skip_middle {
         first_routes[1].clear();
     }
@@ -577,7 +585,7 @@ async fn routes_captured_originals_and_updates_descriptions(
         (first, first_reply.as_str(), last.len()),
         (last, last_reply, 0),
     ] {
-        let recover = matches!(case, RoutingCase::IncompleteRoutes) && remaining > 0;
+        let recover = recovering && remaining > 0;
         let mut replies = Vec::new();
         if recover {
             replies.push(sse(vec![
@@ -592,6 +600,17 @@ async fn routes_captured_originals_and_updates_descriptions(
         let response = mount_sse_sequence(&server, replies).await;
         let calls_before = host.agent_path_calls.load(Ordering::SeqCst);
         let routed = housekeeper.route_next(&next, &cancellation).await;
+        if unresolved {
+            assert!(routed.is_err());
+            assert_eq!(response.requests().len(), 2);
+            assert_eq!(housekeeper.cursor().pending(&next)?.len(), later_count);
+            assert_eq!(
+                host.agent_path_calls.load(Ordering::SeqCst) - calls_before,
+                1
+            );
+            test.codex.shutdown_and_wait().await?;
+            return Ok(());
+        }
         assert_eq!(routed?, sources.len());
         // Mixed updates revise the release description in the first batch and restore it in the last.
         assert_eq!(

@@ -222,8 +222,7 @@ impl Housekeeper {
                         catalog: &catalog,
                         sources: &pending[..count],
                     };
-                    let item = context_input("guardian_housekeeper_input", &input, policy)?;
-                    Ok((item, routing_schema()))
+                    context_input("guardian_housekeeper_input", &input, policy)
                 }),
             )
             .await
@@ -346,7 +345,7 @@ impl Housekeeper {
     }
 }
 
-fn routing_schema() -> serde_json::Value {
+pub(super) fn routing_schema() -> serde_json::Value {
     json!({
         "type":"object","additionalProperties":false,"required":["routes","descriptions"],
         "properties":{
