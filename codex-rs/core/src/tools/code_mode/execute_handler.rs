@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use super::ExecContext;
 use super::PUBLIC_TOOL_NAME;
+use super::code_mode_schema_options;
 use super::handle_runtime_response;
 use super::is_exec_tool_name;
 use super::output::CodeModeToolOutput;
@@ -55,17 +56,13 @@ impl CodeModeExecuteHandler {
             session,
             turn: Arc::clone(&step_context.turn),
         };
-        let code_mode_input_schema_max_bytes = step_context
-            .turn
-            .config
-            .code_mode
-            .tool_input_schema_max_bytes;
+        let schema_options = code_mode_schema_options(&step_context.turn.config);
         let mut enabled_tools = Vec::with_capacity(self.nested_tool_specs.len());
         for (spec, cached_runtime) in &self.nested_tool_specs {
             let definitions = prepare_code_mode_tool_definitions(
                 cached_runtime.as_deref(),
                 || Cow::Borrowed(spec.as_ref()),
-                code_mode_input_schema_max_bytes,
+                schema_options,
                 self.catalog_format,
             );
             match definitions {

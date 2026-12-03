@@ -1,0 +1,5 @@
+---
+source: core/tests/suite/scenarios.rs
+expression: declaration
+---
+declare const tools: { mcp__codex_apps__calendar_timezone_option_99(args: { filter?: null | { [key: string]: unknown; }; objectFilter?: null | { [key: string]: unknown; }; timezone?: string | { [key: string]: unknown; }; }): Promise<CallToolResult>; };

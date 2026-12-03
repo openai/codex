@@ -22,18 +22,18 @@ const MAX_COMPACT_TOOL_SCHEMA_DEPTH: usize = 3;
 /// after schema sanitization/pruning and applies increasingly lossy passes
 /// while the schema remains over budget.
 pub(super) fn compact_large_tool_schema(
-    mut value: JsonValue,
+    value: &mut JsonValue,
     max_bytes: usize,
 ) -> serde_json::Result<JsonSchema> {
     for pass in LARGE_SCHEMA_COMPACTION_PASSES {
-        let schema = JsonSchema::deserialize(&value)?;
+        let schema = JsonSchema::deserialize(&*value)?;
         if serialized_json_bytes(&schema).is_ok_and(|bytes| bytes > max_bytes) {
-            pass(&mut value);
+            pass(value);
         } else {
             return Ok(schema);
         }
     }
-    serde_json::from_value(value)
+    JsonSchema::deserialize(&*value)
 }
 
 type LargeSchemaCompactionPass = fn(&mut JsonValue);

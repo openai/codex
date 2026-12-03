@@ -1,7 +1,6 @@
 use crate::ToolDefinition;
 use crate::ToolOutputSchema;
-use crate::json_schema::parse_tool_input_schema_with_max_bytes;
-use crate::parse_tool_input_schema;
+use crate::json_schema::parse_external_tool_input_schema;
 use codex_utils_string::take_bytes_at_char_boundary;
 use serde_json::Value as JsonValue;
 use serde_json::json;
@@ -54,11 +53,8 @@ fn parse_mcp_tool_with_description_limit(
         );
     }
 
-    let input_schema = if let Some(budget) = schema_max_bytes {
-        parse_tool_input_schema_with_max_bytes(&serialized_input_schema, budget)?
-    } else {
-        parse_tool_input_schema(&serialized_input_schema)?
-    };
+    let input_schema =
+        parse_external_tool_input_schema(&serialized_input_schema, schema_max_bytes)?;
     Ok(ToolDefinition {
         name: tool.name.to_string(),
         description: tool

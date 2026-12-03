@@ -2,6 +2,7 @@ use super::parse_dynamic_tool;
 use crate::JsonSchema;
 use crate::ToolDefinition;
 use codex_protocol::dynamic_tools::DynamicToolFunctionSpec;
+use jsonptr::PointerBuf;
 use pretty_assertions::assert_eq;
 use std::collections::BTreeMap;
 
@@ -25,11 +26,14 @@ fn parse_dynamic_tool_sanitizes_input_schema() {
         ToolDefinition {
             name: "lookup_ticket".to_string(),
             description: "Fetch a ticket".to_string(),
-            input_schema: JsonSchema::object(
-                BTreeMap::from([("id".to_string(), JsonSchema::default(),)]),
-                /*required*/ None,
-                /*additional_properties*/ None
-            ),
+            input_schema: JsonSchema {
+                inferred_type_paths: Box::new([PointerBuf::new()]),
+                ..JsonSchema::object(
+                    BTreeMap::from([("id".to_string(), JsonSchema::default())]),
+                    /*required*/ None,
+                    /*additional_properties*/ None,
+                )
+            },
             output_schema: None,
             defer_loading: false,
         }

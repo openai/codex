@@ -149,6 +149,7 @@ enum AppsTestToolsListBehavior {
     AvailableWhen(Arc<AtomicBool>),
     AlwaysUnavailable,
     Custom(Arc<Mutex<Vec<Value>>>),
+    SearchableToolSchema { name: String, input_schema: Value },
 }
 
 impl AppsTestServer {
@@ -157,6 +158,28 @@ impl AppsTestServer {
     }
 
     pub async fn mount_searchable(server: &MockServer) -> Result<Self> {
+        Self::mount_searchable_tools(server, AppsTestToolsListBehavior::AlwaysAvailable).await
+    }
+
+    pub async fn mount_searchable_with_tool_schema(
+        server: &MockServer,
+        name: &str,
+        input_schema: Value,
+    ) -> Result<Self> {
+        Self::mount_searchable_tools(
+            server,
+            AppsTestToolsListBehavior::SearchableToolSchema {
+                name: name.to_string(),
+                input_schema,
+            },
+        )
+        .await
+    }
+
+    async fn mount_searchable_tools(
+        server: &MockServer,
+        tools_list_behavior: AppsTestToolsListBehavior,
+    ) -> Result<Self> {
         mount_oauth_metadata(server).await;
         mount_connectors_directory(server).await;
         mount_streamable_http_json_rpc(
@@ -165,7 +188,7 @@ impl AppsTestServer {
             CONNECTOR_DESCRIPTION.to_string(),
             /*searchable*/ true,
             /*include_app_only_tool*/ false,
-            AppsTestToolsListBehavior::AlwaysAvailable,
+            tools_list_behavior,
         )
         .await;
         Ok(Self {
@@ -630,7 +653,8 @@ impl Respond for CodexAppsJsonRpcResponder {
             "tools/list" => {
                 let tools_available = match &self.tools_list_behavior {
                     AppsTestToolsListBehavior::AlwaysAvailable
-                    | AppsTestToolsListBehavior::Custom(_) => true,
+                    | AppsTestToolsListBehavior::Custom(_)
+                    | AppsTestToolsListBehavior::SearchableToolSchema { .. } => true,
                     AppsTestToolsListBehavior::AvailableWhen(tools_available) => {
                         tools_available.load(Ordering::SeqCst)
                     }
@@ -761,19 +785,25 @@ impl Respond for CodexAppsJsonRpcResponder {
                         .and_then(Value::as_array_mut)
                 {
                     for index in 3..SEARCHABLE_TOOL_COUNT {
+                        let name = format!("calendar_timezone_option_{index}");
+                        let input_schema = match &self.tools_list_behavior {
+                            AppsTestToolsListBehavior::SearchableToolSchema {
+                                name: overridden_name,
+                                input_schema,
+                            } if *overridden_name == name => input_schema.clone(),
+                            _ => json!({
+                                "type": "object",
+                                "properties": { "timezone": { "type": "string" } },
+                                "additionalProperties": false
+                            }),
+                        };
                         tools.push(json!({
-                            "name": format!("calendar_timezone_option_{index}"),
+                            "name": name,
                             "description": format!("Read timezone option {index}."),
                             "annotations": {
                                 "readOnlyHint": true
                             },
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "timezone": { "type": "string" }
-                                },
-                                "additionalProperties": false
-                            },
+                            "inputSchema": input_schema,
                             "_meta": {
                                 "connector_id": CONNECTOR_ID,
                                 "connector_name": self.connector_name.clone(),

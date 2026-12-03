@@ -786,6 +786,7 @@ fn resumed_exec_refreshes_only_when_the_catalog_format_changes() {
                 codex_code_mode::DeferredToolDiscovery::Catalog,
                 /*incremental_exec_enabled*/ true,
                 format,
+                codex_code_mode::SchemaComposition::Legacy,
                 /*messages*/ None,
             );
         let declaration = exec_declaration(&description, "grammar");

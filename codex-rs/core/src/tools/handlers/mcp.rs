@@ -35,6 +35,7 @@ use codex_mcp::ToolInfo;
 use codex_protocol::mcp::is_node_repl_backed_connector;
 use codex_protocol::models::ImageDetail;
 use codex_protocol::user_input::UserInput;
+use codex_tools::CodeModeSchemaOptions;
 use codex_tools::ResponsesApiNamespace;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ToolName;
@@ -103,8 +104,10 @@ impl McpHandlerDefinition {
 
 pub struct McpHandler {
     pub(crate) definition: Arc<McpHandlerDefinition>,
-    code_mode_tool_definitions: OnceLock<(Option<usize>, Vec<codex_code_mode::ToolDefinition>)>,
-    signature_tool_definitions: OnceLock<(Option<usize>, Vec<codex_code_mode::ToolDefinition>)>,
+    code_mode_tool_definitions:
+        OnceLock<(CodeModeSchemaOptions, Vec<codex_code_mode::ToolDefinition>)>,
+    signature_tool_definitions:
+        OnceLock<(CodeModeSchemaOptions, Vec<codex_code_mode::ToolDefinition>)>,
 }
 
 #[cfg(test)]
@@ -379,26 +382,26 @@ impl CoreToolRuntime for McpHandler {
 
     fn cached_code_mode_definitions(
         &self,
-        code_mode_input_schema_max_bytes: Option<usize>,
+        schema_options: CodeModeSchemaOptions,
         format: codex_code_mode::ToolCatalogFormat,
     ) -> Option<&[codex_code_mode::ToolDefinition]> {
         let cache = match format {
             codex_code_mode::ToolCatalogFormat::Legacy => &self.code_mode_tool_definitions,
             codex_code_mode::ToolCatalogFormat::Structured => &self.signature_tool_definitions,
         };
-        let (cached_budget, definitions) = cache.get_or_init(|| {
+        let (cached_options, definitions) = cache.get_or_init(|| {
             let mut definitions = codex_tools::collect_code_mode_tool_definitions(
                 std::iter::once(self.definition.spec.as_ref()),
-                code_mode_input_schema_max_bytes,
+                schema_options,
                 format,
             );
             for definition in &mut definitions {
                 definition.input_schema = None;
                 definition.output_schema = None;
             }
-            (code_mode_input_schema_max_bytes, definitions)
+            (schema_options, definitions)
         });
-        (*cached_budget == code_mode_input_schema_max_bytes).then_some(definitions.as_slice())
+        (*cached_options == schema_options).then_some(definitions.as_slice())
     }
 
     fn wait_until_ready<'a>(&'a self, session: &'a Arc<Session>) -> Option<BoxFuture<'a, ()>> {
@@ -1023,7 +1026,7 @@ mod tests {
 
         let first = handler
             .cached_code_mode_definitions(
-                /*code_mode_input_schema_max_bytes*/ None,
+                CodeModeSchemaOptions::default(),
                 codex_code_mode::ToolCatalogFormat::Legacy,
             )
             .expect("MCP definitions should be cached");
@@ -1032,13 +1035,16 @@ mod tests {
         assert!(first[0].output_schema.is_none());
 
         let with_signature = handler
-            .cached_code_mode_definitions(None, codex_code_mode::ToolCatalogFormat::Structured)
+            .cached_code_mode_definitions(
+                CodeModeSchemaOptions::default(),
+                codex_code_mode::ToolCatalogFormat::Structured,
+            )
             .unwrap();
         assert!(with_signature[0].signature.is_some());
         assert!(first[0].signature.is_none());
         let second = handler
             .cached_code_mode_definitions(
-                /*code_mode_input_schema_max_bytes*/ None,
+                CodeModeSchemaOptions::default(),
                 codex_code_mode::ToolCatalogFormat::Legacy,
             )
             .expect("MCP definitions should be cached");
@@ -1046,7 +1052,10 @@ mod tests {
         assert!(
             handler
                 .cached_code_mode_definitions(
-                    Some(32_000),
+                    CodeModeSchemaOptions {
+                        input_schema_max_bytes: Some(32_000),
+                        ..Default::default()
+                    },
                     codex_code_mode::ToolCatalogFormat::Legacy
                 )
                 .is_none()

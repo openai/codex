@@ -4,6 +4,7 @@ use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::image_preparation::unified_image_budget_enabled;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
+use crate::tools::code_mode::code_mode_schema_options;
 use crate::tools::code_mode::execute_spec::create_code_mode_tool;
 use crate::tools::effective_tool_mode;
 use crate::tools::handlers::ApplyPatchHandler;
@@ -719,7 +720,7 @@ fn spec_for_model_request(
     {
         codex_tools::augment_tool_spec_for_code_mode(
             spec,
-            turn_context.config.code_mode.tool_input_schema_max_bytes,
+            code_mode_schema_options(&turn_context.config),
         )
     } else {
         spec
@@ -1053,15 +1054,14 @@ fn register_code_mode_executors(
         codex_code_mode::DeferredToolDiscovery::Catalog
     };
     let mut namespace_descriptions = code_mode_namespace_descriptions(&exec_prompt_tool_specs);
-    let code_mode_input_schema_max_bytes =
-        turn_context.config.code_mode.tool_input_schema_max_bytes;
+    let schema_options = code_mode_schema_options(&turn_context.config);
     let mut enabled_tools = collect_code_mode_exec_prompt_tool_definitions(
         exec_prompt_tool_specs.iter(),
-        code_mode_input_schema_max_bytes,
+        schema_options,
     );
     let deferred_tools = collect_code_mode_exec_prompt_tool_definitions(
         deferred_exec_prompt_tool_specs.iter().map(Arc::as_ref),
-        code_mode_input_schema_max_bytes,
+        schema_options,
     );
     let model_messages = ResolvedModelMessages::from_model(model_info);
     indirect_prefixes.apply_exec_prompt(&mut enabled_tools, &mut namespace_descriptions);
@@ -1097,6 +1097,7 @@ fn register_code_mode_executors(
             deferred_tool_discovery,
             incremental_exec_enabled,
             catalog_format,
+            schema_options.composition,
             model_messages.code_mode(),
         );
     let exec_definitions = incremental_exec_enabled.then(|| Arc::new(exec_definitions));

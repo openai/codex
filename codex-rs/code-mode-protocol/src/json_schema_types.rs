@@ -1,3 +1,6 @@
+mod type_expression;
+
+use self::type_expression::TypeExpression;
 use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
 
@@ -15,24 +18,47 @@ pub const DEFAULT_INPUT_SCHEMA_MAX_BYTES: usize = 16_000;
 // cannot allocate unbounded expanded copies before the final schema cap runs.
 const RENDER_WORK_MULTIPLIER: usize = 4;
 
+/// Whether composition keywords also constrain their sibling schema.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SchemaComposition {
+    #[default]
+    Legacy,
+    IntersectSiblings,
+}
+
+/// Composition branches constrain the same value. Properties and array items
+/// start a new value, so they are always rendered in the standalone context.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SchemaContext<'a> {
+    Standalone,
+    Composition,
+    TypedComposition(&'a str),
+}
+
 pub fn render_json_schema_to_typescript(schema: &JsonValue) -> String {
-    render_json_schema_to_typescript_with_budget(schema, DEFAULT_INPUT_SCHEMA_MAX_BYTES)
+    render_json_schema_to_typescript_with_budget(
+        schema,
+        DEFAULT_INPUT_SCHEMA_MAX_BYTES,
+        SchemaComposition::Legacy,
+    )
 }
 
 pub(crate) fn render_json_schema_to_typescript_with_budget(
     schema: &JsonValue,
     max_bytes: usize,
+    composition: SchemaComposition,
 ) -> String {
-    let rendered = JsonSchemaTypeRenderer::new(schema, max_bytes).render(schema);
-    if rendered.len() > max_bytes {
+    let rendered = JsonSchemaTypeRenderer::new(schema, max_bytes, composition).render(schema);
+    if rendered.rendered_len() > max_bytes {
         "unknown".to_string()
     } else {
-        rendered
+        rendered.to_string()
     }
 }
 
 struct JsonSchemaTypeRenderer<'a> {
     root: &'a JsonValue,
+    composition: SchemaComposition,
     nested_schema_resource_depth: usize,
     active_local_ref_expansions: BTreeMap<String, usize>,
     remaining_local_ref_expansions: usize,
@@ -41,9 +67,10 @@ struct JsonSchemaTypeRenderer<'a> {
 }
 
 impl<'a> JsonSchemaTypeRenderer<'a> {
-    fn new(root: &'a JsonValue, max_bytes: usize) -> Self {
+    fn new(root: &'a JsonValue, max_bytes: usize, composition: SchemaComposition) -> Self {
         Self {
             root,
+            composition,
             nested_schema_resource_depth: 0,
             active_local_ref_expansions: BTreeMap::new(),
             remaining_local_ref_expansions: MAX_TOTAL_LOCAL_REF_EXPANSIONS,
@@ -52,9 +79,17 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
         }
     }
 
-    fn render(&mut self, schema: &JsonValue) -> String {
+    fn render(&mut self, schema: &JsonValue) -> TypeExpression {
+        self.render_in_context(schema, SchemaContext::Standalone)
+    }
+
+    fn render_in_context(
+        &mut self,
+        schema: &JsonValue,
+        context: SchemaContext<'_>,
+    ) -> TypeExpression {
         if self.render_work_budget_exhausted {
-            return "unknown".to_string();
+            return TypeExpression::unknown();
         }
 
         // A nested `$id` starts a new schema resource. Fragment-only refs below
@@ -68,10 +103,10 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
         }
 
         let rendered = match schema {
-            JsonValue::Bool(true) => "unknown".to_string(),
-            JsonValue::Bool(false) => "never".to_string(),
-            JsonValue::Object(map) => self.render_map(map),
-            _ => "unknown".to_string(),
+            JsonValue::Bool(true) => TypeExpression::unknown(),
+            JsonValue::Bool(false) => TypeExpression::atom("never"),
+            JsonValue::Object(map) => self.render_map(map, context),
+            _ => TypeExpression::unknown(),
         };
         if enters_nested_schema_resource {
             self.nested_schema_resource_depth -= 1;
@@ -79,17 +114,21 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
         self.finish_render(rendered)
     }
 
-    fn render_map(&mut self, map: &serde_json::Map<String, JsonValue>) -> String {
+    fn render_map(
+        &mut self,
+        map: &serde_json::Map<String, JsonValue>,
+        context: SchemaContext<'_>,
+    ) -> TypeExpression {
         if self.render_work_budget_exhausted {
-            return "unknown".to_string();
+            return TypeExpression::unknown();
         }
 
         if map.contains_key("$ref") {
-            return self.render_ref(map);
+            return self.render_ref(map, context);
         }
 
         if let Some(value) = map.get("const") {
-            return self.render_literal(value);
+            return TypeExpression::atom(self.render_literal(value));
         }
 
         if let Some(values) = map.get("enum").and_then(JsonValue::as_array) {
@@ -97,80 +136,174 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
             for value in values {
                 let literal = self.render_literal(value);
                 if self.render_work_budget_exhausted {
-                    return "unknown".to_string();
+                    return TypeExpression::unknown();
                 }
                 if !self.consume_render_work(literal.len()) {
-                    return "unknown".to_string();
+                    return TypeExpression::unknown();
                 }
-                rendered.push(literal);
+                rendered.push(TypeExpression::atom(literal));
             }
             if !rendered.is_empty() {
-                return rendered.join(" | ");
+                return TypeExpression::union(rendered);
             }
         }
 
-        for key in ["anyOf", "oneOf"] {
-            if let Some(variants) = map.get(key).and_then(JsonValue::as_array) {
-                let mut rendered = Vec::new();
-                for variant in variants {
-                    if self.render_work_budget_exhausted {
-                        return "unknown".to_string();
+        if self.composition == SchemaComposition::IntersectSiblings
+            && !map.contains_key("type")
+            && !matches!(context, SchemaContext::TypedComposition(_))
+        {
+            // For a union like (null | object), apply every sibling at each
+            // type. Object constraints inside a sibling allOf still allow null.
+            for key in ["anyOf", "oneOf"] {
+                let Some(variants) = map.get(key).and_then(JsonValue::as_array) else {
+                    continue;
+                };
+                if !variants.is_empty() && variants.iter().all(|v| v["type"].is_string()) {
+                    let mut parts = Vec::new();
+                    for variant in variants {
+                        if self.render_work_budget_exhausted {
+                            return TypeExpression::unknown();
+                        }
+                        if let Some(ty) = variant["type"].as_str() {
+                            let part = self.render_composition(
+                                map,
+                                SchemaContext::TypedComposition(ty),
+                                Some((key, variant)),
+                            );
+                            parts.push(self.finish_render(part));
+                        }
                     }
-                    rendered.push(self.render(variant));
-                }
-                if !rendered.is_empty() {
-                    return rendered.join(" | ");
+                    return TypeExpression::union(parts);
                 }
             }
         }
+        self.render_composition(map, context, /*distributed_union*/ None)
+    }
 
-        if let Some(variants) = map.get("allOf").and_then(JsonValue::as_array) {
-            let mut rendered = Vec::new();
+    fn render_composition(
+        &mut self,
+        map: &serde_json::Map<String, JsonValue>,
+        context: SchemaContext<'_>,
+        distributed_union: Option<(&str, &JsonValue)>,
+    ) -> TypeExpression {
+        let branch_context = match self.composition {
+            SchemaComposition::Legacy => SchemaContext::Standalone,
+            SchemaComposition::IntersectSiblings => {
+                match map.get("type").and_then(JsonValue::as_str) {
+                    Some(ty) => SchemaContext::TypedComposition(ty),
+                    None if context == SchemaContext::Standalone => SchemaContext::Composition,
+                    None => context,
+                }
+            }
+        };
+        let mut intersections = Vec::new();
+        for key in ["anyOf", "oneOf", "allOf"] {
+            let variants = if let Some((_, variant)) = distributed_union.filter(|(k, _)| *k == key)
+            {
+                // The type is already in branch_context. Keep any constraints
+                // on this alternative, and leave the other alternatives out.
+                if is_plain_schema_type(variant) {
+                    continue;
+                }
+                std::slice::from_ref(variant)
+            } else if let Some(variants) = map.get(key).and_then(JsonValue::as_array) {
+                variants.as_slice()
+            } else {
+                continue;
+            };
+            if variants.is_empty() {
+                continue;
+            }
+
+            let mut parts = Vec::new();
             for variant in variants {
                 if self.render_work_budget_exhausted {
-                    return "unknown".to_string();
+                    return TypeExpression::unknown();
                 }
-                rendered.push(parenthesize_union_for_intersection(self.render(variant)));
+                let part = self.render_in_context(variant, branch_context);
+                parts.push(part);
             }
-            if !rendered.is_empty() {
-                return rendered.join(" & ");
+            if branch_context == SchemaContext::Standalone {
+                return if key == "allOf" {
+                    legacy_all_of(parts)
+                } else {
+                    TypeExpression::union(parts)
+                };
+            }
+            if key == "allOf" {
+                intersections.extend(parts);
+            } else {
+                intersections.push(TypeExpression::union(parts));
             }
         }
 
+        if intersections.is_empty() {
+            return self.render_base_type(map, context);
+        }
+        intersections.dedup();
+        let base = self.render_base_type(map, branch_context);
+        if !base.is_unknown() && !intersections.contains(&base) {
+            intersections.insert(0, base);
+        }
+        TypeExpression::intersection(intersections)
+    }
+
+    fn render_base_type(
+        &mut self,
+        map: &serde_json::Map<String, JsonValue>,
+        context: SchemaContext<'_>,
+    ) -> TypeExpression {
         if let Some(schema_type) = map.get("type") {
             if let Some(types) = schema_type.as_array() {
                 let mut rendered = Vec::new();
                 for schema_type in types.iter().filter_map(JsonValue::as_str) {
                     if self.render_work_budget_exhausted {
-                        return "unknown".to_string();
+                        return TypeExpression::unknown();
                     }
-                    rendered.push(self.render_type_keyword(map, schema_type));
+                    rendered.push(self.render_type_keyword(map, schema_type, context));
                 }
                 if !rendered.is_empty() {
-                    return rendered.join(" | ");
+                    return TypeExpression::union(rendered);
                 }
             }
 
             if let Some(schema_type) = schema_type.as_str() {
-                return self.render_type_keyword(map, schema_type);
+                return self.render_type_keyword(map, schema_type, context);
             }
         }
-
-        if map.contains_key("properties")
-            || map.contains_key("additionalProperties")
-            || map.contains_key("required")
-        {
-            return self.render_object(map);
+        if let SchemaContext::TypedComposition(ty) = context {
+            return self.render_type_keyword(map, ty, context);
         }
 
-        if map.contains_key("items") || map.contains_key("prefixItems") {
+        let object = ["properties", "additionalProperties", "required"]
+            .iter()
+            .any(|key| map.contains_key(*key));
+        let array = map.contains_key("items") || map.contains_key("prefixItems");
+        if (object || array) && context == SchemaContext::Composition {
+            // Object and array keywords do not exclude other JSON types. This
+            // matters when a union branch's type isn't explicit (e.g. a $ref).
+            let object = self.render_object(map, context);
+            let array = self.render_array(map);
+            let mut types =
+                Vec::from(["null", "boolean", "number", "string"].map(TypeExpression::atom));
+            types.extend([array, object]);
+            return TypeExpression::union(types);
+        }
+        if object {
+            return self.render_object(map, context);
+        }
+        if array {
             return self.render_array(map);
         }
 
-        "unknown".to_string()
+        TypeExpression::unknown()
     }
 
-    fn render_ref(&mut self, map: &serde_json::Map<String, JsonValue>) -> String {
+    fn render_ref(
+        &mut self,
+        map: &serde_json::Map<String, JsonValue>,
+        context: SchemaContext<'_>,
+    ) -> TypeExpression {
         let referenced_type = if self.nested_schema_resource_depth > 0 {
             None
         } else {
@@ -184,10 +317,10 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
                         .copied()
                         .unwrap_or_default();
                     if active_expansions >= MAX_LOCAL_REF_EXPANSIONS_PER_PATH {
-                        return Some("unknown".to_string());
+                        return Some(TypeExpression::unknown());
                     }
                     if self.remaining_local_ref_expansions == 0 {
-                        return Some("unknown".to_string());
+                        return Some(TypeExpression::unknown());
                     }
 
                     let root = self.root;
@@ -200,7 +333,7 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
                     self.active_local_ref_expansions
                         .insert(pointer.clone(), active_expansions + 1);
 
-                    let rendered = self.render(target);
+                    let rendered = self.render_in_context(target, context);
                     if active_expansions == 0 {
                         self.active_local_ref_expansions.remove(&pointer);
                     } else {
@@ -210,9 +343,9 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
                     Some(rendered)
                 })
         }
-        .unwrap_or_else(|| "unknown".to_string());
+        .unwrap_or_else(TypeExpression::unknown);
         if self.render_work_budget_exhausted {
-            return "unknown".to_string();
+            return TypeExpression::unknown();
         }
 
         let siblings = map
@@ -224,11 +357,15 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
             return referenced_type;
         }
 
-        let sibling_type = self.render_map(&siblings);
-        match (referenced_type.as_str(), sibling_type.as_str()) {
-            ("unknown", _) => sibling_type,
-            (_, "unknown") => referenced_type,
-            _ => format!("({referenced_type}) & ({sibling_type})"),
+        let sibling_type = self.render_map(&siblings, context);
+        if referenced_type.is_unknown() {
+            sibling_type
+        } else if sibling_type.is_unknown() {
+            referenced_type
+        } else if self.composition == SchemaComposition::Legacy {
+            TypeExpression::atom(format!("({referenced_type}) & ({sibling_type})"))
+        } else {
+            TypeExpression::intersection(vec![referenced_type, sibling_type])
         }
     }
 
@@ -236,41 +373,42 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
         &mut self,
         map: &serde_json::Map<String, JsonValue>,
         schema_type: &str,
-    ) -> String {
+        context: SchemaContext<'_>,
+    ) -> TypeExpression {
         match schema_type {
-            "string" => "string".to_string(),
-            "number" | "integer" => "number".to_string(),
-            "boolean" => "boolean".to_string(),
-            "null" => "null".to_string(),
+            "string" => TypeExpression::atom("string"),
+            "number" | "integer" => TypeExpression::atom("number"),
+            "boolean" => TypeExpression::atom("boolean"),
+            "null" => TypeExpression::atom("null"),
             "array" => self.render_array(map),
-            "object" => self.render_object(map),
-            _ => "unknown".to_string(),
+            "object" => self.render_object(map, context),
+            _ => TypeExpression::unknown(),
         }
     }
 
-    fn render_array(&mut self, map: &serde_json::Map<String, JsonValue>) -> String {
+    fn render_array(&mut self, map: &serde_json::Map<String, JsonValue>) -> TypeExpression {
         if let Some(items) = map.get("items") {
             let item_type = self.render(items);
             if self.render_work_budget_exhausted {
-                return "unknown".to_string();
+                return TypeExpression::unknown();
             }
-            return format!("Array<{item_type}>");
+            return TypeExpression::atom(format!("Array<{item_type}>"));
         }
 
         if let Some(items) = map.get("prefixItems").and_then(JsonValue::as_array) {
             let mut item_types = Vec::new();
             for item in items {
                 if self.render_work_budget_exhausted {
-                    return "unknown".to_string();
+                    return TypeExpression::unknown();
                 }
-                item_types.push(self.render(item));
+                item_types.push(self.render(item).to_string());
             }
             if !item_types.is_empty() {
-                return format!("[{}]", item_types.join(", "));
+                return TypeExpression::atom(format!("[{}]", item_types.join(", ")));
             }
         }
 
-        "unknown[]".to_string()
+        TypeExpression::atom("unknown[]")
     }
 
     fn append_additional_properties_line(
@@ -282,7 +420,7 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
     ) -> bool {
         if let Some(additional_properties) = map.get("additionalProperties") {
             let property_type = match additional_properties {
-                JsonValue::Bool(true) => Some("unknown".to_string()),
+                JsonValue::Bool(true) => Some(TypeExpression::unknown()),
                 JsonValue::Bool(false) => None,
                 value => Some(self.render(value)),
             };
@@ -322,7 +460,11 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
         format!("{property_name}{optional}: {property_type};")
     }
 
-    fn render_object(&mut self, map: &serde_json::Map<String, JsonValue>) -> String {
+    fn render_object(
+        &mut self,
+        map: &serde_json::Map<String, JsonValue>,
+        context: SchemaContext<'_>,
+    ) -> TypeExpression {
         let required = map
             .get("required")
             .and_then(JsonValue::as_array)
@@ -339,15 +481,28 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
             .and_then(JsonValue::as_object)
             .unwrap_or(&empty_properties);
 
-        let mut sorted_properties = properties.iter().collect::<Vec<_>>();
-        sorted_properties.sort_unstable_by_key(|(name_a, _)| *name_a);
+        let mut sorted_properties: BTreeMap<_, _> = properties
+            .iter()
+            .map(|(name, value)| (name.as_str(), value))
+            .collect();
+        if self.composition == SchemaComposition::IntersectSiblings {
+            // A required name absent from `properties` can be constrained by
+            // `additionalProperties` here or by a property schema in another branch.
+            let additional_property = map
+                .get("additionalProperties")
+                .filter(|schema| schema.is_object())
+                .unwrap_or(&JsonValue::Bool(true));
+            for &name in &required {
+                sorted_properties.entry(name).or_insert(additional_property);
+            }
+        }
         if sorted_properties
             .iter()
             .any(|(_, value)| has_property_description(value))
         {
             let mut lines = Vec::new();
             if !self.push_render_line(&mut lines, "{".to_string()) {
-                return "unknown".to_string();
+                return TypeExpression::unknown();
             }
             for (name, value) in sorted_properties {
                 if let Some(description) = value.get("description").and_then(JsonValue::as_str) {
@@ -361,7 +516,7 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
                             || !self
                                 .push_render_line(&mut lines, format!("  // {description_line}"))
                         {
-                            return "unknown".to_string();
+                            return TypeExpression::unknown();
                         }
                     }
                 }
@@ -370,42 +525,75 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
                 if self.render_work_budget_exhausted
                     || !self.push_render_line(&mut lines, format!("  {property}"))
                 {
-                    return "unknown".to_string();
+                    return TypeExpression::unknown();
                 }
             }
 
             if !self.append_additional_properties_line(&mut lines, map, properties, "  ")
                 || !self.push_render_line(&mut lines, "}".to_string())
             {
-                return "unknown".to_string();
+                return TypeExpression::unknown();
             }
-            return lines.join("\n");
+            return TypeExpression::atom(lines.join("\n"));
         }
 
         let mut lines = Vec::new();
         for (name, value) in sorted_properties {
             let property = self.render_object_property(name, value, &required);
             if self.render_work_budget_exhausted || !self.push_render_line(&mut lines, property) {
-                return "unknown".to_string();
+                return TypeExpression::unknown();
             }
         }
 
+        if context != SchemaContext::Standalone
+            && properties.is_empty()
+            && map
+                .get("additionalProperties")
+                .is_none_or(|value| value.as_bool() == Some(true))
+        {
+            // Keep extra keys on object literals and also accept named interfaces,
+            // which need not have an index signature. JSON objects exclude arrays;
+            // checking Symbol.iterator avoids reserving any JSON property name.
+            let open_object = TypeExpression::union(vec![
+                TypeExpression::atom("{ [key: string]: unknown }"),
+                TypeExpression::intersection(vec![
+                    TypeExpression::atom("object"),
+                    TypeExpression::atom("{ [Symbol.iterator]?: never }"),
+                ]),
+            ]);
+            return if lines.is_empty() {
+                open_object
+            } else {
+                // A required property can be declared in another branch.
+                let properties = TypeExpression::atom(format!("{{ {} }}", lines.join(" ")));
+                TypeExpression::intersection(vec![properties, open_object])
+            };
+        }
         if !self.append_additional_properties_line(&mut lines, map, properties, "") {
-            return "unknown".to_string();
+            return TypeExpression::unknown();
         }
 
         if lines.is_empty() {
-            return "{}".to_string();
+            return TypeExpression::atom(
+                if context != SchemaContext::Standalone
+                    && map.get("additionalProperties") == Some(&JsonValue::Bool(false))
+                    && !map.contains_key("patternProperties")
+                {
+                    "Record<string, never>"
+                } else {
+                    "{}"
+                },
+            );
         }
 
-        format!("{{ {} }}", lines.join(" "))
+        TypeExpression::atom(format!("{{ {} }}", lines.join(" ")))
     }
 
-    fn finish_render(&mut self, rendered: String) -> String {
-        if self.consume_render_work(rendered.len()) {
+    fn finish_render(&mut self, rendered: TypeExpression) -> TypeExpression {
+        if self.consume_render_work(rendered.rendered_len()) {
             rendered
         } else {
-            "unknown".to_string()
+            TypeExpression::unknown()
         }
     }
 
@@ -437,12 +625,31 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
     }
 }
 
-fn parenthesize_union_for_intersection(rendered: String) -> String {
-    if rendered.contains(" | ") {
-        format!("({rendered})")
-    } else {
-        rendered
-    }
+// MCP schema normalization can add an empty `properties` to a bare object type.
+fn is_plain_schema_type(schema: &JsonValue) -> bool {
+    schema.as_object().is_some_and(|map| {
+        map.iter().all(|(key, value)| {
+            key == "type"
+                || (key == "properties" && value.as_object().is_some_and(serde_json::Map::is_empty))
+        })
+    })
+}
+
+/// Preserve the flag-off spelling, including redundant parentheses around an object
+/// or a string literal containing " | ". New composition never inspects rendered text.
+fn legacy_all_of(parts: Vec<TypeExpression>) -> TypeExpression {
+    let parts: Vec<_> = parts
+        .into_iter()
+        .map(|part| {
+            let source = part.to_string();
+            if source.contains(" | ") {
+                format!("({source})")
+            } else {
+                source
+            }
+        })
+        .collect();
+    TypeExpression::atom(parts.join(" & "))
 }
 
 fn local_json_pointer(reference: &str) -> Option<String> {

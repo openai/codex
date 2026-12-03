@@ -1,4 +1,5 @@
 use crate::function_tool::FunctionCallError;
+use crate::tools::code_mode::code_mode_schema_options;
 use crate::tools::code_mode::prepare_code_mode_tool_definitions;
 use crate::tools::context::ToolCallSource;
 use crate::tools::context::ToolInvocation;
@@ -16,6 +17,7 @@ use bm25::EmbedderBuilder;
 use bm25::Language;
 use bm25::Scorer;
 use codex_prompts::ResolvedModelMessages;
+use codex_tools::CodeModeSchemaOptions;
 use codex_tools::IndirectNamespacePrefixes;
 use codex_tools::JsonToolOutput;
 use codex_tools::LoadableToolSpec;
@@ -266,11 +268,7 @@ impl ToolSearchHandler {
                     query,
                     limit,
                     &step_context.tool_router,
-                    step_context
-                        .turn
-                        .config
-                        .code_mode
-                        .tool_input_schema_max_bytes,
+                    code_mode_schema_options(&step_context.turn.config),
                     &indirect_prefixes,
                 )
                 .await?;
@@ -294,7 +292,7 @@ impl ToolSearchHandler {
         query: &str,
         limit: usize,
         router: &ToolRouter,
-        code_mode_input_schema_max_bytes: Option<usize>,
+        schema_options: CodeModeSchemaOptions,
         indirect_prefixes: &IndirectNamespacePrefixes<'_>,
     ) -> Result<Vec<CodeModeSearchResult>, FunctionCallError> {
         let mut tools = Vec::new();
@@ -321,7 +319,7 @@ impl ToolSearchHandler {
                 let definitions = prepare_code_mode_tool_definitions(
                     tool.cached_runtime().map(Arc::as_ref),
                     || Cow::Owned(Arc::unwrap_or_clone(tool.spec())),
-                    code_mode_input_schema_max_bytes,
+                    schema_options,
                     codex_code_mode::ToolCatalogFormat::Legacy,
                 );
                 let Some(definition) = definitions.iter().find(|definition| {

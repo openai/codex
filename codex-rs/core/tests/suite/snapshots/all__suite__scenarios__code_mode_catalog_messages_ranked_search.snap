@@ -103,11 +103,11 @@ Settings:
 
     exec tool declaration:
     ```ts
-    declare const tools: { mcp__codex_apps__calendar_timezone_option_99(args: { timezone?: string; }): Promise<CallToolResult>; };
+    declare const tools: { mcp__codex_apps__calendar_timezone_option_99(args: { filter?: null | ({ [key: str... | { name: string; }; }): Promise<CallToolResult>; }; [hash=dda77255e49c6392]
     ```
 -- request 3 (turn) --
 09:custom_tool_call/exec:const name = load("calendarToolName");
-    text((await tools[name]({ timezone: "UTC" })).content[0].text);
+    text((await tools[name]({ timezone: "UTC", filter: null, objectFilter: {} })).content[0].text);
     text('started'); yield_control(); text('finished');
 10:custom_tool_call_output:Script running with cell ID 2
     Wall time <DURATION> seconds

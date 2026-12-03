@@ -6,6 +6,7 @@ use super::DeferredToolDiscovery;
 use super::ImageDetailVisibility;
 use super::LEGACY_IMAGE_HELPER_DESCRIPTION;
 use super::MCP_TYPESCRIPT_PREAMBLE;
+use super::SchemaComposition;
 use super::TOOL_SEARCH_GUIDANCE;
 use super::ToolDefinition;
 use super::UNIFIED_IMAGE_HELPER_DESCRIPTION;
@@ -39,6 +40,7 @@ fn exec_override_renders_only_known_literal_placeholders() {
             DeferredToolDiscovery::Catalog,
             /*incremental_exec_enabled*/ true,
             crate::ToolCatalogFormat::Legacy,
+            SchemaComposition::Legacy,
             Some(&CodeModeToolMessages {
                 exec: Some(ToolMessage {
                     description: Some(" \nDefaults to 10000 ms. {{ default_exec_yield_time_ms }} ms.\n{{ image_helper }}\n{{ unknown }} {{default_exec_yield_time_ms}}\t ".into()),
@@ -72,6 +74,7 @@ fn exec_override_preserves_empty_and_whitespace_only_text() {
                 DeferredToolDiscovery::Catalog,
                 /*incremental_exec_enabled*/ false,
                 crate::ToolCatalogFormat::Legacy,
+                SchemaComposition::Legacy,
                 Some(&CodeModeToolMessages {
                     exec: Some(ToolMessage {
                         description: Some(description_override.into()),
@@ -168,6 +171,7 @@ fn exec_override_preserves_runtime_sections() {
                 DeferredToolDiscovery::Catalog,
                 /*incremental_exec_enabled*/ false,
                 crate::ToolCatalogFormat::Legacy,
+                SchemaComposition::Legacy,
                 Some(&CodeModeToolMessages {
                     exec: Some(ToolMessage {
                         description: Some("".into()),
@@ -219,6 +223,7 @@ fn ranked_search_guidance_honors_overrides() {
                 DeferredToolDiscovery::RankedSearch,
                 /*incremental_exec_enabled*/ false,
                 crate::ToolCatalogFormat::Legacy,
+                SchemaComposition::Legacy,
                 Some(&CodeModeToolMessages {
                     exec: Some(ToolMessage {
                         description: Some("".into()),
@@ -257,6 +262,7 @@ fn mcp_types_stay_stable_when_a_deferred_tool_changes_its_output_schema() {
             DeferredToolDiscovery::Catalog,
             /*incremental_exec_enabled*/ false,
             crate::ToolCatalogFormat::Legacy,
+            SchemaComposition::Legacy,
             Some(&CodeModeToolMessages {
                 mcp_typescript_preamble: preamble.map(Into::into),
                 ..Default::default()
@@ -304,6 +310,7 @@ fn nested_guidance_survives_catalog_changes_and_respects_overrides() {
             DeferredToolDiscovery::Catalog,
             /*incremental_exec_enabled*/ false,
             crate::ToolCatalogFormat::Legacy,
+            SchemaComposition::Legacy,
             Some(&CodeModeToolMessages {
                 exec: Some(ToolMessage {
                     description: Some("".into()),
@@ -343,6 +350,7 @@ fn exec_catalog_guidance_matches_the_selected_format() {
             DeferredToolDiscovery::Catalog,
             /*incremental_exec_enabled*/ false,
             format,
+            SchemaComposition::Legacy,
             /*messages*/ None,
         );
         description
@@ -381,6 +389,7 @@ fn structured_catalog_guidance_accompanies_custom_exec_descriptions() {
         DeferredToolDiscovery::Catalog,
         /*incremental_exec_enabled*/ false,
         crate::ToolCatalogFormat::Structured,
+        SchemaComposition::Legacy,
         Some(&CodeModeToolMessages {
             exec: Some(ToolMessage {
                 description: Some("Custom execution guidance.".into()),
@@ -419,6 +428,7 @@ fn catalog_format_refreshes_custom_exec_descriptions() {
                 DeferredToolDiscovery::Catalog,
                 /*incremental_exec_enabled*/ true,
                 format,
+                SchemaComposition::Legacy,
                 Some(&messages),
             )
         };

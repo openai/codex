@@ -179,6 +179,8 @@ pub enum Feature {
     CodeModeToolDescriptionFirst,
     /// Expose a separate TypeScript signature for each tool in ALL_TOOLS.
     CodeModeAllToolsSchema,
+    /// Preserve sibling constraints when rendering composed schemas in Code Mode.
+    CodeModeSchemaComposition,
     /// Restrict model-visible tools to code mode entrypoints (`exec`, `wait`).
     CodeModeOnly,
     /// Keep eligible MCP/app and dynamic tools deferred in exec, only in Code Mode Only.
@@ -1497,6 +1499,12 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::CodeModeAllToolsSchema,
         key: "code_mode_all_tools_schema",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::CodeModeSchemaComposition,
+        key: "code_mode_schema_composition",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
     },

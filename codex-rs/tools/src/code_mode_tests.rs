@@ -15,7 +15,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 fn augment_tool_spec_for_code_mode(spec: ToolSpec) -> ToolSpec {
-    augment_tool_spec_with_budget(spec, /*code_mode_input_schema_max_bytes*/ None)
+    augment_tool_spec_with_budget(spec, Default::default())
 }
 
 #[test]
@@ -57,15 +57,116 @@ fn code_mode_materializes_mcp_output_schemas() {
     assert_eq!(
         super::collect_code_mode_tool_definitions(
             [&ToolSpec::Function(parsed)],
-            /*code_mode_input_schema_max_bytes*/ None,
+            Default::default(),
             codex_code_mode::ToolCatalogFormat::Legacy,
         ),
         super::collect_code_mode_tool_definitions(
             [&ToolSpec::Function(eager)],
-            /*code_mode_input_schema_max_bytes*/ None,
+            Default::default(),
             codex_code_mode::ToolCatalogFormat::Legacy,
         ),
     );
+}
+
+#[test]
+fn code_mode_restores_only_omitted_mcp_types_that_survive_compaction() {
+    use codex_code_mode::SchemaComposition;
+
+    let source = json!({
+        "type": "object",
+        "properties": {"a/~": {"allOf": [{"properties": {}}, {"type": "object", "properties": {}}]}}
+    });
+    let options = super::CodeModeSchemaOptions {
+        composition: SchemaComposition::IntersectSiblings,
+        ..Default::default()
+    };
+    let parse =
+        |budget| crate::json_schema::parse_external_tool_input_schema(&source, budget).unwrap();
+    let schema = parse(/*budget*/ None);
+    assert_eq!(options.input_schema(&schema), Some(source.clone()));
+
+    let dynamic =
+        crate::parse_dynamic_tool(&codex_protocol::dynamic_tools::DynamicToolFunctionSpec {
+            name: "sample".into(),
+            description: "Read sample data.".into(),
+            input_schema: source.clone(),
+            defer_loading: true,
+        })
+        .unwrap();
+    assert_eq!(
+        options.input_schema(&dynamic.input_schema),
+        Some(source.clone())
+    );
+
+    // Responses and flag-off Code Mode still get the normalized schema.
+    let responses = serde_json::to_value(crate::parse_tool_input_schema(&source).unwrap()).unwrap();
+    assert_eq!(serde_json::to_value(&schema).unwrap(), responses);
+    assert_eq!(
+        super::CodeModeSchemaOptions::default().input_schema(&schema),
+        Some(responses)
+    );
+
+    let compacted = parse(Some(1));
+    assert!(compacted.inferred_type_paths.is_empty());
+}
+
+#[test]
+fn code_mode_catalog_formats_render_the_same_composed_arguments() {
+    use codex_code_mode::SchemaComposition;
+    use codex_code_mode::ToolCatalogFormat;
+
+    let parameters = crate::json_schema::parse_external_tool_input_schema(
+        &json!({
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
+            "anyOf": [
+                {"properties": {"email": {"type": "string"}}, "required": ["email"]},
+                {"properties": {"phone": {"type": "string"}}, "required": ["phone"]}
+            ]
+        }),
+        /*max_bytes*/ None,
+    )
+    .unwrap();
+    let spec = ToolSpec::Function(ResponsesApiTool {
+        name: "signup".into(),
+        description: "Sign up.".into(),
+        strict: false,
+        parameters,
+        output_schema: None,
+        defer_loading: None,
+    });
+
+    for (composition, args) in [
+        (
+            SchemaComposition::Legacy,
+            "{ email: string; } | { phone: string; }",
+        ),
+        (
+            SchemaComposition::IntersectSiblings,
+            "{ name: string; } & ({ email: string; } | { phone: string; })",
+        ),
+    ] {
+        let options = super::CodeModeSchemaOptions {
+            composition,
+            ..Default::default()
+        };
+        let legacy =
+            super::collect_code_mode_tool_definitions([&spec], options, ToolCatalogFormat::Legacy);
+        let structured = super::collect_code_mode_tool_definitions(
+            [&spec],
+            options,
+            ToolCatalogFormat::Structured,
+        );
+        let signature = format!("signup(args: {args}): Promise<unknown>;");
+        assert_eq!(structured[0].signature.as_deref(), Some(signature.as_str()));
+        assert_eq!(
+            legacy[0].description,
+            format!(
+                "Sign up.\n\nexec tool declaration:\n```ts\ndeclare const tools: {{ {signature} }};\n```"
+            ),
+        );
+    }
 }
 
 #[test]

@@ -3026,14 +3026,45 @@ async fn astra_continues_after_input_yields_a_code_mode_cell() -> Result<()> {
     Ok(())
 }
 
-#[test_case::test_case(false; "catalog")]
-#[test_case::test_case(true; "ranked_search")]
+#[test_case::test_case(false, false; "catalog")]
+#[test_case::test_case(true, false; "ranked_search_legacy_schema")]
+#[test_case::test_case(true, true; "ranked_search_composed_schema")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn code_mode_catalog_messages(ranked_search: bool) -> Result<()> {
+async fn code_mode_catalog_messages(ranked_search: bool, schema_composition: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
-    let apps =
-        core_test_support::apps_test_server::AppsTestServer::mount_searchable(&server).await?;
+    use core_test_support::apps_test_server::AppsTestServer;
+    let apps = if ranked_search {
+        AppsTestServer::mount_searchable_with_tool_schema(
+            &server,
+            "calendar_timezone_option_99",
+            json!({
+                "type": "object",
+                "properties": {
+                    "timezone": {
+                        "properties": { "name": { "type": "string" } },
+                        "required": ["name"],
+                        "anyOf": [{ "type": "string" }, { "type": "object" }]
+                    },
+                    "filter": {
+                        "anyOf": [{ "type": "null" }, { "type": "object" }],
+                        "allOf": [{ "properties": { "name": { "type": "string" } } }]
+                    },
+                    "objectFilter": {
+                        "anyOf": [{ "type": "null" }, { "type": "object" }],
+                        "allOf": [{
+                            "type": "object",
+                            "properties": { "name": { "type": "string" } }
+                        }]
+                    }
+                },
+                "additionalProperties": false
+            }),
+        )
+        .await?
+    } else {
+        AppsTestServer::mount_searchable(&server).await?
+    };
     let test = test_codex()
         .with_model("gpt-6-astra")
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
@@ -3043,6 +3074,9 @@ async fn code_mode_catalog_messages(ranked_search: bool) -> Result<()> {
             config.features.enable(Feature::Apps).expect("enable apps");
             config.features.set_enabled(Feature::CodeModeToolSearch, ranked_search)
                 .expect("set ranked tool search");
+            // Ranked search exposes the composed MCP declaration in the next model request.
+            config.features.set_enabled(Feature::CodeModeSchemaComposition, schema_composition)
+                .expect("set Code Mode schema composition");
             config.workspace_roots = vec![config.cwd.clone()];
             config.code_mode.disable_in_process_fallback = true;
             config.code_mode.default_exec_yield_time_ms = 1234;
@@ -3081,7 +3115,7 @@ async fn code_mode_catalog_messages(ranked_search: bool) -> Result<()> {
         .await?;
     let exec_code = if ranked_search {
         r#"const name = load("calendarToolName");
-text((await tools[name]({ timezone: "UTC" })).content[0].text);
+text((await tools[name]({ timezone: "UTC", filter: null, objectFilter: {} })).content[0].text);
 text('started'); yield_control(); text('finished');"#
     } else {
         "text('started'); yield_control(); text('finished');"
@@ -3139,11 +3173,29 @@ text(result.tools[0].description);"#,
     assert_eq!(requests.len(), if ranked_search { 4 } else { 3 });
     if ranked_search {
         assert!(requests[0].body_contains_text("await tools.tool_search("));
-        assert!(requests[1].body_contains_text("calendar_timezone_option_99(args:"));
+        // Compare the complete declaration from the same MCP tools/list response. The
+        // history snapshot below abbreviates long lines, including this declaration.
+        let search = requests[1].custom_tool_call_output("search-call");
+        let declaration = search["output"]
+            .as_array()
+            .expect("tool search output in the next model request")
+            .iter()
+            .filter_map(|item| item["text"].as_str())
+            .flat_map(str::lines)
+            .find(|line| line.starts_with("declare const tools:"))
+            .expect("TypeScript declaration for the discovered tool");
+        if schema_composition {
+            insta::assert_snapshot!("mcp_input_schema_composition", declaration);
+        } else {
+            insta::assert_snapshot!("mcp_input_schema_legacy", declaration);
+        }
         assert!(requests[2].body_contains_text("called calendar_timezone_option_99"));
     }
     assert!(requests[0].body_contains_text("Catalog discovery: find nested tools"));
     assert!(requests[0].body_contains_text("type CallToolResult<T = unknown>"));
+    if ranked_search && !schema_composition {
+        return Ok(());
+    }
     let (snapshot_name, scenario) = if ranked_search {
         (
             "code_mode_catalog_messages_ranked_search",

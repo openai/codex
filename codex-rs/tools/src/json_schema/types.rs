@@ -41,6 +41,10 @@ pub struct JsonSchema {
     /// Explicit ordinary MCP server input schema limit; never sent as JSON Schema.
     #[serde(skip)]
     pub mcp_input_schema_max_bytes: Option<usize>,
+    /// Pointers from the schema root to types inferred for Responses compatibility.
+    /// Code Mode can render the schema without those inferred constraints.
+    #[serde(skip)]
+    pub inferred_type_paths: Box<[jsonptr::PointerBuf]>,
     #[serde(rename = "$ref", skip_serializing_if = "Option::is_none")]
     pub schema_ref: Option<Box<str>>,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]

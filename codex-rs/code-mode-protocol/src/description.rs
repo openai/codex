@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use crate::PUBLIC_TOOL_NAME;
-use crate::json_schema_types::render_json_schema_to_typescript;
+use crate::json_schema_types::DEFAULT_INPUT_SCHEMA_MAX_BYTES;
+use crate::json_schema_types::SchemaComposition;
 use crate::json_schema_types::render_json_schema_to_typescript_with_budget;
 
 const MAX_JS_SAFE_INTEGER: u64 = (1_u64 << 53) - 1;
@@ -314,6 +315,7 @@ pub fn build_exec_tool_description_and_definitions(
     deferred_tool_discovery: DeferredToolDiscovery,
     incremental_exec_enabled: bool,
     catalog_format: crate::ToolCatalogFormat,
+    composition: SchemaComposition,
     messages: Option<&CodeModeToolMessages>,
 ) -> (String, ExecDefinitions) {
     let mut sections = Vec::new();
@@ -411,7 +413,7 @@ pub fn build_exec_tool_description_and_definitions(
 
         for tool in enabled_tools {
             let name = tool.name.as_str();
-            let nested_description = render_code_mode_sample_for_definition(tool);
+            let nested_description = render_code_mode_sample_for_definition(tool, composition);
             let namespace_description = tool
                 .tool_name
                 .namespace
@@ -525,9 +527,12 @@ pub fn normalize_code_mode_identifier(tool_key: &str) -> String {
     }
 }
 
-pub fn augment_tool_definition(mut definition: ToolDefinition) -> ToolDefinition {
+pub fn augment_tool_definition(
+    mut definition: ToolDefinition,
+    composition: SchemaComposition,
+) -> ToolDefinition {
     if definition.name != PUBLIC_TOOL_NAME {
-        definition.description = render_code_mode_sample_for_definition(&definition);
+        definition.description = render_code_mode_sample_for_definition(&definition, composition);
     }
     definition
 }
@@ -563,8 +568,11 @@ pub fn render_code_mode_sample(
     render_description_with_signature(description, &signature)
 }
 
-fn render_code_mode_sample_for_definition(definition: &ToolDefinition) -> String {
-    let signature = render_code_mode_signature(definition);
+fn render_code_mode_sample_for_definition(
+    definition: &ToolDefinition,
+    composition: SchemaComposition,
+) -> String {
+    let signature = render_code_mode_signature(definition, composition);
     render_description_with_signature(&definition.description, &signature)
 }
 
@@ -574,7 +582,10 @@ fn render_description_with_signature(description: &str, signature: &str) -> Stri
     )
 }
 
-pub fn render_code_mode_signature(definition: &ToolDefinition) -> String {
+pub fn render_code_mode_signature(
+    definition: &ToolDefinition,
+    composition: SchemaComposition,
+) -> String {
     let input_name = match definition.kind {
         CodeModeToolKind::Function => "args",
         CodeModeToolKind::Freeform => "input",
@@ -583,17 +594,29 @@ pub fn render_code_mode_signature(definition: &ToolDefinition) -> String {
         CodeModeToolKind::Function => definition
             .input_schema
             .as_ref()
-            .map(|schema| match definition.input_schema_max_bytes {
-                Some(max_bytes) => render_json_schema_to_typescript_with_budget(schema, max_bytes),
-                None => render_json_schema_to_typescript(schema),
+            .map(|schema| {
+                render_json_schema_to_typescript_with_budget(
+                    schema,
+                    definition
+                        .input_schema_max_bytes
+                        .unwrap_or(DEFAULT_INPUT_SCHEMA_MAX_BYTES),
+                    composition,
+                )
             })
             .unwrap_or_else(|| "unknown".to_string()),
         CodeModeToolKind::Freeform => "string".to_string(),
     };
+    let render_output_type = |schema: &JsonValue| {
+        render_json_schema_to_typescript_with_budget(
+            schema,
+            DEFAULT_INPUT_SCHEMA_MAX_BYTES,
+            composition,
+        )
+    };
     let output_type = if let Some(structured_content_schema) =
         mcp_structured_content_schema(definition.output_schema.as_ref())
     {
-        let structured_content_type = render_json_schema_to_typescript(structured_content_schema);
+        let structured_content_type = render_output_type(structured_content_schema);
         if structured_content_type == "unknown" {
             "CallToolResult".to_string()
         } else {
@@ -603,7 +626,7 @@ pub fn render_code_mode_signature(definition: &ToolDefinition) -> String {
         definition
             .output_schema
             .as_ref()
-            .map(render_json_schema_to_typescript)
+            .map(render_output_type)
             .unwrap_or_else(|| "unknown".to_string())
     };
     render_method_signature(&definition.name, input_name, &input_type, &output_type)
@@ -678,6 +701,7 @@ mod tests {
     use super::DeferredToolDiscovery;
     use super::ImageDetailVisibility;
     use super::ParsedExecSource;
+    use super::SchemaComposition;
     use super::ToolDefinition;
     use super::ToolNamespaceDescription;
     use super::augment_tool_definition;
@@ -767,7 +791,8 @@ mod tests {
             })),
         };
 
-        let description = augment_tool_definition(definition).description;
+        let description =
+            augment_tool_definition(definition, SchemaComposition::Legacy).description;
         assert!(description.contains("declare const tools"));
         assert!(
             description.contains(
@@ -814,7 +839,8 @@ mod tests {
             })),
         };
 
-        let description = augment_tool_definition(definition).description;
+        let description =
+            augment_tool_definition(definition, SchemaComposition::Legacy).description;
         assert!(description.contains(
             r#"weather_tool(args: {
   // look up weather for a given list of locations
@@ -864,7 +890,8 @@ mod tests {
             }))),
         };
 
-        let description = augment_tool_definition(definition).description;
+        let description =
+            augment_tool_definition(definition, SchemaComposition::Legacy).description;
         assert!(description.contains(
             "mcp__sample__search(args: {}): Promise<CallToolResult<{ results: Array<{ id: string; score: number; }>; }>>;"
         ));
@@ -891,6 +918,7 @@ mod tests {
             DeferredToolDiscovery::Catalog,
             /*incremental_exec_enabled*/ false,
             crate::ToolCatalogFormat::Legacy,
+            SchemaComposition::Legacy,
             /*messages*/ None,
         );
         assert!(definitions.entries.is_empty());
@@ -913,6 +941,7 @@ bar"
             DeferredToolDiscovery::Catalog,
             /*incremental_exec_enabled*/ false,
             crate::ToolCatalogFormat::Legacy,
+            SchemaComposition::Legacy,
             /*messages*/ None,
         );
         assert!(description.contains("`audio(audioUrlOrItem:"));
@@ -979,6 +1008,7 @@ bar"
             DeferredToolDiscovery::Catalog,
             /*incremental_exec_enabled*/ true,
             crate::ToolCatalogFormat::Legacy,
+            SchemaComposition::Legacy,
             /*messages*/ None,
         );
         assert_eq!(description.matches("## mcp__sample").count(), 1);
@@ -1031,6 +1061,7 @@ bar"
             DeferredToolDiscovery::Catalog,
             /*incremental_exec_enabled*/ true,
             crate::ToolCatalogFormat::Legacy,
+            SchemaComposition::Legacy,
             /*messages*/ None,
         );
         assert_eq!(description.matches("## mcp__sample").count(), 2);
@@ -1080,6 +1111,7 @@ bar"
             DeferredToolDiscovery::Catalog,
             /*incremental_exec_enabled*/ false,
             crate::ToolCatalogFormat::Legacy,
+            SchemaComposition::Legacy,
             /*messages*/ None,
         );
 
@@ -1089,7 +1121,7 @@ bar"
 
     #[test]
     fn code_mode_only_description_renders_shared_mcp_types_once() {
-        let first_tool = augment_tool_definition(ToolDefinition {
+        let first_tool = ToolDefinition {
             name: "mcp__sample__alpha".to_string(),
             tool_name: ToolName::namespaced("mcp__sample__", "alpha"),
             description: "First tool".to_string(),
@@ -1124,8 +1156,9 @@ bar"
                 "required": ["content"],
                 "additionalProperties": false
             })),
-        });
-        let second_tool = augment_tool_definition(ToolDefinition {
+        };
+        let first_tool = augment_tool_definition(first_tool, SchemaComposition::Legacy);
+        let second_tool = ToolDefinition {
             name: "mcp__sample__beta".to_string(),
             tool_name: ToolName::namespaced("mcp__sample__", "beta"),
             description: "Second tool".to_string(),
@@ -1160,7 +1193,8 @@ bar"
                 "required": ["content"],
                 "additionalProperties": false
             })),
-        });
+        };
+        let second_tool = augment_tool_definition(second_tool, SchemaComposition::Legacy);
 
         let (description, _) = build_exec_tool_description_and_definitions(
             &[
@@ -1193,6 +1227,7 @@ bar"
             DeferredToolDiscovery::Catalog,
             /*incremental_exec_enabled*/ false,
             crate::ToolCatalogFormat::Legacy,
+            SchemaComposition::Legacy,
             /*messages*/ None,
         );
 
@@ -1236,6 +1271,7 @@ bar"
             DeferredToolDiscovery::Catalog,
             /*incremental_exec_enabled*/ false,
             crate::ToolCatalogFormat::Legacy,
+            SchemaComposition::Legacy,
             /*messages*/ None,
         );
 
@@ -1287,6 +1323,7 @@ bar"
                     discovery,
                     /*incremental_exec_enabled*/ false,
                     crate::ToolCatalogFormat::Legacy,
+                    SchemaComposition::Legacy,
                     /*messages*/ None,
                 );
                 assert!(description.contains("Some deferred nested tools may be omitted"));
@@ -1306,6 +1343,7 @@ bar"
                     discovery,
                     /*incremental_exec_enabled*/ false,
                     crate::ToolCatalogFormat::Legacy,
+                    SchemaComposition::Legacy,
                     /*messages*/ None,
                 );
                 assert_eq!(description, empty_catalog_description);

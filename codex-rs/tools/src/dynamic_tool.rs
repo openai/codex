@@ -1,5 +1,5 @@
 use crate::ToolDefinition;
-use crate::parse_tool_input_schema;
+use crate::json_schema::parse_external_tool_input_schema;
 use codex_protocol::dynamic_tools::DynamicToolFunctionSpec;
 
 pub fn parse_dynamic_tool(
@@ -8,7 +8,10 @@ pub fn parse_dynamic_tool(
     Ok(ToolDefinition {
         name: tool.name.clone(),
         description: tool.description.clone(),
-        input_schema: parse_tool_input_schema(&tool.input_schema)?,
+        input_schema: parse_external_tool_input_schema(
+            &tool.input_schema,
+            /*max_bytes*/ None,
+        )?,
         output_schema: None,
         defer_loading: tool.defer_loading,
     })
