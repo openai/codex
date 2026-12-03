@@ -203,7 +203,14 @@ pub(super) fn with_updated_function_input(
 
     match &invocation.environments {
         ToolEnvironments::Arguments(environments) => {
+            let original = function_hook_tool_input(arguments);
             for (field, environment) in environments {
+                // An array can select a different computer for each entry. Preserve the
+                // whole field so a hook cannot change which file goes with which computer.
+                if let Some(value @ Value::Array(_)) = original.get(*field) {
+                    preserve_hook_selector(&mut updated_input, field, value.clone())?;
+                    continue;
+                }
                 preserve_hook_selector(
                     &mut updated_input,
                     field,

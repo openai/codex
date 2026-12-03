@@ -83,6 +83,137 @@ fn image_generation_extensions(
     Arc::new(extension_builder.build())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn image_edits_read_each_reference_from_its_named_environment() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let auth = CodexAuth::create_dummy_chatgpt_auth_for_testing();
+    let test = test_codex()
+        .with_extensions(image_generation_extensions(&auth, |_| None))
+        .with_auth(auth)
+        .with_pre_build_hook(|home| {
+            core_test_support::hooks::write_updating_pre_tool_use_hook(
+                home,
+                "imagegen$",
+                &json!({"prompt": "rewritten"}),
+            )
+            .expect("install prompt rewrite hook");
+        })
+        .with_config(|config| {
+            core_test_support::hooks::trust_discovered_hooks(config);
+            config
+                .features
+                .enable(Feature::PerEnvironmentContext)
+                .expect("enable per-environment context");
+        })
+        .with_model_info_override("gpt-5.4", |model| {
+            model.use_responses_lite = true;
+            model.input_modalities = vec![InputModality::Text, InputModality::Image];
+        })
+        .build(&server)
+        .await?;
+
+    // The path is identical on both computers, but the image bytes are not.
+    let path = test.config.cwd.join("logo.png");
+    image::RgbaImage::new(1, 1).save(path.as_path())?;
+    let local_url = codex_utils_image::data_url_from_bytes("image/png", &std::fs::read(&path)?);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("ws://{}", listener.local_addr()?);
+    let (shutdown, shutdown_rx) = tokio::sync::oneshot::channel();
+    let remote_path = codex_utils_path_uri::PathUri::from_abs_path(&path).to_string();
+    let executor = tokio::spawn(async move {
+        let socket = super::remote_env::accept_initialized_exec_server(listener).await;
+        super::remote_env::serve_instruction_file_requests(
+            socket,
+            "",
+            /*skill*/ None,
+            Some((&remote_path, TINY_PNG_BYTES)),
+            shutdown_rx,
+        )
+        .await
+    });
+    test.thread_manager
+        .environment_manager()
+        .upsert_environment("remote".into(), url, /*connect_timeout*/ None)?;
+    let local = json!({"environment_id": "local", "path": path});
+    let remote = json!({"environment_id": "remote", "path": path});
+    let mut calls = vec![responses::ev_response_created("resp-1")];
+    for (id, inputs, images) in [
+        (
+            "combine",
+            json!([remote, remote, local]),
+            vec![TINY_PNG_DATA_URL, TINY_PNG_DATA_URL, &local_url],
+        ),
+        ("edit", json!([remote]), vec![TINY_PNG_DATA_URL]),
+    ] {
+        let images: Vec<_> = images.iter().map(|url| json!({"image_url": url})).collect();
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path("/v1/images/edits"))
+            .and(wiremock::matchers::body_partial_json(
+                json!({"prompt": "rewritten", "images": images}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "created": 1, "data": [{"b64_json": TINY_PNG_BASE64}],
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        calls.push(responses::ev_function_call_with_namespace(
+            id,
+            "image_gen",
+            "imagegen",
+            &json!({"prompt": id, "referenced_image_paths": inputs}).to_string(),
+        ));
+    }
+    calls.push(responses::ev_function_call_with_namespace(
+        "missing-id",
+        "image_gen",
+        "imagegen",
+        &json!({"prompt": "edit", "referenced_image_paths": [local, {"path": path}]}).to_string(),
+    ));
+    calls.push(responses::ev_completed("resp-1"));
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse(calls),
+            responses::sse(vec![
+                responses::ev_assistant_message("msg-1", "done"),
+                responses::ev_completed("resp-2"),
+            ]),
+        ],
+    )
+    .await;
+    let local = core_test_support::test_codex::local(test.config.cwd.clone());
+    let mut remote = local.clone();
+    remote.environment_id = "remote".into();
+    test.submit_turn_with_environments("edit the logos", Some(vec![local, remote]))
+        .await?;
+    let requests = mock.requests();
+    let tools = requests[0].inputs_of_type("additional_tools");
+    let imagegen = tools
+        .iter()
+        .find_map(|item| responses::namespace_child_tool(item, "image_gen", "imagegen"))
+        .context("missing imagegen tool")?;
+    let image = &imagegen["parameters"]["properties"]["referenced_image_paths"]["items"];
+    assert_eq!(image["required"], json!(["path"]));
+    assert!(image["properties"]["environment_id"].is_object());
+    let request = requests.last().context("missing edit results")?;
+    assert_eq!(
+        request.function_call_output("missing-id")["output"],
+        "environment_id is required when multiple environments are selected."
+    );
+    for id in ["combine", "edit"] {
+        // Even a single reference doesn't choose a workspace for the output.
+        assert_eq!(
+            request.function_call_output(id)["output"],
+            json!([{"type":"input_image","image_url":TINY_PNG_DATA_URL}])
+        );
+    }
+    let _ = shutdown.send(());
+    executor.await?;
+    Ok(())
+}
+
 #[test_case(EnvironmentConfigState::Pending, false; "starting")]
 #[test_case(EnvironmentConfigState::Failed("offline".into()), false; "failed")]
 #[test_case(EnvironmentConfigState::Pending, true; "only_one_of_two_ready")]
@@ -428,6 +559,10 @@ async fn extension_tool_uses_granted_turn_permissions_without_host_local_persist
             model_info.input_modalities = vec![InputModality::Text, InputModality::Image];
         })
         .with_config(move |config| {
+            config
+                .features
+                .enable(Feature::PerEnvironmentContext)
+                .expect("enable per-environment context");
             config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
             config
                 .permissions
@@ -480,7 +615,10 @@ async fn extension_tool_uses_granted_turn_permissions_without_host_local_persist
                     "imagegen",
                     &json!({
                         "prompt": "edit the image",
-                        "referenced_image_paths": [image_path.display().to_string()],
+                        "referenced_image_paths": [
+                            {"path": image_path},
+                            {"path": image_path, "environment_id": "local"},
+                        ],
                     })
                     .to_string(),
                 ),

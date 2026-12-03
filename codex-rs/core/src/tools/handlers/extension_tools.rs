@@ -59,15 +59,14 @@ impl ToolExecutor<ToolInvocation> for ExtensionToolAdapter {
     fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
         Box::pin(async move {
             let step = &invocation.step_context;
+            let default = step.environments.resolve_env(/*target*/ None).ok();
             let selected: Vec<_> = match &invocation.environments {
                 ToolEnvironments::Arguments(environments) => {
                     environments.iter().map(|(_, env)| env.as_ref()).collect()
                 }
-                ToolEnvironments::All if self.0.uses_only_default_environment() => step
-                    .environments
-                    .resolve_env(/*target*/ None)
-                    .into_iter()
-                    .collect(),
+                ToolEnvironments::All if self.0.uses_only_default_environment() => {
+                    default.into_iter().collect()
+                }
                 _ => step.environments.turn_environments().collect(),
             };
             let accessors: Vec<_> = selected
@@ -77,11 +76,13 @@ impl ToolExecutor<ToolInvocation> for ExtensionToolAdapter {
             let environments = accessors
                 .iter()
                 .map(|(environment, fs)| {
-                    ToolEnvironment::new(
+                    let mut target = ToolEnvironment::new(
                         environment.selection.environment_id.clone(),
                         environment.cwd().clone(),
                         fs,
-                    )
+                    );
+                    target.is_default = default.is_some();
+                    target
                 })
                 .collect();
             self.0
@@ -106,7 +107,7 @@ impl CoreToolRuntime for ExtensionToolAdapter {
                 let env = invocation
                     .step_context
                     .environments
-                    .resolve_env(Some(&id))?;
+                    .resolve_env(id.as_deref())?;
                 Ok((field, Arc::new(env.clone())))
             })
             .collect::<Result<_, _>>()
@@ -135,6 +136,24 @@ impl CoreToolRuntime for ExtensionToolAdapter {
                 "list_windows" | "list_items" | "read_item" | "search_contents"
             )
         )
+    }
+
+    fn with_updated_hook_input(
+        &self,
+        invocation: &ToolInvocation,
+        updated_input: serde_json::Value,
+    ) -> Result<ToolPayload, codex_tools::FunctionCallError> {
+        let payload =
+            crate::tools::registry::with_updated_function_input(invocation, updated_input)?;
+        // A hook can't add targets after Core has already selected the filesystems.
+        if matches!(invocation.environments, ToolEnvironments::All)
+            && !self.0.environment_arguments(&payload)?.is_empty()
+        {
+            return Err(codex_tools::FunctionCallError::RespondToModel(
+                "hook input rewrite cannot add environment selectors".into(),
+            ));
+        }
+        Ok(payload)
     }
 
     fn matches_kind(&self, payload: &ToolPayload) -> bool {

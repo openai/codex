@@ -93,6 +93,7 @@ impl<C> ToolContributor for ImageGenerationExtension<C> {
             thread_store.level_id().to_string(),
             settings.gif_enabled,
             exposure,
+            settings.per_environment_context,
         ))]
     }
 }

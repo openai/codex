@@ -1549,6 +1549,7 @@ impl From<&Config> for ImageGenerationSettings {
             provider: config.model_provider.clone(),
             http_client_factory: config.http_client_factory(),
             gif_enabled: config.features.image_generation_animation_enabled(),
+            per_environment_context: config.features.enabled(Feature::PerEnvironmentContext),
             deferred: config.features.defer_image_generation_enabled()
                 && !config
                     .code_mode

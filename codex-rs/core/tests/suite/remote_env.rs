@@ -1547,13 +1547,14 @@ async fn serve_environment_with_instruction_files(
     let mut websocket = accept_initialized_exec_server(listener).await;
     attach.await.expect("attach signal");
     send_environment_info(&mut websocket).await;
-    serve_instruction_file_requests(websocket, contents, skill, shutdown).await
+    serve_instruction_file_requests(websocket, contents, skill, /*file*/ None, shutdown).await
 }
 
-async fn serve_instruction_file_requests(
+pub(super) async fn serve_instruction_file_requests(
     mut websocket: WebSocketStream<TcpStream>,
     contents: &str,
     skill: Option<&str>,
+    file: Option<(&str, &[u8])>,
     mut shutdown: tokio::sync::oneshot::Receiver<()>,
 ) -> usize {
     let mut agents_md_reads = 0;
@@ -1621,6 +1622,14 @@ async fn serve_instruction_file_requests(
                 "id": request["id"],
                 "error": { "code": -32004, "message": "not found" }
             }),
+            Some("fs/readFile")
+                if file.is_some_and(|(path, _)| request["params"]["path"] == path) =>
+            {
+                json!({
+                    "id": request["id"],
+                    "result": { "dataBase64": BASE64_STANDARD.encode(file.expect("file contents").1) }
+                })
+            }
             Some("fs/readFile") if is_agents_md => {
                 agents_md_reads += 1;
                 json!({
@@ -3724,6 +3733,7 @@ async fn deferred_executor_compaction_preserves_then_updates_environment_once() 
         websocket,
         "",
         /*skill*/ None,
+        /*file*/ None,
         shutdown_rx,
     ));
     test.codex

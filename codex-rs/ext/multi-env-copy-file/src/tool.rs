@@ -89,7 +89,7 @@ impl ToolExecutor for CopyFileTool {
     fn environment_arguments(
         &self,
         payload: &ToolPayload,
-    ) -> Result<Vec<(&'static str, String)>, FunctionCallError> {
+    ) -> Result<Vec<(&'static str, Option<String>)>, FunctionCallError> {
         let ToolPayload::Function { arguments } = payload else {
             return Err(FunctionCallError::Fatal(
                 "expected copy arguments".to_string(),
@@ -102,8 +102,8 @@ impl ToolExecutor for CopyFileTool {
             ));
         }
         Ok(vec![
-            ("source_environment_id", args.source_environment_id),
-            ("target_environment_id", args.target_environment_id),
+            ("source_environment_id", Some(args.source_environment_id)),
+            ("target_environment_id", Some(args.target_environment_id)),
         ])
     }
 

@@ -94,6 +94,8 @@ pub struct ToolEnvironment<'call> {
     pub environment_id: String,
     /// Effective working directory for this turn in the environment.
     pub cwd: PathUri,
+    /// True only when this is the sole selected environment, not just the sole input.
+    pub is_default: bool,
     file_system: &'call dyn EnvironmentAccess,
 }
 
@@ -107,6 +109,7 @@ impl<'call> ToolEnvironment<'call> {
             environment_id,
             cwd,
             file_system,
+            is_default: false,
         }
     }
 

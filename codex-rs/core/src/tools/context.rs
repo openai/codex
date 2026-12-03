@@ -91,10 +91,13 @@ impl ToolEnvironments {
 
     pub(crate) fn single_id(&self) -> Option<&str> {
         match self {
-            Self::Arguments(args) => match args.as_slice() {
-                [(_, env)] => Some(&env.selection.environment_id),
-                _ => None,
-            },
+            Self::Arguments(args) => {
+                let mut ids = args
+                    .iter()
+                    .map(|(_, env)| env.selection.environment_id.as_str());
+                let first = ids.next()?;
+                ids.all(|id| id == first).then_some(first)
+            }
             Self::Terminal(terminal) => Some(&terminal.environment_id),
             Self::Mcp { owner, .. } => owner.as_deref(),
             Self::All => None,
@@ -102,12 +105,15 @@ impl ToolEnvironments {
     }
 
     pub(crate) fn hook_ids(&self) -> Vec<&str> {
+        if let Some(id) = self.single_id() {
+            return vec![id];
+        }
         match self {
             Self::Arguments(args) => args
                 .iter()
                 .map(|(_, env)| env.selection.environment_id.as_str())
                 .collect(),
-            _ => self.single_id().into_iter().collect(),
+            _ => Vec::new(),
         }
     }
 }
