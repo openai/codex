@@ -4,6 +4,7 @@
 //! and the ChatWidget copy of session settings, keeping persistence-heavy code out of the main app
 //! loop.
 
+use super::resume_preparation::RuntimeOverrides;
 use super::*;
 #[cfg(test)]
 use codex_config::ConfigLayerSource;
@@ -76,27 +77,44 @@ pub(super) fn has_explicit_resume_permission_override(
         || selected.workspace_roots
 }
 
+impl RuntimeOverrides {
+    fn explicit_permissions(&self) -> crate::resume_permissions::ResumePermissions {
+        crate::resume_permissions::ResumePermissions {
+            approvals_reviewer: self.approvals_reviewer.is_some(),
+            approval_policy: matches!(
+                self.approval_policy,
+                Some(RuntimeApprovalPolicyOverride::Explicit(_))
+            ),
+            profile: self.permission_profile.as_ref().is_some_and(|profile| {
+                profile.turn_override == RuntimePermissionProfileTurnOverride::LegacySandbox
+            }),
+            workspace_roots: false,
+            confirm_preset: false,
+        }
+    }
+
+    pub(super) fn resume_permissions(
+        &self,
+        config: &Config,
+        harness: &ConfigOverrides,
+    ) -> crate::resume_permissions::ResumePermissions {
+        let mut selected =
+            crate::resume_permissions::ResumePermissions::from_overrides(config, harness);
+        let explicit = self.explicit_permissions();
+        selected.approvals_reviewer |= explicit.approvals_reviewer;
+        selected.approval_policy |= explicit.approval_policy;
+        selected.profile |= explicit.profile;
+        selected
+    }
+}
+
 impl App {
     pub(super) fn resume_permission_overrides(
         &self,
         config: &Config,
     ) -> crate::resume_permissions::ResumePermissions {
-        let mut permission_overrides = crate::resume_permissions::ResumePermissions::from_overrides(
-            config,
-            &self.harness_overrides,
-        );
-        permission_overrides.approvals_reviewer |=
-            self.runtime_approvals_reviewer_override.is_some();
-        permission_overrides.approval_policy |= matches!(
-            self.runtime_approval_policy_override,
-            Some(RuntimeApprovalPolicyOverride::Explicit(_))
-        );
-        if let Some(profile) = self.runtime_permission_profile_override.as_ref()
-            && profile.turn_override == RuntimePermissionProfileTurnOverride::LegacySandbox
-        {
-            permission_overrides.profile = true;
-        }
-        permission_overrides
+        self.runtime_overrides()
+            .resume_permissions(config, &self.harness_overrides)
     }
 
     pub(super) async fn rebuild_config_for_cwd(&self, cwd: PathBuf) -> Result<Config> {
@@ -618,20 +636,22 @@ impl App {
         config: &mut Config,
         scope: RuntimePolicyOverrideScope,
     ) -> Result<()> {
-        self.apply_runtime_policy_overrides_with_reviewer(
+        self.apply_runtime_policy_overrides_from(
             config,
             scope,
             self.config.approvals_reviewer,
+            &self.runtime_overrides(),
         )
     }
 
-    pub(super) fn apply_runtime_policy_overrides_with_reviewer(
+    pub(super) fn apply_runtime_policy_overrides_from(
         &mut self,
         config: &mut Config,
         scope: RuntimePolicyOverrideScope,
         restored_reviewer: ApprovalsReviewer,
+        runtime: &RuntimeOverrides,
     ) -> Result<()> {
-        if let Some(policy) = self.runtime_approval_policy_override
+        if let Some(policy) = runtime.approval_policy
             && (scope == RuntimePolicyOverrideScope::All
                 || matches!(policy, RuntimeApprovalPolicyOverride::Explicit(_)))
             && let Err(err) = config
@@ -647,15 +667,11 @@ impl App {
                 "Failed to carry forward approval policy override: {err}"
             ));
         }
-        let profile_override =
-            self.runtime_permission_profile_override
-                .as_ref()
-                .filter(|profile| {
-                    scope == RuntimePolicyOverrideScope::All
-                        || profile.turn_override
-                            == RuntimePermissionProfileTurnOverride::LegacySandbox
-                });
-        if let Some(reviewer) = self.runtime_approvals_reviewer_override.or_else(|| {
+        let profile_override = runtime.permission_profile.as_ref().filter(|profile| {
+            scope == RuntimePolicyOverrideScope::All
+                || profile.turn_override == RuntimePermissionProfileTurnOverride::LegacySandbox
+        });
+        if let Some(reviewer) = runtime.approvals_reviewer.or_else(|| {
             profile_override
                 .filter(|profile| {
                     profile.turn_override == RuntimePermissionProfileTurnOverride::Preserve
@@ -1220,23 +1236,15 @@ impl App {
         &mut self,
         config: &Config,
         target: &AppServerTarget,
+        runtime: &RuntimeOverrides,
     ) -> bool {
         if target.thread_params_mode() != crate::app_server_session::ThreadParamsMode::Remote {
             return false;
         }
         let explicitly_selected =
             has_explicit_resume_permission_override(config, &self.harness_overrides)
-                || self.runtime_approvals_reviewer_override.is_some()
-                || matches!(
-                    self.runtime_approval_policy_override,
-                    Some(RuntimeApprovalPolicyOverride::Explicit(_))
-                )
-                || self
-                    .runtime_permission_profile_override
-                    .as_ref()
-                    .is_some_and(|profile| {
-                        profile.turn_override == RuntimePermissionProfileTurnOverride::LegacySandbox
-                    });
+                || runtime.explicit_permissions()
+                    != crate::resume_permissions::ResumePermissions::default();
         if explicitly_selected {
             self.add_agents_overview_error(
                 "Permission overrides are not supported when resuming a remote task.".into(),

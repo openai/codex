@@ -2363,6 +2363,9 @@ impl App {
                         self.chat_widget.maybe_send_next_queued_input();
                     }
                 }
+                if switched_backend && !read_only {
+                    self.reconcile_local_permissions();
+                }
                 if let Some(error) = provider_error {
                     self.chat_widget
                         .show_provider_error(error, /*rejected_message_id*/ None);

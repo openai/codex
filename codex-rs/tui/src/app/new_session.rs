@@ -231,10 +231,11 @@ impl App {
                 defaults,
             );
         }
-        if let Err(error) = self.apply_runtime_policy_overrides_with_reviewer(
+        if let Err(error) = self.apply_runtime_policy_overrides_from(
             &mut config,
             RuntimePolicyOverrideScope::ExplicitOnly,
             settings.config.approvals_reviewer,
+            &settings.runtime,
         ) {
             if let Some(tui) = cloud_switch {
                 let events = tui.event_stream();

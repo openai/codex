@@ -347,7 +347,7 @@ impl App {
                 backends,
                 slot,
                 started.session.thread_id,
-                settings.target,
+                settings,
                 config.cwd.to_path_buf(),
                 bootstrap,
             )
@@ -523,7 +523,7 @@ impl App {
         backends: &mut BackendSessions,
         destination_slot: SessionSlot,
         thread_id: ThreadId,
-        target: AppServerTarget,
+        settings: super::resume_preparation::BackendSettings,
         cwd: PathBuf,
         bootstrap: AppServerBootstrap,
     ) {
@@ -548,7 +548,8 @@ impl App {
             .app_event_tx
             .new_scope(self.app_event_tx.app_event_tx.clone());
         self.app_server_backend_id = Some(destination.backend_id());
-        self.app_server_target = target;
+        self.app_server_target = settings.target;
+        self.adopt_runtime_overrides(settings.runtime);
         self.refresh_transcript_document_links();
         self.reconnect = Default::default();
         if let Ok(mut state) = self.agents_overview.view_state.lock() {
@@ -678,7 +679,7 @@ impl App {
                 backends,
                 destination_slot,
                 target.thread_id,
-                settings.target,
+                settings,
                 prepared.config.cwd.to_path_buf(),
                 bootstrap,
             )

@@ -59,10 +59,11 @@ impl App {
                             settings.config.cwd.to_path_buf(),
                         )
                         .await?;
-                    self.apply_runtime_policy_overrides_with_reviewer(
+                    self.apply_runtime_policy_overrides_from(
                         &mut config,
                         RuntimePolicyOverrideScope::All,
                         settings.config.approvals_reviewer,
+                        &settings.runtime,
                     )?;
                     let local_settings = settings
                         .local_settings
@@ -80,6 +81,7 @@ impl App {
                 (settings.target.clone(), config, local_settings)
             }
         };
+        let runtime = source.runtime_overrides(self);
         let remote_cwd = app_server.remote_cwd_override().map(Path::to_path_buf);
         let explicit_cwd = self
             .harness_overrides
@@ -121,8 +123,8 @@ impl App {
                 crate::session_resume::ResumeCwdContext {
                     current_cwd,
                     // `/cd` sets the folder used by the remembered Current preference.
-                    remembered_current_cwd: self
-                        .runtime_working_directory_override
+                    remembered_current_cwd: runtime
+                        .working_directory
                         .as_deref()
                         .or(explicit_cwd)
                         .unwrap_or(&self.launch_cwd),
@@ -166,7 +168,7 @@ impl App {
                 return Err(AppRunControl::Continue);
             }
         };
-        if self.reject_remote_resume_permission_override(&resume_config.0, &target) {
+        if self.reject_remote_resume_permission_override(&resume_config.0, &target, &runtime) {
             return Err(AppRunControl::Continue);
         }
         let resumed_thread = if matches!(target, AppServerTarget::LocalDaemon { .. }) {

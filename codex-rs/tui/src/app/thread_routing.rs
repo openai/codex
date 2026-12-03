@@ -1449,6 +1449,10 @@ impl App {
                 // Also adopt changed custom definitions and settings from another client
                 // after a no-op re-selection that needed no pending request.
                 self.adopt_server_permissions();
+            } else if self.primary_thread_id == Some(thread_id)
+                && !self.chat_widget.is_read_only_view()
+            {
+                self.reconcile_local_permissions();
             }
             notification = None;
         }
@@ -1682,22 +1686,15 @@ impl App {
         .await
     }
 
-    pub(super) async fn enqueue_primary_thread_session_with_presentation(
-        &mut self,
-        session: ThreadSessionState,
-        turns: Vec<Turn>,
-        presentation: ThreadAttachPresentation,
-    ) -> Result<()> {
-        if let Err(err) = self
-            .config
+    fn sync_session_permissions(config: &mut Config, session: &ThreadSessionState) {
+        if let Err(err) = config
             .permissions
             .approval_policy
             .set(session.approval_policy.to_core())
         {
             tracing::warn!(%err, "failed to sync app approval policy from thread session");
         }
-        if let Err(err) = self
-            .config
+        if let Err(err) = config
             .permissions
             .set_permission_profile_from_session_snapshot(
                 PermissionProfileSnapshot::from_session_snapshot(
@@ -1711,7 +1708,59 @@ impl App {
         {
             tracing::warn!(%err, "failed to sync app permissions from thread session");
         }
-        self.config.approvals_reviewer = session.approvals_reviewer;
+        config.approvals_reviewer = session.approvals_reviewer;
+    }
+
+    // A live blank skips thread/resume, and a subscribed thread may ignore its
+    // overrides. A delayed settings notification can also supersede them after attach.
+    pub(super) fn reconcile_local_permissions(&mut self) {
+        if self.app_server_target.uses_remote_workspace()
+            || (self.runtime_permission_profile_override.is_none()
+                && self.runtime_approval_policy_override.is_none()
+                && self.runtime_approvals_reviewer_override.is_none())
+        {
+            return;
+        }
+        let config = self.chat_widget.config_ref();
+        self.runtime_approval_policy_override =
+            self.runtime_approval_policy_override.filter(|policy| {
+                policy.policy().to_core() == config.permissions.approval_policy.value()
+            });
+        self.runtime_approvals_reviewer_override = self
+            .runtime_approvals_reviewer_override
+            .filter(|reviewer| *reviewer == config.approvals_reviewer);
+        // A confirmed named profile can have different metadata protections in the resumed cwd.
+        if let Some(profile) = &mut self.runtime_permission_profile_override
+            && profile.active_permission_profile.is_some()
+            && profile.active_permission_profile == config.permissions.active_permission_profile()
+            && profile.permission_profile != *config.permissions.permission_profile()
+        {
+            profile.permission_profile = config.permissions.permission_profile().clone();
+        }
+        if let Some(profile) = &self.runtime_permission_profile_override
+            && !profile.matches_config(config)
+        {
+            if profile.network == config.permissions.network {
+                self.chat_widget.set_permission_network(/*network*/ None);
+            }
+            if profile.network == self.config.permissions.network {
+                self.config.permissions.network = None;
+            }
+            self.runtime_permission_profile_override = None;
+        }
+        // Keep App's own constraints when saving the next backend snapshot.
+        if let Some(session) = &self.primary_session_configured {
+            Self::sync_session_permissions(&mut self.config, session);
+        }
+    }
+
+    pub(super) async fn enqueue_primary_thread_session_with_presentation(
+        &mut self,
+        session: ThreadSessionState,
+        turns: Vec<Turn>,
+        presentation: ThreadAttachPresentation,
+    ) -> Result<()> {
+        Self::sync_session_permissions(&mut self.config, &session);
         if !self.app_server_target.uses_remote_workspace() {
             crate::session_state::sync_local_workspace_roots(
                 &mut self.config,
