@@ -3,6 +3,8 @@
 //! Runtime permission profile selection, legacy sandbox defaults and workspace access.
 
 use super::*;
+use crate::config::config_fixture::load_base_config;
+use crate::config::config_fixture::load_base_config_in_cwd;
 use codex_config::CONFIG_TOML_FILE;
 use codex_config::ConfigLayerStack;
 use codex_config::RequirementSource;
@@ -52,6 +54,16 @@ use std::path::Path;
 use tempfile::TempDir;
 use tempfile::tempdir;
 
+fn config_with_default_profile(name: &str, profile: PermissionProfileToml) -> ConfigToml {
+    ConfigToml {
+        default_permissions: Some(name.to_string()),
+        permissions: Some(PermissionsToml {
+            entries: BTreeMap::from([(name.to_string(), profile)]),
+        }),
+        ..Default::default()
+    }
+}
+
 async fn derive_legacy_sandbox_policy_for_test(
     cfg: &ConfigToml,
     sandbox_mode_override: Option<SandboxMode>,
@@ -85,48 +97,30 @@ async fn default_permissions_profile_populates_runtime_permissions() -> std::io:
     std::fs::create_dir_all(cwd.path().join("docs"))?;
     std::fs::write(cwd.path().join(".git"), "gitdir: nowhere")?;
 
-    let cfg = ConfigToml {
-        default_permissions: Some("dev".to_string()),
-        permissions: Some(PermissionsToml {
-            entries: BTreeMap::from([(
-                "dev".to_string(),
-                PermissionProfileToml {
-                    credentials: None,
-                    description: None,
-                    extends: None,
-                    workspace_roots: None,
-                    filesystem: Some(FilesystemPermissionsToml {
-                        glob_scan_max_depth: None,
-                        entries: BTreeMap::from([
-                            (
-                                ":minimal".to_string(),
-                                FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
-                            ),
-                            (
-                                ":workspace_roots".to_string(),
-                                FilesystemPermissionToml::Scoped(BTreeMap::from([
-                                    (".".to_string(), FileSystemAccessMode::Write),
-                                    ("docs".to_string(), FileSystemAccessMode::Read),
-                                ])),
-                            ),
-                        ]),
-                    }),
-                    network: None,
-                },
-            )]),
-        }),
-        ..Default::default()
-    };
-
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
+    let cfg = config_with_default_profile(
+        "dev",
+        PermissionProfileToml {
+            filesystem: Some(FilesystemPermissionsToml {
+                glob_scan_max_depth: None,
+                entries: BTreeMap::from([
+                    (
+                        ":minimal".to_string(),
+                        FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
+                    ),
+                    (
+                        ":workspace_roots".to_string(),
+                        FilesystemPermissionToml::Scoped(BTreeMap::from([
+                            (".".to_string(), FileSystemAccessMode::Write),
+                            ("docs".to_string(), FileSystemAccessMode::Read),
+                        ])),
+                    ),
+                ]),
+            }),
             ..Default::default()
         },
-        codex_home.abs(),
-    )
-    .await?;
+    );
+
+    let config = load_base_config_in_cwd(codex_home.abs(), cwd.path(), cfg).await?;
 
     let cwd_root = cwd.path().abs();
     assert_eq!(
@@ -182,7 +176,9 @@ async fn default_permissions_extended_profile_preserves_parent_metadata() -> std
     let cwd = TempDir::new()?;
     std::fs::write(cwd.path().join(".git"), "gitdir: nowhere")?;
 
-    let config = Config::load_from_base_config_with_overrides(
+    let config = load_base_config_in_cwd(
+        codex_home.abs(),
+        cwd.path(),
         ConfigToml {
             default_permissions: Some("dev".to_string()),
             permissions: Some(PermissionsToml {
@@ -190,10 +186,6 @@ async fn default_permissions_extended_profile_preserves_parent_metadata() -> std
                     (
                         "base".to_string(),
                         PermissionProfileToml {
-                            credentials: None,
-                            description: None,
-                            extends: None,
-                            workspace_roots: None,
                             filesystem: Some(FilesystemPermissionsToml {
                                 glob_scan_max_depth: None,
                                 entries: BTreeMap::from([(
@@ -201,29 +193,20 @@ async fn default_permissions_extended_profile_preserves_parent_metadata() -> std
                                     FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
                                 )]),
                             }),
-                            network: None,
+                            ..Default::default()
                         },
                     ),
                     (
                         "dev".to_string(),
                         PermissionProfileToml {
-                            credentials: None,
-                            description: None,
                             extends: Some("base".to_string()),
-                            workspace_roots: None,
-                            filesystem: None,
-                            network: None,
+                            ..Default::default()
                         },
                     ),
                 ]),
             }),
             ..Default::default()
         },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
     )
     .await?;
 
@@ -715,41 +698,32 @@ async fn permission_profile_override_preserves_configured_network_policy_without
     let permission_profile = PermissionProfile::Disabled;
 
     let config = Config::load_from_base_config_with_overrides(
-        ConfigToml {
-            default_permissions: Some("dev".to_string()),
-            permissions: Some(PermissionsToml {
-                entries: BTreeMap::from([(
-                    "dev".to_string(),
-                    PermissionProfileToml {
-                        credentials: None,
-                        description: None,
-                        extends: None,
-                        workspace_roots: None,
-                        filesystem: Some(FilesystemPermissionsToml {
-                            glob_scan_max_depth: None,
-                            entries: BTreeMap::from([(
-                                ":minimal".to_string(),
-                                FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
-                            )]),
-                        }),
-                        network: Some(NetworkToml {
-                            enabled: Some(true),
-                            proxy_url: Some("http://127.0.0.1:43128".to_string()),
-                            enable_socks5: Some(false),
-                            allow_upstream_proxy: Some(false),
-                            domains: Some(NetworkDomainPermissionsToml {
-                                entries: BTreeMap::from([(
-                                    "openai.com".to_string(),
-                                    NetworkDomainPermissionToml::Allow,
-                                )]),
-                            }),
-                            ..Default::default()
-                        }),
-                    },
-                )]),
-            }),
-            ..Default::default()
-        },
+        config_with_default_profile(
+            "dev",
+            PermissionProfileToml {
+                filesystem: Some(FilesystemPermissionsToml {
+                    glob_scan_max_depth: None,
+                    entries: BTreeMap::from([(
+                        ":minimal".to_string(),
+                        FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
+                    )]),
+                }),
+                network: Some(NetworkToml {
+                    enabled: Some(true),
+                    proxy_url: Some("http://127.0.0.1:43128".to_string()),
+                    enable_socks5: Some(false),
+                    allow_upstream_proxy: Some(false),
+                    domains: Some(NetworkDomainPermissionsToml {
+                        entries: BTreeMap::from([(
+                            "openai.com".to_string(),
+                            NetworkDomainPermissionToml::Allow,
+                        )]),
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ),
         ConfigOverrides {
             cwd: Some(cwd.path().to_path_buf()),
             permission_profile: Some(permission_profile.clone()),
@@ -778,32 +752,22 @@ async fn workspace_root_glob_none_compiles_to_filesystem_pattern_entry() -> std:
     tokio::fs::write(extra_root.path().join(".git"), "gitdir: nowhere").await?;
 
     let config = Config::load_from_base_config_with_overrides(
-        ConfigToml {
-            default_permissions: Some("dev".to_string()),
-            permissions: Some(PermissionsToml {
-                entries: BTreeMap::from([(
-                    "dev".to_string(),
-                    PermissionProfileToml {
-                        credentials: None,
-                        description: None,
-                        extends: None,
-                        workspace_roots: None,
-                        filesystem: Some(FilesystemPermissionsToml {
-                            glob_scan_max_depth: Some(2),
-                            entries: BTreeMap::from([(
-                                ":workspace_roots".to_string(),
-                                FilesystemPermissionToml::Scoped(BTreeMap::from([
-                                    (".".to_string(), FileSystemAccessMode::Write),
-                                    ("**/*.env".to_string(), FileSystemAccessMode::Deny),
-                                ])),
-                            )]),
-                        }),
-                        network: None,
-                    },
-                )]),
-            }),
-            ..Default::default()
-        },
+        config_with_default_profile(
+            "dev",
+            PermissionProfileToml {
+                filesystem: Some(FilesystemPermissionsToml {
+                    glob_scan_max_depth: Some(2),
+                    entries: BTreeMap::from([(
+                        ":workspace_roots".to_string(),
+                        FilesystemPermissionToml::Scoped(BTreeMap::from([
+                            (".".to_string(), FileSystemAccessMode::Write),
+                            ("**/*.env".to_string(), FileSystemAccessMode::Deny),
+                        ])),
+                    )]),
+                }),
+                ..Default::default()
+            },
+        ),
         ConfigOverrides {
             cwd: Some(cwd.path().to_path_buf()),
             additional_writable_roots: vec![extra_root.path().to_path_buf()],
@@ -861,16 +825,14 @@ async fn permissions_profiles_require_default_permissions() -> std::io::Result<(
     let cwd = TempDir::new()?;
     std::fs::write(cwd.path().join(".git"), "gitdir: nowhere")?;
 
-    let err = Config::load_from_base_config_with_overrides(
+    let err = load_base_config_in_cwd(
+        codex_home.abs(),
+        cwd.path(),
         ConfigToml {
             permissions: Some(PermissionsToml {
                 entries: BTreeMap::from([(
                     "dev".to_string(),
                     PermissionProfileToml {
-                        credentials: None,
-                        description: None,
-                        extends: None,
-                        workspace_roots: None,
                         filesystem: Some(FilesystemPermissionsToml {
                             glob_scan_max_depth: None,
                             entries: BTreeMap::from([(
@@ -878,17 +840,12 @@ async fn permissions_profiles_require_default_permissions() -> std::io::Result<(
                                 FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
                             )]),
                         }),
-                        network: None,
+                        ..Default::default()
                     },
                 )]),
             }),
             ..Default::default()
         },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
     )
     .await
     .expect_err("missing default_permissions should be rejected");
@@ -907,16 +864,13 @@ async fn default_permissions_can_select_builtin_profile_without_permissions_tabl
     let codex_home = TempDir::new()?;
     let cwd = TempDir::new()?;
 
-    let config = Config::load_from_base_config_with_overrides(
+    let config = load_base_config_in_cwd(
+        codex_home.abs(),
+        cwd.path(),
         ConfigToml {
             default_permissions: Some(BUILT_IN_PERMISSION_PROFILE_WORKSPACE.to_string()),
             ..Default::default()
         },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
     )
     .await?;
 
@@ -991,38 +945,26 @@ async fn workspace_profile_applies_rules_to_runtime_and_profile_workspace_roots(
     }
 
     let config = Config::load_from_base_config_with_overrides(
-        ConfigToml {
-            default_permissions: Some("dev".to_string()),
-            permissions: Some(PermissionsToml {
-                entries: BTreeMap::from([(
-                    "dev".to_string(),
-                    PermissionProfileToml {
-                        credentials: None,
-                        description: None,
-                        extends: None,
-                        workspace_roots: Some(WorkspaceRootsToml {
-                            entries: BTreeMap::from([(
-                                profile_root.to_string_lossy().into_owned(),
-                                true,
-                            )]),
-                        }),
-                        filesystem: Some(FilesystemPermissionsToml {
-                            glob_scan_max_depth: None,
-                            entries: BTreeMap::from([(
-                                ":workspace_roots".to_string(),
-                                FilesystemPermissionToml::Scoped(BTreeMap::from([
-                                    (".".to_string(), FileSystemAccessMode::Write),
-                                    (".git".to_string(), FileSystemAccessMode::Read),
-                                    (".codex".to_string(), FileSystemAccessMode::Read),
-                                ])),
-                            )]),
-                        }),
-                        network: None,
-                    },
-                )]),
-            }),
-            ..Default::default()
-        },
+        config_with_default_profile(
+            "dev",
+            PermissionProfileToml {
+                workspace_roots: Some(WorkspaceRootsToml {
+                    entries: BTreeMap::from([(profile_root.to_string_lossy().into_owned(), true)]),
+                }),
+                filesystem: Some(FilesystemPermissionsToml {
+                    glob_scan_max_depth: None,
+                    entries: BTreeMap::from([(
+                        ":workspace_roots".to_string(),
+                        FilesystemPermissionToml::Scoped(BTreeMap::from([
+                            (".".to_string(), FileSystemAccessMode::Write),
+                            (".git".to_string(), FileSystemAccessMode::Read),
+                            (".codex".to_string(), FileSystemAccessMode::Read),
+                        ])),
+                    )]),
+                }),
+                ..Default::default()
+            },
+        ),
         ConfigOverrides {
             cwd: Some(cwd.clone()),
             additional_writable_roots: vec![runtime_root.clone()],
@@ -1085,7 +1027,9 @@ async fn explicit_builtin_workspace_profile_ignores_legacy_workspace_write_setti
     let cwd = TempDir::new()?;
     let extra_root = TempDir::new()?;
 
-    let config = Config::load_from_base_config_with_overrides(
+    let config = load_base_config_in_cwd(
+        codex_home.abs(),
+        cwd.path(),
         ConfigToml {
             default_permissions: Some(BUILT_IN_PERMISSION_PROFILE_WORKSPACE.to_string()),
             sandbox_workspace_write: Some(SandboxWorkspaceWrite {
@@ -1096,11 +1040,6 @@ async fn explicit_builtin_workspace_profile_ignores_legacy_workspace_write_setti
             }),
             ..Default::default()
         },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
     )
     .await?;
 
@@ -1126,38 +1065,27 @@ async fn default_permissions_profile_can_extend_builtin_workspace() -> std::io::
     let codex_home = TempDir::new()?;
     let cwd = TempDir::new()?;
 
-    let config = Config::load_from_base_config_with_overrides(
-        ConfigToml {
-            default_permissions: Some("workspace-with-network".to_string()),
-            permissions: Some(PermissionsToml {
-                entries: BTreeMap::from([(
-                    "workspace-with-network".to_string(),
-                    PermissionProfileToml {
-                        credentials: None,
-                        description: None,
-                        extends: Some(BUILT_IN_PERMISSION_PROFILE_WORKSPACE.to_string()),
-                        workspace_roots: None,
-                        filesystem: Some(FilesystemPermissionsToml {
-                            glob_scan_max_depth: None,
-                            entries: BTreeMap::from([(
-                                ":tmpdir".to_string(),
-                                FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
-                            )]),
-                        }),
-                        network: Some(NetworkToml {
-                            enabled: Some(true),
-                            ..Default::default()
-                        }),
-                    },
-                )]),
-            }),
-            ..Default::default()
-        },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
+    let config = load_base_config_in_cwd(
         codex_home.abs(),
+        cwd.path(),
+        config_with_default_profile(
+            "workspace-with-network",
+            PermissionProfileToml {
+                extends: Some(BUILT_IN_PERMISSION_PROFILE_WORKSPACE.to_string()),
+                filesystem: Some(FilesystemPermissionsToml {
+                    glob_scan_max_depth: None,
+                    entries: BTreeMap::from([(
+                        ":tmpdir".to_string(),
+                        FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
+                    )]),
+                }),
+                network: Some(NetworkToml {
+                    enabled: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ),
     )
     .await?;
 
@@ -1228,32 +1156,20 @@ async fn default_permissions_profile_can_extend_builtin_read_only() -> std::io::
     let codex_home = TempDir::new()?;
     let cwd = TempDir::new()?;
 
-    let config = Config::load_from_base_config_with_overrides(
-        ConfigToml {
-            default_permissions: Some("read-only-with-network".to_string()),
-            permissions: Some(PermissionsToml {
-                entries: BTreeMap::from([(
-                    "read-only-with-network".to_string(),
-                    PermissionProfileToml {
-                        credentials: None,
-                        description: None,
-                        extends: Some(BUILT_IN_PERMISSION_PROFILE_READ_ONLY.to_string()),
-                        workspace_roots: None,
-                        filesystem: None,
-                        network: Some(NetworkToml {
-                            enabled: Some(true),
-                            ..Default::default()
-                        }),
-                    },
-                )]),
-            }),
-            ..Default::default()
-        },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
+    let config = load_base_config_in_cwd(
         codex_home.abs(),
+        cwd.path(),
+        config_with_default_profile(
+            "read-only-with-network",
+            PermissionProfileToml {
+                extends: Some(BUILT_IN_PERMISSION_PROFILE_READ_ONLY.to_string()),
+                network: Some(NetworkToml {
+                    enabled: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ),
     )
     .await?;
 
@@ -1290,7 +1206,9 @@ async fn empty_config_defaults_to_builtin_profile_for_trusted_project(
     let cwd = TempDir::new()?;
     let project_key = cwd.path().to_string_lossy().to_string();
 
-    let config = Config::load_from_base_config_with_overrides(
+    let config = load_base_config_in_cwd(
+        codex_home.abs(),
+        cwd.path(),
         ConfigToml {
             features: Some(FeaturesToml::from(BTreeMap::from([(
                 "prefer_mxc".to_string(),
@@ -1304,11 +1222,6 @@ async fn empty_config_defaults_to_builtin_profile_for_trusted_project(
             )])),
             ..Default::default()
         },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
     )
     .await?;
 
@@ -1350,7 +1263,9 @@ async fn empty_config_defaults_to_builtin_profile_for_untrusted_project() -> std
     let cwd = TempDir::new()?;
     let project_key = cwd.path().to_string_lossy().to_string();
 
-    let config = Config::load_from_base_config_with_overrides(
+    let config = load_base_config_in_cwd(
+        codex_home.abs(),
+        cwd.path(),
         ConfigToml {
             projects: Some(HashMap::from([(
                 project_key,
@@ -1360,11 +1275,6 @@ async fn empty_config_defaults_to_builtin_profile_for_untrusted_project() -> std
             )])),
             ..Default::default()
         },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
     )
     .await?;
 
@@ -1412,7 +1322,9 @@ async fn implicit_builtin_workspace_profile_preserves_sandbox_workspace_write_se
     let extra_root = extra_root.path().abs();
     let project_key = cwd.path().to_string_lossy().to_string();
 
-    let config = Config::load_from_base_config_with_overrides(
+    let config = load_base_config_in_cwd(
+        codex_home.abs(),
+        cwd.path(),
         ConfigToml {
             projects: Some(HashMap::from([(
                 project_key,
@@ -1432,11 +1344,6 @@ async fn implicit_builtin_workspace_profile_preserves_sandbox_workspace_write_se
             }),
             ..Default::default()
         },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
     )
     .await?;
 
@@ -1532,15 +1439,8 @@ async fn empty_config_defaults_to_builtin_read_only_without_trust_decision() -> 
     let codex_home = TempDir::new()?;
     let cwd = TempDir::new()?;
 
-    let config = Config::load_from_base_config_with_overrides(
-        ConfigToml::default(),
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
-    )
-    .await?;
+    let config =
+        load_base_config_in_cwd(codex_home.abs(), cwd.path(), ConfigToml::default()).await?;
 
     let policy = config.permissions.file_system_sandbox_policy();
     assert!(
@@ -1559,16 +1459,13 @@ async fn default_permissions_can_select_builtin_full_access_profile() -> std::io
     let codex_home = TempDir::new()?;
     let cwd = TempDir::new()?;
 
-    let config = Config::load_from_base_config_with_overrides(
+    let config = load_base_config_in_cwd(
+        codex_home.abs(),
+        cwd.path(),
         ConfigToml {
             default_permissions: Some(BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS.to_string()),
             ..Default::default()
         },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
     )
     .await?;
 
@@ -1592,16 +1489,13 @@ async fn legacy_danger_no_sandbox_is_rejected() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
     let cwd = TempDir::new()?;
 
-    let err = Config::load_from_base_config_with_overrides(
+    let err = load_base_config_in_cwd(
+        codex_home.abs(),
+        cwd.path(),
         ConfigToml {
             default_permissions: Some(":danger-no-sandbox".to_string()),
             ..Default::default()
         },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
     )
     .await
     .expect_err("legacy full-access alias should be rejected");
@@ -1618,22 +1512,10 @@ async fn user_defined_permission_profile_names_cannot_use_builtin_prefix() -> st
     let codex_home = TempDir::new()?;
     let cwd = TempDir::new()?;
 
-    let err = Config::load_from_base_config_with_overrides(
-        ConfigToml {
-            default_permissions: Some(":custom".to_string()),
-            permissions: Some(PermissionsToml {
-                entries: BTreeMap::from([(
-                    ":custom".to_string(),
-                    PermissionProfileToml::default(),
-                )]),
-            }),
-            ..Default::default()
-        },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
+    let err = load_base_config_in_cwd(
         codex_home.abs(),
+        cwd.path(),
+        config_with_default_profile(":custom", PermissionProfileToml::default()),
     )
     .await
     .expect_err("reserved profile name should be rejected");
@@ -1651,16 +1533,13 @@ async fn unknown_builtin_permission_profile_name_is_rejected() -> std::io::Resul
     let codex_home = TempDir::new()?;
     let cwd = TempDir::new()?;
 
-    let err = Config::load_from_base_config_with_overrides(
+    let err = load_base_config_in_cwd(
+        codex_home.abs(),
+        cwd.path(),
         ConfigToml {
             default_permissions: Some(":unknown".to_string()),
             ..Default::default()
         },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
     )
     .await
     .expect_err("unknown built-in profile name should be rejected");
@@ -1683,35 +1562,23 @@ async fn permissions_profiles_allow_direct_write_roots_outside_workspace_root()
     let external_write_path =
         AbsolutePathBuf::from_absolute_path(std::fs::canonicalize(external_write_dir.path())?)?;
 
-    let config = Config::load_from_base_config_with_overrides(
-        ConfigToml {
-            default_permissions: Some("dev".to_string()),
-            permissions: Some(PermissionsToml {
-                entries: BTreeMap::from([(
-                    "dev".to_string(),
-                    PermissionProfileToml {
-                        credentials: None,
-                        description: Some("Workspace access.".to_string()),
-                        extends: None,
-                        workspace_roots: None,
-                        filesystem: Some(FilesystemPermissionsToml {
-                            glob_scan_max_depth: None,
-                            entries: BTreeMap::from([(
-                                external_write_path.to_string_lossy().into_owned(),
-                                FilesystemPermissionToml::Access(FileSystemAccessMode::Write),
-                            )]),
-                        }),
-                        network: None,
-                    },
-                )]),
-            }),
-            ..Default::default()
-        },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
+    let config = load_base_config_in_cwd(
         codex_home.abs(),
+        cwd.path(),
+        config_with_default_profile(
+            "dev",
+            PermissionProfileToml {
+                description: Some("Workspace access.".to_string()),
+                filesystem: Some(FilesystemPermissionsToml {
+                    glob_scan_max_depth: None,
+                    entries: BTreeMap::from([(
+                        external_write_path.to_string_lossy().into_owned(),
+                        FilesystemPermissionToml::Access(FileSystemAccessMode::Write),
+                    )]),
+                }),
+                ..Default::default()
+            },
+        ),
     )
     .await?;
 
@@ -1735,43 +1602,19 @@ async fn permissions_profiles_allow_direct_write_roots_outside_workspace_root()
 #[tokio::test]
 async fn permissions_profiles_reject_nested_entries_for_non_workspace_roots() -> std::io::Result<()>
 {
-    let codex_home = TempDir::new()?;
-    let cwd = TempDir::new()?;
-    std::fs::write(cwd.path().join(".git"), "gitdir: nowhere")?;
-
-    let err = Config::load_from_base_config_with_overrides(
-        ConfigToml {
-            default_permissions: Some("dev".to_string()),
-            permissions: Some(PermissionsToml {
-                entries: BTreeMap::from([(
-                    "dev".to_string(),
-                    PermissionProfileToml {
-                        credentials: None,
-                        description: None,
-                        extends: None,
-                        workspace_roots: None,
-                        filesystem: Some(FilesystemPermissionsToml {
-                            glob_scan_max_depth: None,
-                            entries: BTreeMap::from([(
-                                ":minimal".to_string(),
-                                FilesystemPermissionToml::Scoped(BTreeMap::from([(
-                                    "docs".to_string(),
-                                    FileSystemAccessMode::Read,
-                                )])),
-                            )]),
-                        }),
-                        network: None,
-                    },
-                )]),
-            }),
-            ..Default::default()
-        },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
-    )
+    let err = load_workspace_permission_profile(PermissionProfileToml {
+        filesystem: Some(FilesystemPermissionsToml {
+            glob_scan_max_depth: None,
+            entries: BTreeMap::from([(
+                ":minimal".to_string(),
+                FilesystemPermissionToml::Scoped(BTreeMap::from([(
+                    "docs".to_string(),
+                    FileSystemAccessMode::Read,
+                )])),
+            )]),
+        }),
+        ..Default::default()
+    })
     .await
     .expect_err("nested entries outside :workspace_roots should be rejected");
 
@@ -1790,19 +1633,10 @@ async fn load_workspace_permission_profile(
     let cwd = TempDir::new()?;
     std::fs::write(cwd.path().join(".git"), "gitdir: nowhere")?;
 
-    Config::load_from_base_config_with_overrides(
-        ConfigToml {
-            default_permissions: Some("dev".to_string()),
-            permissions: Some(PermissionsToml {
-                entries: BTreeMap::from([("dev".to_string(), profile)]),
-            }),
-            ..Default::default()
-        },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
+    load_base_config_in_cwd(
         codex_home.abs(),
+        cwd.path(),
+        config_with_default_profile("dev", profile),
     )
     .await
 }
@@ -1810,10 +1644,6 @@ async fn load_workspace_permission_profile(
 #[tokio::test]
 async fn permissions_profiles_allow_unknown_special_paths() -> std::io::Result<()> {
     let config = load_workspace_permission_profile(PermissionProfileToml {
-        credentials: None,
-        description: None,
-        extends: None,
-        workspace_roots: None,
         filesystem: Some(FilesystemPermissionsToml {
             glob_scan_max_depth: None,
             entries: BTreeMap::from([(
@@ -1821,7 +1651,7 @@ async fn permissions_profiles_allow_unknown_special_paths() -> std::io::Result<(
                 FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
             )]),
         }),
-        network: None,
+        ..Default::default()
     })
     .await?;
 
@@ -1852,10 +1682,6 @@ async fn permissions_profiles_allow_unknown_special_paths() -> std::io::Result<(
 async fn permissions_profiles_allow_unknown_special_paths_with_nested_entries()
 -> std::io::Result<()> {
     let config = load_workspace_permission_profile(PermissionProfileToml {
-        credentials: None,
-        description: None,
-        extends: None,
-        workspace_roots: None,
         filesystem: Some(FilesystemPermissionsToml {
             glob_scan_max_depth: None,
             entries: BTreeMap::from([(
@@ -1866,7 +1692,7 @@ async fn permissions_profiles_allow_unknown_special_paths_with_nested_entries()
                 )])),
             )]),
         }),
-        network: None,
+        ..Default::default()
     })
     .await?;
 
@@ -1892,15 +1718,7 @@ async fn permissions_profiles_allow_unknown_special_paths_with_nested_entries()
 
 #[tokio::test]
 async fn permissions_profiles_allow_missing_filesystem_with_warning() -> std::io::Result<()> {
-    let config = load_workspace_permission_profile(PermissionProfileToml {
-        credentials: None,
-        description: None,
-        extends: None,
-        workspace_roots: None,
-        filesystem: None,
-        network: None,
-    })
-    .await?;
+    let config = load_workspace_permission_profile(PermissionProfileToml::default()).await?;
 
     assert_eq!(
         config.permissions.file_system_sandbox_policy(),
@@ -1919,15 +1737,8 @@ async fn permissions_profiles_allow_missing_filesystem_with_warning() -> std::io
 #[tokio::test]
 async fn permissions_profiles_allow_empty_filesystem_with_warning() -> std::io::Result<()> {
     let config = load_workspace_permission_profile(PermissionProfileToml {
-        credentials: None,
-        description: None,
-        extends: None,
-        workspace_roots: None,
-        filesystem: Some(FilesystemPermissionsToml {
-            glob_scan_max_depth: None,
-            entries: BTreeMap::new(),
-        }),
-        network: None,
+        filesystem: Some(FilesystemPermissionsToml::default()),
+        ..Default::default()
     })
     .await?;
 
@@ -1947,43 +1758,19 @@ async fn permissions_profiles_allow_empty_filesystem_with_warning() -> std::io::
 
 #[tokio::test]
 async fn permissions_profiles_reject_workspace_root_parent_traversal() -> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    let cwd = TempDir::new()?;
-    std::fs::write(cwd.path().join(".git"), "gitdir: nowhere")?;
-
-    let err = Config::load_from_base_config_with_overrides(
-        ConfigToml {
-            default_permissions: Some("dev".to_string()),
-            permissions: Some(PermissionsToml {
-                entries: BTreeMap::from([(
-                    "dev".to_string(),
-                    PermissionProfileToml {
-                        credentials: None,
-                        description: None,
-                        extends: None,
-                        workspace_roots: None,
-                        filesystem: Some(FilesystemPermissionsToml {
-                            glob_scan_max_depth: None,
-                            entries: BTreeMap::from([(
-                                ":workspace_roots".to_string(),
-                                FilesystemPermissionToml::Scoped(BTreeMap::from([(
-                                    "../sibling".to_string(),
-                                    FileSystemAccessMode::Read,
-                                )])),
-                            )]),
-                        }),
-                        network: None,
-                    },
-                )]),
-            }),
-            ..Default::default()
-        },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
-    )
+    let err = load_workspace_permission_profile(PermissionProfileToml {
+        filesystem: Some(FilesystemPermissionsToml {
+            glob_scan_max_depth: None,
+            entries: BTreeMap::from([(
+                ":workspace_roots".to_string(),
+                FilesystemPermissionToml::Scoped(BTreeMap::from([(
+                    "../sibling".to_string(),
+                    FileSystemAccessMode::Read,
+                )])),
+            )]),
+        }),
+        ..Default::default()
+    })
     .await
     .expect_err("parent traversal should be rejected for project root subpaths");
 
@@ -1997,43 +1784,20 @@ async fn permissions_profiles_reject_workspace_root_parent_traversal() -> std::i
 
 #[tokio::test]
 async fn permissions_profiles_allow_network_enablement() -> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    let cwd = TempDir::new()?;
-    std::fs::write(cwd.path().join(".git"), "gitdir: nowhere")?;
-
-    let config = Config::load_from_base_config_with_overrides(
-        ConfigToml {
-            default_permissions: Some("dev".to_string()),
-            permissions: Some(PermissionsToml {
-                entries: BTreeMap::from([(
-                    "dev".to_string(),
-                    PermissionProfileToml {
-                        credentials: None,
-                        description: None,
-                        extends: None,
-                        workspace_roots: None,
-                        filesystem: Some(FilesystemPermissionsToml {
-                            glob_scan_max_depth: None,
-                            entries: BTreeMap::from([(
-                                ":minimal".to_string(),
-                                FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
-                            )]),
-                        }),
-                        network: Some(NetworkToml {
-                            enabled: Some(true),
-                            ..Default::default()
-                        }),
-                    },
-                )]),
-            }),
+    let config = load_workspace_permission_profile(PermissionProfileToml {
+        filesystem: Some(FilesystemPermissionsToml {
+            glob_scan_max_depth: None,
+            entries: BTreeMap::from([(
+                ":minimal".to_string(),
+                FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
+            )]),
+        }),
+        network: Some(NetworkToml {
+            enabled: Some(true),
             ..Default::default()
-        },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
-    )
+        }),
+        ..Default::default()
+    })
     .await?;
 
     assert!(
@@ -2203,15 +1967,7 @@ exclude_slash_tmp = true
     for (name, config_toml) in cases {
         let cfg = toml::from_str::<ConfigToml>(&config_toml)
             .unwrap_or_else(|err| panic!("case `{name}` should parse: {err}"));
-        let config = Config::load_from_base_config_with_overrides(
-            cfg,
-            ConfigOverrides {
-                cwd: Some(cwd.path().to_path_buf()),
-                ..Default::default()
-            },
-            codex_home.abs(),
-        )
-        .await?;
+        let config = load_base_config_in_cwd(codex_home.abs(), cwd.path(), cfg).await?;
 
         let sandbox_policy = config
             .permissions
@@ -2753,12 +2509,7 @@ async fn local_mxc_preference_preserves_configured_backend(
             &cfg,
             /*enable_network_proxy*/ false,
         )?);
-        let result = Config::load_from_base_config_with_overrides(
-            cfg,
-            ConfigOverrides::default(),
-            codex_home.abs(),
-        )
-        .await;
+        let result = load_base_config(codex_home.abs(), cfg).await;
         if sandbox == "mxc" {
             assert_eq!(
                 result
