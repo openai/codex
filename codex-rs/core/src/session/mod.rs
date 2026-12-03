@@ -5360,7 +5360,13 @@ impl Session {
             let compacted_item = CompactedItem {
                 message: metadata.message,
                 replacement_history: Some(replacement_history),
-                guardian_history: state.history.guardian_history_checkpoint(),
+                // A private reviewer has no reviewer of its own. Its model window
+                // is already saved in replacement_history.
+                guardian_history: if state.session_configuration.trusted_guardian_reviewer {
+                    None
+                } else {
+                    state.history.guardian_history_checkpoint()
+                },
                 retained_context: Some(state.history.retained_context().clone()),
                 mcp_resource_origins: self.services.mcp_runtime.resource_origin_checkpoint(),
                 window_number: Some(metadata.window_number),
