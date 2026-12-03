@@ -289,6 +289,7 @@ async fn startup_allowlist_controls_advertising_and_execution(
         allowed_tools: Some(vec![ToolName::plain("exec_command")]),
         ..Default::default()
     });
+    assert_eq!(agent.thread.allowed_tools(), Some(tools.as_slice()));
     let response = responses::mount_sse_sequence(
         &server,
         vec![

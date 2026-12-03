@@ -33,6 +33,7 @@ use codex_otel::SessionTelemetry;
 use codex_otel::current_span_w3c_trace_context;
 use codex_protocol::RequestCountry;
 use codex_protocol::ThreadId;
+use codex_protocol::ToolName;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::Personality;
@@ -453,6 +454,12 @@ impl CodexThread {
         invocation: &crate::ToolInvocationContext,
     ) -> Result<crate::PreparedChildContext, crate::ThreadSpawnError> {
         crate::agent::host::prepare(self, invocation).await
+    }
+
+    /// The tool allowlist captured at startup, for hosts starting a child thread.
+    /// `None` leaves tool selection unrestricted by this policy. An empty list allows no tools.
+    pub fn allowed_tools(&self) -> Option<&[ToolName]> {
+        self.session.tool_policy.allowed_tools.as_deref()
     }
 
     /// Returns extension-owned data attached to this thread runtime.
