@@ -14,27 +14,24 @@ use pretty_assertions::assert_eq;
 use tempfile::tempdir;
 use toml::Value as TomlValue;
 
+#[test_case::test_case(".git", "gitdir: here", None; "default_git_marker")]
+#[test_case::test_case(".hg", "hg", Some(vec![".hg".to_string()]); "configured_hg_marker")]
 #[tokio::test]
-async fn project_layers_prefer_closest_cwd() -> std::io::Result<()> {
+async fn project_layers_prefer_closest_cwd(
+    marker: &str,
+    marker_contents: &str,
+    project_root_markers: Option<Vec<String>>,
+) -> std::io::Result<()> {
     let tmp = tempdir()?;
     let project_root = tmp.path().join("project");
     let nested = project_root.join("child");
-    tokio::fs::create_dir_all(nested.join(".codex")).await?;
-    tokio::fs::create_dir_all(project_root.join(".codex")).await?;
-    tokio::fs::write(project_root.join(".git"), "gitdir: here").await?;
-
-    tokio::fs::write(
-        project_root.join(".codex").join(CONFIG_TOML_FILE),
-        r#"foo = "root"
-"#,
-    )
-    .await?;
-    tokio::fs::write(
-        nested.join(".codex").join(CONFIG_TOML_FILE),
-        r#"foo = "child"
-"#,
-    )
-    .await?;
+    let project_dot_codex = project_root.join(".codex");
+    let nested_dot_codex = nested.join(".codex");
+    tokio::fs::create_dir_all(&project_dot_codex).await?;
+    tokio::fs::create_dir_all(&nested_dot_codex).await?;
+    tokio::fs::write(project_root.join(marker), marker_contents).await?;
+    tokio::fs::write(project_dot_codex.join(CONFIG_TOML_FILE), "foo = \"root\"\n").await?;
+    tokio::fs::write(nested_dot_codex.join(CONFIG_TOML_FILE), "foo = \"child\"\n").await?;
 
     let codex_home = tmp.path().join("home");
     tokio::fs::create_dir_all(&codex_home).await?;
@@ -42,7 +39,7 @@ async fn project_layers_prefer_closest_cwd() -> std::io::Result<()> {
         &codex_home,
         &project_root,
         TrustLevel::Trusted,
-        /*project_root_markers*/ None,
+        project_root_markers,
     )
     .await?;
     let cwd = AbsolutePathBuf::from_absolute_path(&nested)?;
@@ -56,23 +53,18 @@ async fn project_layers_prefer_closest_cwd() -> std::io::Result<()> {
     let project_layers: Vec<_> = layers
         .layers_high_to_low()
         .filter_map(|layer| match &layer.name {
-            ConfigLayerSource::Project { dot_codex_folder } => Some(dot_codex_folder),
+            ConfigLayerSource::Project { dot_codex_folder } => Some(dot_codex_folder.as_path()),
             _ => None,
         })
         .collect();
-    assert_eq!(project_layers.len(), 2);
-    assert_eq!(project_layers[0].as_path(), nested.join(".codex").as_path());
     assert_eq!(
-        project_layers[1].as_path(),
-        project_root.join(".codex").as_path()
+        project_layers,
+        vec![nested_dot_codex.as_path(), project_dot_codex.as_path()]
     );
-
-    let config = layers.effective_config();
-    let foo = config
-        .get("foo")
-        .and_then(TomlValue::as_str)
-        .expect("foo entry");
-    assert_eq!(foo, "child");
+    assert_eq!(
+        layers.effective_config().get("foo"),
+        Some(&TomlValue::String("child".to_string()))
+    );
     Ok(())
 }
 
@@ -218,69 +210,6 @@ async fn codex_home_within_project_tree_is_not_double_loaded() -> std::io::Resul
         layers.effective_config().get("foo"),
         Some(&TomlValue::String("child".to_string()))
     );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn project_root_markers_supports_alternate_markers() -> std::io::Result<()> {
-    let tmp = tempdir()?;
-    let project_root = tmp.path().join("project");
-    let nested = project_root.join("child");
-    tokio::fs::create_dir_all(project_root.join(".codex")).await?;
-    tokio::fs::create_dir_all(nested.join(".codex")).await?;
-    tokio::fs::write(project_root.join(".hg"), "hg").await?;
-    tokio::fs::write(
-        project_root.join(".codex").join(CONFIG_TOML_FILE),
-        r#"foo = "root"
-"#,
-    )
-    .await?;
-    tokio::fs::write(
-        nested.join(".codex").join(CONFIG_TOML_FILE),
-        r#"foo = "child"
-"#,
-    )
-    .await?;
-
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    write_project_config(
-        &codex_home,
-        &project_root,
-        TrustLevel::Trusted,
-        Some(vec![".hg".to_string()]),
-    )
-    .await?;
-
-    let cwd = AbsolutePathBuf::from_absolute_path(&nested)?;
-    let layers = load_layers(
-        &codex_home,
-        cwd,
-        LoaderOverrides::without_managed_config_for_tests(),
-    )
-    .await?;
-
-    let project_layers: Vec<_> = layers
-        .layers_high_to_low()
-        .filter_map(|layer| match &layer.name {
-            ConfigLayerSource::Project { dot_codex_folder } => Some(dot_codex_folder),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(project_layers.len(), 2);
-    assert_eq!(project_layers[0].as_path(), nested.join(".codex").as_path());
-    assert_eq!(
-        project_layers[1].as_path(),
-        project_root.join(".codex").as_path()
-    );
-
-    let merged = layers.effective_config();
-    let foo = merged
-        .get("foo")
-        .and_then(TomlValue::as_str)
-        .expect("foo entry");
-    assert_eq!(foo, "child");
 
     Ok(())
 }

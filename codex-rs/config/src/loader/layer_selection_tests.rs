@@ -14,6 +14,7 @@ use super::windows_program_data_dir_from_known_folder;
 use super::windows_system_config_toml_file;
 use crate::CONFIG_TOML_FILE;
 use crate::ConfigLayerSource;
+use crate::ConfigLayerStack;
 use crate::ConfigLoadOptions;
 use crate::LoaderOverrides;
 use crate::NoopThreadConfigLoader;
@@ -26,7 +27,6 @@ use codex_protocol::config_types::TrustLevel;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use pretty_assertions::assert_eq;
 use std::io;
-#[cfg(windows)]
 use std::path::Path;
 #[cfg(windows)]
 use std::path::PathBuf;
@@ -256,153 +256,88 @@ fn windows_local_managed_configuration_ignores_legacy_file_but_detects_requireme
     assert_eq!((legacy_only, with_system_requirements), (false, true));
 }
 
-#[tokio::test]
-async fn profile_v2_rejects_matching_legacy_profile_in_base_user_config() {
-    let tmp = tempdir().expect("tempdir");
-    let selected_config = tmp.path().join("work.config.toml");
-
+async fn load_work_profile(codex_home: &Path, base_config: &str) -> io::Result<ConfigLayerStack> {
+    std::fs::write(codex_home.join(CONFIG_TOML_FILE), base_config)
+        .expect("write default user config");
     std::fs::write(
-        tmp.path().join(CONFIG_TOML_FILE),
-        r#"
-model = "gpt-main"
-
-[profiles.work]
-model = "gpt-work"
-"#,
+        codex_home.join("work.config.toml"),
+        r#"model = "gpt-work-v2""#,
     )
-    .expect("write default user config");
-    std::fs::write(&selected_config, r#"model = "gpt-work-v2""#)
-        .expect("write selected user config");
+    .expect("write selected user config");
 
     let mut overrides = LoaderOverrides::without_managed_config_for_tests();
     overrides.user_config_path = Some(AbsolutePathBuf::resolve_path_against_base(
         "work.config.toml",
-        tmp.path(),
-    ));
-    overrides.user_config_profile = Some("work".parse().expect("profile-v2 name"));
-
-    let err = load_config_layers_state(
-        &TestFileSystem,
-        tmp.path(),
-        /*cwd*/ None,
-        &[],
-        overrides,
-        &crate::NoopThreadConfigLoader,
-    )
-    .await
-    .expect_err("profile-v2 should reject a matching legacy profile in base user config");
-
-    assert_eq!(
-        err.kind(),
-        io::ErrorKind::InvalidData,
-        "a matching legacy profile should be a hard config error"
-    );
-    let message = err.to_string();
-    assert!(
-        message.contains("--profile `work` cannot be used"),
-        "unexpected error message: {message}"
-    );
-    assert!(
-        message.contains("config.toml"),
-        "unexpected error message: {message}"
-    );
-    assert!(
-        message.contains("[profiles.work]"),
-        "unexpected error message: {message}"
-    );
-    assert!(
-        message.contains("https://developers.openai.com/codex/config-advanced#profiles"),
-        "unexpected error message: {message}"
-    );
-}
-
-#[tokio::test]
-async fn profile_v2_rejects_matching_legacy_profile_selector_in_base_user_config() {
-    let tmp = tempdir().expect("tempdir");
-    let selected_config = tmp.path().join("work.config.toml");
-
-    std::fs::write(
-        tmp.path().join(CONFIG_TOML_FILE),
-        r#"
-profile = "work"
-model = "gpt-main"
-"#,
-    )
-    .expect("write default user config");
-    std::fs::write(&selected_config, r#"model = "gpt-work-v2""#)
-        .expect("write selected user config");
-
-    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-    overrides.user_config_path = Some(AbsolutePathBuf::resolve_path_against_base(
-        "work.config.toml",
-        tmp.path(),
-    ));
-    overrides.user_config_profile = Some("work".parse().expect("profile-v2 name"));
-
-    let err = load_config_layers_state(
-        &TestFileSystem,
-        tmp.path(),
-        /*cwd*/ None,
-        &[],
-        overrides,
-        &crate::NoopThreadConfigLoader,
-    )
-    .await
-    .expect_err("profile-v2 should reject a matching legacy profile selector");
-
-    assert_eq!(
-        err.kind(),
-        io::ErrorKind::InvalidData,
-        "a matching legacy profile selector should be a hard config error"
-    );
-    let message = err.to_string();
-    assert!(
-        message.contains("--profile `work` cannot be used"),
-        "unexpected error message: {message}"
-    );
-    assert!(
-        message.contains("profile = \"work\""),
-        "unexpected error message: {message}"
-    );
-    assert!(
-        message.contains("work.config.toml"),
-        "unexpected error message: {message}"
-    );
-}
-
-#[tokio::test]
-async fn profile_v2_allows_unrelated_legacy_profiles_in_base_user_config() {
-    let tmp = tempdir().expect("tempdir");
-    let selected_config = tmp.path().join("work.config.toml");
-
-    std::fs::write(
-        tmp.path().join(CONFIG_TOML_FILE),
-        r#"
-model = "gpt-main"
-
-[profiles.dev]
-model = "gpt-dev"
-"#,
-    )
-    .expect("write default user config");
-    std::fs::write(&selected_config, r#"model = "gpt-work-v2""#)
-        .expect("write selected user config");
-
-    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-    overrides.user_config_path = Some(AbsolutePathBuf::resolve_path_against_base(
-        "work.config.toml",
-        tmp.path(),
+        codex_home,
     ));
     overrides.user_config_profile = Some("work".parse().expect("profile-v2 name"));
 
     load_config_layers_state(
         &TestFileSystem,
-        tmp.path(),
+        codex_home,
         /*cwd*/ None,
         &[],
         overrides,
-        &crate::NoopThreadConfigLoader,
+        &NoopThreadConfigLoader,
     )
     .await
-    .expect("profile-v2 should allow unrelated legacy profiles in base user config");
+}
+
+#[test_case::test_case(
+    r#"
+model = "gpt-main"
+
+[profiles.work]
+model = "gpt-work"
+"#,
+    "[profiles.work]";
+    "profile_table"
+)]
+#[test_case::test_case(
+    r#"
+profile = "work"
+model = "gpt-main"
+"#,
+    r#"profile = "work""#;
+    "profile_selector"
+)]
+#[tokio::test]
+async fn profile_v2_rejects_matching_legacy_profile_in_base_user_config(
+    base_config: &str,
+    conflict: &str,
+) {
+    let tmp = tempdir().expect("tempdir");
+    let err = load_work_profile(tmp.path(), base_config)
+        .await
+        .expect_err("profile-v2 should reject conflicting legacy config");
+
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    let message = err.to_string();
+    let separator = std::path::MAIN_SEPARATOR;
+    for expected in [
+        "--profile `work` cannot be used",
+        &format!("{separator}config.toml"),
+        &format!("{separator}work.config.toml"),
+        conflict,
+        "https://developers.openai.com/codex/config-advanced#profiles",
+    ] {
+        assert!(
+            message.contains(expected),
+            "missing {expected:?} in {message:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn profile_v2_allows_unrelated_legacy_profiles_in_base_user_config() {
+    let tmp = tempdir().expect("tempdir");
+    let base_config = r#"
+model = "gpt-main"
+
+[profiles.dev]
+model = "gpt-dev"
+"#;
+    load_work_profile(tmp.path(), base_config)
+        .await
+        .expect("profile-v2 should allow unrelated legacy profiles in base user config");
 }

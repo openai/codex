@@ -50,6 +50,18 @@ fn expected_requirements(contents: impl AsRef<str>) -> ConfigRequirementsToml {
     expected
 }
 
+#[track_caller]
+fn assert_composed(low: &str, high: &str, expected: &str) {
+    let composed = compose(vec![
+        layer("req_low", "Low", low),
+        layer("req_high", "High", high),
+    ])
+    .expect("compose requirements")
+    .expect("requirements present");
+
+    assert_eq!(composed, expected_requirements(expected));
+}
+
 #[test]
 fn empty_layers_compose_to_none() {
     let composed = compose(Vec::new()).expect("compose empty layers");
@@ -141,11 +153,7 @@ allow_login_shell = false"#
 
 #[test]
 fn top_level_values_use_toml_priority() {
-    let composed = compose(vec![
-        layer(
-            "req_low",
-            "Low",
-            r#"
+    let low = r#"
 allowed_approval_policies = ["on-request"]
 allowed_sandbox_modes = ["workspace-write"]
 default_permissions = ":workspace"
@@ -157,12 +165,8 @@ additional_developer_instructions = "Lower-priority instructions."
 [allowed_permission_profiles]
 ":read-only" = true
 ":workspace" = true
-"#,
-        ),
-        layer(
-            "req_high",
-            "High",
-            r#"
+"#;
+    let high = r#"
 allowed_approval_policies = ["never"]
 allowed_sandbox_modes = ["read-only"]
 default_permissions = ":read-only"
@@ -174,16 +178,8 @@ additional_developer_instructions = ""
 [allowed_permission_profiles]
 ":danger-full-access" = false
 ":workspace" = false
-"#,
-        ),
-    ])
-    .expect("compose requirements")
-    .expect("requirements present");
-
-    assert_eq!(
-        composed,
-        expected_requirements(
-            r#"
+"#;
+    let expected = r#"
 allowed_approval_policies = ["never"]
 allowed_sandbox_modes = ["read-only"]
 default_permissions = ":read-only"
@@ -196,49 +192,33 @@ additional_developer_instructions = ""
 ":danger-full-access" = false
 ":read-only" = true
 ":workspace" = false
-"#
-        )
-    );
+"#;
+
+    assert_composed(low, high, expected);
 }
 
 #[test]
 fn new_thread_model_defaults_use_toml_priority() {
-    let composed = compose(vec![
-        layer(
-            "req_low",
-            "Low",
-            r#"
+    let low = r#"
 [models.new_thread]
 model = "low-priority-model"
 model_reasoning_effort = "low"
 service_tier = "flex"
-"#,
-        ),
-        layer(
-            "req_high",
-            "High",
-            r#"
+"#;
+    let high = r#"
 [models.new_thread]
 model = "high-priority-model"
 model_reasoning_effort = "high"
 service_tier = "fast"
-"#,
-        ),
-    ])
-    .expect("compose requirements")
-    .expect("requirements present");
+"#;
+    let expected = r#"
+[models.new_thread]
+model = "high-priority-model"
+model_reasoning_effort = "high"
+service_tier = "fast"
+"#;
 
-    assert_eq!(
-        composed,
-        expected_requirements(
-            r#"
-[models.new_thread]
-model = "high-priority-model"
-model_reasoning_effort = "high"
-service_tier = "fast"
-"#
-        )
-    );
+    assert_composed(low, high, expected);
 }
 
 #[test]
@@ -748,11 +728,7 @@ allow_managed_hooks_only = true
 
 #[test]
 fn regular_toml_merge_recurses_into_tables() {
-    let composed = compose(vec![
-        layer(
-            "req_low",
-            "Low",
-            r#"
+    let low = r#"
 [features]
 beta = false
 shared = false
@@ -765,12 +741,8 @@ approval_mode = "prompt"
 
 [apps.connector_1.tools.list]
 approval_mode = "prompt"
-"#,
-        ),
-        layer(
-            "req_high",
-            "High",
-            r#"
+"#;
+    let high = r#"
 [features]
 alpha = true
 shared = true
@@ -780,16 +752,8 @@ enabled = true
 
 [apps.connector_1.tools.search]
 approval_mode = "approve"
-"#,
-        ),
-    ])
-    .expect("compose requirements")
-    .expect("requirements present");
-
-    assert_eq!(
-        composed,
-        expected_requirements(
-            r#"
+"#;
+    let expected = r#"
 [features]
 alpha = true
 beta = false
@@ -803,9 +767,9 @@ approval_mode = "prompt"
 
 [apps.connector_1.tools.search]
 approval_mode = "approve"
-"#
-        )
-    );
+"#;
+
+    assert_composed(low, high, expected);
 }
 
 #[test]
@@ -883,51 +847,31 @@ alpha = true
 
 #[test]
 fn mcp_requirements_use_regular_toml_merge() {
-    let composed = compose(vec![
-        layer(
-            "req_low",
-            "Low",
-            r#"
+    let low = r#"
 [mcp_servers.shared.identity]
 command = "low-mcp"
 
 [mcp_servers.low.identity]
 url = "https://low.example.com/mcp"
-"#,
-        ),
-        layer(
-            "req_high",
-            "High",
-            r#"
+"#;
+    let high = r#"
 [mcp_servers.shared.identity]
 command = "high-mcp"
-"#,
-        ),
-    ])
-    .expect("compose requirements")
-    .expect("requirements present");
-
-    assert_eq!(
-        composed,
-        expected_requirements(
-            r#"
+"#;
+    let expected = r#"
 [mcp_servers.low.identity]
 url = "https://low.example.com/mcp"
 
 [mcp_servers.shared.identity]
 command = "high-mcp"
-"#
-        )
-    );
+"#;
+
+    assert_composed(low, high, expected);
 }
 
 #[test]
 fn browser_and_computer_use_requirements_use_regular_toml_merge() {
-    let composed = compose(vec![
-        layer(
-            "req_low",
-            "Low",
-            r#"
+    let low = r#"
 allow_browser_and_computer_use = true
 
 [browser_use]
@@ -951,12 +895,8 @@ default_app_access = "allow"
 
 [computer_use.windows.aumids]
 "Microsoft.Paint_8wekyb3d8bbwe!App" = "allow"
-"#,
-        ),
-        layer(
-            "req_high",
-            "High",
-            r#"
+"#;
+    let high = r#"
 allow_browser_and_computer_use = false
 
 [browser_use]
@@ -982,16 +922,8 @@ publisher_name = "CN=Google LLC"
 product_name = "Google Chrome"
 binary_name = "chrome.exe"
 access = "deny"
-"#,
-        ),
-    ])
-    .expect("compose requirements")
-    .expect("requirements present");
-
-    assert_eq!(
-        composed,
-        expected_requirements(
-            r#"
+"#;
+    let expected = r#"
 allow_browser_and_computer_use = false
 
 [browser_use]
@@ -1024,9 +956,9 @@ publisher_name = "CN=Google LLC"
 product_name = "Google Chrome"
 binary_name = "chrome.exe"
 access = "deny"
-"#
-        )
-    );
+"#;
+
+    assert_composed(low, high, expected);
 }
 
 #[test]
@@ -1058,36 +990,20 @@ fn webmcp_requirements_preserve_managed_layer_precedence() {
 
 #[test]
 fn windows_requirements_use_regular_toml_merge() {
-    let composed = compose(vec![
-        layer(
-            "req_low",
-            "Low",
-            r#"
+    let low = r#"
 [windows]
 allowed_sandbox_implementations = ["unelevated"]
-"#,
-        ),
-        layer(
-            "req_high",
-            "High",
-            r#"
+"#;
+    let high = r#"
 [windows]
 allowed_sandbox_implementations = ["elevated"]
-"#,
-        ),
-    ])
-    .expect("compose requirements")
-    .expect("requirements present");
+"#;
+    let expected = r#"
+[windows]
+allowed_sandbox_implementations = ["elevated"]
+"#;
 
-    assert_eq!(
-        composed,
-        expected_requirements(
-            r#"
-[windows]
-allowed_sandbox_implementations = ["elevated"]
-"#
-        )
-    );
+    assert_composed(low, high, expected);
 }
 
 #[test]
@@ -1105,11 +1021,7 @@ fn parse_error_names_layer() {
 
 #[test]
 fn marketplace_allowed_sources_use_default_toml_merge() {
-    let composed = compose(vec![
-        layer(
-            "req_low",
-            "Low",
-            r#"
+    let low = r#"
 [marketplaces]
 restrict_to_allowed_sources = true
 
@@ -1121,24 +1033,12 @@ ref = "main"
 [marketplaces.allowed_sources.other]
 source = "git"
 url = "https://github.com/example/other.git"
-"#,
-        ),
-        layer(
-            "req_high",
-            "High",
-            r#"
+"#;
+    let high = r#"
 [marketplaces.allowed_sources.shared]
 ref = "release"
-"#,
-        ),
-    ])
-    .expect("compose requirements")
-    .expect("requirements present");
-
-    assert_eq!(
-        composed,
-        expected_requirements(
-            r#"
+"#;
+    let expected = r#"
 [marketplaces]
 restrict_to_allowed_sources = true
 
@@ -1150,49 +1050,33 @@ ref = "release"
 [marketplaces.allowed_sources.other]
 source = "git"
 url = "https://github.com/example/other.git"
-"#,
-        )
-    );
+"#;
+
+    assert_composed(low, high, expected);
 }
 
 #[test]
 fn marketplace_source_switch_uses_default_toml_merge() {
-    let composed = compose(vec![
-        layer(
-            "req_low",
-            "Low",
-            r#"
+    let low = r#"
 [marketplaces.allowed_sources.company]
 source = "git"
 url = "https://github.com/example/plugins.git"
 ref = "main"
-"#,
-        ),
-        layer(
-            "req_high",
-            "High",
-            r#"
+"#;
+    let high = r#"
 [marketplaces.allowed_sources.company]
 source = "host_pattern"
 host_pattern = '^github\.example\.com$'
-"#,
-        ),
-    ])
-    .expect("compose requirements")
-    .expect("requirements present");
-
-    assert_eq!(
-        composed,
-        expected_requirements(
-            r#"
+"#;
+    let expected = r#"
 [marketplaces.allowed_sources.company]
 source = "host_pattern"
 url = "https://github.com/example/plugins.git"
 ref = "main"
 host_pattern = '^github\.example\.com$'
-"#,
-        )
-    );
+"#;
+
+    assert_composed(low, high, expected);
 }
 
 #[test]

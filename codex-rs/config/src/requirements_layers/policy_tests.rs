@@ -23,11 +23,7 @@ fn compose_with_hook_directory_field(
 
 #[test]
 fn network_maps_use_regular_toml_merge() {
-    let composed = compose(vec![
-        layer(
-            "req_low",
-            "Low",
-            r#"
+    let low = r#"
 [experimental_network.domains]
 "example.com" = "deny"
 "low.example.com" = "deny"
@@ -38,12 +34,8 @@ fn network_maps_use_regular_toml_merge() {
 "/tmp/shared.sock" = "deny"
 "/tmp/low.sock" = "allow"
 "/tmp/admin.sock" = "allow"
-"#,
-        ),
-        layer(
-            "req_high",
-            "High",
-            r#"
+"#;
+    let high = r#"
 [experimental_network.domains]
 "example.com" = "allow"
 "high.example.com" = "allow"
@@ -54,16 +46,8 @@ fn network_maps_use_regular_toml_merge() {
 "/tmp/shared.sock" = "allow"
 "/tmp/high.sock" = "allow"
 "/tmp/admin.sock" = "deny"
-"#,
-        ),
-    ])
-    .expect("compose requirements")
-    .expect("requirements present");
-
-    assert_eq!(
-        composed,
-        expected_requirements(
-            r#"
+"#;
+    let expected = r#"
 [permissions.network.domains]
 "example.com" = "allow"
 "high.example.com" = "allow"
@@ -77,9 +61,9 @@ fn network_maps_use_regular_toml_merge() {
 "/tmp/high.sock" = "allow"
 "/tmp/low.sock" = "allow"
 "/tmp/shared.sock" = "allow"
-"#
-        )
-    );
+"#;
+
+    assert_composed(low, high, expected);
 }
 
 #[test]
@@ -559,33 +543,17 @@ allowed_sandbox_modes = ["workspace-write"]
 
 #[test]
 fn rules_are_appended_in_priority_order() {
-    let composed = compose(vec![
-        layer(
-            "req_low",
-            "Low",
-            r#"
+    let low = r#"
 [[rules.prefix_rules]]
 pattern = [{ token = "npm" }]
 decision = "prompt"
-"#,
-        ),
-        layer(
-            "req_high",
-            "High",
-            r#"
+"#;
+    let high = r#"
 [[rules.prefix_rules]]
 pattern = [{ token = "git" }]
 decision = "forbidden"
-"#,
-        ),
-    ])
-    .expect("compose requirements")
-    .expect("requirements present");
-
-    assert_eq!(
-        composed,
-        expected_requirements(
-            r#"
+"#;
+    let expected = r#"
 [[rules.prefix_rules]]
 pattern = [{ token = "git" }]
 decision = "forbidden"
@@ -593,9 +561,9 @@ decision = "forbidden"
 [[rules.prefix_rules]]
 pattern = [{ token = "npm" }]
 decision = "prompt"
-"#
-        )
-    );
+"#;
+
+    assert_composed(low, high, expected);
 }
 
 #[test]
@@ -864,12 +832,8 @@ fn permissions_deny_read_unions_while_profiles_use_regular_toml_merge() {
     } else {
         "/other-secret"
     };
-    let composed = compose(vec![
-        layer(
-            "req_low",
-            "Low",
-            &format!(
-                r#"
+    let low = format!(
+        r#"
 [permissions.filesystem]
 deny_read = [{high_path:?}, {low_path:?}]
 
@@ -877,29 +841,18 @@ deny_read = [{high_path:?}, {low_path:?}]
 description = "Low profile"
 extends = ":workspace"
 "#
-            ),
-        ),
-        layer(
-            "req_high",
-            "High",
-            &format!(
-                r#"
+    );
+    let high = format!(
+        r#"
 [permissions.filesystem]
 deny_read = [{high_path:?}]
 
 [permissions.managed-standard]
 description = "High profile"
 "#
-            ),
-        ),
-    ])
-    .expect("compose requirements")
-    .expect("requirements present");
-
-    assert_eq!(
-        composed,
-        expected_requirements(format!(
-            r#"
+    );
+    let expected = format!(
+        r#"
 [permissions.filesystem]
 deny_read = [{high_path:?}, {low_path:?}]
 
@@ -907,8 +860,9 @@ deny_read = [{high_path:?}, {low_path:?}]
 description = "High profile"
 extends = ":workspace"
 "#
-        ))
     );
+
+    assert_composed(&low, &high, &expected);
 }
 
 #[test]
