@@ -9,6 +9,9 @@ mod layer_io;
 #[cfg(test)]
 #[path = "layer_precedence_tests.rs"]
 mod layer_precedence_tests;
+#[cfg(test)]
+#[path = "layer_selection_tests.rs"]
+mod layer_selection_tests;
 mod local;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -17,6 +20,9 @@ mod macos;
 mod managed_preferences_tests;
 mod managed_requirements;
 mod project_discovery;
+#[cfg(test)]
+#[path = "project_layers_tests.rs"]
+mod project_layers_tests;
 #[cfg(test)]
 #[path = "requirements_tests.rs"]
 mod requirements_tests;

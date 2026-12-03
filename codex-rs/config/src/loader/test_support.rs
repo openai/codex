@@ -3,6 +3,9 @@
 //! Shared fixtures for loading config from real temporary files.
 //! The filesystem implements only the operations these tests use.
 
+use crate::CONFIG_TOML_FILE;
+use crate::config_toml::ConfigToml;
+use crate::config_toml::ProjectConfig;
 use codex_file_system::CopyOptions;
 use codex_file_system::CreateDirectoryOptions;
 use codex_file_system::ExecutorFileSystem;
@@ -17,7 +20,10 @@ use codex_file_system::RemoveOptions;
 use codex_file_system::WalkOptions;
 use codex_file_system::WalkOutcome;
 use codex_file_system::WriteFileOptions;
+use codex_protocol::config_types::TrustLevel;
 use codex_utils_path_uri::PathUri;
+use std::collections::HashMap;
+use std::path::Path;
 
 pub(super) struct TestFileSystem;
 
@@ -133,4 +139,27 @@ impl ExecutorFileSystem for TestFileSystem {
     ) -> ExecutorFileSystemFuture<'a, ()> {
         Box::pin(async move { unimplemented!("test filesystem only supports reads") })
     }
+}
+
+pub(super) async fn write_project_config(
+    codex_home: &Path,
+    project_path: &Path,
+    trust_level: TrustLevel,
+    project_root_markers: Option<Vec<String>>,
+) -> std::io::Result<()> {
+    tokio::fs::write(
+        codex_home.join(CONFIG_TOML_FILE),
+        toml::to_string(&ConfigToml {
+            projects: Some(HashMap::from([(
+                project_path.to_string_lossy().to_string(),
+                ProjectConfig {
+                    trust_level: Some(trust_level),
+                },
+            )])),
+            project_root_markers,
+            ..Default::default()
+        })
+        .expect("serialize config"),
+    )
+    .await
 }
