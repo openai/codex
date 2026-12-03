@@ -449,8 +449,11 @@ Codex home must support compressed rollout files, including shared histories.
 
 `configRequirements/read` reports the effective `allow_local` requirement in
 `requirements.allowLocal`. Clients should use `true` when `requirements` is
-`null` or an older server omits the field. The server does not yet block local
-sessions when the value is `false`.
+`null` or an older server omits the field. When the value is `false`, Core
+refuses to initialize a session on this device, even with a remote executor.
+This blocks `thread/start` and `thread/resume` for unloaded threads. Clients
+can still display saved history with `thread/read` and `includeTurns: true`.
+The startup check does not revoke sessions that are already loaded.
 
 ## Model provider admission
 

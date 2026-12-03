@@ -734,9 +734,14 @@ impl Session {
     }
 
     async fn initialize(args: SessionSpawnArgs) -> CodexResult<(Arc<Self>, SessionIo)> {
-        args.config
-            .config_layer_stack
-            .ensure_config_server_applied()?;
+        let layers = &args.config.config_layer_stack;
+        layers.ensure_config_server_applied()?;
+        // The policy applies to the device hosting Core, regardless of the executor.
+        if !layers.requirements().local_allowed() {
+            return Err(CodexErr::InvalidRequest(
+                "Local sessions are not allowed on this device.".to_string(),
+            ));
+        }
         args.config.validate_windows_mxc_requirement()?;
         let SessionSpawnArgs {
             attached_thread,

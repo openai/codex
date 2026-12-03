@@ -9,6 +9,8 @@ use codex_core::CodexThreadSettingsOverrides;
 use codex_core::config::ConfigBuilder;
 use codex_exec_server::LOCAL_FS;
 use codex_features::Feature;
+use codex_protocol::error::CodexErr;
+use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::AskForApproval;
@@ -23,6 +25,25 @@ use pretty_assertions::assert_eq;
 use std::sync::Arc;
 use std::sync::RwLock;
 use tempfile::TempDir;
+
+#[tokio::test]
+async fn allow_local_false_rejects_session_startup() -> Result<()> {
+    let server = start_mock_server().await;
+    let error = test_codex()
+        .with_cloud_config_bundle(
+            CloudConfigBundleFixture::loader_with_enterprise_requirement("allow_local = false"),
+        )
+        .build_with_auto_env(&server)
+        .await
+        .err()
+        .context("session started despite allow_local = false")?
+        .downcast::<CodexErr>()?;
+    let CodexErrorDetails::InvalidRequest(message) = error.details() else {
+        panic!("expected InvalidRequest, got {error:?}");
+    };
+    assert_eq!(message, "Local sessions are not allowed on this device.");
+    Ok(())
+}
 
 #[tokio::test]
 async fn session_requires_managed_configuration_from_configured_service() -> Result<()> {
