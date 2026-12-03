@@ -11,11 +11,9 @@ use crate::types::Notifications;
 use crate::types::ResumeCwdMode;
 use crate::types::SessionPickerViewMode;
 use crate::types::Tui;
-use crate::types::TuiKeymap;
 use crate::types::TuiNotificationSettings;
 use crate::types::TuiPetAnchor;
 use pretty_assertions::assert_eq;
-use std::collections::BTreeMap;
 use std::collections::HashMap;
 
 #[test]
@@ -168,55 +166,30 @@ pet_anchor = "bottom"
 }
 
 #[test]
-fn tui_config_missing_notifications_field_defaults_to_enabled() {
-    let cfg = r#"
-[tui]
-"#;
+fn empty_tui_table_uses_config_defaults() {
+    let config: ConfigToml = toml::from_str("[tui]").expect("valid config");
+    let tui = config.tui.expect("tui section");
 
-    let parsed =
-        toml::from_str::<ConfigToml>(cfg).expect("TUI config without notifications should succeed");
-    let tui = parsed.tui.expect("config should include tui section");
-
+    // Several settings default to true in TOML even though Tui derives Default.
     assert_eq!(
         tui,
         Tui {
-            default_hosts: Default::default(),
-            default_cloud_environments: Default::default(),
-            notification_settings: TuiNotificationSettings::default(),
+            notification_settings: TuiNotificationSettings {
+                notifications: Notifications::Enabled(true),
+                method: NotificationMethod::Auto,
+                condition: NotificationCondition::Unfocused,
+            },
             animations: true,
-            screen_reader_detection_done: None,
-            effects: Default::default(),
-            rendering: Default::default(),
             show_tooltips: true,
             show_server_version_notice: true,
             auto_recap: true,
-            disable_paste_burst: None,
-            vim_mode_default: false,
             question_esc_back: true,
-            raw_output_mode: false,
             fullscreen_transcript: true,
             collapse_turn_details: true,
-            max_conversation_width: None,
-            sidebar_width_percent: None,
-            mouse_scroll_speed: None,
-            copy_on_select: Default::default(),
-            copy_on_select_clear_selection: false,
-            right_click_paste: Default::default(),
             alternate_screen: AltScreenMode::Auto,
-            status_line: None,
-            status_line_provider: None,
             status_line_use_colors: true,
-            terminal_title: None,
-            theme: None,
-            pet: None,
             pet_anchor: TuiPetAnchor::Composer,
-            session_picker_view: None,
-            agents_overview_grouping: Default::default(),
-            resume_cwd: None,
-            keymap: TuiKeymap::default(),
-            quick_dials: BTreeMap::new(),
-            model_availability_nux: ModelAvailabilityNuxConfig::default(),
-            terminal_resize_reflow_max_rows: None,
+            ..Tui::default()
         }
     );
 }
@@ -248,12 +221,6 @@ fn test_tui_notifications_custom_array() {
 fn test_tui_notification_method() {
     let settings = notification_settings("[tui]\nnotification_method = 'bel'");
     assert_eq!(settings.method, NotificationMethod::Bel);
-}
-
-#[test]
-fn test_tui_notification_condition_defaults_to_unfocused() {
-    let settings = notification_settings("[tui]");
-    assert_eq!(settings.condition, NotificationCondition::Unfocused);
 }
 
 #[test]
