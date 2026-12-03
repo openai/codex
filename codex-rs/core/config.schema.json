@@ -1285,6 +1285,12 @@
             "personality": {
               "type": "boolean"
             },
+            "pets": {
+              "type": "boolean"
+            },
+            "pets_creation": {
+              "type": "boolean"
+            },
             "plugin_discovery_prefetch": {
               "type": "boolean"
             },
@@ -8776,6 +8782,12 @@
           "type": "boolean"
         },
         "personality": {
+          "type": "boolean"
+        },
+        "pets": {
+          "type": "boolean"
+        },
+        "pets_creation": {
           "type": "boolean"
         },
         "plugin_discovery_prefetch": {
