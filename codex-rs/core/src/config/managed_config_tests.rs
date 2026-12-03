@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::config::config_fixture::ConfigFixture;
+use crate::config::config_fixture::load_base_config_in_cwd;
 use codex_config::CONFIG_TOML_FILE;
 use codex_config::ConfigLayerStack;
 use codex_config::ConfigPathContext;
@@ -35,6 +36,28 @@ use std::collections::BTreeMap;
 use tempfile::TempDir;
 use tempfile::tempdir;
 use toml::Value as TomlValue;
+
+fn enterprise_config_builder(
+    codex_home: &TempDir,
+    requirements: impl Into<String>,
+) -> ConfigBuilder {
+    ConfigBuilder::without_managed_config_for_tests()
+        .codex_home(codex_home.path().to_path_buf())
+        .cloud_config_bundle(
+            CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements),
+        )
+}
+
+/// Load the enterprise requirements with `codex_home` as the fallback working directory.
+async fn load_with_enterprise_requirement(
+    codex_home: &TempDir,
+    requirements: impl Into<String>,
+) -> std::io::Result<Config> {
+    enterprise_config_builder(codex_home, requirements)
+        .fallback_cwd(Some(codex_home.path().to_path_buf()))
+        .build()
+        .await
+}
 
 #[tokio::test]
 async fn managed_sqlite_home_preserves_configured_log_dir() -> std::io::Result<()> {
@@ -157,15 +180,7 @@ async fn load_config_uses_auto_review_guardian_policy_config(
         ..Default::default()
     };
 
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides {
-            cwd: Some(codex_home.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config_in_cwd(codex_home.abs(), codex_home.path(), cfg).await?;
 
     assert_eq!(
         (
@@ -222,18 +237,11 @@ max_section_entry_tokens = 1
     ] {
         let sections = sections.replace("sync_", &format!("{target}_"));
         for enabled in [false, true] {
-            let result = Config::load_from_base_config_with_overrides(
-                toml::from_str(&format!(
-                    "[features.guardianv2]\nenabled = false\n{target}_elastic_budgeting = {enabled}\n{sections}"
-                ))
-                .unwrap(),
-                ConfigOverrides {
-                    cwd: Some(home.path().to_path_buf()),
-                    ..Default::default()
-                },
-                home.abs(),
-            )
-            .await;
+            let toml = format!(
+                "[features.guardianv2]\nenabled = false\n{target}_elastic_budgeting = {enabled}\n{sections}"
+            );
+            let cfg = toml::from_str(&toml).unwrap();
+            let result = load_base_config_in_cwd(home.abs(), home.path(), cfg).await;
             assert_eq!(result.is_err(), enabled);
         }
     }
@@ -266,19 +274,13 @@ async fn transcript_audio_elastic_budget_loads_for_both_reviewers() {
     );
     let sections = toml::Value::try_from(&policy.sections).unwrap();
     let home = TempDir::new().unwrap();
-    let config = Config::load_from_base_config_with_overrides(
-        toml::from_str(&format!(
-            "[features.guardianv2]\nsync_elastic_budgeting = true\nasync_elastic_budgeting = true\nsync_elastic_sections = {sections}\nasync_elastic_sections = {sections}"
-        ))
-        .unwrap(),
-        ConfigOverrides {
-            cwd: Some(home.path().to_path_buf()),
-            ..Default::default()
-        },
-        home.abs(),
-    )
-    .await
-    .unwrap();
+    let toml = format!(
+        "[features.guardianv2]\nsync_elastic_budgeting = true\nasync_elastic_budgeting = true\nsync_elastic_sections = {sections}\nasync_elastic_sections = {sections}"
+    );
+    let cfg = toml::from_str(&toml).unwrap();
+    let config = load_base_config_in_cwd(home.abs(), home.path(), cfg)
+        .await
+        .unwrap();
     assert_eq!(
         (
             config.guardian_sync_elastic_budget,
@@ -363,15 +365,7 @@ async fn load_config_ignores_empty_auto_review_guardian_policy_config() -> std::
         ..Default::default()
     };
 
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides {
-            cwd: Some(codex_home.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config_in_cwd(codex_home.abs(), codex_home.path(), cfg).await?;
 
     assert_eq!(
         (
@@ -428,17 +422,12 @@ async fn oversized_managed_developer_instructions_are_rejected_during_config_loa
         /*tokens*/ 10_000,
     ));
 
-    let error = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(format!(
-                "additional_developer_instructions = {instructions:?}"
-            )),
-        )
-        .build()
-        .await
-        .expect_err("oversized managed instructions must fail during config loading");
+    let error = load_with_enterprise_requirement(
+        &codex_home,
+        format!("additional_developer_instructions = {instructions:?}"),
+    )
+    .await
+    .expect_err("oversized managed instructions must fail during config loading");
 
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     let message = error.to_string();
@@ -456,13 +445,7 @@ async fn requirements_disallowing_default_sandbox_falls_back_to_required_default
 -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"allowed_sandbox_modes = ["read-only"]"#,
-            ),
-        )
+    let config = enterprise_config_builder(&codex_home, r#"allowed_sandbox_modes = ["read-only"]"#)
         .build()
         .await?;
     assert_eq!(
@@ -481,16 +464,9 @@ async fn explicit_sandbox_mode_falls_back_when_disallowed_by_requirements() -> s
 "#,
     )?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"allowed_sandbox_modes = ["read-only"]"#,
-            ),
-        )
-        .build()
-        .await?;
+    let config =
+        load_with_enterprise_requirement(&codex_home, r#"allowed_sandbox_modes = ["read-only"]"#)
+            .await?;
     assert_eq!(
         config.permissions.effective_permission_profile(),
         PermissionProfile::read_only()
@@ -508,18 +484,13 @@ sandbox = "unelevated"
 "#,
     )?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"[windows]
+    let config = load_with_enterprise_requirement(
+        &codex_home,
+        r#"[windows]
 allowed_sandbox_implementations = ["elevated"]
 "#,
-            ),
-        )
-        .build()
-        .await?;
+    )
+    .await?;
 
     assert_eq!(
         config.permissions.windows_sandbox_mode,
@@ -545,17 +516,10 @@ sandbox_mode = "danger-full-access"
 "#,
     )?;
 
-    let err = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"allowed_sandbox_modes = ["read-only"]"#,
-            ),
-        )
-        .build()
-        .await
-        .expect_err("requirements-constrained yolo should require sandbox approval");
+    let err =
+        load_with_enterprise_requirement(&codex_home, r#"allowed_sandbox_modes = ["read-only"]"#)
+            .await
+            .expect_err("requirements-constrained yolo should require sandbox approval");
 
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(
@@ -579,17 +543,12 @@ default_permissions = "dev"
 "#,
     )?;
 
-    let err = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"allowed_sandbox_modes = ["read-only"]"#,
-            ),
-        )
-        .build()
-        .await
-        .expect_err("requirements-constrained full-access profile should require sandbox approval");
+    let err =
+        load_with_enterprise_requirement(&codex_home, r#"allowed_sandbox_modes = ["read-only"]"#)
+            .await
+            .expect_err(
+                "requirements-constrained full-access profile should require sandbox approval",
+            );
 
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(
@@ -607,18 +566,12 @@ async fn permission_profile_override_falls_back_when_disallowed_by_requirements(
         codex_home.path().join(CONFIG_TOML_FILE),
         "[features.network_proxy]\nenabled = true\nproxy_url = 'http://127.0.0.1:43128'\n",
     )?;
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
+    let config = enterprise_config_builder(&codex_home, r#"allowed_sandbox_modes = ["read-only"]"#)
         .fallback_cwd(Some(codex_home.path().to_path_buf()))
         .harness_overrides(ConfigOverrides {
             permission_profile: Some(PermissionProfile::Disabled),
             ..Default::default()
         })
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"allowed_sandbox_modes = ["read-only"]"#,
-            ),
-        )
         .build()
         .await?;
 
@@ -655,17 +608,12 @@ async fn active_profile_is_cleared_when_requirements_force_fallback() -> std::io
             ..Default::default()
         },
     ] {
-        let config = ConfigBuilder::without_managed_config_for_tests()
-            .codex_home(codex_home.path().to_path_buf())
-            .fallback_cwd(Some(codex_home.path().to_path_buf()))
-            .harness_overrides(overrides)
-            .cloud_config_bundle(
-                CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                    r#"allowed_sandbox_modes = ["read-only"]"#,
-                ),
-            )
-            .build()
-            .await?;
+        let config =
+            enterprise_config_builder(&codex_home, r#"allowed_sandbox_modes = ["read-only"]"#)
+                .fallback_cwd(Some(codex_home.path().to_path_buf()))
+                .harness_overrides(overrides)
+                .build()
+                .await?;
 
         assert_eq!(
             config.permissions.effective_permission_profile(),
@@ -719,16 +667,9 @@ async fn requirements_web_search_mode_overrides_danger_full_access_default() -> 
 "#,
     )?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"allowed_web_search_modes = ["cached"]"#,
-            ),
-        )
-        .build()
-        .await?;
+    let config =
+        load_with_enterprise_requirement(&codex_home, r#"allowed_web_search_modes = ["cached"]"#)
+            .await?;
 
     assert_eq!(config.web_search_mode.value(), WebSearchMode::Cached);
     assert_eq!(
@@ -759,16 +700,11 @@ trust_level = "untrusted"
         ),
     )?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(workspace.path().to_path_buf()))
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"allowed_approval_policies = ["on-request"]"#,
-            ),
-        )
-        .build()
-        .await?;
+    let config =
+        enterprise_config_builder(&codex_home, r#"allowed_approval_policies = ["on-request"]"#)
+            .fallback_cwd(Some(workspace.path().to_path_buf()))
+            .build()
+            .await?;
 
     assert_eq!(
         config.permissions.approval_policy.value(),
@@ -805,20 +741,17 @@ async fn explicit_untrusted_approval_policy_is_rejected() -> std::io::Result<()>
 async fn feature_requirements_normalize_effective_feature_values() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"
+    let config = enterprise_config_builder(
+        &codex_home,
+        r#"
 [features]
 view_image = true
 shell_tool = false
 use_xaa = true
 "#,
-            ),
-        )
-        .build()
-        .await?;
+    )
+    .build()
+    .await?;
 
     assert!(config.features.enabled(Feature::ViewImage));
     assert!(!config.features.enabled(Feature::ShellTool));
@@ -843,20 +776,17 @@ async fn feature_requirements_can_still_disable_unified_exec() -> std::io::Resul
         "[features]\nuse_xaa = true\n",
     )?;
 
-    let mut config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"
+    let mut config = enterprise_config_builder(
+        &codex_home,
+        r#"
 [features]
 unified_exec = false
 shell_tool = true
 use_xaa = false
 "#,
-            ),
-        )
-        .build()
-        .await?;
+    )
+    .build()
+    .await?;
 
     assert!(!config.features.enabled(Feature::UnifiedExec));
     assert!(config.features.enabled(Feature::ShellTool));
@@ -884,18 +814,15 @@ use_xaa = false
 async fn feature_requirements_auto_review_disables_guardian_approval() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"
+    let config = enterprise_config_builder(
+        &codex_home,
+        r#"
 [features]
 auto_review = false
 "#,
-            ),
-        )
-        .build()
-        .await?;
+    )
+    .build()
+    .await?;
 
     assert!(!config.features.enabled(Feature::GuardianApproval));
 
@@ -906,21 +833,18 @@ auto_review = false
 async fn browser_feature_requirements_are_valid() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"
+    let config = enterprise_config_builder(
+        &codex_home,
+        r#"
 [features]
 in_app_browser = false
 browser_annotation_api = false
 browser_use = false
 browser_use_full_cdp_access = false
 "#,
-            ),
-        )
-        .build()
-        .await?;
+    )
+    .build()
+    .await?;
 
     assert!(!config.features.enabled(Feature::InAppBrowser));
     assert!(!config.features.enabled(Feature::BrowserAnnotationApi));
@@ -934,18 +858,15 @@ browser_use_full_cdp_access = false
 async fn in_app_chat_feature_requirements_are_valid() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"
+    let config = enterprise_config_builder(
+        &codex_home,
+        r#"
 [features]
 in_app_chat = false
 "#,
-            ),
-        )
-        .build()
-        .await?;
+    )
+    .build()
+    .await?;
 
     assert!(!config.features.enabled(Feature::InAppChat));
 
@@ -956,18 +877,15 @@ in_app_chat = false
 async fn in_app_dictation_feature_requirements_are_valid() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"
+    let config = enterprise_config_builder(
+        &codex_home,
+        r#"
 [features]
 in_app_dictation = false
 "#,
-            ),
-        )
-        .build()
-        .await?;
+    )
+    .build()
+    .await?;
 
     assert!(!config.features.enabled(Feature::InAppDictation));
 
@@ -978,18 +896,15 @@ in_app_dictation = false
 async fn in_app_local_automation_feature_requirements_are_valid() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"
+    let config = enterprise_config_builder(
+        &codex_home,
+        r#"
 [features]
 in_app_local_automation = false
 "#,
-            ),
-        )
-        .build()
-        .await?;
+    )
+    .build()
+    .await?;
 
     assert!(!config.features.enabled(Feature::InAppLocalAutomation));
 
@@ -1009,21 +924,16 @@ guardianv3.shadow_enabled = true
 "#,
     )?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"
+    let config = load_with_enterprise_requirement(
+        &codex_home,
+        r#"
 [features]
 view_image = true
 shell_tool = false
 "guardianv3.shadow_enabled" = false
 "#,
-            ),
-        )
-        .build()
-        .await?;
+    )
+    .await?;
 
     assert!(config.features.enabled(Feature::ViewImage));
     assert!(!config.features.enabled(Feature::ShellTool));
@@ -1165,11 +1075,7 @@ async fn approvals_reviewer_defaults_follow_requirements(
 ) -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
     std::fs::write(codex_home.path().join(CONFIG_TOML_FILE), contents)?;
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements),
-        )
+    let config = enterprise_config_builder(&codex_home, requirements)
         .build()
         .await?;
 
@@ -1193,16 +1099,11 @@ async fn root_approvals_reviewer_falls_back_when_disallowed_by_requirements() ->
 "#,
     )?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"allowed_approvals_reviewers = ["guardian_subagent"]"#,
-            ),
-        )
-        .build()
-        .await?;
+    let config = load_with_enterprise_requirement(
+        &codex_home,
+        r#"allowed_approvals_reviewers = ["guardian_subagent"]"#,
+    )
+    .await?;
 
     assert_eq!(config.approvals_reviewer, ApprovalsReviewer::AutoReview);
     assert!(
@@ -1227,21 +1128,18 @@ async fn profile_approvals_reviewer_falls_back_when_disallowed_by_requirements()
 "#,
     )?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .loader_overrides(LoaderOverrides {
-            user_config_path: Some(selected_config.abs()),
-            user_config_profile: Some("default".parse().expect("profile-v2 name")),
-            ..LoaderOverrides::without_managed_config_for_tests()
-        })
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"allowed_approvals_reviewers = ["guardian_subagent"]"#,
-            ),
-        )
-        .build()
-        .await?;
+    let config = enterprise_config_builder(
+        &codex_home,
+        r#"allowed_approvals_reviewers = ["guardian_subagent"]"#,
+    )
+    .fallback_cwd(Some(codex_home.path().to_path_buf()))
+    .loader_overrides(LoaderOverrides {
+        user_config_path: Some(selected_config.abs()),
+        user_config_profile: Some("default".parse().expect("profile-v2 name")),
+        ..LoaderOverrides::without_managed_config_for_tests()
+    })
+    .build()
+    .await?;
 
     assert_eq!(config.approvals_reviewer, ApprovalsReviewer::AutoReview);
     Ok(())
@@ -1257,16 +1155,11 @@ async fn approvals_reviewer_preserves_valid_user_choice_when_allowed_by_requirem
 "#,
     )?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"allowed_approvals_reviewers = ["user", "guardian_subagent"]"#,
-            ),
-        )
-        .build()
-        .await?;
+    let config = load_with_enterprise_requirement(
+        &codex_home,
+        r#"allowed_approvals_reviewers = ["user", "guardian_subagent"]"#,
+    )
+    .await?;
 
     assert_eq!(config.approvals_reviewer, ApprovalsReviewer::AutoReview);
     assert!(
@@ -1345,18 +1238,15 @@ shell_tool = false
 async fn feature_requirements_warn_on_collab_legacy_alias() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"
+    let config = enterprise_config_builder(
+        &codex_home,
+        r#"
 [features]
 collab = true
 "#,
-            ),
-        )
-        .build()
-        .await?;
+    )
+    .build()
+    .await?;
 
     assert!(config.features.enabled(Feature::Collab));
     assert!(
@@ -1375,18 +1265,15 @@ collab = true
 async fn feature_requirements_warn_and_ignore_unknown_feature() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"
+    let config = enterprise_config_builder(
+        &codex_home,
+        r#"
 [features]
 made_up_feature = true
 "#,
-            ),
-        )
-        .build()
-        .await?;
+    )
+    .build()
+    .await?;
 
     assert!(
         config
@@ -1399,20 +1286,6 @@ made_up_feature = true
     );
 
     Ok(())
-}
-
-async fn load_with_enterprise_requirement(
-    codex_home: &TempDir,
-    requirements: impl Into<String>,
-) -> std::io::Result<Config> {
-    ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements),
-        )
-        .build()
-        .await
 }
 
 #[test_case::test_case(true; "enforce_sqlite_journal_mode")]
@@ -2000,13 +1873,7 @@ default_permissions = "{selected}"
 {child}
 "#
         );
-        let err = ConfigBuilder::without_managed_config_for_tests()
-            .codex_home(home.path().to_path_buf())
-            .fallback_cwd(Some(home.path().to_path_buf()))
-            .cloud_config_bundle(
-                CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements),
-            )
-            .build()
+        let err = load_with_enterprise_requirement(&home, requirements)
             .await
             .expect_err("an empty managed profile must not bind to the writable user profile");
         assert!(
@@ -2397,22 +2264,16 @@ async fn load_config_layers_can_ignore_managed_requirements() -> anyhow::Result<
 
 #[tokio::test]
 async fn load_config_rejects_nul_in_required_deny_read_glob() -> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let err = ConfigBuilder::default()
-        .codex_home(tmp.path().to_path_buf())
-        .fallback_cwd(Some(tmp.path().to_path_buf()))
-        .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"
+    let codex_home = tempdir()?;
+    let err = load_with_enterprise_requirement(
+        &codex_home,
+        r#"
 [permissions.filesystem]
 deny_read = ["secrets/**\u0000"]
 "#,
-            ),
-        )
-        .build()
-        .await
-        .expect_err("an unsupported required denial must fail configuration loading");
+    )
+    .await
+    .expect_err("an unsupported required denial must fail configuration loading");
 
     assert!(
         err.to_string().contains("unsupported configuration path"),
