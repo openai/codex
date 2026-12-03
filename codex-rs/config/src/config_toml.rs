@@ -1047,6 +1047,10 @@ where
 mod bedrock_runtime_tests;
 
 #[cfg(test)]
+#[path = "config_toml_tests.rs"]
+mod config_toml_tests;
+
+#[cfg(test)]
 #[path = "tui_config_tests.rs"]
 mod tui_config_tests;
 
