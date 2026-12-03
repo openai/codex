@@ -6,6 +6,7 @@ mod auth;
 mod events;
 mod idle;
 mod requests;
+pub(crate) use requests::list_turns;
 mod thread_title;
 
 use crate::AppServerClient;
@@ -664,7 +665,7 @@ async fn run_worker_with_prepared(
     }
 }
 
-fn request_result(result: Result<Value>) -> crate::RequestResult {
+pub(crate) fn request_result(result: Result<Value>) -> crate::RequestResult {
     result.map_err(|error| protocol::JSONRPCErrorError {
         code: if error
             .downcast_ref::<requests::UnsupportedOperation>()

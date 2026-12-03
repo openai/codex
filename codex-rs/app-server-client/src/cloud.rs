@@ -122,12 +122,18 @@ pub(super) enum IdleReconnect {
     CaughtUp(Arc<str>),
 }
 
+/// The scoped worker retired while a direct history read was outstanding.
+#[derive(Debug, thiserror::Error)]
+#[error("Prepared Cloud resume ended.")]
+pub struct PreparedResumeEnded;
+
 #[derive(Clone)]
 pub struct CloudRequestHandle {
     pub(super) reconnect: tokio::sync::watch::Sender<IdleReconnect>,
     pub(super) attached: Arc<AtomicBool>,
     commands: mpsc::Sender<CloudCommand>,
     native: Option<Arc<codex_cloud_client::Client>>,
+    prepared_turns: Option<(Arc<str>, Arc<codex_cloud_client::Client>)>,
     title_client: Option<Arc<CloudTitleClient>>,
 }
 
@@ -216,6 +222,7 @@ impl CloudClient {
                     reconnect: Default::default(),
                     attached: Default::default(),
                     native: native.map(Arc::new),
+                    prepared_turns: None,
                     title_client: title_client.map(Arc::new),
                 },
                 events: event_receiver,
@@ -467,6 +474,10 @@ impl CloudRequestHandle {
         request_id: RequestId,
         params: codex_app_server_protocol::ThreadResumeParams,
     ) -> Result<(codex_app_server_protocol::ThreadResumeResponse, Self), TypedRequestError> {
+        let prepared_turns = self
+            .native
+            .as_ref()
+            .map(|client| (Arc::from(params.thread_id.as_str()), Arc::clone(client)));
         let (commands, history) = mpsc::channel(/*capacity*/ 1);
         let response = self
             .send(CloudOperation::PrepareThreadResume {
@@ -483,6 +494,7 @@ impl CloudRequestHandle {
                 reconnect: self.reconnect.clone(),
                 attached: self.attached.clone(),
                 native: None,
+                prepared_turns,
                 title_client: None,
             },
         ))
@@ -519,6 +531,19 @@ impl CloudRequestHandle {
     }
 
     pub(crate) async fn request(&self, request: ClientRequest) -> io::Result<RequestResult> {
+        // Prepared turn metadata is stateless. Read it alongside the worker's item
+        // page, which owns partial-history warnings. Retiring the scope cancels the read.
+        if let (Some((id, client)), ClientRequest::ThreadTurnsList { params, .. }) =
+            (&self.prepared_turns, &request)
+            && params.thread_id == id.as_ref()
+        {
+            return tokio::select! {
+                biased;
+                () = self.commands.closed() => Err(io::Error::other(PreparedResumeEnded)),
+                page = Box::pin(crate::cloud_backend::list_turns(client, params.clone())) =>
+                    Ok(crate::cloud_backend::request_result(page)),
+            };
+        }
         // Catalog reads must not occupy the serialized send and attachment lane.
         if let (Some(catalog), ClientRequest::ModelList { params, .. }) = (&self.native, &request) {
             // Keep the catalog HTTP state out of the shared request future.

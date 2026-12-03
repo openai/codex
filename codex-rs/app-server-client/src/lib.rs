@@ -35,6 +35,7 @@ pub use cloud::CloudOperation;
 pub use cloud::CloudRecoveryRelease;
 pub use cloud::CloudRequestHandle;
 pub use cloud::CloudUserMessageReceipt;
+pub use cloud::PreparedResumeEnded;
 pub use cloud_backend::CloudRecoverySignInChanged;
 mod server_request;
 pub use server_request::AppServerReplyHandle;

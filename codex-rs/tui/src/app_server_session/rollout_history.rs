@@ -205,7 +205,7 @@ impl AppServerSession {
                 response.items_backwards_cursor.clone(),
                 Some(&config),
                 Some(local_settings),
-                HistoryHydrationScope::Initial,
+                HistoryHydrationScope::PreparedCloud,
             )
             .await?;
         let mut started = started_thread_from_resume_response(

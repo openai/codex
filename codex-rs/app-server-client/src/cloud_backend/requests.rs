@@ -32,6 +32,39 @@ pub(super) enum Response {
     Archived(String),
 }
 
+pub(crate) async fn list_turns(
+    client: &cloud::Client,
+    params: protocol::ThreadTurnsListParams,
+) -> Result<Value> {
+    if params.items_view != Some(protocol::TurnItemsView::NotLoaded) {
+        bail!("Read cloud turn items separately with thread/items/list.");
+    }
+    let page = client
+        .list_turns(&cloud::ListTurnsRequest {
+            thread_id: params.thread_id,
+            page: cloud::HistoryQuery {
+                cursor: params.cursor,
+                limit: params.limit,
+                order: history_order(
+                    params
+                        .sort_direction
+                        .unwrap_or(protocol::SortDirection::Desc),
+                ),
+                ..Default::default()
+            },
+        })
+        .await?;
+    Ok(serde_json::to_value(protocol::ThreadTurnsListResponse {
+        data: page
+            .data
+            .into_iter()
+            .map(|entry| events::turn(entry.summary))
+            .collect::<Result<_>>()?,
+        next_cursor: page.next_cursor,
+        backwards_cursor: page.backwards_cursor,
+    })?)
+}
+
 impl Requests {
     pub(super) fn thread_name_saved(
         &mut self,
@@ -150,36 +183,7 @@ impl Requests {
                 let settings = self.client.activate(&params.thread_id).await?;
                 return attach_response(settings);
             }
-            Request::ThreadTurnsList { params, .. } => {
-                if params.items_view != Some(protocol::TurnItemsView::NotLoaded) {
-                    bail!("Read cloud turn items separately with thread/items/list.");
-                }
-                let page = self
-                    .client
-                    .list_turns(&cloud::ListTurnsRequest {
-                        thread_id: params.thread_id,
-                        page: cloud::HistoryQuery {
-                            cursor: params.cursor,
-                            limit: params.limit,
-                            order: history_order(
-                                params
-                                    .sort_direction
-                                    .unwrap_or(protocol::SortDirection::Desc),
-                            ),
-                            ..Default::default()
-                        },
-                    })
-                    .await?;
-                serde_json::to_value(protocol::ThreadTurnsListResponse {
-                    data: page
-                        .data
-                        .into_iter()
-                        .map(|entry| events::turn(entry.summary))
-                        .collect::<Result<_>>()?,
-                    next_cursor: page.next_cursor,
-                    backwards_cursor: page.backwards_cursor,
-                })?
-            }
+            Request::ThreadTurnsList { params, .. } => list_turns(&self.client, params).await?,
             Request::ThreadItemsList { params, .. } => {
                 let cursor = match params.cursor {
                     Some(protocol::ThreadItemsListCursor::Opaque(cursor)) => Some(cursor),

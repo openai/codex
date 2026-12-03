@@ -1688,11 +1688,14 @@ async fn cloud_resume_picker_reconciles_admitted_steers() -> Result<()> {
             };
             command.response.send(Ok(reply)).unwrap();
             if let Some(mut scoped_history) = scoped_history {
-                let commit = scoped_history.recv().await.unwrap();
                 if history_fails {
-                    assert!(matches!(commit.operation, CloudOperation::Request(request)
+                    let items = scoped_history.recv().await.unwrap();
+                    assert!(matches!(items.operation, CloudOperation::Request(request)
+                        if matches!(request.as_ref(), ClientRequest::ThreadItemsList { params, .. } if params.thread_id == failed.to_string())));
+                    let turns = scoped_history.recv().await.unwrap();
+                    assert!(matches!(turns.operation, CloudOperation::Request(request)
                         if matches!(request.as_ref(), ClientRequest::ThreadTurnsList { params, .. } if params.thread_id == failed.to_string())));
-                    commit
+                    turns
                         .response
                         .send(Ok(Err(JSONRPCErrorError {
                             code: -32000,
@@ -1704,8 +1707,10 @@ async fn cloud_resume_picker_reconciles_admitted_steers() -> Result<()> {
                         scoped_history.recv().await.is_none(),
                         "failed B must not commit"
                     );
+                    assert!(items.response.is_closed());
                     continue;
                 }
+                let commit = scoped_history.recv().await.unwrap();
                 assert!(matches!(
                     commit.operation,
                     CloudOperation::CommitPreparedResume
