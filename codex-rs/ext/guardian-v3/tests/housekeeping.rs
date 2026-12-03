@@ -117,7 +117,7 @@ enum RoutingCase {
 #[test_case::test_case(RoutingCase::WriteFailure; "write_failure")]
 #[test_case::test_case(RoutingCase::MissingNewDescription; "new_destination_needs_description")]
 #[test_case::test_case(RoutingCase::UnroutedDescription; "ignores_description_updates_for_unrouted_channels")]
-#[test_case::test_case(RoutingCase::DuplicateDescription; "rejects_duplicate_channel_descriptions_before_writing")]
+#[test_case::test_case(RoutingCase::DuplicateDescription; "writes_only_the_last_description_for_each_channel")]
 #[test_case::test_case(RoutingCase::DuplicateDestination; "writes_once_per_distinct_destination_and_continues_routing")]
 #[test_case::test_case(RoutingCase::EmptyRoute; "rejects_an_original_without_a_destination")]
 #[test_case::test_case(RoutingCase::UpsertDeadline; "stalled_channel_creation")]
@@ -268,7 +268,14 @@ async fn routes_captured_originals_and_updates_descriptions(
             r#"{"routes":[["release","_audit"]],"descriptions":[{"channel":"release","description":"Release policy"}]}"#
         }
         RoutingCase::DuplicateDescription => {
-            r#"{"routes":[["release"]],"descriptions":[{"channel":"release","description":"first"},{"channel":"release","description":"second"}]}"#
+            r#"{
+                "routes": [["release", "_audit"]],
+                "descriptions": [
+                    {"channel": "release", "description": "Ready to ship."},
+                    {"channel": "_audit", "description": ""},
+                    {"channel": "release", "description": "Staging approved. Do not publish the release."}
+                ]
+            }"#
         }
         RoutingCase::DuplicateDestination => {
             r#"{"routes":[["release","_audit","release"]],"descriptions":[{"channel":"release","description":"Staging approved. Do not publish the release."},{"channel":"_audit","description":""}]}"#
@@ -397,6 +404,7 @@ async fn routes_captured_originals_and_updates_descriptions(
             | RoutingCase::MessageBatchLimit
             | RoutingCase::WindowPressure
             | RoutingCase::UnroutedDescription
+            | RoutingCase::DuplicateDescription
             | RoutingCase::DuplicateDestination
     ) {
         let error = routed.expect_err("routing should fail");
@@ -407,7 +415,6 @@ async fn routes_captured_originals_and_updates_descriptions(
         } else if matches!(
             case,
             RoutingCase::MissingNewDescription
-                | RoutingCase::DuplicateDescription
                 | RoutingCase::EmptyRoute
                 | RoutingCase::RetryExhausted
         ) {
@@ -425,7 +432,10 @@ async fn routes_captured_originals_and_updates_descriptions(
         return Ok(());
     }
     assert_eq!(routed?, 1);
-    if matches!(case, RoutingCase::DuplicateDestination) {
+    if matches!(
+        case,
+        RoutingCase::DuplicateDestination | RoutingCase::DuplicateDescription
+    ) {
         // One catalog read, two description upserts, and one append per distinct channel.
         assert_eq!(
             host.agent_path_calls.load(Ordering::SeqCst) - calls_before,

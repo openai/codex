@@ -227,11 +227,13 @@ impl Housekeeper {
             let mut descriptions = BTreeMap::new();
             for update in output.descriptions {
                 if destinations.contains(&update.channel) {
-                    let previous = descriptions.insert(update.channel, update.description);
-                    ensure!(
-                        previous.is_none(),
-                        "housekeeper returned duplicate channel descriptions"
-                    );
+                    if descriptions
+                        .insert(update.channel, update.description)
+                        .is_some()
+                    {
+                        self.sampler
+                            .record_output_violation("duplicate_description");
+                    }
                 } else {
                     self.sampler.record_output_violation("unrouted_description");
                 }
