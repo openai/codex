@@ -276,42 +276,21 @@ session_picker_view = "dense"
     assert_eq!(contents, expected);
 }
 
-#[test]
-fn keymap_binding_edit_writes_root_action_binding() {
-    let tmp = tempdir().expect("tmpdir");
-    let codex_home = tmp.path();
-
-    ConfigEditsBuilder::new(codex_home)
-        .with_edits([keymap_binding_edit("composer", "submit", "ctrl-enter")])
+#[test_case::test_case(keymap_binding_edit("composer", "submit", "ctrl-enter"); "single binding")]
+#[test_case::test_case(
+    keymap_bindings_edit("composer", "submit", &["ctrl-enter".to_string()]);
+    "one element list"
+)]
+fn keymap_edit_writes_single_binding_as_string(edit: ConfigEdit) {
+    let home = tempdir().expect("tmpdir");
+    ConfigEditsBuilder::new(home.path())
+        .with_edits([edit])
         .apply_blocking()
         .expect("persist");
 
-    let contents = std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read config");
-    let expected = r#"[tui.keymap.composer]
-submit = "ctrl-enter"
-"#;
-    assert_eq!(contents, expected);
-}
-
-#[test]
-fn keymap_bindings_edit_writes_single_binding_as_string() {
-    let tmp = tempdir().expect("tmpdir");
-    let codex_home = tmp.path();
-
-    ConfigEditsBuilder::new(codex_home)
-        .with_edits([keymap_bindings_edit(
-            "composer",
-            "submit",
-            &["ctrl-enter".to_string()],
-        )])
-        .apply_blocking()
-        .expect("persist");
-
-    let contents = std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read config");
-    let expected = r#"[tui.keymap.composer]
-submit = "ctrl-enter"
-"#;
-    assert_eq!(contents, expected);
+    let contents =
+        std::fs::read_to_string(home.path().join(CONFIG_TOML_FILE)).expect("read config");
+    assert_eq!(contents, "[tui.keymap.composer]\nsubmit = \"ctrl-enter\"\n");
 }
 
 #[test]
@@ -329,27 +308,23 @@ fn keymap_bindings_edit_writes_multiple_bindings_as_array() {
         .expect("persist");
 
     let raw = std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read config");
-    let value: TomlValue = toml::from_str(&raw).expect("parse config");
-
+    let value: toml::Table = toml::from_str(&raw).expect("parse config");
     assert_eq!(
-        value
-            .get("tui")
-            .and_then(|value| value.get("keymap"))
-            .and_then(|value| value.get("composer"))
-            .and_then(|value| value.get("submit"))
-            .and_then(TomlValue::as_array)
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(TomlValue::as_str)
-                    .collect::<Vec<_>>()
-            }),
-        Some(vec!["enter", "ctrl-enter"])
+        value,
+        toml::toml! {
+            [tui.keymap.composer]
+            submit = ["enter", "ctrl-enter"]
+        }
     );
 }
 
-#[test]
-fn keymap_binding_edit_replaces_existing_binding_without_touching_profile() {
+#[test_case::test_case(
+    keymap_binding_edit("composer", "submit", "ctrl-enter"),
+    Some(TomlValue::from("ctrl-enter"));
+    "replace"
+)]
+#[test_case::test_case(keymap_binding_clear_edit("composer", "submit"), None; "clear")]
+fn keymap_edit_preserves_profile_binding(edit: ConfigEdit, expected_root: Option<TomlValue>) {
     let tmp = tempdir().expect("tmpdir");
     let codex_home = tmp.path();
     std::fs::write(
@@ -366,78 +341,25 @@ submit = "shift-enter"
     .expect("seed config");
 
     ConfigEditsBuilder::new(codex_home)
-        .with_edits([keymap_binding_edit("composer", "submit", "ctrl-enter")])
+        .with_edits([edit])
         .apply_blocking()
         .expect("persist");
 
     let raw = std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read config");
     let value: TomlValue = toml::from_str(&raw).expect("parse config");
-
+    let root = value
+        .get("tui")
+        .and_then(|tui| tui.get("keymap"))
+        .and_then(|keymap| keymap.get("composer"))
+        .and_then(|composer| composer.get("submit"));
+    assert_eq!(root, expected_root.as_ref());
+    assert_eq!(value["profile"].as_str(), Some("team"));
     assert_eq!(
-        value
-            .get("tui")
-            .and_then(|value| value.get("keymap"))
-            .and_then(|value| value.get("composer"))
-            .and_then(|value| value.get("submit"))
-            .and_then(TomlValue::as_str),
-        Some("ctrl-enter")
-    );
-    assert_eq!(
-        value
-            .get("profiles")
-            .and_then(|value| value.get("team"))
-            .and_then(|value| value.get("tui"))
-            .and_then(|value| value.get("keymap"))
-            .and_then(|value| value.get("composer"))
-            .and_then(|value| value.get("submit"))
-            .and_then(TomlValue::as_str),
-        Some("shift-enter")
-    );
-}
-
-#[test]
-fn keymap_binding_clear_edit_removes_root_action_binding_without_touching_profile() {
-    let tmp = tempdir().expect("tmpdir");
-    let codex_home = tmp.path();
-    std::fs::write(
-        codex_home.join(CONFIG_TOML_FILE),
-        r#"profile = "team"
-
-[tui.keymap.composer]
-submit = "enter"
-
-[profiles.team.tui.keymap.composer]
-submit = "shift-enter"
-"#,
-    )
-    .expect("seed config");
-
-    ConfigEditsBuilder::new(codex_home)
-        .with_edits([keymap_binding_clear_edit("composer", "submit")])
-        .apply_blocking()
-        .expect("persist");
-
-    let raw = std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read config");
-    let value: TomlValue = toml::from_str(&raw).expect("parse config");
-
-    assert_eq!(
-        value
-            .get("tui")
-            .and_then(|value| value.get("keymap"))
-            .and_then(|value| value.get("composer"))
-            .and_then(|value| value.get("submit")),
-        None
-    );
-    assert_eq!(
-        value
-            .get("profiles")
-            .and_then(|value| value.get("team"))
-            .and_then(|value| value.get("tui"))
-            .and_then(|value| value.get("keymap"))
-            .and_then(|value| value.get("composer"))
-            .and_then(|value| value.get("submit"))
-            .and_then(TomlValue::as_str),
-        Some("shift-enter")
+        value["profiles"].as_table(),
+        Some(&toml::toml! {
+            [team.tui.keymap.composer]
+            submit = "shift-enter"
+        })
     );
 }
 
@@ -766,268 +688,133 @@ model_reasoning_effort = "low"
     assert_eq!(contents, expected);
 }
 
+const EXISTING_NOTICE: &str = "[notice]\nexisting = \"value\"\n";
+
+#[track_caller]
+fn assert_notice_edit(initial: &str, edit: ConfigEdit, appended: &str) {
+    let home = tempdir().expect("tmpdir");
+    let path = home.path().join(CONFIG_TOML_FILE);
+    std::fs::write(&path, initial).expect("seed");
+    apply_blocking(home.path(), &[edit]).expect("persist");
+    let contents = std::fs::read_to_string(path).expect("read config");
+    assert_eq!(contents, format!("{initial}{appended}"));
+}
+
 #[test]
 fn blocking_set_hide_full_access_warning_preserves_table() {
-    let tmp = tempdir().expect("tmpdir");
-    let codex_home = tmp.path();
-    std::fs::write(
-        codex_home.join(CONFIG_TOML_FILE),
+    assert_notice_edit(
         r#"# Global comment
 
 [notice]
 # keep me
 existing = "value"
 "#,
-    )
-    .expect("seed");
-
-    apply_blocking(
-        codex_home,
-        &[ConfigEdit::SetNoticeHideFullAccessWarning(true)],
-    )
-    .expect("persist");
-
-    let contents = std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read config");
-    let expected = r#"# Global comment
-
-[notice]
-# keep me
-existing = "value"
-hide_full_access_warning = true
-"#;
-    assert_eq!(contents, expected);
+        ConfigEdit::SetNoticeHideFullAccessWarning(true),
+        "hide_full_access_warning = true\n",
+    );
 }
 
 #[test]
 fn blocking_set_hide_rate_limit_model_nudge_preserves_table() {
-    let tmp = tempdir().expect("tmpdir");
-    let codex_home = tmp.path();
-    std::fs::write(
-        codex_home.join(CONFIG_TOML_FILE),
-        r#"[notice]
-existing = "value"
-"#,
-    )
-    .expect("seed");
-
-    apply_blocking(
-        codex_home,
-        &[ConfigEdit::SetNoticeHideRateLimitModelNudge(true)],
-    )
-    .expect("persist");
-
-    let contents = std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read config");
-    let expected = r#"[notice]
-existing = "value"
-hide_rate_limit_model_nudge = true
-"#;
-    assert_eq!(contents, expected);
+    assert_notice_edit(
+        EXISTING_NOTICE,
+        ConfigEdit::SetNoticeHideRateLimitModelNudge(true),
+        "hide_rate_limit_model_nudge = true\n",
+    );
 }
 
 #[test]
 fn blocking_set_hide_gpt5_1_migration_prompt_preserves_table() {
-    let tmp = tempdir().expect("tmpdir");
-    let codex_home = tmp.path();
-    std::fs::write(
-        codex_home.join(CONFIG_TOML_FILE),
-        r#"[notice]
-existing = "value"
-"#,
-    )
-    .expect("seed");
-    apply_blocking(
-        codex_home,
-        &[ConfigEdit::SetNoticeHideModelMigrationPrompt(
+    assert_notice_edit(
+        EXISTING_NOTICE,
+        ConfigEdit::SetNoticeHideModelMigrationPrompt(
             "hide_gpt5_1_migration_prompt".to_string(),
             true,
-        )],
-    )
-    .expect("persist");
-
-    let contents = std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read config");
-    let expected = r#"[notice]
-existing = "value"
-hide_gpt5_1_migration_prompt = true
-"#;
-    assert_eq!(contents, expected);
+        ),
+        "hide_gpt5_1_migration_prompt = true\n",
+    );
 }
 
 #[test]
 fn blocking_set_hide_gpt_5_1_codex_max_migration_prompt_preserves_table() {
-    let tmp = tempdir().expect("tmpdir");
-    let codex_home = tmp.path();
-    std::fs::write(
-        codex_home.join(CONFIG_TOML_FILE),
-        r#"[notice]
-existing = "value"
-"#,
-    )
-    .expect("seed");
-    apply_blocking(
-        codex_home,
-        &[ConfigEdit::SetNoticeHideModelMigrationPrompt(
+    assert_notice_edit(
+        EXISTING_NOTICE,
+        ConfigEdit::SetNoticeHideModelMigrationPrompt(
             "hide_gpt-5.1-codex-max_migration_prompt".to_string(),
             true,
-        )],
-    )
-    .expect("persist");
-
-    let contents = std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read config");
-    let expected = r#"[notice]
-existing = "value"
-"hide_gpt-5.1-codex-max_migration_prompt" = true
-"#;
-    assert_eq!(contents, expected);
+        ),
+        r#""hide_gpt-5.1-codex-max_migration_prompt" = true
+"#,
+    );
 }
 
 #[test]
 fn blocking_record_model_migration_seen_preserves_table() {
-    let tmp = tempdir().expect("tmpdir");
-    let codex_home = tmp.path();
-    std::fs::write(
-        codex_home.join(CONFIG_TOML_FILE),
-        r#"[notice]
-existing = "value"
-"#,
-    )
-    .expect("seed");
-    apply_blocking(
-        codex_home,
-        &[ConfigEdit::RecordModelMigrationSeen {
+    assert_notice_edit(
+        EXISTING_NOTICE,
+        ConfigEdit::RecordModelMigrationSeen {
             from: "gpt-5.2".to_string(),
             to: "gpt-5.4".to_string(),
-        }],
-    )
-    .expect("persist");
-
-    let contents = std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read config");
-    let expected = r#"[notice]
-existing = "value"
-
+        },
+        r#"
 [notice.model_migrations]
 "gpt-5.2" = "gpt-5.4"
-"#;
-    assert_eq!(contents, expected);
+"#,
+    );
 }
 
 #[test]
 fn blocking_set_hide_external_config_migration_prompt_home_preserves_table() {
-    let tmp = tempdir().expect("tmpdir");
-    let codex_home = tmp.path();
-    std::fs::write(
-        codex_home.join(CONFIG_TOML_FILE),
-        r#"[notice]
-existing = "value"
-"#,
-    )
-    .expect("seed");
-    apply_blocking(
-        codex_home,
-        &[ConfigEdit::SetNoticeHideExternalConfigMigrationPromptHome(
-            true,
-        )],
-    )
-    .expect("persist");
-
-    let contents = std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read config");
-    let expected = r#"[notice]
-existing = "value"
-
+    assert_notice_edit(
+        EXISTING_NOTICE,
+        ConfigEdit::SetNoticeHideExternalConfigMigrationPromptHome(true),
+        r#"
 [notice.external_config_migration_prompts]
 home = true
-"#;
-    assert_eq!(contents, expected);
+"#,
+    );
 }
 
 #[test]
 fn blocking_set_hide_external_config_migration_prompt_project_preserves_table() {
-    let tmp = tempdir().expect("tmpdir");
-    let codex_home = tmp.path();
-    std::fs::write(
-        codex_home.join(CONFIG_TOML_FILE),
-        r#"[notice]
-existing = "value"
-"#,
-    )
-    .expect("seed");
-    apply_blocking(
-        codex_home,
-        &[
-            ConfigEdit::SetNoticeHideExternalConfigMigrationPromptProject(
-                "/Users/alexsong/code/skills".to_string(),
-                true,
-            ),
-        ],
-    )
-    .expect("persist");
-
-    let contents = std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read config");
-    let expected = r#"[notice]
-existing = "value"
-
+    assert_notice_edit(
+        EXISTING_NOTICE,
+        ConfigEdit::SetNoticeHideExternalConfigMigrationPromptProject(
+            "/Users/alexsong/code/skills".to_string(),
+            true,
+        ),
+        r#"
 [notice.external_config_migration_prompts.projects]
 "/Users/alexsong/code/skills" = true
-"#;
-    assert_eq!(contents, expected);
+"#,
+    );
 }
 
 #[test]
 fn blocking_set_external_config_migration_prompt_home_last_prompted_at_preserves_table() {
-    let tmp = tempdir().expect("tmpdir");
-    let codex_home = tmp.path();
-    std::fs::write(
-        codex_home.join(CONFIG_TOML_FILE),
-        r#"[notice]
-existing = "value"
-"#,
-    )
-    .expect("seed");
-    apply_blocking(
-        codex_home,
-        &[ConfigEdit::SetNoticeExternalConfigMigrationPromptHomeLastPromptedAt(1_760_000_000)],
-    )
-    .expect("persist");
-
-    let contents = std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read config");
-    let expected = r#"[notice]
-existing = "value"
-
+    assert_notice_edit(
+        EXISTING_NOTICE,
+        ConfigEdit::SetNoticeExternalConfigMigrationPromptHomeLastPromptedAt(1_760_000_000),
+        r#"
 [notice.external_config_migration_prompts]
 home_last_prompted_at = 1760000000
-"#;
-    assert_eq!(contents, expected);
+"#,
+    );
 }
 
 #[test]
 fn blocking_set_external_config_migration_prompt_project_last_prompted_at_preserves_table() {
-    let tmp = tempdir().expect("tmpdir");
-    let codex_home = tmp.path();
-    std::fs::write(
-        codex_home.join(CONFIG_TOML_FILE),
-        r#"[notice]
-existing = "value"
-"#,
-    )
-    .expect("seed");
-    apply_blocking(
-        codex_home,
-        &[
-            ConfigEdit::SetNoticeExternalConfigMigrationPromptProjectLastPromptedAt(
-                "/Users/alexsong/code/skills".to_string(),
-                1_760_000_000,
-            ),
-        ],
-    )
-    .expect("persist");
-
-    let contents = std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read config");
-    let expected = r#"[notice]
-existing = "value"
-
+    assert_notice_edit(
+        EXISTING_NOTICE,
+        ConfigEdit::SetNoticeExternalConfigMigrationPromptProjectLastPromptedAt(
+            "/Users/alexsong/code/skills".to_string(),
+            1_760_000_000,
+        ),
+        r#"
 [notice.external_config_migration_prompts.project_last_prompted_at]
 "/Users/alexsong/code/skills" = 1760000000
-"#;
-    assert_eq!(contents, expected);
+"#,
+    );
 }
 
 #[test]
