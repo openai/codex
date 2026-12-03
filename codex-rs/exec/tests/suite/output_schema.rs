@@ -1,10 +1,47 @@
-#![cfg(not(target_os = "windows"))]
 #![allow(clippy::unwrap_used)]
 
+#[cfg(not(target_os = "windows"))]
 use core_test_support::responses;
 use core_test_support::test_codex_exec::test_codex_exec;
+#[cfg(not(target_os = "windows"))]
 use serde_json::Value;
 
+#[test]
+fn exec_review_rejects_output_schema() -> anyhow::Result<()> {
+    let test = test_codex_exec();
+    let result = test
+        .cmd()
+        .args([
+            "review",
+            "--commit",
+            "HEAD",
+            "--output-schema",
+            "missing.json",
+        ])
+        .assert()
+        .failure();
+    let stderr = std::str::from_utf8(&result.get_output().stderr)?;
+    let error = stderr
+        .lines()
+        .find(|line| line.starts_with("Error: "))
+        .expect("expected a CLI error");
+    insta::assert_snapshot!(error, @"Error: --output-schema is not supported with `codex exec review`. Use `codex exec --output-schema` with a review prompt instead.");
+
+    test.cmd()
+        .args([
+            "--output-schema",
+            "missing.json",
+            "review",
+            "--commit",
+            "HEAD",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(error));
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_includes_output_schema_in_request() -> anyhow::Result<()> {
     let test = test_codex_exec();

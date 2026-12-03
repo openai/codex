@@ -81,6 +81,7 @@ pub struct Cli {
     pub ignore_rules: bool,
 
     /// Path to a JSON Schema file describing the model's final response shape.
+    /// Not supported with review.
     #[arg(long = "output-schema", value_name = "FILE", global = true)]
     pub output_schema: Option<PathBuf>,
 

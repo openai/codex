@@ -320,6 +320,11 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
         output_schema: output_schema_path,
         mut config_overrides,
     } = cli;
+    if output_schema_path.is_some() && matches!(command, Some(ExecCommand::Review(_))) {
+        anyhow::bail!(
+            "--output-schema is not supported with `codex exec review`. Use `codex exec --output-schema` with a review prompt instead."
+        );
+    }
     if cyber_access_program.is_some() {
         match command.as_ref() {
             Some(ExecCommand::Review(_)) => {
