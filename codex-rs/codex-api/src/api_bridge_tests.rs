@@ -711,7 +711,7 @@ async fn route_rate_limit_subreason_preserves_the_429_error_and_retry_advice() {
     let map_429 = |code: Option<&str>| {
         let mut headers = HeaderMap::new();
         headers.insert(
-            REQUEST_ID_HEADER,
+            "x-request-id",
             http::HeaderValue::from_static("gateway-request"),
         );
         let mut body = serde_json::json!({"detail": "Rate limit exceeded"});
