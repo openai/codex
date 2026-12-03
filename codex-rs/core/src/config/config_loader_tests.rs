@@ -39,7 +39,6 @@ use codex_protocol::config_types::EnvironmentVariablePattern;
 use codex_protocol::config_types::TrustLevel;
 use codex_protocol::config_types::WebSearchMode;
 use codex_protocol::models::ActivePermissionProfile;
-use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS;
 use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
 use codex_protocol::models::ManagedFileSystemPermissions;
 use codex_protocol::models::PermissionProfile;
@@ -2566,24 +2565,15 @@ default_permissions = ":read-only"
     Ok(())
 }
 
+#[test_case::test_case("default_permissions = ':danger-full-access'"; "danger_full_access")]
+#[test_case::test_case("default_permissions = ':workspace'"; "workspace")]
 #[tokio::test]
-async fn system_allowed_permission_profiles_fall_back_from_disallowed_danger_full_access()
--> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    tokio::fs::write(
-        codex_home.join(CONFIG_TOML_FILE),
-        format!(
-            r#"
-default_permissions = "{BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS}"
-"#
-        ),
-    )
-    .await?;
-    let requirements_path = tmp.path().join("requirements.toml");
-    tokio::fs::write(
-        &requirements_path,
+async fn system_allowed_permission_profiles_fall_back_from_disallowed_default(
+    user_config: &str,
+) -> anyhow::Result<()> {
+    let fixture = ConfigFixture::new()?;
+    fixture.write_user_config(user_config)?;
+    fixture.write_requirements(
         r#"
 default_permissions = "managed-standard"
 
@@ -2593,72 +2583,9 @@ managed-standard = true
 [permissions.managed-standard.filesystem]
 ":workspace_roots" = "read"
 "#,
-    )
-    .await?;
+    )?;
 
-    let cwd = AbsolutePathBuf::from_absolute_path(tmp.path())?;
-    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-    overrides.system_requirements_path = Some(requirements_path);
-    let config = ConfigBuilder::default()
-        .codex_home(codex_home)
-        .fallback_cwd(Some(cwd.to_path_buf()))
-        .loader_overrides(overrides)
-        .build()
-        .await?;
-
-    assert_eq!(
-        config
-            .permissions
-            .active_permission_profile()
-            .map(|profile| profile.id),
-        Some("managed-standard".to_string())
-    );
-    assert!(
-        config.startup_warnings.iter().any(|warning| warning
-            .contains("Configured value for `permission_profile` is disallowed by requirements")),
-        "{:?}",
-        config.startup_warnings
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn system_allowed_permission_profiles_fall_back_from_disallowed_workspace()
--> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    tokio::fs::write(
-        codex_home.join(CONFIG_TOML_FILE),
-        r#"
-default_permissions = ":workspace"
-"#,
-    )
-    .await?;
-    let requirements_path = tmp.path().join("requirements.toml");
-    tokio::fs::write(
-        &requirements_path,
-        r#"
-default_permissions = "managed-standard"
-
-[allowed_permission_profiles]
-managed-standard = true
-
-[permissions.managed-standard.filesystem]
-":workspace_roots" = "read"
-"#,
-    )
-    .await?;
-
-    let cwd = AbsolutePathBuf::from_absolute_path(tmp.path())?;
-    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-    overrides.system_requirements_path = Some(requirements_path);
-    let config = ConfigBuilder::default()
-        .codex_home(codex_home)
-        .fallback_cwd(Some(cwd.to_path_buf()))
-        .loader_overrides(overrides)
-        .build()
-        .await?;
+    let config = fixture.load().await?;
 
     assert_eq!(
         config
@@ -2679,12 +2606,8 @@ managed-standard = true
 #[tokio::test]
 async fn permission_profile_catalog_marks_profiles_disallowed_by_requirements() -> anyhow::Result<()>
 {
-    let tmp = tempdir()?;
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    let requirements_path = tmp.path().join("requirements.toml");
-    tokio::fs::write(
-        &requirements_path,
+    let fixture = ConfigFixture::new()?;
+    fixture.write_requirements(
         r#"
 allowed_sandbox_modes = ["read-only", "workspace-write"]
 default_permissions = "managed-standard"
@@ -2698,25 +2621,16 @@ extends = ":workspace"
 [permissions.managed-disabled]
 extends = ":workspace"
 "#,
-    )
-    .await?;
+    )?;
 
-    let cwd = AbsolutePathBuf::from_absolute_path(tmp.path())?;
-    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-    overrides.system_requirements_path = Some(requirements_path);
-    let config = ConfigBuilder::default()
-        .codex_home(codex_home)
-        .fallback_cwd(Some(cwd.to_path_buf()))
-        .loader_overrides(overrides)
-        .build()
-        .await?;
+    let config = fixture.load().await?;
 
     assert_eq!(
         permission_profile_catalog(
             &config.config_layer_stack,
             &ConfigPathContext::new(
                 PathConvention::native(),
-                Some(PathUri::from_abs_path(&cwd)),
+                Some(PathUri::from_abs_path(&config.cwd)),
                 /*user_home_dir*/ None,
             ),
         )?,
@@ -2754,19 +2668,9 @@ extends = ":workspace"
 #[tokio::test]
 async fn system_requirements_preserve_allowed_configured_permission_default() -> anyhow::Result<()>
 {
-    let tmp = tempdir()?;
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    tokio::fs::write(
-        codex_home.join(CONFIG_TOML_FILE),
-        r#"
-default_permissions = "managed-build"
-"#,
-    )
-    .await?;
-    let requirements_path = tmp.path().join("requirements.toml");
-    tokio::fs::write(
-        &requirements_path,
+    let fixture = ConfigFixture::new()?;
+    fixture.write_user_config("default_permissions = 'managed-build'")?;
+    fixture.write_requirements(
         r#"
 default_permissions = "managed-standard"
 
@@ -2780,18 +2684,9 @@ extends = ":read-only"
 [permissions.managed-build]
 extends = ":workspace"
 "#,
-    )
-    .await?;
+    )?;
 
-    let cwd = AbsolutePathBuf::from_absolute_path(tmp.path())?;
-    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-    overrides.system_requirements_path = Some(requirements_path);
-    let config = ConfigBuilder::default()
-        .codex_home(codex_home)
-        .fallback_cwd(Some(cwd.to_path_buf()))
-        .loader_overrides(overrides)
-        .build()
-        .await?;
+    let config = fixture.load().await?;
 
     assert_eq!(
         config
@@ -2806,12 +2701,8 @@ extends = ":workspace"
 #[tokio::test]
 async fn system_requirements_warn_for_disallowed_explicit_permission_override() -> anyhow::Result<()>
 {
-    let tmp = tempdir()?;
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    let requirements_path = tmp.path().join("requirements.toml");
-    tokio::fs::write(
-        &requirements_path,
+    let fixture = ConfigFixture::new()?;
+    fixture.write_requirements(
         r#"
 default_permissions = "managed-standard"
 
@@ -2821,20 +2712,14 @@ managed-standard = true
 [permissions.managed-standard]
 extends = ":workspace"
 "#,
-    )
-    .await?;
+    )?;
 
-    let cwd = AbsolutePathBuf::from_absolute_path(tmp.path())?;
-    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-    overrides.system_requirements_path = Some(requirements_path);
-    let config = ConfigBuilder::default()
-        .codex_home(codex_home)
-        .fallback_cwd(Some(cwd.to_path_buf()))
+    let config = fixture
+        .builder()
         .harness_overrides(ConfigOverrides {
             default_permissions: Some("managed-build".to_string()),
             ..ConfigOverrides::default()
         })
-        .loader_overrides(overrides)
         .build()
         .await?;
 

@@ -5,6 +5,7 @@
 
 use super::Config;
 use super::ConfigBuilder;
+use codex_config::CONFIG_TOML_FILE;
 use codex_config::LoaderOverrides;
 use std::fs;
 use std::io;
@@ -30,6 +31,10 @@ impl ConfigFixture {
         })
     }
 
+    pub(super) fn write_user_config(&self, contents: &str) -> io::Result<()> {
+        fs::write(self.codex_home.join(CONFIG_TOML_FILE), contents)
+    }
+
     pub(super) fn write_requirements(&self, contents: &str) -> io::Result<()> {
         fs::write(&self.requirements_path, contents)
     }
@@ -38,7 +43,7 @@ impl ConfigFixture {
         self.builder().build().await
     }
 
-    fn builder(&self) -> ConfigBuilder {
+    pub(super) fn builder(&self) -> ConfigBuilder {
         let cwd = self.cwd.path();
         ConfigBuilder::default()
             .codex_home(self.codex_home.clone())
