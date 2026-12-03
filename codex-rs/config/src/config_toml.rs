@@ -1046,6 +1046,10 @@ where
 #[path = "bedrock_runtime_tests.rs"]
 mod bedrock_runtime_tests;
 
+#[cfg(test)]
+#[path = "tui_config_tests.rs"]
+mod tui_config_tests;
+
 pub fn validate_oss_provider(provider: &str) -> std::io::Result<()> {
     match provider {
         LMSTUDIO_OSS_PROVIDER_ID | OLLAMA_OSS_PROVIDER_ID => Ok(()),

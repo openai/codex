@@ -4,4 +4,8 @@ codex_rust_crate(
     name = "config",
     compile_data = ["defaults.toml"],
     crate_name = "codex_config",
+    unit_test_srcs = glob([
+        "src/**/*_tests.rs",
+        "src/**/tests.rs",
+    ]),
 )
