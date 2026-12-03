@@ -16,6 +16,10 @@ use std::time::Duration;
 #[cfg(unix)]
 mod startup_replay;
 
+#[cfg(all(test, unix))]
+#[path = "terminal_probe/exit_report_tests.rs"]
+mod exit_report_tests;
+
 #[cfg(any(windows, test))]
 #[path = "terminal_probe/windows_replay.rs"]
 mod windows_replay;
@@ -46,6 +50,14 @@ fn alternate_scroll_report(input: &[u8]) -> Option<bool> {
         b"\x1b[?1007;0$y" | b"\x1b[?1007;2$y" | b"\x1b[?1007;4$y" => Some(false),
         _ => None,
     }
+}
+
+#[cfg(unix)]
+fn find_device_status(buffer: &[u8]) -> Option<()> {
+    buffer
+        .windows(4)
+        .any(|bytes| matches!(bytes, b"\x1b[0n" | b"\x1b[3n"))
+        .then_some(())
 }
 
 #[cfg(unix)]
@@ -297,21 +309,28 @@ mod imp {
         read_until(&mut tty, timeout, |buffer| parse_cursor_position(buffer))
     }
 
-    /// A DA1 reply follows reports the terminal generated before we disabled reporting.
-    pub(crate) fn wait_for_exit_reports() -> io::Result<()> {
-        if !da1_supported() {
+    /// Wait for a reply ordered after the reports generated before we disabled input modes.
+    pub(crate) fn wait_for_exit_reports(mouse_was_active: bool) -> io::Result<()> {
+        let use_da1 = da1_supported();
+        if !use_da1 && !mouse_was_active {
             return Ok(());
         }
         let mut tty = Tty::open()?;
-        tty.write_all(b"\x1b[c")?;
+        // Mouse reports can still be in flight when startup missed its DA1 deadline.
+        // Use DSR 5 so a delayed startup DA1 cannot acknowledge the exit instead.
+        tty.write_all(if use_da1 { b"\x1b[c" } else { b"\x1b[5n" })?;
         read_until(&mut tty, Duration::from_secs(/*secs*/ 2), |buffer| {
-            let reply = find_primary_device_attributes(buffer);
+            let reply = if use_da1 {
+                find_primary_device_attributes(buffer)
+            } else {
+                super::find_device_status(buffer)
+            };
             // Keep a possible split reply and discard older input so bursts cannot fill the probe.
             let keep = b"\x1b[?".len() + MAX_TERMINAL_CSI_BYTES;
             buffer.drain(..buffer.len().saturating_sub(keep));
             reply
         })?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "no DA1 reply"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "no terminal exit reply"))
     }
 
     /// Runs the optional terminal queries needed during TUI startup under one shared deadline.

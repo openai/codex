@@ -226,7 +226,7 @@ impl EventBroker {
             .then_some(Self::SUSPEND_TIMEOUT_MESSAGE)
     }
 
-    pub(super) fn wait_for_exit_reports(&self) -> std::io::Result<()> {
+    pub(super) fn wait_for_exit_reports(&self, mouse_was_active: bool) -> std::io::Result<()> {
         let palette = self
             .state
             .lock()
@@ -236,7 +236,7 @@ impl EventBroker {
         match palette {
             // Reuse the numbered marker after an earlier handoff timed out.
             Some(mut palette) => palette.handoff(std::time::Duration::from_secs(/*secs*/ 2)),
-            None => crate::terminal_probe::wait_for_exit_reports(),
+            None => crate::terminal_probe::wait_for_exit_reports(mouse_was_active),
         }
     }
 

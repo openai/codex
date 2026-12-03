@@ -319,21 +319,41 @@ fn default_owned_screen_entry_paints_before_sync_ends_and_exit_clears_inline_dra
         (1, (u16::try_from(composer_row)?, 2), false),
         "first owned-screen frame must contain one composer with its visible cursor"
     );
-    let exit_start = terminal.output.len();
     terminal.write_input(b"\x1b[99;5u")?;
+    check_exit_reports(&mut terminal, b"\x1b[c", b"\x1b[?1;2c")
+}
+
+#[test]
+fn quit_drains_mouse_reports_when_startup_da1_is_late() -> Result<()> {
+    let repo_root = codex_utils_cargo_bin::repo_root()?;
+    let codex_home = tempfile::tempdir()?;
+    write_test_config(codex_home.path(), &repo_root)?;
+    let mut terminal = PtyCodex::start(&repo_root, codex_home, &[])?;
+    // Withhold the startup DA1 until the TUI has entered the alternate screen.
+    terminal.keyboard_answered = true;
+    terminal.wait_for_screen("GPT-5.6-Terra")?;
+    terminal.write_input(b"\x1b[?1;2c/quit")?;
+    terminal.wait_for_screen("exit Codex")?;
+    terminal.write_input(b"\r")?;
+    check_exit_reports(&mut terminal, b"\x1b[5n", b"\x1b[0n")
+}
+
+fn check_exit_reports(terminal: &mut PtyCodex, query: &[u8], reply: &[u8]) -> Result<()> {
+    let exit_start = terminal.output.len();
     let deadline = Instant::now() + STARTUP_TIMEOUT;
-    while !contains_bytes(&terminal.output[exit_start..], b"\x1b[c") {
+    while !contains_bytes(&terminal.output[exit_start..], query) {
         terminal.ensure_running()?;
-        ensure!(Instant::now() < deadline, "missing exit DA1 query");
+        ensure!(Instant::now() < deadline, "missing exit query {query:?}");
         terminal.read_output(Duration::from_millis(/*millis*/ 50))?;
     }
     assert_eq!(
         terminal.parser.screen().mouse_protocol_mode(),
         vt100::MouseProtocolMode::None
     );
-    // The DA1 reply straddles the first 1 KiB of in-flight mouse reports.
+    // Make either reply straddle the first 1 KiB of in-flight input.
     let mut reports = b"\x1b[<51;23;56M".repeat(85);
-    reports.extend_from_slice(b"\x1b[?1;2c");
+    reports.push(b'x');
+    reports.extend_from_slice(reply);
     terminal.write_input(&reports)?;
     loop {
         terminal.read_output(Duration::from_millis(/*millis*/ 50))?;

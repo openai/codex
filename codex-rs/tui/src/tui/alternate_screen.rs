@@ -81,7 +81,7 @@ impl AlternateScreen {
         writer: &mut impl Write,
         shape: super::PointerShape,
     ) -> Result<()> {
-        if self.mouse_active.load(Ordering::Relaxed) {
+        if self.is_mouse_active() {
             self.link_pointer.update(writer, shape)
         } else {
             self.link_pointer.restore(
@@ -94,6 +94,10 @@ impl AlternateScreen {
 
     pub(super) fn is_active(&self) -> bool {
         self.active.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn is_mouse_active(&self) -> bool {
+        self.mouse_active.load(Ordering::Relaxed)
     }
 
     pub(super) fn enter(&self, writer: &mut impl Write, capture_mouse: bool) -> Result<()> {
@@ -165,7 +169,7 @@ impl AlternateScreen {
             terminal_capabilities::PointerReset::detect()
                 .unwrap_or(terminal_capabilities::PointerReset::Text),
         );
-        if self.mouse_active.load(Ordering::Relaxed) {
+        if self.is_mouse_active() {
             let result = execute!(writer, DisableMouseCapture);
             #[cfg(windows)]
             let result = {
