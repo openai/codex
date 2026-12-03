@@ -2,6 +2,7 @@ use crate::config::ConfigBuilder;
 use crate::config::ConfigOverrides;
 use crate::config::ConstraintError;
 use crate::config::PermissionProfileCatalogEntry;
+use crate::config::config_fixture::ConfigFixture;
 use crate::config::permission_profile_catalog;
 use codex_config::CONFIG_TOML_FILE;
 use codex_config::CloudConfigBundleLoadError;
@@ -2414,21 +2415,17 @@ default_permissions = "{selected}"
 async fn system_allowed_permission_profiles_select_managed_default_without_local_default()
 -> anyhow::Result<()> {
     for trust_level in [Some(TrustLevel::Trusted), Some(TrustLevel::Untrusted), None] {
-        let tmp = tempdir()?;
-        let codex_home = tmp.path().join("home");
-        tokio::fs::create_dir_all(&codex_home).await?;
+        let fixture = ConfigFixture::new()?;
         if let Some(trust_level) = trust_level {
             make_config_for_test(
-                &codex_home,
-                tmp.path(),
+                &fixture.codex_home,
+                fixture.cwd.path(),
                 trust_level,
                 /*project_root_markers*/ None,
             )
             .await?;
         }
-        let requirements_path = tmp.path().join("requirements.toml");
-        tokio::fs::write(
-            &requirements_path,
+        fixture.write_requirements(
             r#"
 default_permissions = "managed-standard"
 
@@ -2442,18 +2439,9 @@ managed-standard = true
 [permissions.managed-build]
 extends = ":workspace"
 "#,
-        )
-        .await?;
+        )?;
 
-        let cwd = AbsolutePathBuf::from_absolute_path(tmp.path())?;
-        let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-        overrides.system_requirements_path = Some(requirements_path);
-        let config = ConfigBuilder::default()
-            .codex_home(codex_home)
-            .fallback_cwd(Some(cwd.to_path_buf()))
-            .loader_overrides(overrides)
-            .build()
-            .await?;
+        let config = fixture.load().await?;
 
         assert_eq!(
             config
@@ -2475,12 +2463,8 @@ extends = ":workspace"
 
 #[tokio::test]
 async fn system_allowed_permission_profiles_require_managed_default() -> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    let requirements_path = tmp.path().join("requirements.toml");
-    tokio::fs::write(
-        &requirements_path,
+    let fixture = ConfigFixture::new()?;
+    fixture.write_requirements(
         r#"
 [permissions.managed-standard]
 extends = ":read-only"
@@ -2488,16 +2472,10 @@ extends = ":read-only"
 [allowed_permission_profiles]
 managed-standard = true
 "#,
-    )
-    .await?;
+    )?;
 
-    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-    overrides.system_requirements_path = Some(requirements_path);
-    let err = ConfigBuilder::default()
-        .codex_home(codex_home)
-        .fallback_cwd(Some(tmp.path().to_path_buf()))
-        .loader_overrides(overrides)
-        .build()
+    let err = fixture
+        .load()
         .await
         .expect_err("allowed_permission_profiles without default_permissions should fail");
 
@@ -2513,28 +2491,16 @@ managed-standard = true
 #[tokio::test]
 async fn system_allowed_permission_profiles_standard_pair_defaults_to_workspace()
 -> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    let requirements_path = tmp.path().join("requirements.toml");
-    tokio::fs::write(
-        &requirements_path,
+    let fixture = ConfigFixture::new()?;
+    fixture.write_requirements(
         r#"
 [allowed_permission_profiles]
 ":read-only" = true
 ":workspace" = true
 "#,
-    )
-    .await?;
+    )?;
 
-    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-    overrides.system_requirements_path = Some(requirements_path);
-    let config = ConfigBuilder::default()
-        .codex_home(codex_home)
-        .fallback_cwd(Some(tmp.path().to_path_buf()))
-        .loader_overrides(overrides)
-        .build()
-        .await?;
+    let config = fixture.load().await?;
 
     assert_eq!(
         config
@@ -2548,12 +2514,8 @@ async fn system_allowed_permission_profiles_standard_pair_defaults_to_workspace(
 
 #[tokio::test]
 async fn system_managed_default_must_be_allowed() -> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    let requirements_path = tmp.path().join("requirements.toml");
-    tokio::fs::write(
-        &requirements_path,
+    let fixture = ConfigFixture::new()?;
+    fixture.write_requirements(
         r#"
 default_permissions = "managed-build"
 
@@ -2566,16 +2528,10 @@ extends = ":read-only"
 [permissions.managed-build]
 extends = ":workspace"
 "#,
-    )
-    .await?;
+    )?;
 
-    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-    overrides.system_requirements_path = Some(requirements_path);
-    let err = ConfigBuilder::default()
-        .codex_home(codex_home)
-        .fallback_cwd(Some(tmp.path().to_path_buf()))
-        .loader_overrides(overrides)
-        .build()
+    let err = fixture
+        .load()
         .await
         .expect_err("managed default outside allowed_permission_profiles should fail");
 
@@ -2590,25 +2546,15 @@ extends = ":workspace"
 
 #[tokio::test]
 async fn system_managed_default_requires_allowed_permission_profiles() -> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    let requirements_path = tmp.path().join("requirements.toml");
-    tokio::fs::write(
-        &requirements_path,
+    let fixture = ConfigFixture::new()?;
+    fixture.write_requirements(
         r#"
 default_permissions = ":read-only"
 "#,
-    )
-    .await?;
+    )?;
 
-    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-    overrides.system_requirements_path = Some(requirements_path);
-    let err = ConfigBuilder::default()
-        .codex_home(codex_home)
-        .fallback_cwd(Some(tmp.path().to_path_buf()))
-        .loader_overrides(overrides)
-        .build()
+    let err = fixture
+        .load()
         .await
         .expect_err("managed default without allowed_permission_profiles should fail");
 
