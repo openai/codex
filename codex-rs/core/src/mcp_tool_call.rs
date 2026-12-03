@@ -27,6 +27,7 @@ use crate::tools::lifecycle::process_mcp_tool_result;
 use crate::tools::sandboxing::ApprovalAction;
 use crate::tools::sandboxing::ToolError;
 use crate::turn_metadata::ExecutionMetadata;
+use crate::turn_milestones::DirectToolStartCandidate;
 use codex_analytics::AppInvocation;
 use codex_analytics::ElicitationType;
 use codex_analytics::InvocationType;
@@ -323,6 +324,7 @@ pub(crate) async fn handle_mcp_tool_call(
                 return handle_approved_mcp_tool_call(
                     &sess,
                     step_context.as_ref(),
+                    cancellation_token,
                     call_id,
                     originating_call.as_ref(),
                     invocation,
@@ -417,6 +419,7 @@ pub(crate) async fn handle_mcp_tool_call(
     handle_approved_mcp_tool_call(
         &sess,
         step_context.as_ref(),
+        cancellation_token,
         call_id,
         originating_call.as_ref(),
         invocation,
@@ -468,9 +471,7 @@ impl McpToolCallItemMetadata {
             mcp_app_ui: metadata.and_then(|metadata| metadata.mcp_app_ui.clone()),
             app_name: trusted_mcp_app_metadata.and_then(|metadata| metadata.connector_name.clone()),
             action_name: trusted_mcp_app_metadata
-                .and_then(|metadata| metadata.codex_apps_meta.as_ref())
-                .and_then(|meta| meta.get(MCP_TOOL_RESOURCE_URI_META_KEY))
-                .and_then(serde_json::Value::as_str)
+                .and_then(McpToolApprovalMetadata::apps_resource_uri)
                 .and_then(|resource_uri| resource_uri.trim_matches('/').rsplit('/').next())
                 .filter(|action_name| !action_name.is_empty())
                 .map(str::to_string),
@@ -489,6 +490,7 @@ impl McpToolCallItemMetadata {
 async fn handle_approved_mcp_tool_call(
     sess: &Arc<Session>,
     step_context: &StepContext,
+    cancellation_token: &CancellationToken,
     call_id: &ToolCallId,
     originating_call: Option<&ToolCallOrigin>,
     invocation: McpInvocation,
@@ -511,10 +513,18 @@ async fn handle_approved_mcp_tool_call(
     let mut tool_input = arguments_value
         .clone()
         .unwrap_or_else(|| JsonValue::Object(serde_json::Map::new()));
+    let is_host_owned_apps = prepared_call.is_host_owned_apps();
     let mut elicitation_type = None;
     let mut request_error_code = None;
     let mut request_rpc_error_code = None;
     let mut admission_error = None;
+    let is_direct_apps_call = is_host_owned_apps
+        && matches!(
+            source,
+            crate::tools::context::ToolCallSource::Direct
+                | crate::tools::context::ToolCallSource::DirectPlaintextMessage
+        );
+    let timing = &turn_context.turn_timing_state;
     let admit = || {
         // The actor or review requirements may have changed during argument preparation.
         approval_application.validate_grant(sess, turn_context)?;
@@ -526,6 +536,20 @@ async fn handle_approved_mcp_tool_call(
                 "aborted before MCP handoff: {reason}"
             )))
             .into());
+        }
+        if is_direct_apps_call
+            && timing.has_pending_direct_apps_tool_start()
+            && let Some(resource_uri) = metadata.apps_resource_uri()
+        {
+            timing.observe_direct_apps_tool_start(
+                DirectToolStartCandidate {
+                    thread_id: sess.thread_id,
+                    turn_id: &turn_context.sub_id,
+                    call_id: call_id.as_str(),
+                    resource_uri,
+                },
+                cancellation_token,
+            );
         }
         Ok(())
     };
@@ -624,7 +648,7 @@ async fn handle_approved_mcp_tool_call(
                         &server,
                         call_id,
                         Some(metadata),
-                        prepared_call.is_host_owned_apps(),
+                        is_host_owned_apps,
                     );
                     if let Some(recipient) = sess
                         .services
@@ -1402,6 +1426,15 @@ pub(crate) struct McpToolApprovalMetadata {
     mcp_app_ui: Option<McpAppUi>,
     codex_apps_meta: Option<serde_json::Map<String, serde_json::Value>>,
     openai_file_input_optional_fields: Option<HashMap<String, Vec<String>>>,
+}
+
+impl McpToolApprovalMetadata {
+    fn apps_resource_uri(&self) -> Option<&str> {
+        self.codex_apps_meta
+            .as_ref()?
+            .get(MCP_TOOL_RESOURCE_URI_META_KEY)?
+            .as_str()
+    }
 }
 
 pub(crate) struct McpToolApprovalContext {

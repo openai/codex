@@ -102,7 +102,6 @@ fn stale_and_cancelled_candidates_leave_the_second_source_available() {
     let tool = || MilestoneSourceId::DirectToolStart {
         call_id: "call".to_owned(),
         resource_uri: "app://send".to_owned(),
-        response_attempt_id: Some(3),
     };
     let first = capture
         .capture(watch, || at(20), TurnProfileState::path_at, tool)

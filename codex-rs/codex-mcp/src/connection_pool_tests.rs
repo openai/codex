@@ -371,6 +371,7 @@ async fn releasing_lease_cancels_pending_call_before_release() {
         /*arguments*/ None,
         |_| Ok(None),
         /*timeout*/ None,
+        || Ok(()),
     );
     tokio::pin!(call);
     let request = tokio::select! {
@@ -395,6 +396,7 @@ async fn releasing_lease_cancels_pending_call_before_release() {
             /*arguments*/ None,
             |_| Ok(None),
             /*timeout*/ None,
+            || Ok(()),
         ),
         async {
             let request = peer.next("tools/call").await;
@@ -593,6 +595,7 @@ async fn shared_startup_survives_first_chat_cancellation_and_rejects_released_bi
             /*arguments*/ None,
             |_| Ok(None),
             /*timeout*/ None,
+            || Ok(()),
         )
         .await
         .unwrap();
@@ -700,6 +703,7 @@ async fn callback_during_startup_releases_waiting_chats_without_sharing_authorit
             /*arguments*/ None,
             |_| Ok(None),
             /*timeout*/ None,
+            || Ok(()),
         )
         .await
         .unwrap();
@@ -725,6 +729,7 @@ async fn callback_during_startup_releases_waiting_chats_without_sharing_authorit
             /*arguments*/ None,
             |_| Ok(None),
             /*timeout*/ None,
+            || Ok(()),
         )
         .await
         .unwrap();
@@ -848,6 +853,7 @@ async fn new_chat_relists_tools_without_invalidating_or_waiting_for_existing_cal
             /*arguments*/ None,
             |_| Ok(None),
             /*timeout*/ None,
+            || Ok(()),
         )
         .await
         .unwrap();

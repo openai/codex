@@ -1144,12 +1144,13 @@ impl RmcpClient {
     where
         F: Fn(&rmcp::model::ServerCapabilities) -> Result<Option<Value>> + Send + Sync,
     {
-        self.call_tool_inner(
+        self.call_tool_with_admission(
             name,
             arguments,
             meta_for_session,
             timeout,
             /*send_elicitation*/ None,
+            || Ok(()),
         )
         .await
     }
@@ -1167,23 +1168,26 @@ impl RmcpClient {
     where
         F: Fn(&rmcp::model::ServerCapabilities) -> Result<Option<Value>> + Send + Sync,
     {
-        self.call_tool_inner(
+        self.call_tool_with_admission(
             name,
             arguments,
             meta_for_session,
             timeout,
             Some(send_elicitation),
+            || Ok(()),
         )
         .await
     }
 
-    async fn call_tool_inner<F>(
+    /// Checks admission before handing each validated request to the negotiated peer.
+    pub async fn call_tool_with_admission<F>(
         &self,
         name: String,
         arguments: Option<Value>,
         meta_for_session: F,
         timeout: Option<Duration>,
         send_elicitation: Option<Arc<SendElicitation>>,
+        admit: impl Fn() -> Result<()> + Send + Sync,
     ) -> Result<CallToolResult>
     where
         F: Fn(&rmcp::model::ServerCapabilities) -> Result<Option<Value>> + Send + Sync,
@@ -1222,6 +1226,7 @@ impl RmcpClient {
         rmcp_params.arguments = arguments;
         let requested_modern = self.protocol_mode != McpProtocolMode::Legacy;
         let meta_for_session = &meta_for_session;
+        let admit = &admit;
         let pause_state = if send_elicitation.is_some() {
             ElicitationPauseState::new()
         } else {
@@ -1264,6 +1269,15 @@ impl RmcpClient {
                             && service.peer().peer_info().is_some_and(|info| {
                                 info.protocol_version == ProtocolVersion::V_2026_07_28
                             });
+                        if !modern_session && send_elicitation.is_some() {
+                            return Err(ServiceError::McpError(rmcp::ErrorData::invalid_request(
+                                "request-scoped MCP inputs require protocol 2026-07-28",
+                                /*data*/ None,
+                            )));
+                        }
+                        if let Err(error) = admit() {
+                            return Ok(Err(error));
+                        }
                         if modern_session {
                             rmcp_params.meta = meta;
                             let input_service = send_elicitation
@@ -1275,12 +1289,6 @@ impl RmcpClient {
                             )
                             .await
                             .map(Ok);
-                        }
-                        if send_elicitation.is_some() {
-                            return Err(ServiceError::McpError(rmcp::ErrorData::invalid_request(
-                                "request-scoped MCP inputs require protocol 2026-07-28",
-                                /*data*/ None,
-                            )));
                         }
                         let mut options = rmcp::service::PeerRequestOptions::no_options();
                         options.meta = meta;

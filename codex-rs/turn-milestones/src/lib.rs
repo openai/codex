@@ -54,8 +54,6 @@ pub enum MilestoneSourceId {
     DirectToolStart {
         call_id: String,
         resource_uri: String,
-        /// Local stream identity for correlation when the provider response ID arrives later.
-        response_attempt_id: Option<u64>,
     },
 }
 

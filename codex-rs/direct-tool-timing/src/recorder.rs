@@ -118,7 +118,7 @@ pub struct ToolBlockingTimingGuard {
 }
 
 impl DirectToolInvocation {
-    fn record_until(&mut self, now: Instant) {
+    fn path_at(&self, path: CriticalPath, now: Instant) -> CriticalPath {
         // A human answer can block an automated review. Attribute that overlap once,
         // to the human wait; all remaining invocation time is elapsed tool work.
         let kind = if self.active_user_waits > 0 {
@@ -128,17 +128,19 @@ impl DirectToolInvocation {
         } else {
             WorkKind::Tools
         };
-        self.path = self.path.take().map(|path| {
-            if matches!(kind, WorkKind::AutoReview) {
-                path.auto_review(
-                    self.segment_started_at,
-                    now,
-                    self.active_auto_reviews.clone(),
-                )
-            } else {
-                path.work(self.segment_started_at, now, kind)
-            }
-        });
+        if matches!(kind, WorkKind::AutoReview) {
+            path.auto_review(
+                self.segment_started_at,
+                now,
+                self.active_auto_reviews.clone(),
+            )
+        } else {
+            path.work(self.segment_started_at, now, kind)
+        }
+    }
+
+    fn record_until(&mut self, now: Instant) {
+        self.path = self.path.take().map(|path| self.path_at(path, now));
         self.segment_started_at = now;
     }
 
@@ -286,6 +288,22 @@ impl State {
 }
 
 impl ToolTimingGuard {
+    /// Projects this invocation's current phase through the cutoff without finishing it.
+    /// A cutoff before the current phase cannot be projected from the live state.
+    pub fn snapshot_at(&self, cutoff: Instant) -> Option<CriticalPath> {
+        let state = self.timings.state();
+        let work = state
+            .calls
+            .get(&self.call_id)?
+            .iter()
+            .find(|work| Arc::ptr_eq(&work.identity, &self.identity))?;
+        if cutoff < work.segment_started_at {
+            return None;
+        }
+        let path = work.path.clone()?;
+        Some(work.path_at(path, cutoff))
+    }
+
     /// Starts a review only for this invocation, including after external call ID reuse.
     pub fn start_review(&self) -> Option<ToolBlockingTimingGuard> {
         self.start_blocking(BlockingKind::AutoReview)

@@ -274,6 +274,54 @@ impl MatchedAssistantText<'_> {
     }
 }
 
+pub(crate) struct DirectToolStartCandidate<'a> {
+    pub thread_id: ThreadId,
+    pub turn_id: &'a str,
+    pub call_id: &'a str,
+    pub resource_uri: &'a str,
+}
+
+impl TurnTimingState {
+    pub(crate) fn has_pending_direct_apps_tool_start(&self) -> bool {
+        self.milestone_watches
+            .get()
+            .is_some_and(|bound| bound.watches.direct_apps_tool_start().is_some())
+    }
+
+    pub(crate) fn observe_direct_apps_tool_start(
+        &self,
+        candidate: DirectToolStartCandidate<'_>,
+        cancellation: &CancellationToken,
+    ) {
+        let Some(capture) =
+            MilestoneCapture::new(self, candidate.thread_id, candidate.turn_id, cancellation)
+        else {
+            return;
+        };
+        let Some(watch) = capture.watches.direct_apps_tool_start() else {
+            return;
+        };
+        if watch.matches(candidate.resource_uri)
+            && let Some(observation) = capture.capture(
+                watch,
+                Instant::now,
+                |state, cutoff| {
+                    state.path.as_ref()?;
+                    self.direct_tool_timings
+                        .owner_for_turn(candidate.call_id, candidate.turn_id)?
+                        .snapshot_at(cutoff)
+                },
+                || MilestoneSourceId::DirectToolStart {
+                    call_id: candidate.call_id.to_owned(),
+                    resource_uri: candidate.resource_uri.to_owned(),
+                },
+            )
+        {
+            capture.watches.deliver(observation);
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "milestones_tests.rs"]
 mod tests;

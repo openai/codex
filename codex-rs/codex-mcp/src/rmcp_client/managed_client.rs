@@ -77,6 +77,7 @@ impl ManagedClient {
         arguments: Option<Value>,
         meta_for_session: impl Fn(&ServerCapabilities) -> Result<Option<Value>> + Send + Sync,
         timeout: Option<Duration>,
+        admit: impl Fn() -> Result<()> + Send + Sync,
     ) -> Result<rmcp::model::CallToolResult> {
         let meta_for_session = |caps: &ServerCapabilities| {
             let mut meta = meta_for_session(caps)?;
@@ -92,21 +93,16 @@ impl ManagedClient {
             Ok(meta)
         };
         self.with_lease_request(async {
-            if let Some(send_elicitation) = &self.shared_elicitation {
-                self.client
-                    .call_tool_with_elicitation(
-                        name,
-                        arguments,
-                        meta_for_session,
-                        timeout,
-                        Arc::clone(send_elicitation),
-                    )
-                    .await
-            } else {
-                self.client
-                    .call_tool(name, arguments, meta_for_session, timeout)
-                    .await
-            }
+            self.client
+                .call_tool_with_admission(
+                    name,
+                    arguments,
+                    meta_for_session,
+                    timeout,
+                    self.shared_elicitation.clone(),
+                    admit,
+                )
+                .await
         })
         .await
     }

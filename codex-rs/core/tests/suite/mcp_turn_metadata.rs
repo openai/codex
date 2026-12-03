@@ -1,16 +1,24 @@
 #![cfg(not(target_os = "windows"))]
 #![allow(clippy::unwrap_used)]
 
+use anyhow::Context;
 use anyhow::Result;
 use codex_config::LoaderOverrides;
+use codex_config::config_toml::ResponseProcessMode;
 use codex_config::loader::load_guardian_policy_snapshot;
 use codex_config::test_support::CloudConfigBundleFixture;
 use codex_config::types::AppToolApproval;
 use codex_core::ConfigRefreshOutcome;
 use codex_core::TurnInputRequest;
 use codex_core::TurnStartOptions;
+use codex_core::WithTurnExtensionData;
 use codex_core::config::Config;
+use codex_core::turn_milestones::DirectAppsToolStart;
+use codex_core::turn_milestones::MilestoneSourceId;
+use codex_core::turn_milestones::MilestoneWatches;
+use codex_core::turn_milestones::TurnMilestoneWatches;
 use codex_exec_server::LOCAL_FS;
+use codex_extension_api::ExtensionDataInit;
 use codex_features::Feature;
 use codex_history::RolloutItem;
 use codex_models_manager::bundled_models_response;
@@ -46,6 +54,7 @@ use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_protocol::user_input::UserInput;
 use core_test_support::PathExt;
 use core_test_support::apps_test_server::AppsTestServer;
+use core_test_support::apps_test_server::CALENDAR_CREATE_EVENT_RESOURCE_URI;
 use core_test_support::apps_test_server::LINK_ID;
 use core_test_support::apps_test_server::SEARCH_CALENDAR_CREATE_TOOL;
 use core_test_support::apps_test_server::SEARCH_CALENDAR_LIST_TOOL;
@@ -62,8 +71,11 @@ use core_test_support::responses::ev_function_call_with_namespace;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::sse;
+use core_test_support::responses::sse_completed;
 use core_test_support::responses::start_mock_server;
 use core_test_support::skip_if_no_network;
+use core_test_support::streaming_sse::StreamingSseChunk;
+use core_test_support::streaming_sse::start_streaming_sse_server;
 use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::TestCodexBuilder;
 use core_test_support::test_codex::turn_permission_fields;
@@ -76,12 +88,286 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use test_case::test_case;
+use tokio::sync::mpsc;
+use tokio::sync::oneshot;
 use wiremock::Mock;
 use wiremock::Request;
 use wiremock::ResponseTemplate;
 use wiremock::matchers::body_partial_json;
 use wiremock::matchers::method;
 use wiremock::matchers::path_regex;
+
+#[test_case(ResponseProcessMode::Streaming; "streaming")]
+#[test_case(ResponseProcessMode::AfterCompleteResponse; "after_response_completion")]
+#[tokio::test]
+async fn direct_mcp_milestone_records_first_matching_resource(
+    response_process_mode: ResponseProcessMode,
+) -> Result<()> {
+    let server = start_mock_server().await;
+    let apps = AppsTestServer::mount(&server).await?;
+    let test = search_capable_apps_builder(apps.chatgpt_base_url)
+        .with_config(move |config| {
+            config.response_process_mode = response_process_mode;
+            assert!(
+                config.features.enable(Feature::CriticalPathTiming).is_ok(),
+                "the test must allow critical path timing"
+            );
+            set_calendar_approval_mode(config, AppToolApproval::Approve);
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    let create_args = json!({"title": "Lunch", "starts_at": "2026-03-10T12:00:00Z"}).to_string();
+    let create_args = create_args.as_str();
+    let rounds = [
+        ("unrelated", SEARCH_CALENDAR_LIST_TOOL, "{}"),
+        ("first-match", SEARCH_CALENDAR_CREATE_TOOL, create_args),
+        ("second-match", SEARCH_CALENDAR_CREATE_TOOL, create_args),
+    ];
+    let mut responses = rounds
+        .map(|(id, tool, args)| {
+            sse(vec![
+                ev_response_created(id),
+                ev_function_call_with_namespace(id, SEARCH_CALENDAR_NAMESPACE, tool, args),
+                ev_completed(id),
+            ])
+        })
+        .to_vec();
+    responses.push(sse_completed("final"));
+    mount_sse_sequence(&server, responses).await;
+
+    let (send, mut receive) = mpsc::unbounded_channel();
+    let mut extensions = ExtensionDataInit::new();
+    extensions.insert(TurnMilestoneWatches::new(
+        MilestoneWatches {
+            direct_apps_tool_start: Some(DirectAppsToolStart::new(|resource_uri| {
+                resource_uri == CALENDAR_CREATE_EVENT_RESOURCE_URI
+            })),
+            ..Default::default()
+        },
+        move |observation| {
+            let _ = send.send(observation);
+        },
+    ));
+    test.codex
+        .start_or_steer_turn(WithTurnExtensionData::new(
+            TurnInputRequest::user_input(vec![UserInput::Text {
+                text: "Use [$calendar](app://calendar) to list events, then create two.".to_owned(),
+                text_elements: Vec::new(),
+            }]),
+            extensions,
+        ))
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    assert_eq!(recorded_apps_tool_calls(&server).await.len(), rounds.len());
+    let observation = receive.try_recv()?;
+    assert_eq!(
+        observation.source,
+        MilestoneSourceId::DirectToolStart {
+            call_id: "first-match".to_owned(),
+            resource_uri: CALENDAR_CREATE_EVENT_RESOURCE_URI.to_owned(),
+        },
+    );
+    assert!(observation.critical_path.durations().is_some());
+    assert!(receive.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn direct_mcp_milestone_fires_once_before_response_completion() -> Result<()> {
+    let args = json!({"title": "Lunch", "starts_at": "2026-03-10T12:00:00Z"}).to_string();
+    let call = |id| {
+        ev_function_call_with_namespace(
+            id,
+            SEARCH_CALENDAR_NAMESPACE,
+            SEARCH_CALENDAR_CREATE_TOOL,
+            &args,
+        )
+    };
+    let (finish_response, finish_gate) = oneshot::channel();
+    let (responses, _) = start_streaming_sse_server(vec![
+        vec![
+            StreamingSseChunk {
+                gate: None,
+                body: sse(vec![ev_response_created("first-response"), call("first")]),
+            },
+            StreamingSseChunk {
+                gate: Some(finish_gate),
+                body: sse(vec![ev_completed("first-response")]),
+            },
+        ],
+        vec![StreamingSseChunk {
+            gate: None,
+            body: sse(vec![
+                ev_response_created("later-response"),
+                call("later"),
+                ev_completed("later-response"),
+            ]),
+        }],
+        vec![StreamingSseChunk {
+            gate: None,
+            body: sse_completed("final"),
+        }],
+    ])
+    .await;
+    let apps_server = start_mock_server().await;
+    let apps = AppsTestServer::mount(&apps_server).await?;
+    let test = search_capable_apps_builder(apps.chatgpt_base_url)
+        .with_config(|config| {
+            config.response_process_mode = ResponseProcessMode::Streaming;
+            set_calendar_approval_mode(config, AppToolApproval::Approve);
+        })
+        .build_with_streaming_server(&responses)
+        .await?;
+    let (send, mut receive) = mpsc::unbounded_channel();
+    let mut extensions = ExtensionDataInit::new();
+    extensions.insert(TurnMilestoneWatches::new(
+        MilestoneWatches {
+            direct_apps_tool_start: Some(DirectAppsToolStart::new(|uri| {
+                uri == CALENDAR_CREATE_EVENT_RESOURCE_URI
+            })),
+            ..Default::default()
+        },
+        move |observation| {
+            let _ = send.send(observation);
+        },
+    ));
+    test.codex
+        .start_or_steer_turn(WithTurnExtensionData::new(
+            TurnInputRequest::user_input(vec![UserInput::Text {
+                text: "Use [$calendar](app://calendar) to create two events.".to_owned(),
+                text_elements: Vec::new(),
+            }]),
+            extensions,
+        ))
+        .await?;
+
+    assert_eq!(
+        wait_for_mcp_tool_call_item(&test, "first", McpToolCallStatus::Completed).await,
+        Some(false),
+    );
+    let observation = receive
+        .try_recv()
+        .context("Ack before response completion")?;
+    assert_eq!(
+        observation.source,
+        MilestoneSourceId::DirectToolStart {
+            call_id: "first".to_owned(),
+            resource_uri: CALENDAR_CREATE_EVENT_RESOURCE_URI.to_owned(),
+        },
+    );
+    finish_response
+        .send(())
+        .expect("first response is still open");
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    let first = recorded_apps_tool_call_by_call_id(&apps_server, "first").await;
+    let later = recorded_apps_tool_call_by_call_id(&apps_server, "later").await;
+    assert_eq!(
+        recorded_apps_tool_calls(&apps_server).await,
+        vec![first, later]
+    );
+    assert!(receive.try_recv().is_err());
+    Ok(())
+}
+
+/// A matching invocation only claims the watch once a request can reach the Apps peer.
+#[tokio::test]
+async fn direct_mcp_milestone_ignores_locally_rejected_match() -> Result<()> {
+    let server = start_mock_server().await;
+    let apps = AppsTestServer::mount(&server).await?;
+    let test = search_capable_apps_builder(apps.chatgpt_base_url)
+        .with_config(|config| {
+            assert!(
+                config.features.enable(Feature::CriticalPathTiming).is_ok(),
+                "the test must allow critical path timing"
+            );
+            set_calendar_approval_mode(config, AppToolApproval::Approve);
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    let create_args = json!({"title": "Lunch", "starts_at": "2026-03-10T12:00:00Z"}).to_string();
+    // An array parses in Core, then fails the client's tools/call argument check.
+    mount_sse_sequence(
+        &server,
+        [("rejected", "[]"), ("dispatched", create_args.as_str())]
+            .into_iter()
+            .map(|(call_id, args)| {
+                sse(vec![
+                    ev_response_created(call_id),
+                    ev_function_call_with_namespace(
+                        call_id,
+                        SEARCH_CALENDAR_NAMESPACE,
+                        SEARCH_CALENDAR_CREATE_TOOL,
+                        args,
+                    ),
+                    ev_completed(call_id),
+                ])
+            })
+            .chain([sse_completed("final")])
+            .collect(),
+    )
+    .await;
+
+    let (send, mut receive) = mpsc::unbounded_channel();
+    let mut extensions = ExtensionDataInit::new();
+    extensions.insert(TurnMilestoneWatches::new(
+        MilestoneWatches {
+            direct_apps_tool_start: Some(DirectAppsToolStart::new(|resource_uri| {
+                resource_uri == CALENDAR_CREATE_EVENT_RESOURCE_URI
+            })),
+            ..Default::default()
+        },
+        move |observation| {
+            let _ = send.send(observation);
+        },
+    ));
+    test.codex
+        .start_or_steer_turn(WithTurnExtensionData::new(
+            TurnInputRequest::user_input(vec![UserInput::Text {
+                text: "Use [$calendar](app://calendar) to create an event.".to_owned(),
+                text_elements: Vec::new(),
+            }]),
+            extensions,
+        ))
+        .await?;
+    let rejected = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::ItemCompleted(ItemCompletedEvent {
+            item: TurnItem::McpToolCall(tool),
+            ..
+        }) if tool.id == "rejected" => Some(tool.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(rejected.status, McpToolCallStatus::Failed);
+    let error = rejected
+        .error
+        .context("expected a local argument rejection")?;
+    assert!(error.message.contains("must be a JSON object"), "{error:?}");
+
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    let dispatched = recorded_apps_tool_call_by_call_id(&server, "dispatched").await;
+    assert_eq!(recorded_apps_tool_calls(&server).await, vec![dispatched]);
+    let observation = receive.try_recv()?;
+    assert_eq!(
+        observation.source,
+        MilestoneSourceId::DirectToolStart {
+            call_id: "dispatched".to_owned(),
+            resource_uri: CALENDAR_CREATE_EVENT_RESOURCE_URI.to_owned(),
+        },
+    );
+    assert!(observation.critical_path.durations().is_some());
+    assert!(receive.try_recv().is_err());
+    Ok(())
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[test_case(json!({"ui": {"resourceUri": "ui://calendar/widget"}, "openai/ui": {"preferredModelDisplayMode": "fullscreen"}}), Some(McpAppDisplayMode::Fullscreen), Some("ui://calendar/widget"); "fullscreen")]

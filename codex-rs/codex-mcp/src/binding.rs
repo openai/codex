@@ -522,12 +522,9 @@ impl PreparedMcpCall {
                         .call_tool(
                             tool_name.clone(),
                             arguments,
-                            |capabilities| {
-                                let meta = policy_meta(capabilities)?;
-                                admit()?;
-                                Ok(meta)
-                            },
+                            policy_meta,
                             remaining_timeout,
+                            admit,
                         )
                         .await
                         .with_context(|| {

@@ -1620,6 +1620,7 @@ impl McpConnectionSet {
                     meta,
                 ),
                 effective_timeout,
+                || Ok(()),
             )
             .await
             .with_context(|| format!("tool call failed for `{server_key}/{tool}`"))?;

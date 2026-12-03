@@ -395,7 +395,7 @@ async fn prepared_call_is_rejected_after_catalog_refresh() {
 }
 
 #[tokio::test]
-async fn stale_prepared_call_does_not_run_preparation() {
+async fn stale_prepared_call_does_not_run_preparation_or_admission() {
     let step = test_step(
         "old",
         AppToolApproval::Prompt,
@@ -416,16 +416,25 @@ async fn stale_prepared_call_does_not_run_preparation() {
         .expect("refresh tool catalog");
     let prepared_side_effect_ran = Arc::new(AtomicBool::new(false));
     let marker = Arc::clone(&prepared_side_effect_ran);
+    let execution_started = AtomicBool::new(false);
 
     prepared
-        .call_with_preparation(/*requested_timeout*/ None, || async move {
-            marker.store(true, Ordering::SeqCst);
-            Ok((None, None))
-        })
+        .call_with_admission(
+            /*requested_timeout*/ None,
+            || {
+                execution_started.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+            || async move {
+                marker.store(true, Ordering::SeqCst);
+                Ok((None, None))
+            },
+        )
         .await
         .expect_err("a call from an older catalog must be rejected");
 
     assert!(!prepared_side_effect_ran.load(Ordering::SeqCst));
+    assert!(!execution_started.load(Ordering::SeqCst));
 }
 
 #[tokio::test]
