@@ -1783,6 +1783,10 @@ async fn spawn_internal_guardian_session_preserves_windows_sandbox_proxy_setting
 async fn fork_internal_session_uses_only_the_selected_history() {
     let temp_dir = tempdir().expect("tempdir");
     let mut config = test_config().await;
+    config
+        .features
+        .disable(Feature::GuardianReuseParentCompaction)
+        .expect("use independent review history");
     config.codex_home = temp_dir.path().join("codex-home").abs();
     config.cwd = config.codex_home.abs();
     std::fs::create_dir_all(&config.codex_home).expect("create codex home");
@@ -1835,6 +1839,18 @@ async fn fork_internal_session_uses_only_the_selected_history() {
         }
     }
     assert_eq!(actual, selected);
+
+    let session = &reviewer.thread.session;
+    let fork = session.guardian_fork_history().await;
+    let [RolloutItem::Compacted(checkpoint), ..] = fork.as_slice() else {
+        panic!("expected a reviewer fork checkpoint");
+    };
+    assert_eq!(checkpoint.guardian_history, None);
+    assert_eq!(
+        checkpoint.replacement_history.as_deref(),
+        Some(session.clone_history().await.annotated_items())
+    );
+
     assert_eq!(
         reviewer.thread.config_snapshot().await.parent_thread_id,
         Some(parent.thread_id)
