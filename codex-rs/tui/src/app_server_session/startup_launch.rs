@@ -2,6 +2,7 @@
 //! Explicit profile launches retain their existing resolved-config path until server profile
 //! selection is available for connected launches.
 
+use crate::legacy_core::config::Config;
 use crate::legacy_core::config::ConfigOverrides;
 use codex_app_server_protocol::ApprovalsReviewer;
 use codex_app_server_protocol::AskForApproval;
@@ -187,12 +188,21 @@ impl StartupLaunchChoices {
         }
     }
 
-    pub(crate) fn apply_projectless_approval_policy(
+    pub(crate) fn select_startup_permissions(
         &mut self,
+        preset: Option<&Config>,
         policy: Option<CoreAskForApproval>,
         allowed: Option<&[AskForApproval]>,
     ) {
-        if let StartupApprovalPolicy::Invocation(None) = self.approval_policy
+        if let Some(preset) = preset {
+            self.approval_policy = StartupApprovalPolicy::ResolvedConfig;
+            // The server enforces managed policy, warns on fallback and retains the request
+            // so it can restore the reviewer if that restriction lifts.
+            let requested = preset
+                .requested_approvals_reviewer
+                .unwrap_or(preset.approvals_reviewer);
+            self.approvals_reviewer = StartupApprovalsReviewer::Invocation(Some(requested.into()));
+        } else if let StartupApprovalPolicy::Invocation(None) = self.approval_policy
             && let Some(policy) = policy.map(AskForApproval::from)
             && allowed.is_none_or(|allowed| allowed.contains(&policy))
         {

@@ -2673,31 +2673,8 @@ fn finalize_resume_interactive(
     interactive.resume_show_all = show_all;
     interactive.resume_include_non_interactive = include_non_interactive;
 
-    // Extract the preset before merging launch flags so it cannot erase root permissions
-    // or force an embedded server. Keep its position relative to explicit -c overrides.
-    if interactive.auto_review || resume_cli.auto_review {
-        let overrides_root_permissions = resume_cli.auto_review;
-        let mut config = root_config_overrides.clone();
-        interactive
-            .shared
-            .take_auto_review_config_overrides(&mut config);
-        config
-            .raw_overrides
-            .extend(resume_cli.config_overrides.raw_overrides.iter().cloned());
-        resume_cli
-            .shared
-            .take_auto_review_config_overrides(&mut config);
-        interactive.resume_approval_preset = Some(codex_tui::ResumeApprovalPreset {
-            config,
-            overrides_root_permissions,
-        });
-    }
-
-    // Merge resume-scoped flags and overrides with highest precedence.
-    merge_interactive_cli_flags(&mut interactive, resume_cli);
-
-    // Propagate any root-level config overrides (e.g. `-c key=value`).
     prepend_config_flags(&mut interactive.config_overrides, root_config_overrides);
+    merge_interactive_cli_flags(&mut interactive, resume_cli);
 
     interactive
 }
@@ -2726,11 +2703,8 @@ fn finalize_fork_interactive(
     interactive.fork_session_id = fork_session_id;
     interactive.fork_show_all = show_all;
 
-    // Merge fork-scoped flags and overrides with highest precedence.
-    merge_interactive_cli_flags(&mut interactive, fork_cli);
-
-    // Propagate any root-level config overrides (e.g. `-c key=value`).
     prepend_config_flags(&mut interactive.config_overrides, root_config_overrides);
+    merge_interactive_cli_flags(&mut interactive, fork_cli);
 
     interactive
 }
@@ -2760,7 +2734,31 @@ fn finalize_session_archive_interactive(
 /// Merge flags provided to runtime wrapper commands so they take precedence over any root-level
 /// flags. Only overrides fields explicitly set on the subcommand-scoped CLI. Also appends
 /// `-c key=value` overrides with highest precedence.
-fn merge_interactive_cli_flags(interactive: &mut TuiCli, subcommand_cli: TuiCli) {
+fn merge_interactive_cli_flags(interactive: &mut TuiCli, mut subcommand_cli: TuiCli) {
+    // Extract the preset before merging launch flags so it cannot erase root permissions
+    // or force an embedded server. Keep its position relative to explicit -c overrides.
+    if interactive.auto_review || subcommand_cli.auto_review {
+        let overrides_root_permissions = subcommand_cli.auto_review;
+        let mut config = interactive.config_overrides.clone();
+        interactive
+            .shared
+            .take_auto_review_config_overrides(&mut config);
+        config.raw_overrides.extend(
+            subcommand_cli
+                .config_overrides
+                .raw_overrides
+                .iter()
+                .cloned(),
+        );
+        subcommand_cli
+            .shared
+            .take_auto_review_config_overrides(&mut config);
+        interactive.initial_approval_preset = Some(codex_tui::InitialApprovalPreset {
+            config,
+            overrides_root_permissions,
+        });
+    }
+
     let TuiCli {
         mut cloud,
         shared,
@@ -2770,21 +2768,15 @@ fn merge_interactive_cli_flags(interactive: &mut TuiCli, subcommand_cli: TuiCli)
         no_alt_screen,
         no_daemon,
         prompt,
-        mut config_overrides,
+        config_overrides,
         ..
     } = subcommand_cli;
     cloud.inherit(std::mem::take(&mut interactive.cloud));
     interactive.cloud = cloud;
-    let subcommand_auto_review = shared.auto_review;
     interactive
         .shared
         .apply_subcommand_overrides(shared.into_inner());
-    interactive
-        .shared
-        .take_auto_review_config_overrides(&mut config_overrides);
-    if subcommand_auto_review {
-        interactive.approval_policy = None;
-    } else if let Some(approval) = approval_policy {
+    if let Some(approval) = approval_policy {
         interactive.approval_policy = Some(approval);
     }
     if web_search {
@@ -2992,16 +2984,12 @@ enabled = true
     fn finalize_fork_from_args(args: &[&str]) -> TuiCli {
         let cli = MultitoolCli::try_parse_from(args).expect("parse");
         let MultitoolCli {
-            mut interactive,
-            config_overrides: mut root_overrides,
+            interactive,
+            config_overrides: root_overrides,
             subcommand,
             feature_toggles: _,
             remote: _,
         } = cli;
-        interactive
-            .shared
-            .take_auto_review_config_overrides(&mut root_overrides);
-
         let Subcommand::Fork(ForkCommand {
             session_id,
             last,
@@ -3291,11 +3279,15 @@ enabled = true
     }
 
     #[test]
-    fn not_so_yolo_alias_is_hidden_from_help() {
-        for args in [&["codex", "--help"][..], &["codex", "exec", "--help"][..]] {
+    fn approve_for_me_help_explains_interactive_scope_and_hides_alias() {
+        for (args, interactive) in [
+            (&["codex", "--help"][..], true),
+            (&["codex", "exec", "--help"][..], false),
+        ] {
             let help = help_from_args(args);
-
             assert!(!help.contains("--not-so-yolo"), "{help}");
+            assert_eq!(help.contains("initial conversation"), interactive, "{help}");
+            assert_eq!(help.contains("codex agents"), interactive, "{help}");
         }
     }
 
@@ -3374,7 +3366,7 @@ enabled = true
             Some(codex_utils_cli::ApprovalModeCliArg::Never)
         );
         assert!(interactive.config_overrides.raw_overrides.is_empty());
-        let preset = interactive.resume_approval_preset.unwrap();
+        let preset = interactive.initial_approval_preset.unwrap();
         assert!(!preset.overrides_root_permissions);
         assert_eq!(
             preset.config.raw_overrides,
@@ -3387,31 +3379,36 @@ enabled = true
     }
 
     #[test]
-    fn resume_preset_preserves_root_permissions_for_later_sessions() {
-        let interactive = finalize_resume_from_args(&[
-            "codex",
-            "--ask-for-approval",
-            "never",
-            "--sandbox",
-            "read-only",
-            "resume",
-            "--approve-for-me",
-        ]);
-        assert_matches!(
-            interactive.approval_policy,
-            Some(codex_utils_cli::ApprovalModeCliArg::Never)
-        );
-        assert_matches!(
-            interactive.sandbox_mode,
-            Some(codex_utils_cli::SandboxModeCliArg::ReadOnly)
-        );
-        assert!(interactive.config_overrides.raw_overrides.is_empty());
-        assert!(
-            interactive
-                .resume_approval_preset
-                .unwrap()
-                .overrides_root_permissions
-        );
+    fn approve_for_me_preserves_root_permissions_for_later_sessions() {
+        for (command, finalize) in [
+            ("resume", finalize_resume_from_args as fn(&[&str]) -> TuiCli),
+            ("fork", finalize_fork_from_args as fn(&[&str]) -> TuiCli),
+        ] {
+            let interactive = finalize(&[
+                "codex",
+                "--ask-for-approval",
+                "never",
+                "--sandbox",
+                "read-only",
+                command,
+                "--approve-for-me",
+            ]);
+            assert_matches!(
+                interactive.approval_policy,
+                Some(codex_utils_cli::ApprovalModeCliArg::Never)
+            );
+            assert_matches!(
+                interactive.sandbox_mode,
+                Some(codex_utils_cli::SandboxModeCliArg::ReadOnly)
+            );
+            assert!(interactive.config_overrides.raw_overrides.is_empty());
+            assert!(
+                interactive
+                    .initial_approval_preset
+                    .unwrap()
+                    .overrides_root_permissions
+            );
+        }
     }
 
     #[test]

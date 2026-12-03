@@ -6,9 +6,9 @@ use codex_utils_cli::ApprovalModeCliArg;
 use codex_utils_cli::CliConfigOverrides;
 use codex_utils_cli::SharedCliOptions;
 
-/// Permission preset and its precedence on the first resume only.
+/// Permission preset and its precedence for the initial thread.
 #[derive(Clone, Debug)]
-pub struct ResumeApprovalPreset {
+pub struct InitialApprovalPreset {
     pub config: CliConfigOverrides,
     pub overrides_root_permissions: bool,
 }
@@ -41,9 +41,9 @@ pub struct Cli {
     #[clap(skip)]
     pub resume_session_id: Option<String>,
 
-    /// Launch overrides including the approval preset, scoped to the initial resume.
+    /// Launch overrides including the approval preset, scoped to the initial thread.
     #[clap(skip)]
-    pub resume_approval_preset: Option<ResumeApprovalPreset>,
+    pub initial_approval_preset: Option<InitialApprovalPreset>,
 
     /// Internal: show all sessions (disables cwd filtering and shows CWD column).
     #[clap(skip)]
@@ -163,5 +163,10 @@ fn mark_tui_args(cmd: clap::Command) -> clap::Command {
     cmd.mut_arg("dangerously_bypass_approvals_and_sandbox", |arg| {
         arg.conflicts_with("approval_policy")
     })
-    .mut_arg("auto_review", |arg| arg.conflicts_with("approval_policy"))
+    .mut_arg("auto_review", |arg| {
+        arg.conflicts_with("approval_policy").help(
+            "Route approval requests through automatic review using the workspace-write sandbox. \
+             Applies to the initial conversation only. With `codex agents`, applies throughout the session.",
+        )
+    })
 }

@@ -382,7 +382,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             None
         };
         let expected = if command == "start" {
-            args.push("--search".into());
+            args.extend(["--search".into(), "--approve-for-me".into()]);
             // The draft header is visible before the session's command composer is ready.
             steps.push_back(("GPT-5.6-Terra", b"/status\r"));
             "Server:Localbackgroundserver"

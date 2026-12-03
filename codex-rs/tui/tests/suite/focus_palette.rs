@@ -841,6 +841,7 @@ fn auto_daemon_start_failure_exits_with_manual_fallback_hint() -> Result<()> {
         workspace.path(),
         home,
         &[
+            "--not-so-yolo",
             "-c",
             "features.api_key_model_discovery=true",
             "-c",

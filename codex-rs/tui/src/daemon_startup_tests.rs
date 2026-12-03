@@ -24,6 +24,9 @@ fn feature_overrides_allow_daemon_without_allowing_arbitrary_config() {
         ("tui={fullscreen_transcript=true,animations=false}", false),
         ("features={}", false),
         ("model='test'", false),
+        ("approvals_reviewer='auto_review'", false),
+        ("approval_policy='on-request'", false),
+        ("sandbox_mode='workspace-write'", false),
     ] {
         let overrides = codex_utils_cli::CliConfigOverrides {
             raw_overrides: vec![raw.to_string()],

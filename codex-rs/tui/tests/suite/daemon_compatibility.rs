@@ -149,3 +149,77 @@ async fn incompatible_daemon_can_run_embedded_for_explicit_features() -> Result<
     }
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approval_preset_is_scoped_to_the_initial_thread() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let cwd = workspace.path().canonicalize()?;
+    for (args, shared) in [
+        (&["--approve-for-me"][..], true),
+        (
+            &[
+                "-s",
+                "read-only",
+                "-a",
+                "never",
+                "fork",
+                "--last",
+                "--all",
+                "--not-so-yolo",
+            ][..],
+            true,
+        ),
+        (
+            &["--approve-for-me", "-c", "approval_policy='never'"][..],
+            false,
+        ),
+    ] {
+        let home = tempfile::tempdir_in("/tmp")?;
+        super::focus_palette::write_test_config(home.path(), &cwd)?;
+        let path = home.path().join("config.toml");
+        let config = std::fs::read_to_string(&path)?;
+        std::fs::write(
+            path,
+            format!(
+                "sandbox_mode = 'read-only'\napproval_policy = 'never'\ntui.status_line = ['permissions', 'approval-mode']\n{config}\n[projects.'/']\ntrust_level = 'trusted'\n"
+            ),
+        )?;
+        app_test_support::create_fake_rollout(
+            home.path(),
+            "2025-01-02T10-00-00",
+            "2025-01-02T10:00:00Z",
+            "Fork source",
+            Some("openai"),
+            /*git_info*/ None,
+        )?;
+        let (mut daemon, _) = super::unix_daemon::start(home.path(), &[]).await?;
+        let mut terminal = PtyCodex::start_cli(&cwd, home, args)?;
+        terminal.wait_for_screen("Approve for me")?;
+        terminal.write_input(b"\x1b[200~/status\x1b[201~\r")?;
+        terminal.wait_for_screen("Session status")?;
+        let status = terminal.screen_contents();
+        ensure!(
+            status.contains("Local background server") == shared,
+            "{args:?}: {status}"
+        );
+        terminal.write_input(b"\x1b[C")?;
+        terminal.wait_for_screen("Permissions:")?;
+        let status = terminal.screen_contents();
+        // Managed network access and additional writable roots can change the label.
+        ensure!(
+            status
+                .lines()
+                .any(|line| line.contains("Permissions:")
+                    && line.to_lowercase().contains("workspace")),
+            "{args:?}: {status}"
+        );
+        terminal.write_input(b"\x1b")?;
+        terminal.wait_for_screen("· Approve for me")?;
+        terminal.write_input(b"\x1b[200~/new\x1b[201~\r")?;
+        terminal.wait_for_screen("never")?;
+        terminal.wait_for_screen("Read Only")?;
+        drop(terminal);
+        daemon.kill().await?;
+    }
+    Ok(())
+}

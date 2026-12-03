@@ -301,7 +301,7 @@ use crate::startup_hooks_review::load_startup_hooks_review_entry;
 use crate::startup_hooks_review::maybe_run_startup_hooks_review;
 use crate::tui::Tui;
 pub use cli::Cli;
-pub use cli::ResumeApprovalPreset;
+pub use cli::InitialApprovalPreset;
 use codex_arg0::Arg0DispatchPaths;
 pub use markdown_render::render_markdown_text;
 // (tests access modules directly within the crate)
@@ -2203,14 +2203,17 @@ async fn run_ratatui_app(
     #[cfg(not(target_os = "windows"))]
     let should_prompt_windows_sandbox_nux_at_startup = false;
 
-    let initial_resume_config = if let Some(preset) = &cli.resume_approval_preset {
-        if !matches!(
-            session_selection,
-            resume_picker::SessionSelection::Resume(_)
-        ) {
+    let initial_permission_config = if let Some(preset) = &cli.initial_approval_preset {
+        let resuming = cli.resume_picker || cli.resume_last || cli.resume_session_id.is_some();
+        if resuming
+            && !matches!(
+                session_selection,
+                resume_picker::SessionSelection::Resume(_)
+            )
+        {
             color_eyre::eyre::bail!("No conversation selected to resume with --approve-for-me.");
         }
-        if app_server.thread_params_mode() != ThreadParamsMode::Embedded {
+        if resuming && app_server.thread_params_mode() != ThreadParamsMode::Embedded {
             return Err(color_eyre::eyre::eyre!(
                 "Permission overrides are not supported when resuming a remote task."
             ));
@@ -2435,7 +2438,7 @@ async fn run_ratatui_app(
         prompt,
         images,
         session_selection,
-        initial_resume_config,
+        initial_permission_config,
         feedback,
         is_first_run,
         should_prompt_windows_sandbox_nux_at_startup,

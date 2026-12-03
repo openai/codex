@@ -52,7 +52,10 @@ pub(super) fn expand_flags(cli: &mut MultitoolCli) -> anyhow::Result<()> {
     cli.config_overrides
         .raw_overrides
         .extend(cli.feature_toggles.to_overrides()?);
-    if !matches!(cli.subcommand, Some(Subcommand::Resume(_))) {
+    if !matches!(
+        cli.subcommand,
+        None | Some(Subcommand::Agents(_) | Subcommand::Resume(_) | Subcommand::Fork(_))
+    ) {
         cli.interactive
             .shared
             .take_auto_review_config_overrides(&mut cli.config_overrides);

@@ -297,7 +297,7 @@ impl App {
         initial_prompt: Option<String>,
         initial_images: Vec<PathBuf>,
         session_selection: SessionSelection,
-        initial_resume_config: Option<Box<Config>>,
+        initial_permission_config: Option<Box<Config>>,
         feedback: codex_feedback::CodexFeedback,
         is_first_run: bool,
         should_prompt_windows_sandbox_nux_at_startup: bool,
@@ -524,7 +524,9 @@ impl App {
                 startup_config.as_ref().map(|d| &d.config),
             );
         }
-        launch_choices.apply_projectless_approval_policy(
+        let has_preset = initial_permission_config.is_some();
+        launch_choices.select_startup_permissions(
+            initial_permission_config.as_deref(),
             startup_defaults.approval_policy,
             bootstrap.allowed_approval_policies.as_deref(),
         );
@@ -697,7 +699,15 @@ impl App {
         let mut read_only_thread = false;
         let mut provider_error = None;
         let mut history_notice = None;
-        let confirm_preset = initial_resume_config.is_some();
+        // Keep post-bootstrap launch choices (e.g. --search) for the initial thread.
+        let scoped = initial_permission_config.map(|preset| {
+            let mut scoped = Box::new(config.clone());
+            scoped.permissions = preset.permissions;
+            scoped.approvals_reviewer = preset.approvals_reviewer;
+            scoped.workspace_roots = preset.workspace_roots;
+            scoped
+        });
+        let initial_config = scoped.as_deref().unwrap_or(&config);
         let resuming_thread = matches!(&session_selection, SessionSelection::Resume(_));
         let (mut chat_widget, initial_started_thread) = match session_selection {
             SessionSelection::StartFresh
@@ -707,7 +717,7 @@ impl App {
                     spawn_startup_thread_start(
                         &app_server,
                         local_settings.clone(),
-                        config.clone(),
+                        initial_config.clone(),
                         launch_choices.clone(),
                         app_event_tx.clone(),
                         managed_worktree.clone(),
@@ -795,7 +805,7 @@ impl App {
                     &harness_overrides,
                     Some(&launch_choices),
                 );
-                let permissions = if confirm_preset {
+                let permissions = if has_preset {
                     crate::resume_permissions::ResumePermissions::PRESET
                 } else {
                     crate::resume_permissions::ResumePermissions::from_overrides(
@@ -803,21 +813,12 @@ impl App {
                         &harness_overrides,
                     )
                 };
-                // Keep post-bootstrap launch choices (e.g. --search) for the initial resume.
-                let scoped = initial_resume_config.map(|preset| {
-                    let mut scoped = Box::new(config.clone());
-                    scoped.permissions = preset.permissions;
-                    scoped.approvals_reviewer = preset.approvals_reviewer;
-                    scoped.workspace_roots = preset.workspace_roots;
-                    scoped
-                });
-                let resume_config = scoped.as_deref().unwrap_or(&config);
                 let resumed = match startup_draft
                     .run_until(
                         tui,
                         app_server.resume_thread_with_permission_overrides(
                             &local_settings,
-                            resume_config.clone(),
+                            initial_config.clone(),
                             target_session.thread_id,
                             model_settings.clone(),
                             permissions,
@@ -878,7 +879,7 @@ impl App {
                     let resumed = complete_session_start(
                         &mut app_server,
                         SessionStartConfig {
-                            config: resume_config,
+                            config: initial_config,
                             local_settings: &local_settings,
                         },
                         &target_session,
@@ -932,8 +933,8 @@ impl App {
                 (ChatWidget::new_with_app_event(init), resumed)
             }
             SessionSelection::Fork(target_session) => {
-                let explicit_permission_override =
-                    config_persistence::has_explicit_resume_permission_override(
+                let explicit_permission_override = has_preset
+                    || config_persistence::has_explicit_resume_permission_override(
                         &config,
                         &harness_overrides,
                     );
@@ -965,7 +966,7 @@ impl App {
                         tui,
                         app_server.fork_thread_with_permission_mode(
                             &local_settings,
-                            config.clone(),
+                            initial_config.clone(),
                             target_session.thread_id,
                             permission_mode,
                         ),
@@ -982,7 +983,7 @@ impl App {
                 let forked = complete_session_start(
                     &mut app_server,
                     SessionStartConfig {
-                        config: &config,
+                        config: initial_config,
                         local_settings: &local_settings,
                     },
                     &target_session,
@@ -1257,7 +1258,7 @@ See the Codex keymap documentation for supported actions and examples."
         }
         // The confirmed server settings own the first turn. Replaying a different
         // launch profile here could undo the preset. /new reloads the launch flags.
-        if !confirm_preset {
+        if !has_preset {
             app.remember_launch_permissions();
         }
         if !tui.is_terminal_focused() {
@@ -1943,7 +1944,7 @@ See the Codex keymap documentation for supported actions and examples."
                                     spawn_startup_thread_start(
                                         backends.session_at(displayed_session),
                                         app.local_settings.clone(),
-                                        app.config.clone(),
+                                        scoped.as_deref().unwrap_or(&app.config).clone(),
                                         launch_choices.clone(),
                                         app.app_event_tx.clone(),
                                         managed_worktree.clone(),
