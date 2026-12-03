@@ -13,7 +13,7 @@ pub const REDUCED_STATE_FILE_NAME: &str = "state.json";
 /// On-disk bundle layout described by manifest.json.
 pub(crate) const TRACE_MANIFEST_SCHEMA_VERSION: u32 = 3;
 /// Bump for every change to the consumer-facing `state.json` schema.
-pub(crate) const REDUCED_TRACE_SCHEMA_VERSION: u32 = 3;
+pub(crate) const REDUCED_TRACE_SCHEMA_VERSION: u32 = 4;
 
 /// Manifest stored at the root of a trace bundle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

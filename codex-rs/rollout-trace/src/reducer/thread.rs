@@ -106,6 +106,7 @@ impl TraceReducer {
                 },
                 default_model,
                 conversation_item_ids: Vec::new(),
+                internal_chat_message_metadata_passthrough: Default::default(),
             },
         );
         Ok(())

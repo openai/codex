@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -31,6 +33,9 @@ pub enum RolloutStatus {
 /// here because compaction/reconciliation makes it semantic.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentThread {
+    /// Assistant passthrough metadata at first local acceptance, keyed by Responses item ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub internal_chat_message_metadata_passthrough: BTreeMap<String, serde_json::Value>,
     pub thread_id: AgentThreadId,
     /// Stable routing identity. Viewer/search should prefer this over nickname.
     pub agent_path: AgentPath,

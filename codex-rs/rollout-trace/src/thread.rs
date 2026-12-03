@@ -354,8 +354,24 @@ impl ThreadTraceContext {
             return;
         };
         let source_tool_call_id = source_tool_call_id.cloned();
+        let assistant_output = match item {
+            ResponseItem::Message { role, .. } => role == "assistant",
+            ResponseItem::Reasoning { .. }
+            | ResponseItem::FunctionCall { .. }
+            | ResponseItem::CustomToolCall { .. }
+            | ResponseItem::ToolSearchCall { .. }
+            | ResponseItem::LocalShellCall { .. }
+            | ResponseItem::WebSearchCall { .. }
+            | ResponseItem::ImageGenerationCall { .. } => true,
+            _ => false,
+        };
+        let internal_chat_message_metadata_passthrough = item
+            .internal_chat_message_metadata_passthrough()
+            .filter(|_| assistant_output)
+            .map(|metadata| serde_json::json!(metadata));
         let accepted = move |agent_message_payload, tool_output_payload| {
             RawTraceEventPayload::HistoryItemAccepted {
+                internal_chat_message_metadata_passthrough,
                 item_id,
                 source_tool_call_id,
                 agent_message_payload,

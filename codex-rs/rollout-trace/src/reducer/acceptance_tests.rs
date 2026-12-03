@@ -41,6 +41,7 @@ fn identical_text_from_a_discarded_attempt_does_not_gain_acceptance() -> anyhow:
     writer.append_with_context(
         trace_context("turn-1"),
         RawTraceEventPayload::HistoryItemAccepted {
+            internal_chat_message_metadata_passthrough: None,
             source_tool_call_id: None,
             item_id: "accepted".into(),
             agent_message_payload: None,
@@ -225,7 +226,9 @@ fn inherited_output_is_child_prefill_without_copying_parent_sampling_provenance(
         trace.threads["thread-root"].conversation_item_ids,
         parent.request_item_ids
     );
+    let metadata = serde_json::json!({"turn_id": "turn-parent", "content_item_kinds": ["unknown"]});
     let accepted = RawTraceEventPayload::HistoryItemAccepted {
+        internal_chat_message_metadata_passthrough: Some(metadata.clone()),
         source_tool_call_id: None,
         item_id: "msg-parent".into(),
         agent_message_payload: None,
@@ -248,6 +251,15 @@ fn inherited_output_is_child_prefill_without_copying_parent_sampling_provenance(
     let replayed = replay_bundle(temp.path())?;
     let local = &replayed.conversation_items[&parent.response_item_ids[0]];
     let inherited = &replayed.conversation_items[&child.request_item_ids[0]];
+    assert_eq!(
+        replayed.threads["thread-root"].internal_chat_message_metadata_passthrough["msg-parent"],
+        metadata
+    );
+    assert!(
+        replayed.threads["child"]
+            .internal_chat_message_metadata_passthrough
+            .is_empty()
+    );
     assert_eq!(
         (local.accepted_at_unix_ms, local.accepted_seq),
         (Some(first.wall_time_unix_ms), Some(first.seq))
@@ -282,6 +294,7 @@ fn accept_output(writer: &crate::TraceWriter, item: &serde_json::Value) -> anyho
     writer.append_with_context(
         trace_context("turn-1"),
         RawTraceEventPayload::HistoryItemAccepted {
+            internal_chat_message_metadata_passthrough: None,
             source_tool_call_id: None,
             item_id: item["id"].as_str().unwrap().into(),
             agent_message_payload: None,

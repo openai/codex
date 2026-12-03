@@ -255,6 +255,7 @@ fn sub_agent_started_activity_creates_spawn_edge() -> anyhow::Result<()> {
         ]
     });
     let receipt = RawTraceEventPayload::HistoryItemAccepted {
+        internal_chat_message_metadata_passthrough: None,
         source_tool_call_id: Some("call-spawn-v2".into()),
         item_id: "amsg-delivery".into(),
         tool_output_payload: None,
@@ -542,6 +543,7 @@ fn send_message_activity_targets_delivered_child_message() -> anyhow::Result<()>
     writer.append_with_context(
         trace_context_for_thread(child_thread_id, "turn-child-1"),
         RawTraceEventPayload::HistoryItemAccepted {
+            internal_chat_message_metadata_passthrough: None,
             source_tool_call_id: Some("call-send-v2".into()),
             agent_message_payload: Some(
                 writer.write_json_payload(RawPayloadKind::ProtocolEvent, &delivered)?,
@@ -662,6 +664,7 @@ fn followup_activity_targets_delivered_child_message() -> anyhow::Result<()> {
     writer.append_with_context(
         trace_context_for_thread(child_thread_id, "turn-child-1"),
         RawTraceEventPayload::HistoryItemAccepted {
+            internal_chat_message_metadata_passthrough: None,
             source_tool_call_id: Some("call-followup-v2".into()),
             tool_output_payload: None,
             item_id: "amsg-followup".into(),

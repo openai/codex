@@ -359,6 +359,7 @@ impl TraceReducer {
                 )?;
             }
             RawTraceEventPayload::HistoryItemAccepted {
+                internal_chat_message_metadata_passthrough,
                 item_id,
                 source_tool_call_id,
                 agent_message_payload,
@@ -367,7 +368,13 @@ impl TraceReducer {
                 let thread_id = event
                     .thread_id
                     .context("history acceptance has no thread")?;
-                self.thread_mut(&thread_id)?;
+                let thread = self.thread_mut(&thread_id)?;
+                if let Some(metadata) = internal_chat_message_metadata_passthrough {
+                    thread
+                        .internal_chat_message_metadata_passthrough
+                        .entry(item_id.clone())
+                        .or_insert(metadata);
+                }
                 let item_id = ResponseItemId::from_server(item_id);
                 if let Some(source) = source_tool_call_id {
                     self.record_agent_message_target(source, thread_id.clone(), item_id.clone())?;
