@@ -9,6 +9,9 @@ mod macos;
 mod managed_requirements;
 mod project_discovery;
 #[cfg(test)]
+#[path = "requirements_tests.rs"]
+mod requirements_tests;
+#[cfg(test)]
 #[path = "test_support.rs"]
 mod test_support;
 #[cfg(test)]

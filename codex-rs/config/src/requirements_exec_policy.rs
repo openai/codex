@@ -204,3 +204,7 @@ fn parse_pattern_token(
         }),
     }
 }
+
+#[cfg(test)]
+#[path = "requirements_exec_policy_tests.rs"]
+mod requirements_exec_policy_tests;

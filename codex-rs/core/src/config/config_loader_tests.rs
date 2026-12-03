@@ -15,7 +15,6 @@ use codex_config::ConfigLoadOptions;
 use codex_config::ConfigPathContext;
 use codex_config::ConfigRequirements;
 use codex_config::ConfigRequirementsToml;
-use codex_config::ConfigRequirementsWithSources;
 use codex_config::FilesystemDenyReadPattern;
 use codex_config::LoaderOverrides;
 use codex_config::RequirementSource;
@@ -36,7 +35,6 @@ use codex_exec_server::LOCAL_FS;
 use codex_features::Feature;
 use codex_protocol::config_types::EnvironmentVariablePattern;
 use codex_protocol::config_types::TrustLevel;
-use codex_protocol::config_types::WebSearchMode;
 use codex_protocol::models::ActivePermissionProfile;
 use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
 use codex_protocol::models::ManagedFileSystemPermissions;
@@ -66,15 +64,6 @@ fn cloud_config_bundle_requirement_source() -> RequirementSource {
         id: "req_1".to_string(),
         name: "Base requirements".to_string(),
     }
-}
-
-async fn load_single_requirements_toml(
-    requirements_file: &AbsolutePathBuf,
-) -> anyhow::Result<ConfigRequirementsWithSources> {
-    let layer = load_requirements_toml(LOCAL_FS.as_ref(), requirements_file)
-        .await?
-        .expect("requirements.toml should load");
-    Ok(compose_requirements(vec![layer])?.expect("requirements should be present"))
 }
 
 async fn make_config_for_test(
@@ -1304,94 +1293,6 @@ allowed_approval_policies = ["never"]
     Ok(())
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn load_requirements_toml_produces_expected_constraints() -> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let requirements_file = tmp.path().join("requirements.toml");
-    tokio::fs::write(
-        &requirements_file,
-        r#"
-allowed_approval_policies = ["never", "on-request"]
-allowed_web_search_modes = ["cached"]
-enforce_residency = "us"
-
-[features]
-personality = true
-"#,
-    )
-    .await?;
-
-    let config_requirements_toml =
-        load_single_requirements_toml(&AbsolutePathBuf::try_from(requirements_file)?).await?;
-
-    assert_eq!(
-        config_requirements_toml
-            .allowed_approval_policies
-            .as_deref()
-            .cloned(),
-        Some(vec![AskForApproval::Never, AskForApproval::OnRequest])
-    );
-    assert_eq!(
-        config_requirements_toml
-            .allowed_web_search_modes
-            .as_deref()
-            .cloned(),
-        Some(vec![codex_config::WebSearchModeRequirement::Cached])
-    );
-    assert_eq!(
-        config_requirements_toml
-            .feature_requirements
-            .as_ref()
-            .map(|requirements| requirements.value.clone()),
-        Some(codex_config::FeatureRequirementsToml {
-            entries: BTreeMap::from([("personality".to_string(), true)]),
-            ..Default::default()
-        })
-    );
-    let config_requirements: ConfigRequirements = config_requirements_toml.try_into()?;
-    assert_eq!(
-        config_requirements.approval_policy.value(),
-        AskForApproval::Never
-    );
-    config_requirements
-        .approval_policy
-        .can_set(&AskForApproval::Never)?;
-    assert_eq!(
-        config_requirements.web_search_mode.value(),
-        WebSearchMode::Cached
-    );
-    config_requirements
-        .web_search_mode
-        .can_set(&WebSearchMode::Cached)?;
-    config_requirements
-        .web_search_mode
-        .can_set(&WebSearchMode::Cached)?;
-    config_requirements
-        .web_search_mode
-        .can_set(&WebSearchMode::Disabled)?;
-    assert!(
-        config_requirements
-            .web_search_mode
-            .can_set(&WebSearchMode::Live)
-            .is_err()
-    );
-    assert_eq!(
-        config_requirements.enforce_residency.value(),
-        Some(codex_config::ResidencyRequirement::Us)
-    );
-    assert_eq!(
-        config_requirements
-            .feature_requirements
-            .as_ref()
-            .map(|requirements| requirements.value.clone()),
-        Some(codex_config::FeatureRequirementsToml {
-            entries: BTreeMap::from([("personality".to_string(), true)]),
-            ..Default::default()
-        })
-    );
-    Ok(())
-}
-
 #[tokio::test]
 async fn system_requirements_control_update_features() -> anyhow::Result<()> {
     let tmp = tempdir()?;
@@ -1578,103 +1479,6 @@ allowed_sandbox_modes = ["read-only", "workspace-write"]
             allowed: "[ReadOnly]".into(),
             requirement_source: cloud_source,
         })
-    );
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn load_requirements_toml_resolves_deny_read_against_parent() -> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let requirements_dir = tmp.path().join("managed");
-    tokio::fs::create_dir_all(&requirements_dir).await?;
-    let requirements_file = requirements_dir.join("requirements.toml");
-    tokio::fs::write(
-        &requirements_file,
-        r#"
-[permissions.filesystem]
-deny_read = ["./sensitive", "../shared/secret.txt"]
-"#,
-    )
-    .await?;
-
-    let requirements_file = AbsolutePathBuf::try_from(requirements_file)?;
-    let config_requirements_toml = load_single_requirements_toml(&requirements_file).await?;
-
-    let permissions = config_requirements_toml
-        .permissions
-        .expect("permissions requirements should load");
-    let filesystem = permissions
-        .value
-        .filesystem
-        .expect("filesystem requirements should load");
-    let deny_read = filesystem.deny_read.expect("deny_read paths should load");
-
-    assert_eq!(
-        deny_read,
-        vec![
-            FilesystemDenyReadPattern::from(AbsolutePathBuf::try_from(
-                requirements_dir.join("sensitive")
-            )?,),
-            FilesystemDenyReadPattern::from(AbsolutePathBuf::try_from(
-                tmp.path().join("shared").join("secret.txt"),
-            )?),
-        ]
-    );
-    assert_eq!(
-        permissions.source,
-        RequirementSource::SystemRequirementsToml {
-            file: requirements_file,
-        }
-    );
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn load_requirements_toml_resolves_deny_read_glob_against_parent() -> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let requirements_dir = tmp.path().join("managed");
-    tokio::fs::create_dir_all(&requirements_dir).await?;
-    let requirements_file = requirements_dir.join("requirements.toml");
-    tokio::fs::write(
-        &requirements_file,
-        r#"
-[permissions.filesystem]
-deny_read = ["./sensitive/**/*.txt"]
-"#,
-    )
-    .await?;
-
-    let requirements_file = AbsolutePathBuf::try_from(requirements_file)?;
-    let config_requirements_toml = load_single_requirements_toml(&requirements_file).await?;
-
-    let permissions = config_requirements_toml
-        .permissions
-        .expect("permissions requirements should load");
-    let filesystem = permissions
-        .value
-        .filesystem
-        .expect("filesystem requirements should load");
-    let deny_read = filesystem
-        .deny_read
-        .expect("deny_read patterns should load");
-
-    assert_eq!(
-        deny_read,
-        vec![
-            FilesystemDenyReadPattern::from_input(&format!(
-                "{}/sensitive/**/*.txt",
-                requirements_dir.display()
-            ))
-            .expect("normalize glob pattern")
-        ]
-    );
-    assert_eq!(
-        permissions.source,
-        RequirementSource::SystemRequirementsToml {
-            file: requirements_file,
-        }
     );
 
     Ok(())
@@ -4378,11 +4182,6 @@ mod requirements_exec_policy_tests {
     use codex_config::ConfigRequirementsToml;
     use codex_config::ConfigRequirementsWithSources;
     use codex_config::RequirementSource;
-    use codex_config::RequirementsExecPolicyDecisionToml;
-    use codex_config::RequirementsExecPolicyParseError;
-    use codex_config::RequirementsExecPolicyPatternTokenToml;
-    use codex_config::RequirementsExecPolicyPrefixRuleToml;
-    use codex_config::RequirementsExecPolicyToml;
     use codex_execpolicy::Decision;
     use codex_execpolicy::Evaluation;
     use codex_execpolicy::RuleMatch;
@@ -4392,10 +4191,6 @@ mod requirements_exec_policy_tests {
     use tempfile::tempdir;
     use toml::Value as TomlValue;
     use toml::from_str;
-
-    fn tokens(cmd: &[&str]) -> Vec<String> {
-        cmd.iter().map(std::string::ToString::to_string).collect()
-    }
 
     fn panic_if_called(_: &[String]) -> Decision {
         panic!("rule should match so heuristic should not be called");
@@ -4420,197 +4215,6 @@ mod requirements_exec_policy_tests {
         let mut with_sources = ConfigRequirementsWithSources::default();
         with_sources.merge_unset_fields(RequirementSource::Unknown, config);
         ConfigRequirements::try_from(with_sources).expect("requirements")
-    }
-
-    #[test]
-    fn parses_single_prefix_rule_from_raw_toml() -> anyhow::Result<()> {
-        let toml_str = r#"
-prefix_rules = [
-    { pattern = [{ token = "rm" }], decision = "forbidden" },
-]
-"#;
-
-        let parsed: RequirementsExecPolicyToml = from_str(toml_str)?;
-
-        assert_eq!(
-            parsed,
-            RequirementsExecPolicyToml {
-                prefix_rules: vec![RequirementsExecPolicyPrefixRuleToml {
-                    canonical_matching: false,
-                    pattern: vec![RequirementsExecPolicyPatternTokenToml {
-                        token: Some("rm".to_string()),
-                        any_of: None,
-                    }],
-                    decision: Some(RequirementsExecPolicyDecisionToml::Forbidden),
-                    justification: None,
-                }],
-            }
-        );
-
-        Ok(())
-    }
-
-    #[test]
-    fn parses_multiple_prefix_rules_from_raw_toml() -> anyhow::Result<()> {
-        let toml_str = r#"
-prefix_rules = [
-    { pattern = [{ token = "rm" }], decision = "forbidden" },
-    { pattern = [{ token = "git" }, { any_of = ["push", "commit"] }], decision = "prompt", justification = "review changes before push or commit" },
-]
-"#;
-
-        let parsed: RequirementsExecPolicyToml = from_str(toml_str)?;
-
-        assert_eq!(
-            parsed,
-            RequirementsExecPolicyToml {
-                prefix_rules: vec![
-                    RequirementsExecPolicyPrefixRuleToml {
-                        canonical_matching: false,
-                        pattern: vec![RequirementsExecPolicyPatternTokenToml {
-                            token: Some("rm".to_string()),
-                            any_of: None,
-                        }],
-                        decision: Some(RequirementsExecPolicyDecisionToml::Forbidden),
-                        justification: None,
-                    },
-                    RequirementsExecPolicyPrefixRuleToml {
-                        canonical_matching: false,
-                        pattern: vec![
-                            RequirementsExecPolicyPatternTokenToml {
-                                token: Some("git".to_string()),
-                                any_of: None,
-                            },
-                            RequirementsExecPolicyPatternTokenToml {
-                                token: None,
-                                any_of: Some(vec!["push".to_string(), "commit".to_string()]),
-                            },
-                        ],
-                        decision: Some(RequirementsExecPolicyDecisionToml::Prompt),
-                        justification: Some("review changes before push or commit".to_string()),
-                    },
-                ],
-            }
-        );
-
-        Ok(())
-    }
-
-    #[test]
-    fn converts_rules_toml_into_internal_policy_representation() -> anyhow::Result<()> {
-        let toml_str = r#"
-prefix_rules = [
-    { pattern = [{ token = "rm" }], decision = "forbidden" },
-]
-"#;
-
-        let parsed: RequirementsExecPolicyToml = from_str(toml_str)?;
-        let policy = parsed.to_policy()?;
-
-        assert_eq!(
-            policy.check(&tokens(&["rm", "-rf", "/tmp"]), &panic_if_called),
-            Evaluation {
-                decision: Decision::Forbidden,
-                matched_rules: vec![RuleMatch::PrefixRuleMatch {
-                    matched_prefix: tokens(&["rm"]),
-                    decision: Decision::Forbidden,
-                    resolved_program: None,
-                    justification: None,
-                }],
-            }
-        );
-
-        Ok(())
-    }
-
-    #[test]
-    fn head_any_of_expands_into_multiple_program_rules() -> anyhow::Result<()> {
-        let toml_str = r#"
-prefix_rules = [
-    { pattern = [{ any_of = ["git", "hg"] }, { token = "status" }], decision = "prompt" },
-]
-"#;
-        let parsed: RequirementsExecPolicyToml = from_str(toml_str)?;
-        let policy = parsed.to_policy()?;
-
-        assert_eq!(
-            policy.check(&tokens(&["git", "status"]), &panic_if_called),
-            Evaluation {
-                decision: Decision::Prompt,
-                matched_rules: vec![RuleMatch::PrefixRuleMatch {
-                    matched_prefix: tokens(&["git", "status"]),
-                    decision: Decision::Prompt,
-                    resolved_program: None,
-                    justification: None,
-                }],
-            }
-        );
-        assert_eq!(
-            policy.check(&tokens(&["hg", "status"]), &panic_if_called),
-            Evaluation {
-                decision: Decision::Prompt,
-                matched_rules: vec![RuleMatch::PrefixRuleMatch {
-                    matched_prefix: tokens(&["hg", "status"]),
-                    decision: Decision::Prompt,
-                    resolved_program: None,
-                    justification: None,
-                }],
-            }
-        );
-
-        Ok(())
-    }
-
-    #[test]
-    fn missing_decision_is_rejected() -> anyhow::Result<()> {
-        let toml_str = r#"
-prefix_rules = [
-    { pattern = [{ token = "rm" }] },
-]
-"#;
-
-        let parsed: RequirementsExecPolicyToml = from_str(toml_str)?;
-        let err = parsed.to_policy().expect_err("missing decision");
-
-        assert!(matches!(
-            err,
-            RequirementsExecPolicyParseError::MissingDecision { rule_index: 0 }
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn allow_decision_is_rejected() -> anyhow::Result<()> {
-        let toml_str = r#"
-prefix_rules = [
-    { pattern = [{ token = "rm" }], decision = "allow" },
-]
-"#;
-
-        let parsed: RequirementsExecPolicyToml = from_str(toml_str)?;
-        let err = parsed.to_policy().expect_err("allow decision not allowed");
-
-        assert!(matches!(
-            err,
-            RequirementsExecPolicyParseError::AllowDecisionNotAllowed { rule_index: 0 }
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn empty_prefix_rules_is_rejected() -> anyhow::Result<()> {
-        let toml_str = r#"
-prefix_rules = []
-"#;
-
-        let parsed: RequirementsExecPolicyToml = from_str(toml_str)?;
-        let err = parsed.to_policy().expect_err("empty prefix rules");
-
-        assert!(matches!(
-            err,
-            RequirementsExecPolicyParseError::EmptyPrefixRules
-        ));
-        Ok(())
     }
 
     #[tokio::test]
