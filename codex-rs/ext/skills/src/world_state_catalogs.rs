@@ -255,11 +255,11 @@ impl<'a> CatalogRenderingContext<'a> {
                 .input
                 .step_store
                 .get::<crate::TurnSkillFilesystemGrants>();
-            let primary_environment = self
-                .input
-                .environments
-                .first()
-                .map(|selection| selection.environment_id.as_str());
+            // TODO(anp): Use each repository skill's owning environment to look up grants.
+            let repository_environment = match self.input.environments {
+                [only] => Some(only.environment_id.as_str()),
+                _ => None,
+            };
             for (catalog, rendered) in [
                 (&executor, &mut rendered.executor),
                 (&cloud, &mut rendered.cloud),
@@ -269,7 +269,7 @@ impl<'a> CatalogRenderingContext<'a> {
                     rendered.entries = catalog.entries_for_render(
                         rendered,
                         grants.as_deref(),
-                        primary_environment,
+                        repository_environment,
                     );
                 }
             }

@@ -769,7 +769,7 @@ mod tests {
             read_only_history: false,
             thread_settings_confirmed: true,
             confirmed_permissions: None,
-            primary_environment_cwd: None,
+            default_environment_cwd: None,
             daybreak_enabled: false,
             windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
             thread_id,

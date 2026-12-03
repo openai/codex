@@ -1399,6 +1399,7 @@ async fn astra_switches_environments_for_the_rest_of_the_active_turn() -> Result
                 ev_assistant_message("next-turn", "I am back in the original workspace."),
                 ev_completed("next-turn"),
             ]),
+            sse(vec![ev_completed("reordered")]),
         ],
     )
     .await;
@@ -1474,7 +1475,7 @@ async fn astra_switches_environments_for_the_rest_of_the_active_turn() -> Result
                 environments: Some(
                     TurnEnvironmentSelections::new(
                         test.config.cwd.clone(),
-                        vec![first.clone(), original],
+                        vec![first.clone(), original.clone()],
                     )
                     .into_requests(),
                 ),
@@ -1492,7 +1493,7 @@ async fn astra_switches_environments_for_the_rest_of_the_active_turn() -> Result
         .submit(Op::TurnSettings {
             turn_id: request.turn_id.clone(),
             update: TurnSettingsUpdate {
-                environments: Some(vec![first.into_request(), other.into_request()]),
+                environments: Some(vec![first.clone().into_request(), other.into_request()]),
                 ..Default::default()
             },
             reply,
@@ -1522,9 +1523,29 @@ async fn astra_switches_environments_for_the_rest_of_the_active_turn() -> Result
     test.submit_text_turn("Which workspace are you using now?")
         .await?;
 
+    test.codex
+        .start_or_steer_turn(
+            TurnInputRequest::user_input(vec![text("Check the same workspaces again.")])
+                .with_thread_settings(ThreadSettingsOverrides {
+                    environments: Some(
+                        TurnEnvironmentSelections::new(
+                            test.config.cwd.clone(),
+                            vec![original, first],
+                        )
+                        .into_requests(),
+                    ),
+                    ..Default::default()
+                }),
+        )
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
     let requests = mock.requests();
+    assert!(requests[3].input().starts_with(&requests[2].input()));
     let snapshot = context_snapshot::format_request_history_snapshot(
-        "Astra sees two environments with different permissions. Only the second environment's workspace and permissions change for the next step; the original defaults return on the next turn.",
+        "Astra sees two environments with different permissions. One workspace changes for a step. Reordering the restored selection keeps its context and tool definitions.",
         &requests,
         &ContextSnapshotOptions::default(),
     )

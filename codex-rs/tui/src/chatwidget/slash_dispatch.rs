@@ -125,14 +125,14 @@ impl ChatWidget {
         if !self.remote_connection.as_ref()?.is_local_daemon {
             return None;
         }
-        let matches_workspace = match &self.primary_environment_cwd {
+        let matches_workspace = match &self.default_environment_cwd {
             // History and inferred sessions can borrow another thread's settings.
-            Some(primary) => {
+            Some(only) => {
                 self.thread_settings_confirmed
                     && !self.read_only_history
-                    && primary.is_server_local
-                    && primary.cwd_is_only_root
-                    && primary.path.to_path_buf() == self.session_cwd().to_path_buf()
+                    && only.is_server_local
+                    && only.cwd_is_only_root
+                    && only.path.to_path_buf() == self.session_cwd().to_path_buf()
             }
             // Before thread creation, the TUI only has the startup workspace.
             None => {

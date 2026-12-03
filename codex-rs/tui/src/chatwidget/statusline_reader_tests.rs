@@ -170,7 +170,7 @@ async fn statusline_reader_waits_for_the_displayed_thread_and_keeps_its_result()
         .await;
     assert_eq!(footer(&chat).as_deref(), Some("Initializing…"));
     let token = resumed.token;
-    chat.primary_environment_cwd = Some(crate::session_state::EnvironmentCwd {
+    chat.default_environment_cwd = Some(crate::session_state::EnvironmentCwd {
         path: chat.config.cwd.join("executor-checkout").into(),
         is_server_local: false,
         cwd_is_only_root: true,

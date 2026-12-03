@@ -66,14 +66,17 @@ impl AppServerFileSystem {
                 },
             })
             .await?;
+        // TODO(anp): Carry the file's environment ID into preview requests to select its workspace.
         let environments = response.thread.environments.as_deref();
         environments
             .filter(|_| {
                 crate::windows_sandbox::host_from_environments(environments)
                     == crate::app::WindowsSandboxHost::Local
             })
-            .and_then(|envs| envs.first())
-            .and_then(|primary| primary.cwd.to_inferred_path_uri())
+            .and_then(|envs| match envs {
+                [only] => only.cwd.to_inferred_path_uri(),
+                _ => None,
+            })
             .ok_or_else(|| {
                 color_eyre::eyre::eyre!("File previews require a workspace on the app-server host")
             })

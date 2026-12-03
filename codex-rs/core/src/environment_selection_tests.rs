@@ -264,7 +264,9 @@ async fn local_environment_uses_configured_shell_and_login_policy() {
     }]);
 
     let snapshot = turn_environments.snapshot().await;
-    let environment = snapshot.primary().expect("local environment");
+    let environment = snapshot
+        .resolve_env(/*target*/ None)
+        .expect("local environment");
     let expected_user_home_dir = PathUri::from_host_native_path("~").ok();
     let expected_temporary_directories = EnvironmentInfo::local_temporary_directories();
 
@@ -315,7 +317,7 @@ async fn resolve_environment_selections_keeps_first_duplicate_id() {
 }
 
 #[tokio::test]
-async fn resolved_environment_selections_use_first_selection_as_primary() {
+async fn resolved_environment_selections_use_sole_selection_as_default() {
     let cwd = AbsolutePathBuf::current_dir().expect("cwd");
     let selected_cwd = cwd.join("selected");
     let selected_cwd_uri = PathUri::from_abs_path(&selected_cwd);
@@ -336,14 +338,17 @@ async fn resolved_environment_selections_use_first_selection_as_primary() {
     let resolved = resolved.snapshot().await;
     assert_eq!(
         resolved
-            .primary()
-            .expect("primary environment")
+            .resolve_env(/*target*/ None)
+            .expect("default environment")
             .selection
             .environment_id,
         "local"
     );
     assert_eq!(
-        resolved.primary().expect("primary environment").shell,
+        resolved
+            .resolve_env(/*target*/ None)
+            .expect("default environment")
+            .shell,
         Some(
             Shell::from_environment_shell_info(
                 manager
@@ -387,7 +392,7 @@ async fn unresolved_environment_selections_are_skipped() {
     )
     .await;
 
-    assert_eq!(resolved.snapshot().await.to_selections(), vec![local]);
+    assert_eq!(resolved.snapshot().await.all_selections(), vec![local]);
 }
 
 #[tokio::test]
@@ -581,7 +586,14 @@ async fn snapshot_refreshes_readiness_in_selection_order(
         ]
     );
     assert_eq!(
-        initial.primary().expect("local environment").config(),
+        initial.resolve_env(/*target*/ None).unwrap_err(),
+        ResolveEnvError::TargetRequired
+    );
+    assert_eq!(
+        initial
+            .resolve_env(Some(LOCAL_ENVIRONMENT_ID))
+            .expect("local environment")
+            .config(),
         &EnvironmentConfig {
             windows_sandbox_type: local_sandbox,
             ..test_environment_config()
@@ -699,7 +711,9 @@ async fn snapshot_refreshes_readiness_in_selection_order(
         vec![Some("windows"), Some(std::env::consts::OS)]
     );
     assert_eq!(attached.to_selections(), vec![remote, local]);
-    let environment = attached.primary().expect("remote environment");
+    let environment = attached
+        .resolve_env(Some(REMOTE_ENVIRONMENT_ID))
+        .expect("remote environment");
     let expected_user_home_dir = PathUri::parse("file:///home/remote").expect("remote home");
     let expected_temporary_directories =
         [PathUri::parse("file:///tmp/remote").expect("remote temporary directory")];
@@ -1001,7 +1015,9 @@ async fn inherited_environment_reuses_parent_handle_and_uses_child_config() {
     environments.update_selections(std::slice::from_ref(&selection));
     let snapshot = environments.snapshot().await;
 
-    let inherited = snapshot.primary().expect("inherited environment");
+    let inherited = snapshot
+        .resolve_env(/*target*/ None)
+        .expect("inherited environment");
     assert!(Arc::ptr_eq(inherited.environment(), &inherited_environment));
     assert_eq!(inherited.config(), &child_config);
     assert_eq!(
@@ -1077,7 +1093,7 @@ async fn owner_environment_config_is_inherited_and_reset_for_new_cwd() {
         parent
             .snapshot()
             .await
-            .primary()
+            .resolve_env(/*target*/ None)
             .expect("owner-configured environment")
             .config(),
         &parent_owner_config
@@ -1093,7 +1109,9 @@ async fn owner_environment_config_is_inherited_and_reset_for_new_cwd() {
     );
     child.activate_configured(async_channel::unbounded().0);
     let child_snapshot = child.snapshot().await;
-    let child_environment = child_snapshot.primary().expect("child environment");
+    let child_environment = child_snapshot
+        .resolve_env(/*target*/ None)
+        .expect("child environment");
 
     let cleared_parent_owner_config = EnvironmentConfig {
         environment_hooks: Default::default(),
@@ -1105,7 +1123,7 @@ async fn owner_environment_config_is_inherited_and_reset_for_new_cwd() {
     let cleared_snapshot = parent.snapshot().await;
     assert_eq!(
         cleared_snapshot
-            .primary()
+            .resolve_env(/*target*/ None)
             .expect("environment with cleared roots")
             .config(),
         &cleared_parent_owner_config
@@ -1118,7 +1136,9 @@ async fn owner_environment_config_is_inherited_and_reset_for_new_cwd() {
     };
     parent.update_selections(std::slice::from_ref(&changed_selection));
     let changed_snapshot = parent.snapshot().await;
-    let changed_environment = changed_snapshot.primary().expect("changed environment");
+    let changed_environment = changed_snapshot
+        .resolve_env(/*target*/ None)
+        .expect("changed environment");
     assert_eq!(changed_environment.config(), &child_thread_config);
 }
 
@@ -1172,7 +1192,12 @@ async fn single_local_environment_cwd_requires_exactly_one_local_environment() {
                 remote_environment,
                 /*shell*/ None,
             )),
-            TurnEnvironmentState::Ready(local.primary().expect("local environment").clone()),
+            TurnEnvironmentState::Ready(
+                local
+                    .resolve_env(/*target*/ None)
+                    .expect("local environment")
+                    .clone(),
+            ),
         ],
     };
 

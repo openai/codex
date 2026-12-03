@@ -2378,7 +2378,7 @@ async fn local_stdio_server_uses_runtime_fallback_cwd_when_config_omits_cwd() ->
     assert_cwd_tool_output(&structured, &expected_cwd);
 
     // The relative MCP executable exists only in the host workspace. A remote
-    // primary must not change its command resolution at startup or refresh.
+    // selection must not change its command resolution at startup or refresh.
     let executor = ExecServerProcess::start().await?;
     let remote_workspace = tempdir()?;
     let remote_skill = remote_workspace
@@ -2422,21 +2422,22 @@ async fn local_stdio_server_uses_runtime_fallback_cwd_when_config_omits_cwd() ->
         fixture.session_configured = started.session_configured;
         // The catalog is warm; the optional server starts on its first tool call.
 
-        // A fresh thread must still discover the primary executor's repository
-        // skills; host routing must not silently replace them with local skills.
-        let request = responses::mount_sse_once(
-            &server,
-            responses::sse(vec![responses::ev_completed("remote-skills")]),
-        )
-        .await;
-        fixture.submit_turn("list repository skills").await?;
-        assert!(
-            request
-                .single_request()
-                .message_input_texts("developer")
-                .join("\n")
-                .contains("Remote repository skill fixture")
-        );
+        // Legacy repository skill discovery needs a single selected workspace.
+        if local_roots.is_none() {
+            let request = responses::mount_sse_once(
+                &server,
+                responses::sse(vec![responses::ev_completed("remote-skills")]),
+            )
+            .await;
+            fixture.submit_turn("list repository skills").await?;
+            assert!(
+                request
+                    .single_request()
+                    .message_input_texts("developer")
+                    .join("\n")
+                    .contains("Remote repository skill fixture")
+            );
+        }
 
         let initial = call_cwd_tool(&server, &fixture, server_name, "before-refresh").await?;
         assert_cwd_tool_output(&initial, &expected_cwd);

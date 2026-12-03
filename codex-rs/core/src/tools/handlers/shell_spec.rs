@@ -1,3 +1,5 @@
+use super::ENVIRONMENT_ID_DESCRIPTION;
+use super::LEGACY_ENVIRONMENT_ID_DESCRIPTION;
 use super::unified_exec::ExecCommandHandlerOptions;
 use codex_tools::JsonSchema;
 use codex_tools::ResponsesApiTool;
@@ -59,13 +61,10 @@ pub(crate) fn create_exec_command_tool(options: ExecCommandHandlerOptions) -> To
             .to_string(),
         )),
     );
-    if options.include_environment_id {
+    if let Some(description) = options.environment_id_description {
         properties.insert(
             "environment_id".to_string(),
-            JsonSchema::string(Some(
-                "Environment id from <environment_context>. Omit to use the primary environment."
-                    .to_string(),
-            )),
+            JsonSchema::string(Some(description.to_string())),
         );
     }
     properties.extend(create_approval_parameters(
@@ -138,7 +137,18 @@ pub fn create_write_stdin_tool() -> ToolSpec {
     })
 }
 
-pub fn create_request_permissions_tool(description: String) -> ToolSpec {
+pub(crate) fn create_request_permissions_tool(per_environment_context: bool) -> ToolSpec {
+    let (targeting, id_description) = if per_environment_context {
+        (
+            "`environment_id` is required when more than one environment is attached.",
+            ENVIRONMENT_ID_DESCRIPTION,
+        )
+    } else {
+        (
+            "Use environment_id to target a specific attached environment; omit it to use the primary environment.",
+            LEGACY_ENVIRONMENT_ID_DESCRIPTION,
+        )
+    };
     let properties = BTreeMap::from([
         (
             "reason".to_string(),
@@ -148,17 +158,16 @@ pub fn create_request_permissions_tool(description: String) -> ToolSpec {
         ),
         (
             "environment_id".to_string(),
-            JsonSchema::string(Some(
-                "Environment id from <environment_context>. Omit to use the primary environment."
-                    .to_string(),
-            )),
+            JsonSchema::string(Some(id_description.to_string())),
         ),
         ("permissions".to_string(), permission_profile_schema()),
     ]);
 
     ToolSpec::Function(ResponsesApiTool {
         name: "request_permissions".to_string(),
-        description,
+        description: format!(
+            "Request additional filesystem or network permissions from the user and wait for the client to grant a subset of the requested permission profile. {targeting} Relative filesystem paths resolve against the selected environment cwd. Granted permissions apply automatically to later shell-like commands in the current turn, or for the rest of the session if the client approves them at session scope."
+        ),
         strict: false,
         defer_loading: None,
         parameters: JsonSchema::object(
@@ -168,11 +177,6 @@ pub fn create_request_permissions_tool(description: String) -> ToolSpec {
         ),
         output_schema: None,
     })
-}
-
-pub fn request_permissions_tool_description() -> String {
-    "Request additional filesystem or network permissions from the user and wait for the client to grant a subset of the requested permission profile. Use environment_id to target a specific attached environment; omit it to use the primary environment. Relative filesystem paths resolve against the selected environment cwd. Granted permissions apply automatically to later shell-like commands in the current turn, or for the rest of the session if the client approves them at session scope."
-        .to_string()
 }
 
 fn unified_exec_output_schema() -> Value {

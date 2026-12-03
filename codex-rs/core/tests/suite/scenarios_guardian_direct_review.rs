@@ -1,5 +1,6 @@
 //! Direct review matches live action rendering, and hook updates preserve Guardian review boundaries.
 
+use super::super::rmcp_client::remote_aware_environment_id;
 use anyhow::Result;
 use codex_core::CodexThread;
 use codex_core::TurnInputRequest;
@@ -27,7 +28,6 @@ use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::responses;
 use core_test_support::responses::ResponsesRequest;
 use core_test_support::responses::ev_apply_patch_custom_tool_call;
-use core_test_support::responses::ev_apply_patch_exec_command_call_via_heredoc;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_function_call;
@@ -270,8 +270,26 @@ async fn direct_exec_review_matches_live_action_without_execution() -> Result<()
     Ok(())
 }
 
-#[test_case::test_case(ev_apply_patch_custom_tool_call, "guardian_direct_patch"; "native")]
-#[test_case::test_case(ev_apply_patch_exec_command_call_via_heredoc, "guardian_direct_exec_patch"; "exec_command")]
+fn native_patch(call_id: &str, patch: &str) -> serde_json::Value {
+    let environment_id = remote_aware_environment_id();
+    let patch = patch.replacen(
+        "*** Begin Patch",
+        &format!("*** Begin Patch\n*** Environment ID: {environment_id}"),
+        1,
+    );
+    ev_apply_patch_custom_tool_call(call_id, &patch)
+}
+
+fn exec_patch(call_id: &str, patch: &str) -> serde_json::Value {
+    let args = json!({
+        "cmd": format!("apply_patch <<'EOF'\n{patch}\nEOF\n"),
+        "environment_id": remote_aware_environment_id(),
+    });
+    ev_function_call(call_id, "exec_command", &args.to_string())
+}
+
+#[test_case::test_case(native_patch, "guardian_direct_patch"; "native")]
+#[test_case::test_case(exec_patch, "guardian_direct_exec_patch"; "exec_command")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn direct_patch_review_matches_live_action_without_writes(
     patch_call: fn(&str, &str) -> serde_json::Value,
@@ -326,6 +344,7 @@ async fn direct_patch_review_matches_live_action_without_writes(
         call["item"]["arguments"] = json!(
             json!({
                 "cmd": format!("cd inner && apply_patch <<'EOF'\n{patch}\nEOF\n"),
+                "environment_id": test.executor_environment().selection().environment_id,
                 "workdir": "outer",
             })
             .to_string()
@@ -520,18 +539,17 @@ async fn direct_patch_review_matches_live_action_without_writes(
     let snapshot = context_snapshot::format_request_history_snapshot(
         "Live and direct Guardian review of a hook-rewritten patch; direct approval leaves the file unchanged.",
         &requests,
-        &ContextSnapshotOptions::default().rewrite_known_segments(),
+        &ContextSnapshotOptions::default()
+            .rewrite_known_segments()
+            .normalize_environment_id(&test.executor_environment().selection().environment_id),
     );
-    let environment = test.executor_environment().selection();
     let cwd = serde_json::to_string(&patch_cwd.inferred_native_path_string())?;
     let file = serde_json::to_string(&file_path.inferred_native_path_string())?;
-    let environment_id = serde_json::to_string(&environment.environment_id)?;
     let snapshot = snapshot
         .replace(&file.replace('\\', "\\\\"), "\"<CWD>/guardian-direct.txt\"")
         .replace(&cwd.replace('\\', "\\\\"), "\"<CWD>\"")
         .replace(&file, "\"<CWD>/guardian-direct.txt\"")
-        .replace(&cwd, "\"<CWD>\"")
-        .replace(&environment_id, "\"<ENVIRONMENT>\"");
+        .replace(&cwd, "\"<CWD>\"");
     // Execution-tool schemas vary between local and remote fixtures. The assertions above
     // compare the complete live and direct model inputs before snapshot normalization.
     let snapshot = regex_lite::Regex::new(
@@ -633,18 +651,20 @@ async fn intercepted_patch_rewrite_requires_fresh_guardian_review(
             .mount(&server)
             .await;
     }
-    let args = json!({"cmd": format!("apply_patch <<'PATCH'\n{patch}\nPATCH"), "login": false});
+    let environment_id = remote_aware_environment_id();
+    let args = json!({
+        "cmd": format!("apply_patch <<'PATCH'\n{patch}\nPATCH"),
+        "login": false,
+        "environment_id": environment_id,
+    });
     let call = match location {
         PatchRewriteLocation::BashInCodeMode => responses::ev_custom_tool_call(
             "patch-rewrite",
             "exec",
             &format!("// @exec: {{\"yield_time_ms\": 180000}}\nawait tools.exec_command({args});"),
         ),
-        PatchRewriteLocation::Bash => {
+        PatchRewriteLocation::Bash | PatchRewriteLocation::CanonicalPatch => {
             ev_function_call("patch-rewrite", "exec_command", &args.to_string())
-        }
-        PatchRewriteLocation::CanonicalPatch => {
-            ev_apply_patch_exec_command_call_via_heredoc("patch-rewrite", patch)
         }
     };
     let mut events = Vec::new();
@@ -652,7 +672,8 @@ async fn intercepted_patch_rewrite_requires_fresh_guardian_review(
         events.push(ev_function_call(
             "score-seed",
             "exec_command",
-            &json!({"cmd": "echo score-seed", "login": false}).to_string(),
+            &json!({"cmd": "echo score-seed", "login": false, "environment_id": environment_id})
+                .to_string(),
         ));
     }
     events.extend([call, ev_completed("parent-action")]);
@@ -897,8 +918,8 @@ if payload["tool_input"]["command"] != "echo score-seed":
     Ok(())
 }
 
-#[test_case::test_case(ev_apply_patch_custom_tool_call; "native")]
-#[test_case::test_case(ev_apply_patch_exec_command_call_via_heredoc; "exec_command")]
+#[test_case::test_case(native_patch; "native")]
+#[test_case::test_case(exec_patch; "exec_command")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recorded_patch_review_preserves_actor_context(
     patch_call: fn(&str, &str) -> serde_json::Value,
@@ -1172,9 +1193,9 @@ enum PatchReviewStop {
     Cancelled,
 }
 
-#[test_case::test_case(ev_apply_patch_custom_tool_call, PatchReviewStop::Denied; "native_denial")]
-#[test_case::test_case(ev_apply_patch_exec_command_call_via_heredoc, PatchReviewStop::Denied; "exec_command_denial")]
-#[test_case::test_case(ev_apply_patch_exec_command_call_via_heredoc, PatchReviewStop::Cancelled; "exec_command_cancellation")]
+#[test_case::test_case(native_patch, PatchReviewStop::Denied; "native_denial")]
+#[test_case::test_case(exec_patch, PatchReviewStop::Denied; "exec_command_denial")]
+#[test_case::test_case(exec_patch, PatchReviewStop::Cancelled; "exec_command_cancellation")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn direct_patch_review_stops_at_canonical_hook(
     patch_call: fn(&str, &str) -> serde_json::Value,

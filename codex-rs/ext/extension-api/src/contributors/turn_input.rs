@@ -10,8 +10,6 @@ pub struct TurnInputEnvironment<'a> {
     pub environment_id: String,
     /// Effective working directory for this turn in the environment.
     pub cwd: PathUri,
-    /// Whether this is the primary environment for the turn.
-    pub is_primary: bool,
     /// Filesystem access with the permissions captured for this model turn.
     pub fs: &'a dyn EnvironmentAccess,
 }
@@ -25,7 +23,7 @@ pub struct TurnInputContext<'a> {
     pub turn_id: String,
     /// User input submitted for this turn, borrowed from the host for the contribution.
     pub user_input: &'a [UserInput],
-    /// Resolved turn environments, in host priority order.
+    /// Resolved turn environments, ordered by environment ID.
     pub environments: Vec<TurnInputEnvironment<'a>>,
 }
 
@@ -34,7 +32,6 @@ impl fmt::Debug for TurnInputEnvironment<'_> {
         f.debug_struct("TurnInputEnvironment")
             .field("environment_id", &self.environment_id)
             .field("cwd", &self.cwd)
-            .field("is_primary", &self.is_primary)
             .finish_non_exhaustive()
     }
 }

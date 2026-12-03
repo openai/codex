@@ -85,7 +85,7 @@ impl App {
                 // thread-scoped state from the currently active session.
                 session.thread_settings_confirmed = false;
                 session.confirmed_permissions = None;
-                session.primary_environment_cwd = None;
+                session.default_environment_cwd = None;
                 session.collaboration_mode = None;
                 session.daybreak_enabled = false;
             }
@@ -95,7 +95,7 @@ impl App {
                 read_only_history: true,
                 thread_settings_confirmed: false,
                 confirmed_permissions: None,
-                primary_environment_cwd: None,
+                default_environment_cwd: None,
                 daybreak_enabled: false,
                 windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
                 thread_id,
@@ -129,8 +129,8 @@ impl App {
             }
         };
         if let Some(environments) = &thread.environments {
-            session.primary_environment_cwd =
-                crate::session_state::primary_environment_cwd(environments);
+            session.default_environment_cwd =
+                crate::session_state::default_environment_cwd(environments);
         }
         session.windows_sandbox_host =
             crate::windows_sandbox::host_from_environments(thread.environments.as_deref());
@@ -208,7 +208,7 @@ mod tests {
                     roots: vec![cwd.abs().into()],
                 },
             )),
-            primary_environment_cwd: None,
+            default_environment_cwd: None,
             daybreak_enabled: false,
             windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
             thread_id,

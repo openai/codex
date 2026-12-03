@@ -40,7 +40,7 @@ fn primary_controller_policy(
         Some(controller),
         profile,
         McpNetworkRoute {
-            primary_allows_proxy: !matches!(profile, Disabled),
+            target_allows_proxy: !matches!(profile, Disabled),
             local_binding: LocalBindingPolicy::DefaultFalse,
             owner: None,
         },
@@ -113,7 +113,7 @@ const MANAGED_DOMAINS: &str =
 #[test_case(Some(Disabled), false, Disabled, Some("http_port = 3128"), OnRequest, true, false; "managed port leaves direct calls unrestricted")]
 fn controller_allowlist_misses_follow_call_profile(
     thread: Option<Profile>,
-    primary_allows_proxy: bool,
+    target_allows_proxy: bool,
     profile: Profile,
     requirements: Option<&str>,
     approval: AskForApproval,
@@ -144,7 +144,7 @@ fn controller_allowlist_misses_follow_call_profile(
         thread.as_ref().map(|_| &spec),
         thread.as_ref().unwrap_or(&profile),
         McpNetworkRoute {
-            primary_allows_proxy,
+            target_allows_proxy,
             local_binding: LocalBindingPolicy::DefaultFalse,
             owner: None,
         },
@@ -163,13 +163,13 @@ fn controller_allowlist_misses_follow_call_profile(
         allowed.extend(["**.profile.test", "review.profile.test"]);
         denied.extend(["blocked.example", "saved-deny.test"]);
     }
-    if primary_allows_proxy {
+    if target_allows_proxy {
         denied.extend(["review.profile.test", "hook.profile.test"]);
     }
     assert_eq!(
         serde_json::to_value(result)?,
         json!({
-            "enabled": enabled, "mode": if primary_allows_proxy { "limited" } else { "full" },
+            "enabled": enabled, "mode": if target_allows_proxy { "limited" } else { "full" },
             "allowedDomains": allowed, "deniedDomains": denied, "hardDenyAllowlistMisses": hard_deny,
         })
     );
@@ -220,7 +220,7 @@ fn owner_activation_and_traffic_policy(
                 controller,
                 &Disabled,
                 McpNetworkRoute {
-                    primary_allows_proxy: false,
+                    target_allows_proxy: false,
                     local_binding: LocalBindingPolicy::DefaultFalse,
                     owner: Some(&owner),
                 },

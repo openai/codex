@@ -1667,11 +1667,9 @@ async fn build_extension_turn_input_items(
     let environment_accessors = step_context.environments();
     let environments = environment_accessors
         .iter()
-        .enumerate()
-        .map(|(index, (environment, fs))| TurnInputEnvironment {
+        .map(|(environment, fs)| TurnInputEnvironment {
             environment_id: environment.selection.environment_id.clone(),
             cwd: environment.cwd().clone(),
-            is_primary: index == 0,
             fs,
         })
         .collect::<Vec<_>>();

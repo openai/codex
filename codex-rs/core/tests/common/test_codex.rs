@@ -1002,6 +1002,10 @@ impl TestCodexBuilder {
                 let environment_requests = if test_env.selection().cwd.infer_path_convention()
                     == Some(PathConvention::Windows)
                     && PathUri::from_abs_path(&config.cwd) != test_env.selection().cwd
+                    // Fixtures can disable execution even when the runner provides a Windows cwd.
+                    && environment_manager
+                        .get_environment(&test_env.selection().environment_id)
+                        .is_some()
                 {
                     let cwd = executor_path_uri(&config.cwd)?;
                     let mut selection = test_env.selection().clone();

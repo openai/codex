@@ -200,8 +200,8 @@ async fn permission_request_holds_an_elicitation_until_response(capture: bool) {
         async move {
             let environment = turn_context
                 .initial_environments
-                .primary()
-                .expect("primary environment")
+                .resolve_env(/*target*/ None)
+                .expect("default environment")
                 .selection();
             session
                 .request_permissions_for_environment(

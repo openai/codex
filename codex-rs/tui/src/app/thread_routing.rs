@@ -1545,7 +1545,7 @@ impl App {
         session.read_only_history = false;
         session.thread_settings_confirmed = false;
         session.confirmed_permissions = None;
-        session.primary_environment_cwd = crate::session_state::primary_environment_cwd(
+        session.default_environment_cwd = crate::session_state::default_environment_cwd(
             notification
                 .thread
                 .environments

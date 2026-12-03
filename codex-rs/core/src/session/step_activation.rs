@@ -1,6 +1,7 @@
 //! Restricted updates to a running turn's immutable settings snapshots.
 
 use super::environment::ensure_configs_stay_owner_provided;
+use super::environment::environment_has_full_disk_write;
 use super::environment::validate_environment_configs;
 use super::session::Session;
 use super::session::SessionConfiguration;
@@ -20,7 +21,6 @@ use codex_protocol::openai_models::GuardianV2TranscriptModelConfig;
 use codex_protocol::openai_models::MODEL_SPECIALTY_CYBER;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelOrigin;
-use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::protocol::TurnSettingsUpdate;
 use codex_protocol::protocol::TurnSettingsUpdateOutcome;
@@ -302,12 +302,7 @@ impl Session {
             service_tier,
         } = update;
         let environments = environment_requests.map(|requests| {
-            requests
-                .into_iter()
-                .map(|request| {
-                    TurnEnvironmentSelection::new(request, &self.services.selected_capability_roots)
-                })
-                .collect::<Vec<_>>()
+            TurnEnvironmentSelection::select_all(requests, &self.services.selected_capability_roots)
         });
         let updates_step_settings =
             updates_model_settings || approvals_reviewer.is_some() || request_country.is_some();
@@ -500,23 +495,9 @@ fn any_environment_has_full_disk_write(
     environments: &[TurnEnvironmentSelection],
 ) -> bool {
     let fallback = turn.config.permissions.permission_profile();
-    let mut known = environments.iter().filter_map(|environment| {
-        let (profile, roots) = match &environment.config {
-            EnvironmentConfigState::FromThread => (fallback, &environment.workspace_roots),
-            EnvironmentConfigState::Ready(config) => (
-                config.permission_profile.permission_profile(),
-                &config.workspace_roots,
-            ),
-            EnvironmentConfigState::Pending | EnvironmentConfigState::Failed(_) => return None,
-        };
-        Some(
-            profile
-                .clone()
-                .materialize_project_roots_with_path_uris(roots)
-                .file_system_sandbox_policy()
-                .has_full_disk_write_access_for_convention(environment.cwd.infer_path_convention()),
-        )
-    });
+    let mut known = environments
+        .iter()
+        .filter_map(|environment| environment_has_full_disk_write(environment, fallback));
     match known.next() {
         Some(first) => first || known.any(|full_write| full_write),
         None => fallback

@@ -214,22 +214,6 @@ fn diff_consumer_sends_next_update_after_buffer_interval() {
     );
 }
 
-#[test]
-fn reconcile_environment_id_requires_selection_when_enabled() {
-    assert_eq!(
-        require_environment_id(Some("remote"), /*allow_environment_id*/ false),
-        Err(FunctionCallError::RespondToModel(
-            "apply_patch environment selection is unavailable for this turn".to_string(),
-        ))
-    );
-    assert_eq!(
-        require_environment_id(
-            /*parsed_environment_id*/ None, /*allow_environment_id*/ true
-        ),
-        Ok(None)
-    );
-}
-
 #[tokio::test]
 async fn approval_keys_include_move_destination() {
     let tmp = TempDir::new().expect("tmp");

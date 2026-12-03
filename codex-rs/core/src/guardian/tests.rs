@@ -599,7 +599,11 @@ async fn build_guardian_prompt_includes_parent_turn_denied_reads() -> anyhow::Re
 #[tokio::test]
 async fn approval_permissions_use_the_owning_environment() -> anyhow::Result<()> {
     let (session, mut turn) = crate::session::tests::make_session_and_context().await;
-    let mut secondary = turn.initial_environments.primary().unwrap().clone();
+    let mut secondary = turn
+        .initial_environments
+        .resolve_env(/*target*/ None)
+        .unwrap()
+        .clone();
     let cwd = test_path_buf("/guardian-secondary").abs();
     let denied = cwd.join("private");
     secondary.selection.environment_id = "secondary".to_string();
@@ -659,12 +663,11 @@ async fn approval_permissions_use_the_owning_environment() -> anyhow::Result<()>
         port: 443,
         trigger: None,
     };
+    let mut host_only = context.clone();
+    host_only.environments.environments.clear();
     assert_eq!(
         super::permissions::for_environment(&context, /*environment_id*/ None)?,
-        super::permissions::for_environment(
-            &context,
-            Some(codex_exec_server::LOCAL_ENVIRONMENT_ID),
-        )?,
+        super::permissions::for_environment(&host_only, /*environment_id*/ None)?,
     );
     let requests = [
         network_request("secondary"),
@@ -1163,7 +1166,11 @@ async fn guardian_exec_command_uses_executor_cwd_convention(
     expected_cwd: &str,
 ) -> serde_json::Result<()> {
     let (_session, mut turn) = crate::session::tests::make_session_and_context().await;
-    let mut executor = turn.initial_environments.primary().unwrap().clone();
+    let mut executor = turn
+        .initial_environments
+        .resolve_env(/*target*/ None)
+        .unwrap()
+        .clone();
     executor.selection.environment_id = codex_exec_server::REMOTE_ENVIRONMENT_ID.to_string();
     executor.executor_platform_os = platform_os.map(str::to_owned);
     turn.initial_environments

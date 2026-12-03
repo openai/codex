@@ -205,7 +205,7 @@ pub struct ThreadSectionAppearance {
 pub struct Thread {
     /// Identifier for this thread. Codex-generated thread IDs are UUIDv7.
     pub id: String,
-    /// Current environments for a loaded thread, in priority order, primary first.
+    /// Current environments for a loaded thread. Only a sole selection is the default.
     /// `null` means the thread is not loaded or the server does not expose its selection.
     /// An empty list means no environments are selected. This does not report connection status.
     #[experimental("thread.environments")]

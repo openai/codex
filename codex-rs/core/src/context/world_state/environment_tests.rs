@@ -20,7 +20,7 @@ fn snapshots() -> Result<()> {
     let registered = RegisteredEnvironmentId::new;
     let full = EnvironmentsState {
         environments: [
-            (registered("laptop"), primary("file:///repo", "zsh")?),
+            (registered("laptop"), legacy_owner("file:///repo", "zsh")?),
             (
                 registered("devbox"),
                 available("file:///workspace", "bash")?,
@@ -32,7 +32,7 @@ fn snapshots() -> Result<()> {
     };
     let before_environment_changes = EnvironmentsState {
         environments: [
-            (registered("laptop"), primary("file:///repo", "bash")?),
+            (registered("laptop"), legacy_owner("file:///repo", "bash")?),
             (registered("devbox"), starting("file:///workspace")?),
             (registered("old"), available("file:///old", "sh")?),
         ]
@@ -42,7 +42,7 @@ fn snapshots() -> Result<()> {
     };
     let after_environment_changes = EnvironmentsState {
         environments: [
-            (registered("laptop"), primary("file:///repo", "zsh")?),
+            (registered("laptop"), legacy_owner("file:///repo", "zsh")?),
             (
                 registered("devbox"),
                 available("file:///workspace", "powershell")?,
@@ -114,7 +114,7 @@ fn snapshots() -> Result<()> {
                 status: EnvironmentStatus::Available,
                 error: None,
                 shell: None,
-                is_primary: false,
+                legacy_designation: false,
                 filesystem: None,
                 network_access: None,
             },
@@ -163,66 +163,33 @@ fn snapshots() -> Result<()> {
 }
 
 #[test]
-fn changing_primary_environment_updates_model_context_and_persisted_state() -> Result<()> {
+fn legacy_designation_is_replaced_once_on_resume() -> Result<()> {
     let registered = RegisteredEnvironmentId::new;
-    let before = EnvironmentsState {
+    let state = EnvironmentsState {
         environments: [
-            (registered("local"), primary("file:///local", "bash")?),
+            (registered("local"), available("file:///local", "bash")?),
             (registered("remote"), available("file:///remote", "zsh")?),
         ]
         .into_iter()
         .collect(),
+        per_environment: true,
         ..Default::default()
     };
-    let after = EnvironmentsState {
-        environments: [
-            (registered("local"), available("file:///local", "bash")?),
-            (registered("remote"), primary("file:///remote", "zsh")?),
-        ]
-        .into_iter()
-        .collect(),
-        ..Default::default()
-    };
-    let previous = before
-        .render_fragment_diff(PreviousSectionState::Absent)
-        .0
-        .unwrap();
-    let rendered = after
-        .render_fragment_diff(PreviousSectionState::Known(&previous))
-        .1
-        .expect("primary change should update the model")
-        .render()
-        .expect_text();
-
-    assert_eq!(
-        rendered,
-        format!(
-            "<environment_context>\n  <environments>\n    <environment id=\"local\" primary=\"false\">\n      <cwd>{}</cwd>\n      <shell>bash</shell>\n    </environment>\n    <environment id=\"remote\" primary=\"true\">\n      <cwd>{}</cwd>\n      <shell>zsh</shell>\n    </environment>\n  </environments>\n</environment_context>",
-            PathUri::parse("file:///local")?.inferred_native_path_string(),
-            PathUri::parse("file:///remote")?.inferred_native_path_string(),
-        )
+    let (snapshot, full) = state.render_fragment_diff(PreviousSectionState::Absent);
+    let current = serde_json::to_value(snapshot)?;
+    let mut legacy = current.clone();
+    legacy["environments"]["remote"]["is_primary"] = json!(true);
+    let previous = serde_json::from_value(legacy)?;
+    let (next, update) = state.render_fragment_diff(PreviousSectionState::Known(&previous));
+    assert_eq!(update.unwrap().body(), full.unwrap().body());
+    assert_eq!(serde_json::to_value(&next)?, current);
+    let restored = serde_json::from_value(current)?;
+    assert!(
+        state
+            .render_fragment_diff(PreviousSectionState::Known(&restored))
+            .1
+            .is_none()
     );
-
-    let mut previous_world_state = super::super::WorldState::default();
-    previous_world_state.add_section(before);
-    let mut current_world_state = super::super::WorldState::default();
-    current_world_state.add_section(after);
-    assert_eq!(
-        current_world_state
-            .render_full()
-            .0
-            .merge_patch_from(&previous_world_state.render_full().0)
-            .map(serde_json::Value::Object),
-        Some(json!({
-            "environments": {
-                "environments": {
-                    "local": { "is_primary": null },
-                    "remote": { "is_primary": true },
-                },
-            },
-        }))
-    );
-
     Ok(())
 }
 
@@ -234,7 +201,7 @@ fn legacy_single_environment_snapshot_preserves_environment_and_refreshes_date(
     let environment = EnvironmentsState {
         environments: [(
             RegisteredEnvironmentId::new(registered),
-            primary("file:///repo", "bash")?,
+            legacy_owner("file:///repo", "bash")?,
         )]
         .into_iter()
         .collect(),
@@ -342,7 +309,7 @@ fn inconsistent_saved_names_refresh_context_without_guessing_removals() -> Resul
     let current = EnvironmentsState {
         environments: [(
             RegisteredEnvironmentId::new("local"),
-            primary("file:///repo", "bash")?,
+            legacy_owner("file:///repo", "bash")?,
         )]
         .into_iter()
         .collect(),
@@ -368,7 +335,7 @@ fn inconsistent_saved_names_refresh_context_without_guessing_removals() -> Resul
 fn crossing_single_environment_boundary_restates_current_environments() -> Result<()> {
     let registered = RegisteredEnvironmentId::new;
     let single = EnvironmentsState {
-        environments: [(registered("local"), primary("file:///local", "bash")?)]
+        environments: [(registered("local"), legacy_owner("file:///local", "bash")?)]
             .into_iter()
             .collect(),
         ..Default::default()
@@ -376,20 +343,20 @@ fn crossing_single_environment_boundary_restates_current_environments() -> Resul
     let local_cwd = PathUri::parse("file:///local")?.inferred_native_path_string();
     let remote_cwd = PathUri::parse("file:///remote")?.inferred_native_path_string();
 
-    for (local_is_primary, remote_is_primary) in [(true, false), (false, true)] {
+    for (local_legacy_designation, remote_legacy_designation) in [(true, false), (false, true)] {
         let multiple = EnvironmentsState {
             environments: [
                 (
                     registered("local"),
                     EnvironmentState {
-                        is_primary: local_is_primary,
+                        legacy_designation: local_legacy_designation,
                         ..available("file:///local", "bash")?
                     },
                 ),
                 (
                     registered("remote"),
                     EnvironmentState {
-                        is_primary: remote_is_primary,
+                        legacy_designation: remote_legacy_designation,
                         ..available("file:///remote", "zsh")?
                     },
                 ),
@@ -413,7 +380,7 @@ fn crossing_single_environment_boundary_restates_current_environments() -> Resul
         assert_eq!(
             expanded,
             format!(
-                "<environment_context>\n  <environments>\n    <environment id=\"local\" primary=\"{local_is_primary}\">\n      <cwd>{local_cwd}</cwd>\n      <shell>bash</shell>\n    </environment>\n    <environment id=\"remote\" primary=\"{remote_is_primary}\">\n      <cwd>{remote_cwd}</cwd>\n      <shell>zsh</shell>\n    </environment>\n  </environments>\n</environment_context>"
+                "<environment_context>\n  <environments>\n    <environment id=\"local\" primary=\"{local_legacy_designation}\">\n      <cwd>{local_cwd}</cwd>\n      <shell>bash</shell>\n    </environment>\n    <environment id=\"remote\" primary=\"{remote_legacy_designation}\">\n      <cwd>{remote_cwd}</cwd>\n      <shell>zsh</shell>\n    </environment>\n  </environments>\n</environment_context>"
             )
         );
 
@@ -445,15 +412,15 @@ fn available(cwd: &str, shell: &str) -> Result<EnvironmentState> {
         status: EnvironmentStatus::Available,
         error: None,
         shell: Some(shell.to_string()),
-        is_primary: false,
+        legacy_designation: false,
         filesystem: None,
         network_access: None,
     })
 }
 
-fn primary(cwd: &str, shell: &str) -> Result<EnvironmentState> {
+fn legacy_owner(cwd: &str, shell: &str) -> Result<EnvironmentState> {
     Ok(EnvironmentState {
-        is_primary: true,
+        legacy_designation: true,
         ..available(cwd, shell)?
     })
 }
@@ -464,7 +431,7 @@ fn starting(cwd: &str) -> Result<EnvironmentState> {
         status: EnvironmentStatus::Starting,
         error: None,
         shell: None,
-        is_primary: false,
+        legacy_designation: false,
         filesystem: None,
         network_access: None,
     })
@@ -480,7 +447,7 @@ fn failure_context_is_escaped_incremental_and_cleared_on_recovery() -> Result<()
                 status: EnvironmentStatus::Failed,
                 error: Some("Repository <empty> & unavailable".to_string()),
                 shell: None,
-                is_primary: false,
+                legacy_designation: false,
                 filesystem: None,
                 network_access: None,
             },
@@ -558,6 +525,7 @@ fn failure_context_limits_total_detail_bytes_at_utf8_boundaries() {
     let states: Vec<_> = environment_states(
         &snapshot,
         /*per_environment*/ false,
+        /*legacy_environment*/ None,
         FileSystemFormat::Full,
     )
     .collect();

@@ -264,7 +264,7 @@ async fn unchanged_next_turn_recovers_from_transient_environment_startup_failure
         .function_call_output_text(FIRST_CALL_ID)
         .context("model should receive the initial tool failure")?;
     assert!(
-        first_output.contains("No usable execution environment is available."),
+        first_output.contains("Selected environment `remote` is unavailable."),
         "{first_output}"
     );
     assert!(!marker_path.as_path().exists());

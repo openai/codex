@@ -63,6 +63,11 @@ impl ToolExecutor<ToolInvocation> for ExtensionToolAdapter {
                 ToolEnvironments::Arguments(environments) => {
                     environments.iter().map(|(_, env)| env.as_ref()).collect()
                 }
+                ToolEnvironments::All if self.0.uses_only_default_environment() => step
+                    .environments
+                    .resolve_env(/*target*/ None)
+                    .into_iter()
+                    .collect(),
                 _ => step.environments.turn_environments().collect(),
             };
             let accessors: Vec<_> = selected
@@ -101,13 +106,7 @@ impl CoreToolRuntime for ExtensionToolAdapter {
                 let env = invocation
                     .step_context
                     .environments
-                    .turn_environments()
-                    .find(|env| env.selection.environment_id == id)
-                    .ok_or_else(|| {
-                        codex_tools::FunctionCallError::RespondToModel(format!(
-                            "unknown or unavailable environment ID: {id}"
-                        ))
-                    })?;
+                    .resolve_env(Some(&id))?;
                 Ok((field, Arc::new(env.clone())))
             })
             .collect::<Result<_, _>>()

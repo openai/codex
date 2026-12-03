@@ -901,10 +901,13 @@ impl ThreadEnvironments {
     }
 
     /// Returns installed owner configuration without treating pending attachments as ready.
-    pub(crate) fn primary_config_for(
+    pub(crate) fn default_config_for(
         selections: &[TurnEnvironmentSelection],
     ) -> Option<&EnvironmentConfig> {
-        match &selections.first()?.config {
+        let [only] = selections else {
+            return None;
+        };
+        match &only.config {
             EnvironmentConfigState::Ready(config) => Some(config),
             EnvironmentConfigState::FromThread
             | EnvironmentConfigState::Pending
@@ -912,19 +915,17 @@ impl ThreadEnvironments {
         }
     }
 
-    pub(crate) fn primary_workspace_roots_for(
+    pub(crate) fn default_workspace_roots_for(
         selections: &[TurnEnvironmentSelection],
     ) -> Vec<AbsolutePathBuf> {
-        selections
-            .first()
-            .map(|selection| {
-                selection
-                    .workspace_roots
-                    .iter()
-                    .filter_map(|workspace_root| workspace_root.to_abs_path().ok())
-                    .collect()
-            })
-            .unwrap_or_default()
+        let [selection] = selections else {
+            return Vec::new();
+        };
+        selection
+            .workspace_roots
+            .iter()
+            .filter_map(|root| root.to_abs_path().ok())
+            .collect()
     }
 
     /// Changes the defaults inherited by all selected and later-added environments. A step that
@@ -1253,6 +1254,18 @@ pub(crate) enum TurnEnvironmentState {
     },
 }
 
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ResolveEnvError {
+    #[error("No execution environment is selected for this turn.")]
+    NoSelection,
+    #[error("environment_id is required when multiple environments are selected.")]
+    TargetRequired,
+    #[error("unknown turn environment id `{0}`")]
+    NotSelected(String),
+    #[error("Selected environment `{0}` is unavailable.")]
+    Unavailable(String),
+}
+
 impl TurnEnvironmentState {
     fn selection(&self) -> &TurnEnvironmentSelection {
         match self {
@@ -1419,41 +1432,57 @@ impl TurnEnvironmentSnapshot {
             .collect()
     }
 
-    /// Maps each captured environment to its exact ready handle, or `None` when it was starting.
+    /// Unavailable selections reserve their IDs so discovery cannot substitute a registry handle.
     pub(crate) fn captured_environments(&self) -> HashMap<String, Option<Arc<Environment>>> {
-        self.turn_environments()
-            .map(|environment| {
-                (
-                    environment.selection.environment_id.clone(),
-                    Some(Arc::clone(environment.environment())),
-                )
+        self.environments
+            .iter()
+            .map(|state| {
+                let handle = match state {
+                    TurnEnvironmentState::Ready(env) => Some(env.environment().clone()),
+                    TurnEnvironmentState::Starting(_) | TurnEnvironmentState::Failed { .. } => None,
+                };
+                (state.selection().environment_id.clone(), handle)
             })
-            .chain(
-                self.starting()
-                    .map(|environment| (environment.selection.environment_id.clone(), None)),
-            )
             .collect()
     }
 
-    pub(crate) fn primary(&self) -> Option<&TurnEnvironment> {
-        self.turn_environments().next()
+    /// Select by identity before checking readiness. Never consult the live registry here.
+    pub(crate) fn resolve_env(
+        &self,
+        target: Option<&str>,
+    ) -> Result<&TurnEnvironment, ResolveEnvError> {
+        let state = match (target, self.environments.as_slice()) {
+            (Some(id), selections) => selections
+                .iter()
+                .find(|state| state.selection().environment_id == id)
+                .ok_or_else(|| ResolveEnvError::NotSelected(id.to_owned()))?,
+            (None, []) => return Err(ResolveEnvError::NoSelection),
+            (None, [only]) => only,
+            (None, _) => return Err(ResolveEnvError::TargetRequired),
+        };
+        match state {
+            TurnEnvironmentState::Ready(environment) => Ok(environment),
+            TurnEnvironmentState::Starting(_) | TurnEnvironmentState::Failed { .. } => Err(
+                ResolveEnvError::Unavailable(state.selection().environment_id.clone()),
+            ),
+        }
     }
 
-    /// Returns the first selection's executor paths, even when setup is not ready yet.
-    pub(crate) fn primary_workspace_root_uris(&self) -> &[PathUri] {
-        self.environments
-            .first()
-            .map_or(&[], |state| &state.selection().workspace_roots)
+    pub(crate) fn default_workspace_root_uris(&self) -> &[PathUri] {
+        match self.environments.as_slice() {
+            [only] => &only.selection().workspace_roots,
+            _ => &[],
+        }
     }
 
-    /// Returns the primary environment's resolved permissions, or the provided fallback.
     pub(crate) fn permission_profile_or_else(
         &self,
         fallback: impl FnOnce() -> PermissionProfile,
     ) -> PermissionProfile {
-        self.primary()
-            .map(TurnEnvironment::permission_profile_with_workspace_roots)
-            .unwrap_or_else(fallback)
+        self.resolve_env(/*target*/ None).map_or_else(
+            |_| fallback(),
+            TurnEnvironment::permission_profile_with_workspace_roots,
+        )
     }
 
     pub(crate) fn local(&self) -> Option<&TurnEnvironment> {
@@ -1488,12 +1517,14 @@ impl TurnEnvironmentSnapshot {
     }
 
     #[cfg(test)]
-    pub(crate) fn primary_environment(&self) -> Option<Arc<codex_exec_server::Environment>> {
-        self.primary()
+    pub(crate) fn default_environment(&self) -> Option<Arc<codex_exec_server::Environment>> {
+        self.resolve_env(/*target*/ None)
+            .ok()
             .map(|environment| Arc::clone(environment.environment()))
     }
 
     pub(crate) fn to_selections(&self) -> Vec<TurnEnvironmentSelection> {
+        // TODO(anp): Keep unavailable selections so a delegated turn can't gain a default.
         self.turn_environments()
             .map(TurnEnvironment::selection)
             .collect()
@@ -1560,16 +1591,9 @@ impl TurnEnvironmentSnapshot {
     }
 
     pub(crate) fn single_local_environment(&self) -> Option<&TurnEnvironment> {
-        if self.starting().next().is_some() {
-            return None;
-        }
-        let mut environments = self.turn_environments();
-        let environment = environments.next()?;
-        if environments.next().is_some() {
-            return None;
-        }
-
-        (!environment.environment().is_remote()).then_some(environment)
+        self.resolve_env(/*target*/ None)
+            .ok()
+            .filter(|env| !env.environment().is_remote())
     }
 
     pub(crate) fn single_local_environment_cwd(&self) -> Option<AbsolutePathBuf> {

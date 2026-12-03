@@ -315,8 +315,8 @@ pub(super) fn apply_thread_settings_to_session(
     session.permission_profile = permission_profile;
     session.active_permission_profile = settings.active_permission_profile.clone().map(Into::into);
     if let Some(environments) = &settings.environments {
-        session.primary_environment_cwd =
-            crate::session_state::primary_environment_cwd(environments);
+        session.default_environment_cwd =
+            crate::session_state::default_environment_cwd(environments);
     }
     session.set_cwd_retargeting_implicit_runtime_workspace_root(cwd.clone());
     let mut collaboration_mode = settings.collaboration_mode.clone();

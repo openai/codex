@@ -259,6 +259,7 @@ pub(crate) struct StepSettingsConstraints<'a> {
     pub(crate) requirements: &'a ConfigRequirements,
     pub(crate) guardian_approval_enabled: bool,
     pub(crate) trusted_guardian_reviewer: bool,
+    // TODO(anp): Track full disk write access per environment when validating step settings.
     pub(crate) has_full_disk_write_access: bool,
 }
 

@@ -33,6 +33,7 @@ impl Session {
         let settings = context.next_step_settings.load();
         let environments = self.services.turn_environments.snapshot_now();
         // Remote identities/configuration are not persisted across daemon restarts.
+        // TODO(anp): Persist and restore the full selection when recovering interrupted turns.
         if environments.environments.len() != 1 {
             return None;
         }

@@ -43,7 +43,7 @@ fn environment(
             status: EnvironmentStatus::Available,
             error: None,
             shell: Some(shell.into()),
-            is_primary: false,
+            legacy_designation: false,
             filesystem: None,
             network_access: None,
         },
@@ -61,7 +61,7 @@ fn environment_state(
         .into_iter()
         .enumerate()
         .map(|(index, (id, mut environment))| {
-            environment.is_primary = index == 0;
+            environment.legacy_designation = index == 0;
             (id, environment)
         })
         .collect();

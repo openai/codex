@@ -72,9 +72,9 @@ impl McpServerContributor<Config> for ExecutorSelectionRecorder {
     }
 }
 
-/// A pending or failed primary must reach hosted contributors ahead of a ready secondary.
+/// Configuration and hosted contributors see every selection in ID order.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn thread_projection_preserves_executor_order_and_unavailable_selections() -> Result<()> {
+async fn thread_projection_includes_unavailable_selections_in_id_order() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
     let recorder = Arc::new(ExecutorSelectionRecorder::default());
@@ -112,7 +112,7 @@ async fn thread_projection_preserves_executor_order_and_unavailable_selections()
             vec![ready.clone(), unavailable.clone()],
         ] {
             // These synthetic executor selections have no capability roots.
-            let selections = requests
+            let mut selections = requests
                 .iter()
                 .cloned()
                 .map(|request| TurnEnvironmentSelection::new(request, &[]))
@@ -130,6 +130,7 @@ async fn thread_projection_preserves_executor_order_and_unavailable_selections()
                 })
                 .await?;
             thread.thread.current_mcp_config_and_runtime_context().await;
+            selections.sort_by(|a, b| a.environment_id.cmp(&b.environment_id));
             assert_eq!(thread.thread.environment_selections().await, selections);
             {
                 let observed = recorder

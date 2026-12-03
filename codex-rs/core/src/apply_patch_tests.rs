@@ -54,8 +54,8 @@ async fn patch_approval_requirement_uses_action_policy_before_turn_policy() {
     let file_system_policy = permission_profile.file_system_sandbox_policy();
     let mut environment = step
         .environments
-        .primary()
-        .expect("primary environment")
+        .resolve_env(/*target*/ None)
+        .expect("default environment")
         .clone();
     environment.config_mut().permission_profile =
         PermissionProfileSnapshot::legacy(permission_profile);

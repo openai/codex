@@ -85,7 +85,11 @@ async fn pre_tool_use_cwd_matches_execution(
                 .await?;
         }
     }
-    let mut args = json!({ "cmd": "cat cwd-marker.txt", "login": false });
+    let mut args = json!({
+        "cmd": "cat cwd-marker.txt",
+        "login": false,
+        "environment_id": test.executor_environment().selection().environment_id,
+    });
     if let Some(workdir) = workdir {
         args["workdir"] = if workdir == "absolute" {
             json!(nested.inferred_native_path_string())
@@ -366,8 +370,13 @@ elif event == 'PreToolUse' and {mode:?} == 'rewrite':
     // A cold remote shell can take more than a second to start, especially under Wine.
     // Only the cross-turn cases intentionally return before the command completes.
     let yield_time_ms = if later_turn { 1000 } else { 30000 };
-    let mut args = json!({"cmd": command, "login": false, "yield_time_ms": yield_time_ms,
-        "sandbox_permissions": if environment_owned { "use_default" } else { "require_escalated" }});
+    let mut args = json!({
+        "cmd": command,
+        "login": false,
+        "yield_time_ms": yield_time_ms,
+        "sandbox_permissions": if environment_owned { "use_default" } else { "require_escalated" },
+        "environment_id": test.executor_environment().selection().environment_id,
+    });
     if mode == "stdin" {
         args["tty"] = json!(true);
     }

@@ -499,12 +499,7 @@ async fn environment_requires_loadable_managed_hooks_at_startup_and_readiness() 
 
     config.environment_hooks.pre_tool_use[0].matcher = Some("^Bash$".to_string());
     thread.environment_ready(&selection, config).await?;
-    assert!(
-        thread
-            .config_snapshot()
-            .await
-            .is_primary_environment_configured()
-    );
+    assert!(thread.config_snapshot().await.are_environments_configured());
     thread.shutdown_and_wait().await?;
     Ok(())
 }

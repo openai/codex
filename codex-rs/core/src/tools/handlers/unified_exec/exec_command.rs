@@ -58,7 +58,7 @@ const EXEC_COMMAND_REJECTION_MAX_BYTES: usize = 900;
 pub(crate) struct ExecCommandHandlerOptions {
     pub(crate) allow_tty: bool,
     pub(crate) exec_permission_approvals_enabled: bool,
-    pub(crate) include_environment_id: bool,
+    pub(crate) environment_id_description: Option<&'static str>,
     pub(crate) include_windows_shell_guidance: bool,
     pub(crate) has_powershell: bool,
 }
@@ -285,9 +285,13 @@ impl ExecCommandHandler {
         let tool_cwd =
             (!prepared.turn_environment.environment().is_remote()).then(|| prepared.cwd.clone());
         let request = ExecCommandRequest {
+            network: context
+                .step_context
+                .turn
+                .network_for(prepared.turn_environment.permission_profile())
+                .cloned(),
             prepared,
             process_id,
-            network: context.step_context.turn.network.clone(),
         };
         let result = match request.prepared.completion_timeout {
             Some(timeout) => {

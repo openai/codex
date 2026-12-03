@@ -537,8 +537,8 @@ impl ChatWidget {
         let mut settings = notification.thread_settings;
         self.invalidate_permission_discovery();
         if let Some(environments) = &settings.environments {
-            self.primary_environment_cwd =
-                crate::session_state::primary_environment_cwd(environments);
+            self.default_environment_cwd =
+                crate::session_state::default_environment_cwd(environments);
         }
         let Ok(cwd) = crate::app_server_session::decode_thread_cwd(
             &settings.cwd,

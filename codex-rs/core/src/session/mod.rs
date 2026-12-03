@@ -817,10 +817,8 @@ impl Session {
                     roots
                 }
             };
-        let environment_selections = environment_requests
-            .into_iter()
-            .map(|request| TurnEnvironmentSelection::new(request, &selected_capability_roots))
-            .collect::<Vec<_>>();
+        let environment_selections =
+            TurnEnvironmentSelection::select_all(environment_requests, &selected_capability_roots);
         // Enforce snapshot-only instructions for both managed and inline isolated sessions.
         let instructions = if isolation == codex_extension_api::SessionIsolation::Isolated {
             SessionInstructions {
@@ -6681,6 +6679,7 @@ async fn build_hooks_config(
     environment: Option<&TurnEnvironment>,
     disabled_plugin_ids: &[String],
 ) -> HooksConfig {
+    // TODO(anp): Keep the local shell for host hooks when remote environments are also selected.
     let (hook_shell_program, hook_shell_argv) = environment
         .and_then(|environment| environment.shell.as_ref())
         .map(|shell| {

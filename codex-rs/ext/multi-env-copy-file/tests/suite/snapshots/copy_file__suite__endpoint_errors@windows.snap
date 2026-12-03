@@ -15,12 +15,12 @@ expression: errors
   },
   {
     "field": "source_environment_id",
-    "output": "unknown or unavailable environment ID: unknown",
+    "output": "unknown turn environment id `unknown`",
     "value": "unknown"
   },
   {
     "field": "target_environment_id",
-    "output": "unknown or unavailable environment ID: unknown",
+    "output": "unknown turn environment id `unknown`",
     "value": "unknown"
   },
   {

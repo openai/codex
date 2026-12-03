@@ -2850,16 +2850,16 @@ async fn resume_and_fork_do_not_restore_thread_environments_from_rollout() {
     assert_eq!(
         resumed_turn
             .initial_environments
-            .primary()
-            .expect("primary environment")
+            .resolve_env(/*target*/ None)
+            .expect("default environment")
             .cwd(),
         &PathUri::from_abs_path(&default_cwd)
     );
     assert_ne!(
         resumed_turn
             .initial_environments
-            .primary()
-            .expect("primary environment")
+            .resolve_env(/*target*/ None)
+            .expect("default environment")
             .cwd(),
         &PathUri::from_abs_path(&selected_cwd)
     );
@@ -2890,16 +2890,16 @@ async fn resume_and_fork_do_not_restore_thread_environments_from_rollout() {
     assert_eq!(
         forked_turn
             .initial_environments
-            .primary()
-            .expect("primary environment")
+            .resolve_env(/*target*/ None)
+            .expect("default environment")
             .cwd(),
         &PathUri::from_abs_path(&default_cwd)
     );
     assert_ne!(
         forked_turn
             .initial_environments
-            .primary()
-            .expect("primary environment")
+            .resolve_env(/*target*/ None)
+            .expect("default environment")
             .cwd(),
         &PathUri::from_abs_path(&selected_cwd)
     );

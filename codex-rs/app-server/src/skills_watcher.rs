@@ -92,7 +92,8 @@ impl SkillsWatcher {
         thread_manager: &ThreadManager,
         environments: &[TurnEnvironmentSelection],
     ) -> WatchRegistration {
-        let Some(environment_selection) = environments.first() else {
+        // TODO(anp): Watch skill roots in every selected environment.
+        let [environment_selection] = environments else {
             return WatchRegistration::default();
         };
         let Some(environment) = thread_manager

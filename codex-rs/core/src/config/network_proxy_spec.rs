@@ -41,10 +41,10 @@ pub struct NetworkProxySpec {
     hard_deny_allowlist_misses: bool,
 }
 
-/// The primary attachment controls the shared proxy. The executor handling the call
-/// supplies local-binding semantics even when it inherits the controller policy.
+/// The executor handling the call determines whether it can use the shared proxy
+/// and supplies local-binding semantics when it inherits the controller policy.
 pub(crate) struct McpNetworkRoute<'a> {
-    pub(crate) primary_allows_proxy: bool,
+    pub(crate) target_allows_proxy: bool,
     pub(crate) local_binding: LocalBindingPolicy,
     pub(crate) owner: Option<&'a EnvironmentNetworkPolicy>,
 }
@@ -398,7 +398,7 @@ impl NetworkProxySpec {
         // controller vetoes that route, so file tools receive an offline policy.
         let proxy_active = match route.owner {
             Some(owner) => controller.map_or(owner.requires_proxy || direct_network, Self::enabled),
-            None => route.primary_allows_proxy && controller.is_some_and(Self::enabled),
+            None => route.target_allows_proxy && controller.is_some_and(Self::enabled),
         };
         let network_enabled = proxy_active || (route.owner.is_none() && direct_network);
         let spec = if let Some(owner) = route.owner {

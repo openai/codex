@@ -61,7 +61,15 @@ impl Normalizer {
             Some("ENVIRONMENT_CONTEXT") => self.environment(&text),
             _ => text,
         };
-        let text = self.normalize_values(&text);
+        let mut text = self.normalize_values(&text);
+        if let Some(id) = &options.environment_id {
+            text = text
+                .replace(&format!("\"{id}\""), "\"<ENVIRONMENT>\"")
+                .replace(
+                    &format!("*** Environment ID: {id}\n"),
+                    "*** Environment ID: <ENVIRONMENT>\n",
+                );
+        }
         if options.rewrite_known_segments
             && let Some(segment) = segment
             && !(options.preserve_environment_context && segment == "ENVIRONMENT_CONTEXT")

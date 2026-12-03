@@ -51,7 +51,7 @@ async fn diff_profile_requires_a_matching_local_daemon_workspace() {
         cwd: cwd.clone().into(),
         runtime_workspace_roots: vec![cwd.clone().into()],
     }];
-    chat.primary_environment_cwd = crate::session_state::primary_environment_cwd(&environments);
+    chat.default_environment_cwd = crate::session_state::default_environment_cwd(&environments);
     assert_eq!(chat.diff_permission_profile(), None);
 
     chat.remote_connection = Some(crate::status::remote_connection::RemoteConnectionStatus {
@@ -68,15 +68,15 @@ async fn diff_profile_requires_a_matching_local_daemon_workspace() {
     environments[0]
         .runtime_workspace_roots
         .push(cwd.join("nested").unwrap().into());
-    chat.primary_environment_cwd = crate::session_state::primary_environment_cwd(&environments);
+    chat.default_environment_cwd = crate::session_state::default_environment_cwd(&environments);
     assert_eq!(chat.diff_permission_profile(), None);
 
     environments[0].runtime_workspace_roots.pop();
     environments[0].environment_id = "remote".into();
-    chat.primary_environment_cwd = crate::session_state::primary_environment_cwd(&environments);
+    chat.default_environment_cwd = crate::session_state::default_environment_cwd(&environments);
     assert_eq!(chat.diff_permission_profile(), None);
     environments[0].environment_id = codex_exec_server::LOCAL_ENVIRONMENT_ID.into();
-    chat.primary_environment_cwd = crate::session_state::primary_environment_cwd(&environments);
+    chat.default_environment_cwd = crate::session_state::default_environment_cwd(&environments);
     chat.config.config_layer_stack = codex_config::ConfigLayerStack::new(
         vec![codex_config::ConfigLayerEntry::new(
             codex_config::ConfigLayerSource::SessionFlags,
@@ -1221,7 +1221,7 @@ async fn required_windows_sandbox_setup_defers_configured_initial_prompt() {
         read_only_history: false,
         thread_settings_confirmed: true,
         confirmed_permissions: None,
-        primary_environment_cwd: None,
+        default_environment_cwd: None,
         daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id: ThreadId::new(),
@@ -1675,7 +1675,7 @@ async fn permissions_selection_marks_auto_review_current_after_session_configure
         read_only_history: false,
         thread_settings_confirmed: true,
         confirmed_permissions: None,
-        primary_environment_cwd: None,
+        default_environment_cwd: None,
         daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id: ThreadId::new(),
@@ -1733,7 +1733,7 @@ async fn permissions_selection_marks_auto_review_current_with_custom_workspace_w
         read_only_history: false,
         thread_settings_confirmed: true,
         confirmed_permissions: None,
-        primary_environment_cwd: None,
+        default_environment_cwd: None,
         daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id: ThreadId::new(),

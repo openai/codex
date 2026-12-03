@@ -87,7 +87,7 @@ impl<'a> PreparedSkillCatalog<'a> {
         &self,
         rendered: &AvailableSkillsRender,
         grants: Option<&crate::TurnSkillFilesystemGrants>,
-        primary_environment: Option<&str>,
+        repository_environment: Option<&str>,
     ) -> BTreeMap<String, CatalogSkill> {
         let lines = if rendered.skill_root_lines.is_empty() {
             self.unaliased()
@@ -127,7 +127,7 @@ impl<'a> PreparedSkillCatalog<'a> {
                 let environment = match &entry.authority.kind {
                     SkillSourceKind::Executor => entry.main_prompt.environment_id(),
                     SkillSourceKind::Host if entry.prompt_scope() == Some(SkillScope::Repo) => {
-                        primary_environment
+                        repository_environment
                     }
                     SkillSourceKind::Host | SkillSourceKind::Cloud | SkillSourceKind::Custom(_) => {
                         None

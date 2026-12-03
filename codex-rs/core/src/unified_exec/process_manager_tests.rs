@@ -484,8 +484,8 @@ async fn late_network_denial_grace_observes_cancellation_after_exit() -> anyhow:
     Arc::make_mut(&mut turn.config).permissions.network = None;
     let mut remote = turn
         .initial_environments
-        .primary()
-        .expect("primary environment")
+        .resolve_env(/*target*/ None)
+        .expect("default environment")
         .clone();
     let remote_id = codex_exec_server::REMOTE_ENVIRONMENT_ID;
     let (attachment, _guard, _) = EnvironmentAttachment::new(
@@ -510,7 +510,9 @@ async fn late_network_denial_grace_observes_cancellation_after_exit() -> anyhow:
     let environments = TurnEnvironmentSnapshot {
         environments: vec![TurnEnvironmentState::Ready(remote)],
     };
-    let remote = environments.primary().expect("remote environment");
+    let remote = environments
+        .resolve_env(/*target*/ None)
+        .expect("remote environment");
 
     for register_shared_listener in [false, true] {
         let approval = begin_network_approval(
@@ -592,8 +594,8 @@ async fn cancelled_write_after_remote_exit_preserves_output_and_normal_cleanup()
     );
     let environment = turn
         .initial_environments
-        .primary()
-        .expect("primary environment");
+        .resolve_env(/*target*/ None)
+        .expect("default environment");
     let (process, mut observed) = remote_process_with_cleanup(
         codex_exec_server::WriteStatus::StdinClosed,
         /*terminate_error*/ None,
@@ -681,8 +683,8 @@ async fn failed_initial_end_for_unstored_process_uses_fallback_output() {
     );
     let environment = turn
         .initial_environments
-        .primary()
-        .expect("primary environment");
+        .resolve_env(/*target*/ None)
+        .expect("default environment");
     let prepared = ParsedExecCommand::parse(
         r#"{"cmd":"echo before"}"#,
         &session,
@@ -860,7 +862,7 @@ async fn pruning_does_not_evict_live_process_while_exited_process_is_finalizing(
                 environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
                 permissions: super::super::TerminalPermissions::for_launch(
                     turn.initial_environments
-                        .primary()
+                        .resolve_env(/*target*/ None)
                         .expect("turn environment"),
                     &turn,
                     super::super::TerminalSandboxSource::Native,

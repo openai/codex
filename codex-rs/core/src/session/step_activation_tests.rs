@@ -213,7 +213,10 @@ async fn next_step_waits_for_environment_publication_before_capturing() {
     assert_eq!(
         (
             step.settings.model_info.slug.as_str(),
-            step.environments.primary().map(TurnEnvironment::cwd),
+            step.environments
+                .resolve_env(/*target*/ None)
+                .ok()
+                .map(TurnEnvironment::cwd),
             step.inherited_environments.all_selections(),
         ),
         ("next-step-model", Some(&next_cwd), selections),

@@ -296,7 +296,7 @@ impl ChatWidget {
             current_rollout_path: None,
             current_cwd,
             current_workspace_roots,
-            primary_environment_cwd: None,
+            default_environment_cwd: None,
             workspace_command_runner,
             instruction_source_paths: Vec::new(),
             session_network_proxy: None,

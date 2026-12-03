@@ -48,7 +48,7 @@ Scenario: Live and direct Guardian review of a hook-rewritten patch; direct appr
 
 
     [06]
-        [2] tool exec_command call: {"cmd":"cd inner && apply_patch <<'EOF'\\n*** Begin Patch\\n*** Update File: g...ore\\n+after\\n*** End Patch\\nEOF\\n","workdir":"outer"} [hash=4d28cab1f366c740]
+        [2] tool exec_command call: {"cmd":"cd inner && apply_patch <<'EOF'\\n*** Begin Patch\\n*** Update File: g...","environment_id":"<ENVIRONMENT>","workdir":"outer"} [hash=8fd320e91959d2e8]
 
     [07] >>> TRANSCRIPT END
 
@@ -96,7 +96,7 @@ Scenario: Live and direct Guardian review of a hook-rewritten patch; direct appr
     <ENVIRONMENT_CONTEXT>
 03:message/user:
     Change guardian-direct.txt from before to after.
-04:function_call/exec_command:{"cmd":"cd inner && apply_patch <<'EOF'\\n*** Begin Patch\\n*** Update File: guardian-direct.txt\\n@@\\n-before\\n+after\\n*** End Patch\\nEOF\\n","workdir":"outer"}
+04:function_call/exec_command:{"cmd":"cd inner && apply_patch <<'EOF'\\n*** Begin Patch\\n*** Update File: guardian-direct.txt\\n@@\\n-bef...","environment_id":"<ENVIRONMENT>","workdir":"outer"} [hash=e47a8ca38cdb0ed3]
 05:function_call_output:This action was rejected due to unacceptable risk.
     Reason: Auto-review returned a deny decision without a rationale.
     The agent must not attempt to achieve the same outcome via workaround, indirect execution, or policy cir... of the risk. Otherwise, stop and request user input. [hash=316a6640caee3870]
@@ -130,7 +130,7 @@ Scenario: Live and direct Guardian review of a hook-rewritten patch; direct appr
 
 
     [06]
-        [2] tool exec_command call: {"cmd":"cd inner && apply_patch <<'EOF'\\n*** Begin Patch\\n*** Update File: g...ore\\n+after\\n*** End Patch\\nEOF\\n","workdir":"outer"} [hash=4d28cab1f366c740]
+        [2] tool exec_command call: {"cmd":"cd inner && apply_patch <<'EOF'\\n*** Begin Patch\\n*** Update File: g...","environment_id":"<ENVIRONMENT>","workdir":"outer"} [hash=8fd320e91959d2e8]
 
     [07] >>> TRANSCRIPT END
 

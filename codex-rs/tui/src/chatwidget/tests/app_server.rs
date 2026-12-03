@@ -61,7 +61,7 @@ pub(super) fn configured_thread_session(
                 roots: vec![test_path_buf("/tmp/thread-settings").abs().into()],
             },
         )),
-        primary_environment_cwd: None,
+        default_environment_cwd: None,
         daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id,
@@ -742,20 +742,20 @@ async fn invalid_url_elicitation_is_declined() {
 }
 
 #[tokio::test]
-async fn statusline_workspace_follows_primary_executor_and_legacy_settings() {
+async fn statusline_workspace_follows_sole_executor_and_legacy_settings() {
     let (mut chat, _events, _ops) = make_chatwidget_manual(Some("gpt-5.2")).await;
     let id = ThreadId::new();
     chat.handle_thread_session(configured_thread_session(id));
     let mut update = thread_settings_for_test("gpt-5.2", id);
     let host = update.thread_settings.cwd.to_string();
     let remote = r"C:\executor\checkout";
-    let primary = codex_app_server_protocol::ThreadEnvironment {
+    let selection = codex_app_server_protocol::ThreadEnvironment {
         environment_id: "remote".into(),
         cwd: codex_utils_path_uri::LegacyAppPathString::from_string(remote),
         runtime_workspace_roots: Vec::new(),
     };
     for (environments, expected) in [
-        (Some(vec![primary]), remote),
+        (Some(vec![selection]), remote),
         (None, remote),
         (Some(vec![]), host.as_str()),
     ] {

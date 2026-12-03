@@ -169,8 +169,7 @@ fn write_stdin_tool_matches_expected_spec() {
 
 #[test]
 fn request_permissions_tool_includes_full_permission_schema() {
-    let tool =
-        create_request_permissions_tool("Request extra permissions for this turn.".to_string());
+    let tool = create_request_permissions_tool(/*per_environment_context*/ true);
 
     let properties = BTreeMap::from([
         (
@@ -182,8 +181,7 @@ fn request_permissions_tool_includes_full_permission_schema() {
         (
             "environment_id".to_string(),
             JsonSchema::string(Some(
-                "Environment id from <environment_context>. Omit to use the primary environment."
-                    .to_string(),
+                "ID from <environment_context>. Required when more than one environment is attached.".to_string(),
             )),
         ),
         ("permissions".to_string(), permission_profile_schema()),
@@ -193,7 +191,7 @@ fn request_permissions_tool_includes_full_permission_schema() {
         tool,
         ToolSpec::Function(ResponsesApiTool {
             name: "request_permissions".to_string(),
-            description: "Request extra permissions for this turn.".to_string(),
+            description: "Request additional filesystem or network permissions from the user and wait for the client to grant a subset of the requested permission profile. `environment_id` is required when more than one environment is attached. Relative filesystem paths resolve against the selected environment cwd. Granted permissions apply automatically to later shell-like commands in the current turn, or for the rest of the session if the client approves them at session scope.".to_string(),
             strict: false,
             defer_loading: None,
             parameters: JsonSchema::object(

@@ -151,6 +151,11 @@ impl ToolExecutor for ImageGenerationTool {
         imagegen_tool_spec(self.gif_enabled)
     }
 
+    // TODO(sayan): Accept an environment ID for reference image reads and workspace saves.
+    fn uses_only_default_environment(&self) -> bool {
+        true
+    }
+
     fn exposure(&self) -> ToolExposure {
         self.exposure
     }
@@ -260,12 +265,13 @@ impl ImageGenerationTool {
         };
         let result = data.b64_json;
         // TODO(anp): Migrate image tool path arguments and saved-path events to PathUri so image
-        // operations can use the primary environment even when its paths are foreign to the host.
+        // operations can use the selected environment even when its paths are foreign to the host.
         let saved_path = save_image_generation_result(
             self.save_root.as_ref(),
-            call.environments
-                .iter()
-                .find(|environment| environment.cwd.to_abs_path().is_ok()),
+            match call.environments.as_slice() {
+                [only] => Some(only),
+                _ => None,
+            },
             &self.thread_id,
             &call.call_id,
             &result,
@@ -542,13 +548,11 @@ async fn request_for_call_args(
             });
         }
         (false, None) => {
-            let Some(environment) = environments
-                .iter()
-                .find(|environment| environment.cwd.to_abs_path().is_ok())
-            else {
-                return Err(FunctionCallError::RespondToModel(
-                    "referenced image paths are unavailable in this session".to_string(),
-                ));
+            let environment = match environments {
+                [only] if only.cwd.to_abs_path().is_ok() => only,
+                _ => return Err(FunctionCallError::RespondToModel(
+                    "referenced image paths are unavailable. Select one ready environment with compatible paths.".to_string(),
+                )),
             };
             let mut images = Vec::with_capacity(paths.len());
             for path in paths {

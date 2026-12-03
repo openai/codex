@@ -1,3 +1,4 @@
+use super::environment::environment_has_full_disk_write;
 use super::input_queue::InputQueue;
 use super::mcp_refresh::McpRefresh;
 use super::retained_context::CodeModeMessageTasks;
@@ -238,7 +239,7 @@ impl SessionConfiguration {
         &self,
         environments: &[TurnEnvironmentSelection],
     ) -> PermissionProfile {
-        let workspace_roots = ThreadEnvironments::primary_workspace_roots_for(environments);
+        let workspace_roots = ThreadEnvironments::default_workspace_roots_for(environments);
         self.permission_profile()
             .materialize_project_roots_with_workspace_roots(&workspace_roots)
     }
@@ -247,7 +248,7 @@ impl SessionConfiguration {
         &self,
         environments: &[TurnEnvironmentSelection],
     ) -> PermissionProfile {
-        ThreadEnvironments::primary_config_for(environments)
+        ThreadEnvironments::default_config_for(environments)
             .map(|config| {
                 config
                     .permission_profile
@@ -291,8 +292,9 @@ impl SessionConfiguration {
         environment_selections: Vec<TurnEnvironmentSelection>,
     ) -> ThreadConfigSnapshot {
         let workspace_roots =
-            ThreadEnvironments::primary_workspace_roots_for(&environment_selections);
-        let permission_profile = ThreadEnvironments::primary_config_for(&environment_selections)
+            ThreadEnvironments::default_workspace_roots_for(&environment_selections);
+        // TODO(anp): Render each selected environment's effective permissions in the thread summary.
+        let permission_profile = ThreadEnvironments::default_config_for(&environment_selections)
             .map(|config| config.permission_profile.clone())
             .unwrap_or_else(|| self.permission_profile_state.snapshot());
         ThreadConfigSnapshot {
@@ -414,7 +416,10 @@ impl SessionConfiguration {
         &self,
         environments: &[TurnEnvironmentSelection],
     ) -> StepSettingsConstraints<'_> {
-        let permission_profile = self.effective_permission_profile(environments);
+        let thread_full_write = |selection: &[TurnEnvironmentSelection]| {
+            self.file_system_sandbox_policy(selection)
+                .has_full_disk_write_access()
+        };
         StepSettingsConstraints {
             requirements: self
                 .original_config_do_not_use
@@ -425,9 +430,15 @@ impl SessionConfiguration {
                 .features
                 .enabled(Feature::GuardianApproval),
             trusted_guardian_reviewer: self.trusted_guardian_reviewer,
-            has_full_disk_write_access: permission_profile
-                .file_system_sandbox_policy()
-                .has_full_disk_write_access(),
+            has_full_disk_write_access: if environments.is_empty() {
+                thread_full_write(environments)
+            } else {
+                let profile = self.permission_profile_state.permission_profile();
+                environments.iter().any(|env| {
+                    environment_has_full_disk_write(env, profile)
+                        .unwrap_or_else(|| thread_full_write(std::slice::from_ref(env)))
+                })
+            },
         }
     }
 

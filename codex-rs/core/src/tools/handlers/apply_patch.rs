@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::apply_patch;
 use crate::apply_patch::convert_apply_patch_to_protocol;
+use crate::environment_selection::ResolveEnvError;
 use crate::function_tool::FunctionCallError;
 use crate::hook_runtime::PreToolUseContextPolicy;
 use crate::hook_runtime::PreToolUseHookResult;
@@ -29,7 +30,6 @@ use crate::tools::events::ToolEmitter;
 use crate::tools::events::ToolEventCtx;
 use crate::tools::handlers::apply_granted_turn_permissions;
 use crate::tools::handlers::apply_patch_spec::create_apply_patch_freeform_tool;
-use crate::tools::handlers::resolve_tool_environment;
 use crate::tools::handlers::selected_executor;
 use crate::tools::handlers::updated_hook_command;
 use crate::tools::hook_names::HookToolName;
@@ -349,12 +349,16 @@ impl CoreToolRuntime for ApplyPatchHandler {
         let args = codex_apply_patch::parse_patch(input).map_err(|err| {
             FunctionCallError::RespondToModel(format!("apply_patch verification failed: {err}"))
         })?;
-        let environment_id =
-            require_environment_id(args.environment_id.as_deref(), self.multi_environment)?;
-        let environment = resolve_tool_environment(
-            &invocation.step_context.environments,
-            environment_id.as_deref(),
-        )?;
+        let environment = invocation
+            .step_context
+            .environments
+            .resolve_env(args.environment_id.as_deref())
+            .map_err(|err| match err {
+                ResolveEnvError::TargetRequired => FunctionCallError::RespondToModel(
+                    "Multiple environments are attached. Add `*** Environment ID: <id>` on its own line immediately after `*** Begin Patch` with an ID from `<environment_context>`.".to_string(),
+                ),
+                err => err.into(),
+            })?;
         Ok(ToolEnvironments::single_executor(environment))
     }
 
@@ -382,9 +386,8 @@ impl CoreToolRuntime for ApplyPatchHandler {
         let args = codex_apply_patch::parse_patch(patch).map_err(|err| {
             FunctionCallError::RespondToModel(format!("apply_patch verification failed: {err}"))
         })?;
-        if let Some(id) =
-            require_environment_id(args.environment_id.as_deref(), self.multi_environment)?
-            && Some(id.as_str()) != invocation.environments.single_id()
+        if let Some(id) = args.environment_id.as_deref()
+            && Some(id) != invocation.environments.single_id()
         {
             return Err(FunctionCallError::RespondToModel(
                 "PreToolUse hook cannot change the tool environment".to_string(),
@@ -731,19 +734,6 @@ async fn execute_prepared_patch(
         tracker,
     );
     emitter.finish(event_ctx, result, delta.as_ref()).await
-}
-
-fn require_environment_id(
-    parsed_environment_id: Option<&str>,
-    allow_environment_id: bool,
-) -> Result<Option<String>, FunctionCallError> {
-    match parsed_environment_id {
-        Some(_) if !allow_environment_id => Err(FunctionCallError::RespondToModel(
-            "apply_patch environment selection is unavailable for this turn".to_string(),
-        )),
-        Some(environment_id) => Ok(Some(environment_id.to_string())),
-        None => Ok(None),
-    }
 }
 
 #[cfg(test)]

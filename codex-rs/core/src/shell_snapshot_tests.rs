@@ -420,7 +420,9 @@ async fn inactive_profiles_keep_snapshots_but_active_brokers_require_sandbox() -
     ] {
         environments.set_snapshot_credential_broker(state.clone());
         let turn = environments.snapshot().await;
-        let environment = turn.primary().expect("local environment");
+        let environment = turn
+            .resolve_env(/*target*/ None)
+            .expect("local environment");
         let snapshot = timeout(SNAPSHOT_TIMEOUT, environment.shell_snapshot.clone()).await?;
         assert_eq!(snapshot.is_some(), expect_snapshot);
         assert_eq!(environment.shell_snapshot_v2_supported, expect_snapshot);
@@ -429,7 +431,10 @@ async fn inactive_profiles_keep_snapshots_but_active_brokers_require_sandbox() -
         let next = environments.snapshot().await;
         assert!(Arc::ptr_eq(
             &environment.shell_snapshot_cache,
-            &next.primary().expect("next turn").shell_snapshot_cache,
+            &next
+                .resolve_env(/*target*/ None)
+                .expect("next turn")
+                .shell_snapshot_cache,
         ));
         if matches!(state, SnapshotCredentialBrokerState::Ready(_)) {
             config
@@ -441,7 +446,7 @@ async fn inactive_profiles_keep_snapshots_but_active_brokers_require_sandbox() -
             assert!(!Arc::ptr_eq(
                 &environment.shell_snapshot_cache,
                 &updated
-                    .primary()
+                    .resolve_env(/*target*/ None)
                     .expect("updated turn")
                     .shell_snapshot_cache,
             ));
@@ -457,8 +462,14 @@ async fn inactive_profiles_keep_snapshots_but_active_brokers_require_sandbox() -
             child.activate_configured(async_channel::unbounded().0);
             let child = child.snapshot().await;
             assert!(!Arc::ptr_eq(
-                &updated.primary().expect("parent turn").shell_snapshot_cache,
-                &child.primary().expect("child turn").shell_snapshot_cache,
+                &updated
+                    .resolve_env(/*target*/ None)
+                    .expect("parent turn")
+                    .shell_snapshot_cache,
+                &child
+                    .resolve_env(/*target*/ None)
+                    .expect("child turn")
+                    .shell_snapshot_cache,
             ));
         }
     }
@@ -479,7 +490,9 @@ async fn inactive_profiles_keep_snapshots_but_active_brokers_require_sandbox() -
     ));
     environments.set_active_thread_defaults(config.clone());
     let turn = environments.snapshot().await;
-    let environment = turn.primary().expect("brokered environment");
+    let environment = turn
+        .resolve_env(/*target*/ None)
+        .expect("brokered environment");
     let mut tool_config = crate::config::ConfigBuilder::without_managed_config_for_tests()
         .codex_home(dir.path().to_path_buf())
         .build()

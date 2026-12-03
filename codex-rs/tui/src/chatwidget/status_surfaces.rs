@@ -494,7 +494,7 @@ impl ChatWidget {
     }
 
     pub(super) fn status_line_workspace_cwd(&self) -> PathBuf {
-        self.primary_environment_cwd
+        self.default_environment_cwd
             .as_ref()
             .map(|cwd| cwd.path.to_path_buf())
             .unwrap_or_else(|| self.session_cwd().to_path_buf())
@@ -508,7 +508,7 @@ impl ChatWidget {
             .as_ref()
             .is_none_or(|connection| connection.is_local_daemon)
             && self
-                .primary_environment_cwd
+                .default_environment_cwd
                 .as_ref()
                 .is_none_or(|cwd| cwd.is_server_local)
         {

@@ -136,6 +136,12 @@ pub trait ToolExecutor<Input: ToolInput = BorrowedToolCall>: Send + Sync {
         false
     }
 
+    /// Limit implicit file access to the sole selected executor, if available.
+    /// Tools with optional file access can still run with an empty environment list.
+    fn uses_only_default_environment(&self) -> bool {
+        false
+    }
+
     /// Return the argument names and environment IDs used by this call. The host supplies their
     /// filesystem accessors in the same order. An empty list keeps the turn-wide environment view.
     fn environment_arguments(

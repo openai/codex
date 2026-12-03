@@ -3555,7 +3555,7 @@ async fn thread_session_state_from_thread_response(
         thread_settings_confirmed: true,
         daybreak_enabled: false,
         windows_sandbox_host: crate::windows_sandbox::host_from_environments(environments),
-        primary_environment_cwd: crate::session_state::primary_environment_cwd(
+        default_environment_cwd: crate::session_state::default_environment_cwd(
             environments.unwrap_or_default(),
         ),
         thread_id,

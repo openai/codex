@@ -309,20 +309,13 @@ impl App {
             let Some(session) = &store.session else {
                 return;
             };
-            let inspect_local_paths = server.thread_params_mode() == ThreadParamsMode::Embedded
-                && session
-                    .primary_environment_cwd
-                    .as_ref()
-                    .is_none_or(|environment| environment.is_server_local);
-            let cwd = if inspect_local_paths {
-                Some(session.cwd.clone())
-            } else {
-                session
-                    .primary_environment_cwd
-                    .as_ref()
-                    .filter(|environment| environment.is_server_local)
-                    .and_then(|environment| environment.path.to_inferred_path_uri())
-            };
+            let cwd = session
+                .default_environment_cwd
+                .as_ref()
+                .filter(|environment| environment.is_server_local)
+                .and_then(|environment| environment.path.to_inferred_path_uri());
+            let inspect_local_paths =
+                server.thread_params_mode() == ThreadParamsMode::Embedded && cwd.is_some();
             for event in store.buffer.iter().rev() {
                 if let ThreadBufferedEvent::Notification(event) = event
                     && let ServerNotification::ItemCompleted(item) = event.as_ref()

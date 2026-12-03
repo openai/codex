@@ -100,7 +100,11 @@ fn fallback_items(turn: &TurnContext, mut markdown: &str) -> Result<Vec<Response
 }
 
 async fn readable_path(turn: &TurnContext, path: &PathUri, markdown: &str) -> Option<String> {
-    let environment = turn.initial_environments.primary()?;
+    // TODO(anp): Carry the plan file's environment ID through verification and the handoff.
+    let environment = turn
+        .initial_environments
+        .resolve_env(/*target*/ None)
+        .ok()?;
     let convention = environment.cwd().infer_path_convention()?;
     let native = LegacyAppPathString::from_path_uri(path, convention).ok()?;
     if native.to_path_uri(convention).ok().as_ref() != Some(path) {

@@ -9,7 +9,6 @@ use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
 use crate::tools::handlers::parse_arguments;
-use crate::tools::handlers::resolve_tool_environment;
 use crate::tools::hook_names::HookToolName;
 use crate::tools::registry::PostToolUsePayload;
 use codex_protocol::models::AdditionalPermissionProfile;
@@ -43,23 +42,24 @@ pub(crate) fn terminal_session_for_input(
             ));
         };
         let args: TerminalSessionArgs = parse_arguments(arguments)?;
-        resolve_tool_environment(
-            &invocation.step_context.environments,
-            /*environment_id*/ None,
-        )?;
-        invocation
+        let snapshot = &invocation.step_context.environments;
+        if snapshot.environments.len() <= 1 {
+            snapshot.resolve_env(/*target*/ None)?;
+        }
+        let terminal = invocation
             .session
             .services
             .unified_exec_manager
             .resolve_terminal(args.session_id)
             .await
-            .map(ToolEnvironments::Terminal)
             .map_err(|err| {
                 FunctionCallError::RespondToModel(format!(
                     "{} failed: {err}",
                     invocation.tool_name.name
                 ))
-            })
+            })?;
+        snapshot.resolve_env(Some(&terminal.environment_id))?;
+        Ok(ToolEnvironments::Terminal(terminal))
     })
 }
 

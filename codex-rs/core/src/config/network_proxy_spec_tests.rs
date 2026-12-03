@@ -977,7 +977,7 @@ async fn environment_local_binding_preserves_explicit_denials_and_inherits_omitt
                         Some(controller),
                         &profile,
                         McpNetworkRoute {
-                            primary_allows_proxy: true,
+                            target_allows_proxy: true,
                             local_binding: local_binding_policy,
                             owner: policy.as_ref(),
                         },

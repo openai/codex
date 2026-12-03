@@ -150,8 +150,8 @@ impl ChatWidget {
         self.update_collaboration_mode_indicator();
         self.forked_from = session.forked_from_id;
         self.current_rollout_path = session.rollout_path.clone();
-        self.primary_environment_cwd
-            .clone_from(&session.primary_environment_cwd);
+        self.default_environment_cwd
+            .clone_from(&session.default_environment_cwd);
         self.current_cwd = session.cwd.clone();
         if let Ok(native_cwd) = session.cwd.to_abs_path() {
             self.config.cwd = native_cwd;

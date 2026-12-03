@@ -1398,7 +1398,7 @@ async fn check_v2_agent_reload(route: V2ReloadRoute) {
         V2ReloadRoute::NestedParent => {
             let environment = parent_turn
                 .initial_environments
-                .primary()
+                .resolve_env(/*target*/ None)
                 .expect("parent environment");
             let mut owner_config = environment.config().clone();
             owner_config.allow_login_shell = false;

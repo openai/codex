@@ -422,7 +422,7 @@ pub struct TurnContext {
     pub(crate) app_server_client_name: Option<String>,
     pub(crate) developer_instructions: Option<String>,
     pub(crate) multi_agent_version: MultiAgentVersion,
-    pub(crate) network: Option<NetworkProxy>,
+    pub(super) network: Option<NetworkProxy>,
     // TODO(anp): Reconcile this parallel turn snapshot with TurnEnvironment::sandbox_context
     // so owner-provided environment settings govern the remaining sandbox decisions.
     pub(crate) windows_sandbox_level: WindowsSandboxLevel,
@@ -841,7 +841,7 @@ impl TurnContext {
         }
     }
 
-    /// Returns the selected environment's permissions, or the thread's permissions when none is ready.
+    /// Returns the thread's permissions unless its sole selected environment is ready.
     pub(crate) fn permission_profile(&self) -> PermissionProfile {
         self.initial_environments
             .permission_profile_or_else(|| self.config.permissions.effective_permission_profile())
@@ -858,9 +858,16 @@ impl TurnContext {
                 .permission_profile()
                 .clone()
                 .materialize_project_roots_with_path_uris(
-                    environments.primary_workspace_root_uris(),
+                    environments.default_workspace_root_uris(),
                 )
         })
+    }
+
+    /// A turn captures the controller proxy, but execution eligibility belongs to the target.
+    pub(crate) fn network_for(&self, profile: &PermissionProfile) -> Option<&NetworkProxy> {
+        self.network
+            .as_ref()
+            .filter(|_| Session::managed_network_proxy_active_for_permission_profile(profile))
     }
 
     pub(crate) fn network_sandbox_policy(&self) -> NetworkSandboxPolicy {
@@ -1022,10 +1029,13 @@ impl TurnContext {
             approval_policy: self.approval_policy(),
             approvals_reviewer: Some(self.config.approvals_reviewer),
             permission_profile: self.permission_profile(),
-            active_permission_profile: self.initial_environments.primary().map_or_else(
-                || self.config.permissions.active_permission_profile(),
-                TurnEnvironment::active_permission_profile,
-            ),
+            active_permission_profile: self
+                .initial_environments
+                .resolve_env(/*target*/ None)
+                .map_or_else(
+                    |_| self.config.permissions.active_permission_profile(),
+                    TurnEnvironment::active_permission_profile,
+                ),
             model: self.model_info().slug.clone(),
             comp_hash: self.model_info().comp_hash.clone(),
             collaboration_mode,
@@ -1197,10 +1207,11 @@ impl Session {
             per_turn_config.permissions.approval_policy.value(),
             per_turn_config.approvals_reviewer,
         );
+        // TODO(anp): Record the Windows sandbox selection for each environment in turn metadata.
         let windows_sandbox_selection = environments
-            .primary()
+            .resolve_env(/*target*/ None)
             .map(TurnEnvironment::windows_sandbox_selection_for_turn_metadata)
-            .unwrap_or_else(|| {
+            .unwrap_or_else(|_| {
                 configured_windows_sandbox_selection(
                     session_configuration.windows_sandbox_type,
                     session_configuration.windows_sandbox_level,
@@ -1219,7 +1230,8 @@ impl Session {
             cwd.clone(),
             &permission_profile,
             windows_sandbox_selection,
-            network.is_some(),
+            network.is_some()
+                && Self::managed_network_proxy_active_for_permission_profile(&permission_profile),
             auto_review_enabled,
             model_info,
         ));
@@ -1400,7 +1412,7 @@ impl Session {
         build_mode: TurnContextBuildMode,
         git_enrichment_policy: GitEnrichmentPolicy,
     ) -> Arc<TurnContext> {
-        let primary_turn_environment = turn_environments.primary();
+        let default_turn_environment = turn_environments.resolve_env(/*target*/ None).ok();
         let mut per_turn_config = Self::build_per_turn_config(
             &session_configuration,
             turn_environments.local_selection(),
@@ -1412,19 +1424,16 @@ impl Session {
                     namespaces,
                 )
             });
-        // Legacy turn consumers still refer to the primary executor's repository.
-        let cwd = primary_turn_environment
+        // Legacy turn consumers still refer to the default executor's repository.
+        let cwd = default_turn_environment
             .and_then(|environment| environment.cwd().to_abs_path().ok())
             .unwrap_or_else(|| session_configuration.cwd().clone());
+        // TODO(anp): Collect Git metadata for each selected repository.
         let git_enrichment_cwd = if git_enrichment_policy == GitEnrichmentPolicy::Fresh {
             turn_environments.single_local_environment_cwd()
         } else {
             None
         };
-        let network_permission_profile = primary_turn_environment
-            .map(TurnEnvironment::permission_profile)
-            .cloned()
-            .unwrap_or_else(|| session_configuration.permission_profile());
         let model_info = session_configuration
             .step_settings
             .resolve_model_info(
@@ -1527,13 +1536,7 @@ impl Session {
             self.services
                 .network_proxy
                 .load_full()
-                .as_ref()
-                .and_then(|started_proxy| {
-                    Self::managed_network_proxy_active_for_permission_profile(
-                        &network_permission_profile,
-                    )
-                    .then(|| started_proxy.proxy())
-                }),
+                .map(|started_proxy| started_proxy.proxy()),
             turn_environments,
             cwd,
             sub_id,

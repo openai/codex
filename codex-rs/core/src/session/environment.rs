@@ -55,6 +55,28 @@ impl ThreadEnvironmentDefaults {
     }
 }
 
+/// The caller decides how to handle attachments whose owner hasn't supplied a policy.
+pub(super) fn environment_has_full_disk_write(
+    environment: &TurnEnvironmentSelection,
+    thread_profile: &PermissionProfile,
+) -> Option<bool> {
+    let (profile, roots) = match &environment.config {
+        EnvironmentConfigState::FromThread => (thread_profile, &environment.workspace_roots),
+        EnvironmentConfigState::Ready(config) => (
+            config.permission_profile.permission_profile(),
+            &config.workspace_roots,
+        ),
+        EnvironmentConfigState::Pending | EnvironmentConfigState::Failed(_) => return None,
+    };
+    Some(
+        profile
+            .clone()
+            .materialize_project_roots_with_path_uris(roots)
+            .file_system_sandbox_policy()
+            .has_full_disk_write_access_for_convention(environment.cwd.infer_path_convention()),
+    )
+}
+
 pub(super) fn validate_environment_configs(
     selections: &[TurnEnvironmentSelection],
     features: &ManagedFeatures,
@@ -194,7 +216,13 @@ impl Session {
         // Normalize a copy so preview leaves compatibility input available for admission.
         let mut updates = updates.clone();
         let sandbox_policy = updates.sandbox_policy.take();
-        let current_file_system = current.file_system_sandbox_policy(current_environments);
+        let current_file_system = if current_environments.len() == 1 {
+            current.file_system_sandbox_policy(current_environments)
+        } else {
+            // Keep workspace denials symbolic so each executor expands them against its own roots.
+            // TODO(anp): Render these denials against each selected environment's workspace roots.
+            current.permission_profile().file_system_sandbox_policy()
+        };
         if let Some(profile) = updates.permission_profile.take() {
             // Infer identity from the requested profile before merging current denials.
             updates.active_permission_profile = updates.active_permission_profile.or_else(|| {

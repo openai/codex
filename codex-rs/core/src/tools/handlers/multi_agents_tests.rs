@@ -4451,7 +4451,7 @@ async fn tool_handlers_cascade_close_and_resume_and_keep_explicitly_closed_subtr
     let parent_turn = parent_session.new_default_turn().await;
     let mut owner_config = parent_turn
         .initial_environments
-        .primary()
+        .resolve_env(/*target*/ None)
         .expect("parent should have an environment")
         .config()
         .clone();

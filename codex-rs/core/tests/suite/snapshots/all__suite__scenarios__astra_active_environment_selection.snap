@@ -2,12 +2,12 @@
 source: core/tests/suite/scenarios.rs
 expression: snapshot
 ---
-Scenario: Astra sees two environments with different permissions. Only the second environment's workspace and permissions change for the next step; the original defaults return on the next turn.
+Scenario: Astra sees two environments with different permissions. One workspace changes for a step. Reordering the restored selection keeps its context and tool definitions.
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=7aafbac510cab352):
-        - namespace/functions; hash=ebc92fe078f78ade
+00:additional_tools/developer (3; hash=2109e8b807099cd2):
+        - namespace/functions; hash=2fe558858648756e
           - custom/exec
           - function/wait
           - function/request_user_input
@@ -97,13 +97,13 @@ Scenario: Astra sees two environments with different permissions. Only the secon
 05:message/user:
     <environment_context>
       <environments>
-        <environment id="environment-a" primary="true">
+        <environment id="environment-a">
           <cwd><CWD></cwd>
           <shell><HOST_SHELL></shell>
           <network access="restricted" />
           <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed...ntry></file_system></permission_profile></filesystem> [hash=63cf3068a193704d]
         </environment>
-        <environment id="environment-b" primary="false">
+        <environment id="environment-b">
           <cwd><CWD 2></cwd>
           <shell><HOST_SHELL></shell>
           <network access="enabled" />
@@ -140,7 +140,7 @@ Scenario: Astra sees two environments with different permissions. Only the secon
 11:message/user:
     <environment_context>
       <environments>
-        <environment id="environment-b" primary="false">
+        <environment id="environment-b">
           <cwd><CWD 2>/other-workspace</cwd>
           <shell><HOST_SHELL></shell>
           <network access="restricted" />
@@ -174,7 +174,7 @@ Scenario: Astra sees two environments with different permissions. Only the secon
 14:message/user:
     <environment_context>
       <environments>
-        <environment id="environment-b" primary="false">
+        <environment id="environment-b">
           <cwd><CWD 2></cwd>
           <shell><HOST_SHELL></shell>
           <network access="enabled" />
@@ -186,3 +186,8 @@ Scenario: Astra sees two environments with different permissions. Only the secon
     </environment_context>
 15:message/user:
     Which workspace are you using now?
+-- request 4 (turn) --
+16:message/assistant:
+    I am back in the original workspace.
+17:message/user:
+    Check the same workspaces again.

@@ -290,7 +290,7 @@ impl ToolOrchestrator {
                     )
                     .is_enabled()
         } else {
-            turn_ctx.network.is_some()
+            turn_ctx.network_for(permission_profile).is_some()
         };
         let sandbox_preference = tool.sandbox_preference();
         let policy_requires_sandbox = sandbox_manager.should_sandbox(

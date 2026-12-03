@@ -556,7 +556,7 @@ async fn active_updates_check_known_permissions_from_the_running_turn() -> Resul
     let test = direct_tool_settings_test()
         .with_cloud_config_bundle(
             CloudConfigBundleFixture::loader_with_enterprise_requirement(format!(
-                "[auto_review]\nrequired_on_models = [\"{MODEL_A}\"]\n"
+                "[auto_review]\nrequired_on_models = [\"{MODEL_B}\"]\n"
             )),
         )
         .with_config(|config| {
@@ -582,30 +582,29 @@ async fn active_updates_check_known_permissions_from_the_running_turn() -> Resul
             format!("ws://{}", listener.local_addr()?),
             /*connect_timeout*/ None,
         )?;
-    let mut primary = test.executor_environment().selection().clone();
-    primary.config =
-        EnvironmentConfigState::Ready(environment_config_for_selection(&test.config, &primary));
-    let mut secondary = primary.clone();
+    let mut initial = test.executor_environment().selection().clone();
+    initial.config =
+        EnvironmentConfigState::Ready(environment_config_for_selection(&test.config, &initial));
+    let mut secondary = initial.clone();
     secondary.environment_id = "policy-secondary".to_string();
     let mut unrestricted = environment_config_for_selection(&test.config, &secondary);
     unrestricted.permission_profile =
         PermissionProfileSnapshot::legacy(PermissionProfile::Disabled);
     let paused = start_paused_turn(&test.codex).await?;
-    let current_model = TurnSettingsUpdate {
-        model: Some(MODEL_A.to_string()),
+    let reviewed_model = TurnSettingsUpdate {
+        model: Some(MODEL_B.to_string()),
         ..Default::default()
     };
-    apply_turn_settings(&test.codex, &paused.turn_id, current_model.clone()).await?;
     secondary.config = EnvironmentConfigState::Ready(unrestricted.clone());
     let supplied = submit_turn_settings(
         &test.codex,
         &paused.turn_id,
         TurnSettingsUpdate {
             environments: Some(vec![
-                primary.clone().into_request(),
+                initial.clone().into_request(),
                 secondary.clone().into_request(),
             ]),
-            ..current_model.clone()
+            ..reviewed_model.clone()
         },
     )
     .await?;
@@ -620,7 +619,7 @@ async fn active_updates_check_known_permissions_from_the_running_turn() -> Resul
         &paused.turn_id,
         TurnSettingsUpdate {
             environments: Some(vec![
-                primary.into_request(),
+                initial.into_request(),
                 secondary.clone().into_request(),
             ]),
             ..Default::default()
@@ -632,7 +631,7 @@ async fn active_updates_check_known_permissions_from_the_running_turn() -> Resul
         .await?;
     // Its permissions are known even though the executor hasn't connected yet.
     let without_selection =
-        submit_turn_settings(&test.codex, &paused.turn_id, current_model).await?;
+        submit_turn_settings(&test.codex, &paused.turn_id, reviewed_model).await?;
     assert_eq!(
         without_selection,
         TurnSettingsUpdateOutcome::Rejected { reason }

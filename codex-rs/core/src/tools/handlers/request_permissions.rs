@@ -16,7 +16,6 @@ use crate::tools::handlers::function_tool_environment;
 use crate::tools::handlers::parse_arguments;
 use crate::tools::handlers::selected_executor;
 use crate::tools::handlers::shell_spec::create_request_permissions_tool;
-use crate::tools::handlers::shell_spec::request_permissions_tool_description;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
 use crate::tools::registry::with_updated_function_input;
@@ -25,7 +24,10 @@ use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 use serde::Deserialize;
 
-pub struct RequestPermissionsHandler;
+#[derive(Default)]
+pub struct RequestPermissionsHandler {
+    pub(crate) per_environment_context: bool,
+}
 
 /// Literal paths are resolved in the selected environment. Entries such as
 /// `project_roots` stay symbolic until the grant is applied.
@@ -91,7 +93,7 @@ impl ToolExecutor<ToolInvocation> for RequestPermissionsHandler {
     }
 
     fn spec(&self) -> ToolSpec {
-        create_request_permissions_tool(request_permissions_tool_description())
+        create_request_permissions_tool(self.per_environment_context)
     }
 
     fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {

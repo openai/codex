@@ -767,7 +767,7 @@ pub(crate) struct ChatWidget {
     // Working directory of the displayed session.
     current_cwd: PathUri,
     current_workspace_roots: Vec<PathUri>,
-    primary_environment_cwd: Option<crate::session_state::EnvironmentCwd>,
+    default_environment_cwd: Option<crate::session_state::EnvironmentCwd>,
     // App-server-backed command runner for status-line workspace metadata lookups.
     workspace_command_runner: Option<WorkspaceCommandRunner>,
     // Instruction source files loaded for the current session, supplied by app-server.

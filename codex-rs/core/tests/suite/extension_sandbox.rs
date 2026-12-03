@@ -37,6 +37,7 @@ use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::permissions::FileSystemSpecialPath;
 use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::AskForApproval;
+use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadHistoryMode;
@@ -82,8 +83,14 @@ fn image_generation_extensions(
     Arc::new(extension_builder.build())
 }
 
+#[test_case(EnvironmentConfigState::Pending, false; "starting")]
+#[test_case(EnvironmentConfigState::Failed("offline".into()), false; "failed")]
+#[test_case(EnvironmentConfigState::Pending, true; "only_one_of_two_ready")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn generated_image_ui_item_is_file_backed_in_rollout() -> Result<()> {
+async fn generated_image_ui_item_is_file_backed_in_rollout(
+    state: EnvironmentConfigState,
+    include_ready: bool,
+) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = responses::start_mock_server().await;
@@ -127,6 +134,12 @@ async fn generated_image_ui_item_is_file_backed_in_rollout() -> Result<()> {
         .with_extensions(extensions)
         .with_image_store(image_store.clone())
         .with_history_mode(ThreadHistoryMode::Paginated)
+        .with_config(|config| {
+            config
+                .features
+                .enable(Feature::DeferredExecutor)
+                .expect("enable deferred executor");
+        })
         .with_model_info_override("gpt-5.4", |model_info| {
             model_info.use_responses_lite = true;
             model_info.input_modalities = vec![InputModality::Text, InputModality::Image];
@@ -134,11 +147,32 @@ async fn generated_image_ui_item_is_file_backed_in_rollout() -> Result<()> {
         .build(&server)
         .await?;
 
+    test.thread_manager
+        .environment_manager()
+        .upsert_environment(
+            "offline".into(),
+            "ws://127.0.0.1:1".into(),
+            /*connect_timeout*/ None,
+        )?;
+    let mut environments = local_requests(test.config.cwd.clone());
+    let mut offline = environments.environment_requests[0].clone();
+    offline.environment_id = "offline".into();
+    offline.config = state;
+    if !include_ready {
+        environments.environment_requests.clear();
+    }
+    environments.environment_requests.push(offline);
     test.codex
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: "generate an image".to_string(),
-            text_elements: Vec::new(),
-        }]))
+        .start_or_steer_turn(
+            TurnInputRequest::user_input(vec![UserInput::Text {
+                text: "generate an image".to_string(),
+                text_elements: Vec::new(),
+            }])
+            .with_thread_settings(ThreadSettingsOverrides {
+                environments: Some(environments),
+                ..Default::default()
+            }),
+        )
         .await?;
     let live_image =
         wait_for_event_match(&test.codex, |event| match event {
@@ -151,6 +185,7 @@ async fn generated_image_ui_item_is_file_backed_in_rollout() -> Result<()> {
             _ => None,
         })
         .await;
+    assert_eq!(live_image.saved_path, None);
     assert_eq!(
         live_image.image,
         GeneratedImageRef::File {

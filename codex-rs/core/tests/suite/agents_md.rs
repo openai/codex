@@ -1030,13 +1030,13 @@ async fn tightening_environment_read_permissions_invalidates_cached_project_inst
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn loads_user_instructions_without_a_primary_environment() -> Result<()> {
+async fn loads_user_instructions_without_a_default_environment() -> Result<()> {
     let server = start_mock_server().await;
     let response_mock = mount_sse_once(
         &server,
         sse(vec![
-            ev_response_created("no-primary-environment-response"),
-            ev_completed("no-primary-environment-response"),
+            ev_response_created("no-default-environment-response"),
+            ev_completed("no-default-environment-response"),
         ]),
     )
     .await;
@@ -1921,12 +1921,12 @@ async fn multi_environment_project_instructions_share_one_byte_budget() -> Resul
     submit_thread_turn(&thread.thread, "inspect the shared AGENTS.md budget").await?;
 
     let contents = format!(
-        "for `{REMOTE_ENVIRONMENT_ID}` with root {}\n\nABCDE\n\nfor `{LOCAL_ENVIRONMENT_ID}` with root {}\n\nVW",
+        "for `{LOCAL_ENVIRONMENT_ID}` with root {}\n\nVWXYZ\n\nfor `{REMOTE_ENVIRONMENT_ID}` with root {}\n\nAB",
+        local_root.path().display(),
         test.executor_environment()
             .selection()
             .cwd
             .inferred_native_path_string(),
-        local_root.path().display(),
     );
     let expected =
         format!("# AGENTS.md instructions\n\n<INSTRUCTIONS>\n{contents}\n</INSTRUCTIONS>");
@@ -2006,8 +2006,8 @@ async fn multi_environment_thread_refreshes_global_and_keeps_repository_snapshot
         thread.thread.instruction_sources().await,
         vec![
             PathUri::from_abs_path(&global_source),
-            executor_path_uri(&remote_source)?,
             PathUri::from_host_native_path(&local_source)?,
+            executor_path_uri(&remote_source)?,
         ]
     );
 
@@ -2033,12 +2033,12 @@ async fn multi_environment_thread_refreshes_global_and_keeps_repository_snapshot
     submit_thread_turn(&thread.thread, "second multi-environment turn").await?;
 
     let contents = format!(
-        "{GLOBAL_INSTRUCTIONS}\n\nfor `{REMOTE_ENVIRONMENT_ID}` with root {}\n\nremote project instructions\n\nfor `{LOCAL_ENVIRONMENT_ID}` with root {}\n\nlocal project instructions",
+        "{GLOBAL_INSTRUCTIONS}\n\nfor `{LOCAL_ENVIRONMENT_ID}` with root {}\n\nlocal project instructions\n\nfor `{REMOTE_ENVIRONMENT_ID}` with root {}\n\nremote project instructions",
+        local_root.path().display(),
         test.executor_environment()
             .selection()
             .cwd
             .inferred_native_path_string(),
-        local_root.path().display(),
     );
     let expected =
         format!("# AGENTS.md instructions\n\n<INSTRUCTIONS>\n{contents}\n</INSTRUCTIONS>");
@@ -2058,8 +2058,8 @@ async fn multi_environment_thread_refreshes_global_and_keeps_repository_snapshot
         thread.thread.instruction_sources().await,
         vec![
             PathUri::from_abs_path(&new_global_source),
-            executor_path_uri(&remote_source)?,
             PathUri::from_host_native_path(&local_source)?,
+            executor_path_uri(&remote_source)?,
         ]
     );
 

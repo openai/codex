@@ -53,8 +53,9 @@ pub(crate) fn skills_load_input_for_environments<'a>(
     effective_skill_roots: Vec<PluginSkillRoot>,
     environments: &'a TurnEnvironmentSnapshot,
 ) -> (HostSkillsLoadInput, Option<&'a TurnEnvironment>) {
-    // Preserve primary-repository discovery independently of the host config cwd.
-    let workspace = environments.primary().and_then(|environment| {
+    // TODO(anp): Discover repository skills in each selected environment using its filesystem.
+    let environment = environments.resolve_env(/*target*/ None).ok();
+    let workspace = environment.and_then(|environment| {
         environment
             .cwd()
             .to_abs_path()
@@ -83,6 +84,7 @@ pub(crate) fn skills_load_input_for_environments<'a>(
 /// The snapshot and configuration resolved with one turn's filesystem access.
 pub(crate) struct HostSkillDiscovery {
     pub(crate) input: Arc<HostSkillsLoadInput>,
+    // TODO(anp): Cache and refresh repository skills by environment and filesystem access.
     pub(crate) repository: Option<(PathUri, EnvironmentAccessKey)>,
     pub(crate) snapshot: Arc<HostSkillsSnapshot>,
 }
@@ -97,7 +99,8 @@ impl Session {
         let Some(cached) = turn.extension_data.get::<HostSkillDiscovery>() else {
             return turn.skills_snapshot();
         };
-        let workspace = environments.primary().and_then(|environment| {
+        let environment = environments.resolve_env(/*target*/ None).ok();
+        let workspace = environment.and_then(|environment| {
             let cwd = environment.cwd().to_abs_path().ok()?;
             let grants = turn.granted_permissions(&environment.selection.environment_id);
             Some((environment, cwd, environment.fs_accessor(grants)))

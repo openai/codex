@@ -49,6 +49,7 @@ Scenario: Live and direct Guardian review of a hook-rewritten patch; direct appr
 
     [06]
         [2] tool apply_patch call: *** Begin Patch
+        *** Environment ID: <ENVIRONMENT>
         *** Update File: guardian-direct.txt
         @@
         -before
@@ -102,6 +103,7 @@ Scenario: Live and direct Guardian review of a hook-rewritten patch; direct appr
 03:message/user:
     Change guardian-direct.txt from before to after.
 04:custom_tool_call/apply_patch:*** Begin Patch
+    *** Environment ID: <ENVIRONMENT>
     *** Update File: guardian-direct.txt
     @@
     -before
@@ -141,6 +143,7 @@ Scenario: Live and direct Guardian review of a hook-rewritten patch; direct appr
 
     [06]
         [2] tool apply_patch call: *** Begin Patch
+        *** Environment ID: <ENVIRONMENT>
         *** Update File: guardian-direct.txt
         @@
         -before

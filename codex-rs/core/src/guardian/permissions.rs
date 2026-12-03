@@ -73,13 +73,14 @@ pub(super) fn for_mcp_environment(
 
 pub(crate) fn for_tool(invocation: &ToolInvocation) -> anyhow::Result<GuardianPermissionContext> {
     let context = GuardianReviewContext::from(&invocation.step_context);
+    // TODO(anp): Give Guardian each target's permissions for calls spanning environments.
     let environment_id = if matches!(invocation.environments, ToolEnvironments::Mcp { .. })
         && invocation.environments.single_id() == Some(DEFAULT_MCP_SERVER_ENVIRONMENT_ID)
         && context.environments().local_selection().is_none()
     {
         // Local execution tools can only resolve to an environment present in the step.
         // Host MCP tools and resources can also serve remote-only turns: their hooks use
-        // the server owner, while Guardian needs the turn's primary permissions.
+        // the server owner, while Guardian needs the turn's permissions.
         None
     } else {
         invocation.environments.single_id()
@@ -93,14 +94,8 @@ pub(super) fn for_environment(
 ) -> anyhow::Result<GuardianPermissionContext> {
     let turn = context.turn();
     let environment = match environment_id {
-        Some(id) => Some(
-            context
-                .environments()
-                .turn_environments()
-                .find(|environment| environment.selection.environment_id == id)
-                .ok_or_else(|| anyhow::anyhow!("approval environment {id} is unavailable"))?,
-        ),
-        None => context.environments().primary(),
+        Some(id) => Some(context.environments().resolve_env(Some(id))?),
+        None => context.environments().resolve_env(/*target*/ None).ok(),
     };
     let native_cwd = environment
         .filter(|environment| !environment.environment().is_remote())

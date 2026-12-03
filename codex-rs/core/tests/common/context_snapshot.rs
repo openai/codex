@@ -25,12 +25,19 @@ const MAX_SNAPSHOT_LINE_CHARS: usize = 160;
 
 #[derive(Debug, Clone, Default)]
 pub struct ContextSnapshotOptions {
+    environment_id: Option<String>,
     rewrite_known_segments: bool,
     preserve_environment_context: bool,
     include_request_settings: bool,
 }
 
 impl ContextSnapshotOptions {
+    /// Normalize the test executor's ID before hashing long lines that contain tool calls.
+    pub fn normalize_environment_id(mut self, id: &str) -> Self {
+        self.environment_id = Some(id.to_owned());
+        self
+    }
+
     /// Replace known guidance with one-line tags such as `<PERMISSIONS_INSTRUCTIONS>`.
     /// The default retains the text and only truncates long lines or sections. Both normalize
     /// dynamic values such as paths and IDs before rendering.

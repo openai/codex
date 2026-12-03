@@ -1080,7 +1080,6 @@ async fn selected_executor_catalog_caches_root_selections_per_turn_and_reuses_di
             environments: vec![codex_extension_api::TurnInputEnvironment {
                 environment_id: turn_environment.environment_id.clone(),
                 cwd: turn_environment.cwd.clone(),
-                is_primary: true,
                 fs: &FileSystemEnvironmentAccessor::unrestricted(&LOCAL_FS),
             }],
         },
@@ -2732,7 +2731,6 @@ async fn root_qualified_locator_selects_only_the_matching_executor_skill() -> Te
             environments: vec![codex_extension_api::TurnInputEnvironment {
                 environment_id: "env-1".to_string(),
                 cwd: PathUri::parse("file:///workspace")?,
-                is_primary: true,
                 fs: &FileSystemEnvironmentAccessor::unrestricted(&LOCAL_FS),
             }],
         },

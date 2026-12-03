@@ -247,6 +247,7 @@ pub(super) fn review_turn(
     items: Vec<codex_protocol::user_input::UserInput>,
     schema: Value,
 ) -> TurnInputRequest {
+    // TODO(anp): Preserve unavailable parent selections so readiness can't create a review default.
     let parent_turn_environments = context
         .environments()
         .turn_environments()
@@ -262,7 +263,8 @@ pub(super) fn review_turn(
     // parent environments do not fall back to the host-native config cwd.
     let parent_turn_legacy_fallback_cwd = context
         .environments()
-        .primary()
+        .resolve_env(/*target*/ None)
+        .ok()
         .and_then(|environment| environment.cwd().to_abs_path().ok())
         .unwrap_or_else(|| context.turn().config.cwd.clone());
 

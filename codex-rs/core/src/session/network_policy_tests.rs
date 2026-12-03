@@ -62,7 +62,7 @@ async fn stale_saved_grant_keeps_valid_denial_on_native_proxy_and_mcp(
         Some(&spec),
         &permission_profile,
         crate::config::McpNetworkRoute {
-            primary_allows_proxy: true,
+            target_allows_proxy: true,
             local_binding: codex_network_proxy::LocalBindingPolicy::DefaultFalse,
             owner: None,
         },
@@ -167,7 +167,7 @@ async fn failed_network_rule_write_keeps_native_denial_in_mcp_policy(
         controller,
         &profile,
         crate::config::McpNetworkRoute {
-            primary_allows_proxy: shared_proxy,
+            target_allows_proxy: shared_proxy,
             local_binding: binding,
             owner: owner.as_ref(),
         },

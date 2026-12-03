@@ -1490,7 +1490,11 @@ async fn danger_full_access_turns_do_not_expose_managed_network_proxy() -> anyho
     .await?;
 
     let turn_context = session.new_default_turn().await;
-    assert!(turn_context.network.is_none());
+    assert!(
+        turn_context
+            .network_for(&turn_context.permission_profile())
+            .is_none()
+    );
     Ok(())
 }
 
@@ -1585,7 +1589,7 @@ async fn danger_full_access_tool_attempts_do_not_enforce_managed_network() -> an
     .await?;
 
     let turn = session.new_default_turn().await;
-    assert!(turn.network.is_none());
+    assert!(turn.network_for(&turn.permission_profile()).is_none());
 
     let mut orchestrator = crate::tools::orchestrator::ToolOrchestrator::new();
     let mut tool = ProbeToolRuntime::default();
@@ -1601,8 +1605,8 @@ async fn danger_full_access_tool_attempts_do_not_enforce_managed_network() -> an
         .run(
             &mut tool,
             turn.initial_environments
-                .primary()
-                .expect("turn should have a primary environment"),
+                .resolve_env(/*target*/ None)
+                .expect("turn should have a default environment"),
             &tool_ctx,
         )
         .await
@@ -5443,6 +5447,9 @@ async fn session_configuration_apply_permission_profile_preserves_existing_deny_
     let mut config = session.state.lock().await.session_configuration.clone();
     let cwd = tempfile::tempdir().expect("create temp dir");
     config.legacy_fallback_cwd = cwd.path().abs();
+    let mut remote = local(config.cwd().join("remote"));
+    remote.environment_id = "remote".into();
+    config.environments = vec![local(config.cwd().clone()), remote];
 
     let workspace_policy = SandboxPolicy::WorkspaceWrite {
         writable_roots: vec![config.cwd().clone()],
@@ -5464,6 +5471,12 @@ async fn session_configuration_apply_permission_profile_preserves_existing_deny_
     let mut existing = requested.clone();
     existing.glob_scan_max_depth = Some(GLOB_SCAN_MAX_DEPTH);
     existing.entries.push(deny_entry.clone());
+    existing.entries.push(FileSystemSandboxEntry::new(
+        FileSystemPath::Special {
+            value: FileSystemSpecialPath::project_roots(Some("secret".into())),
+        },
+        FileSystemAccessMode::Deny,
+    ));
     config
         .set_permission_profile_for_tests(PermissionProfile::from_runtime_permissions(
             &existing,
@@ -5479,6 +5492,10 @@ async fn session_configuration_apply_permission_profile_preserves_existing_deny_
     for updates in [
         SessionSettingsUpdate {
             permission_profile: Some(permission_profile),
+            environments: Some(TurnEnvironmentSelections::new(
+                config.cwd().clone(),
+                vec![local(config.cwd().clone())],
+            )),
             ..Default::default()
         },
         SessionSettingsUpdate {
@@ -5488,6 +5505,11 @@ async fn session_configuration_apply_permission_profile_preserves_existing_deny_
     ] {
         let updated = session.apply_session_settings(&config, &updates).unwrap();
         assert_eq!(updated.file_system_sandbox_policy(&[]), expected);
+        for environment in &updated.environments {
+            let root = environment.cwd.to_abs_path().unwrap();
+            let policy = updated.file_system_sandbox_policy(std::slice::from_ref(environment));
+            assert!(!policy.can_read_local_path_with_cwd(&root.join("secret"), root.as_path()));
+        }
     }
     let next_cwd = tempfile::tempdir().unwrap();
     let git_dir = cwd.path().join("git-metadata");
@@ -5532,7 +5554,7 @@ async fn session_settings_preview_preserves_legacy_input_and_identity_clearing()
         vec![
             context
                 .initial_environments
-                .primary()
+                .resolve_env(/*target*/ None)
                 .unwrap()
                 .cwd()
                 .clone()
@@ -6467,7 +6489,7 @@ async fn permission_profile_updates_apply_to_next_turn_environment() {
         let (session, active_turn) = make_session_and_context().await;
         let active_environment_config = active_turn
             .initial_environments
-            .primary()
+            .resolve_env(/*target*/ None)
             .expect("active turn environment")
             .config()
             .clone();
@@ -6501,7 +6523,7 @@ async fn permission_profile_updates_apply_to_next_turn_environment() {
                     .turn_environments
                     .snapshot()
                     .await
-                    .primary()
+                    .resolve_env(/*target*/ None)
                     .expect("current environment")
                     .config(),
                 &active_environment_config,
@@ -6515,7 +6537,7 @@ async fn permission_profile_updates_apply_to_next_turn_environment() {
         };
         let next_environment = next_turn
             .initial_environments
-            .primary()
+            .resolve_env(/*target*/ None)
             .expect("next turn environment");
         let mut expected_environment_config = active_environment_config.clone();
         expected_environment_config.permission_profile =
@@ -6529,7 +6551,7 @@ async fn permission_profile_updates_apply_to_next_turn_environment() {
         assert_eq!(
             active_turn
                 .initial_environments
-                .primary()
+                .resolve_env(/*target*/ None)
                 .expect("active turn environment")
                 .config(),
             &active_environment_config
@@ -6567,7 +6589,7 @@ async fn relative_cwd_update_without_environments_resolves_under_session_cwd() {
 }
 
 #[tokio::test]
-async fn environment_settings_preserve_explicit_primary_cwd() {
+async fn environment_settings_preserve_explicit_executor_cwd() {
     let (session, _turn_context) = make_session_and_context().await;
     let (original_cwd, environment_cwd, environments) = {
         let state = session.state.lock().await;
@@ -6794,8 +6816,8 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
     turn_environments.activate_configured(tx_event.clone());
     let environment = Arc::clone(
         resolved_turn_environments
-            .primary()
-            .expect("primary environment")
+            .resolve_env(/*target*/ None)
+            .expect("default environment")
             .environment(),
     );
     let plugins_manager = Arc::new(plugins_manager_for_config(
@@ -7663,8 +7685,8 @@ async fn request_permissions_emits_event_when_granular_policy_allows_requests() 
         async move {
             let environment = turn_context
                 .initial_environments
-                .primary()
-                .expect("primary environment")
+                .resolve_env(/*target*/ None)
+                .expect("default environment")
                 .selection();
             session
                 .request_permissions_for_environment(
@@ -7739,8 +7761,8 @@ async fn request_permissions_tool_resolves_legacy_paths_against_selected_environ
         .expect("test setup should allow updating approval policy");
     let current_environment = turn_context_mut
         .initial_environments
-        .primary()
-        .expect("primary environment")
+        .resolve_env(/*target*/ None)
+        .expect("default environment")
         .clone();
     let current_environment_config = current_environment.config().clone();
     let environment = TurnEnvironment {
@@ -7778,7 +7800,8 @@ async fn request_permissions_tool_resolves_legacy_paths_against_selected_environ
         .environments
         .push(TurnEnvironmentState::Ready(environment));
 
-    let registry = ToolRegistry::with_handler_for_test(Arc::new(RequestPermissionsHandler));
+    let registry =
+        ToolRegistry::with_handler_for_test(Arc::new(RequestPermissionsHandler::default()));
     let tracker = Arc::new(tokio::sync::Mutex::new(TurnDiffTracker::new()));
     let step_context = StepContext::for_test(Arc::clone(&turn_context));
     let handle = tokio::spawn({
@@ -7873,7 +7896,8 @@ async fn request_permissions_tool_rejects_invalid_requests(
     environment.selection.cwd = PathUri::parse("file:///workspace/%FF").expect("non-UTF8 cwd");
     let turn_context = Arc::new(turn_context);
     let step_context = StepContext::for_test(Arc::clone(&turn_context));
-    let registry = ToolRegistry::with_handler_for_test(Arc::new(RequestPermissionsHandler));
+    let registry =
+        ToolRegistry::with_handler_for_test(Arc::new(RequestPermissionsHandler::default()));
     let invocation = ToolInvocation {
         session: Arc::new(session),
         step_context,
@@ -7949,8 +7973,8 @@ async fn request_permissions_response_materializes_session_cwd_grants_before_rec
         async move {
             let environment = turn_context
                 .initial_environments
-                .primary()
-                .expect("primary environment")
+                .resolve_env(/*target*/ None)
+                .expect("default environment")
                 .selection();
             session
                 .request_permissions_for_environment(
@@ -8045,8 +8069,8 @@ async fn request_permissions_is_auto_denied_when_granular_policy_blocks_tool_req
     let call_id = "call-1".to_string();
     let environment = turn_context
         .initial_environments
-        .primary()
-        .expect("primary environment")
+        .resolve_env(/*target*/ None)
+        .expect("default environment")
         .selection();
     let response = session
         .request_permissions_for_environment(
@@ -8235,7 +8259,7 @@ fn submission_dispatch_span_uses_debug_for_realtime_audio() {
 }
 
 #[tokio::test]
-async fn turn_environments_set_primary_environment() {
+async fn turn_environments_set_default_environment() {
     let (session, _turn_context, _rx) = make_session_and_context_with_rx().await;
     let selected_cwd =
         AbsolutePathBuf::try_from(session.get_config().await.cwd.as_path().join("selected"))
@@ -8260,13 +8284,13 @@ async fn turn_environments_set_primary_environment() {
     assert_eq!(turn_environments.turn_environments().count(), 1);
     let turn_environment = turn_context
         .initial_environments
-        .primary()
-        .expect("primary environment should be set");
+        .resolve_env(/*target*/ None)
+        .expect("default environment should be set");
     assert!(std::sync::Arc::ptr_eq(
         turn_environment.environment(),
         turn_environments
-            .primary()
-            .expect("primary environment")
+            .resolve_env(/*target*/ None)
+            .expect("default environment")
             .environment()
     ));
     assert!(
@@ -8287,8 +8311,8 @@ async fn turn_environments_set_primary_environment() {
             .turn_environments
             .snapshot()
             .await
-            .primary_environment()
-            .expect("stored primary environment")
+            .default_environment()
+            .expect("stored default environment")
     };
     assert!(Arc::ptr_eq(
         &stored_environment,
@@ -8300,8 +8324,8 @@ async fn turn_environments_set_primary_environment() {
         &stored_environment,
         default_turn
             .initial_environments
-            .primary()
-            .expect("default turn primary environment")
+            .resolve_env(/*target*/ None)
+            .expect("default turn default environment")
             .environment()
     ));
 }
@@ -8378,13 +8402,13 @@ async fn task_turn_does_not_overlay_legacy_fallback_cwd_onto_stored_thread_envir
     assert_eq!(turn_environments.turn_environments().count(), 1);
     let turn_environment = turn_context
         .initial_environments
-        .primary()
-        .expect("primary environment should be set");
+        .resolve_env(/*target*/ None)
+        .expect("default environment should be set");
     assert!(std::sync::Arc::ptr_eq(
         turn_environment.environment(),
         turn_environments
-            .primary()
-            .expect("primary environment")
+            .resolve_env(/*target*/ None)
+            .expect("default environment")
             .environment()
     ));
     #[allow(deprecated)]
@@ -8412,7 +8436,12 @@ async fn task_turn_honors_empty_stored_thread_environments() {
         .new_turn_with_default_settings("task".into(), Default::default())
         .await;
 
-    assert!(turn_context.initial_environments.primary().is_none());
+    assert!(
+        turn_context
+            .initial_environments
+            .resolve_env(/*target*/ None)
+            .is_err()
+    );
     assert!(
         turn_context
             .initial_environments
@@ -8434,71 +8463,7 @@ async fn task_turn_honors_empty_stored_thread_environments() {
 }
 
 #[tokio::test]
-async fn primary_environment_uses_first_turn_environment() {
-    let (_session, mut turn_context) = make_session_and_context().await;
-    let first_environment = turn_context
-        .initial_environments
-        .primary()
-        .expect("primary environment")
-        .clone();
-    #[allow(deprecated)]
-    let second_cwd = turn_context.cwd.join("second");
-    let second_cwd_uri = codex_utils_path_uri::PathUri::from_abs_path(&second_cwd);
-    let first_environment_config = first_environment.config().clone();
-    turn_context
-        .initial_environments
-        .environments
-        .push(TurnEnvironmentState::Ready(TurnEnvironment::new(
-            TurnEnvironmentSelection {
-                selected_capability_roots: Default::default(),
-                environment_id: "second".to_string(),
-                cwd: second_cwd_uri.clone(),
-                workspace_roots: Vec::new(),
-                config: EnvironmentConfigState::Ready(first_environment_config),
-            },
-            first_environment.config_origin,
-            Arc::clone(first_environment.environment()),
-            /*shell*/ None,
-        )));
-
-    assert_eq!(
-        turn_context
-            .initial_environments
-            .primary()
-            .expect("primary environment")
-            .selection
-            .environment_id,
-        first_environment.selection.environment_id
-    );
-    assert_eq!(
-        turn_context
-            .initial_environments
-            .turn_environments()
-            .find(|environment| environment.selection.environment_id == "second")
-            .expect("second environment")
-            .cwd(),
-        &second_cwd_uri
-    );
-    assert_eq!(
-        turn_context
-            .initial_environments
-            .turn_environments()
-            .count(),
-        2
-    );
-    assert_eq!(
-        turn_context
-            .initial_environments
-            .turn_environments()
-            .nth(1)
-            .expect("second environment")
-            .cwd(),
-        &second_cwd_uri
-    );
-}
-
-#[tokio::test]
-async fn empty_turn_environments_clear_primary_environment() {
+async fn empty_turn_environments_clear_default_environment() {
     let (session, _turn_context, _rx) = make_session_and_context_with_rx().await;
 
     let (turn_context, _) = session
@@ -8516,7 +8481,12 @@ async fn empty_turn_environments_clear_primary_environment() {
         .await
         .expect("turn should start");
 
-    assert!(turn_context.initial_environments.primary().is_none());
+    assert!(
+        turn_context
+            .initial_environments
+            .resolve_env(/*target*/ None)
+            .is_err()
+    );
     assert!(
         turn_context
             .initial_environments
@@ -9168,8 +9138,8 @@ where
     turn_environments.activate_configured(tx_event.clone());
     let environment = Arc::clone(
         resolved_turn_environments
-            .primary()
-            .expect("primary environment")
+            .resolve_env(/*target*/ None)
+            .expect("default environment")
             .environment(),
     );
     let plugins_manager = Arc::new(plugins_manager_for_config(
@@ -9899,7 +9869,7 @@ async fn mcp_elicitation_reviewer_uses_active_reviewer_and_latest_runtime_policy
         .expect("session should select its executor environment");
     let mut owner_config = next_turn
         .initial_environments
-        .primary()
+        .resolve_env(/*target*/ None)
         .expect("ready environment")
         .config()
         .clone();
@@ -10051,7 +10021,7 @@ async fn capability_roots_require_turn_environment_selection() {
     let (mut session, turn_context) = make_session_and_context().await;
     let mut environment = turn_context
         .initial_environments
-        .primary()
+        .resolve_env(/*target*/ None)
         .expect("ready local environment")
         .clone();
     let root = codex_protocol::capabilities::SelectedCapabilityRoot {
@@ -10105,7 +10075,7 @@ async fn conflicting_ready_environment_root_ids_keep_first_location() {
     ];
     let local_environment = turn_context
         .initial_environments
-        .primary()
+        .resolve_env(/*target*/ None)
         .expect("ready local environment");
     let mut turn_environments = Vec::new();
     for selected_root in &selected_roots {
@@ -10179,8 +10149,8 @@ async fn capability_discovery_uses_environment_permission_profile() {
     turn_context.windows_sandbox_level = WindowsSandboxLevel::RestrictedToken;
     let mut environment = turn_context
         .initial_environments
-        .primary()
-        .expect("primary environment")
+        .resolve_env(/*target*/ None)
+        .expect("default environment")
         .clone();
     let mut file_system_policy = PermissionProfile::read_only().file_system_sandbox_policy();
     file_system_policy.entries.push(FileSystemSandboxEntry {
@@ -10458,8 +10428,8 @@ async fn record_context_updates_emits_environment_item_for_cwd_changes() {
     let cwd = test_path_buf("/new-repo").abs();
     let environment = current_context
         .initial_environments
-        .primary()
-        .expect("primary environment")
+        .resolve_env(/*target*/ None)
+        .expect("default environment")
         .clone();
     let environment_config = environment.config().clone();
     current_context.initial_environments.environments[0] =
@@ -10504,8 +10474,8 @@ async fn record_context_updates_use_environment_permission_profile_and_workspace
         .expect("unrestricted permission profile should be allowed");
     let mut previous_environment = previous_context
         .initial_environments
-        .primary()
-        .expect("primary environment")
+        .resolve_env(/*target*/ None)
+        .expect("default environment")
         .clone();
     previous_environment.config_mut().permission_profile =
         PermissionProfileSnapshot::legacy(PermissionProfile::Disabled);
@@ -10520,8 +10490,8 @@ async fn record_context_updates_use_environment_permission_profile_and_workspace
         .await;
     let environment = current_context
         .initial_environments
-        .primary()
-        .expect("primary environment")
+        .resolve_env(/*target*/ None)
+        .expect("default environment")
         .clone();
     let cwd = environment.cwd().clone();
     let workspace_root = current_context.config.cwd.join("selected-workspace");
@@ -10605,8 +10575,8 @@ async fn record_context_updates_omits_environment_item_when_disabled() {
     current_context.config = Arc::new(config);
     let environment = current_context
         .initial_environments
-        .primary()
-        .expect("primary environment")
+        .resolve_env(/*target*/ None)
+        .expect("default environment")
         .clone();
     let environment_config = environment.config().clone();
     current_context.initial_environments.environments[0] =
@@ -11142,8 +11112,8 @@ async fn turn_context_item_stores_local_cwd() {
     let (_session, mut turn_context) = make_session_and_context().await;
     let environment = turn_context
         .initial_environments
-        .primary()
-        .expect("primary environment")
+        .resolve_env(/*target*/ None)
+        .expect("default environment")
         .clone();
     let cwd = PathUri::parse("file:///C:/windows").expect("Windows cwd URI");
     let environment_config = environment.config().clone();

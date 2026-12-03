@@ -28,6 +28,7 @@ use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::permissions::FileSystemSpecialPath;
 use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::TurnEnvironmentSelections;
+use codex_utils_path_uri::PathUri;
 use core_test_support::test_codex::local;
 use pretty_assertions::assert_eq;
 use std::collections::BTreeSet;
@@ -289,6 +290,41 @@ async fn environment_only_update_revalidates_existing_step_settings() {
             model: "protected-model".to_string(),
         }),
     );
+}
+
+/// A restriction on /tmp narrows a root write grant only on POSIX executors.
+#[tokio::test]
+async fn full_disk_write_follows_the_selected_executor_path_convention() {
+    use FileSystemSpecialPath::Root;
+    use FileSystemSpecialPath::SlashTmp;
+
+    let mut configuration = make_session_configuration_for_tests().await;
+    let policy = FileSystemSandboxPolicy::restricted(vec![
+        FileSystemSandboxEntry::new(
+            FileSystemPath::Special { value: Root },
+            FileSystemAccessMode::Write,
+        ),
+        FileSystemSandboxEntry::new(
+            FileSystemPath::Special { value: SlashTmp },
+            FileSystemAccessMode::Deny,
+        ),
+    ]);
+    configuration
+        .set_permission_profile_for_tests(PermissionProfile::from_runtime_permissions(
+            &policy,
+            NetworkSandboxPolicy::Restricted,
+        ))
+        .unwrap();
+
+    let mut environment = local(configuration.cwd().clone());
+    environment.environment_id = "remote".to_string();
+    for (cwd, expected) in [("file:///work", false), ("file:///C:/work", true)] {
+        environment.cwd = PathUri::parse(cwd).unwrap();
+        environment.workspace_roots = vec![environment.cwd.clone()];
+        let constraints =
+            configuration.step_settings_constraints(std::slice::from_ref(&environment));
+        assert_eq!(constraints.has_full_disk_write_access, expected, "{cwd}");
+    }
 }
 
 fn configured_settings() -> StepSettings {

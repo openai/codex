@@ -146,8 +146,7 @@ pub struct ThreadStartParams {
     ///
     /// Omitted selects the default environment when environment access is
     /// enabled. Empty disables environment access for turns that do not
-    /// provide a turn override. Non-empty selects the first environment as the
-    /// current turn environment.
+    /// provide a turn override. Only a sole selection is the default.
     #[experimental("thread/start.environments")]
     #[ts(optional = nullable)]
     pub environments: Option<Vec<TurnEnvironmentParams>>,
@@ -327,7 +326,7 @@ pub struct ThreadSettings {
     #[schemars(with = "codex_utils_absolute_path::AbsolutePathBuf")]
     #[ts(as = "codex_utils_absolute_path::AbsolutePathBuf")]
     pub cwd: LegacyAppPathString,
-    /// Environments configured for future turns, in priority order, primary first.
+    /// Environments configured for future turns. Only a sole selection is the default.
     /// `null` means the server does not expose the selection; [] means none are selected.
     #[experimental("thread/settings.environments")]
     #[serde(default)]

@@ -617,7 +617,8 @@ impl Session {
         if v2_snapshots.is_some() {
             return (None, false);
         }
-        let restricted_file_system = environments.primary().map_or_else(
+        // TODO(anp): When rendering permissions, show which environments restrict file reads.
+        let restricted_file_system = environments.turn_environments().next().map_or_else(
             || {
                 !config
                     .permissions

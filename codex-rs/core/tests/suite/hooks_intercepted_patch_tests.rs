@@ -96,7 +96,10 @@ async fn intercepted_patch_hooks(mode: &'static str) -> Result<()> {
         "rewrite" | "rewrite_forbidden_original" | "rewrite_missing_original"
     );
     let command = format!("cd inner && apply_patch <<'PATCH'\n{patch}\nPATCH");
-    let args = json!({ "cmd": command, "workdir": "outer", "login": false });
+    let args = json!({
+        "cmd": command, "workdir": "outer", "login": false,
+        "environment_id": super::super::rmcp_client::remote_aware_environment_id(),
+    });
     let responses = mount_sse_sequence(
         &server,
         vec![

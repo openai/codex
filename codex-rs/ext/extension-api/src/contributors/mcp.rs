@@ -30,7 +30,7 @@ pub struct McpServerContributionContext<'a, C> {
     session_source: Option<&'a SessionSource>,
     /// Effective request originator for the active thread, when resolution is thread-scoped.
     originator: Option<&'a str>,
-    /// All selected environments captured for this projection, in priority order.
+    /// All selected environments captured for this projection.
     selected_environments: Option<&'a [TurnEnvironmentSelection]>,
     /// Selected roots resolved against ready environments for this exact step.
     ready_selected_capability_roots: Option<&'a [SelectedCapabilityRoot]>,
@@ -119,8 +119,7 @@ impl<'a, C> McpServerContributionContext<'a, C> {
 
     /// Attaches the same environment snapshot used to project MCP authority.
     ///
-    /// Preserve pending and failed selections: an unavailable primary executor
-    /// must not silently select a different ready executor for hosted tools.
+    /// Include pending and failed executors when checking whether a default exists.
     pub fn with_selected_environments(
         mut self,
         environments: &'a [TurnEnvironmentSelection],

@@ -48,6 +48,19 @@ pub struct TurnEnvironmentSelection {
 }
 
 impl TurnEnvironmentSelection {
+    /// Capture requests in ID order so equality, startup, and discovery ignore caller order.
+    pub fn select_all(
+        requests: Vec<TurnEnvironmentRequest>,
+        roots: &[SelectedCapabilityRoot],
+    ) -> Vec<Self> {
+        let mut selections: Vec<_> = requests
+            .into_iter()
+            .map(|request| Self::new(request, roots))
+            .collect();
+        selections.sort_by(|a, b| a.environment_id.cmp(&b.environment_id));
+        selections
+    }
+
     /// Attaches this environment's roots before the selection enters runtime state.
     /// The caller supplies the receiving thread's roots so reselection restores them and
     /// reusing an environment from another thread does not reuse that thread's root choices.
@@ -141,11 +154,7 @@ impl TurnEnvironmentRequests {
     pub fn select(self, roots: &[SelectedCapabilityRoot]) -> TurnEnvironmentSelections {
         TurnEnvironmentSelections {
             legacy_fallback_cwd: self.legacy_fallback_cwd,
-            environments: self
-                .environment_requests
-                .into_iter()
-                .map(|request| TurnEnvironmentSelection::new(request, roots))
-                .collect(),
+            environments: TurnEnvironmentSelection::select_all(self.environment_requests, roots),
         }
     }
 }

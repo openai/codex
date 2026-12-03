@@ -1701,8 +1701,8 @@ async fn mcp_sandbox_cwd_uses_matching_server_environment_uri() -> anyhow::Resul
     let secondary_cwd = PathUri::parse("file:///C:/remote/project")?;
     let environment = turn_context
         .initial_environments
-        .primary()
-        .expect("primary environment")
+        .resolve_env(/*target*/ None)
+        .expect("default environment")
         .environment()
         .clone();
     turn_context

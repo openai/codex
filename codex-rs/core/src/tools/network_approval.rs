@@ -784,7 +784,7 @@ impl NetworkApprovalService {
         let Some(environment_id) = active_environment_id.or_else(|| {
             active_turn
                 .as_ref()
-                .and_then(|(_, _, environments, _)| environments.primary())
+                .and_then(|(_, _, environments, _)| environments.resolve_env(/*target*/ None).ok())
                 .map(|environment| environment.selection.environment_id.clone())
         }) else {
             return NetworkDecision::deny(REASON_NOT_ALLOWED);

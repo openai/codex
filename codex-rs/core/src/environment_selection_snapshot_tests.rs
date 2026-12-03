@@ -114,9 +114,13 @@ async fn capability_roots_follow_attachments_through_configuration_changes() {
     );
     assert_eq!(parent.snapshot().await.selected_capability_roots(), roots);
     let child_snapshot = child.snapshot().await;
-    let child_local = child_snapshot.primary().expect("child executor");
+    let child_local = child_snapshot
+        .resolve_env(/*target*/ None)
+        .expect("child executor");
     let parent_snapshot = parent.snapshot().await;
-    let parent_local = parent_snapshot.primary().expect("parent executor");
+    let parent_local = parent_snapshot
+        .resolve_env(Some(LOCAL_ENVIRONMENT_ID))
+        .expect("parent executor");
     assert!(Arc::ptr_eq(
         child_local.environment(),
         parent_local.environment()

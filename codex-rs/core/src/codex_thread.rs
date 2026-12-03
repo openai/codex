@@ -174,16 +174,14 @@ impl ThreadConfigSnapshot {
         &self.environments.environments
     }
 
-    /// Whether the primary environment has resolved configuration, if one is selected.
-    pub fn is_primary_environment_configured(&self) -> bool {
-        self.environment_selections()
-            .first()
-            .is_none_or(|selection| {
-                matches!(
-                    selection.config,
-                    EnvironmentConfigState::FromThread | EnvironmentConfigState::Ready(_)
-                )
-            })
+    /// Whether every selected environment has resolved configuration.
+    pub fn are_environments_configured(&self) -> bool {
+        self.environment_selections().iter().all(|selection| {
+            matches!(
+                selection.config,
+                EnvironmentConfigState::FromThread | EnvironmentConfigState::Ready(_)
+            )
+        })
     }
 
     pub fn sandbox_policy(&self) -> SandboxPolicy {

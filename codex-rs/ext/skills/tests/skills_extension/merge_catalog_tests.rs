@@ -1253,7 +1253,6 @@ async fn v2_implicit_and_explicit_invocations_retain_their_step_catalog() -> Tes
                 environments: vec![codex_extension_api::TurnInputEnvironment {
                     environment_id: "env-1".to_string(),
                     cwd: workdir.clone(),
-                    is_primary: true,
                     fs: &FileSystemEnvironmentAccessor::unrestricted(&LOCAL_FS),
                 }],
             },

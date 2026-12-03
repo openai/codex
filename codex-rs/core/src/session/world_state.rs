@@ -292,14 +292,18 @@ impl Session {
                 .config
                 .features
                 .enabled(Feature::PerEnvironmentContext);
-            let mut environments = step_context
-                .environments
-                .turn_environments()
-                .map(Some)
-                .collect::<Vec<_>>();
-            if !per_environment {
-                environments.truncate(1);
-            }
+            let mut environments = if per_environment {
+                step_context
+                    .environments
+                    .turn_environments()
+                    .map(Some)
+                    .collect::<Vec<_>>()
+            } else {
+                // TODO(anp): Include each environment's effective policy in the shared instructions.
+                vec![EnvironmentsState::legacy_display_environment(
+                    &step_context.environments,
+                )]
+            };
             // Until a computer is ready, describe the thread defaults without assigning
             // those permissions to a computer whose configuration is still unknown.
             if environments.is_empty() {
@@ -473,7 +477,7 @@ impl Session {
                 Arc::clone(&extension_metrics),
             ));
         }
-        let environments = step_context.environments.to_selections();
+        let environments = step_context.environments.all_selections();
         let previous_world_state = self.state.lock().await.history.world_state_checkpoint();
         for contributor in self.services.extensions.context_contributors() {
             let started = std::time::Instant::now();

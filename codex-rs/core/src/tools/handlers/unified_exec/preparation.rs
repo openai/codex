@@ -182,7 +182,9 @@ impl<'a> ParsedExecCommand<'a> {
                     turn_environment.config().windows_sandbox_type,
                     turn_environment.config().windows_sandbox_level,
                 ),
-                step.turn.network.is_some(),
+                step.turn
+                    .network_for(turn_environment.permission_profile())
+                    .is_some(),
             ) != SandboxType::None;
         // `to_abs_path()` alone cannot identify foreign drive paths: `file:///C:/repo` is
         // representable as `/C:/repo` on POSIX. Require the inferred convention to match too.
