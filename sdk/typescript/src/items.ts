@@ -71,12 +71,16 @@ export type McpToolCallItem = {
   status: McpToolCallStatus;
 };
 
+export type MessagePhase = "commentary" | "partial_answer" | "final_answer";
+
 /** Response from the agent. Either natural-language text or JSON when structured output is requested. */
 export type AgentMessageItem = {
   id: string;
   type: "agent_message";
   /** Either natural-language text or JSON when structured output is requested. */
   text: string;
+  /** Message phase, when reported by the model. */
+  phase?: MessagePhase;
 };
 
 /** Agent's reasoning summary. */
