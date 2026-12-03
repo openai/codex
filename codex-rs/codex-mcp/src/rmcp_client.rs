@@ -1571,6 +1571,20 @@ pub(crate) async fn make_rmcp_client(
             )));
         }
     }
+    let has_hook = server.request_hook().is_some();
+    if has_hook
+        && (!matches!(
+            config.transport,
+            McpServerTransportConfig::StreamableHttp { .. }
+        ) || !config.is_local_environment()
+            || resolved_environment
+                .as_ref()
+                .is_ok_and(|env| env.as_ref().is_some_and(|env| env.is_remote())))
+    {
+        return Err(StartupOutcomeError::from(anyhow!(
+            "MCP request preparation requires host-local HTTP"
+        )));
+    }
     let has_request_auth_provider = server.request_auth_provider().is_some();
     if has_request_auth_provider {
         let authorized_transport = matches!(
@@ -1773,7 +1787,7 @@ pub(crate) async fn make_rmcp_client(
                 .map(StreamableHttpBearerToken::Resolved);
                 (http_client, token)
             };
-            let redirect_mode = if has_request_auth_provider {
+            let redirect_mode = if has_request_auth_provider || has_hook {
                 StreamableHttpRedirectMode::Disabled
             } else if server.is_agent_plugin() {
                 StreamableHttpRedirectMode::AgentPluginV1
@@ -1794,6 +1808,7 @@ pub(crate) async fn make_rmcp_client(
                 protocol_mode,
                 redirect_mode,
                 oauth_refresh_mode,
+                server.request_hook().cloned(),
             )
             .await
             .map_err(StartupOutcomeError::from)

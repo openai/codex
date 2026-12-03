@@ -228,12 +228,11 @@ impl McpServerContributor<Config> for AppsMcpServerContributor {
                 McpServerContribution::HostedApps {
                     config,
                     protocol_mode: None,
+                    request_hook: None,
+                    auth_provider: None,
                 }
             } else {
-                McpServerContribution::Set {
-                    name: CODEX_APPS_MCP_SERVER_NAME.to_string(),
-                    config,
-                }
+                McpServerContribution::set(CODEX_APPS_MCP_SERVER_NAME.to_string(), config)
             };
             vec![contribution]
         })
@@ -640,13 +639,13 @@ impl CloudRefreshFixture {
         extensions.mcp_server_contributor(contributor.clone());
         extensions.turn_lifecycle_contributor(Arc::new(PublishServer {
             contributor,
-            server: McpServerContribution::Set {
-                name: "calendar".to_string(),
-                config: Box::new(serde_json::from_value(json!({
+            server: McpServerContribution::set(
+                "calendar".to_string(),
+                Box::new(serde_json::from_value(json!({
                     "url": format!("{}/api/codex/ps/mcp", apps.chatgpt_base_url),
                     "default_tools_approval_mode": "approve",
                 }))?),
-            },
+            ),
         }));
         let skills = Arc::new(PendingCatalog::default());
         extensions.turn_lifecycle_contributor(skills.clone());
@@ -909,10 +908,10 @@ async fn deferred_mcp_reprojection_waits_for_turn_start_and_binds_refreshed_tool
         .await?;
     let initial_projections = contributor.observed_markers.lock().unwrap().len();
 
-    *contributor.contributions.lock().unwrap() = vec![McpServerContribution::Set {
-        name: "refreshed".to_string(),
-        config: Box::new(test.config.mcp_servers.get()["initial"].clone()),
-    }];
+    *contributor.contributions.lock().unwrap() = vec![McpServerContribution::set(
+        "refreshed".to_string(),
+        Box::new(test.config.mcp_servers.get()["initial"].clone()),
+    )];
     test.codex.reproject_mcp_on_next_turn();
     test.codex.reproject_mcp_on_next_turn();
 

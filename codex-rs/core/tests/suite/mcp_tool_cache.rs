@@ -300,6 +300,8 @@ pub(super) async fn apps_requests_during_peer_discovery(
                             .expect("child Apps MCP config"),
                     ),
                     protocol_mode: None,
+                    request_hook: None,
+                    auth_provider: None,
                 }]
             })
         }

@@ -94,6 +94,8 @@ pub enum StreamableHttpRedirectMode {
 
 #[derive(Clone)]
 pub(crate) struct StreamableHttpClientAdapter {
+    request_hook: Option<crate::McpRequestHookProvider>,
+    handshake_rejection: Option<Arc<std::sync::OnceLock<String>>>,
     http_client: Arc<dyn HttpClient>,
     default_headers: HeaderMap,
     auth_provider: Option<Arc<dyn AuthProviderResolver>>,
@@ -132,6 +134,8 @@ pub(crate) enum StreamableHttpClientAdapterError {
     HttpRequest(#[from] ExecServerError),
     #[error(transparent)]
     HandshakeHttpRequest(ExecServerError),
+    #[error("MCP request hook rejected the message: {0}")]
+    RequestHook(String),
     #[error("invalid HTTP header: {0}")]
     Header(String),
     #[error("MCP response body exceeds {maximum_bytes} bytes")]
@@ -148,6 +152,8 @@ impl StreamableHttpClientAdapter {
         initialize_deadline: Arc<Mutex<Option<Instant>>>,
     ) -> Self {
         Self {
+            request_hook: None,
+            handshake_rejection: None,
             http_client: Arc::new(SameOriginRedirectHttpClient::new(http_client)),
             default_headers,
             auth_provider,
@@ -160,6 +166,15 @@ impl StreamableHttpClientAdapter {
             handshake_cleanup: None,
             handshake_trace: crate::trace_context::current_w3c_trace_context(),
         }
+    }
+
+    pub(crate) fn set_request_hook(
+        &mut self,
+        hook: Option<crate::McpRequestHookProvider>,
+    ) -> Option<Arc<std::sync::OnceLock<String>>> {
+        self.handshake_rejection = hook.as_ref().map(|_| Arc::default());
+        self.request_hook = hook;
+        self.handshake_rejection.clone()
     }
 
     pub(crate) fn enable_recovery_cancellation(
@@ -314,6 +329,30 @@ impl StreamableHttpClientAdapter {
                     custom_headers.clone(),
                 )
             });
+        let mut body = serde_json::to_value(&message).map_err(StreamableHttpError::Deserialize)?;
+        let hook_error = |error: anyhow::Error| {
+            // RMCP can surface a failed notification as a retryable channel close.
+            if mcp_method.as_deref() == Some("notifications/initialized")
+                && let Some(rejection) = &self.handshake_rejection
+            {
+                let _ = rejection.set(error.to_string());
+            }
+            StreamableHttpError::Client(StreamableHttpClientAdapterError::RequestHook(
+                error.to_string(),
+            ))
+        };
+        // Tools carry edits prepared before admission and reused on recovery.
+        // RMCP constructs other messages (including the handshake) inside its worker.
+        let prepared = if let JsonRpcMessage::Request(request) = &message
+            && let Some(edits) = rmcp::model::GetExtensions::extensions(&request.request)
+                .get::<Arc<crate::McpRequestEdits>>()
+        {
+            Some(Arc::clone(edits))
+        } else if let Some(hook) = &self.request_hook {
+            hook.prepare_message(&mut body).await.map_err(hook_error)?
+        } else {
+            None
+        };
         let has_session_id = session_id.is_some();
         let mut headers = self.default_headers.clone();
         headers.extend(custom_headers);
@@ -345,6 +384,10 @@ impl StreamableHttpClientAdapter {
                 session_id_value.to_string(),
                 StreamableHttpClientAdapterError::Header,
             )?;
+        }
+
+        if let Some(prepared) = prepared {
+            prepared.apply_headers(&mut headers).map_err(hook_error)?;
         }
 
         let is_discovery_request = mcp_method.as_deref() == Some(DiscoverRequestMethod::VALUE);
@@ -381,7 +424,6 @@ impl StreamableHttpClientAdapter {
         } else {
             None
         };
-        let body = serde_json::to_value(&message).map_err(StreamableHttpError::Deserialize)?;
         let handshake_trace = if is_discovery_request || mcp_method.as_deref() == Some("initialize")
         {
             self.handshake_trace.as_ref()

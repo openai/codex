@@ -199,6 +199,7 @@ impl EmaAuth {
             protocol_mode,
             StreamableHttpRedirectMode::Legacy,
             McpOAuthRefreshMode::Legacy,
+            server.request_hook().cloned(),
         )
         .await
     }

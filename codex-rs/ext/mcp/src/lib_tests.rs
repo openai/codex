@@ -36,6 +36,8 @@ async fn hosted_plugin_runtime_forwards_thread_originator() -> Result<(), Box<dy
         McpServerContribution::HostedApps {
             config: server,
             protocol_mode: None,
+            request_hook: None,
+            auth_provider: None,
         },
     ] = contributions.as_slice()
     else {

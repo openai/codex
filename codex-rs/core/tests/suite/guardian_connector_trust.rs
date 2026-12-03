@@ -49,10 +49,10 @@ impl McpServerContributor<Config> for ExtensionOwnedAppsServer {
         Box::pin(async move {
             let config = serde_json::from_value(json!({ "url": self.url }))
                 .expect("test Apps MCP server config");
-            vec![McpServerContribution::Set {
-                name: "codex_apps".to_string(),
-                config: Box::new(config),
-            }]
+            vec![McpServerContribution::set(
+                "codex_apps".to_string(),
+                Box::new(config),
+            )]
         })
     }
 }

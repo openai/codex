@@ -93,10 +93,10 @@ impl McpServerContributor<Config> for ExtensionOwnedAppsServer {
         Box::pin(async move {
             let config = serde_json::from_value(json!({ "url": self.url }))
                 .expect("test Apps MCP server config should be valid");
-            vec![McpServerContribution::Set {
-                name: CODEX_APPS_MCP_SERVER_NAME.to_string(),
-                config: Box::new(config),
-            }]
+            vec![McpServerContribution::set(
+                CODEX_APPS_MCP_SERVER_NAME.to_string(),
+                Box::new(config),
+            )]
         })
     }
 }

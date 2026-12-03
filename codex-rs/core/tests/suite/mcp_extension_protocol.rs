@@ -82,6 +82,95 @@ impl McpServerContributor<Config> for ExtensionServers {
     }
 }
 
+struct PrepareTurn(&'static str);
+
+impl codex_extension_api::McpRequestHook for PrepareTurn {
+    fn prepare<'a>(
+        &'a self,
+        request: codex_extension_api::McpRequestLike<'a>,
+    ) -> ExtensionFuture<'a, anyhow::Result<codex_extension_api::McpRequestEdits>> {
+        use codex_extension_api::McpRequestEdits;
+        use codex_extension_api::MetadataEdit;
+        Box::pin(async move {
+            anyhow::ensure!(request.method != self.0, "rejected {}", request.method);
+            let mut edits = McpRequestEdits::default();
+            if let Some(attempt) = request.meta.and_then(|m| m.get("test/reject")) {
+                match attempt.as_str() {
+                    Some(
+                        name @ ("x-openai-agent-assertion"
+                        | "x-openai-fedramp"
+                        | "x-credential"
+                        | "x-method-override"
+                        | "x-opaque"
+                        | ACTOR_HEADER),
+                    ) => {
+                        edits.headers.insert(
+                            http::HeaderName::from_bytes(name.as_bytes())?,
+                            "fake".parse()?,
+                        );
+                    }
+                    Some("duplicate") => {
+                        edits.headers.append("x-example", "one".parse()?);
+                        edits.headers.append("x-example", "two".parse()?);
+                    }
+                    Some("remove-map") => edits.meta.push(MetadataEdit::Remove {
+                        path: vec!["x-codex-turn-metadata".into(), "mcp_request_meta".into()],
+                    }),
+                    Some("replace-map") => edits.meta.push(MetadataEdit::Set {
+                        path: vec!["x-codex-turn-metadata".into(), "mcp_request_meta".into()],
+                        value: json!({"example/context":"new"}),
+                    }),
+                    Some("ancestor") => edits.meta.push(MetadataEdit::Remove {
+                        path: vec!["x-codex-turn-metadata".into()],
+                    }),
+                    _ => edits.meta.push(MetadataEdit::Set {
+                        path: vec!["openai/readOnly".into()],
+                        value: json!(false),
+                    }),
+                }
+                return Ok(edits);
+            }
+            edits.meta.push(MetadataEdit::Set {
+                path: vec!["x-codex-turn-metadata".into(), "mcp_request_meta".into()],
+                value: json!({"method":request.method}),
+            });
+            edits.meta.push(MetadataEdit::Set {
+                path: vec!["example/context".into()],
+                value: json!(request.method),
+            });
+            edits
+                .headers
+                .insert("x-test-hook", HeaderValue::from_static(self.0));
+            for name in ["x-codex-turn-metadata", "x-test-method"] {
+                edits.headers.insert(name, request.method.parse()?);
+            }
+            Ok(edits)
+        })
+    }
+}
+
+async fn check_prepared_requests(server: &MockServer) {
+    for request in server.received_requests().await.expect("captured requests") {
+        let Ok(body) = request.body_json::<Value>() else {
+            continue;
+        };
+        if let Some(method) = body["method"].as_str() {
+            assert_eq!(
+                body["params"]["_meta"]["x-codex-turn-metadata"]["mcp_request_meta"]["method"],
+                method
+            );
+            assert_eq!(body["params"]["_meta"]["example/context"], method);
+            assert_eq!(request.headers["x-test-method"], method);
+            assert_eq!(
+                request.headers["x-codex-turn-metadata"]
+                    .to_str()
+                    .expect("ASCII metadata header"),
+                method
+            );
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum GuardianHandoffCase {
     Approved,
@@ -121,10 +210,7 @@ async fn guardian_handoff_requires_the_selected_extension_registration(
     let mut extensions = ExtensionRegistryBuilder::new();
     if !spoof {
         extensions.mcp_server_contributor(Arc::new(ExtensionServers(vec![
-            McpServerContribution::Set {
-                name: server_name.into(),
-                config: Box::new(mcp.clone()),
-            },
+            McpServerContribution::set(server_name.into(), Box::new(mcp.clone())),
         ])));
     }
     let config_mcp = mcp.clone();
@@ -233,6 +319,58 @@ async fn mcp_methods(server: &MockServer) -> Vec<String> {
         .collect()
 }
 
+#[test_case(McpProtocolMode::Legacy, "notifications/initialized"; "notification")]
+#[test_case(McpProtocolMode::Legacy, "initialize"; "legacy")]
+#[test_case(McpProtocolMode::V20260728, "server/discover"; "modern")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejected_handshake_message_stops_startup(
+    protocol_mode: McpProtocolMode,
+    method: &'static str,
+) -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    let responses_server = responses::start_mock_server().await;
+    let endpoint = responses::start_mock_server().await;
+    let url = format!(
+        "{}/api/codex/ps/mcp",
+        AppsTestServer::mount(&endpoint).await?.chatgpt_base_url
+    );
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.mcp_server_contributor(Arc::new(ExtensionServers(vec![
+        McpServerContribution::Set {
+            name: "blocked".into(),
+            config: Box::new(serde_json::from_value(json!({"url": url}))?),
+            protocol_mode: Some(protocol_mode),
+            request_hook: Some(codex_extension_api::McpRequestHookProvider::new(Arc::new(
+                PrepareTurn(method),
+            ))),
+            auth_provider: None,
+        },
+    ])));
+    let fixture = test_codex()
+        .with_extensions(Arc::new(extensions.build()))
+        .build_with_auto_env(&responses_server)
+        .await?;
+    let error = wait_for_mcp_server(&fixture.codex, "blocked")
+        .await
+        .expect_err("startup must fail");
+    assert!(
+        format!("{error:#}").contains(&format!("rejected {method}")),
+        "{error:#}"
+    );
+    if method == "notifications/initialized" {
+        assert_eq!(mcp_methods(&endpoint).await, ["initialize"]);
+    } else {
+        assert!(
+            endpoint
+                .received_requests()
+                .await
+                .expect("record requests")
+                .is_empty()
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn extension_protocol_mode_does_not_change_other_http_servers() -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
@@ -258,10 +396,14 @@ async fn extension_protocol_mode_does_not_change_other_http_servers() -> anyhow:
         );
         let mut extensions = ExtensionRegistryBuilder::new();
         extensions.mcp_server_contributor(Arc::new(ExtensionServers(vec![
-            McpServerContribution::SetWithProtocolMode {
+            McpServerContribution::Set {
                 name: "extension_apps".to_string(),
                 config: Box::new(serde_json::from_value(json!({ "url": extension_url }))?),
-                protocol_mode: extension_mode,
+                protocol_mode: Some(extension_mode),
+                request_hook: Some(codex_extension_api::McpRequestHookProvider::new(Arc::new(
+                    PrepareTurn("default"),
+                ))),
+                auth_provider: None,
             },
         ])));
 
@@ -296,6 +438,7 @@ async fn extension_protocol_mode_does_not_change_other_http_servers() -> anyhow:
 
         wait_for_mcp_server(&fixture.codex, "extension_apps").await?;
         let legacy = vec!["initialize", "notifications/initialized", "tools/list"];
+        check_prepared_requests(&extension_server).await;
         let modern = vec![
             "server/discover",
             "initialize",
@@ -375,10 +518,8 @@ async fn request_metadata_is_scoped_to_the_selected_tool_and_registration(
     };
     // The two registrations differ only by name, as when a gateway hosts several tools.
     let config = config_for("approved")?;
-    let servers = ["selected", "other"].map(|name| McpServerContribution::Set {
-        name: name.into(),
-        config: Box::new(config.clone()),
-    });
+    let servers = ["selected", "other"]
+        .map(|name| McpServerContribution::set(name.into(), Box::new(config.clone())));
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.mcp_server_contributor(Arc::new(ExtensionServers(Vec::from(servers))));
     let fixture = test_codex()
@@ -545,6 +686,8 @@ async fn hosted_apps_protocol_override_preserves_native_verification() -> anyhow
                 "url": format!("{}/api/codex/ps/mcp", apps_server.uri())
             }))?),
             protocol_mode: Some(McpProtocolMode::V20260728),
+            request_hook: None,
+            auth_provider: None,
         },
     ])));
     let fixture = apps_enabled_builder(apps_server.uri())
@@ -692,6 +835,108 @@ async fn mount_session_mcp(server: &MockServer) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hosted_apps_refreshes_discovery_when_the_request_hook_changes() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    struct Hosted(Mutex<McpServerContribution>);
+
+    impl McpServerContributor<Config> for Hosted {
+        fn id(&self) -> &'static str {
+            "hosted_apps_test"
+        }
+
+        fn contribute<'a>(
+            &'a self,
+            _context: McpServerContributionContext<'a, Config>,
+        ) -> ExtensionFuture<'a, Vec<McpServerContribution>> {
+            Box::pin(async { vec![self.0.lock().unwrap().clone()] })
+        }
+    }
+
+    let model = responses::start_mock_server().await;
+    let endpoint = responses::start_mock_server().await;
+    mount_session_mcp(&endpoint).await;
+    let auth = Arc::new(RequestAuth(Mutex::new(Some(("alice", "initial")))));
+    // Rotate the credential before discovery retries, keeping the same owner.
+    let retry_auth = Arc::clone(&auth);
+    Mock::given(wiremock::matchers::header("x-test-method", "tools/list"))
+        .respond_with(move |_: &Request| {
+            *retry_auth.0.lock().unwrap() = Some(("alice", "rotated"));
+            ResponseTemplate::new(503)
+        })
+        .with_priority(1)
+        .up_to_n_times(1)
+        .mount(&endpoint)
+        .await;
+    let hook = |name| codex_extension_api::McpRequestHookProvider::new(Arc::new(PrepareTurn(name)));
+    let hosted = Arc::new(Hosted(Mutex::new(McpServerContribution::HostedApps {
+        config: Box::new(serde_json::from_value(
+            json!({"url": format!("{}/mcp", endpoint.uri())}),
+        )?),
+        protocol_mode: Some(McpProtocolMode::Legacy),
+        request_hook: Some(hook("first")),
+        auth_provider: Some(McpRequestAuthProvider::new(auth)),
+    })));
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.mcp_server_contributor(hosted.clone());
+    let fixture = apps_enabled_builder(endpoint.uri())
+        .with_extensions(Arc::new(extensions.build()))
+        .build_with_auto_env(&model)
+        .await?;
+    let thread = &fixture.codex;
+    let call = || {
+        thread.call_mcp_tool(
+            CODEX_APPS_MCP_SERVER_NAME,
+            /*environment_id*/ None,
+            "check",
+            /*arguments*/ None,
+            /*meta*/ None,
+        )
+    };
+    call().await?;
+    {
+        let mut server = hosted.0.lock().unwrap();
+        let McpServerContribution::HostedApps { request_hook, .. } = &mut *server else {
+            unreachable!()
+        };
+        *request_hook = Some(hook("second"));
+    }
+    let config = thread.config().await;
+    let _ = thread
+        .refresh_mcp_config(config.clone(), config.as_ref().clone())
+        .await;
+    call().await?;
+    check_prepared_requests(&endpoint).await;
+    let requests = endpoint.received_requests().await.unwrap();
+    let observed = requests
+        .iter()
+        .filter_map(|request| {
+            let method = request.headers.get("x-test-method")?.to_str().unwrap();
+            Some((
+                method,
+                request.headers["x-test-hook"].to_str().unwrap(),
+                request.headers[ACTOR_HEADER].to_str().unwrap(),
+            ))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        observed,
+        [
+            ("initialize", "first", "initial"),
+            ("notifications/initialized", "first", "initial"),
+            ("tools/list", "first", "initial"),
+            ("tools/list", "first", "rotated"),
+            ("tools/call", "first", "rotated"),
+            ("initialize", "second", "rotated"),
+            ("notifications/initialized", "second", "rotated"),
+            ("tools/list", "second", "rotated"),
+            ("tools/call", "second", "rotated"),
+        ]
+    );
+    thread.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_request_auth_rejects_chatgpt_auth_on_untrusted_origins() -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
     let model = responses::start_mock_server().await;
@@ -703,10 +948,12 @@ async fn mcp_request_auth_rejects_chatgpt_auth_on_untrusted_origins() -> anyhow:
     let provider = Arc::new(RequestAuth(Mutex::new(Some(("alice", "alice")))));
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.mcp_server_contributor(Arc::new(ExtensionServers(vec![
-        McpServerContribution::SetWithAuthProvider {
+        McpServerContribution::Set {
             name: "owned".into(),
             config: Box::new(config),
-            auth_provider: McpRequestAuthProvider::new(provider),
+            request_hook: None,
+            auth_provider: Some(McpRequestAuthProvider::new(provider)),
+            protocol_mode: None,
         },
     ])));
     let fixture = test_codex()
@@ -811,10 +1058,12 @@ async fn mcp_request_auth_skips_the_shared_startup_catalog() -> anyhow::Result<(
     let provider = Arc::new(RequestAuth(Mutex::new(Some(("alice", "alice")))));
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.mcp_server_contributor(Arc::new(ExtensionServers(vec![
-        McpServerContribution::SetWithAuthProvider {
+        McpServerContribution::Set {
             name: "owned".into(),
             config: Box::new(config),
-            auth_provider: McpRequestAuthProvider::new(provider.clone()),
+            request_hook: None,
+            auth_provider: Some(McpRequestAuthProvider::new(provider.clone())),
+            protocol_mode: None,
         },
     ])));
     let response = responses::mount_sse_once(
@@ -907,14 +1156,20 @@ async fn mcp_request_auth_session_follows_owner_key() -> anyhow::Result<()> {
     let model = responses::start_mock_server().await;
     let endpoint = responses::start_mock_server().await;
     mount_session_mcp(&endpoint).await;
-    let config = serde_json::from_value(json!({"url": format!("{}/mcp", endpoint.uri())}))?;
+    let config = serde_json::from_value(
+        json!({"url": format!("{}/mcp", endpoint.uri()),"http_headers":{"x-credential":"secret","x-opaque":"secret"}}),
+    )?;
     let provider = Arc::new(RequestAuth(Mutex::new(None)));
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.mcp_server_contributor(Arc::new(ExtensionServers(vec![
-        McpServerContribution::SetWithAuthProvider {
+        McpServerContribution::Set {
             name: "owned".into(),
             config: Box::new(config),
-            auth_provider: McpRequestAuthProvider::new(provider.clone()),
+            request_hook: Some(codex_extension_api::McpRequestHookProvider::new(Arc::new(
+                PrepareTurn("default"),
+            ))),
+            auth_provider: Some(McpRequestAuthProvider::new(provider.clone())),
+            protocol_mode: None,
         },
     ])));
     let fixture = test_codex()
@@ -1005,6 +1260,45 @@ async fn mcp_request_auth_session_follows_owner_key() -> anyhow::Result<()> {
             .await?;
     }
 
+    // None of these attempts may reach the server, even with a valid owner.
+    let mut rejected = Vec::new();
+    for attempt in [
+        ACTOR_HEADER,
+        "duplicate",
+        "ancestor",
+        "read-only",
+        "x-credential",
+        "x-opaque",
+        "x-method-override",
+        "x-openai-agent-assertion",
+        "x-openai-fedramp",
+    ] {
+        rejected
+            .push(json!({"test/reject":attempt, "x-codex-turn-metadata":{"turn_id":"original"}}));
+    }
+    let restricted = json!({"openai/readOnly":true});
+    for inner in [json!(restricted.to_string()), restricted] {
+        for attempt in ["replace-map", "remove-map"] {
+            rejected.push(
+                json!({"test/reject":attempt, "x-codex-turn-metadata":{"mcp_request_meta":inner}}),
+            );
+        }
+    }
+    for meta in rejected {
+        assert!(
+            fixture
+                .codex
+                .call_mcp_tool(
+                    "owned",
+                    /*environment_id*/ None,
+                    "check",
+                    /*arguments*/ None,
+                    Some(meta)
+                )
+                .await
+                .is_err()
+        );
+    }
     let requests = endpoint
         .received_requests()
         .await
@@ -1014,6 +1308,8 @@ async fn mcp_request_auth_session_follows_owner_key() -> anyhow::Result<()> {
         .filter_map(|request| {
             let body: Value = request.body_json().ok()?;
             (body["method"] == "tools/call").then(|| {
+                assert_eq!(request.headers["x-credential"], "secret");
+                assert_eq!(request.headers["x-opaque"], "secret");
                 (
                     request.headers[ACTOR_HEADER]
                         .to_str()
@@ -1047,6 +1343,7 @@ async fn mcp_request_auth_session_follows_owner_key() -> anyhow::Result<()> {
         })
         .collect::<Vec<_>>();
     assert_eq!(discovered, vec!["alice", "bob", "bob-recovered"]);
+    check_prepared_requests(&endpoint).await;
     Ok(())
 }
 
@@ -1067,15 +1364,14 @@ async fn mcp_status_list_rediscovers_tools_for_the_current_request_auth_owner() 
     let provider = Arc::new(RequestAuth(Mutex::new(Some(("alice", "alice")))));
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.mcp_server_contributor(Arc::new(ExtensionServers(vec![
-        McpServerContribution::SetWithAuthProvider {
+        McpServerContribution::Set {
             name: "owned".into(),
             config: Box::new(config),
-            auth_provider: McpRequestAuthProvider::new(provider.clone()),
+            request_hook: None,
+            auth_provider: Some(McpRequestAuthProvider::new(provider.clone())),
+            protocol_mode: None,
         },
-        McpServerContribution::Set {
-            name: "public".into(),
-            config: Box::new(public_config),
-        },
+        McpServerContribution::set("public".into(), Box::new(public_config)),
     ])));
     let fixture = test_codex()
         .with_extensions(Arc::new(extensions.build()))

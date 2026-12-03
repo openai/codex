@@ -41,6 +41,8 @@ impl McpServerContributor<Config> for AppsServer {
             vec![McpServerContribution::HostedApps {
                 config: Box::new(config),
                 protocol_mode: None,
+                request_hook: None,
+                auth_provider: None,
             }]
         })
     }

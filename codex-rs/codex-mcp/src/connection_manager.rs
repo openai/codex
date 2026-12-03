@@ -624,7 +624,10 @@ impl McpConnectionSet {
                 McpServerTransportConfig::Stdio { .. } => false,
             };
             // Filtered catalogs must not read or populate an unrestricted shared cache.
+            // Shared Apps discovery does not include per-registration providers in its key.
             let eligible_for_apps_cache = is_host_owned_codex_apps
+                && server.request_hook().is_none()
+                && server.request_auth_provider().is_none()
                 && !server.requires_read_only_mcp_tools()
                 && should_share_codex_apps_tools_cache(&server_name, uses_env_bearer_token);
             let shares_codex_apps_tools_cache =
@@ -743,7 +746,8 @@ impl McpConnectionSet {
                 McpServerTransportConfig::Stdio { .. } => server.stdio_protocol_mode(protocol_mode),
             };
             let mut tool_catalog_cache_context = LazyCell::new(|| {
-                if server.request_auth_provider().is_some()
+                if server.request_hook().is_some()
+                    || server.request_auth_provider().is_some()
                     || server_name == CODEX_APPS_MCP_SERVER_NAME
                     || server.requires_read_only_mcp_tools()
                     || matches!(configured_config.auth, McpServerAuth::EmaAuth)

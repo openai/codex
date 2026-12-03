@@ -12,6 +12,20 @@ use crate::rmcp_client::ClientOperationError;
 use super::*;
 
 #[test]
+fn local_validation_never_retries_or_recovers_a_session() {
+    let error = ClientOperationError::Validation(anyhow::anyhow!("invalid edit"));
+    assert!(!RmcpClient::is_retryable_tools_list_error(
+        "tools/list",
+        &error
+    ));
+    assert!(!RmcpClient::is_session_expired_404(&error));
+    let header = StreamableHttpError::Client(StreamableHttpClientAdapterError::Header(
+        "protected header".into(),
+    ));
+    assert!(!RmcpClient::is_retryable_streamable_http_error(&header));
+}
+
+#[test]
 fn retryable_initialize_error_includes_discovery_and_initialized_notification_context() {
     let contexts = [
         "send discover request",

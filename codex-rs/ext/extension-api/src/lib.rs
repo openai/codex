@@ -134,6 +134,11 @@ pub use user_instructions::UserInstructionsProvider;
 pub use contributors::ToolDispatchInput;
 
 mod model_request;
+pub use codex_mcp::McpRequestEdits;
+pub use codex_mcp::McpRequestHook;
+pub use codex_mcp::McpRequestHookProvider;
+pub use codex_mcp::McpRequestLike;
+pub use codex_mcp::MetadataEdit;
 pub use model_request::GuardianAssessment;
 pub use model_request::ModelRequestContributor;
 pub use model_request::ModelRequestInput;

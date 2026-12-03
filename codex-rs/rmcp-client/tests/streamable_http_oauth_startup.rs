@@ -1148,6 +1148,7 @@ async fn oauth_startup_child() -> anyhow::Result<()> {
         McpProtocolMode::Legacy,
         StreamableHttpRedirectMode::Legacy,
         refresh_mode,
+        /*request_hook*/ None,
     )
     .await;
 

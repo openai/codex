@@ -123,3 +123,10 @@ pub use stdio_server_launcher::StdioServerLauncher;
 pub use tool_list_changes::ToolListRevision;
 pub use trace_context::McpRequestTrace;
 pub use user_verification::UserVerificationReason;
+
+mod request_hook;
+pub use request_hook::McpRequestEdits;
+pub use request_hook::McpRequestHook;
+pub use request_hook::McpRequestHookProvider;
+pub use request_hook::McpRequestLike;
+pub use request_hook::MetadataEdit;

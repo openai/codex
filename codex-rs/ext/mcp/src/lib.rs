@@ -52,6 +52,8 @@ impl McpServerContributor<Config> for HostedPluginRuntimeExtension {
                     context.originator(),
                 )),
                 protocol_mode: None,
+                request_hook: None,
+                auth_provider: None,
             }]
         })
     }

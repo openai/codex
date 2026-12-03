@@ -110,9 +110,9 @@ impl<C: Sync> McpServerContributor<C> for McpBoards {
             let Ok(authorization) = server.authorization().to_str() else {
                 return Vec::new();
             };
-            vec![McpServerContribution::Set {
-                name: "codex_message_board".into(),
-                config: Box::new(McpServerConfig {
+            vec![McpServerContribution::set(
+                "codex_message_board".into(),
+                Box::new(McpServerConfig {
                     transport: McpServerTransportConfig::StreamableHttp {
                         url: server.url().into(),
                         bearer_token_env_var: None,
@@ -140,7 +140,7 @@ impl<C: Sync> McpServerContributor<C> for McpBoards {
                     oauth_resource: None,
                     tools: HashMap::new(),
                 }),
-            }]
+            )]
         })
     }
 }

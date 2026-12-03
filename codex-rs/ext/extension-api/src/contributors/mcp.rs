@@ -245,30 +245,21 @@ pub struct SelectedPluginContribution {
 /// One extension-owned overlay for the runtime MCP server configuration.
 #[derive(Clone, Debug)]
 pub enum McpServerContribution {
-    /// Adds or replaces a named MCP server.
+    /// Registers an ordinary extension server. Runtime settings apply only if it wins.
     Set {
         name: String,
         config: Box<McpServerConfig>,
-    },
-    /// Adds an ordinary extension-owned server with its own HTTP protocol mode.
-    /// The mode applies only if this registration wins server resolution; it
-    /// does not grant controller-owned Apps cache or environment authority.
-    SetWithProtocolMode {
-        name: String,
-        config: Box<McpServerConfig>,
-        protocol_mode: crate::McpProtocolMode,
-    },
-    /// Adds an HTTP server whose auth provider runs in process on the Core host.
-    SetWithAuthProvider {
-        name: String,
-        config: Box<McpServerConfig>,
-        auth_provider: crate::McpRequestAuthProvider,
+        protocol_mode: Option<crate::McpProtocolMode>,
+        auth_provider: Option<crate::McpRequestAuthProvider>,
+        request_hook: Option<crate::McpRequestHookProvider>,
     },
     /// Registers the controller-owned Apps server under its reserved name.
     HostedApps {
         config: Box<McpServerConfig>,
         /// Overrides the HTTP protocol mode, or uses the hosted Apps default when absent.
         protocol_mode: Option<crate::McpProtocolMode>,
+        request_hook: Option<crate::McpRequestHookProvider>,
+        auth_provider: Option<crate::McpRequestAuthProvider>,
     },
     /// Attributes Apps connectors to an account-hosted plugin. Plugins from executor folders must
     /// use `McpServerContributor::selected_plugins`, even if they only provide Apps connectors.
@@ -279,4 +270,17 @@ pub enum McpServerContribution {
     },
     /// Removes a named MCP server.
     Remove { name: String },
+}
+
+impl McpServerContribution {
+    /// Register a server without overriding its protocol or request authentication.
+    pub fn set(name: String, config: Box<McpServerConfig>) -> Self {
+        Self::Set {
+            name,
+            config,
+            protocol_mode: None,
+            auth_provider: None,
+            request_hook: None,
+        }
+    }
 }

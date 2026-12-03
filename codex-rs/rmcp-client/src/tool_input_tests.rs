@@ -56,7 +56,7 @@ async fn connection_closure_releases_pending_inputs_and_timeout_pause() -> anyho
             let call = call_tool(
                 &client,
                 client.service(),
-                CallToolRequestParams::new("test"),
+                rmcp::model::CallToolRequest::new(CallToolRequestParams::new("test")),
             );
             tokio::pin!(call);
             let request = tokio::select! {

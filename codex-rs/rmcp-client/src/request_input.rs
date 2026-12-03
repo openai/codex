@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use rmcp::RoleClient;
 use rmcp::model::CallToolRequest;
-use rmcp::model::CallToolRequestParams;
+
 use rmcp::model::CallToolResult;
 use rmcp::model::ClientRequest;
 use rmcp::model::DEFAULT_MRTR_MAX_ROUNDS;
@@ -47,12 +47,12 @@ struct RequiredInput {
 pub(crate) async fn call_tool(
     service: &RunningService<RoleClient, ElicitationClientService>,
     input_service: &ElicitationClientService,
-    params: CallToolRequestParams,
+    call: CallToolRequest,
 ) -> Result<CallToolResult, ServiceError> {
     match request(
         service,
         input_service,
-        ClientRequest::CallToolRequest(CallToolRequest::new(params)),
+        ClientRequest::CallToolRequest(call),
         RequestCancellation::OnDrop,
     )
     .await?

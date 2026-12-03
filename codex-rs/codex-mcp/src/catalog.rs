@@ -169,6 +169,7 @@ pub struct McpServerRegistration {
     protocol_mode: Option<McpProtocolMode>,
     precedence: RegistrationPrecedence,
     request_auth_provider: Option<McpRequestAuthProvider>,
+    request_hook: Option<crate::McpRequestHookProvider>,
 }
 
 impl McpServerRegistration {
@@ -287,6 +288,10 @@ impl McpServerRegistration {
         self.request_auth_provider = Some(auth);
         self
     }
+    pub fn with_request_hook(mut self, hook: crate::McpRequestHookProvider) -> Self {
+        self.request_hook = Some(hook);
+        self
+    }
 
     /// Registers the controller-owned Apps server contributed by a host extension.
     pub fn from_hosted_apps(
@@ -333,6 +338,7 @@ impl McpServerRegistration {
             protocol_mode: None,
             precedence,
             request_auth_provider: None,
+            request_hook: None,
         }
     }
 }
@@ -694,6 +700,7 @@ impl McpCatalogBuilder {
                             credential_policy: registration.credential_policy,
                             protocol_mode: registration.protocol_mode,
                             request_auth_provider: registration.request_auth_provider,
+                            request_hook: registration.request_hook,
                         },
                     ))
                 }
@@ -722,6 +729,7 @@ pub struct ResolvedMcpServer {
     credential_policy: McpCredentialPolicy,
     protocol_mode: Option<McpProtocolMode>,
     request_auth_provider: Option<McpRequestAuthProvider>,
+    request_hook: Option<crate::McpRequestHookProvider>,
 }
 
 impl ResolvedMcpServer {
@@ -745,6 +753,9 @@ impl ResolvedMcpServer {
         self.credential_policy
     }
 
+    pub(crate) fn request_hook(&self) -> Option<&crate::McpRequestHookProvider> {
+        self.request_hook.as_ref()
+    }
     pub(crate) fn request_auth_provider(&self) -> Option<&McpRequestAuthProvider> {
         self.request_auth_provider.as_ref()
     }
@@ -892,12 +903,13 @@ impl ResolvedMcpCatalog {
                 registration = registration.with_environment_scope();
             }
             registration.protocol_mode = previous.protocol_mode();
-            if let Some(auth) = previous.request_auth_provider() {
+            if previous.request_auth_provider().is_some() || previous.request_hook().is_some() {
                 // A materialized registration cannot retarget in-process credentials.
                 if registration.config.transport != previous.config().transport {
                     registration.config.enabled = false;
                 } else {
-                    registration.request_auth_provider = Some(auth.clone());
+                    registration.request_auth_provider = previous.request_auth_provider().cloned();
+                    registration.request_hook = previous.request_hook().cloned();
                 }
             }
             builder.register(registration);

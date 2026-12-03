@@ -89,6 +89,8 @@ impl McpServerContributor<Config> for HostedMessagingServer {
                     .expect("host-owned messaging MCP config"),
                 ),
                 protocol_mode: None,
+                request_hook: None,
+                auth_provider: None,
             }]
         })
     }

@@ -433,49 +433,35 @@ impl McpManager {
 
             for contribution in contributor.contribute(context).await {
                 match contribution {
-                    McpServerContribution::Set { name, config } => {
-                        overlays.push(OrderedMcpOverlay::Set(Box::new(
-                            McpServerRegistration::from_extension(
-                                name,
-                                contributor.id(),
-                                contribution_order,
-                                *config,
-                            ),
-                        )));
-                    }
-                    McpServerContribution::SetWithProtocolMode {
+                    McpServerContribution::Set {
                         name,
                         config,
                         protocol_mode,
-                    } => {
-                        overlays.push(OrderedMcpOverlay::Set(Box::new(
-                            McpServerRegistration::from_extension(
-                                name,
-                                contributor.id(),
-                                contribution_order,
-                                *config,
-                            )
-                            .with_protocol_mode(protocol_mode),
-                        )));
-                    }
-                    McpServerContribution::SetWithAuthProvider {
-                        name,
-                        config,
                         auth_provider,
+                        request_hook,
                     } => {
-                        overlays.push(OrderedMcpOverlay::Set(Box::new(
-                            McpServerRegistration::from_extension(
-                                name,
-                                contributor.id(),
-                                contribution_order,
-                                *config,
-                            )
-                            .with_request_auth_provider(auth_provider),
-                        )));
+                        let mut registration = McpServerRegistration::from_extension(
+                            name,
+                            contributor.id(),
+                            contribution_order,
+                            *config,
+                        );
+                        if let Some(mode) = protocol_mode {
+                            registration = registration.with_protocol_mode(mode);
+                        }
+                        if let Some(hook) = request_hook {
+                            registration = registration.with_request_hook(hook);
+                        }
+                        if let Some(provider) = auth_provider {
+                            registration = registration.with_request_auth_provider(provider);
+                        }
+                        overlays.push(OrderedMcpOverlay::Set(Box::new(registration)));
                     }
                     McpServerContribution::HostedApps {
                         config,
                         protocol_mode,
+                        request_hook,
+                        auth_provider,
                     } => {
                         let mut registration = McpServerRegistration::from_hosted_apps(
                             contributor.id(),
@@ -484,6 +470,12 @@ impl McpManager {
                         );
                         if let Some(protocol_mode) = protocol_mode {
                             registration = registration.with_protocol_mode(protocol_mode);
+                        }
+                        if let Some(hook) = request_hook {
+                            registration = registration.with_request_hook(hook);
+                        }
+                        if let Some(provider) = auth_provider {
+                            registration = registration.with_request_auth_provider(provider);
                         }
                         overlays.push(OrderedMcpOverlay::Set(Box::new(registration)));
                     }

@@ -627,6 +627,8 @@ impl McpServerContributor<Config> for BrowserMcpServer {
             vec![McpServerContribution::HostedApps {
                 config: Box::new(self.0.clone()),
                 protocol_mode: None,
+                request_hook: None,
+                auth_provider: None,
             }]
         })
     }
