@@ -329,6 +329,13 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
                             ))
                             .into()
                         }
+                        (http::StatusCode::FORBIDDEN, Some("request_authorization_denied"))
+                            if body_code.is_some() =>
+                        {
+                            CodexErr::UnexpectedStatus(response).with_subreason(Some(
+                                CodexErrorSubreason::RequestAuthorizationDenied,
+                            ))
+                        }
                         _ => CodexErr::UnexpectedStatus(response),
                     }
                 }

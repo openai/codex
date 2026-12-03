@@ -90,6 +90,7 @@ pub enum CodexErrorSubreason {
     ModelNotInAccessibleCatalog,
     UnsupportedValue,
     RouteRateLimitExceeded,
+    RequestAuthorizationDenied,
 }
 
 pub struct CodexErr {

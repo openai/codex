@@ -904,6 +904,7 @@ async fn turn_event_records_a_subreason_for_the_matching_terminal_failure() {
     use codex_protocol::error::CodexErrorDetails;
     use codex_protocol::error::CodexErrorSubreason;
     use codex_protocol::error::RetryLimitReachedError;
+    use codex_protocol::error::UnexpectedResponseError;
 
     let catalog_miss = || {
         CodexErr::new(CodexErrorDetails::ModelNotFound {
@@ -923,8 +924,43 @@ async fn turn_event_records_a_subreason_for_the_matching_terminal_failure() {
         })
         .with_subreason(Some(CodexErrorSubreason::RouteRateLimitExceeded))
     };
+    let request_authorization_denial = || {
+        CodexErr::UnexpectedStatus(UnexpectedResponseError {
+            status: http::StatusCode::FORBIDDEN,
+            body: String::new(),
+            url: None,
+            user_message: None,
+            cf_ray: None,
+            request_id: None,
+            identity_authorization_error: None,
+            identity_error_code: None,
+        })
+        .with_subreason(Some(CodexErrorSubreason::RequestAuthorizationDenied))
+    };
 
     for (error, status, terminal_error, expected) in [
+        (
+            request_authorization_denial(),
+            AppServerTurnStatus::Failed,
+            Some(CodexErrorInfo::HttpConnectionFailed {
+                http_status_code: Some(403),
+            }),
+            json!("request_authorization_denied"),
+        ),
+        (
+            request_authorization_denial(),
+            AppServerTurnStatus::Failed,
+            Some(CodexErrorInfo::HttpConnectionFailed {
+                http_status_code: Some(401),
+            }),
+            json!(null),
+        ),
+        (
+            request_authorization_denial(),
+            AppServerTurnStatus::Completed,
+            None,
+            json!(null),
+        ),
         (
             catalog_miss(),
             AppServerTurnStatus::Failed,

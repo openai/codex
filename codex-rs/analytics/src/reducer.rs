@@ -4078,6 +4078,13 @@ fn codex_turn_event_params(
     ) {
         (
             Some(TurnStatus::Failed),
+            Some(CodexErrorInfo::HttpConnectionFailed {
+                http_status_code: Some(403),
+            }),
+            Some(reason @ CodexErrorSubreason::RequestAuthorizationDenied),
+        )
+        | (
+            Some(TurnStatus::Failed),
             Some(CodexErrorInfo::ModelNotFound),
             Some(reason @ CodexErrorSubreason::ModelNotInAccessibleCatalog),
         )

@@ -550,6 +550,58 @@ fn map_api_error_maps_misalignment_policy_violation_from_400_body() {
 }
 
 #[test]
+fn map_api_error_attributes_only_coded_request_authorization_denials() {
+    let forbidden = http::StatusCode::FORBIDDEN;
+    let detail = "The request could not be authorized";
+    let provider_error = serde_json::json!({
+        "type": "invalid_request_error",
+        "code": "request_authorization_denied",
+        "message": detail,
+    });
+    let denial = serde_json::json!({ "detail": detail, "error": provider_error });
+    let attributed = Some(CodexErrorSubreason::RequestAuthorizationDenied);
+    for (status, body, subreason) in [
+        (forbidden, denial.clone(), attributed),
+        (
+            forbidden,
+            serde_json::json!({
+                "type": "error", "status": 403,
+                "error": provider_error,
+            }),
+            attributed,
+        ),
+        (
+            forbidden,
+            serde_json::json!({ "detail": "Forbidden" }),
+            None,
+        ),
+        (forbidden, serde_json::json!({ "detail": detail }), None),
+        (http::StatusCode::UNAUTHORIZED, denial, None),
+    ] {
+        let body = body.to_string();
+        let error = map_api_error(ApiError::Transport(TransportError::Http {
+            status,
+            url: None,
+            headers: None,
+            body: Some(body.clone()),
+            retry_after: None,
+        }));
+        assert!(matches!(
+            error.details(),
+            CodexErrorDetails::UnexpectedStatus(response)
+                if response.status == status && response.body == body
+        ));
+        assert_eq!(error.subreason(), subreason);
+        assert_eq!(
+            error.to_codex_protocol_error(),
+            CodexErrorInfo::HttpConnectionFailed {
+                http_status_code: Some(status.as_u16()),
+            },
+        );
+    }
+}
+
+#[test]
 fn map_api_error_maps_misalignment_policy_violation_from_403_body() {
     assert_misalignment_policy_violation_from_http_body(http::StatusCode::FORBIDDEN);
 }
