@@ -10,7 +10,14 @@ use super::ConfigOverrides;
 use codex_config::CONFIG_TOML_FILE;
 use codex_config::LoaderOverrides;
 use codex_config::config_toml::ConfigToml;
+use codex_config::permissions_toml::FilesystemPermissionToml;
+use codex_config::permissions_toml::FilesystemPermissionsToml;
+use codex_config::permissions_toml::NetworkToml;
+use codex_config::permissions_toml::PermissionProfileToml;
+use codex_config::permissions_toml::PermissionsToml;
+use codex_protocol::permissions::FileSystemAccessMode;
 use codex_utils_absolute_path::AbsolutePathBuf;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -46,6 +53,37 @@ pub(super) fn load_base_toml(
 ) -> impl Future<Output = io::Result<Config>> {
     let config = toml::from_str(toml).expect("test config should deserialize");
     load_base_config(codex_home, config)
+}
+
+pub(super) fn config_with_default_profile(
+    name: &str,
+    profile: PermissionProfileToml,
+) -> ConfigToml {
+    ConfigToml {
+        default_permissions: Some(name.to_string()),
+        permissions: Some(PermissionsToml {
+            entries: BTreeMap::from([(name.to_string(), profile)]),
+        }),
+        ..Default::default()
+    }
+}
+
+/// Select the dev profile with `:minimal` read access and the supplied network settings.
+pub(super) fn config_with_profile_network(network: NetworkToml) -> ConfigToml {
+    config_with_default_profile(
+        "dev",
+        PermissionProfileToml {
+            filesystem: Some(FilesystemPermissionsToml {
+                glob_scan_max_depth: None,
+                entries: BTreeMap::from([(
+                    ":minimal".to_string(),
+                    FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
+                )]),
+            }),
+            network: Some(network),
+            ..Default::default()
+        },
+    )
 }
 
 pub(super) struct ConfigFixture {

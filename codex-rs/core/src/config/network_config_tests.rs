@@ -3,6 +3,7 @@
 use super::*;
 use crate::config::ConfigBuilder;
 use crate::config::ConfigOverrides;
+use crate::config::config_fixture::config_with_profile_network;
 use crate::config::config_fixture::load_base_config;
 use crate::config::config_fixture::load_base_config_in_cwd;
 use crate::config::resolve_bootstrap_auth_route_config;
@@ -15,16 +16,12 @@ use codex_config::RequirementSource;
 use codex_config::Sourced;
 use codex_config::config_toml::ConfigToml;
 use codex_config::loader::project_trust_key;
-use codex_config::permissions_toml::FilesystemPermissionToml;
-use codex_config::permissions_toml::FilesystemPermissionsToml;
 use codex_config::permissions_toml::NetworkDomainPermissionToml;
 use codex_config::permissions_toml::NetworkDomainPermissionsToml;
 use codex_config::permissions_toml::NetworkMitmActionToml;
 use codex_config::permissions_toml::NetworkMitmHookToml;
 use codex_config::permissions_toml::NetworkMitmToml;
 use codex_config::permissions_toml::NetworkToml;
-use codex_config::permissions_toml::PermissionProfileToml;
-use codex_config::permissions_toml::PermissionsToml;
 use codex_config::test_support::CloudConfigBundleFixture;
 use codex_config::types::SandboxWorkspaceWrite;
 use codex_config::types::WindowsSandboxModeToml;
@@ -39,7 +36,6 @@ use codex_protocol::models::ActivePermissionProfile;
 use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
 use codex_protocol::models::ManagedFileSystemPermissions;
 use codex_protocol::models::PermissionProfile;
-use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_utils_path_uri::Platform;
 use core_test_support::TempDirExt;
@@ -351,94 +347,23 @@ action = ["noop"]
     );
 }
 
-#[tokio::test]
-async fn permissions_profiles_proxy_policy_does_not_start_managed_network_proxy_without_feature()
--> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    let cwd = TempDir::new()?;
-    std::fs::write(cwd.path().join(".git"), "gitdir: nowhere")?;
-
-    let config = load_base_config_in_cwd(
-        codex_home.abs(),
-        cwd.path(),
-        ConfigToml {
-            default_permissions: Some("dev".to_string()),
-            permissions: Some(PermissionsToml {
-                entries: BTreeMap::from([(
-                    "dev".to_string(),
-                    PermissionProfileToml {
-                        credentials: None,
-                        description: None,
-                        extends: None,
-                        workspace_roots: None,
-                        filesystem: Some(FilesystemPermissionsToml {
-                            glob_scan_max_depth: None,
-                            entries: BTreeMap::from([(
-                                ":minimal".to_string(),
-                                FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
-                            )]),
-                        }),
-                        network: Some(NetworkToml {
-                            enabled: Some(true),
-                            ..Default::default()
-                        }),
-                    },
-                )]),
-            }),
-            ..Default::default()
-        },
-    )
-    .await?;
-    assert_eq!(
-        config.permissions.network_sandbox_policy(),
-        NetworkSandboxPolicy::Enabled
-    );
-    assert!(
-        config.permissions.network.is_none(),
-        "bare profile network.enabled should not start the managed network proxy"
-    );
-    Ok(())
+fn config_with_proxy_settings() -> ConfigToml {
+    config_with_profile_network(NetworkToml {
+        enabled: Some(true),
+        proxy_url: Some("http://127.0.0.1:43128".to_string()),
+        enable_socks5: Some(false),
+        ..Default::default()
+    })
 }
 
 #[tokio::test]
-async fn permissions_profiles_proxy_policy_starts_managed_network_proxy() -> std::io::Result<()> {
+async fn profile_proxy_settings_do_not_start_proxy_without_feature() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
     let cwd = TempDir::new()?;
     std::fs::write(cwd.path().join(".git"), "gitdir: nowhere")?;
 
-    let config = load_base_config_in_cwd(
-        codex_home.abs(),
-        cwd.path(),
-        ConfigToml {
-            default_permissions: Some("dev".to_string()),
-            permissions: Some(PermissionsToml {
-                entries: BTreeMap::from([(
-                    "dev".to_string(),
-                    PermissionProfileToml {
-                        credentials: None,
-                        description: None,
-                        extends: None,
-                        workspace_roots: None,
-                        filesystem: Some(FilesystemPermissionsToml {
-                            glob_scan_max_depth: None,
-                            entries: BTreeMap::from([(
-                                ":minimal".to_string(),
-                                FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
-                            )]),
-                        }),
-                        network: Some(NetworkToml {
-                            enabled: Some(true),
-                            proxy_url: Some("http://127.0.0.1:43128".to_string()),
-                            enable_socks5: Some(false),
-                            ..Default::default()
-                        }),
-                    },
-                )]),
-            }),
-            ..Default::default()
-        },
-    )
-    .await?;
+    let config =
+        load_base_config_in_cwd(codex_home.abs(), cwd.path(), config_with_proxy_settings()).await?;
     assert_eq!(
         config.permissions.network_sandbox_policy(),
         NetworkSandboxPolicy::Enabled
@@ -446,6 +371,44 @@ async fn permissions_profiles_proxy_policy_starts_managed_network_proxy() -> std
     assert!(
         config.permissions.network.is_none(),
         "profile proxy policy should not start the managed network proxy without the feature"
+    );
+    Ok(())
+}
+
+#[test_case::test_case("network_proxy = true", true; "enabled")]
+#[test_case::test_case("[network_proxy]\nenabled = false", false; "disabled")]
+#[tokio::test]
+async fn network_proxy_feature_controls_profile_proxy_settings(
+    features: &str,
+    expected_enabled: bool,
+) -> std::io::Result<()> {
+    let codex_home = TempDir::new()?;
+    let cwd = TempDir::new()?;
+    let config = load_base_config_in_cwd(
+        codex_home.abs(),
+        cwd.path(),
+        ConfigToml {
+            features: Some(toml::from_str(features).expect("valid features")),
+            ..config_with_proxy_settings()
+        },
+    )
+    .await?;
+
+    assert_eq!(
+        config.features.enabled(Feature::NetworkProxy),
+        expected_enabled
+    );
+    assert_eq!(
+        config.permissions.network_sandbox_policy(),
+        NetworkSandboxPolicy::Enabled
+    );
+    assert_eq!(
+        config
+            .permissions
+            .network
+            .as_ref()
+            .map(|proxy| (proxy.proxy_host_and_port(), proxy.socks_enabled())),
+        expected_enabled.then(|| ("127.0.0.1:43128".to_string(), false))
     );
     Ok(())
 }
@@ -475,143 +438,51 @@ async fn network_proxy_feature_is_no_op_without_sandbox_network() -> std::io::Re
     Ok(())
 }
 
+#[test_case::test_case(NetworkSandboxPolicy::Restricted, None, false; "network disabled without proxy feature")]
+#[test_case::test_case(NetworkSandboxPolicy::Restricted, Some("network_proxy = true"), false; "network disabled with proxy feature")]
+#[test_case::test_case(NetworkSandboxPolicy::Enabled, None, false; "network enabled without proxy feature")]
+#[test_case::test_case(NetworkSandboxPolicy::Enabled, Some("network_proxy = true"), true; "network enabled with proxy feature")]
 #[tokio::test]
-async fn network_proxy_feature_matrix_preserves_sandbox_network_semantics() -> std::io::Result<()> {
-    #[derive(Clone, Copy)]
-    enum Surface {
-        PermissionProfile,
-        LegacyWorkspaceWrite,
-    }
+async fn network_proxy_feature_matrix_preserves_sandbox_network_semantics(
+    expected_policy: NetworkSandboxPolicy,
+    features: Option<&str>,
+    expect_proxy: bool,
+) -> std::io::Result<()> {
+    let network_enabled = expected_policy == NetworkSandboxPolicy::Enabled;
+    let profile = config_with_profile_network(NetworkToml {
+        enabled: Some(network_enabled),
+        ..Default::default()
+    });
+    let legacy = ConfigToml {
+        sandbox_mode: Some(SandboxMode::WorkspaceWrite),
+        sandbox_workspace_write: Some(SandboxWorkspaceWrite {
+            network_access: network_enabled,
+            ..Default::default()
+        }),
+        windows: Some(WindowsToml {
+            sandbox: Some(WindowsSandboxModeToml::Elevated),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
 
-    struct Case {
-        name: &'static str,
-        surface: Surface,
-        network_enabled: bool,
-        proxy_enabled: bool,
-        expected_network_policy: NetworkSandboxPolicy,
-    }
-
-    let cases = [
-        Case {
-            name: "permission profile network disabled without proxy",
-            surface: Surface::PermissionProfile,
-            network_enabled: false,
-            proxy_enabled: false,
-            expected_network_policy: NetworkSandboxPolicy::Restricted,
-        },
-        Case {
-            name: "permission profile network disabled with proxy",
-            surface: Surface::PermissionProfile,
-            network_enabled: false,
-            proxy_enabled: true,
-            expected_network_policy: NetworkSandboxPolicy::Restricted,
-        },
-        Case {
-            name: "permission profile network enabled without proxy",
-            surface: Surface::PermissionProfile,
-            network_enabled: true,
-            proxy_enabled: false,
-            expected_network_policy: NetworkSandboxPolicy::Enabled,
-        },
-        Case {
-            name: "permission profile network enabled with proxy",
-            surface: Surface::PermissionProfile,
-            network_enabled: true,
-            proxy_enabled: true,
-            expected_network_policy: NetworkSandboxPolicy::Enabled,
-        },
-        Case {
-            name: "legacy workspace write network disabled without proxy",
-            surface: Surface::LegacyWorkspaceWrite,
-            network_enabled: false,
-            proxy_enabled: false,
-            expected_network_policy: NetworkSandboxPolicy::Restricted,
-        },
-        Case {
-            name: "legacy workspace write network disabled with proxy",
-            surface: Surface::LegacyWorkspaceWrite,
-            network_enabled: false,
-            proxy_enabled: true,
-            expected_network_policy: NetworkSandboxPolicy::Restricted,
-        },
-        Case {
-            name: "legacy workspace write network enabled without proxy",
-            surface: Surface::LegacyWorkspaceWrite,
-            network_enabled: true,
-            proxy_enabled: false,
-            expected_network_policy: NetworkSandboxPolicy::Enabled,
-        },
-        Case {
-            name: "legacy workspace write network enabled with proxy",
-            surface: Surface::LegacyWorkspaceWrite,
-            network_enabled: true,
-            proxy_enabled: true,
-            expected_network_policy: NetworkSandboxPolicy::Enabled,
-        },
-    ];
-
-    for case in cases {
+    for (source, mut base_config) in [
+        ("permission profile", profile),
+        ("legacy workspace write", legacy),
+    ] {
         let codex_home = TempDir::new()?;
         let cwd = TempDir::new()?;
         std::fs::write(cwd.path().join(".git"), "gitdir: nowhere")?;
-        let features = case
-            .proxy_enabled
-            .then(|| toml::from_str("network_proxy = true").expect("valid features"));
-        let base_config = match case.surface {
-            Surface::PermissionProfile => ConfigToml {
-                default_permissions: Some("dev".to_string()),
-                permissions: Some(PermissionsToml {
-                    entries: BTreeMap::from([(
-                        "dev".to_string(),
-                        PermissionProfileToml {
-                            credentials: None,
-                            description: None,
-                            extends: None,
-                            workspace_roots: None,
-                            filesystem: Some(FilesystemPermissionsToml {
-                                glob_scan_max_depth: None,
-                                entries: BTreeMap::from([(
-                                    ":minimal".to_string(),
-                                    FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
-                                )]),
-                            }),
-                            network: Some(NetworkToml {
-                                enabled: Some(case.network_enabled),
-                                ..Default::default()
-                            }),
-                        },
-                    )]),
-                }),
-                features,
-                ..Default::default()
-            },
-            Surface::LegacyWorkspaceWrite => ConfigToml {
-                sandbox_mode: Some(SandboxMode::WorkspaceWrite),
-                sandbox_workspace_write: Some(SandboxWorkspaceWrite {
-                    network_access: case.network_enabled,
-                    ..Default::default()
-                }),
-                windows: Some(WindowsToml {
-                    sandbox: Some(WindowsSandboxModeToml::Elevated),
-                    ..Default::default()
-                }),
-                features,
-                ..Default::default()
-            },
-        };
+        base_config.features = features.map(|raw| toml::from_str(raw).expect("valid features"));
         let config = load_base_config_in_cwd(codex_home.abs(), cwd.path(), base_config).await?;
 
-        assert_eq!(
-            config.permissions.network_sandbox_policy(),
-            case.expected_network_policy,
-            "{}",
-            case.name
-        );
+        let policy = config.permissions.network_sandbox_policy();
+        assert_eq!(policy, expected_policy, "{source}");
+        assert_eq!(policy.is_enabled(), network_enabled, "{source}");
         assert_eq!(
             config.permissions.network.is_some(),
-            case.network_enabled && case.proxy_enabled,
-            "{}",
-            case.name
+            expect_proxy,
+            "{source}"
         );
     }
 
@@ -1045,115 +916,6 @@ trust_level = "trusted"
 }
 
 #[tokio::test]
-async fn network_proxy_feature_uses_profile_network_proxy_settings() -> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    let cwd = TempDir::new()?;
-    let config = load_base_config_in_cwd(
-        codex_home.abs(),
-        cwd.path(),
-        ConfigToml {
-            features: Some(toml::from_str("network_proxy = true").expect("valid features")),
-            default_permissions: Some("dev".to_string()),
-            permissions: Some(PermissionsToml {
-                entries: BTreeMap::from([(
-                    "dev".to_string(),
-                    PermissionProfileToml {
-                        credentials: None,
-                        description: None,
-                        extends: None,
-                        workspace_roots: None,
-                        filesystem: Some(FilesystemPermissionsToml {
-                            glob_scan_max_depth: None,
-                            entries: BTreeMap::from([(
-                                ":minimal".to_string(),
-                                FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
-                            )]),
-                        }),
-                        network: Some(NetworkToml {
-                            enabled: Some(true),
-                            proxy_url: Some("http://127.0.0.1:43128".to_string()),
-                            enable_socks5: Some(false),
-                            ..Default::default()
-                        }),
-                    },
-                )]),
-            }),
-            ..Default::default()
-        },
-    )
-    .await?;
-
-    assert_eq!(
-        config.permissions.network_sandbox_policy(),
-        NetworkSandboxPolicy::Enabled
-    );
-    let network = config
-        .permissions
-        .network
-        .as_ref()
-        .expect("network_proxy should start the managed network proxy");
-    assert_eq!(network.proxy_host_and_port(), "127.0.0.1:43128");
-    assert!(!network.socks_enabled());
-    Ok(())
-}
-
-#[tokio::test]
-async fn disabled_network_proxy_feature_does_not_start_profile_proxy_policy() -> std::io::Result<()>
-{
-    let codex_home = TempDir::new()?;
-    let cwd = TempDir::new()?;
-    let config = load_base_config_in_cwd(
-        codex_home.abs(),
-        cwd.path(),
-        ConfigToml {
-            features: Some(
-                toml::from_str(
-                    r#"
-[network_proxy]
-enabled = false
-"#,
-                )
-                .expect("valid features"),
-            ),
-            default_permissions: Some("dev".to_string()),
-            permissions: Some(PermissionsToml {
-                entries: BTreeMap::from([(
-                    "dev".to_string(),
-                    PermissionProfileToml {
-                        credentials: None,
-                        description: None,
-                        extends: None,
-                        workspace_roots: None,
-                        filesystem: Some(FilesystemPermissionsToml {
-                            glob_scan_max_depth: None,
-                            entries: BTreeMap::from([(
-                                ":minimal".to_string(),
-                                FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
-                            )]),
-                        }),
-                        network: Some(NetworkToml {
-                            enabled: Some(true),
-                            proxy_url: Some("http://127.0.0.1:43128".to_string()),
-                            enable_socks5: Some(false),
-                            ..Default::default()
-                        }),
-                    },
-                )]),
-            }),
-            ..Default::default()
-        },
-    )
-    .await?;
-
-    assert!(!config.features.enabled(Feature::NetworkProxy));
-    assert!(
-        config.permissions.network.is_none(),
-        "disabled feature should keep profile proxy policy from starting the managed proxy"
-    );
-    Ok(())
-}
-
-#[tokio::test]
 async fn permissions_profiles_network_disabled_by_default_does_not_start_proxy()
 -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
@@ -1163,37 +925,15 @@ async fn permissions_profiles_network_disabled_by_default_does_not_start_proxy()
     let config = load_base_config_in_cwd(
         codex_home.abs(),
         cwd.path(),
-        ConfigToml {
-            default_permissions: Some("dev".to_string()),
-            permissions: Some(PermissionsToml {
+        config_with_profile_network(NetworkToml {
+            domains: Some(NetworkDomainPermissionsToml {
                 entries: BTreeMap::from([(
-                    "dev".to_string(),
-                    PermissionProfileToml {
-                        credentials: None,
-                        description: None,
-                        extends: None,
-                        workspace_roots: None,
-                        filesystem: Some(FilesystemPermissionsToml {
-                            glob_scan_max_depth: None,
-                            entries: BTreeMap::from([(
-                                ":minimal".to_string(),
-                                FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
-                            )]),
-                        }),
-                        network: Some(NetworkToml {
-                            domains: Some(NetworkDomainPermissionsToml {
-                                entries: BTreeMap::from([(
-                                    "openai.com".to_string(),
-                                    NetworkDomainPermissionToml::Allow,
-                                )]),
-                            }),
-                            ..Default::default()
-                        }),
-                    },
+                    "openai.com".to_string(),
+                    NetworkDomainPermissionToml::Allow,
                 )]),
             }),
             ..Default::default()
-        },
+        }),
     )
     .await?;
 
@@ -1204,7 +944,16 @@ async fn permissions_profiles_network_disabled_by_default_does_not_start_proxy()
 #[tokio::test]
 async fn network_requirements_start_proxy_for_legacy_and_permission_configs() -> anyhow::Result<()>
 {
-    let mut policies = Vec::new();
+    let expected = NetworkConstraints {
+        enabled: Some(true),
+        domains: Some(codex_config::NetworkDomainPermissionsToml {
+            entries: BTreeMap::from([(
+                "api.example.com".to_string(),
+                codex_config::NetworkDomainPermissionToml::Allow,
+            )]),
+        }),
+        ..Default::default()
+    };
     for config_toml in [
         "sandbox_mode = 'workspace-write'\n[sandbox_workspace_write]\nnetwork_access = true\n",
         "default_permissions = 'dev'\n[permissions.dev]\nextends = ':workspace'\n[permissions.dev.network]\nenabled = true\n",
@@ -1241,19 +990,15 @@ async fn network_requirements_start_proxy_for_legacy_and_permission_configs() ->
                     .expect("managed network requirements should configure the proxy")
                     .enabled()
             );
-            policies.push(
-                config
-                    .config_layer_stack
-                    .requirements()
-                    .network
-                    .as_ref()
-                    .expect("managed network constraints")
-                    .value
-                    .clone(),
-            );
+            let constraints = config
+                .config_layer_stack
+                .requirements()
+                .network
+                .as_ref()
+                .expect("managed network constraints");
+            assert_eq!(constraints.value, expected, "{config_toml} [{table}]");
         }
     }
-    assert!(policies.windows(2).all(|pair| pair[0] == pair[1]));
     Ok(())
 }
 

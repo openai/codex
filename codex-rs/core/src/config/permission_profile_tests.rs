@@ -3,6 +3,8 @@
 //! Runtime permission profile selection, legacy sandbox defaults and workspace access.
 
 use super::*;
+use crate::config::config_fixture::config_with_default_profile;
+use crate::config::config_fixture::config_with_profile_network;
 use crate::config::config_fixture::load_base_config;
 use crate::config::config_fixture::load_base_config_in_cwd;
 use codex_config::CONFIG_TOML_FILE;
@@ -53,16 +55,6 @@ use std::collections::HashMap;
 use std::path::Path;
 use tempfile::TempDir;
 use tempfile::tempdir;
-
-fn config_with_default_profile(name: &str, profile: PermissionProfileToml) -> ConfigToml {
-    ConfigToml {
-        default_permissions: Some(name.to_string()),
-        permissions: Some(PermissionsToml {
-            entries: BTreeMap::from([(name.to_string(), profile)]),
-        }),
-        ..Default::default()
-    }
-}
 
 async fn derive_legacy_sandbox_policy_for_test(
     cfg: &ConfigToml,
@@ -698,32 +690,19 @@ async fn permission_profile_override_preserves_configured_network_policy_without
     let permission_profile = PermissionProfile::Disabled;
 
     let config = Config::load_from_base_config_with_overrides(
-        config_with_default_profile(
-            "dev",
-            PermissionProfileToml {
-                filesystem: Some(FilesystemPermissionsToml {
-                    glob_scan_max_depth: None,
-                    entries: BTreeMap::from([(
-                        ":minimal".to_string(),
-                        FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
-                    )]),
-                }),
-                network: Some(NetworkToml {
-                    enabled: Some(true),
-                    proxy_url: Some("http://127.0.0.1:43128".to_string()),
-                    enable_socks5: Some(false),
-                    allow_upstream_proxy: Some(false),
-                    domains: Some(NetworkDomainPermissionsToml {
-                        entries: BTreeMap::from([(
-                            "openai.com".to_string(),
-                            NetworkDomainPermissionToml::Allow,
-                        )]),
-                    }),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-        ),
+        config_with_profile_network(NetworkToml {
+            enabled: Some(true),
+            proxy_url: Some("http://127.0.0.1:43128".to_string()),
+            enable_socks5: Some(false),
+            allow_upstream_proxy: Some(false),
+            domains: Some(NetworkDomainPermissionsToml {
+                entries: BTreeMap::from([(
+                    "openai.com".to_string(),
+                    NetworkDomainPermissionToml::Allow,
+                )]),
+            }),
+            ..Default::default()
+        }),
         ConfigOverrides {
             cwd: Some(cwd.path().to_path_buf()),
             permission_profile: Some(permission_profile.clone()),
@@ -1778,31 +1757,6 @@ async fn permissions_profiles_reject_workspace_root_parent_traversal() -> std::i
     assert_eq!(
         err.to_string(),
         "filesystem subpath `../sibling` must be a descendant path without `.` or `..` components"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn permissions_profiles_allow_network_enablement() -> std::io::Result<()> {
-    let config = load_workspace_permission_profile(PermissionProfileToml {
-        filesystem: Some(FilesystemPermissionsToml {
-            glob_scan_max_depth: None,
-            entries: BTreeMap::from([(
-                ":minimal".to_string(),
-                FilesystemPermissionToml::Access(FileSystemAccessMode::Read),
-            )]),
-        }),
-        network: Some(NetworkToml {
-            enabled: Some(true),
-            ..Default::default()
-        }),
-        ..Default::default()
-    })
-    .await?;
-
-    assert!(
-        config.permissions.network_sandbox_policy().is_enabled(),
-        "expected network sandbox policy to be enabled",
     );
     Ok(())
 }
