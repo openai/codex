@@ -839,6 +839,7 @@ impl ChatComposer {
                     .primary_hint(KeymapContext::Composer, "toggle_shortcuts"),
                 shortcut_guide_keys: super::shortcut_overlay::ShortcutGuideKeys::from_keymap(
                     &default_keymap,
+                    crate::terminal_capabilities::image_paste_shortcut(),
                 ),
                 history_search_key: default_keymap
                     .primary_hint(KeymapContext::Composer, "history_search_previous"),
@@ -1154,8 +1155,10 @@ impl ChatComposer {
         self.footer.queue_key = keymap.primary_hint(KeymapContext::Composer, "queue");
         self.footer.toggle_shortcuts_key =
             keymap.primary_hint(KeymapContext::Composer, "toggle_shortcuts");
-        self.footer.shortcut_guide_keys =
-            super::shortcut_overlay::ShortcutGuideKeys::from_keymap(keymap);
+        self.footer.shortcut_guide_keys = super::shortcut_overlay::ShortcutGuideKeys::from_keymap(
+            keymap,
+            crate::terminal_capabilities::image_paste_shortcut(),
+        );
         self.footer.history_search_key =
             keymap.primary_hint(KeymapContext::Composer, "history_search_previous");
         self.footer.reasoning_down_key =

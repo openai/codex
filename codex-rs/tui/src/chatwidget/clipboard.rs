@@ -114,7 +114,11 @@ impl ChatWidget {
             && ((matches!(key.code, KeyCode::Char(c) if c.eq_ignore_ascii_case(&'v'))
                 && key
                     .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT))
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                && self
+                    .bottom_pane
+                    .keymap()
+                    .allows_image_paste(key, self.keymap_contexts()))
                 || shift_insert);
         if !image_paste {
             if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Release) {

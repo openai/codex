@@ -124,6 +124,41 @@ async fn reconnect_queues_enter_and_resumes_ordinary_next_turn_submission() {
 }
 
 #[tokio::test]
+async fn alt_v_pastes_with_a_pager_remap_but_sends_with_a_queue_remap() {
+    let (mut chat, _events, mut operations) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.thread_id = Some(ThreadId::new());
+    let alt_v = KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT);
+    let config = toml::from_str(r#"pager.mark_markdown = "alt-v""#).unwrap();
+    let keymap = RuntimeKeymap::from_config(&config).unwrap();
+    chat.apply_keymap_update(config, &keymap);
+    chat.apply_external_edit("draft".into());
+    assert_matches!(
+        chat.handle_key_event(alt_v),
+        KeyEventAction::PasteImage { .. }
+    );
+
+    let config = toml::from_str(r#"composer.queue = "alt-v""#).unwrap();
+    let keymap = RuntimeKeymap::from_config(&config).unwrap();
+    chat.apply_keymap_update(config, &keymap);
+    assert_matches!(chat.handle_key_event(alt_v), KeyEventAction::None);
+    let Op::UserTurn { items, .. } = next_submit_op(&mut operations) else {
+        panic!("expected the existing draft to be submitted");
+    };
+    assert_eq!(
+        items,
+        vec![UserInput::Text {
+            text: "draft".into(),
+            text_elements: Vec::new(),
+        }]
+    );
+
+    chat.on_task_started();
+    chat.apply_external_edit("next".into());
+    assert_matches!(chat.handle_key_event(alt_v), KeyEventAction::None);
+    assert_eq!(chat.queued_user_message_texts(), ["next"]);
+}
+
+#[tokio::test]
 async fn composer_submission_sends_once_and_requests_latest() {
     let (mut chat, mut events, mut operations) =
         make_chatwidget_manual(/*model_override*/ None).await;

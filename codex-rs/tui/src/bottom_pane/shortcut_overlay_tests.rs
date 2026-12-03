@@ -25,7 +25,6 @@ fn props() -> FooterProps {
         is_task_running: true,
         queue_submissions: false,
         collaboration_modes_enabled: true,
-        is_wsl: false,
         quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
         status_line_value: None,
         status_line_enabled: false,
@@ -77,7 +76,10 @@ fn snapshot(name: &str, width: u16, height: Option<u16>, props: &FooterProps) {
 fn shortcut_overlay_uses_runtime_bindings_and_wsl_paste() {
     let mut props = props();
     props.is_task_running = false;
-    props.is_wsl = true;
+    let paste = key_hint::alt(KeyCode::Char('v'));
+    let config = toml::from_str(r#"pager.mark_markdown = "alt-v""#).unwrap();
+    let keymap = crate::keymap::RuntimeKeymap::from_config(&config).unwrap();
+    props.key_hints.shortcut_guide = ShortcutGuideKeys::from_keymap(&keymap, paste);
     props.esc_backtrack_hint = true;
     props.key_hints.external_editor = Some(ShortcutHint::Chord {
         prefix: key_hint::ctrl(KeyCode::Char('x')),
@@ -106,6 +108,40 @@ fn shortcut_overlay_uses_runtime_bindings_and_wsl_paste() {
         /*height*/ None,
         &props,
     );
+    props.mode = FooterMode::ShortcutOverlay(ShortcutView::List);
+    for queue in ["alt-v", "alt-v q"] {
+        let config = toml::from_str(&format!(r#"composer.queue = "{queue}""#)).unwrap();
+        let keymap = crate::keymap::RuntimeKeymap::from_config(&config).unwrap();
+        let hint = keymap
+            .primary_hint(crate::keymap::KeymapContext::Composer, "queue")
+            .unwrap();
+        props.key_hints.queue = Some(hint);
+        props.key_hints.shortcut_guide = ShortcutGuideKeys::from_keymap(&keymap, paste);
+        let guide = ratatui::text::Text::from(lines(&props, /*width*/ 80)).to_string();
+        assert!(
+            guide
+                .lines()
+                .any(|row| row.contains(&hint.display_label()) && row.contains("Send message"))
+        );
+        assert!(!guide.contains("Paste image"));
+    }
+
+    let config = toml::from_str(
+        r#"
+        global.copy = "alt-v"
+        pager.mark_markdown = "ctrl-v"
+        "#,
+    )
+    .unwrap();
+    let keymap = crate::keymap::RuntimeKeymap::from_config(&config).unwrap();
+    props.key_hints.shortcut_guide = ShortcutGuideKeys::from_keymap(&keymap, paste);
+    let guide = ratatui::text::Text::from(lines(&props, /*width*/ 80)).to_string();
+    assert!(!guide.contains("Paste image"));
+    let ctrl_v = key_hint::ctrl(KeyCode::Char('v'));
+    assert_eq!(
+        ShortcutGuideKeys::from_keymap(&keymap, ctrl_v).paste_image,
+        Some(ctrl_v.into())
+    );
 }
 
 #[test]
@@ -120,7 +156,8 @@ fn shortcut_overlay_leaves_remapped_tab_and_function_keys_available() {
     .unwrap();
     let keymap = crate::keymap::RuntimeKeymap::from_config(&config).unwrap();
     let mut props = props();
-    props.key_hints.shortcut_guide = ShortcutGuideKeys::from_keymap(&keymap);
+    props.key_hints.shortcut_guide =
+        ShortcutGuideKeys::from_keymap(&keymap, key_hint::ctrl(KeyCode::Char('v')));
     let mut view = ShortcutView::List;
 
     let keys = props.key_hints.shortcut_guide;

@@ -253,14 +253,60 @@ fn try_wsl_clipboard_fallback(
     }
 
     tracing::debug!("attempting Windows PowerShell clipboard fallback");
+    // WinForms can read bitmaps in both Windows PowerShell 5.1 and PowerShell 7.
     // Return bytes so no Windows temp files are needed, even for a rejected paste.
-    let script = r#"$img = Get-Clipboard -Format Image; if ($null -eq $img) { exit 1 }; $png = New-Object System.IO.MemoryStream; $img.Save($png, [System.Drawing.Imaging.ImageFormat]::Png); if ($png.Length -gt 1GB) { exit 1 }; $png.WriteTo([Console]::OpenStandardOutput())"#;
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$img = [System.Windows.Forms.Clipboard]::GetImage()
+if ($null -eq $img) { exit 1 }
+$png = New-Object System.IO.MemoryStream
+$img.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
+if ($png.Length -gt 1GB) { exit 1 }
+$png.WriteTo([Console]::OpenStandardOutput())
+"#;
+
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    for cmd in ["powershell.exe", "pwsh", "powershell"] {
-        let mut command = crate::command_output::wsl_command(Path::new(cmd));
-        command.args(["-NoProfile", "-Command", script]);
+    let on_path = ["powershell.exe", "pwsh", "powershell", "pwsh.exe"]
+        .into_iter()
+        .map(|name| crate::command_output::wsl_command(Path::new(name)));
+    // With Windows PATH import disabled, resolve the installed engines in the child
+    // so even drive translation and executable lookup share the paste deadline.
+    let installed = [
+        "Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+        "Program Files/PowerShell/7/pwsh.exe",
+    ]
+    .into_iter()
+    .map(|location| {
+        let mut command = crate::command_output::wsl_command(Path::new("/bin/sh"));
+        command.args([
+            "-c",
+            r#"
+if [ -x /bin/wslpath ]; then
+    drive=$(/bin/wslpath -u 'C:\') || exit 1
+else
+    /usr/bin/mountpoint -q /mnt/c || exit 1
+    drive=/mnt/c
+fi
+case "$drive" in /*) ;; *) exit 1 ;; esac
+exe="${drive%/}/$1"
+shift
+[ "$exe" -ef "$(command -v "${exe##*/}")" ] && exit 1
+exec "$exe" "$@"
+"#,
+            "codex-wsl-image",
+            location,
+        ]);
+        command
+    });
+    for mut command in on_path.chain(installed) {
+        // Avoid workspace-relative assembly loads and excessively long WSL working directories.
+        command
+            .current_dir("/")
+            .args(["-NoProfile", "-Command", script]);
         let Some(output) = runtime.block_on(wsl_image::read_command(
             command,
             deadline,

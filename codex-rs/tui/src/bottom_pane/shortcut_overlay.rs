@@ -11,6 +11,7 @@ use crate::key_hint;
 use crate::key_hint::KeyBinding;
 use crate::key_hint::ShortcutHint;
 use crate::keymap::KeymapContext;
+use crate::keymap::KeymapContextSet;
 use crate::keymap::RuntimeKeymap;
 use crate::keymap::bindings_for_action;
 use crate::multi_agents::next_agent_shortcut;
@@ -34,36 +35,43 @@ use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
 use std::collections::HashMap;
 
-/// The view switch takes the first free key. Layer browsing uses the next one.
+/// Guide shortcuts selected from keys available in the current composer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ShortcutGuideKeys {
     view: Option<KeyCode>,
     layer: Option<KeyCode>,
+    paste_image: Option<ShortcutHint>,
 }
 
 impl ShortcutGuideKeys {
-    pub(super) fn from_keymap(keymap: &RuntimeKeymap) -> Self {
+    pub(super) fn from_keymap(keymap: &RuntimeKeymap, paste_image: KeyBinding) -> Self {
         let conflicts = |context: KeymapContext| {
             context == KeymapContext::Pager || context.overlaps(KeymapContext::Composer)
         };
-        let mut free =
-            std::iter::once(KeyCode::Tab)
-                .chain((1..=12).map(KeyCode::F))
-                .filter(|&code| {
-                    let key = key_hint::plain(code);
-                    // The guide opens on an empty draft, so queue has nothing to send.
-                    !crate::keymap::keymap_action_ids().any(|id| {
-                        conflicts(id.context)
-                            && (id.context != KeymapContext::Composer || id.action != "queue")
-                            && bindings_for_action(keymap, id.context.config_name(), id.action)
-                                .is_some_and(|bindings| bindings.contains(&key))
-                    }) && !keymap.chords.bindings.iter().any(|binding| {
-                        conflicts(binding.action.context) && binding.chord.prefix == key
-                    })
-                });
+        let is_free = |key| {
+            // The guide opens on an empty draft, so queue has nothing to send.
+            !crate::keymap::keymap_action_ids().any(|id| {
+                conflicts(id.context)
+                    && (id.context != KeymapContext::Composer || id.action != "queue")
+                    && bindings_for_action(keymap, id.context.config_name(), id.action)
+                        .is_some_and(|bindings| bindings.contains(&key))
+            }) && !keymap
+                .chords
+                .bindings
+                .iter()
+                .any(|binding| conflicts(binding.action.context) && binding.chord.prefix == key)
+        };
+        let mut free = std::iter::once(KeyCode::Tab)
+            .chain((1..=12).map(KeyCode::F))
+            .filter(|&code| is_free(key_hint::plain(code)));
+        let (code, modifiers) = paste_image.parts();
+        let composer = KeymapContextSet::new(KeymapContext::Composer).with(KeymapContext::Editor);
         Self {
             view: free.next(),
             layer: free.next(),
+            paste_image: keymap
+                .allows_image_paste(KeyEvent::new(code, modifiers), composer)
+                .then_some(paste_image.into()),
         }
     }
 }
@@ -184,11 +192,6 @@ impl Entry {
 fn bindings(props: &FooterProps) -> [(&'static str, Vec<Entry>); 3] {
     use KeyCode as K;
     let hints = props.key_hints;
-    let paste = if props.is_wsl {
-        key_hint::ctrl_alt(K::Char('v'))
-    } else {
-        key_hint::ctrl(K::Char('v'))
-    };
     let edit_previous = match hints.edit_previous {
         Some(ShortcutHint::Single(key)) if !props.esc_backtrack_hint => Some(ShortcutHint::Chord {
             prefix: key,
@@ -201,7 +204,7 @@ fn bindings(props: &FooterProps) -> [(&'static str, Vec<Entry>); 3] {
         Entry::key(key_hint::plain(K::Char('@')), "Mention files"),
         Entry::key(key_hint::plain(K::Char('!')), "Shell command"),
         Entry::hint(hints.insert_newline, "New line"),
-        Entry::key(paste, "Paste image"),
+        Entry::hint(hints.shortcut_guide.paste_image, "Paste image"),
         Entry::hint(hints.external_editor, "External editor"),
         Entry::hint(hints.history_search, "Search history"),
         Entry::hint(edit_previous, "Edit last message"),

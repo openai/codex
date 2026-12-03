@@ -33,3 +33,20 @@ fn live_palette_requires_a_supported_direct_local_terminal() {
         );
     }
 }
+
+#[test]
+fn wsl_image_hint_avoids_altgr_when_the_terminal_probe_is_inconclusive() {
+    use super::keyboard_modes::VscodeDetection;
+    use crate::key_hint;
+    use crossterm::event::KeyCode;
+
+    let key = KeyCode::Char('v');
+    for (host, hint) in [
+        (None, key_hint::ctrl(key)),
+        (Some(VscodeDetection::Other), key_hint::ctrl_alt(key)),
+        (Some(VscodeDetection::VsCode), key_hint::alt(key)),
+        (Some(VscodeDetection::Unknown), key_hint::alt(key)),
+    ] {
+        assert_eq!(super::image_paste_shortcut_for(host), hint, "{host:?}");
+    }
+}

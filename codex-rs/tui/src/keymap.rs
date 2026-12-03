@@ -713,6 +713,21 @@ impl RuntimeKeymap {
         }
     }
 
+    /// Ctrl paste is reserved. Alt paste yields to any active binding or chord prefix.
+    pub(crate) fn allows_image_paste(&self, event: KeyEvent, contexts: KeymapContextSet) -> bool {
+        if event.modifiers.contains(KeyModifiers::CONTROL) {
+            return true;
+        }
+        let contexts = contexts
+            .with(KeymapContext::Global)
+            .with(KeymapContext::Chat);
+        !self.has_single_binding(event, contexts)
+            && !self.chords.bindings.iter().any(|binding| {
+                contexts.contains_action(binding.action)
+                    && chord_stroke_matches(binding.chord.prefix, event)
+            })
+    }
+
     pub(crate) fn has_single_binding(&self, event: KeyEvent, contexts: KeymapContextSet) -> bool {
         runtime_action_bindings(self)
             .any(|action| contexts.contains_action(action.id) && action.bindings.is_pressed(event))
