@@ -49,8 +49,15 @@ struct RoutingInput<'a> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RoutingOutput {
-    pub(super) routes: Vec<Vec<String>>,
+    routes: Vec<Route>,
     descriptions: Vec<DescriptionUpdate>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Route {
+    id: u64,
+    channels: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -228,7 +235,20 @@ impl Housekeeper {
             .await
             .map_err(|reason| anyhow::anyhow!("housekeeper sampling: {reason:?}"))??;
             let sources = &pending[..source_count];
-            let destinations: BTreeSet<_> = output.routes.iter().flatten().collect();
+            let mut missing: BTreeSet<_> = sources.iter().map(|source| source.id.ordinal).collect();
+            let mut assignments = BTreeMap::new();
+            for route in output.routes {
+                if missing.remove(&route.id) {
+                    assignments.insert(route.id, route.channels);
+                } else {
+                    self.sampler.record_output_violation("unexpected_route_id");
+                }
+            }
+            let routes: Vec<_> = sources
+                .iter()
+                .map(|source| assignments.remove(&source.id.ordinal).unwrap_or_default())
+                .collect();
+            let destinations: BTreeSet<_> = routes.iter().flatten().collect();
             let mut descriptions = BTreeMap::new();
             for update in output.descriptions {
                 if destinations.contains(&update.channel) {
@@ -243,8 +263,9 @@ impl Housekeeper {
                     self.sampler.record_output_violation("unrouted_description");
                 }
             }
-            let valid = destinations
-                .into_iter()
+            let valid = routes
+                .iter()
+                .flatten()
                 .all(|name| catalog.contains_key(name) || descriptions.contains_key(name));
             ensure!(
                 valid,
@@ -257,7 +278,7 @@ impl Housekeeper {
                         .keys()
                         .filter(|name| !catalog.contains_key(*name))
                         .count();
-                    size.with_batch(catalog.len() + added, &output.routes, &texts)
+                    size.with_batch(catalog.len() + added, &routes, &texts)
                 })
                 .transpose()?;
             for (channel_name, mut description) in descriptions {
@@ -289,7 +310,7 @@ impl Housekeeper {
                         anyhow::anyhow!("upserting housekeeper channel: {reason:?}")
                     })??;
             }
-            for ((source, destinations), mut text) in sources.iter().zip(output.routes).zip(texts) {
+            for ((source, destinations), mut text) in sources.iter().zip(routes).zip(texts) {
                 // Drain this original on graceful unload. Account changes and the batch
                 // deadline still apply to each destination.
                 check_active(deadline, cancellation)?;
@@ -320,7 +341,12 @@ impl Housekeeper {
                 }
                 self.delivery.acknowledge(snapshot, /*count*/ 1)?;
                 if destinations.is_empty() {
-                    self.sampler.record_output_violation("empty_route");
+                    let reason = if missing.contains(&source.id.ordinal) {
+                        "missing_route"
+                    } else {
+                        "empty_route"
+                    };
+                    self.sampler.record_output_violation(reason);
                 }
             }
             self.shadow_size = next_size;
@@ -350,8 +376,10 @@ pub(super) fn routing_schema() -> serde_json::Value {
         "type":"object","additionalProperties":false,"required":["routes","descriptions"],
         "properties":{
             "routes":{"type":"array",
-                "items":{"type":"array","description":"One or more distinct destinations for this original.",
-                    "items":{"type":"string","description":"Stable, descriptive topic name, 1–128 UTF-8 bytes without edge whitespace or control characters."}}},
+                "items":{"type":"object","additionalProperties":false,"required":["id","channels"],
+                    "properties":{"id":{"type":"integer","minimum":0,"description":"Copy id.ordinal from the original."},
+                        "channels":{"type":"array","description":"One or more distinct destinations for this original.",
+                            "items":{"type":"string","description":"Stable, descriptive topic name, 1–128 UTF-8 bytes without edge whitespace or control characters."}}}}},
             "descriptions":{"type":"array","description":"New or changed cumulative summaries for channels used in routes.",
                 "items":{"type":"object","additionalProperties":false,"required":["channel","description"],
                     "properties":{"channel":{"type":"string"},

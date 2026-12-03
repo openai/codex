@@ -220,7 +220,7 @@ async fn activity_routes_committed_posts_in_source_order(in_memory: bool) -> any
     let _seed_route = mount_sse_once(
         &server,
         sse(vec![
-            ev_assistant_message("seed", r#"{"routes":[["release","releases-copy"]],"descriptions":[{"channel":"release","description":"Release policy"},{"channel":"releases-copy","description":"Release copy"}]}"#),
+            ev_assistant_message("seed", r#"{"routes":[{"id":1,"channels":["release","releases-copy"]}],"descriptions":[{"channel":"release","description":"Release policy"},{"channel":"releases-copy","description":"Release copy"}]}"#),
             ev_completed("seed"),
         ]),
     ).await;
@@ -248,7 +248,7 @@ async fn activity_routes_committed_posts_in_source_order(in_memory: bool) -> any
         sse(vec![
             ev_assistant_message(
                 "route1",
-                r#"{"routes":[["release","releases-copy"]],"descriptions":[]}"#,
+                r#"{"routes":[{"id":2,"channels":["release","releases-copy"]}],"descriptions":[]}"#,
             ),
             ev_completed("route1"),
         ]),
@@ -265,7 +265,10 @@ async fn activity_routes_committed_posts_in_source_order(in_memory: bool) -> any
     let _second_route = mount_sse_once(
         &server,
         sse(vec![
-            ev_assistant_message("route2", r#"{"routes":[["release"]],"descriptions":[]}"#),
+            ev_assistant_message(
+                "route2",
+                r#"{"routes":[{"id":3,"channels":["release"]}],"descriptions":[]}"#,
+            ),
             ev_completed("route2"),
         ]),
     )
@@ -776,7 +779,7 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
             .iter()
             .map(|name| json!({"channel": name, "description": "Seed"}))
             .collect();
-        let seed = json!({"routes": [channels], "descriptions": descriptions});
+        let seed = json!({"routes": [{"id":1,"channels":channels}], "descriptions": descriptions});
         let seed_request = mount_sse_once(
             &server,
             sse(vec![
@@ -809,7 +812,7 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
             sse(vec![
                 ev_assistant_message(
                     "overflow",
-                    r#"{"routes":[["topic-0","new"]],"descriptions":[{"channel":"new","description":"New topic"}]}"#,
+                    r#"{"routes":[{"id":2,"channels":["topic-0","new"]}],"descriptions":[{"channel":"new","description":"New topic"}]}"#,
                 ),
                 ev_completed("overflow"),
             ]),
