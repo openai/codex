@@ -1,11 +1,26 @@
 use super::*;
+use crate::config::ConfigBuilder;
+use crate::config::set_default_oss_provider;
+use crate::config::set_project_trust_level_inner;
+use codex_config::CONFIG_TOML_FILE;
+use codex_config::LoaderOverrides;
+use codex_config::config_toml::ConfigToml;
+use codex_config::loader::project_trust_key;
 use codex_config::types::SessionPickerViewMode;
+use codex_model_provider_info::LEGACY_OLLAMA_CHAT_PROVIDER_ID;
+use codex_model_provider_info::LMSTUDIO_OSS_PROVIDER_ID;
+use codex_model_provider_info::OLLAMA_CHAT_PROVIDER_REMOVED_ERROR;
+use codex_model_provider_info::OLLAMA_OSS_PROVIDER_ID;
 use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::openai_models::ReasoningEffort;
+use core_test_support::PathBufExt;
 use pretty_assertions::assert_eq;
+use std::collections::HashMap;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
+use std::path::Path;
+use tempfile::TempDir;
 use tempfile::tempdir;
 use toml::Value as TomlValue;
 
@@ -1243,4 +1258,247 @@ fn blocking_builder_set_realtime_voice_persists_and_clears() {
         .and_then(TomlValue::as_table)
         .expect("realtime table should exist");
     assert_eq!(realtime.get("voice"), None);
+}
+
+#[tokio::test]
+async fn set_model_updates_defaults() -> anyhow::Result<()> {
+    let codex_home = TempDir::new()?;
+
+    ConfigEditsBuilder::new(codex_home.path())
+        .set_model(Some("gpt-5.4"), Some(ReasoningEffort::High))
+        .apply()
+        .await?;
+
+    let serialized = tokio::fs::read_to_string(codex_home.path().join(CONFIG_TOML_FILE)).await?;
+    let parsed: ConfigToml = toml::from_str(&serialized)?;
+
+    assert_eq!(parsed.model.as_deref(), Some("gpt-5.4"));
+    assert_eq!(parsed.model_reasoning_effort, Some(ReasoningEffort::High));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn for_config_writes_selected_user_config_file() -> anyhow::Result<()> {
+    let codex_home = TempDir::new()?;
+    let base_config = codex_home.path().join(CONFIG_TOML_FILE);
+    let selected_config = codex_home.path().join("work.config.toml");
+    tokio::fs::write(&base_config, r#"model_provider = "openai""#).await?;
+    tokio::fs::write(&selected_config, r#"model = "gpt-old""#).await?;
+
+    let config = ConfigBuilder::without_managed_config_for_tests()
+        .codex_home(codex_home.path().to_path_buf())
+        .loader_overrides(LoaderOverrides {
+            user_config_path: Some(selected_config.abs()),
+            user_config_profile: Some("work".parse().expect("profile-v2 name")),
+            ..LoaderOverrides::without_managed_config_for_tests()
+        })
+        .build()
+        .await?;
+
+    ConfigEditsBuilder::for_config(&config)
+        .set_model(Some("gpt-new"), Some(ReasoningEffort::High))
+        .apply()
+        .await?;
+
+    let selected_serialized = tokio::fs::read_to_string(&selected_config).await?;
+    let selected: ConfigToml = toml::from_str(&selected_serialized)?;
+    assert_eq!(selected.model.as_deref(), Some("gpt-new"));
+    assert_eq!(selected.model_reasoning_effort, Some(ReasoningEffort::High));
+    assert_eq!(
+        tokio::fs::read_to_string(&base_config).await?,
+        r#"model_provider = "openai""#
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn set_model_overwrites_existing_model() -> anyhow::Result<()> {
+    let codex_home = TempDir::new()?;
+    let config_path = codex_home.path().join(CONFIG_TOML_FILE);
+
+    tokio::fs::write(
+        &config_path,
+        r#"
+model = "gpt-5.4"
+model_reasoning_effort = "medium"
+
+[profiles.dev]
+model = "gpt-4.1"
+"#,
+    )
+    .await?;
+
+    ConfigEditsBuilder::new(codex_home.path())
+        .set_model(Some("o4-mini"), Some(ReasoningEffort::High))
+        .apply()
+        .await?;
+
+    let serialized = tokio::fs::read_to_string(config_path).await?;
+    let parsed: ConfigToml = toml::from_str(&serialized)?;
+
+    assert_eq!(parsed.model.as_deref(), Some("o4-mini"));
+    assert_eq!(parsed.model_reasoning_effort, Some(ReasoningEffort::High));
+    assert_eq!(
+        parsed
+            .profiles
+            .get("dev")
+            .and_then(|profile| profile.model.as_deref()),
+        Some("gpt-4.1"),
+    );
+
+    Ok(())
+}
+
+#[test]
+fn test_set_project_trusted_writes_explicit_tables() -> anyhow::Result<()> {
+    let project_dir = Path::new("/some/path");
+    let mut doc = DocumentMut::new();
+
+    set_project_trust_level_inner(&mut doc, project_dir, TrustLevel::Trusted)?;
+
+    let contents = doc.to_string();
+
+    let raw_path = project_dir.to_string_lossy();
+    let path_str = if raw_path.contains('\\') {
+        format!("'{raw_path}'")
+    } else {
+        format!("\"{raw_path}\"")
+    };
+    let expected = format!(
+        r#"[projects.{path_str}]
+trust_level = "trusted"
+"#
+    );
+    assert_eq!(contents, expected);
+
+    Ok(())
+}
+
+#[test]
+fn test_set_project_trusted_converts_inline_to_explicit() -> anyhow::Result<()> {
+    let project_dir = Path::new("/some/path");
+
+    // Seed config.toml with an inline project entry under [projects]
+    let raw_path = project_dir.to_string_lossy();
+    let path_str = if raw_path.contains('\\') {
+        format!("'{raw_path}'")
+    } else {
+        format!("\"{raw_path}\"")
+    };
+    // Use a quoted key so backslashes don't require escaping on Windows
+    let initial = format!(
+        r#"[projects]
+{path_str} = {{ trust_level = "untrusted" }}
+"#
+    );
+    let mut doc = initial.parse::<DocumentMut>()?;
+
+    // Run the function; it should convert to explicit tables and set trusted
+    set_project_trust_level_inner(&mut doc, project_dir, TrustLevel::Trusted)?;
+
+    let contents = doc.to_string();
+
+    // Assert exact output after conversion to explicit table
+    let expected = format!(
+        r#"[projects]
+
+[projects.{path_str}]
+trust_level = "trusted"
+"#
+    );
+    assert_eq!(contents, expected);
+
+    Ok(())
+}
+
+#[test]
+fn test_set_project_trusted_migrates_top_level_inline_projects_preserving_entries()
+-> anyhow::Result<()> {
+    let initial = r#"toplevel = "baz"
+projects = { "/Users/mbolin/code/codex4" = { trust_level = "trusted", foo = "bar" } , "/Users/mbolin/code/codex3" = { trust_level = "trusted" } }
+model = "foo""#;
+    let mut doc = initial.parse::<DocumentMut>()?;
+
+    // Approve a new directory
+    let new_project = Path::new("/Users/mbolin/code/codex2");
+    set_project_trust_level_inner(&mut doc, new_project, TrustLevel::Trusted)?;
+
+    let contents = doc.to_string();
+
+    // Since we created the [projects] table as part of migration, it is kept implicit.
+    // Expect explicit per-project tables, preserving prior entries and appending the new one.
+    let new_project_key = project_trust_key(new_project);
+    let expected = format!(
+        r#"toplevel = "baz"
+model = "foo"
+
+[projects."/Users/mbolin/code/codex4"]
+trust_level = "trusted"
+foo = "bar"
+
+[projects."/Users/mbolin/code/codex3"]
+trust_level = "trusted"
+
+[projects."{new_project_key}"]
+trust_level = "trusted"
+"#
+    );
+    assert_eq!(contents, expected);
+
+    Ok(())
+}
+
+#[test]
+fn test_set_default_oss_provider() -> std::io::Result<()> {
+    let temp_dir = TempDir::new()?;
+    let codex_home = temp_dir.path();
+    let config_path = codex_home.join(CONFIG_TOML_FILE);
+
+    // Test setting valid provider on empty config
+    set_default_oss_provider(codex_home, OLLAMA_OSS_PROVIDER_ID)?;
+    let content = std::fs::read_to_string(&config_path)?;
+    assert!(content.contains("oss_provider = \"ollama\""));
+
+    // Test updating existing config
+    std::fs::write(&config_path, "model = \"gpt-4\"\n")?;
+    set_default_oss_provider(codex_home, LMSTUDIO_OSS_PROVIDER_ID)?;
+    let content = std::fs::read_to_string(&config_path)?;
+    assert!(content.contains("oss_provider = \"lmstudio\""));
+    assert!(content.contains("model = \"gpt-4\""));
+
+    // Test overwriting existing oss_provider
+    set_default_oss_provider(codex_home, OLLAMA_OSS_PROVIDER_ID)?;
+    let content = std::fs::read_to_string(&config_path)?;
+    assert!(content.contains("oss_provider = \"ollama\""));
+    assert!(!content.contains("oss_provider = \"lmstudio\""));
+
+    // Test invalid provider
+    let result = set_default_oss_provider(codex_home, "invalid_provider");
+    assert!(result.is_err());
+    let error = result.unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("Invalid OSS provider"));
+    assert!(error.to_string().contains("invalid_provider"));
+
+    Ok(())
+}
+
+#[test]
+fn test_set_default_oss_provider_rejects_legacy_ollama_chat_provider() -> std::io::Result<()> {
+    let temp_dir = TempDir::new()?;
+    let codex_home = temp_dir.path();
+
+    let result = set_default_oss_provider(codex_home, LEGACY_OLLAMA_CHAT_PROVIDER_ID);
+    assert!(result.is_err());
+    let error = result.unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(
+        error
+            .to_string()
+            .contains(OLLAMA_CHAT_PROVIDER_REMOVED_ERROR)
+    );
+
+    Ok(())
 }

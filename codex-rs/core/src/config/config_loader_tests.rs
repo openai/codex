@@ -1,35 +1,37 @@
+//! Loading runtime config from files, project layers and CLI overrides, including diagnostics.
+
+use crate::config::Config;
 use crate::config::ConfigBuilder;
 use crate::config::ConfigOverrides;
-use crate::config::PermissionProfileCatalogEntry;
-use crate::config::config_fixture::ConfigFixture;
-use crate::config::permission_profile_catalog;
+use crate::config::deserialize_config_toml_with_base;
+use crate::config::resolve_profile_v2_config_path;
 use crate::config::set_project_trust_level;
 use codex_config::CONFIG_TOML_FILE;
 use codex_config::ConfigError;
 use codex_config::ConfigLoadError;
-use codex_config::ConfigPathContext;
 use codex_config::LoaderOverrides;
+use codex_config::ProfileV2Name;
 use codex_config::config_error_from_ignored_toml_fields;
 use codex_config::config_error_from_typed_toml;
 use codex_config::config_toml::ConfigToml;
-use codex_config::permissions_toml::PermissionProfileToml;
+use codex_config::config_toml::ProjectConfig;
+use codex_config::loader::load_config_layers_state;
+#[cfg(target_os = "macos")]
 use codex_config::test_support::CloudConfigBundleFixture;
+use codex_exec_server::LOCAL_FS;
 use codex_features::Feature;
 use codex_protocol::config_types::EnvironmentVariablePattern;
 use codex_protocol::config_types::TrustLevel;
-use codex_protocol::models::ActivePermissionProfile;
-use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
-use codex_protocol::models::ManagedFileSystemPermissions;
 use codex_protocol::models::PermissionProfile;
-use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::AskForApproval;
 use codex_utils_absolute_path::AbsolutePathBuf;
-use codex_utils_path_uri::PathConvention;
-use codex_utils_path_uri::PathUri;
-use codex_utils_path_uri::Platform;
+use core_test_support::PathBufExt;
+use core_test_support::PathExt;
+use core_test_support::TempDirExt;
 use pretty_assertions::assert_eq;
-use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::path::PathBuf;
+use tempfile::TempDir;
 use tempfile::tempdir;
 use toml::Value as TomlValue;
 
@@ -525,1047 +527,6 @@ writable_roots = ["~/code"]
 }
 
 #[tokio::test]
-async fn system_requirements_control_update_features() -> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    let cwd = AbsolutePathBuf::from_absolute_path(tmp.path())?;
-
-    tokio::fs::write(
-        codex_home.join("config.toml"),
-        "[features]\ndaemon_updates = false\n",
-    )
-    .await?;
-
-    let default_config = ConfigBuilder::default()
-        .codex_home(codex_home.clone())
-        .fallback_cwd(Some(cwd.to_path_buf()))
-        .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
-        .build()
-        .await?;
-    assert!(default_config.features.enabled(Feature::InAppUpdates));
-    assert!(default_config.features.enabled(Feature::DaemonUpdates));
-
-    let requirements_path = tmp.path().join("requirements.toml");
-    tokio::fs::write(
-        &requirements_path,
-        r#"
-[features]
-in_app_updates = false
-daemon_updates = false
-"#,
-    )
-    .await?;
-    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-    overrides.system_requirements_path = Some(requirements_path);
-    let managed_config = ConfigBuilder::default()
-        .codex_home(codex_home)
-        .fallback_cwd(Some(cwd.to_path_buf()))
-        .loader_overrides(overrides)
-        .build()
-        .await?;
-
-    assert!(!managed_config.features.enabled(Feature::InAppUpdates));
-    assert!(!managed_config.features.enabled(Feature::DaemonUpdates));
-    Ok(())
-}
-
-#[tokio::test]
-async fn resolve_permission_profile_from_effective_configuration() -> anyhow::Result<()> {
-    let codex_home = tempdir()?;
-    tokio::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        r#"
-default_permissions = "configured-profile"
-
-[permissions.configured-profile]
-description = "Configured profile"
-extends = ":read-only"
-
-[permissions.configured-profile.network]
-enabled = true
-"#,
-    )
-    .await?;
-
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await?;
-
-    assert_eq!(
-        config.resolve_permission_profile("configured-profile")?,
-        toml::from_str::<PermissionProfileToml>(
-            r#"
-description = "Configured profile"
-extends = ":read-only"
-
-[filesystem]
-":root" = "read"
-
-[network]
-enabled = true
-"#
-        )?
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn system_requirements_define_managed_permission_profiles() -> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    tokio::fs::write(
-        codex_home.join(CONFIG_TOML_FILE),
-        r#"
-default_permissions = "managed-standard"
-
-[features]
-network_proxy = true
-"#,
-    )
-    .await?;
-    let requirements_path = tmp.path().join("requirements.toml");
-    tokio::fs::write(
-        &requirements_path,
-        r#"
-default_permissions = "managed-standard"
-
-[allowed_permission_profiles]
-managed-standard = true
-
-[permissions.managed-standard]
-extends = ":workspace"
-
-[permissions.managed-standard.credentials]
-
-[permissions.managed-standard.network]
-enabled = true
-proxy_url = "http://127.0.0.1:43128"
-enable_socks5 = false
-"#,
-    )
-    .await?;
-
-    let cwd = AbsolutePathBuf::from_absolute_path(tmp.path())?;
-    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-    overrides.system_requirements_path = Some(requirements_path);
-    let config = ConfigBuilder::default()
-        .codex_home(codex_home)
-        .fallback_cwd(Some(cwd.to_path_buf()))
-        .loader_overrides(overrides)
-        .build()
-        .await?;
-
-    assert_eq!(
-        config
-            .config_layer_stack
-            .requirements_toml()
-            .allowed_permission_profiles,
-        Some(BTreeMap::from([("managed-standard".to_string(), true)]))
-    );
-    assert_eq!(
-        config.resolve_permission_profile("managed-standard")?,
-        toml::from_str::<PermissionProfileToml>(
-            r#"
-extends = ":workspace"
-
-[credentials]
-
-[filesystem]
-":root" = "read"
-":slash_tmp" = "write"
-":tmpdir" = "write"
-
-[filesystem.":workspace_roots"]
-"." = "write"
-
-[network]
-enabled = true
-proxy_url = "http://127.0.0.1:43128"
-enable_socks5 = false
-"#
-        )?
-    );
-    let active_permission_profile = config
-        .permissions
-        .active_permission_profile()
-        .expect("managed profile should be active");
-    assert_eq!(active_permission_profile.id, "managed-standard");
-
-    let network = config
-        .network_proxy_spec_for_active_permission_profile(
-            &active_permission_profile,
-            config.permissions.permission_profile(),
-        )?
-        .expect("managed profile should retain its network proxy configuration");
-    assert_eq!(Some(&network), config.permissions.network.as_ref());
-    assert_eq!(network.proxy_host_and_port(), "127.0.0.1:43128");
-    assert!(!network.socks_enabled());
-    Ok(())
-}
-
-#[tokio::test]
-async fn network_requirements_start_proxy_for_legacy_and_permission_configs() -> anyhow::Result<()>
-{
-    let mut policies = Vec::new();
-    for config_toml in [
-        "sandbox_mode = 'workspace-write'\n[sandbox_workspace_write]\nnetwork_access = true\n",
-        "default_permissions = 'dev'\n[permissions.dev]\nextends = ':workspace'\n[permissions.dev.network]\nenabled = true\n",
-        "default_permissions = 'network'\n[permissions.network]\nextends = ':workspace'\n[permissions.network.network]\nenabled = true\n",
-    ] {
-        for table in [
-            "network_proxy",
-            "experimental_network",
-            "permissions.network",
-        ] {
-            let requirements_toml = format!(
-                "[{table}]\nenabled = true\n[{table}.domains]\n'api.example.com' = 'allow'\n"
-            );
-            let codex_home = tempdir()?;
-            tokio::fs::write(codex_home.path().join(CONFIG_TOML_FILE), config_toml).await?;
-            let config = ConfigBuilder::without_managed_config_for_tests()
-                .codex_home(codex_home.path().to_path_buf())
-                .fallback_cwd(Some(codex_home.path().to_path_buf()))
-                .cloud_config_bundle(
-                    CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                        &requirements_toml,
-                    ),
-                )
-                .build()
-                .await?;
-
-            assert!(!config.features.enabled(Feature::NetworkProxy));
-            assert!(config.managed_network_requirements_enabled());
-            assert!(
-                config
-                    .permissions
-                    .network
-                    .as_ref()
-                    .expect("managed network requirements should configure the proxy")
-                    .enabled()
-            );
-            policies.push(
-                config
-                    .config_layer_stack
-                    .requirements()
-                    .network
-                    .as_ref()
-                    .expect("managed network constraints")
-                    .value
-                    .clone(),
-            );
-        }
-    }
-    assert!(policies.windows(2).all(|pair| pair[0] == pair[1]));
-    Ok(())
-}
-
-#[tokio::test]
-async fn credential_masking_respects_config_precedence() -> std::io::Result<()> {
-    for (features, requirements, expected_proxy, expected_broker) in [
-        (
-            "credential_masking = true\n[features.network_proxy]\nenabled = true\ncredential_broker = false",
-            "",
-            true,
-            true,
-        ),
-        (
-            "credential_masking = false\n[features.network_proxy]\nenabled = true\ncredential_broker = true",
-            "",
-            true,
-            true,
-        ),
-        (
-            r#"credential_masking = false
-[features.network_proxy]
-enabled = false
-[features.network_proxy.credentials.vendor]
-env = ["VENDOR_TOKEN"]
-patterns = ["vendor_[a-z]{8}"]
-url_prefixes = ["https://api.vendor.example"]
-auth = ["bearer"]"#,
-            "[features]\ncredential_masking = true\n[experimental_network]\nenabled = true",
-            true,
-            true,
-        ),
-        (
-            "credential_masking = true\nnetwork_proxy = true",
-            "[features]\ncredential_masking = false",
-            true,
-            false,
-        ),
-        (
-            "credential_masking = true\nnetwork_proxy = true",
-            "[experimental_network]\nenabled = false",
-            false,
-            false,
-        ),
-        (
-            "credential_masking = true",
-            "[experimental_network]\nallow_local_binding = true",
-            false,
-            false,
-        ),
-    ] {
-        let home = tempdir()?;
-        let source =
-            format!("openai_base_url = 'https://api.example.test/v1'\n[features]\n{features}\n");
-        let configured: ConfigToml = toml::from_str(&source).expect("valid config");
-        tokio::fs::write(home.path().join(CONFIG_TOML_FILE), source).await?;
-        let config = ConfigBuilder::without_managed_config_for_tests()
-            .codex_home(home.path().to_path_buf())
-            .harness_overrides(ConfigOverrides {
-                cwd: Some(home.path().to_path_buf()),
-                permission_profile: Some(PermissionProfile::Managed {
-                    file_system: ManagedFileSystemPermissions::Unrestricted,
-                    network: NetworkSandboxPolicy::Enabled,
-                }),
-                ..Default::default()
-            })
-            .cloud_config_bundle(
-                CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements),
-            )
-            .build()
-            .await?;
-        let network = config.permissions.network.as_ref().expect("proxy settings");
-        assert_eq!(
-            (network.enabled(), network.credential_broker_enabled()),
-            (expected_proxy, expected_broker),
-            "{features}; {requirements}"
-        );
-        let proxy = network
-            .build_config_state_for_spec(Platform::native())?
-            .config;
-        assert_eq!(
-            (proxy.enabled, proxy.credential_broker, proxy.mitm),
-            (expected_proxy, expected_broker, expected_broker),
-            "{features}; {requirements}"
-        );
-        if expected_broker {
-            let expected_providers = super::network_proxy_toml_config(configured.features.as_ref())
-                .and_then(|network_proxy| network_proxy.credentials.clone())
-                .unwrap_or_default();
-            assert_eq!(proxy.credential_providers, expected_providers);
-            assert_eq!(
-                proxy.credential_broker_openai_host.as_deref(),
-                Some("api.example.test")
-            );
-        }
-
-        let active_profile = ActivePermissionProfile {
-            id: BUILT_IN_PERMISSION_PROFILE_WORKSPACE.to_string(),
-            extends: None,
-        };
-        let reloaded = config.network_proxy_spec_for_active_permission_profile(
-            &active_profile,
-            &config.permissions.effective_permission_profile(),
-        )?;
-        assert_eq!(
-            reloaded, config.permissions.network,
-            "{features}; {requirements}"
-        );
-        if requirements.is_empty() {
-            assert_eq!(
-                config.network_proxy_spec_for_active_permission_profile(
-                    &active_profile,
-                    &PermissionProfile::read_only(),
-                )?,
-                None,
-                "profile change should leave masking inactive when the proxy is disabled"
-            );
-        }
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn credential_broker_ambiguity_guard_survives_permission_profile_selection()
--> anyhow::Result<()> {
-    for (key, other_key, other_value, ambiguous, credential_masking) in [
-        ("GH_HOST", "gh_host", "second.example", true, false),
-        ("VENDOR_HOST", "vendor_host", "second.example", true, false),
-        (
-            "VENDOR_PASSWORD",
-            "vendor_password",
-            "second.example",
-            true,
-            false,
-        ),
-        ("VENDOR_HOST", "vendor_host", "first.example", false, false),
-        ("FOO", "foo", "second.example", false, false),
-        ("GH_HOST", "gh_host", "second.example", true, true),
-    ] {
-        let home = tempdir()?;
-        tokio::fs::write(
-            home.path().join(CONFIG_TOML_FILE),
-            format!(
-                r#"
-default_permissions = "first"
-[features]
-credential_masking = {credential_masking}
-[features.network_proxy]
-enabled = true
-credential_broker = true
-[features.network_proxy.credentials.vendor]
-env = ["VENDOR_PASSWORD"]
-patterns = ["pin_[a-z]{{8}}"]
-url_prefixes = ["https://api.vendor.example"]
-url_prefix_from_env = "VENDOR_HOST"
-auth = ["bearer"]
-[permissions.first]
-extends = ":workspace"
-[permissions.first.network]
-enabled = true
-[permissions.second]
-extends = "first"
-[shell_environment_policy.set]
-{key} = "first.example"
-{other_key} = "{other_value}"
-"#
-            ),
-        )
-        .await?;
-        let config = ConfigBuilder::default()
-            .codex_home(home.path().to_path_buf())
-            .fallback_cwd(Some(home.path().to_path_buf()))
-            .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
-            .build()
-            .await?;
-        let expected_enabled = !(cfg!(windows) && ambiguous);
-        if credential_masking && !expected_enabled {
-            insta::assert_snapshot!(config.startup_warnings.join("\n"), @r"Credential masking is inactive because shell environment overrides contain conflicting case-insensitive provider keys. Commands will receive unmasked credentials. Remove the conflicting entries from `shell_environment_policy.set`.");
-        } else {
-            assert_eq!(config.startup_warnings, Vec::<String>::new());
-        }
-        assert_eq!(
-            config.permissions.shell_environment_policy.r#set,
-            HashMap::from([
-                (key.to_string(), "first.example".to_string()),
-                (other_key.to_string(), other_value.to_string()),
-            ])
-        );
-        assert_eq!(
-            config
-                .permissions
-                .network
-                .as_ref()
-                .unwrap()
-                .credential_broker_enabled(),
-            expected_enabled,
-            "{key}"
-        );
-        let mut selected = config.permissions.active_permission_profile().unwrap();
-        selected.id = "second".to_string();
-        let rebuilt = config
-            .network_proxy_spec_for_active_permission_profile(
-                &selected,
-                config.permissions.permission_profile(),
-            )?
-            .unwrap();
-        assert_eq!(Some(&rebuilt), config.permissions.network.as_ref(), "{key}");
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn resolve_permission_profile_inherits_across_configured_and_managed_profiles()
--> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    tokio::fs::write(
-        codex_home.join(CONFIG_TOML_FILE),
-        r#"
-default_permissions = "configured-child"
-
-[permissions.configured-parent]
-extends = ":read-only"
-
-[permissions.configured-parent.network]
-enabled = true
-proxy_url = "http://127.0.0.1:43128"
-
-[permissions.configured-child]
-description = "Configured child"
-extends = "managed-parent"
-
-[permissions.configured-child.network]
-enable_socks5 = false
-"#,
-    )
-    .await?;
-    let requirements_path = tmp.path().join("requirements.toml");
-    tokio::fs::write(
-        &requirements_path,
-        r#"
-[permissions.managed-parent]
-extends = ":read-only"
-
-[permissions.managed-parent.network]
-enabled = true
-proxy_url = "http://127.0.0.1:43129"
-
-[permissions.managed-child]
-description = "Managed child"
-extends = "configured-parent"
-
-[permissions.managed-child.network]
-enable_socks5 = false
-"#,
-    )
-    .await?;
-
-    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-    overrides.system_requirements_path = Some(requirements_path);
-    let config = ConfigBuilder::default()
-        .codex_home(codex_home)
-        .fallback_cwd(Some(tmp.path().to_path_buf()))
-        .loader_overrides(overrides)
-        .build()
-        .await?;
-
-    for (profile_name, expected) in [
-        (
-            "configured-child",
-            r#"
-description = "Configured child"
-extends = "managed-parent"
-
-[filesystem]
-":root" = "read"
-
-[network]
-enabled = true
-proxy_url = "http://127.0.0.1:43129"
-enable_socks5 = false
-"#,
-        ),
-        (
-            "managed-child",
-            r#"
-description = "Managed child"
-extends = "configured-parent"
-
-[filesystem]
-":root" = "read"
-
-[network]
-enabled = true
-proxy_url = "http://127.0.0.1:43128"
-enable_socks5 = false
-"#,
-        ),
-    ] {
-        assert_eq!(
-            config.resolve_permission_profile(profile_name)?,
-            toml::from_str::<PermissionProfileToml>(expected)?,
-            "{profile_name}"
-        );
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn resolve_permission_profile_rejects_duplicate_configured_and_managed_profiles()
--> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    tokio::fs::write(
-        codex_home.join(CONFIG_TOML_FILE),
-        "default_permissions = \":read-only\"\n",
-    )
-    .await?;
-    let requirements_path = tmp.path().join("requirements.toml");
-    tokio::fs::write(
-        &requirements_path,
-        r#"
-[permissions.duplicate-profile]
-extends = ":read-only"
-"#,
-    )
-    .await?;
-
-    let mut overrides = LoaderOverrides::without_managed_config_for_tests();
-    overrides.system_requirements_path = Some(requirements_path);
-    let mut config = ConfigBuilder::default()
-        .codex_home(codex_home.clone())
-        .fallback_cwd(Some(tmp.path().to_path_buf()))
-        .loader_overrides(overrides)
-        .build()
-        .await?;
-    let config_toml = AbsolutePathBuf::from_absolute_path(codex_home.join(CONFIG_TOML_FILE))?;
-    config.config_layer_stack = config.config_layer_stack.with_user_config(
-        &config_toml,
-        toml::from_str::<TomlValue>(
-            r#"
-default_permissions = ":read-only"
-
-[permissions.duplicate-profile]
-extends = ":workspace"
-"#,
-        )?,
-    )?;
-
-    let error = config
-        .resolve_permission_profile("duplicate-profile")
-        .expect_err("duplicate configured and managed profiles should be rejected");
-    assert_eq!(
-        error.to_string(),
-        "requirements.toml permissions profile `duplicate-profile` conflicts with a config-defined profile of the same name"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn empty_managed_credentials_table_cannot_select_a_user_profile() -> anyhow::Result<()> {
-    let home = tempdir()?;
-    tokio::fs::write(
-        home.path().join(CONFIG_TOML_FILE),
-        "[permissions.credentials]\nextends = ':workspace'",
-    )
-    .await?;
-
-    for (selected, child) in [
-        ("credentials", ""),
-        ("build", "[permissions.build]\nextends = 'credentials'"),
-    ] {
-        let requirements = format!(
-            r#"
-default_permissions = "{selected}"
-
-[allowed_permission_profiles]
-{selected} = true
-
-[permissions.credentials]
-{child}
-"#
-        );
-        let err = ConfigBuilder::without_managed_config_for_tests()
-            .codex_home(home.path().to_path_buf())
-            .fallback_cwd(Some(home.path().to_path_buf()))
-            .cloud_config_bundle(
-                CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements),
-            )
-            .build()
-            .await
-            .expect_err("an empty managed profile must not bind to the writable user profile");
-        assert!(
-            err.to_string().contains("`permissions.credentials` in requirements.toml is reserved for shared credential policy; rename the managed profile"),
-            "{selected}: {err}"
-        );
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn system_allowed_permission_profiles_select_managed_default_without_local_default()
--> anyhow::Result<()> {
-    for trust_level in [Some(TrustLevel::Trusted), Some(TrustLevel::Untrusted), None] {
-        let fixture = ConfigFixture::new()?;
-        if let Some(trust_level) = trust_level {
-            set_project_trust_level(&fixture.codex_home, fixture.cwd.path(), trust_level)?;
-        }
-        fixture.write_requirements(
-            r#"
-default_permissions = "managed-standard"
-
-[allowed_permission_profiles]
-managed-build = true
-managed-standard = true
-
-[permissions.managed-standard.filesystem]
-":workspace_roots" = "read"
-
-[permissions.managed-build]
-extends = ":workspace"
-"#,
-        )?;
-
-        let config = fixture.load().await?;
-
-        assert_eq!(
-            config
-                .permissions
-                .active_permission_profile()
-                .map(|profile| profile.id),
-            Some("managed-standard".to_string()),
-            "trust level {trust_level:?}",
-        );
-        assert!(
-            !config.startup_warnings.iter().any(|warning| warning
-                .contains("Configured value for `permission_profile` is disallowed")),
-            "{:?}",
-            config.startup_warnings
-        );
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn system_allowed_permission_profiles_require_managed_default() -> anyhow::Result<()> {
-    let fixture = ConfigFixture::new()?;
-    fixture.write_requirements(
-        r#"
-[permissions.managed-standard]
-extends = ":read-only"
-
-[allowed_permission_profiles]
-managed-standard = true
-"#,
-    )?;
-
-    let err = fixture
-        .load()
-        .await
-        .expect_err("allowed_permission_profiles without default_permissions should fail");
-
-    assert!(
-        err.to_string().contains(
-            "default_permissions must be set unless allowed_permission_profiles allows both"
-        ),
-        "{err}"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn system_allowed_permission_profiles_standard_pair_defaults_to_workspace()
--> anyhow::Result<()> {
-    let fixture = ConfigFixture::new()?;
-    fixture.write_requirements(
-        r#"
-[allowed_permission_profiles]
-":read-only" = true
-":workspace" = true
-"#,
-    )?;
-
-    let config = fixture.load().await?;
-
-    assert_eq!(
-        config
-            .permissions
-            .active_permission_profile()
-            .map(|profile| profile.id),
-        Some(BUILT_IN_PERMISSION_PROFILE_WORKSPACE.to_string())
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn system_managed_default_must_be_allowed() -> anyhow::Result<()> {
-    let fixture = ConfigFixture::new()?;
-    fixture.write_requirements(
-        r#"
-default_permissions = "managed-build"
-
-[allowed_permission_profiles]
-managed-standard = true
-
-[permissions.managed-standard]
-extends = ":read-only"
-
-[permissions.managed-build]
-extends = ":workspace"
-"#,
-    )?;
-
-    let err = fixture
-        .load()
-        .await
-        .expect_err("managed default outside allowed_permission_profiles should fail");
-
-    assert!(
-        err.to_string().contains(
-            "default_permissions `managed-build` must be allowed by allowed_permission_profiles"
-        ),
-        "{err}"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn system_managed_default_requires_allowed_permission_profiles() -> anyhow::Result<()> {
-    let fixture = ConfigFixture::new()?;
-    fixture.write_requirements(
-        r#"
-default_permissions = ":read-only"
-"#,
-    )?;
-
-    let err = fixture
-        .load()
-        .await
-        .expect_err("managed default without allowed_permission_profiles should fail");
-
-    assert!(
-        err.to_string()
-            .contains("default_permissions requires allowed_permission_profiles"),
-        "{err}"
-    );
-    Ok(())
-}
-
-#[test_case::test_case("default_permissions = ':danger-full-access'"; "danger_full_access")]
-#[test_case::test_case("default_permissions = ':workspace'"; "workspace")]
-#[tokio::test]
-async fn system_allowed_permission_profiles_fall_back_from_disallowed_default(
-    user_config: &str,
-) -> anyhow::Result<()> {
-    let fixture = ConfigFixture::new()?;
-    fixture.write_user_config(user_config)?;
-    fixture.write_requirements(
-        r#"
-default_permissions = "managed-standard"
-
-[allowed_permission_profiles]
-managed-standard = true
-
-[permissions.managed-standard.filesystem]
-":workspace_roots" = "read"
-"#,
-    )?;
-
-    let config = fixture.load().await?;
-
-    assert_eq!(
-        config
-            .permissions
-            .active_permission_profile()
-            .map(|profile| profile.id),
-        Some("managed-standard".to_string())
-    );
-    assert!(
-        config.startup_warnings.iter().any(|warning| warning
-            .contains("Configured value for `permission_profile` is disallowed by requirements")),
-        "{:?}",
-        config.startup_warnings
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn permission_profile_catalog_marks_profiles_disallowed_by_requirements() -> anyhow::Result<()>
-{
-    let fixture = ConfigFixture::new()?;
-    fixture.write_requirements(
-        r#"
-allowed_sandbox_modes = ["read-only", "workspace-write"]
-default_permissions = "managed-standard"
-
-[allowed_permission_profiles]
-managed-standard = true
-
-[permissions.managed-standard]
-extends = ":workspace"
-
-[permissions.managed-disabled]
-extends = ":workspace"
-"#,
-    )?;
-
-    let config = fixture.load().await?;
-
-    assert_eq!(
-        permission_profile_catalog(
-            &config.config_layer_stack,
-            &ConfigPathContext::new(
-                PathConvention::native(),
-                Some(PathUri::from_abs_path(&config.cwd)),
-                /*user_home_dir*/ None,
-            ),
-        )?,
-        vec![
-            PermissionProfileCatalogEntry {
-                id: ":read-only".to_string(),
-                description: None,
-                allowed: false,
-            },
-            PermissionProfileCatalogEntry {
-                id: ":workspace".to_string(),
-                description: None,
-                allowed: false,
-            },
-            PermissionProfileCatalogEntry {
-                id: ":danger-full-access".to_string(),
-                description: None,
-                allowed: false,
-            },
-            PermissionProfileCatalogEntry {
-                id: "managed-disabled".to_string(),
-                description: None,
-                allowed: false,
-            },
-            PermissionProfileCatalogEntry {
-                id: "managed-standard".to_string(),
-                description: None,
-                allowed: true,
-            },
-        ]
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn system_requirements_preserve_allowed_configured_permission_default() -> anyhow::Result<()>
-{
-    let fixture = ConfigFixture::new()?;
-    fixture.write_user_config("default_permissions = 'managed-build'")?;
-    fixture.write_requirements(
-        r#"
-default_permissions = "managed-standard"
-
-[allowed_permission_profiles]
-managed-build = true
-managed-standard = true
-
-[permissions.managed-standard]
-extends = ":read-only"
-
-[permissions.managed-build]
-extends = ":workspace"
-"#,
-    )?;
-
-    let config = fixture.load().await?;
-
-    assert_eq!(
-        config
-            .permissions
-            .active_permission_profile()
-            .map(|profile| profile.id),
-        Some("managed-build".to_string())
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn system_requirements_warn_for_disallowed_explicit_permission_override() -> anyhow::Result<()>
-{
-    let fixture = ConfigFixture::new()?;
-    fixture.write_requirements(
-        r#"
-default_permissions = "managed-standard"
-
-[allowed_permission_profiles]
-managed-standard = true
-
-[permissions.managed-standard]
-extends = ":workspace"
-"#,
-    )?;
-
-    let config = fixture
-        .builder()
-        .harness_overrides(ConfigOverrides {
-            default_permissions: Some("managed-build".to_string()),
-            ..ConfigOverrides::default()
-        })
-        .build()
-        .await?;
-
-    assert_eq!(
-        config
-            .permissions
-            .active_permission_profile()
-            .map(|profile| profile.id),
-        Some("managed-standard".to_string())
-    );
-    assert!(
-        config.startup_warnings.iter().any(|warning| warning
-            .contains("Configured value for `permission_profile` is disallowed by requirements")),
-        "{:?}",
-        config.startup_warnings
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn load_config_layers_can_ignore_managed_requirements() -> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    let cwd = AbsolutePathBuf::from_absolute_path(tmp.path())?;
-
-    let managed_config_path = tmp.path().join("managed_config.toml");
-    tokio::fs::write(
-        &managed_config_path,
-        r#"approval_policy = "never"
-"#,
-    )
-    .await?;
-    let system_requirements_path = tmp.path().join("requirements.toml");
-    tokio::fs::write(
-        &system_requirements_path,
-        r#"allowed_sandbox_modes = ["read-only"]
-"#,
-    )
-    .await?;
-
-    let mut overrides = LoaderOverrides::with_managed_config_path_for_tests(managed_config_path);
-    overrides.system_requirements_path = Some(system_requirements_path);
-    overrides.ignore_managed_requirements = true;
-
-    let cloud_config_bundle = CloudConfigBundleFixture::loader_with_enterprise_requirement(
-        r#"allowed_approval_policies = ["never"]"#,
-    );
-
-    let mut config = ConfigBuilder::default()
-        .codex_home(codex_home)
-        .fallback_cwd(Some(cwd.to_path_buf()))
-        .loader_overrides(overrides)
-        .cloud_config_bundle(cloud_config_bundle)
-        .build()
-        .await?;
-
-    assert!(
-        config
-            .permissions
-            .approval_policy
-            .can_set(&AskForApproval::OnRequest)
-            .is_ok(),
-        "ignoring managed requirements should leave on-request approval allowed"
-    );
-    config
-        .permissions
-        .approval_policy
-        .set(AskForApproval::OnRequest)
-        .expect("ignoring managed requirements should allow setting on-request approval");
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn load_config_rejects_nul_in_required_deny_read_glob() -> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let err = ConfigBuilder::default()
-        .codex_home(tmp.path().to_path_buf())
-        .fallback_cwd(Some(tmp.path().to_path_buf()))
-        .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"
-[permissions.filesystem]
-deny_read = ["secrets/**\u0000"]
-"#,
-            ),
-        )
-        .build()
-        .await
-        .expect_err("an unsupported required denial must fail configuration loading");
-
-    assert!(
-        err.to_string().contains("unsupported configuration path"),
-        "{err}"
-    );
-    Ok(())
-}
-
-#[tokio::test]
 async fn project_paths_resolve_relative_to_dot_codex_and_override_in_order() -> anyhow::Result<()> {
     let tmp = tempdir()?;
     let project_root = tmp.path().join("project");
@@ -1674,185 +635,297 @@ async fn inline_instructions_set_base_instructions() -> std::io::Result<()> {
     Ok(())
 }
 
-mod requirements_exec_policy_tests {
-    use crate::exec_policy::load_exec_policy;
-    use codex_config::ConfigLayerEntry;
-    use codex_config::ConfigLayerSource;
-    use codex_config::ConfigLayerStack;
-    use codex_config::ConfigRequirements;
-    use codex_config::ConfigRequirementsToml;
-    use codex_config::ConfigRequirementsWithSources;
-    use codex_config::RequirementSource;
-    use codex_execpolicy::Decision;
-    use codex_execpolicy::Evaluation;
-    use codex_execpolicy::RuleMatch;
-    use codex_utils_absolute_path::AbsolutePathBuf;
-    use pretty_assertions::assert_eq;
-    use std::path::Path;
-    use tempfile::tempdir;
-    use toml::Value as TomlValue;
-    use toml::from_str;
+#[tokio::test]
+async fn load_config_normalizes_relative_cwd_override() -> std::io::Result<()> {
+    let expected_cwd = AbsolutePathBuf::relative_to_current_dir("nested")?;
+    let codex_home = tempdir()?;
+    let config = Config::load_from_base_config_with_overrides(
+        ConfigToml::default(),
+        ConfigOverrides {
+            cwd: Some(PathBuf::from("nested")),
+            ..Default::default()
+        },
+        codex_home.abs(),
+    )
+    .await?;
 
-    fn panic_if_called(_: &[String]) -> Decision {
-        panic!("rule should match so heuristic should not be called");
-    }
-
-    fn config_stack_for_dot_codex_folder_with_requirements(
-        dot_codex_folder: &Path,
-        requirements: ConfigRequirements,
-    ) -> ConfigLayerStack {
-        let dot_codex_folder = AbsolutePathBuf::from_absolute_path(dot_codex_folder)
-            .expect("absolute dot_codex_folder");
-        let layer = ConfigLayerEntry::new(
-            ConfigLayerSource::Project { dot_codex_folder },
-            TomlValue::Table(Default::default()),
-        );
-        ConfigLayerStack::new(vec![layer], requirements, ConfigRequirementsToml::default())
-            .expect("ConfigLayerStack")
-    }
-
-    fn requirements_from_toml(toml_str: &str) -> ConfigRequirements {
-        let config: ConfigRequirementsToml = from_str(toml_str).expect("parse requirements toml");
-        let mut with_sources = ConfigRequirementsWithSources::default();
-        with_sources.merge_unset_fields(RequirementSource::Unknown, config);
-        ConfigRequirements::try_from(with_sources).expect("requirements")
-    }
-
-    #[tokio::test]
-    async fn loads_requirements_exec_policy_without_rules_files() -> anyhow::Result<()> {
-        let temp_dir = tempdir()?;
-        let requirements = requirements_from_toml(
-            r#"
-                [rules]
-                prefix_rules = [
-                    { pattern = [{ token = "rm" }], decision = "forbidden" },
-                ]
-            "#,
-        );
-        let config_stack =
-            config_stack_for_dot_codex_folder_with_requirements(temp_dir.path(), requirements);
-
-        let policy = load_exec_policy(&config_stack).await?;
-
-        assert_eq!(
-            policy.check_multiple([vec!["rm".to_string()]].iter(), &panic_if_called),
-            Evaluation {
-                decision: Decision::Forbidden,
-                matched_rules: vec![RuleMatch::PrefixRuleMatch {
-                    matched_prefix: vec!["rm".to_string()],
-                    decision: Decision::Forbidden,
-                    resolved_program: None,
-                    justification: None,
-                }],
-            }
-        );
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn merges_requirements_exec_policy_with_file_rules() -> anyhow::Result<()> {
-        let temp_dir = tempdir()?;
-        let policy_dir = temp_dir.path().join("rules");
-        std::fs::create_dir_all(&policy_dir)?;
-        std::fs::write(
-            policy_dir.join("deny.rules"),
-            r#"prefix_rule(pattern=["rm"], decision="forbidden")"#,
-        )?;
-
-        let requirements = requirements_from_toml(
-            r#"
-                [rules]
-                prefix_rules = [
-                    { pattern = [{ token = "git" }, { token = "push" }], decision = "prompt" },
-                ]
-            "#,
-        );
-        let config_stack =
-            config_stack_for_dot_codex_folder_with_requirements(temp_dir.path(), requirements);
-
-        let policy = load_exec_policy(&config_stack).await?;
-
-        assert_eq!(
-            policy.check_multiple([vec!["rm".to_string()]].iter(), &panic_if_called),
-            Evaluation {
-                decision: Decision::Forbidden,
-                matched_rules: vec![RuleMatch::PrefixRuleMatch {
-                    matched_prefix: vec!["rm".to_string()],
-                    decision: Decision::Forbidden,
-                    resolved_program: None,
-                    justification: None,
-                }],
-            }
-        );
-        assert_eq!(
-            policy.check_multiple(
-                [vec!["git".to_string(), "push".to_string()]].iter(),
-                &panic_if_called
-            ),
-            Evaluation {
-                decision: Decision::Prompt,
-                matched_rules: vec![RuleMatch::PrefixRuleMatch {
-                    matched_prefix: vec!["git".to_string(), "push".to_string()],
-                    decision: Decision::Prompt,
-                    resolved_program: None,
-                    justification: None,
-                }],
-            }
-        );
-
-        Ok(())
-    }
+    assert_eq!(config.cwd, expected_cwd);
+    Ok(())
 }
 
 #[tokio::test]
-async fn async_compaction_config() {
-    use std::io::ErrorKind::InvalidInput;
+async fn project_profiles_are_ignored() -> std::io::Result<()> {
+    let codex_home = TempDir::new()?;
+    let workspace = TempDir::new()?;
+    let workspace_key = workspace.path().to_string_lossy().replace('\\', "\\\\");
+    std::fs::write(
+        codex_home.path().join(CONFIG_TOML_FILE),
+        format!(
+            r#"
+[projects."{workspace_key}"]
+trust_level = "trusted"
+"#,
+        ),
+    )?;
+    let project_config_dir = workspace.path().join(".codex");
+    std::fs::create_dir_all(&project_config_dir)?;
+    std::fs::write(
+        project_config_dir.join(CONFIG_TOML_FILE),
+        r#"
+profile = "project"
 
-    for (settings, expected) in [
-        ("[features]\nasync_compaction = true", Ok((true, 65))),
-        ("[features]\nasync_compaction = false", Ok((false, 65))),
-        ("[features.async_compaction]", Ok((false, 65))),
-        (
-            "[features.async_compaction]\nenabled = true",
-            Ok((true, 65)),
-        ),
-        (
-            "[features.async_compaction]\nmodel_async_compact_threshold_percent = 80",
-            Ok((false, 80)),
-        ),
-        (
-            "[features.async_compaction]\nenabled = false\nmodel_async_compact_threshold_percent = 80",
-            Ok((false, 80)),
-        ),
-        (
-            "[features.async_compaction]\nenabled = true\nmodel_async_compact_threshold_percent = 75",
-            Ok((true, 75)),
-        ),
-        (
-            "[features.async_compaction]\nmodel_async_compact_threshold_percent = 0",
-            Err(InvalidInput),
-        ),
-        (
-            "[features.async_compaction]\nmodel_async_compact_threshold_percent = 101",
-            Err(InvalidInput),
-        ),
-    ] {
-        let tmp = tempdir().expect("tempdir");
-        std::fs::write(tmp.path().join(CONFIG_TOML_FILE), settings).expect("write config");
-        let actual = ConfigBuilder::default()
-            .codex_home(tmp.path().to_path_buf())
-            .fallback_cwd(Some(tmp.path().to_path_buf()))
-            .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
-            .build()
-            .await
-            .map(|config| {
-                (
-                    config.features.enabled(Feature::AsyncCompaction),
-                    config.async_compaction_threshold_percent,
+[profiles.project]
+model = "gpt-project-local"
+"#,
+    )?;
+
+    let config = ConfigBuilder::without_managed_config_for_tests()
+        .codex_home(codex_home.path().to_path_buf())
+        .harness_overrides(ConfigOverrides {
+            cwd: Some(workspace.path().to_path_buf()),
+            ..Default::default()
+        })
+        .build()
+        .await?;
+
+    assert_eq!(config.model, None);
+    assert!(
+        config.startup_warnings.iter().any(|warning| {
+            warning.contains("profile")
+                && warning.contains("profiles")
+                && warning.contains(
+                    "If you want these settings to apply, manually set them in your user-level config.toml."
                 )
-            })
-            .map_err(|error| error.kind());
-        assert_eq!(actual, expected, "{settings}");
-    }
+        }),
+        "expected warning for ignored project-local profile keys: {:?}",
+        config.startup_warnings
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn managed_config_wins_over_cli_overrides() -> anyhow::Result<()> {
+    let codex_home = TempDir::new()?;
+    let managed_path = codex_home.path().join("managed_config.toml");
+
+    std::fs::write(
+        codex_home.path().join(CONFIG_TOML_FILE),
+        "model = \"base\"\n",
+    )?;
+    std::fs::write(&managed_path, "model = \"managed_config\"\n")?;
+
+    let overrides = LoaderOverrides::with_managed_config_path_for_tests(managed_path);
+
+    let cwd = codex_home.path().abs();
+    let config_layer_stack = load_config_layers_state(
+        LOCAL_FS.as_ref(),
+        codex_home.path(),
+        Some(cwd),
+        &[("model".to_string(), TomlValue::String("cli".to_string()))],
+        overrides,
+        &codex_config::NoopThreadConfigLoader,
+    )
+    .await?;
+
+    let cfg =
+        deserialize_config_toml_with_base(config_layer_stack.effective_config(), codex_home.path())
+            .map_err(|e| {
+                tracing::error!("Failed to deserialize overridden config: {e}");
+                e
+            })?;
+
+    assert_eq!(cfg.model.as_deref(), Some("managed_config"));
+    Ok(())
+}
+
+#[test]
+fn profile_v2_config_path_resolves_validated_names() -> anyhow::Result<()> {
+    let codex_home = TempDir::new()?;
+    let profile_name: ProfileV2Name = "work".parse()?;
+    assert_eq!(
+        resolve_profile_v2_config_path(codex_home.path(), &profile_name),
+        codex_home.path().join("work.config.toml").abs()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cli_override_sets_compact_prompt() -> std::io::Result<()> {
+    let codex_home = TempDir::new()?;
+    let overrides = ConfigOverrides {
+        compact_prompt: Some("Use the compact override".to_string()),
+        ..Default::default()
+    };
+
+    let config = Config::load_from_base_config_with_overrides(
+        ConfigToml::default(),
+        overrides,
+        codex_home.abs(),
+    )
+    .await?;
+
+    assert_eq!(
+        config.compact_prompt.as_deref(),
+        Some("Use the compact override")
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn loads_compact_prompt_from_file() -> std::io::Result<()> {
+    let codex_home = TempDir::new()?;
+    let workspace = codex_home.path().join("workspace");
+    std::fs::create_dir_all(&workspace)?;
+
+    let prompt_path = workspace.join("compact_prompt.txt");
+    std::fs::write(&prompt_path, "  summarize differently  ")?;
+
+    let cfg = ConfigToml {
+        experimental_compact_prompt_file: Some(prompt_path.abs()),
+        ..Default::default()
+    };
+
+    let overrides = ConfigOverrides {
+        cwd: Some(workspace),
+        ..Default::default()
+    };
+
+    let config =
+        Config::load_from_base_config_with_overrides(cfg, overrides, codex_home.abs()).await?;
+
+    assert_eq!(
+        config.compact_prompt.as_deref(),
+        Some("summarize differently")
+    );
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn active_project_preserves_cwd_alias_and_repo_root_precedence() -> anyhow::Result<()> {
+    let tmp = tempdir()?;
+    let project_root = tmp.path().join("project");
+    let alias_root = tmp.path().join("project_alias");
+    std::fs::create_dir_all(&project_root)?;
+    std::os::unix::fs::symlink(&project_root, &alias_root)?;
+
+    let mut config = ConfigToml {
+        projects: Some(HashMap::from([(
+            alias_root.to_string_lossy().to_string(),
+            ProjectConfig {
+                trust_level: Some(TrustLevel::Trusted),
+            },
+        )])),
+        ..Default::default()
+    };
+
+    assert_eq!(
+        config.get_active_project(&project_root, /*repo_root*/ None),
+        None
+    );
+
+    let trusted_root = ProjectConfig {
+        trust_level: Some(TrustLevel::Trusted),
+    };
+    config.projects.as_mut().unwrap().insert(
+        tmp.path().to_string_lossy().into_owned(),
+        trusted_root.clone(),
+    );
+    assert_eq!(
+        config.get_active_project(&project_root, Some(tmp.path())),
+        Some(trusted_root)
+    );
+
+    let empty_cwd = ProjectConfig { trust_level: None };
+    config.projects.as_mut().unwrap().insert(
+        project_root.to_string_lossy().into_owned(),
+        empty_cwd.clone(),
+    );
+    assert_eq!(
+        config.get_active_project(&project_root, Some(tmp.path())),
+        Some(empty_cwd)
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn untrusted_parent_repo_with_incomplete_child_git_keeps_unless_trusted_approval_policy()
+-> anyhow::Result<()> {
+    let codex_home = TempDir::new()?;
+    let repo = TempDir::new()?;
+    let cwd = repo.path().join("sub");
+    std::fs::create_dir_all(repo.path().join(".git"))?;
+    std::fs::write(repo.path().join(".git/HEAD"), "ref: refs/heads/main\n")?;
+    std::fs::create_dir_all(cwd.join(".git"))?;
+
+    let config = Config::load_from_base_config_with_overrides(
+        ConfigToml {
+            projects: Some(HashMap::from([(
+                repo.path().to_string_lossy().to_string(),
+                ProjectConfig {
+                    trust_level: Some(TrustLevel::Untrusted),
+                },
+            )])),
+            ..Default::default()
+        },
+        ConfigOverrides {
+            cwd: Some(cwd),
+            ..Default::default()
+        },
+        codex_home.abs(),
+    )
+    .await?;
+
+    assert_eq!(
+        config.permissions.approval_policy.value(),
+        AskForApproval::UnlessTrusted
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_untrusted_project_gets_unless_trusted_approval_policy() -> anyhow::Result<()> {
+    let codex_home = TempDir::new()?;
+    let test_project_dir = TempDir::new()?;
+    let test_path = test_project_dir.path();
+
+    let config = Config::load_from_base_config_with_overrides(
+        ConfigToml {
+            projects: Some(HashMap::from([(
+                test_path.to_string_lossy().to_string(),
+                ProjectConfig {
+                    trust_level: Some(TrustLevel::Untrusted),
+                },
+            )])),
+            ..Default::default()
+        },
+        ConfigOverrides {
+            cwd: Some(test_path.to_path_buf()),
+            ..Default::default()
+        },
+        codex_home.abs(),
+    )
+    .await?;
+
+    // Verify that untrusted projects get the internal always-prompt policy.
+    assert_eq!(
+        config.permissions.approval_policy.value(),
+        AskForApproval::UnlessTrusted,
+        "Expected UnlessTrusted approval policy for untrusted project"
+    );
+
+    assert_eq!(
+        config.permissions.permission_profile(),
+        &if cfg!(target_os = "windows") {
+            PermissionProfile::read_only()
+        } else {
+            PermissionProfile::workspace_write()
+        }
+    );
+
+    Ok(())
 }

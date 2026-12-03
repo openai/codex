@@ -5582,17 +5582,25 @@ mod config_fixture;
 mod agent_config_tests;
 
 #[cfg(test)]
-#[path = "mcp_config_tests.rs"]
-mod mcp_config_tests;
-
-#[cfg(test)]
-#[path = "config_tests.rs"]
-mod tests;
-
-#[cfg(test)]
 #[path = "config_loader_tests.rs"]
 mod config_loader_tests;
 
 #[cfg(test)]
-#[path = "runtime_auth_tests.rs"]
-mod runtime_auth_tests;
+#[path = "managed_config_tests.rs"]
+mod managed_config_tests;
+
+#[cfg(test)]
+#[path = "mcp_config_tests.rs"]
+mod mcp_config_tests;
+
+#[cfg(test)]
+#[path = "permission_profile_tests.rs"]
+mod permission_profile_tests;
+
+#[cfg(test)]
+#[path = "provider_and_auth_tests.rs"]
+mod provider_and_auth_tests;
+
+#[cfg(test)]
+#[path = "runtime_settings_tests.rs"]
+mod runtime_settings_tests;
