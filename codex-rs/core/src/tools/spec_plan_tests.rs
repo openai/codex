@@ -2613,6 +2613,33 @@ async fn code_mode_only_exposes_code_executor_and_hides_nested_tools() {
 }
 
 #[tokio::test]
+async fn code_mode_all_tools_schema_uses_model_override_before_runtime_feature() {
+    for (model_override, runtime_feature, structured) in [
+        (None, false, false),
+        (None, true, true),
+        (Some(true), false, true),
+        (Some(false), true, false),
+    ] {
+        let plan = probe(|turn| {
+            set_features(turn, &[Feature::CodeMode]);
+            set_feature(turn, Feature::CodeModeAllToolsSchema, runtime_feature);
+            update_turn_settings_for_test(turn, |settings| {
+                Arc::make_mut(&mut settings.model_info).code_mode_all_tools_schema = model_override;
+            });
+        })
+        .await;
+        let ToolSpec::Freeform(exec) = plan.visible_spec(codex_code_mode::PUBLIC_TOOL_NAME) else {
+            panic!("expected code mode exec tool");
+        };
+        assert_eq!(
+            exec.description
+                .contains("{ name, description, signature }"),
+            structured
+        );
+    }
+}
+
+#[tokio::test]
 async fn code_mode_config_updates_exec_description() {
     for (configured_yield_time_ms, expected_yield_time_ms) in
         [(None, 30_000), (Some(10_000), 10_000)]

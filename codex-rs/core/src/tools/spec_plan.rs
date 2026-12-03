@@ -1078,7 +1078,10 @@ fn register_code_mode_executors(
         && features.enabled(Feature::IncrementalTools)
         && features.enabled(Feature::IncrementalExecTools)
         && tool_mode == ToolMode::CodeModeOnly;
-    let catalog_format = if features.enabled(Feature::CodeModeAllToolsSchema) {
+    let catalog_format = if model_info
+        .code_mode_all_tools_schema
+        .unwrap_or_else(|| features.enabled(Feature::CodeModeAllToolsSchema))
+    {
         codex_code_mode::ToolCatalogFormat::Structured
     } else {
         codex_code_mode::ToolCatalogFormat::Legacy

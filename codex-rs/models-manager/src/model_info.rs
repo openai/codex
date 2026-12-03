@@ -147,6 +147,7 @@ pub fn model_info_from_slug(slug: &str) -> ModelInfo {
         multi_agent_version: None,
         multi_agent_reasoning_effort: None,
         multi_agent_tools_in_code_mode: None,
+        code_mode_all_tools_schema: None,
     }
 }
 

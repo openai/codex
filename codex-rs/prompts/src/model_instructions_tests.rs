@@ -56,6 +56,7 @@ fn test_model(model_messages: Option<ModelMessages>) -> ModelInfo {
         multi_agent_version: None,
         multi_agent_reasoning_effort: None,
         multi_agent_tools_in_code_mode: None,
+        code_mode_all_tools_schema: None,
     }
 }
 

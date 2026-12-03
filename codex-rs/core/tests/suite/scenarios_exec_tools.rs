@@ -463,12 +463,9 @@ async fn exec_resume_tracks_all_tools_catalog_format() -> Result<()> {
                         .enable(feature)
                         .expect("enable catalog updates");
                 }
-                config
-                    .features
-                    .set_enabled(Feature::CodeModeAllToolsSchema, structured)
-                    .expect("set ALL_TOOLS format");
             })
-            .with_model_info_override("catalog-initial", |model| {
+            .with_model_info_override("catalog-initial", move |model| {
+                model.code_mode_all_tools_schema = Some(structured);
                 model.use_responses_lite = true;
                 model.tool_mode = Some(ToolMode::CodeModeOnly);
                 model.model_messages = None;

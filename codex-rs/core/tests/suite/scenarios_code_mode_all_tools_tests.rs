@@ -7,10 +7,16 @@ use super::*;
 use anyhow::Context;
 use pretty_assertions::assert_eq;
 
-#[test_case::test_case(true; "structured")]
-#[test_case::test_case(false; "legacy")]
+#[test_case::test_case(None, true, true; "runtime_structured")]
+#[test_case::test_case(None, false, false; "runtime_legacy")]
+#[test_case::test_case(Some(true), false, true; "model_enables")]
+#[test_case::test_case(Some(false), true, false; "model_disables")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn code_mode_all_tools_schema(structured: bool) -> Result<()> {
+async fn code_mode_all_tools_schema(
+    model_override: Option<bool>,
+    runtime_feature: bool,
+    structured: bool,
+) -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server binary");
     let server = start_mock_server().await;
@@ -20,7 +26,7 @@ async fn code_mode_all_tools_schema(structured: bool) -> Result<()> {
         .with_model("gpt-5.5")
         .with_config(move |config| {
             configure_scenario_catalog(config);
-            if structured {
+            if runtime_feature {
                 config
                     .features
                     .enable(Feature::CodeModeAllToolsSchema)
@@ -46,7 +52,8 @@ async fn code_mode_all_tools_schema(structured: bool) -> Result<()> {
                 )]))
                 .expect("set MCP servers");
         })
-        .with_model_info_override("gpt-5.5", |model| {
+        .with_model_info_override("gpt-5.5", move |model| {
+            model.code_mode_all_tools_schema = model_override;
             model.tool_mode = Some(ToolMode::CodeModeOnly);
             model.model_messages.as_mut().expect("model messages").tools = Some(
                 serde_json::from_value(json!({

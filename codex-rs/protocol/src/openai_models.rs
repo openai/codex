@@ -525,6 +525,9 @@ pub struct ModelInfo {
     /// When absent, preserve the runtime's `multi_agent_v2.non_code_mode_only` setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multi_agent_tools_in_code_mode: Option<bool>,
+    /// Select structured ALL_TOOLS entries; when absent, preserve the runtime feature setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_mode_all_tools_schema: Option<bool>,
 }
 
 /// Where model metadata was obtained during local catalog resolution.
@@ -1265,6 +1268,7 @@ mod tests {
             multi_agent_version: None,
             multi_agent_reasoning_effort: None,
             multi_agent_tools_in_code_mode: None,
+            code_mode_all_tools_schema: None,
         }
     }
     #[test]
@@ -2004,6 +2008,20 @@ mod tests {
             json["multi_agent_tools_in_code_mode"] = serde_json::to_value(value).unwrap();
             let mut expected = base.clone();
             expected.multi_agent_tools_in_code_mode = value;
+            assert_eq!(serde_json::from_value::<ModelInfo>(json).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn model_info_preserves_code_mode_all_tools_schema_presence() {
+        let base = test_model(/*spec*/ None);
+        let base_json = serde_json::to_value(&base).expect("serialize model");
+        assert!(base_json.get("code_mode_all_tools_schema").is_none());
+        for value in [None, Some(false), Some(true)] {
+            let mut json = base_json.clone();
+            json["code_mode_all_tools_schema"] = serde_json::to_value(value).unwrap();
+            let mut expected = base.clone();
+            expected.code_mode_all_tools_schema = value;
             assert_eq!(serde_json::from_value::<ModelInfo>(json).unwrap(), expected);
         }
     }
