@@ -6,8 +6,9 @@
 use super::CHANNEL_CAPACITY;
 use super::ConnectionOrigin;
 use super::TransportEvent;
-use super::forward_incoming_message;
+use super::enqueue_incoming_message;
 use super::next_connection_id;
+use super::parse_incoming_message;
 use super::serialize_outgoing_message;
 use crate::outgoing_message::OutgoingMessage;
 use crate::outgoing_message::OutgoingResponse;
@@ -17,6 +18,7 @@ use codex_app_server_protocol::FsReadFileBytes;
 use codex_app_server_protocol::InitializeParams;
 use codex_app_server_protocol::JSONRPCMessage;
 use codex_app_server_protocol::JSONRPCRequest;
+use serde::Deserialize;
 use std::io::BufRead;
 use std::io::BufWriter;
 use std::io::ErrorKind;
@@ -155,16 +157,20 @@ pub async fn start_stdio_connection(
                     break;
                 }
             };
-            if let Some(client_name) = stdio_initialize_client_name(&line)
+            let Some(message) = parse_incoming_message(&line) else {
+                continue;
+            };
+            if initialize_client_name_tx.is_some()
+                && let Some(client_name) = stdio_initialize_client_name(&message)
                 && let Some(initialize_client_name_tx) = initialize_client_name_tx.take()
             {
                 let _ = initialize_client_name_tx.send(client_name);
             }
-            if !forward_incoming_message(
+            if !enqueue_incoming_message(
                 &transport_event_tx_for_reader,
                 &writer_tx_for_reader,
                 connection_id,
-                &line,
+                message,
             )
             .await
             {
@@ -230,15 +236,14 @@ fn start_shutdown_watchdog() {
     });
 }
 
-fn stdio_initialize_client_name(line: &str) -> Option<String> {
-    let message = serde_json::from_str::<JSONRPCMessage>(line).ok()?;
+fn stdio_initialize_client_name(message: &JSONRPCMessage) -> Option<String> {
     let JSONRPCMessage::Request(JSONRPCRequest { method, params, .. }) = message else {
         return None;
     };
     if method != "initialize" {
         return None;
     }
-    let params = serde_json::from_value::<InitializeParams>(params?).ok()?;
+    let params = InitializeParams::deserialize(params.as_ref()?).ok()?;
     Some(params.client_info.name)
 }
 

@@ -1,8 +1,9 @@
 use super::CHANNEL_CAPACITY;
 use super::ConnectionOrigin;
 use super::TransportEvent;
-use super::forward_incoming_message;
+use super::enqueue_incoming_message;
 use super::next_connection_id;
+use super::parse_incoming_message;
 use super::serialize_outgoing_message;
 use crate::outgoing_message::ConnectionId;
 use crate::outgoing_message::QueuedOutgoingMessage;
@@ -464,11 +465,14 @@ async fn run_websocket_inbound_loop<M, StreamError>(
             Some(IncomingWebSocketMessage::Close) => break,
             None => continue,
         };
-        if !forward_incoming_message(
+        let Some(message) = parse_incoming_message(&text) else {
+            continue;
+        };
+        if !enqueue_incoming_message(
             &transport_event_tx,
             &writer_tx_for_reader,
             connection_id,
-            &text,
+            message,
         )
         .await
         {
