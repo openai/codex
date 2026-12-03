@@ -159,6 +159,7 @@ impl PreparedTurnInputSettings {
         kind: TurnStartKind,
     ) -> CodexResult<Option<Arc<TurnContext>>> {
         let TurnStartOptions {
+            client_turn_id,
             inferred_workspace_kind,
             turn_trigger,
             final_output_json_schema,
@@ -187,6 +188,7 @@ impl PreparedTurnInputSettings {
         updates.service_tier_for_turn = service_tier;
 
         let options = NewTurnContextOptions {
+            client_turn_id,
             direct_only_tool_namespaces,
             final_output_json_schema,
             prompt_cache_ttl,
@@ -368,7 +370,9 @@ pub(super) async fn admit(
             let mut request = request;
             match &request.request.input {
                 SubmittedTurnInput::ResponseItem(_)
-                | SubmittedTurnInput::AnnotatedResponseItem(_) => {}
+                | SubmittedTurnInput::AnnotatedResponseItem(_) => {
+                    request.request.start.client_turn_id = None;
+                }
                 SubmittedTurnInput::UserInput { content, .. } if content.is_empty() => {
                     request.request.start = session.agent_message_wake_options().await;
                 }

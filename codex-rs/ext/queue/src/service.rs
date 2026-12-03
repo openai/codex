@@ -43,6 +43,7 @@ pub struct EnqueueRequest {
     thread_id: ThreadId,
     input: TurnInput,
     responsesapi_client_metadata: Option<HashMap<String, String>>,
+    client_turn_id: Option<String>,
 }
 
 impl EnqueueRequest {
@@ -51,6 +52,7 @@ impl EnqueueRequest {
             thread_id,
             input,
             responsesapi_client_metadata: None,
+            client_turn_id: None,
         }
     }
 
@@ -62,6 +64,12 @@ impl EnqueueRequest {
         self.responsesapi_client_metadata = responsesapi_client_metadata;
         self
     }
+
+    /// Persists the caller's ID for the turn this message starts.
+    pub fn with_client_turn_id(mut self, client_turn_id: impl Into<String>) -> Self {
+        self.client_turn_id = Some(client_turn_id.into());
+        self
+    }
 }
 
 /// One user message waiting to start on its thread.
@@ -70,6 +78,8 @@ pub struct QueuedItem {
     pub id: String,
     pub input: TurnInput,
     pub responsesapi_client_metadata: Option<HashMap<String, String>>,
+    /// Opaque client ID for the turn this item starts.
+    pub client_turn_id: Option<String>,
 }
 
 #[derive(Debug, Error)]
@@ -298,9 +308,14 @@ impl QueuedItemService {
             thread_id,
             input,
             responsesapi_client_metadata,
+            client_turn_id,
         } = request;
         let input = prepare_queued_user_input(input).await?;
-        let payload = queued_input_payload(&input, responsesapi_client_metadata.as_ref())?;
+        let payload = queued_input_payload(
+            &input,
+            responsesapi_client_metadata.as_ref(),
+            client_turn_id.as_deref(),
+        )?;
         let item = {
             let _dispatch_guard = self.dispatch_guard(thread_id).await;
             let item = QueuedItem::try_from(self.queue.enqueue(thread_id, payload).await?)?;
@@ -375,28 +390,36 @@ impl QueuedItemService {
         thread_id: ThreadId,
         queued_item_id: String,
         mut input: TurnInput,
-        mut responsesapi_client_metadata: Option<HashMap<String, String>>,
+        responsesapi_client_metadata: Option<HashMap<String, String>>,
     ) -> Result<Option<QueuedItem>, QueueServiceError> {
-        responsesapi_client_metadata =
-            responsesapi_client_metadata.filter(|metadata| !metadata.is_empty());
         let _dispatch_guard = self.dispatch_guard(thread_id).await;
         let previous = self
             .list(thread_id)
             .await?
             .into_iter()
             .find(|item| item.id == queued_item_id);
+        let (previous_client_id, previous_metadata, client_turn_id) = previous
+            .map(|item| {
+                let client_id = if let TurnInput::UserInput { client_id, .. } = item.input {
+                    client_id
+                } else {
+                    None
+                };
+                (
+                    client_id,
+                    item.responsesapi_client_metadata,
+                    item.client_turn_id,
+                )
+            })
+            .unwrap_or_default();
         if let TurnInput::UserInput { client_id, .. } = &mut input {
-            *client_id = previous.as_ref().and_then(|item| match &item.input {
-                TurnInput::UserInput { client_id, .. } => client_id.clone(),
-                _ => None,
-            });
+            *client_id = previous_client_id;
         }
-        if responsesapi_client_metadata.is_none() {
-            responsesapi_client_metadata =
-                previous.and_then(|item| item.responsesapi_client_metadata);
-        }
+        let metadata = responsesapi_client_metadata
+            .filter(|metadata| !metadata.is_empty())
+            .or(previous_metadata);
         let input = prepare_queued_user_input(input).await?;
-        let payload = queued_input_payload(&input, responsesapi_client_metadata.as_ref())?;
+        let payload = queued_input_payload(&input, metadata.as_ref(), client_turn_id.as_deref())?;
         let item = self
             .queue
             .update(thread_id, queued_item_id, payload)
@@ -471,6 +494,7 @@ impl QueuedItemService {
                     .with_responses_metadata(item.responsesapi_client_metadata)
                     .with_trace(trace)
                     .on_start(TurnStartOptions {
+                        client_turn_id: item.client_turn_id,
                         turn_trigger: Some("queue".to_string()),
                         ..Default::default()
                     }),
@@ -521,6 +545,7 @@ impl QueuedItemService {
                     TurnInputRequest::new(item.input)
                         .with_responses_metadata(item.responsesapi_client_metadata)
                         .on_start(TurnStartOptions {
+                            client_turn_id: item.client_turn_id,
                             turn_trigger: Some("queue".to_string()),
                             ..Default::default()
                         }),
@@ -653,13 +678,19 @@ where
 fn queued_input_payload(
     input: &TurnInput,
     metadata: Option<&HashMap<String, String>>,
+    client_turn_id: Option<&str>,
 ) -> Result<String, QueueServiceError> {
-    let Some(metadata) = metadata else {
+    if metadata.is_none() && client_turn_id.is_none() {
         return Ok(serde_json::to_string(input)?);
-    };
+    }
     let mut payload = serde_json::to_value(input)?;
     // Keep TurnInput's wire shape so older readers can still execute the input.
-    payload["UserInput"]["responsesapi_client_metadata"] = serde_json::to_value(metadata)?;
+    if let Some(metadata) = metadata {
+        payload["UserInput"]["responsesapi_client_metadata"] = serde_json::to_value(metadata)?;
+    }
+    if let Some(client_turn_id) = client_turn_id {
+        payload["UserInput"]["client_turn_id"] = client_turn_id.into();
+    }
     Ok(serde_json::to_string(&payload)?)
 }
 
@@ -668,16 +699,22 @@ impl TryFrom<QueuedUserSubmissionRecord> for QueuedItem {
 
     fn try_from(record: QueuedUserSubmissionRecord) -> Result<Self, Self::Error> {
         let mut payload: serde_json::Value = serde_json::from_str(&record.payload)?;
-        let responsesapi_client_metadata = payload
+        let (metadata, client_turn_id) = if let Some(input) = payload
             .get_mut("UserInput")
             .and_then(serde_json::Value::as_object_mut)
-            .and_then(|input| input.remove("responsesapi_client_metadata"))
-            .map(serde_json::from_value)
-            .transpose()?;
+        {
+            (
+                input.remove("responsesapi_client_metadata"),
+                input.remove("client_turn_id"),
+            )
+        } else {
+            (None, None)
+        };
         Ok(QueuedItem {
             id: record.id,
             input: serde_json::from_value(payload)?,
-            responsesapi_client_metadata,
+            responsesapi_client_metadata: metadata.map(serde_json::from_value).transpose()?,
+            client_turn_id: client_turn_id.map(serde_json::from_value).transpose()?,
         })
     }
 }

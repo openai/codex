@@ -742,7 +742,7 @@ impl CodexThread {
     /// Starts a new internal continuation turn when idle, including in Plan mode.
     /// Rejects if a newer task has started, even if it has already finished.
     /// Supply an internal response item, or empty input to wake on a result already
-    /// saved in history. An empty wake inherits the preceding turn's attribution
+    /// saved in history. An empty wake inherits the preceding turn's lineage
     /// and adds no message or user authorization.
     pub async fn continue_turn_if_idle(
         &self,

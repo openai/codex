@@ -315,7 +315,10 @@ impl SessionState {
             .turn_attribution
             .as_ref()
             .filter(|attribution| attribution.turn_id == turn_id)
-            .map(TurnAttribution::start_options)
+            .map(|attribution| TurnStartOptions {
+                client_turn_id: attribution.client_turn_id.clone(),
+                ..attribution.start_options()
+            })
             .unwrap_or_default();
         if let Some(context) = self
             .reference_context_item()

@@ -2723,6 +2723,7 @@ async fn spawn_agent_fork_sanitizes_inherited_compaction_metadata() {
         last_started_turn_id: Some("parent-turn".to_string()),
         turn_attribution: Some(codex_history::TurnAttribution {
             turn_id: "parent-turn".to_string(),
+            client_turn_id: None,
             turn_trigger: Some("automation".to_string()),
             parent_turn_id: Some("initiating-turn".to_string()),
             initiating_agent_path: Some(codex_protocol::AgentPath::root()),

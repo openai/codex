@@ -6138,6 +6138,7 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
         last_started_turn_id: Some(turn_context.sub_id.clone()),
         turn_attribution: Some(codex_history::TurnAttribution {
             turn_id: turn_context.sub_id.clone(),
+            client_turn_id: None,
             turn_trigger: Some("automation".to_string()),
             parent_turn_id: Some("parent-turn".to_string()),
             initiating_agent_path: Some(

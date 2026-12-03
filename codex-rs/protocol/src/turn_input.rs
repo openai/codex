@@ -141,6 +141,10 @@ pub struct ResponsesApiClientMetadataUpdate {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct TurnAttribution {
     pub turn_id: String,
+    /// Opaque client ID for this turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client_turn_id: Option<String>,
     pub turn_trigger: Option<String>,
     pub parent_turn_id: Option<String>,
     pub initiating_agent_path: Option<AgentPath>,
@@ -148,7 +152,7 @@ pub struct TurnAttribution {
 }
 
 impl TurnAttribution {
-    /// Restores provenance without changing the thread's execution settings.
+    /// Carries turn lineage into start options. Recovery restores the caller's ID separately.
     pub fn start_options(&self) -> TurnStartOptions {
         TurnStartOptions {
             turn_trigger: self.turn_trigger.clone(),
@@ -291,6 +295,8 @@ pub enum PromptCacheTtl {
 /// child input, Core also compares root lineage to detect ambiguity.
 #[derive(Clone, Debug, Default)]
 pub struct TurnStartOptions {
+    /// Opaque client ID for a new turn or recovery of that same turn.
+    pub client_turn_id: Option<String>,
     /// Fallback workspace kind for the new turn's model requests and analytics.
     pub inferred_workspace_kind: Option<String>,
     /// Source classification for this request. Recorded on new turns and captured

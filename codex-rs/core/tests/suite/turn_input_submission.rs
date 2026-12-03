@@ -961,12 +961,14 @@ async fn recovery_preserves_durable_turn_attribution(
     let initiating_agent_path =
         parent.map(|_| AgentPath::root().join("requester").expect("requester path"));
     let root = "root-turn";
+    let client_turn_id = "caller-turn";
     let request = if trigger == Some("automation") {
         TurnInputRequest::user_input(Vec::new())
     } else {
         user_message_request("recover this work")
     };
     let request = request.on_start(TurnStartOptions {
+        client_turn_id: Some(client_turn_id.to_owned()),
         turn_trigger: trigger.map(str::to_owned),
         parent_turn_id: parent.map(str::to_owned),
         root_turn_id: Some(root.to_owned()),
@@ -1076,6 +1078,8 @@ async fn recovery_preserves_durable_turn_attribution(
             attribution,
             Some(TurnAttribution {
                 turn_id: turn_id.clone(),
+                client_turn_id: (!matches!(pause, RecoveryPause::LegacyRollout))
+                    .then(|| client_turn_id.to_owned()),
                 turn_trigger: trigger.map(str::to_owned),
                 parent_turn_id: parent.map(str::to_owned),
                 root_turn_id: Some(root.to_owned()),
@@ -1093,6 +1097,7 @@ async fn recovery_preserves_durable_turn_attribution(
                 .header("x-codex-turn-metadata")
                 .expect("turn metadata"),
         )?;
+        assert_eq!(metadata.get("client_turn_id"), None);
         assert_eq!(
             (
                 metadata["turn_id"].as_str(),
@@ -1136,6 +1141,14 @@ async fn recovery_preserves_durable_turn_attribution(
     else {
         panic!("expected a new turn");
     };
+    let next_attribution = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::TurnStarted(event) if event.turn_id == next_turn_id => {
+            event.turn_attribution.clone()
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(next_attribution.client_turn_id, None);
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
     })
@@ -1213,6 +1226,7 @@ async fn continue_turn_if_idle_starts_new_turn_with_internal_input() {
                     ),
                 )]))
                 .on_start(TurnStartOptions {
+                    client_turn_id: Some("caller-turn".to_string()),
                     final_output_json_schema: Some(schema.clone()),
                     service_tier: Some("priority".to_string()),
                     root_turn_id: Some("originating-turn".to_string()),
@@ -1225,13 +1239,28 @@ async fn continue_turn_if_idle_starts_new_turn_with_internal_input() {
     let TurnInputSubmission::Started { turn_id, .. } = submission else {
         panic!("continuation did not start")
     };
+    let mut saw_start = false;
     wait_for_event(&test.codex, |event| {
+        if let EventMsg::TurnStarted(event) = event
+            && event.turn_id == turn_id
+        {
+            saw_start = true;
+            assert_eq!(
+                event
+                    .turn_attribution
+                    .as_ref()
+                    .expect("regular turn attribution")
+                    .client_turn_id,
+                None,
+            );
+        }
         assert!(!matches!(event, EventMsg::UserMessage(_)));
         assert!(!matches!(event, EventMsg::ItemCompleted(event)
             if matches!(event.item, codex_protocol::items::TurnItem::UserMessage(_))));
         matches!(event, EventMsg::TurnComplete(_))
     })
     .await;
+    assert!(saw_start);
     ThreadIdle::wait(&test.codex).await;
     let request = mock.single_request();
     assert!(request.has_content_kinds(&["daemon_recovery.internal_context"]));
@@ -1364,7 +1393,10 @@ async fn turn_input_submission_reports_started_and_steered_for_concurrent_submis
             "test".into(),
             Value::from(format!("extension-test-marker:{text}")),
         );
-        request
+        request.on_start(TurnStartOptions {
+            client_turn_id: Some(format!("caller-turn:{text}")),
+            ..Default::default()
+        })
     };
     let first_submission = tokio::spawn({
         let codex = Arc::clone(&codex);
@@ -1430,6 +1462,17 @@ async fn turn_input_submission_reports_started_and_steered_for_concurrent_submis
         };
     assert_eq!(started_turn_id, steered_turn_id);
 
+    let attribution = wait_for_event_match(codex.as_ref(), |event| match event {
+        EventMsg::TurnStarted(event) if &event.turn_id == started_turn_id => {
+            event.turn_attribution.clone()
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        attribution.client_turn_id,
+        Some(format!("caller-turn:{started_message}")),
+    );
     wait_for_event(codex.as_ref(), |event| {
         matches!(event, EventMsg::TurnComplete(_))
     })

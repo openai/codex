@@ -327,9 +327,12 @@ async fn queued_input_and_unique_event_ids_round_trip() -> anyhow::Result<()> {
 
     let first = service
         .enqueue_item(
-            EnqueueRequest::new(thread_id, input.clone()).with_responses_metadata(Some(
-                HashMap::from([("client_type".to_string(), "ios_app".to_string())]),
-            )),
+            EnqueueRequest::new(thread_id, input.clone())
+                .with_responses_metadata(Some(HashMap::from([(
+                    "client_type".to_string(),
+                    "ios_app".to_string(),
+                )])))
+                .with_client_turn_id("structured-turn"),
         )
         .await?;
     // Old workers still read TurnInput directly from the stored payload.
@@ -359,6 +362,8 @@ async fn queued_input_and_unique_event_ids_round_trip() -> anyhow::Result<()> {
         service.list(thread_id).await?
     );
     assert_eq!(input, first.input);
+    assert_eq!(Some("structured-turn"), first.client_turn_id.as_deref());
+    assert_eq!(None, second.client_turn_id);
 
     {
         let events = sink
@@ -384,12 +389,12 @@ async fn editing_reordering_and_deleting_preserve_queue_identity() -> anyhow::Re
     let thread_id = ThreadId::new();
     let first = service
         .enqueue_item(
-            EnqueueRequest::new(thread_id, structured_user_input("first")).with_responses_metadata(
-                Some(HashMap::from([(
+            EnqueueRequest::new(thread_id, structured_user_input("first"))
+                .with_responses_metadata(Some(HashMap::from([(
                     "client_type".to_string(),
                     "desktop_app".to_string(),
-                )])),
-            ),
+                )])))
+                .with_client_turn_id("first-turn"),
         )
         .await?;
     let second = service
@@ -404,6 +409,7 @@ async fn editing_reordering_and_deleting_preserve_queue_identity() -> anyhow::Re
         anyhow::bail!("edited queue item does not contain user input");
     };
     assert_eq!(Some("stable-client-message"), client_id.as_deref());
+    assert_eq!(first.client_turn_id, edited.client_turn_id);
     assert_eq!(
         first.responsesapi_client_metadata,
         edited.responsesapi_client_metadata
@@ -419,6 +425,7 @@ async fn editing_reordering_and_deleting_preserve_queue_identity() -> anyhow::Re
         .await?
         .context("queued item missing")?;
     assert_eq!(Some(mobile_metadata), edited.responsesapi_client_metadata);
+    assert_eq!(first.client_turn_id, edited.client_turn_id);
     assert!(matches!(
         service.reorder(thread_id, vec![first.id.clone()]).await,
         Err(QueueServiceError::Storage(
@@ -455,7 +462,8 @@ async fn starting_a_selected_item_preserves_the_remaining_queue() -> anyhow::Res
                 .with_responses_metadata(Some(HashMap::from([(
                     "client_type".to_string(),
                     "ios_app".to_string(),
-                )]))),
+                )])))
+                .with_client_turn_id("selected-client-turn"),
         )
         .await?;
 
@@ -467,11 +475,24 @@ async fn starting_a_selected_item_preserves_the_remaining_queue() -> anyhow::Res
         )
         .await?;
 
-    assert!(matches!(
-        submission,
-        StartIfIdleSubmission::Started { turn_id, .. } if !turn_id.is_empty()
-    ));
+    let StartIfIdleSubmission::Started { turn_id, .. } = submission else {
+        anyhow::bail!("selected queue item did not start");
+    };
+    assert!(!turn_id.is_empty());
     assert_eq!(vec![first], service.list(thread_id).await?);
+    let started = wait_for_event_match(test.codex.as_ref(), |event| match event {
+        EventMsg::TurnStarted(event) => Some(event.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(turn_id, started.turn_id);
+    assert_eq!(
+        Some("selected-client-turn"),
+        started
+            .turn_attribution
+            .as_ref()
+            .and_then(|attribution| attribution.client_turn_id.as_deref())
+    );
     wait_for_event_match(test.codex.as_ref(), |event| match event {
         EventMsg::TurnComplete(_) => Some(()),
         _ => None,
@@ -625,14 +646,28 @@ async fn registered_queue_lifecycle_starts_messages_in_fifo_order() -> anyhow::R
     );
     for prompt in ["B", "C"] {
         staging
-            .enqueue_item(EnqueueRequest::new(thread_id, user_input(prompt)))
+            .enqueue_item(
+                EnqueueRequest::new(thread_id, user_input(prompt)).with_client_turn_id(prompt),
+            )
             .await?;
     }
     let queue = install_registered_queue(&test, installed.as_ref())?;
 
     tokio::time::timeout(Duration::from_secs(10), async {
         test.submit_text_turn("A").await?;
-        for _ in 0..2 {
+        for expected_id in ["B", "C"] {
+            let started = wait_for_event_match(test.codex.as_ref(), |event| match event {
+                EventMsg::TurnStarted(event) => Some(event.clone()),
+                _ => None,
+            })
+            .await;
+            assert_eq!(
+                Some(expected_id),
+                started
+                    .turn_attribution
+                    .as_ref()
+                    .and_then(|attribution| attribution.client_turn_id.as_deref())
+            );
             wait_for_event_match(test.codex.as_ref(), |event| {
                 matches!(event, EventMsg::TurnComplete(_)).then_some(())
             })
