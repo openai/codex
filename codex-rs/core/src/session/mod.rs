@@ -2911,7 +2911,29 @@ impl Session {
                 .analytics_events_client
                 .track_guardian_session_event(self.thread_id, &event);
         }
-        Box::pin(self.send_event_raw_with_persistence(event, /*persist*/ true, metadata)).await;
+        let timing = &turn_context.turn_timing_state;
+        if let Some(matched) =
+            timing.match_published_assistant_text(&turn_context.sub_id, &legacy_source)
+        {
+            let observation = Box::pin(self.send_event_raw_with_persistence(
+                event,
+                /*persist*/ true,
+                metadata,
+                || matched.capture(timing, self.thread_id, &turn_context.sub_id),
+            ))
+            .await;
+            if let Some(observation) = observation {
+                matched.deliver(observation);
+            }
+        } else {
+            Box::pin(self.send_event_raw_with_persistence(
+                event,
+                /*persist*/ true,
+                metadata,
+                || (),
+            ))
+            .await;
+        }
         self.maybe_publish_terminal_agent_result(turn_context, &legacy_source)
             .await;
         self.maybe_mirror_event_text_to_realtime(&legacy_source)
@@ -3090,11 +3112,12 @@ impl Session {
 
     pub(crate) async fn send_event_raw(&self, event: Event) {
         // Keep event persistence out of callers' stack frames.
-        Box::pin(
-            self.send_event_raw_with_persistence(
-                event, /*persist*/ true, /*metadata*/ None,
-            ),
-        )
+        Box::pin(self.send_event_raw_with_persistence(
+            event,
+            /*persist*/ true,
+            /*metadata*/ None,
+            || (),
+        ))
         .await;
     }
 
@@ -3108,16 +3131,17 @@ impl Session {
                 true
             }
         };
-        self.send_event_raw_with_persistence(event, persist, /*metadata*/ None)
+        self.send_event_raw_with_persistence(event, persist, /*metadata*/ None, || ())
             .await;
     }
 
-    async fn send_event_raw_with_persistence(
+    async fn send_event_raw_with_persistence<T>(
         &self,
         event: Event,
         persist: bool,
         metadata: Option<RolloutEventMetadata>,
-    ) {
+        at_publication: impl FnOnce() -> T,
+    ) -> T {
         let flush_guardian_completion = persist
             && matches!(event.msg, EventMsg::TurnComplete(_))
             && self.is_private_guardian_reviewer().await;
@@ -3168,7 +3192,11 @@ impl Session {
         if flush_guardian_completion && let Err(err) = self.flush_rollout().await {
             warn!("failed to flush completed Guardian review: {err}");
         }
+        // Freeze timing after awaited preparation. Host predicates and observers
+        // run in the caller, outside both the history and timing locks.
+        let captured = at_publication();
         self.deliver_event_raw(event).await;
+        captured
     }
 
     pub(crate) async fn deliver_event_raw(&self, event: Event) {

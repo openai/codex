@@ -13,10 +13,15 @@ use codex_core::config::Constrained;
 use codex_core::context::ContextualUserFragment;
 use codex_core::context::InternalContextSource;
 use codex_core::context::InternalModelContextFragment;
+use codex_core::turn_milestones::AssistantText;
+use codex_core::turn_milestones::MilestoneSourceId;
+use codex_core::turn_milestones::MilestoneWatches;
+use codex_core::turn_milestones::TurnMilestoneWatches;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionDataInit;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
+use codex_extension_api::TurnItemContributor;
 use codex_extension_api::TurnLifecycleContributor;
 use codex_extension_api::TurnStartAdmission;
 use codex_features::Feature;
@@ -24,6 +29,7 @@ use codex_protocol::AgentPath;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Settings;
+use codex_protocol::items::AgentMessageContent;
 use codex_protocol::items::TurnItem;
 use codex_protocol::protocol::AdditionalContextEntry;
 use codex_protocol::protocol::AdditionalContextKind;
@@ -52,6 +58,7 @@ use core_test_support::test_codex::local_request;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_event_match;
+use core_test_support::wait_for_successful_turn;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -64,6 +71,349 @@ use tokio::sync::Barrier;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
+
+#[derive(Clone, Copy)]
+enum FirstText {
+    Delta,
+    Seed,
+    ItemFlush,
+    ResponseFlush,
+}
+
+#[tokio::test]
+#[test_case(FirstText::Delta; "delta after native text in previous response")]
+#[test_case(FirstText::Seed; "seed without a delta")]
+#[test_case(FirstText::ItemFlush; "buffered until item completion")]
+#[test_case(FirstText::ResponseFlush; "buffered until response completion")]
+async fn host_observes_first_matching_text_milestone_at_publication(
+    publication: FirstText,
+) -> anyhow::Result<()> {
+    const BUFFERED: &str = "<oai-mem-"; // Partial citation buffered by the parser.
+    const NATIVE_ITEM: &str = "native-message";
+    let delta = matches!(publication, FirstText::Delta);
+    let seed = match publication {
+        FirstText::Delta => "skip",
+        FirstText::Seed => "visible",
+        FirstText::ItemFlush | FirstText::ResponseFlush => BUFFERED,
+    };
+    let added = responses::ev_message_item_added("message", seed);
+    let mut initial = Vec::new();
+    // The delta and response-flush cases first learn their response ID at completion.
+    if !matches!(publication, FirstText::Delta | FirstText::ResponseFlush) {
+        initial.push(ev_response_created("response"));
+    }
+    let completed = ev_completed("response");
+    let (matching, remaining) = match publication {
+        FirstText::Delta => {
+            initial.push(added);
+            (
+                vec![responses::ev_output_text_delta("visible")],
+                vec![
+                    responses::ev_output_text_delta("visible"),
+                    responses::ev_assistant_message("message", "skipvisiblevisible"),
+                    completed,
+                ],
+            )
+        }
+        FirstText::Seed => {
+            initial.push(responses::ev_message_item_added("first", "skip"));
+            (
+                vec![responses::ev_assistant_message("first", "skip"), added],
+                vec![responses::ev_assistant_message("message", seed), completed],
+            )
+        }
+        FirstText::ItemFlush => {
+            initial.push(added);
+            // Only the flushed delta qualifies.
+            let done = responses::ev_assistant_message("message", &format!("{BUFFERED}tail"));
+            (vec![done], vec![completed])
+        }
+        FirstText::ResponseFlush => {
+            initial.push(added);
+            (vec![completed], vec![])
+        }
+    };
+    let (publish, publication_gate) = oneshot::channel();
+    let (finish, finish_gate) = oneshot::channel();
+    let mut chunks = vec![
+        StreamingSseChunk {
+            gate: None,
+            body: responses::sse(initial),
+        },
+        StreamingSseChunk {
+            gate: Some(publication_gate),
+            body: responses::sse(matching),
+        },
+    ];
+    let response_open = !remaining.is_empty();
+    if response_open {
+        chunks.push(StreamingSseChunk {
+            gate: Some(finish_gate),
+            body: responses::sse(remaining),
+        });
+    }
+    let mut streams = Vec::new();
+    if delta {
+        // This assistant item is emitted by a native tool. Its text would match
+        // the predicate, and its response ID must never be used in the next round.
+        streams.push(vec![StreamingSseChunk {
+            gate: None,
+            body: responses::sse(vec![
+                ev_response_created("previous"),
+                responses::ev_function_call(
+                    NATIVE_ITEM,
+                    "send_message_to_user_async",
+                    r#"{"message":"visible"}"#,
+                ),
+                ev_completed("previous"),
+            ]),
+        }]);
+    }
+    streams.push(chunks);
+    let (server, _) = start_streaming_sse_server(streams).await;
+    let test = test_codex()
+        .with_config(move |config| {
+            assert!(config.features.enable(Feature::CriticalPathTiming).is_ok());
+            if delta {
+                assert!(
+                    config
+                        .features
+                        .enable(Feature::SendMessageToUserAsync)
+                        .is_ok()
+                );
+            }
+        })
+        .build_with_streaming_server(&server)
+        .await?;
+    let (observations, mut receiver) = mpsc::unbounded_channel();
+    let mut extensions = ExtensionDataInit::new();
+    extensions.insert(TurnMilestoneWatches::new(
+        MilestoneWatches {
+            assistant_text: Some(AssistantText::new(|candidate| {
+                matches!(candidate.text, "visible" | BUFFERED)
+            })),
+            direct_apps_tool_start: None,
+        },
+        move |observation| {
+            let _ = observations.send(observation);
+        },
+    ));
+    let TurnInputSubmission::Started { turn_id, .. } = test
+        .codex
+        .start_or_steer_turn(WithTurnExtensionData::new(
+            user_message_request("hello"),
+            extensions,
+        ))
+        .await?
+    else {
+        anyhow::bail!("input must start a turn");
+    };
+
+    if delta {
+        wait_for_event(&test.codex, |event| {
+            matches!(event, EventMsg::ItemCompleted(event)
+                if matches!(&event.item, TurnItem::AgentMessage(message) if message.id == NATIVE_ITEM))
+        })
+        .await;
+    }
+    let seeded_item_id = if matches!(publication, FirstText::Seed) {
+        "first"
+    } else {
+        "message"
+    };
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::ItemStarted(event)
+            if matches!(&event.item, TurnItem::AgentMessage(message) if message.id == seeded_item_id))
+    })
+    .await;
+    assert!(receiver.try_recv().is_err());
+    let released_at = std::time::Instant::now();
+    publish.send(()).expect("publication gated");
+    let observation = timeout(Duration::from_secs(5), receiver.recv())
+        .await?
+        .expect("milestone at publication");
+    assert!(observation.cutoff >= released_at);
+    assert_eq!(observation.turn_id, turn_id);
+    assert_eq!(
+        observation.source,
+        MilestoneSourceId::AssistantText {
+            response_id: (!delta).then(|| "response".to_owned()),
+            item_id: "message".to_owned(),
+        }
+    );
+    assert!(observation.critical_path.durations().is_some());
+    if response_open {
+        finish.send(()).expect("response completion gated");
+    }
+    wait_for_successful_turn(&test.codex).await;
+    assert!(receiver.try_recv().is_err());
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum FinalizedText {
+    AfterEmptyStart,
+    Interrupted,
+    Contributed,
+    PlanMode,
+}
+
+#[derive(Default)]
+struct TestAssistantTextContributor {
+    completing: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+impl TurnLifecycleContributor for TestAssistantTextContributor {
+    fn on_item_completed<'a>(
+        &'a self,
+        _thread_store: &'a ExtensionData,
+        _turn_store: &'a ExtensionData,
+        item: &'a TurnItem,
+    ) -> ExtensionFuture<'a, ()> {
+        Box::pin(async move {
+            if matches!(item, TurnItem::AgentMessage(message) if message.id == "message") {
+                self.completing.notify_one();
+                self.release.notified().await;
+            }
+        })
+    }
+}
+
+impl TurnItemContributor for TestAssistantTextContributor {
+    fn contribute<'a>(
+        &'a self,
+        _thread_store: &'a ExtensionData,
+        _turn_store: &'a ExtensionData,
+        item: &'a mut TurnItem,
+    ) -> ExtensionFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if let TurnItem::AgentMessage(message) = item {
+                message.content = vec![AgentMessageContent::Text {
+                    text: "visible".to_owned(),
+                }];
+            }
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+#[test_case(FinalizedText::AfterEmptyStart; "after empty start")]
+#[test_case(FinalizedText::Interrupted; "interrupted before publication")]
+#[test_case(FinalizedText::Contributed; "contributor replaces suppressed text")]
+#[test_case(FinalizedText::PlanMode; "plan content is excluded")]
+async fn host_observes_finalized_text_milestone(publication: FinalizedText) -> anyhow::Result<()> {
+    let plan_mode = matches!(publication, FinalizedText::PlanMode);
+    let contributed = matches!(publication, FinalizedText::Contributed);
+    let mut events = vec![ev_response_created("response")];
+    if plan_mode {
+        let plan = "<proposed_plan>\nraw text\n</proposed_plan>\n";
+        events.extend([
+            responses::ev_message_item_added("plan", plan),
+            responses::ev_assistant_message("plan", plan),
+        ]);
+    }
+    let (seed, finalized) = if contributed {
+        ("raw text", "raw text")
+    } else {
+        ("", "visible")
+    };
+    events.push(responses::ev_message_item_added("message", seed));
+    if contributed {
+        events.push(responses::ev_output_text_delta("raw text"));
+    }
+    events.extend([
+        responses::ev_assistant_message("message", finalized),
+        ev_completed("response"),
+    ]);
+    let server = responses::start_mock_server().await;
+    responses::mount_sse_once(&server, responses::sse(events)).await;
+    let contributor = Arc::new(TestAssistantTextContributor::default());
+    let mut registry = ExtensionRegistryBuilder::new();
+    registry.turn_lifecycle_contributor(contributor.clone());
+    if contributed {
+        registry.turn_item_contributor(contributor.clone());
+    }
+    let test = test_codex()
+        .with_extensions(Arc::new(registry.build()))
+        .build_with_auto_env(&server)
+        .await?;
+    let mut request = user_message_request("hello");
+    if plan_mode {
+        let mut collaboration_mode = test.codex.config_snapshot().await.collaboration_mode;
+        collaboration_mode.mode = ModeKind::Plan;
+        request = request.with_thread_settings(ThreadSettingsOverrides {
+            collaboration_mode: Some(collaboration_mode),
+            ..Default::default()
+        });
+    }
+    let (texts, mut candidates) = mpsc::unbounded_channel();
+    let (observations, mut receiver) = mpsc::unbounded_channel();
+    let mut extensions = ExtensionDataInit::new();
+    extensions.insert(TurnMilestoneWatches::new(
+        MilestoneWatches {
+            assistant_text: Some(AssistantText::new(move |candidate| {
+                let _ = texts.send(candidate.text.to_owned());
+                candidate.text == "visible"
+            })),
+            direct_apps_tool_start: None,
+        },
+        move |observation| {
+            let _ = observations.send(observation);
+        },
+    ));
+    let TurnInputSubmission::Started { turn_id, .. } = test
+        .codex
+        .start_or_steer_turn(WithTurnExtensionData::new(request, extensions))
+        .await?
+    else {
+        anyhow::bail!("input must start a turn");
+    };
+
+    timeout(Duration::from_secs(5), contributor.completing.notified()).await?;
+    if !contributed {
+        assert!(receiver.try_recv().is_err(), "completion is still blocked");
+    }
+    if matches!(publication, FinalizedText::Interrupted) {
+        test.codex.submit(Op::Interrupt).await?;
+        wait_for_event(&test.codex, |event| {
+            matches!(event, EventMsg::TurnAborted(_))
+        })
+        .await;
+        assert!(receiver.try_recv().is_err());
+        return Ok(());
+    }
+    let released_at = std::time::Instant::now();
+    contributor.release.notify_one();
+    wait_for_event(&test.codex, |event| {
+        let item = match event {
+            EventMsg::ItemStarted(event) if contributed => &event.item,
+            EventMsg::ItemCompleted(event) if !contributed => &event.item,
+            _ => return false,
+        };
+        matches!(item, TurnItem::AgentMessage(message) if matches!(
+            message.content.as_slice(), [AgentMessageContent::Text { text }] if text == "visible"
+        ))
+    })
+    .await;
+    let observation = timeout(Duration::from_secs(5), receiver.recv())
+        .await?
+        .expect("published text");
+    assert_eq!(candidates.try_recv()?, "visible");
+    assert_eq!(observation.cutoff < released_at, contributed);
+    assert_eq!(observation.turn_id, turn_id);
+    assert_eq!(
+        observation.source,
+        MilestoneSourceId::AssistantText {
+            response_id: Some("response".to_owned()),
+            item_id: "message".to_owned(),
+        }
+    );
+    wait_for_successful_turn(&test.codex).await;
+    assert!(receiver.try_recv().is_err());
+    Ok(())
+}
 
 #[tokio::test]
 async fn host_prompt_cache_ttl_applies_only_to_the_started_turn() -> anyhow::Result<()> {

@@ -612,10 +612,6 @@ fn response_item_records_turn_ttft(item: &ResponseItem) -> bool {
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "Publication wiring lands in the next PR in the stack."
-)]
 pub mod milestones;
 mod report;
 pub(crate) mod review_execution;

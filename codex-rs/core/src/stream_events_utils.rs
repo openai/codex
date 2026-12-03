@@ -442,12 +442,12 @@ pub(crate) async fn handle_output_item_done(
                 .as_ref()
                 .map(|finalized| finalized.facts.clone());
             if let Some(mut finalized_turn_item) = finalized_turn_item {
+                let turn = &ctx.step_context.turn;
+                turn.turn_timing_state
+                    .remember_sampled_assistant_item(&finalized_turn_item.turn_item);
                 if previously_active_item.is_none() {
                     ctx.sess
-                        .emit_turn_item_started(
-                            &ctx.step_context.turn,
-                            &finalized_turn_item.turn_item,
-                        )
+                        .emit_turn_item_started(turn, &finalized_turn_item.turn_item)
                         .await;
                 }
 
