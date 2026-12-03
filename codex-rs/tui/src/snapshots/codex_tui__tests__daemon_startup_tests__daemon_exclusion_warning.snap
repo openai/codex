@@ -10,3 +10,7 @@ expression: text
   override (-c, --enable, or --disable) requires embedded mode.
 ⚠ Running without the shared background server: custom provider or gateway sign-
   in requires embedded mode.
+⚠ Running without the shared background server: --oss with CODEX_OSS_BASE_URL or
+  CODEX_OSS_PORT requires embedded mode.
+⚠ Running without the shared background server: --oss with a custom provider
+  requires embedded mode.

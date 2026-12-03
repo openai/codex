@@ -3236,6 +3236,68 @@ async fn make_history_test_app() -> Result<(Box<App>, tempfile::TempDir)> {
 }
 
 #[tokio::test]
+async fn oss_daemon_resume_rejects_a_loaded_thread_using_another_provider() -> Result<()> {
+    use crate::app_server_session::ResumeModelSettings;
+
+    let (app, _home) = make_history_test_app().await?;
+    let (mut server, requests, proxy) = start_recording_app_server(
+        &app.config,
+        /*blocked_thread_list*/ None,
+        /*failed_thread_name*/ None,
+    )
+    .await?;
+    let id = create_history_rollout(&app.config, ThreadHistoryMode::Legacy, "saved thread")?;
+    let loaded = server
+        .resume_thread(
+            &app.local_settings,
+            app.config.clone(),
+            id,
+            ResumeModelSettings::RestoreFromThread,
+        )
+        .await?;
+    assert_eq!(loaded.session.model_provider_id, "openai");
+
+    // Keep the first subscription alive while an OSS launch requests a different provider.
+    let mut oss = server.request_view();
+    oss.model_provider_override = Some("ollama".into());
+    let error = oss
+        .resume_thread_with_permission_overrides(
+            &app.local_settings,
+            app.config.clone(),
+            id,
+            ResumeModelSettings::Launch {
+                model: Some("local-model".into()),
+                effort: None,
+            },
+            crate::resume_permissions::ResumePermissions::PRESET,
+        )
+        .await
+        .expect_err("the OSS launch must reject the loaded OpenAI thread");
+    let message = error.to_string();
+    assert!(
+        message.contains("ollama") && message.contains("openai"),
+        "{message}"
+    );
+    assert!(recorded_params(&requests, "thread/settings/update").is_empty());
+    assert!(recorded_params(&requests, "turn/start").is_empty());
+
+    // Resuming without a launch override still restores the existing thread.
+    let restored = oss
+        .resume_thread(
+            &app.local_settings,
+            app.config.clone(),
+            id,
+            ResumeModelSettings::RestoreFromThread,
+        )
+        .await?;
+    assert_eq!(restored.session.model_provider_id, "openai");
+    drop(oss);
+    server.shutdown().await?;
+    proxy.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn approve_for_me_updates_only_the_initially_resumed_thread() -> Result<()> {
     use crate::resume_permissions::ResumePermissions;
 

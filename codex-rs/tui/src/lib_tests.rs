@@ -89,10 +89,12 @@ requires_openai_auth = {requires_openai_auth}
         let server_config = build_config(&home).await?;
         let mut server = AppServerSession::new(
             crate::backend_id::BackendId::new(),
-            AppServerClient::InProcess(start_test_embedded_app_server(server_config).await?),
+            AppServerClient::InProcess(
+                start_test_embedded_app_server(server_config.clone()).await?,
+            ),
             ThreadParamsMode::Embedded,
         );
-        let (login_status, account) = get_login_status(&mut server).await?;
+        let (login_status, account) = get_login_status(&mut server, &server_config).await?;
         assert_eq!(account.requires_openai_auth, requires_openai_auth);
         assert_eq!(
             should_show_login_screen(login_status, account.requires_openai_auth),

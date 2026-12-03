@@ -34,7 +34,7 @@ pub(crate) async fn authenticate_gateway(
         &config.codex_home,
         &config.config_layer_stack,
     )?;
-    let (login_status, account) = get_login_status(server).await?;
+    let (login_status, account) = get_login_status(server, config).await?;
     let primary_login = should_show_login_screen(login_status, account.requires_openai_auth);
     // Some gateways require both credentials. The primary login must finish first.
     for login in [Login::Primary, Login::GatewayOAuth] {

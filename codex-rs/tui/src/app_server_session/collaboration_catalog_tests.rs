@@ -15,17 +15,25 @@ use tokio_tungstenite::tungstenite::Message;
 
 #[tokio::test]
 async fn collaboration_catalog_is_optional_and_refetched_on_bootstrap() -> Result<()> {
-    for initial_reply in [
+    for (initial_reply, launch_provider) in [
         Some(json!({"error": {"code": -32601, "message": "Method not found"}})),
         Some(json!({"error": {"code": -32600, "message": "Experimental API unavailable"}})),
         Some(json!({"error": {"code": -32603, "message": "Discovery failed"}})),
         Some(json!({"result": {"data": []}})),
         Some(json!({"result": {"data": "invalid"}})),
         None,
-    ] {
+    ]
+    .into_iter()
+    .map(|reply| (reply, None))
+    .chain(["ollama", "lmstudio"].map(|id| (Some(json!({"result": {"data": []}})), Some(id))))
+    {
         let codex_home = tempfile::tempdir()?;
         let mut config = ConfigBuilder::default()
             .codex_home(codex_home.path().to_path_buf())
+            .harness_overrides(crate::legacy_core::config::ConfigOverrides {
+                model_provider: launch_provider.map(str::to_owned),
+                ..Default::default()
+            })
             .build()
             .await?;
         config.model = Some("task-model".into());
@@ -43,13 +51,17 @@ async fn collaboration_catalog_is_optional_and_refetched_on_bootstrap() -> Resul
                 let mut reply = match request.method.as_str() {
                     "initialize" => json!({"result": {"userAgent": "catalog-test/1.0.0"}}),
                     "account/read" => {
-                        json!({"result": {"account": null, "requiresOpenaiAuth": false}})
+                        assert!(launch_provider.is_none());
+                        json!({"result": {"account": null, "requiresOpenaiAuth": true}})
                     }
                     "modelProvider/list" => {
                         json!({"result": {"data": [], "defaultProviderId": provider, "canChangeDefault": false}})
                     }
                     "model/list" => {
-                        assert_eq!(request.params.unwrap()["modelProvider"], provider);
+                        assert_eq!(
+                            request.params.unwrap()["modelProvider"],
+                            launch_provider.unwrap_or(provider)
+                        );
                         provider = "second";
                         json!({"result": {"data": [], "nextCursor": null}})
                     }
@@ -76,17 +88,29 @@ async fn collaboration_catalog_is_optional_and_refetched_on_bootstrap() -> Resul
         let mut session = AppServerSession::new(
             crate::backend_id::BackendId::new(),
             crate::connect_remote_app_server(endpoint).await?,
-            ThreadParamsMode::Remote,
+            if launch_provider.is_some() {
+                ThreadParamsMode::Embedded
+            } else {
+                ThreadParamsMode::Remote
+            },
         );
-        session.prefetch_model_list();
+        session.model_provider_override = launch_provider.map(str::to_owned);
+        session.prefetch_model_list(&config.model_provider_id);
         let initial = session.bootstrap(&config).await?;
-        assert_eq!(initial.catalog_provider.as_deref(), Some("first"));
+        assert_eq!(
+            initial.catalog_provider.as_deref(),
+            Some(launch_provider.unwrap_or("first"))
+        );
+        assert_eq!(initial.requires_openai_auth, launch_provider.is_none());
         assert_eq!(
             (initial.default_model, initial.collaboration_modes),
             (Some("task-model".into()), vec![])
         );
         let refreshed = session.bootstrap(&config).await?;
-        assert_eq!(refreshed.catalog_provider.as_deref(), Some("second"));
+        assert_eq!(
+            refreshed.catalog_provider.as_deref(),
+            Some(launch_provider.unwrap_or("second"))
+        );
         assert_eq!(
             refreshed.collaboration_modes,
             vec![CollaborationModeMask {
@@ -97,6 +121,17 @@ async fn collaboration_catalog_is_optional_and_refetched_on_bootstrap() -> Resul
                 developer_instructions: Some(None),
             }]
         );
+        if launch_provider.is_some() {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            session.fetch_models(
+                uuid::Uuid::new_v4(),
+                /*provider*/ None,
+                crate::app_event_sender::AppEventSender::new(tx),
+            );
+            assert!(
+                matches!(rx.recv().await, Some(crate::app_event::AppEvent::ModelsLoaded { result: Ok(models), .. }) if models.is_empty())
+            );
+        }
         session.shutdown().await?;
         assert_eq!(server.await??, 2);
     }

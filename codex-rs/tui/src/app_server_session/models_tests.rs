@@ -57,7 +57,7 @@ async fn model_catalog_prefetch_and_refresh_use_server_discovery() -> color_eyre
         });
         let client = AppServerClient::Cloud(client);
         let mut session = AppServerSession::new(BackendId::new(), client, mode);
-        session.prefetch_model_list();
+        session.prefetch_model_list("openai");
         let initial = session
             .prefetched_model_list
             .take()
@@ -105,6 +105,7 @@ async fn legacy_servers_and_failed_discovery_keep_the_startup_catalog_unscoped()
             client.request_handle(),
             RequestId::Integer(1),
             version,
+            /*launch_provider*/ None,
         );
         let (catalog, ()) = tokio::join!(request, async {
             if let Some(code) = error {
@@ -141,6 +142,20 @@ async fn legacy_servers_and_failed_discovery_keep_the_startup_catalog_unscoped()
                 .unwrap();
         });
         assert_eq!(catalog.unwrap().provider, None);
+        if mode == ThreadParamsMode::Embedded {
+            drop(commands);
+            let catalog = startup_list(
+                mode,
+                client.request_handle(),
+                RequestId::Integer(0),
+                version,
+                Some("ollama".into()),
+            )
+            .await
+            .unwrap();
+            assert!(catalog.models.is_empty());
+            assert_eq!(catalog.provider, None);
+        }
     }
 }
 

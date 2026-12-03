@@ -1407,7 +1407,10 @@ async fn run_ratatui_app(
         unreachable!("app server should exist when auth is required");
     };
     let login_status = startup_draft
-        .run_until(&mut tui, get_login_status(active_app_server))
+        .run_until(
+            &mut tui,
+            get_login_status(active_app_server, &initial_config),
+        )
         .await;
     clear_inline_loading(&mut tui);
     let (login_status, mut startup_account) = match login_status {
@@ -2308,7 +2311,10 @@ async fn run_ratatui_app(
     }
     let startup_prefetch_started_at = Instant::now();
     // Fetch the catalog alongside hooks/list. Fresh starts choose the model after config/read.
-    app_server.prefetch_model_list();
+    app_server
+        .model_provider_override
+        .clone_from(&overrides.model_provider);
+    app_server.prefetch_model_list(&config.model_provider_id);
     let startup_prefetch = startup_draft
         .run_until(&mut tui, async {
             tokio::join!(
@@ -2529,8 +2535,9 @@ pub enum LoginStatus {
 /// Reads the account once to determine login status and preserve the response for bootstrap.
 async fn get_login_status(
     app_server: &mut AppServerSession,
+    config: &Config,
 ) -> color_eyre::Result<(LoginStatus, GetAccountResponse)> {
-    let account = app_server.read_account().await?;
+    let account = app_server.read_startup_account(config).await?;
     let login_status = match &account.account {
         Some(AppServerAccount::ApiKey {}) => LoginStatus::AuthMode(AuthMode::ApiKey),
         Some(AppServerAccount::Chatgpt { .. }) => LoginStatus::AuthMode(AuthMode::Chatgpt),

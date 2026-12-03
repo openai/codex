@@ -30,6 +30,18 @@ async fn agents_no_daemon_uses_embedded_even_with_a_running_daemon() -> Result<(
 
 #[tokio::test]
 #[cfg(unix)]
+async fn signed_out_custom_oss_provider_skips_a_running_daemon() -> Result<()> {
+    daemon_startup("oss-custom-cli").await
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn signed_out_configured_oss_provider_skips_daemon_auto_start() -> Result<()> {
+    daemon_startup("oss-custom-config").await
+}
+
+#[tokio::test]
+#[cfg(unix)]
 async fn agents_defers_launch_directory_trust_until_starting_a_task() -> Result<()> {
     daemon_startup("agents-untrusted").await
 }
@@ -172,6 +184,7 @@ async fn daemon_startup(command: &str) -> Result<()> {
     #[cfg(not(windows))]
     let elevated = false;
     let elevated_launch = command.starts_with("elevated");
+    let custom_oss = command.starts_with("oss-custom-");
     let codex = codex_utils_cargo_bin::cargo_bin("codex")?.canonicalize()?;
     let workspace = tempfile::tempdir()?;
     let workspace_path = workspace.path().canonicalize()?;
@@ -225,7 +238,9 @@ async fn daemon_startup(command: &str) -> Result<()> {
          {}\n\
          notice.model_migrations.\"gpt-5.6-terra\" = \"gpt-6-sol\"\n\
          [projects.{}]\n{}\n",
-            if command == "bedrock-running" {
+            if command == "oss-custom-config" {
+                "oss_provider = 'local'"
+            } else if command == "bedrock-running" {
                 // Let the first thread use the model from the selected provider's catalog.
                 "tui.status_line=[\"provider\"]"
             } else if command == "discovered" {
@@ -233,7 +248,13 @@ async fn daemon_startup(command: &str) -> Result<()> {
             } else {
                 "model = \"gpt-5.6-terra\""
             },
-            if let Some(model) = &model {
+            if custom_oss {
+                "tui.status_line=['provider']\n\
+                 model_providers.local.name = 'Local'\n\
+                 model_providers.local.base_url = 'http://127.0.0.1:9/v1'\n\
+                 model_providers.local.requires_openai_auth = false"
+                    .to_string()
+            } else if let Some(model) = &model {
                 format!(
                     r#"tui.status_line = ["model", "thread-id", "thread-name"]
 features.daemon_auto_start = false
@@ -263,7 +284,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
     let persisted = command == "mismatch-disable-persisted";
     let disabling = matches!(command, "mismatch-disable" | "mismatch-disable-persisted");
     let restart = command == "mismatch-restart" || disabling;
-    if !bedrock_onboarding {
+    if !bedrock_onboarding && !custom_oss {
         fs::write(
             home.path().join("auth.json"),
             r#"{"OPENAI_API_KEY":"daemon-startup-test","tokens":null,"last_refresh":null}"#,
@@ -272,6 +293,8 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
     let mut env = std::env::vars().collect::<std::collections::HashMap<_, _>>();
     for key in [
         "CODEX_EXEC_SERVER_URL",
+        "CODEX_OSS_BASE_URL",
+        "CODEX_OSS_PORT",
         "CODEX_ACCESS_TOKEN",
         "CODEX_API_KEY",
         "OPENAI_API_KEY",
@@ -300,6 +323,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             | "bedrock-running"
             | "restrictive-job"
     ) || mismatch
+        || custom_oss
         || trust_restart
     {
         // A selected package with a stopped daemon avoids installing a release.
@@ -330,6 +354,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
     let pid_file = home.path().join("app-server-daemon/daemon.pid");
     let result = async {
         let mut existing_daemon = if matches!(command, "bedrock-running" | "discovered" | "agents-no-daemon")
+            || command == "oss-custom-cli"
             || (mismatch && !disabling)
         {
             if command == "bedrock-running" {
@@ -361,6 +386,13 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             // The draft header is visible before the session's command composer is ready.
             steps.push_back(("GPT-5.6-Terra", b"/status\r"));
             "Server:Localbackgroundserver"
+        } else if custom_oss {
+            args.extend(["--oss".into(), "-m".into(), "gpt-5.6-terra".into()]);
+            if command == "oss-custom-cli" {
+                args.extend(["--local-provider".into(), "local".into()]);
+            }
+            steps.push_back(("provider:local", b"/daemon\r"));
+            "Notconnectedtothelocalbackgroundserver"
         } else if command == "agents-no-daemon" {
             args.extend(["agents".into(), "--no-daemon".into()]);
             steps.push_back(("Notasksyet", b"n"));
@@ -657,6 +689,8 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                     } else if command == "start" {
                         ensure!(text.contains("Server:Localbackgroundserver"));
                         ensure!(home.path().join("app-server-daemon/daemon.pid").exists());
+                    } else if command == "oss-custom-config" {
+                        ensure!(!pid_file.exists(), "custom provider started a daemon");
                     } else if command == "discovered" {
                         let previous_pid = existing_daemon.as_ref().context("missing original daemon PID")?;
                         ensure!(fs::read(&pid_file)? != *previous_pid, "daemon PID did not change");

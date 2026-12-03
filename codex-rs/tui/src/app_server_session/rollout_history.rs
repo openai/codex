@@ -266,6 +266,11 @@ impl AppServerSession {
         {
             params.model_provider = self.explicit_model_provider(&config);
         }
+        let expected_provider = if self.has_daemon_provider_override() {
+            params.model_provider.clone()
+        } else {
+            None
+        };
         if self.thread_params_mode().settings_owner() == ThreadSettingsOwner::Client {
             self.thread_tool_transport()
                 .configure_mcp(&mut params.config);
@@ -382,6 +387,20 @@ impl AppServerSession {
             *subscribed = true;
         }
         Self::validate_thread_response(&response.thread, thread_id)?;
+        // A shared daemon may already have a subscriber on this thread and ignore
+        // resume overrides. Check before changing its permissions or releasing a prompt.
+        let check_provider = |response: &ThreadResumeResponse| -> Result<()> {
+            if let Some(expected) = expected_provider.as_deref()
+                && response.model_provider != expected
+            {
+                color_eyre::eyre::bail!(
+                    "Cannot resume this conversation with provider '{expected}': the background server is using '{}'. Close the other session and retry, or start a new conversation.",
+                    response.model_provider
+                );
+            }
+            Ok(())
+        };
+        check_provider(&response)?;
         if permission_overrides.confirm_preset
             && let Some(settings) =
                 crate::resume_permissions::initial_resume_update(&config, &response)?
@@ -407,6 +426,7 @@ impl AppServerSession {
                 })
                 .await?;
             Self::validate_thread_response(&response.thread, thread_id)?;
+            check_provider(&response)?;
             if crate::resume_permissions::initial_resume_update(&config, &response)?.is_some() {
                 color_eyre::eyre::bail!(
                     "The server did not confirm the requested permissions for --approve-for-me."

@@ -302,6 +302,13 @@ async fn fresh_startup_uses_server_defaults_with_explicit_and_managed_precedence
         ),
         ("cli_effort", true, None, Some("low"), None),
         ("cli_provider", false, None, None, Some("openai")),
+        (
+            "oss_daemon",
+            false,
+            Some("local-model"),
+            None,
+            Some("ollama"),
+        ),
         ("kv_provider", false, None, None, Some("openai")),
         ("profile_workspace", false, None, None, None),
         ("profile_model", false, Some("profile-model"), None, None),
@@ -375,6 +382,11 @@ requires_openai_auth = false
                 ("approval_policy".into(), "never".into()),
             ]),
             "migration" => harness_overrides.model = Some("old-model".into()),
+            "oss_daemon" => {
+                harness_overrides.model = Some("local-model".into());
+                harness_overrides.model_provider = Some("ollama".into());
+                cli_kv_overrides.push(("model_provider".into(), "ollama".into()));
+            }
             "cli_provider" => harness_overrides.model_provider = Some("openai".into()),
             "kv_provider" | "managed_embedded" | "managed_daemon" | "managed_remote" => {
                 cli_kv_overrides.push(("model_provider".into(), "openai".into()))
@@ -421,7 +433,7 @@ requires_openai_auth = false
         let (target, server_home) = match choice {
             "embedded_saved" => (AppServerTarget::Embedded, &client_home),
             "managed_embedded" => (AppServerTarget::Embedded, &server_home),
-            "managed_daemon" => (
+            "managed_daemon" | "oss_daemon" => (
                 AppServerTarget::LocalDaemon {
                     endpoint: crate::resolve_remote_addr("ws://127.0.0.1:4500")?,
                     allow_embedded_fallback: true,
@@ -465,6 +477,9 @@ requires_openai_auth = false
         )
         .await?;
         server = server.with_remote_cwd_override(Some(server_config.cwd.to_path_buf()));
+        server
+            .model_provider_override
+            .clone_from(&harness_overrides.model_provider);
         if !server_owned {
             server.bootstrap(&config).await?;
         }
@@ -514,6 +529,10 @@ requires_openai_auth = false
             launch_choices,
         )
         .await?;
+        if choice == "oss_daemon" {
+            assert_eq!(started.session.model_provider_id, "ollama");
+            assert_eq!(started.session.model, "local-model");
+        }
         if choice.starts_with("managed_") {
             assert_eq!(started.session.model, "managed-model");
             assert_eq!(

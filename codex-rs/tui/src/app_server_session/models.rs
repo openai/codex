@@ -25,13 +25,16 @@ pub(super) async fn startup_list(
     handle: AppServerRequestHandle,
     request_id: RequestId,
     server_version: Option<&str>,
+    launch_provider: Option<String>,
 ) -> Result<StartupModels, TypedRequestError> {
     if mode == ThreadParamsMode::Cloud {
         // Cloud supplies the model on activation. Discover choices on picker demand.
         return Ok(StartupModels::default());
     }
     // Bind the list to the ID from this bootstrap, even if the default changes mid-request.
-    if let Some(provider) = startup_catalog_provider(&handle, server_version).await {
+    let explicit = launch_provider.is_some();
+    if let Some(provider) = startup_catalog_provider(&handle, server_version, launch_provider).await
+    {
         match list(
             mode,
             handle.clone(),
@@ -50,6 +53,11 @@ pub(super) async fn startup_list(
             Err(err) => return Err(err),
         }
     }
+    // An unscoped catalog may belong to a different provider. OSS launches
+    // already carry a model, so they can start without catalog metadata.
+    if explicit {
+        return Ok(StartupModels::default());
+    }
     let models = list(mode, handle, request_id, /*model_provider*/ None).await?;
     Ok(StartupModels {
         provider: None,
@@ -60,12 +68,16 @@ pub(super) async fn startup_list(
 async fn startup_catalog_provider(
     handle: &AppServerRequestHandle,
     server_version: Option<&str>,
+    launch_provider: Option<String>,
 ) -> Option<String> {
     // Older remote servers (including local daemons) silently ignore modelProvider.
     // Even 0.168 supports modelProvider/list without supporting the selector.
     let version = semver::Version::parse(server_version?).ok()?;
     if version < semver::Version::new(0, 169, 0) {
         return None;
+    }
+    if launch_provider.is_some() {
+        return launch_provider;
     }
     let page = tokio::time::timeout(
         std::time::Duration::from_secs(/*secs*/ 2),
@@ -95,6 +107,13 @@ impl AppServerSession {
         provider: Option<&str>,
         app_event_tx: AppEventSender,
     ) {
+        if self.has_daemon_provider_override() && provider.is_none() {
+            app_event_tx.send(AppEvent::ModelsLoaded {
+                request_id,
+                result: Ok(Vec::new()),
+            });
+            return;
+        }
         let models = list(
             self.thread_params_mode,
             self.request_handle(),

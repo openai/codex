@@ -170,7 +170,7 @@ pub(super) async fn run_main_inner(
         &cli_kv_overrides,
         &launch_loader_overrides,
         workload_identity_selected,
-        std::env::var_os(codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR).as_deref(),
+        |name| std::env::var_os(name).is_some(),
     );
     // Preserve first-login preflight for search even when --no-daemon or an
     // explicit executor rules out a shared server.
@@ -503,6 +503,17 @@ pub(super) async fn run_main_inner(
         None
     };
 
+    // A custom OSS provider can come from the CLI or the merged config. Its auth
+    // settings are launch-specific, so keep it on the embedded startup path.
+    if implicit_connection
+        && daemon_exclusion.is_none()
+        && let Some(provider) = model_provider_override.as_deref()
+        && !daemon_startup::is_builtin_oss_provider(provider)
+    {
+        daemon_exclusion = Some(daemon_startup::CUSTOM_OSS_PROVIDER_EXCLUSION);
+        app_server_target = AppServerTarget::Embedded;
+    }
+
     // Pass the --oss provider to the embedded app-server so catalog reloads keep
     // the launch choice after workspace requirements are removed.
     if let Some(provider) = &model_provider_override {
@@ -825,7 +836,10 @@ pub(super) async fn run_main_inner(
                 _ if elevated_warning.is_some() => "windows_elevated",
                 Some("--no-daemon") => "explicit_no_daemon",
                 Some("--profile") => "profile",
-                Some("--oss") => "oss",
+                Some(
+                    daemon_startup::OSS_ENDPOINT_EXCLUSION
+                    | daemon_startup::CUSTOM_OSS_PROVIDER_EXCLUSION,
+                ) => "oss",
                 Some("--strict-config") => "strict_config",
                 Some("--dangerously-bypass-hook-trust") => "bypass_hook_trust",
                 Some("workload identity") => "workload_identity",
