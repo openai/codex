@@ -1131,125 +1131,39 @@ fn remote_sandbox_config_does_not_override_higher_precedence_sandbox_modes() -> 
     Ok(())
 }
 
-#[test]
-fn deserialize_allowed_web_search_modes() -> Result<()> {
-    let toml_str = r#"
-            allowed_web_search_modes = ["cached"]
-        "#;
-    let config: ConfigRequirementsToml = from_str(toml_str)?;
-    let requirements: ConfigRequirements = with_unknown_source(config).try_into()?;
+#[test_case::test_case(r#"["cached"]"#, WebSearchMode::Cached, "[Disabled, Cached]"; "cached")]
+#[test_case::test_case(r#"["indexed"]"#, WebSearchMode::Indexed, "[Disabled, Indexed]"; "indexed")]
+#[test_case::test_case(r#"["disabled"]"#, WebSearchMode::Disabled, "[Disabled]"; "disabled")]
+#[test_case::test_case("[]", WebSearchMode::Disabled, "[Disabled]"; "empty")]
+fn single_or_empty_web_search_allowlist(
+    modes: &str,
+    expected_default: WebSearchMode,
+    allowed: &str,
+) -> Result<()> {
+    let config = from_str(&format!("allowed_web_search_modes = {modes}"))?;
+    let requirements = ConfigRequirements::try_from(with_unknown_source(config))?;
+    let mode = requirements.web_search_mode;
 
-    assert_eq!(requirements.web_search_mode.value(), WebSearchMode::Cached);
-    assert!(
-        requirements
-            .web_search_mode
-            .can_set(&WebSearchMode::Disabled)
-            .is_ok()
-    );
-    assert_eq!(
-        requirements.web_search_mode.can_set(&WebSearchMode::Live),
-        Err(ConstraintError::InvalidValue {
-            field_name: "web_search_mode",
-            candidate: "Live".into(),
-            allowed: "[Disabled, Cached]".into(),
-            requirement_source: RequirementSource::Unknown,
-        })
-    );
-    assert!(
-        requirements
-            .web_search_mode
-            .can_set(&WebSearchMode::Cached)
-            .is_ok()
-    );
-
-    Ok(())
-}
-
-#[test]
-fn allowed_web_search_modes_supports_indexed() -> Result<()> {
-    let config: ConfigRequirementsToml = from_str(
-        r#"
-                allowed_web_search_modes = ["indexed"]
-            "#,
-    )?;
-    let requirements: ConfigRequirements = with_unknown_source(config).try_into()?;
-
-    assert_eq!(requirements.web_search_mode.value(), WebSearchMode::Indexed);
-    for mode in [WebSearchMode::Disabled, WebSearchMode::Indexed] {
-        assert!(requirements.web_search_mode.can_set(&mode).is_ok());
-    }
-    for mode in [WebSearchMode::Cached, WebSearchMode::Live] {
-        assert_eq!(
-            requirements.web_search_mode.can_set(&mode),
+    assert_eq!(mode.value(), expected_default);
+    // With at most one configured mode, only the default and Disabled are allowed.
+    assert_eq!(mode.can_set(&WebSearchMode::Disabled), Ok(()));
+    for (candidate, name) in [
+        (WebSearchMode::Cached, "Cached"),
+        (WebSearchMode::Indexed, "Indexed"),
+        (WebSearchMode::Live, "Live"),
+    ] {
+        let expected = if candidate == expected_default {
+            Ok(())
+        } else {
             Err(ConstraintError::InvalidValue {
                 field_name: "web_search_mode",
-                candidate: format!("{mode:?}"),
-                allowed: "[Disabled, Indexed]".into(),
+                candidate: name.into(),
+                allowed: allowed.into(),
                 requirement_source: RequirementSource::Unknown,
             })
-        );
+        };
+        assert_eq!(mode.can_set(&candidate), expected, "{name}");
     }
-
-    Ok(())
-}
-
-#[test]
-fn allowed_web_search_modes_allows_disabled() -> Result<()> {
-    let toml_str = r#"
-            allowed_web_search_modes = ["disabled"]
-        "#;
-    let config: ConfigRequirementsToml = from_str(toml_str)?;
-    let requirements: ConfigRequirements = with_unknown_source(config).try_into()?;
-
-    assert_eq!(
-        requirements.web_search_mode.value(),
-        WebSearchMode::Disabled
-    );
-    assert!(
-        requirements
-            .web_search_mode
-            .can_set(&WebSearchMode::Disabled)
-            .is_ok()
-    );
-    assert_eq!(
-        requirements.web_search_mode.can_set(&WebSearchMode::Cached),
-        Err(ConstraintError::InvalidValue {
-            field_name: "web_search_mode",
-            candidate: "Cached".into(),
-            allowed: "[Disabled]".into(),
-            requirement_source: RequirementSource::Unknown,
-        })
-    );
-    Ok(())
-}
-
-#[test]
-fn allowed_web_search_modes_empty_restricts_to_disabled() -> Result<()> {
-    let toml_str = r#"
-            allowed_web_search_modes = []
-        "#;
-    let config: ConfigRequirementsToml = from_str(toml_str)?;
-    let requirements: ConfigRequirements = with_unknown_source(config).try_into()?;
-
-    assert_eq!(
-        requirements.web_search_mode.value(),
-        WebSearchMode::Disabled
-    );
-    assert!(
-        requirements
-            .web_search_mode
-            .can_set(&WebSearchMode::Disabled)
-            .is_ok()
-    );
-    assert_eq!(
-        requirements.web_search_mode.can_set(&WebSearchMode::Cached),
-        Err(ConstraintError::InvalidValue {
-            field_name: "web_search_mode",
-            candidate: "Cached".into(),
-            allowed: "[Disabled]".into(),
-            requirement_source: RequirementSource::Unknown,
-        })
-    );
     Ok(())
 }
 

@@ -45,46 +45,20 @@ model_reasoning_effort = "high"
     assert_eq!(contents, expected);
 }
 
-#[test]
-fn set_service_tier_saves_default_as_default() {
+#[test_case::test_case(SERVICE_TIER_DEFAULT_REQUEST_VALUE, "default"; "default")]
+#[test_case::test_case(ServiceTier::Fast.request_value(), "fast"; "priority_as_fast")]
+#[test_case::test_case("experimental-tier-id", "experimental-tier-id"; "preserves_unknown")]
+fn set_service_tier(requested: &str, persisted: &str) {
     let tmp = tempdir().expect("tmpdir");
     let codex_home = tmp.path();
 
     ConfigEditsBuilder::new(codex_home)
-        .set_service_tier(Some(SERVICE_TIER_DEFAULT_REQUEST_VALUE.to_string()))
+        .set_service_tier(Some(requested.to_string()))
         .apply_blocking()
         .expect("persist");
 
     let contents = std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read config");
-    assert_eq!(contents, "service_tier = \"default\"\n");
-}
-
-#[test]
-fn set_service_tier_saves_priority_as_fast() {
-    let tmp = tempdir().expect("tmpdir");
-    let codex_home = tmp.path();
-
-    ConfigEditsBuilder::new(codex_home)
-        .set_service_tier(Some(ServiceTier::Fast.request_value().to_string()))
-        .apply_blocking()
-        .expect("persist");
-
-    let contents = std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read config");
-    assert_eq!(contents, "service_tier = \"fast\"\n");
-}
-
-#[test]
-fn set_service_tier_preserves_unknown_service_tier() {
-    let tmp = tempdir().expect("tmpdir");
-    let codex_home = tmp.path();
-
-    ConfigEditsBuilder::new(codex_home)
-        .set_service_tier(Some("experimental-tier-id".to_string()))
-        .apply_blocking()
-        .expect("persist");
-
-    let contents = std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read config");
-    assert_eq!(contents, "service_tier = \"experimental-tier-id\"\n");
+    assert_eq!(contents, format!("service_tier = \"{persisted}\"\n"));
 }
 
 #[test]
