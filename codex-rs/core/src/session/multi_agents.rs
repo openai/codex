@@ -100,7 +100,7 @@ pub(crate) fn effective_multi_agent_mode(step_context: &StepContext) -> Option<M
         .multi_agent_mode_hint_text
         .as_deref()
         .or(multi_agent_messages.hint);
-    let multi_agent_mode = match hint {
+    let mut multi_agent_mode = match hint {
         Some(text) => MultiAgentMode::Custom(text.to_owned()),
         None => {
             let (message, builtin) =
@@ -116,9 +116,7 @@ pub(crate) fn effective_multi_agent_mode(step_context: &StepContext) -> Option<M
                 let policy = message
                     .text()
                     .replace("collaboration tools", "multi-agent tools");
-                MultiAgentMode::Custom(format!(
-                    "\n{policy}\n\n{HOSTED_MULTI_AGENT_SKILL_GUIDANCE}\n"
-                ))
+                MultiAgentMode::Custom(format!("\n{policy}"))
             } else {
                 match message {
                     ResolvedMessage::Catalog(text) => MultiAgentMode::Custom(text.to_owned()),
@@ -127,6 +125,15 @@ pub(crate) fn effective_multi_agent_mode(step_context: &StepContext) -> Option<M
             }
         }
     };
+
+    if config.disable_native_tools
+        && let MultiAgentMode::Custom(text) = &mut multi_agent_mode
+        && !text.contains(HOSTED_MULTI_AGENT_SKILL_GUIDANCE)
+    {
+        text.push_str(if text.is_empty() { "\n" } else { "\n\n" });
+        text.push_str(HOSTED_MULTI_AGENT_SKILL_GUIDANCE);
+        text.push('\n');
+    }
 
     match &turn_context.session_source {
         SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
