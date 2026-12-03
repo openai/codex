@@ -55,6 +55,7 @@ codex_rust_crate(
         "src/**/tests/**/*.rs",
     ]) + [
         "src/apps/render.rs",
+        "src/config/config_fixture.rs",
         "src/config/schema.rs",
         "src/context/world_state/test_support.rs",
         "src/guardian/test_host.rs",
