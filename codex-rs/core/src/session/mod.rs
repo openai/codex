@@ -189,6 +189,7 @@ use codex_sandboxing::SandboxType;
 use codex_sandboxing::managed_proxy_routing_for_windows_sandbox;
 use codex_sandboxing::policy_transforms::intersect_permission_profiles_with_context;
 use codex_shell_command::parse_command::parse_command;
+use codex_state::SessionModelIdMapping;
 use codex_terminal_detection::user_agent;
 use codex_thread_store::CreateThreadParams;
 use codex_thread_store::InheritedHistoryVisibility;
@@ -282,6 +283,7 @@ mod mcp_prewarm;
 mod mcp_refresh;
 mod mcp_runtime;
 mod model_catalog_settings;
+mod model_id_mapping;
 pub(crate) mod multi_agents;
 mod plugin_selection;
 mod realtime_handoff;
@@ -575,6 +577,7 @@ pub(crate) struct SessionSpawnArgs {
     pub(crate) metrics_service_name: Option<String>,
     pub(crate) inherited_exec_policy: Option<Arc<ExecPolicyManager>>,
     pub(crate) inherited_environments: Option<TurnEnvironmentSnapshot>,
+    pub(crate) inherited_model_id_mapping: Option<Arc<SessionModelIdMapping>>,
     /// Parent rollout trace used only to derive fresh spawned child traces.
     ///
     /// Root sessions and non-thread-spawn subagents pass a disabled context;
@@ -773,6 +776,7 @@ impl Session {
             user_shell_override,
             inherited_exec_policy,
             inherited_environments,
+            inherited_model_id_mapping,
             parent_rollout_thread_trace,
             parent_trace: _,
             environment_requests,
@@ -1178,6 +1182,7 @@ impl Session {
             reserved_thread_id,
             environment_manager,
             inherited_environments,
+            inherited_model_id_mapping,
             analytics_events_client,
             image_store,
             thread_store,

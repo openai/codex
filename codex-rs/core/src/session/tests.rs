@@ -6847,6 +6847,10 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
     )
     .expect("initialize test hooks");
     let services = SessionServices {
+        model_id_mapping: Arc::new(SessionModelIdMapping::new(
+            agent_control.session_id(),
+            Ok(Arc::new(codex_state::MemoryModelIdStore::default())),
+        )),
         mcp_runtime,
         mcp_handler_cache: Default::default(),
         unified_exec_manager: UnifiedExecProcessManager::new(
@@ -7181,6 +7185,7 @@ async fn make_session_with_config_and_rx(
         /*reserved_thread_id*/ None,
         environment_manager,
         /*inherited_environments*/ None,
+        /*inherited_model_id_mapping*/ None,
         /*analytics_events_client*/ None,
         crate::passthrough_image_store(),
         Arc::new(codex_thread_store::LocalThreadStore::new(
@@ -7325,6 +7330,7 @@ async fn make_session_with_history_source_and_agent_control_and_rx(
         /*reserved_thread_id*/ None,
         environment_manager,
         /*inherited_environments*/ None,
+        /*inherited_model_id_mapping*/ None,
         /*analytics_events_client*/ None,
         crate::passthrough_image_store(),
         Arc::new(codex_thread_store::LocalThreadStore::new(
@@ -9169,6 +9175,10 @@ where
     )
     .expect("initialize test hooks");
     let services = SessionServices {
+        model_id_mapping: Arc::new(SessionModelIdMapping::new(
+            agent_control.session_id(),
+            Ok(Arc::new(codex_state::MemoryModelIdStore::default())),
+        )),
         mcp_runtime,
         mcp_handler_cache: Default::default(),
         unified_exec_manager: UnifiedExecProcessManager::new(

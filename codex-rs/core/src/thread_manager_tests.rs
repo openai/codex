@@ -98,7 +98,7 @@ impl codex_extension_api::ThreadInstructionsProvider for ParentInstructionsProvi
 }
 
 #[tokio::test]
-async fn live_fork_keeps_instructions_when_source_is_unloaded_during_setup() {
+async fn live_fork_keeps_instructions_and_environment_ids_when_source_is_unloaded_during_setup() {
     let temp_dir = tempdir().expect("tempdir");
     let mut config = test_config().await;
     config.codex_home = temp_dir.path().join("codex-home").abs();
@@ -112,25 +112,34 @@ async fn live_fork_keeps_instructions_when_source_is_unloaded_during_setup() {
         text: "source thread instructions".to_string(),
         source: None,
     };
-    let mut manager = ThreadManager::with_models_provider_and_home_for_tests(
+    let mut manager = ThreadManager::with_models_provider_home_and_state_for_tests(
         CodexAuth::from_api_key("dummy"),
         config.model_provider.clone(),
         config.codex_home.to_path_buf(),
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
+        init_state_db(&config).await,
     );
     Arc::get_mut(&mut manager.state)
         .expect("unshared manager")
         .user_instructions_provider = Arc::new(ParentInstructionsProvider(global.clone()));
+    let mut source_config = config.clone();
+    source_config.ephemeral = true;
     let source = manager
         .start_thread(StartThreadOptions {
             environments: Some(Vec::new()),
             thread_instructions_provider: Some(Arc::new(ParentInstructionsProvider(
                 thread.clone(),
             ))),
-            ..StartThreadOptions::new(config.clone())
+            ..StartThreadOptions::new(source_config)
         })
         .await
         .expect("start source");
+    let registered = codex_environment_id::RegisteredEnvironmentId::new("ci");
+    let ids = &source.thread.session.services.model_id_mapping;
+    let name = ids
+        .get_or_assign::<codex_environment_id::EnvironmentIdPair>(registered.clone())
+        .await
+        .expect("source alias");
     let history = InitialHistory::Resumed(ResumedHistory {
         history_revision: None,
         conversation_id: source.thread_id,
@@ -160,6 +169,14 @@ async fn live_fork_keeps_instructions_when_source_is_unloaded_during_setup() {
     assert!(futures::poll!(&mut fork).is_pending());
     assert!(removal.await.is_some());
     let fork = fork.await.expect("fork survives source removal");
+    let store = fork.thread.state_db().expect("durable fork store");
+    let ids = SessionModelIdMapping::new(fork.session_configured.session_id, Ok(store));
+    assert_eq!(
+        ids.get_or_assign::<codex_environment_id::EnvironmentIdPair>(registered)
+            .await
+            .expect("fork alias"),
+        name
+    );
     let instructions = fork.thread.session.inherited_instructions().await;
     assert_eq!(
         (instructions.user, instructions.thread),
@@ -174,6 +191,39 @@ async fn live_fork_keeps_instructions_when_source_is_unloaded_during_setup() {
         .shutdown_and_wait()
         .await
         .expect("shutdown fork");
+}
+
+#[tokio::test]
+async fn fork_fails_when_the_source_mapping_is_unavailable() {
+    let (_home, mut config, manager) = startup_fixture().await;
+    // The unloaded source requires SQLite even when the destination is ephemeral.
+    config.ephemeral = true;
+    let meta = SessionMeta::default();
+    let history = InitialHistory::Resumed(ResumedHistory {
+        history_revision: None,
+        conversation_id: meta.id,
+        history: Arc::new(vec![RolloutItem::SessionMeta(Box::new(SessionMetaLine {
+            meta,
+            git: None,
+        }))]),
+        rollout_path: None,
+    });
+    let error = manager
+        .fork_thread_from_history(
+            ForkSnapshot::Interrupted,
+            StartThreadOptions::new(config),
+            history,
+        )
+        .await
+        .err()
+        .expect("an unreadable mapping must fail the fork");
+    assert!(
+        error
+            .to_string()
+            .contains("failed to copy session model IDs"),
+        "{error}"
+    );
+    assert!(manager.state.threads.read().await.is_empty());
 }
 
 async fn startup_fixture() -> (tempfile::TempDir, Config, ThreadManager) {
@@ -779,11 +829,12 @@ async fn thread_id_generator_applies_to_roots_children_and_forks() {
         ThreadId::from_u128(/*value*/ 0x018f_0000_0000_7000_8000_0000_0000_0003),
     ];
     let next_id = std::sync::atomic::AtomicUsize::new(0);
-    let manager = ThreadManager::with_models_provider_and_home_for_tests(
+    let manager = ThreadManager::with_models_provider_home_and_state_for_tests(
         CodexAuth::from_api_key("dummy"),
         config.model_provider.clone(),
         config.codex_home.to_path_buf(),
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
+        init_state_db(&config).await,
     )
     .with_thread_id_generator(move || generated_ids[next_id.fetch_add(1, Ordering::Relaxed)]);
     let root = manager
@@ -2594,11 +2645,12 @@ async fn selected_capability_roots_round_trip_through_fork() {
     config.cwd = config.codex_home.abs();
     std::fs::create_dir_all(&config.codex_home).expect("create codex home");
 
-    let manager = ThreadManager::with_models_provider_and_home_for_tests(
+    let manager = ThreadManager::with_models_provider_home_and_state_for_tests(
         CodexAuth::from_api_key("dummy"),
         config.model_provider.clone(),
         config.codex_home.to_path_buf(),
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
+        init_state_db(&config).await,
     );
     let selected_roots = vec![SelectedCapabilityRoot {
         id: "demo@1".to_string(),
@@ -2652,11 +2704,12 @@ async fn selected_capability_roots_respect_startup_precedence_and_isolation() {
     config.codex_home = temp_dir.path().join("codex-home").abs();
     config.cwd = config.codex_home.abs();
     std::fs::create_dir_all(&config.codex_home).expect("create codex home");
-    let manager = ThreadManager::with_models_provider_and_home_for_tests(
+    let manager = ThreadManager::with_models_provider_home_and_state_for_tests(
         CodexAuth::from_api_key("dummy"),
         config.model_provider.clone(),
         config.codex_home.to_path_buf(),
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
+        init_state_db(&config).await,
     );
     let root = |id: &str| SelectedCapabilityRoot {
         id: id.to_string(),
@@ -2770,7 +2823,7 @@ async fn resume_and_fork_do_not_restore_thread_environments_from_rollout() {
         Arc::new(crate::test_support::EmptyUserInstructionsProvider),
         /*analytics_events_client*/ None,
         passthrough_image_store(),
-        ThreadStoreBuilder::from_config(&config, /*state_db*/ None).build(),
+        ThreadStoreBuilder::from_config(&config, init_state_db(&config).await).build(),
         /*agent_graph_store*/ None,
         /*attestation_provider*/ None,
         /*external_time_provider*/ None,

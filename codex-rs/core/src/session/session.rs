@@ -844,6 +844,7 @@ impl Session {
         reserved_thread_id: Option<ThreadId>,
         environment_manager: Arc<EnvironmentManager>,
         inherited_environments: Option<TurnEnvironmentSnapshot>,
+        inherited_model_id_mapping: Option<Arc<SessionModelIdMapping>>,
         analytics_events_client: Option<AnalyticsEventsClient>,
         image_store: Arc<dyn AttachmentStore>,
         thread_store: Arc<dyn ThreadStore>,
@@ -992,14 +993,12 @@ impl Session {
                 .runtime()
                 .root_thread_instructions_provider(thread_id, instructions.thread_provider);
         }
-        // Ephemeral forks reuse cache routing, without sharing storage or lifecycle identity.
-        let fork_cache_key = match &initial_history {
+        let fork_source = match &initial_history {
             InitialHistory::Forked(items)
-                if config.ephemeral
-                    && !session_configuration.session_source.is_non_root_agent() =>
+                if !session_configuration.session_source.is_non_root_agent() =>
             {
                 items.iter().find_map(|item| match item {
-                    RolloutItem::SessionMeta(meta) => Some(meta.meta.session_id.to_string()),
+                    RolloutItem::SessionMeta(meta) => Some(meta.meta.session_id),
                     _ => None,
                 })
             }
@@ -1008,6 +1007,7 @@ impl Session {
             | InitialHistory::Resumed(_)
             | InitialHistory::Forked(_) => None,
         };
+        let ephemeral_fork_source = fork_source.filter(|_| config.ephemeral);
         let resumed_meta = match &initial_history {
             InitialHistory::Resumed(resumed) => {
                 resumed.history.iter().find_map(|item| match item {
@@ -1053,6 +1053,24 @@ impl Session {
                     SessionId::from(thread_id)
                 }
             });
+        let owns_session = session_id == SessionId::from(thread_id);
+        // Hold the session (or independent fork source) across startup awaits.
+        let model_id_mapping = match inherited_model_id_mapping {
+            Some(mapping) if owns_session || mapping.session_id() == session_id => mapping,
+            None | Some(_) => {
+                let mapping_session_id = fork_source.filter(|_| owns_session).unwrap_or(session_id);
+                // A worker's rollout lifetime never selects the session's backing store.
+                let ephemeral =
+                    config.ephemeral && mapping_session_id == SessionId::from(thread_id);
+                super::model_id_mapping::for_session(
+                    mapping_session_id,
+                    agent_control.runtime(),
+                    thread_store.as_ref(),
+                    ephemeral,
+                )
+                .await
+            }
+        };
         let inherited_items = agent_control
             .runtime()
             .retained_items_for_fresh_child(&initial_history, &session_source)
@@ -1375,6 +1393,16 @@ impl Session {
             .map(|policy| codex_history::MessageRetention { thread_id, policy });
         // Keep the large initialization future out of callers' stack frames.
         let session_result: anyhow::Result<Arc<Self>> = Box::pin(async {
+            // Only an independent fork copies assignments into a new session.
+            let model_id_mapping = if model_id_mapping.session_id() == session_id {
+                model_id_mapping
+            } else {
+                let store = super::model_id_mapping::store(thread_store.as_ref(), config.ephemeral)?;
+                let mapping = model_id_mapping.fork(session_id, store).await.map_err(|err| {
+                    anyhow::anyhow!("failed to copy session model IDs for fork: {err:#}")
+                })?;
+                Arc::new(mapping)
+            };
             if let InitialHistory::Resumed(resumed) = &mut initial_history {
                 if let Some(history) = resume_context {
                     // The store can refresh the history while acquiring the rollout writer.
@@ -2005,7 +2033,7 @@ impl Session {
                     &session_configuration.session_source,
                     session_configuration.parent_thread_id,
                 )
-                .or(fork_cache_key),
+                .or_else(|| ephemeral_fork_source.map(|source| source.to_string())),
                 tx_event.clone(),
                 &thread_extension_data,
                 crate::cyber_access_program::ApiKeyCyberAccessPrograms::from_config(&config),
@@ -2107,6 +2135,7 @@ impl Session {
                     executed_tool_calls,
                 ),
                 tool_search_handler_cache: Default::default(),
+                model_id_mapping,
                 turn_environments: Arc::clone(&turn_environments),
             };
             let (mcp_prewarm_tx, mcp_prewarm_rx) = async_channel::bounded(1);

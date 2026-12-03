@@ -2285,6 +2285,119 @@ async fn pending_environment_failure_reaches_child_and_grandchild() {
     .expect("both descendants should receive the root failure");
 }
 
+/// A worker inherits its session’s alias store even when its own rollout has a different lifetime.
+#[test_case::test_case(true; "ephemeral root with durable child")]
+#[test_case::test_case(false; "durable root with ephemeral child")]
+#[tokio::test]
+async fn child_shares_model_id_mapping_with_root(ephemeral: bool) -> anyhow::Result<()> {
+    use codex_protocol::protocol::InternalSessionSource;
+
+    let mut harness = AgentControlHarness::new().await;
+    harness.config.ephemeral = ephemeral;
+    let (parent_id, parent) = harness.start_thread().await;
+    let mut config = harness.config.clone();
+    config.ephemeral = !ephemeral;
+    let mut options = StartThreadOptions::new(config);
+    options.session_source = Some(SessionSource::Internal(InternalSessionSource::Guardian));
+    let child = harness
+        .manager
+        .spawn_internal_session(parent_id, options)
+        .await?
+        .thread;
+
+    assert!(Arc::ptr_eq(
+        &child.session.services.model_id_mapping,
+        &parent.session.services.model_id_mapping
+    ));
+    child.shutdown_and_wait().await?;
+    parent.shutdown_and_wait().await?;
+    Ok(())
+}
+
+/// A hosted resume keeps its aliases when only a sibling still holds the session mapping.
+#[tokio::test]
+async fn hosted_child_reuses_live_ephemeral_mapping_on_resume() -> anyhow::Result<()> {
+    use crate::agent::host::InheritedSessionId;
+    use codex_environment_id::EnvironmentIdPair;
+    use codex_environment_id::RegisteredEnvironmentId;
+
+    let mut harness = AgentControlHarness::new().await;
+    let child_config = harness.config.clone();
+    harness.config.ephemeral = true;
+    let (root_id, root) = harness.start_thread().await;
+    let mut sibling_options = StartThreadOptions::new(harness.config.clone());
+    sibling_options.session_source = Some(SessionSource::Custom("host".into()));
+    sibling_options
+        .thread_extension_init
+        .insert(InheritedSessionId(root.session.session_id()));
+    let sibling = harness.manager.start_thread(sibling_options).await?;
+    let mut options = StartThreadOptions::new(child_config.clone());
+    options.session_source = Some(SessionSource::Custom("host".into()));
+    options
+        .thread_extension_init
+        .insert(InheritedSessionId(root.session.session_id()));
+    let child = harness.manager.start_thread(options).await?;
+    let ci = RegisteredEnvironmentId::new("ci");
+    assert!(Arc::ptr_eq(
+        &root.session.services.model_id_mapping,
+        &child.thread.session.services.model_id_mapping
+    ));
+    let assigned = child
+        .thread
+        .session
+        .services
+        .model_id_mapping
+        .get_or_assign::<EnvironmentIdPair>(ci.clone())
+        .await?;
+    child.thread.ensure_rollout_materialized().await;
+    child.thread.flush_rollout().await?;
+    let thread_id = child.thread_id;
+    let rollout_path = child.thread.rollout_path();
+    child.thread.shutdown_and_wait().await?;
+    harness.manager.remove_thread(&thread_id).await;
+    drop(child);
+    root.shutdown_and_wait().await?;
+    harness.manager.remove_thread(&root_id).await;
+    drop(root);
+
+    // Hosted resumes recover the session ID from the rollout. The host cannot supply it again.
+    let history = harness
+        .manager
+        .thread_store()
+        .load_latest_model_context(codex_thread_store::LoadThreadHistoryParams {
+            thread_id,
+            include_archived: false,
+        })
+        .await?;
+    let resumed = harness
+        .manager
+        .resume_thread_with_history(
+            child_config,
+            InitialHistory::Resumed(ResumedHistory {
+                history_revision: history.revision,
+                conversation_id: thread_id,
+                history: Arc::new(history.items),
+                rollout_path,
+            }),
+            harness.manager.auth_manager(),
+            /*parent_trace*/ None,
+            ClientMcpExtensions::default(),
+        )
+        .await?;
+    let resumed_ids = &resumed.thread.session.services.model_id_mapping;
+    assert_eq!(
+        resumed_ids.get_or_assign::<EnvironmentIdPair>(ci).await?,
+        assigned
+    );
+    assert!(Arc::ptr_eq(
+        &sibling.thread.session.services.model_id_mapping,
+        resumed_ids
+    ));
+    resumed.thread.shutdown_and_wait().await?;
+    sibling.thread.shutdown_and_wait().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn ephemeral_spawn_does_not_persist_agent_graph_edge() {
     let (home, mut config) = test_config().await;

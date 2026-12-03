@@ -65,6 +65,23 @@ impl SessionModelIdMapping {
         let alias = store.get_or_assign(self.session_id, stored_key).await?;
         Ok(I::from_parts(key, alias.into()))
     }
+
+    /// Copy all namespaces so inherited references keep their names as the sessions diverge.
+    pub async fn fork(
+        &self,
+        session_id: SessionId,
+        store: Arc<dyn SessionModelIdStore>,
+    ) -> Result<Self> {
+        let source = self
+            .store
+            .as_ref()
+            .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        let maps = source.snapshot(self.session_id).await?;
+        if !maps.is_empty() {
+            store.initialize(session_id, maps).await?;
+        }
+        Ok(Self::new(session_id, Ok(store)))
+    }
 }
 
 impl SessionModelIdStore for StateRuntime {
