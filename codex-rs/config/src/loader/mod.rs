@@ -24,6 +24,9 @@ mod project_discovery;
 #[path = "project_layers_tests.rs"]
 mod project_layers_tests;
 #[cfg(test)]
+#[path = "project_trust_tests.rs"]
+mod project_trust_tests;
+#[cfg(test)]
 #[path = "requirements_tests.rs"]
 mod requirements_tests;
 #[cfg(test)]
