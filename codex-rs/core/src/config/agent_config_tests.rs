@@ -24,6 +24,14 @@ use std::collections::BTreeMap;
 use tempfile::TempDir;
 use tempfile::tempdir;
 
+async fn load_config_with_home_as_cwd(codex_home: &TempDir) -> std::io::Result<Config> {
+    ConfigBuilder::without_managed_config_for_tests()
+        .codex_home(codex_home.path().to_path_buf())
+        .fallback_cwd(Some(codex_home.path().to_path_buf()))
+        .build()
+        .await
+}
+
 #[tokio::test]
 async fn load_config_rejects_missing_agent_role_config_file() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
@@ -84,11 +92,7 @@ nickname_candidates = ["Hypatia", "Noether"]
     )
     .await?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await?;
+    let config = load_config_with_home_as_cwd(&codex_home).await?;
     assert_eq!(
         config
             .agent_roles
@@ -196,78 +200,90 @@ nickname_candidates = ["Noether"]
     )
     .await?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await?;
-    let role = config
-        .agent_roles
-        .get("researcher")
-        .expect("researcher role should load");
-    assert_eq!(role.description.as_deref(), Some("Role metadata from file"));
-    assert_eq!(role.config_file.as_ref(), Some(&role_config_path));
+    let config = load_config_with_home_as_cwd(&codex_home).await?;
     assert_eq!(
-        role.nickname_candidates
-            .as_ref()
-            .map(|candidates| candidates.iter().map(String::as_str).collect::<Vec<_>>()),
-        Some(vec!["Hypatia"])
+        config.agent_roles["researcher"],
+        AgentRoleConfig {
+            description: Some("Role metadata from file".to_string()),
+            config_file: Some(role_config_path),
+            nickname_candidates: Some(vec!["Hypatia".to_string()]),
+        }
     );
 
     Ok(())
 }
 
-#[tokio::test]
-async fn agent_role_file_without_developer_instructions_is_dropped_with_warning()
--> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    let repo_root = TempDir::new()?;
+/// Write the project and its trust entry. Callers add role files before loading from packages/app.
+fn setup_trusted_project(
+    codex_home: &TempDir,
+    repo_root: &TempDir,
+    additional_config: &str,
+) -> std::io::Result<ConfigBuilder> {
     let nested_cwd = repo_root.path().join("packages").join("app");
     std::fs::create_dir_all(repo_root.path().join(".git"))?;
     std::fs::write(repo_root.path().join(".git/HEAD"), "ref: refs/heads/main\n")?;
     std::fs::create_dir_all(&nested_cwd)?;
 
     let workspace_key = repo_root.path().to_string_lossy().replace('\\', "\\\\");
-    tokio::fs::write(
+    std::fs::write(
         codex_home.path().join(CONFIG_TOML_FILE),
         format!(
             r#"[projects."{workspace_key}"]
 trust_level = "trusted"
-"#
+{additional_config}"#
         ),
-    )
-    .await?;
+    )?;
 
-    let standalone_agents_dir = repo_root.path().join(".codex").join("agents");
-    tokio::fs::create_dir_all(&standalone_agents_dir).await?;
-    tokio::fs::write(
-        standalone_agents_dir.join("researcher.toml"),
-        r#"
+    Ok(ConfigBuilder::without_managed_config_for_tests()
+        .codex_home(codex_home.path().to_path_buf())
+        .harness_overrides(ConfigOverrides {
+            cwd: Some(nested_cwd),
+            ..Default::default()
+        }))
+}
+
+#[test_case::test_case(
+    r#"
 name = "researcher"
 description = "Role metadata from file"
 model = "gpt-5.2"
 "#,
-    )
-    .await?;
-    tokio::fs::write(
-        standalone_agents_dir.join("reviewer.toml"),
-        r#"
+    r#"
 name = "reviewer"
 description = "Review role"
 developer_instructions = "Review carefully"
 model = "gpt-5.2"
 "#,
-    )
-    .await?;
+    "must define `developer_instructions`"; "missing_developer_instructions"
+)]
+#[test_case::test_case(
+    r#"
+description = "Role metadata from file"
+developer_instructions = "Research carefully"
+"#,
+    r#"
+name = "reviewer"
+description = "Review role"
+developer_instructions = "Review carefully"
+"#,
+    "must define a non-empty `name`"; "missing_name"
+)]
+#[tokio::test]
+async fn discovered_role_missing_required_field_is_dropped_with_warning(
+    researcher: &str,
+    reviewer: &str,
+    expected_warning: &str,
+) -> std::io::Result<()> {
+    let codex_home = TempDir::new()?;
+    let repo_root = TempDir::new()?;
+    let builder = setup_trusted_project(&codex_home, &repo_root, /*additional_config*/ "")?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .harness_overrides(ConfigOverrides {
-            cwd: Some(nested_cwd),
-            ..Default::default()
-        })
-        .build()
-        .await?;
+    let standalone_agents_dir = repo_root.path().join(".codex").join("agents");
+    tokio::fs::create_dir_all(&standalone_agents_dir).await?;
+    tokio::fs::write(standalone_agents_dir.join("researcher.toml"), researcher).await?;
+    tokio::fs::write(standalone_agents_dir.join("reviewer.toml"), reviewer).await?;
+
+    let config = builder.build().await?;
     assert!(!config.agent_roles.contains_key("researcher"));
     assert_eq!(
         config
@@ -280,7 +296,9 @@ model = "gpt-5.2"
         config
             .startup_warnings
             .iter()
-            .any(|warning| warning.contains("must define `developer_instructions`"))
+            .any(|warning| warning.contains(expected_warning)),
+        "{:?}",
+        config.startup_warnings
     );
 
     Ok(())
@@ -314,11 +332,7 @@ config_file = "./agents/researcher.toml"
     )
     .await?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await?;
+    let config = load_config_with_home_as_cwd(&codex_home).await?;
     assert_eq!(
         config
             .agent_roles
@@ -367,11 +381,7 @@ description = "Review role"
     )
     .await?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await?;
+    let config = load_config_with_home_as_cwd(&codex_home).await?;
     assert!(!config.agent_roles.contains_key("researcher"));
     assert_eq!(
         config
@@ -385,72 +395,6 @@ description = "Review role"
             .startup_warnings
             .iter()
             .any(|warning| warning.contains("agent role `researcher` must define a description"))
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn discovered_agent_role_file_without_name_is_dropped_with_warning() -> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    let repo_root = TempDir::new()?;
-    let nested_cwd = repo_root.path().join("packages").join("app");
-    std::fs::create_dir_all(repo_root.path().join(".git"))?;
-    std::fs::write(repo_root.path().join(".git/HEAD"), "ref: refs/heads/main\n")?;
-    std::fs::create_dir_all(&nested_cwd)?;
-
-    let workspace_key = repo_root.path().to_string_lossy().replace('\\', "\\\\");
-    tokio::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        format!(
-            r#"[projects."{workspace_key}"]
-trust_level = "trusted"
-"#
-        ),
-    )
-    .await?;
-
-    let standalone_agents_dir = repo_root.path().join(".codex").join("agents");
-    tokio::fs::create_dir_all(&standalone_agents_dir).await?;
-    tokio::fs::write(
-        standalone_agents_dir.join("researcher.toml"),
-        r#"
-description = "Role metadata from file"
-developer_instructions = "Research carefully"
-"#,
-    )
-    .await?;
-    tokio::fs::write(
-        standalone_agents_dir.join("reviewer.toml"),
-        r#"
-name = "reviewer"
-description = "Review role"
-developer_instructions = "Review carefully"
-"#,
-    )
-    .await?;
-
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .harness_overrides(ConfigOverrides {
-            cwd: Some(nested_cwd),
-            ..Default::default()
-        })
-        .build()
-        .await?;
-    assert!(!config.agent_roles.contains_key("researcher"));
-    assert_eq!(
-        config
-            .agent_roles
-            .get("reviewer")
-            .and_then(|role| role.description.as_deref()),
-        Some("Review role")
-    );
-    assert!(
-        config
-            .startup_warnings
-            .iter()
-            .any(|warning| warning.contains("must define a non-empty `name`"))
     );
 
     Ok(())
@@ -485,11 +429,7 @@ config_file = "./agents/researcher.toml"
     )
     .await?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await?;
+    let config = load_config_with_home_as_cwd(&codex_home).await?;
     assert_eq!(config.agent_roles.contains_key("researcher"), false);
     let role = config
         .agent_roles
@@ -537,55 +477,23 @@ nickname_candidates = ["Atlas"]
     )
     .await?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await?;
+    let config = load_config_with_home_as_cwd(&codex_home).await?;
 
     assert_eq!(
-        config
-            .agent_roles
-            .get("researcher")
-            .and_then(|role| role.description.as_deref()),
-        Some("Research role")
+        config.agent_roles["researcher"],
+        AgentRoleConfig {
+            description: Some("Research role".to_string()),
+            config_file: Some(researcher_path),
+            nickname_candidates: Some(vec!["Hypatia".to_string(), "Noether".to_string()]),
+        }
     );
     assert_eq!(
-        config
-            .agent_roles
-            .get("researcher")
-            .and_then(|role| role.config_file.as_ref()),
-        Some(&researcher_path)
-    );
-    assert_eq!(
-        config
-            .agent_roles
-            .get("researcher")
-            .and_then(|role| role.nickname_candidates.as_ref())
-            .map(|candidates| candidates.iter().map(String::as_str).collect::<Vec<_>>()),
-        Some(vec!["Hypatia", "Noether"])
-    );
-    assert_eq!(
-        config
-            .agent_roles
-            .get("reviewer")
-            .and_then(|role| role.description.as_deref()),
-        Some("Review role")
-    );
-    assert_eq!(
-        config
-            .agent_roles
-            .get("reviewer")
-            .and_then(|role| role.config_file.as_ref()),
-        Some(&reviewer_path)
-    );
-    assert_eq!(
-        config
-            .agent_roles
-            .get("reviewer")
-            .and_then(|role| role.nickname_candidates.as_ref())
-            .map(|candidates| candidates.iter().map(String::as_str).collect::<Vec<_>>()),
-        Some(vec!["Atlas"])
+        config.agent_roles["reviewer"],
+        AgentRoleConfig {
+            description: Some("Review role".to_string()),
+            config_file: Some(reviewer_path),
+            nickname_candidates: Some(vec!["Atlas".to_string()]),
+        }
     );
 
     Ok(())
@@ -595,20 +503,7 @@ nickname_candidates = ["Atlas"]
 async fn discovers_multiple_standalone_agent_role_files() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
     let repo_root = TempDir::new()?;
-    let nested_cwd = repo_root.path().join("packages").join("app");
-    std::fs::create_dir_all(repo_root.path().join(".git"))?;
-    std::fs::write(repo_root.path().join(".git/HEAD"), "ref: refs/heads/main\n")?;
-    std::fs::create_dir_all(&nested_cwd)?;
-
-    let workspace_key = repo_root.path().to_string_lossy().replace('\\', "\\\\");
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        format!(
-            r#"[projects."{workspace_key}"]
-trust_level = "trusted"
-"#
-        ),
-    )?;
+    let builder = setup_trusted_project(&codex_home, &repo_root, /*additional_config*/ "")?;
 
     let root_agent = repo_root
         .path()
@@ -672,14 +567,7 @@ developer_instructions = "Write carefully"
 "#,
     )?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .harness_overrides(ConfigOverrides {
-            cwd: Some(nested_cwd),
-            ..Default::default()
-        })
-        .build()
-        .await?;
+    let config = builder.build().await?;
 
     assert_eq!(
         config
@@ -727,18 +615,10 @@ async fn mixed_legacy_and_standalone_agent_role_sources_merge_with_precedence()
 -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
     let repo_root = TempDir::new()?;
-    let nested_cwd = repo_root.path().join("packages").join("app");
-    std::fs::create_dir_all(repo_root.path().join(".git"))?;
-    std::fs::write(repo_root.path().join(".git/HEAD"), "ref: refs/heads/main\n")?;
-    std::fs::create_dir_all(&nested_cwd)?;
-
-    let workspace_key = repo_root.path().to_string_lossy().replace('\\', "\\\\");
-    tokio::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        format!(
-            r#"[projects."{workspace_key}"]
-trust_level = "trusted"
-
+    let builder = setup_trusted_project(
+        &codex_home,
+        &repo_root,
+        r#"
 [agents.researcher]
 description = "Research role from config"
 config_file = "./agents/researcher.toml"
@@ -748,10 +628,8 @@ nickname_candidates = ["Noether"]
 description = "Critic role from config"
 config_file = "./agents/critic.toml"
 nickname_candidates = ["Ada"]
-"#
-        ),
-    )
-    .await?;
+"#,
+    )?;
 
     let home_agents_dir = codex_home.path().join("agents");
     tokio::fs::create_dir_all(&home_agents_dir).await?;
@@ -797,58 +675,23 @@ model = "gpt-5.2"
     )
     .await?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .harness_overrides(ConfigOverrides {
-            cwd: Some(nested_cwd),
-            ..Default::default()
-        })
-        .build()
-        .await?;
+    let config = builder.build().await?;
 
     assert_eq!(
-        config
-            .agent_roles
-            .get("researcher")
-            .and_then(|role| role.description.as_deref()),
-        Some("Research role from file")
+        config.agent_roles["researcher"],
+        AgentRoleConfig {
+            description: Some("Research role from file".to_string()),
+            config_file: Some(standalone_agents_dir.join("researcher.toml")),
+            nickname_candidates: Some(vec!["Hypatia".to_string()]),
+        }
     );
     assert_eq!(
-        config
-            .agent_roles
-            .get("researcher")
-            .and_then(|role| role.config_file.as_ref()),
-        Some(&standalone_agents_dir.join("researcher.toml"))
-    );
-    assert_eq!(
-        config
-            .agent_roles
-            .get("researcher")
-            .and_then(|role| role.nickname_candidates.as_ref())
-            .map(|candidates| candidates.iter().map(String::as_str).collect::<Vec<_>>()),
-        Some(vec!["Hypatia"])
-    );
-    assert_eq!(
-        config
-            .agent_roles
-            .get("critic")
-            .and_then(|role| role.description.as_deref()),
-        Some("Critic role from config")
-    );
-    assert_eq!(
-        config
-            .agent_roles
-            .get("critic")
-            .and_then(|role| role.config_file.as_ref()),
-        Some(&home_agents_dir.join("critic.toml"))
-    );
-    assert_eq!(
-        config
-            .agent_roles
-            .get("critic")
-            .and_then(|role| role.nickname_candidates.as_ref())
-            .map(|candidates| candidates.iter().map(String::as_str).collect::<Vec<_>>()),
-        Some(vec!["Ada"])
+        config.agent_roles["critic"],
+        AgentRoleConfig {
+            description: Some("Critic role from config".to_string()),
+            config_file: Some(home_agents_dir.join("critic.toml")),
+            nickname_candidates: Some(vec!["Ada".to_string()]),
+        }
     );
     assert_eq!(
         config
@@ -874,25 +717,15 @@ async fn higher_precedence_agent_role_can_inherit_description_from_lower_layer()
 -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
     let repo_root = TempDir::new()?;
-    let nested_cwd = repo_root.path().join("packages").join("app");
-    std::fs::create_dir_all(repo_root.path().join(".git"))?;
-    std::fs::write(repo_root.path().join(".git/HEAD"), "ref: refs/heads/main\n")?;
-    std::fs::create_dir_all(&nested_cwd)?;
-
-    let workspace_key = repo_root.path().to_string_lossy().replace('\\', "\\\\");
-    tokio::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        format!(
-            r#"[projects."{workspace_key}"]
-trust_level = "trusted"
-
+    let builder = setup_trusted_project(
+        &codex_home,
+        &repo_root,
+        r#"
 [agents.researcher]
 description = "Research role from config"
 config_file = "./agents/researcher.toml"
-"#
-        ),
-    )
-    .await?;
+"#,
+    )?;
 
     let home_agents_dir = codex_home.path().join("agents");
     tokio::fs::create_dir_all(&home_agents_dir).await?;
@@ -918,36 +751,15 @@ model = "gpt-5-mini"
     )
     .await?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .harness_overrides(ConfigOverrides {
-            cwd: Some(nested_cwd),
-            ..Default::default()
-        })
-        .build()
-        .await?;
+    let config = builder.build().await?;
 
     assert_eq!(
-        config
-            .agent_roles
-            .get("researcher")
-            .and_then(|role| role.description.as_deref()),
-        Some("Research role from config")
-    );
-    assert_eq!(
-        config
-            .agent_roles
-            .get("researcher")
-            .and_then(|role| role.config_file.as_ref()),
-        Some(&standalone_agents_dir.join("researcher.toml"))
-    );
-    assert_eq!(
-        config
-            .agent_roles
-            .get("researcher")
-            .and_then(|role| role.nickname_candidates.as_ref())
-            .map(|candidates| candidates.iter().map(String::as_str).collect::<Vec<_>>()),
-        Some(vec!["Hypatia"])
+        config.agent_roles["researcher"],
+        AgentRoleConfig {
+            description: Some("Research role from config".to_string()),
+            config_file: Some(standalone_agents_dir.join("researcher.toml")),
+            nickname_candidates: Some(vec!["Hypatia".to_string()]),
+        }
     );
 
     Ok(())
@@ -1094,11 +906,7 @@ max_concurrent_threads_per_session = 9
 "#,
     )?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await?;
+    let config = load_config_with_home_as_cwd(&codex_home).await?;
 
     assert!(config.features.enabled(Feature::MultiAgentV2));
     assert_eq!(config.multi_agent_v2.max_concurrent_threads_per_session, 5);
@@ -1162,11 +970,7 @@ enabled = true
 "#,
     )?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await?;
+    let config = load_config_with_home_as_cwd(&codex_home).await?;
 
     assert_eq!(
         config.multi_agent_v2,
@@ -1410,11 +1214,7 @@ subagent_usage_hint_text = ""
 "#,
     )?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await?;
+    let config = load_config_with_home_as_cwd(&codex_home).await?;
 
     let mut messages = ResolvedModelMessages::bundled().multi_agent();
     messages.root = ResolvedMessage::Catalog("catalog root");
@@ -1450,11 +1250,7 @@ max_concurrent_threads_per_session = 7
 "#,
     )?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await?;
+    let config = load_config_with_home_as_cwd(&codex_home).await?;
     assert_eq!(
         (
             config.multi_agent_v2.max_concurrent_threads_per_session,
@@ -1479,11 +1275,7 @@ max_concurrent_threads_per_session = 3
 "#,
     )?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await?;
+    let config = load_config_with_home_as_cwd(&codex_home).await?;
 
     assert_eq!(
         (
@@ -1509,188 +1301,56 @@ default_wait_timeout_ms = 0
 "#,
     )?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await?;
+    let config = load_config_with_home_as_cwd(&codex_home).await?;
 
     assert_eq!(config.multi_agent_v2.min_wait_timeout_ms, 0);
     assert_eq!(config.multi_agent_v2.max_wait_timeout_ms, 0);
     assert_eq!(config.multi_agent_v2.default_wait_timeout_ms, 0);
 
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        r#"[features.multi_agent_v2]
-enabled = true
-min_wait_timeout_ms = -1
-"#,
-    )?;
-
-    let err = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await
-        .expect_err("negative min_wait_timeout_ms should be rejected");
-
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-    assert_eq!(
-        err.to_string(),
-        "features.multi_agent_v2.min_wait_timeout_ms must be at least 0"
-    );
-
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        r#"[features.multi_agent_v2]
-enabled = true
-min_wait_timeout_ms = 3600001
-"#,
-    )?;
-
-    let err = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await
-        .expect_err("too large min_wait_timeout_ms should be rejected");
-
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-    assert_eq!(
-        err.to_string(),
-        "features.multi_agent_v2.min_wait_timeout_ms must be at most 3600000"
-    );
-
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        r#"[features.multi_agent_v2]
-enabled = true
-max_wait_timeout_ms = -1
-"#,
-    )?;
-
-    let err = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await
-        .expect_err("negative max_wait_timeout_ms should be rejected");
-
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-    assert_eq!(
-        err.to_string(),
-        "features.multi_agent_v2.max_wait_timeout_ms must be at least 0"
-    );
-
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        r#"[features.multi_agent_v2]
-enabled = true
-max_wait_timeout_ms = 3600001
-"#,
-    )?;
-
-    let err = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await
-        .expect_err("too large max_wait_timeout_ms should be rejected");
-
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-    assert_eq!(
-        err.to_string(),
-        "features.multi_agent_v2.max_wait_timeout_ms must be at most 3600000"
-    );
-
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        r#"[features.multi_agent_v2]
-enabled = true
-default_wait_timeout_ms = -1
-"#,
-    )?;
-
-    let err = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await
-        .expect_err("negative default_wait_timeout_ms should be rejected");
-
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-    assert_eq!(
-        err.to_string(),
-        "features.multi_agent_v2.default_wait_timeout_ms must be at least 0"
-    );
-
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        r#"[features.multi_agent_v2]
-enabled = true
-min_wait_timeout_ms = 1000
-max_wait_timeout_ms = 500
-"#,
-    )?;
-
-    let err = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await
-        .expect_err("min greater than max should be rejected");
-
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-    assert_eq!(
-        err.to_string(),
-        "features.multi_agent_v2.min_wait_timeout_ms must be at most features.multi_agent_v2.max_wait_timeout_ms"
-    );
-
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        r#"[features.multi_agent_v2]
-enabled = true
-min_wait_timeout_ms = 1000
-max_wait_timeout_ms = 2000
-default_wait_timeout_ms = 500
-"#,
-    )?;
-
-    let err = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await
-        .expect_err("default less than min should be rejected");
-
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-    assert_eq!(
-        err.to_string(),
-        "features.multi_agent_v2.default_wait_timeout_ms must be at least features.multi_agent_v2.min_wait_timeout_ms"
-    );
-
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        r#"[features.multi_agent_v2]
-enabled = true
-min_wait_timeout_ms = 1000
-max_wait_timeout_ms = 2000
-default_wait_timeout_ms = 2500
-"#,
-    )?;
-
-    let err = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await
-        .expect_err("default greater than max should be rejected");
-
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-    assert_eq!(
-        err.to_string(),
-        "features.multi_agent_v2.default_wait_timeout_ms must be at most features.multi_agent_v2.max_wait_timeout_ms"
-    );
+    for (settings, expected_error) in [
+        (
+            "min_wait_timeout_ms = -1",
+            "features.multi_agent_v2.min_wait_timeout_ms must be at least 0",
+        ),
+        (
+            "min_wait_timeout_ms = 3600001",
+            "features.multi_agent_v2.min_wait_timeout_ms must be at most 3600000",
+        ),
+        (
+            "max_wait_timeout_ms = -1",
+            "features.multi_agent_v2.max_wait_timeout_ms must be at least 0",
+        ),
+        (
+            "max_wait_timeout_ms = 3600001",
+            "features.multi_agent_v2.max_wait_timeout_ms must be at most 3600000",
+        ),
+        (
+            "default_wait_timeout_ms = -1",
+            "features.multi_agent_v2.default_wait_timeout_ms must be at least 0",
+        ),
+        (
+            "min_wait_timeout_ms = 1000\nmax_wait_timeout_ms = 500",
+            "features.multi_agent_v2.min_wait_timeout_ms must be at most features.multi_agent_v2.max_wait_timeout_ms",
+        ),
+        (
+            "min_wait_timeout_ms = 1000\nmax_wait_timeout_ms = 2000\ndefault_wait_timeout_ms = 500",
+            "features.multi_agent_v2.default_wait_timeout_ms must be at least features.multi_agent_v2.min_wait_timeout_ms",
+        ),
+        (
+            "min_wait_timeout_ms = 1000\nmax_wait_timeout_ms = 2000\ndefault_wait_timeout_ms = 2500",
+            "features.multi_agent_v2.default_wait_timeout_ms must be at most features.multi_agent_v2.max_wait_timeout_ms",
+        ),
+    ] {
+        std::fs::write(
+            codex_home.path().join(CONFIG_TOML_FILE),
+            format!("[features.multi_agent_v2]\nenabled = true\n{settings}\n"),
+        )?;
+        let err = load_config_with_home_as_cwd(&codex_home)
+            .await
+            .expect_err(settings);
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{settings}");
+        assert_eq!(err.to_string(), expected_error, "{settings}");
+    }
 
     Ok(())
 }
@@ -1718,10 +1378,7 @@ tool_namespace = "{namespace}"
             ),
         )?;
 
-        let err = ConfigBuilder::without_managed_config_for_tests()
-            .codex_home(codex_home.path().to_path_buf())
-            .fallback_cwd(Some(codex_home.path().to_path_buf()))
-            .build()
+        let err = load_config_with_home_as_cwd(&codex_home)
             .await
             .expect_err("invalid multi_agent_v2 tool namespace should fail");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
@@ -1742,11 +1399,7 @@ max_concurrent_threads_per_session = 1
 "#,
     )?;
 
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await?;
+    let config = load_config_with_home_as_cwd(&codex_home).await?;
 
     assert_eq!(config.multi_agent_v2.max_concurrent_threads_per_session, 1);
     assert_eq!(
