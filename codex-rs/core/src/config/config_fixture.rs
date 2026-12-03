@@ -1,16 +1,52 @@
-//! Files for tests that load real config layers through `ConfigBuilder`.
-//! Keep the fixture alive while the loaded config needs its paths.
+//! Use the base loaders for settings resolved without a layer stack.
+//! Use `ConfigFixture` for real files, trust and managed requirements.
+//! Keep the temporary directories alive while the config needs their paths.
 
 #![cfg(test)]
 
 use super::Config;
 use super::ConfigBuilder;
+use super::ConfigOverrides;
 use codex_config::CONFIG_TOML_FILE;
 use codex_config::LoaderOverrides;
+use codex_config::config_toml::ConfigToml;
+use codex_utils_absolute_path::AbsolutePathBuf;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
 use tempfile::TempDir;
+
+pub(super) fn load_base_config(
+    codex_home: AbsolutePathBuf,
+    config: ConfigToml,
+) -> impl Future<Output = io::Result<Config>> {
+    Config::load_from_base_config_with_overrides(config, ConfigOverrides::default(), codex_home)
+}
+
+pub(super) fn load_base_config_in_cwd(
+    codex_home: AbsolutePathBuf,
+    cwd: impl Into<PathBuf>,
+    config: ConfigToml,
+) -> impl Future<Output = io::Result<Config>> {
+    Config::load_from_base_config_with_overrides(
+        config,
+        ConfigOverrides {
+            cwd: Some(cwd.into()),
+            ..Default::default()
+        },
+        codex_home,
+    )
+}
+
+/// The input must parse so tests expecting a load error cannot pass on a TOML error.
+#[track_caller]
+pub(super) fn load_base_toml(
+    codex_home: AbsolutePathBuf,
+    toml: &str,
+) -> impl Future<Output = io::Result<Config>> {
+    let config = toml::from_str(toml).expect("test config should deserialize");
+    load_base_config(codex_home, config)
+}
 
 pub(super) struct ConfigFixture {
     pub(super) cwd: TempDir,

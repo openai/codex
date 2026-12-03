@@ -3,6 +3,7 @@
 use crate::config::Config;
 use crate::config::ConfigBuilder;
 use crate::config::ConfigOverrides;
+use crate::config::config_fixture::load_base_config_in_cwd;
 use crate::config::deserialize_config_toml_with_base;
 use crate::config::resolve_profile_v2_config_path;
 use crate::config::set_project_trust_level;
@@ -30,7 +31,6 @@ use core_test_support::PathExt;
 use core_test_support::TempDirExt;
 use pretty_assertions::assert_eq;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use tempfile::TempDir;
 use tempfile::tempdir;
 use toml::Value as TomlValue;
@@ -639,15 +639,7 @@ async fn inline_instructions_set_base_instructions() -> std::io::Result<()> {
 async fn load_config_normalizes_relative_cwd_override() -> std::io::Result<()> {
     let expected_cwd = AbsolutePathBuf::relative_to_current_dir("nested")?;
     let codex_home = tempdir()?;
-    let config = Config::load_from_base_config_with_overrides(
-        ConfigToml::default(),
-        ConfigOverrides {
-            cwd: Some(PathBuf::from("nested")),
-            ..Default::default()
-        },
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config_in_cwd(codex_home.abs(), "nested", ConfigToml::default()).await?;
 
     assert_eq!(config.cwd, expected_cwd);
     Ok(())
@@ -862,7 +854,9 @@ async fn untrusted_parent_repo_with_incomplete_child_git_keeps_unless_trusted_ap
     std::fs::write(repo.path().join(".git/HEAD"), "ref: refs/heads/main\n")?;
     std::fs::create_dir_all(cwd.join(".git"))?;
 
-    let config = Config::load_from_base_config_with_overrides(
+    let config = load_base_config_in_cwd(
+        codex_home.abs(),
+        cwd,
         ConfigToml {
             projects: Some(HashMap::from([(
                 repo.path().to_string_lossy().to_string(),
@@ -872,11 +866,6 @@ async fn untrusted_parent_repo_with_incomplete_child_git_keeps_unless_trusted_ap
             )])),
             ..Default::default()
         },
-        ConfigOverrides {
-            cwd: Some(cwd),
-            ..Default::default()
-        },
-        codex_home.abs(),
     )
     .await?;
 
@@ -893,7 +882,9 @@ async fn test_untrusted_project_gets_unless_trusted_approval_policy() -> anyhow:
     let test_project_dir = TempDir::new()?;
     let test_path = test_project_dir.path();
 
-    let config = Config::load_from_base_config_with_overrides(
+    let config = load_base_config_in_cwd(
+        codex_home.abs(),
+        test_path,
         ConfigToml {
             projects: Some(HashMap::from([(
                 test_path.to_string_lossy().to_string(),
@@ -903,11 +894,6 @@ async fn test_untrusted_project_gets_unless_trusted_approval_policy() -> anyhow:
             )])),
             ..Default::default()
         },
-        ConfigOverrides {
-            cwd: Some(test_path.to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
     )
     .await?;
 

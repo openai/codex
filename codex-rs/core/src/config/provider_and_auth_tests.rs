@@ -3,6 +3,9 @@
 #![cfg(test)]
 
 use super::*;
+use crate::config::config_fixture::load_base_config;
+use crate::config::config_fixture::load_base_config_in_cwd;
+use crate::config::config_fixture::load_base_toml;
 use codex_config::CONFIG_TOML_FILE;
 use codex_config::ConfigLayerEntry;
 use codex_config::ConfigLayerSource;
@@ -198,7 +201,8 @@ env_http_headers = { "x-openai-internal-codex-residency" = "CODEX_TEST_UNSET_RES
 
 #[tokio::test]
 async fn load_config_applies_amazon_bedrock_aws_profile_override() {
-    let cfg = toml::from_str::<ConfigToml>(
+    let config = load_base_toml(
+        tempdir().expect("tempdir").abs(),
         r#"
 model_provider = "amazon-bedrock"
 
@@ -206,13 +210,6 @@ model_provider = "amazon-bedrock"
 profile = "codex-bedrock"
 region = "us-west-2"
 "#,
-    )
-    .expect("Amazon Bedrock AWS overrides should deserialize");
-
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        tempdir().expect("tempdir").abs(),
     )
     .await
     .expect("load config");
@@ -238,7 +235,8 @@ region = "us-west-2"
 
 #[tokio::test]
 async fn load_config_applies_amazon_bedrock_transport_overrides() {
-    let cfg = toml::from_str::<ConfigToml>(
+    let config = load_base_toml(
+        tempdir().expect("tempdir").abs(),
         r#"
 model_provider = "amazon-bedrock"
 
@@ -249,13 +247,6 @@ http_headers = { "X-Custom-Header" = "value" }
 [model_providers.amazon-bedrock.auth]
 command = "print-token"
 "#,
-    )
-    .expect("Amazon Bedrock transport overrides should deserialize");
-
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        tempdir().expect("tempdir").abs(),
     )
     .await
     .expect("load config");
@@ -303,16 +294,9 @@ async fn load_config_uses_resolved_cwd_for_default_gcp_auth() {
                 },
             );
         }
-        let config = Config::load_from_base_config_with_overrides(
-            cfg,
-            ConfigOverrides {
-                cwd: Some(cwd.to_path_buf()),
-                ..Default::default()
-            },
-            codex_home.abs(),
-        )
-        .await
-        .expect("load config");
+        let config = load_base_config_in_cwd(codex_home.abs(), cwd.as_path(), cfg)
+            .await
+            .expect("load config");
 
         let mut expected_provider = ModelProviderInfo::create_gcp_provider();
         expected_provider.base_url = base_url.map(str::to_string);
@@ -340,7 +324,8 @@ async fn load_config_uses_resolved_cwd_for_default_gcp_auth() {
 
 #[tokio::test]
 async fn load_config_applies_gcp_transport_overrides() {
-    let cfg = toml::from_str::<ConfigToml>(
+    let config = load_base_toml(
+        tempdir().expect("tempdir").abs(),
         r#"
 model_provider = "gcp"
 
@@ -351,13 +336,6 @@ http_headers = { "X-Custom-Header" = "value" }
 [model_providers.gcp.auth]
 command = "print-token"
 "#,
-    )
-    .expect("GCP transport overrides should deserialize");
-
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        tempdir().expect("tempdir").abs(),
     )
     .await
     .expect("load config");
@@ -415,12 +393,7 @@ async fn forced_chatgpt_workspace_id_empty_values_disable_runtime_restriction()
     for (name, toml, expected) in cases {
         let cfg_toml: ConfigToml = toml::from_str(toml)
             .unwrap_or_else(|err| panic!("{name} should parse forced_chatgpt_workspace_id: {err}"));
-        let config = Config::load_from_base_config_with_overrides(
-            cfg_toml,
-            ConfigOverrides::default(),
-            tempdir().expect("tempdir").abs(),
-        )
-        .await?;
+        let config = load_base_config(tempdir().expect("tempdir").abs(), cfg_toml).await?;
 
         let expected = expected.map(|values| {
             values
@@ -439,12 +412,7 @@ async fn config_defaults_to_file_cli_auth_store_mode() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
     let cfg = ConfigToml::default();
 
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
 
     assert_eq!(
         config.cli_auth_credentials_store_mode,
@@ -462,12 +430,7 @@ async fn config_resolves_explicit_keyring_auth_store_mode() -> std::io::Result<(
         ..Default::default()
     };
 
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
 
     assert_eq!(
         config.cli_auth_credentials_store_mode,
@@ -630,12 +593,7 @@ async fn config_resolves_default_oauth_store_mode() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
     let cfg = ConfigToml::default();
 
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
 
     assert_eq!(
         config.mcp_oauth_credentials_store_mode,
@@ -707,12 +665,7 @@ async fn config_honors_explicit_file_oauth_store_mode() -> std::io::Result<()> {
         ..Default::default()
     };
 
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
 
     assert_eq!(
         config.mcp_oauth_credentials_store_mode,
@@ -754,12 +707,7 @@ async fn managed_config_overrides_oauth_store_mode() -> anyhow::Result<()> {
         Some(OAuthCredentialsStoreMode::Keyring),
     );
 
-    let final_config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let final_config = load_base_config(codex_home.abs(), cfg).await?;
     assert_eq!(
         final_config.mcp_oauth_credentials_store_mode,
         resolve_mcp_oauth_credentials_store_mode(
@@ -788,12 +736,7 @@ async fn model_catalog_json_loads_from_path() -> std::io::Result<()> {
         ..Default::default()
     };
 
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
 
     assert_eq!(config.model_catalog, Some(catalog));
     Ok(())
@@ -810,13 +753,9 @@ async fn model_catalog_json_rejects_empty_catalog() -> std::io::Result<()> {
         ..Default::default()
     };
 
-    let err = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await
-    .expect_err("empty custom catalog should fail config load");
+    let err = load_base_config(codex_home.abs(), cfg)
+        .await
+        .expect_err("empty custom catalog should fail config load");
 
     assert_eq!(err.kind(), ErrorKind::InvalidData);
     assert!(
@@ -835,12 +774,7 @@ async fn test_load_config_rejects_legacy_ollama_chat_provider_with_helpful_error
         ..Default::default()
     };
 
-    let result = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await;
+    let result = load_base_config(codex_home.abs(), cfg).await;
     assert!(result.is_err());
     let error = result.unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);

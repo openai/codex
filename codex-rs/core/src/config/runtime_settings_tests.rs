@@ -3,6 +3,9 @@
 //! Runtime defaults and overrides for session settings, tools and the user interface.
 
 use super::*;
+use crate::config::config_fixture::load_base_config;
+use crate::config::config_fixture::load_base_config_in_cwd;
+use crate::config::config_fixture::load_base_toml;
 use codex_config::CONFIG_TOML_FILE;
 use codex_config::LoaderOverrides;
 use codex_config::RequirementSource;
@@ -54,12 +57,7 @@ async fn load_config_resolves_thread_unload_delay() -> anyhow::Result<()> {
         ("thread_unload_delay_secs = 0", 0),
         ("thread_unload_delay_secs = 1800", 1800),
     ] {
-        let config = Config::load_from_base_config_with_overrides(
-            toml::from_str(toml)?,
-            ConfigOverrides::default(),
-            codex_home.abs(),
-        )
-        .await?;
+        let config = load_base_config(codex_home.abs(), toml::from_str(toml)?).await?;
         assert_eq!(config.thread_unload_delay, Duration::from_secs(seconds));
     }
     Ok(())
@@ -68,13 +66,12 @@ async fn load_config_resolves_thread_unload_delay() -> anyhow::Result<()> {
 #[tokio::test]
 async fn load_config_rejects_thread_unload_delay_overflow() -> anyhow::Result<()> {
     let codex_home = tempdir()?;
-    let error = Config::load_from_base_config_with_overrides(
+    let error = load_base_config(
+        codex_home.abs(),
         ConfigToml {
             thread_unload_delay_secs: Some(u64::MAX),
             ..Default::default()
         },
-        ConfigOverrides::default(),
-        codex_home.abs(),
     )
     .await
     .expect_err("idle timeout must fit in a monotonic deadline");
@@ -153,13 +150,9 @@ consolidation_service_tier = "fast"
         memories_cfg.memories
     );
 
-    let config = Config::load_from_base_config_with_overrides(
-        memories_cfg,
-        ConfigOverrides::default(),
-        tempdir().expect("tempdir").abs(),
-    )
-    .await
-    .expect("load config from memories settings");
+    let config = load_base_config(tempdir().expect("tempdir").abs(), memories_cfg)
+        .await
+        .expect("load config from memories settings");
     assert_eq!(
         config.memories,
         MemoriesConfig {
@@ -206,14 +199,9 @@ async fn fresh_memory_profiles_preserve_explicit_version_and_transition_opt_out(
         ),
     ] {
         let home = tempdir().expect("tempdir");
-        let cfg = toml::from_str::<ConfigToml>(&format!(
-            "[features]\nmemories = true\n[memories]\n{settings}"
-        ))
-        .expect("memory config");
-        let config = Config::load_from_base_config_with_overrides(
-            cfg,
-            ConfigOverrides::default(),
+        let config = load_base_toml(
             home.abs(),
+            &format!("[features]\nmemories = true\n[memories]\n{settings}"),
         )
         .await
         .expect("load config");
@@ -224,12 +212,9 @@ async fn fresh_memory_profiles_preserve_explicit_version_and_transition_opt_out(
 
 #[tokio::test]
 async fn goal_max_token_budget_requires_positive_integer() {
-    let config_toml = toml::from_str::<ConfigToml>("[goals]\nmax_goal_token_budget = 25000\n")
-        .expect("positive goal token budget should deserialize");
-    let config = Config::load_from_base_config_with_overrides(
-        config_toml,
-        ConfigOverrides::default(),
+    let config = load_base_toml(
         tempdir().expect("tempdir").abs(),
+        "[goals]\nmax_goal_token_budget = 25000\n",
     )
     .await
     .expect("positive goal token budget should load");
@@ -247,7 +232,8 @@ async fn goal_max_token_budget_requires_positive_integer() {
 #[tokio::test]
 async fn load_config_resolves_experimental_request_user_input_enabled() -> std::io::Result<()> {
     let codex_home = tempdir()?;
-    let config = Config::load_from_base_config_with_overrides(
+    let config = load_base_config(
+        codex_home.abs(),
         ConfigToml {
             tools: Some(ToolsToml {
                 web_search: None,
@@ -258,8 +244,6 @@ async fn load_config_resolves_experimental_request_user_input_enabled() -> std::
             }),
             ..ConfigToml::default()
         },
-        ConfigOverrides::default(),
-        codex_home.abs(),
     )
     .await?;
 
@@ -276,12 +260,7 @@ async fn load_config_resolves_update_plan_enabled() -> std::io::Result<()> {
         ("[tools.update_plan]\nenabled = false", false),
         ("[tools.update_plan]\nenabled = true", true),
     ] {
-        let config = Config::load_from_base_config_with_overrides(
-            toml::from_str(config_toml).expect("TOML deserialization should succeed"),
-            ConfigOverrides::default(),
-            codex_home.abs(),
-        )
-        .await?;
+        let config = load_base_toml(codex_home.abs(), config_toml).await?;
 
         assert_eq!(
             config.update_plan_enabled, expected_enabled,
@@ -294,7 +273,8 @@ async fn load_config_resolves_update_plan_enabled() -> std::io::Result<()> {
 #[tokio::test]
 async fn load_config_resolves_code_mode_config() -> std::io::Result<()> {
     let codex_home = tempdir()?;
-    let config_toml: ConfigToml = toml::from_str(
+    let config = load_base_toml(
+        codex_home.abs(),
         r#"
 [code_mode]
 heartbeat_interval_s = 30
@@ -311,12 +291,6 @@ direct_only_tool_namespaces = ["mcp__history", "mcp__notes"]
 enabled = true
 disable_in_process_fallback = true
 "#,
-    )
-    .expect("TOML deserialization should succeed");
-    let config = Config::load_from_base_config_with_overrides(
-        config_toml,
-        ConfigOverrides::default(),
-        codex_home.abs(),
     )
     .await?;
 
@@ -352,7 +326,9 @@ process_mode = "after_complete_response"
         (buffered, ResponseProcessMode::AfterCompleteResponse),
     ] {
         assert_eq!(
-            load_config_from_toml(toml).await?.response_process_mode,
+            load_base_toml(tempdir()?.abs(), toml)
+                .await?
+                .response_process_mode,
             expected
         );
     }
@@ -377,14 +353,7 @@ async fn load_config_resolves_tool_registry_config() -> std::io::Result<()> {
             true,
         ),
     ] {
-        let config_toml: ConfigToml =
-            toml::from_str(config_toml).expect("TOML deserialization should succeed");
-        let config = Config::load_from_base_config_with_overrides(
-            config_toml,
-            ConfigOverrides::default(),
-            codex_home.abs(),
-        )
-        .await?;
+        let config = load_base_toml(codex_home.abs(), config_toml).await?;
 
         assert_eq!(
             config.tool_registry.error_on_tool_collisions,
@@ -434,13 +403,7 @@ auto_compact_fallback_buffer_tokens = 8000
         ),
     ] {
         let codex_home = tempdir()?;
-        let config_toml = toml::from_str(config_toml).expect("TOML should deserialize");
-        let config = Config::load_from_base_config_with_overrides(
-            config_toml,
-            ConfigOverrides::default(),
-            codex_home.abs(),
-        )
-        .await?;
+        let config = load_base_toml(codex_home.abs(), config_toml).await?;
 
         assert_eq!(
             config.features.enabled(Feature::TokenBudget),
@@ -458,17 +421,12 @@ auto_compact_fallback_buffer_tokens = 8000
 async fn load_config_rejects_overlong_auto_compact_fallback_prompt() -> std::io::Result<()> {
     let codex_home = tempdir()?;
     let prompt = "x".repeat(AUTO_COMPACT_FALLBACK_PROMPT_MAX_BYTES + 1);
-    let config_toml = toml::from_str(&format!(
+    let toml = format!(
         "[features.token_budget]\nenabled = true\nauto_compact_fallback_prompt = {prompt:?}\n"
-    ))
-    .expect("TOML should deserialize");
-    let error = Config::load_from_base_config_with_overrides(
-        config_toml,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await
-    .expect_err("overlong fallback prompt should be rejected");
+    );
+    let error = load_base_toml(codex_home.abs(), &toml)
+        .await
+        .expect_err("overlong fallback prompt should be rejected");
 
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     Ok(())
@@ -481,17 +439,12 @@ async fn load_config_rejects_invalid_token_budget_reminder_template() -> std::io
         "x".repeat(TOKEN_BUDGET_REMINDER_MESSAGE_TEMPLATE_MAX_BYTES + 1),
     ] {
         let codex_home = tempdir()?;
-        let config_toml = toml::from_str(&format!(
+        let toml = format!(
             "[features.token_budget]\nenabled = true\nreminder_message_template = {reminder_message_template:?}\n"
-        ))
-        .expect("TOML should deserialize");
-        let error = Config::load_from_base_config_with_overrides(
-            config_toml,
-            ConfigOverrides::default(),
-            codex_home.abs(),
-        )
-        .await
-        .expect_err("invalid reminder template should be rejected");
+        );
+        let error = load_base_toml(codex_home.abs(), &toml)
+            .await
+            .expect_err("invalid reminder template should be rejected");
 
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     }
@@ -502,17 +455,12 @@ async fn load_config_rejects_invalid_token_budget_reminder_template() -> std::io
 async fn load_config_rejects_non_positive_token_budget_reminder_threshold() -> std::io::Result<()> {
     for reminder_threshold_tokens in [-1, 0] {
         let codex_home = tempdir()?;
-        let config_toml = toml::from_str(&format!(
+        let toml = format!(
             "[features.token_budget]\nenabled = true\nreminder_threshold_tokens = {reminder_threshold_tokens}\n"
-        ))
-        .expect("TOML should deserialize");
-        let error = Config::load_from_base_config_with_overrides(
-            config_toml,
-            ConfigOverrides::default(),
-            codex_home.abs(),
-        )
-        .await
-        .expect_err("non-positive reminder threshold should be rejected");
+        );
+        let error = load_base_toml(codex_home.abs(), &toml)
+            .await
+            .expect_err("non-positive reminder threshold should be rejected");
 
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(
@@ -527,17 +475,12 @@ async fn load_config_rejects_non_positive_token_budget_reminder_threshold() -> s
 async fn load_config_rejects_non_positive_auto_compact_fallback_buffer() -> std::io::Result<()> {
     for auto_compact_fallback_buffer_tokens in [-1, 0] {
         let codex_home = tempdir()?;
-        let config_toml = toml::from_str(&format!(
+        let toml = format!(
             "[features.token_budget]\nenabled = true\nauto_compact_fallback_prompt = \"Write notes.\"\nauto_compact_fallback_buffer_tokens = {auto_compact_fallback_buffer_tokens}\n"
-        ))
-        .expect("TOML should deserialize");
-        let error = Config::load_from_base_config_with_overrides(
-            config_toml,
-            ConfigOverrides::default(),
-            codex_home.abs(),
-        )
-        .await
-        .expect_err("non-positive fallback buffer should be rejected");
+        );
+        let error = load_base_toml(codex_home.abs(), &toml)
+            .await
+            .expect_err("non-positive fallback buffer should be rejected");
 
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(
@@ -551,18 +494,10 @@ async fn load_config_rejects_non_positive_auto_compact_fallback_buffer() -> std:
 #[tokio::test]
 async fn load_config_rejects_missing_auto_compact_fallback_buffer() -> std::io::Result<()> {
     let codex_home = tempdir()?;
-    let config_toml = toml::from_str(
-        "[features.token_budget]\nenabled = true\nauto_compact_fallback_prompt = \"Write notes.\"\n",
-    )
-    .expect("TOML should deserialize");
-
-    let error = Config::load_from_base_config_with_overrides(
-        config_toml,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await
-    .expect_err("missing fallback buffer should be rejected");
+    let toml = "[features.token_budget]\nenabled = true\nauto_compact_fallback_prompt = \"Write notes.\"\n";
+    let error = load_base_toml(codex_home.abs(), toml)
+        .await
+        .expect_err("missing fallback buffer should be rejected");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(
         error.to_string(),
@@ -575,7 +510,8 @@ async fn load_config_rejects_missing_auto_compact_fallback_buffer() -> std::io::
 #[tokio::test]
 async fn load_config_resolves_rollout_budget() -> std::io::Result<()> {
     let codex_home = tempdir()?;
-    let config_toml: ConfigToml = toml::from_str(
+    let config = load_base_toml(
+        codex_home.abs(),
         r#"
 [features.rollout_budget]
 enabled = true
@@ -584,12 +520,6 @@ reminder_at_remaining_tokens = [50000, 25000, 10000]
 sampling_token_weight = 1.0
 prefill_token_weight = 0.1
 "#,
-    )
-    .expect("TOML deserialization should succeed");
-    let config = Config::load_from_base_config_with_overrides(
-        config_toml,
-        ConfigOverrides::default(),
-        codex_home.abs(),
     )
     .await?;
 
@@ -618,12 +548,7 @@ prefill_token_weight = 0.1
         Some(9_007_199_254_740_993)
     );
     assert!(persisted_budget.get("limit_budget").is_none());
-    let config = Config::load_from_base_config_with_overrides(
-        legacy,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config(codex_home.abs(), legacy).await?;
     let resolved = config.rollout_budget.expect("legacy budget should resolve");
     assert_eq!(
         resolved.reminder_at_remaining_tokens,
@@ -661,15 +586,9 @@ async fn load_config_rejects_invalid_rollout_budget_limits() -> std::io::Result<
         ),
     ] {
         let codex_home = tempdir()?;
-        let config_toml: ConfigToml =
-            toml::from_str(config_toml).expect("TOML deserialization should succeed");
-        let err = Config::load_from_base_config_with_overrides(
-            config_toml,
-            ConfigOverrides::default(),
-            codex_home.abs(),
-        )
-        .await
-        .expect_err("invalid rollout budget should be rejected");
+        let err = load_base_toml(codex_home.abs(), config_toml)
+            .await
+            .expect_err("invalid rollout budget should be rejected");
 
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(err.to_string(), expected_error);
@@ -704,33 +623,18 @@ sleep_tool = true
             },
         ),
     ] {
-        let config = load_config_from_toml(config_toml).await?;
+        let config = load_base_toml(tempdir()?.abs(), config_toml).await?;
         assert!(config.features.enabled(Feature::CurrentTimeReminder));
         assert_eq!(config.current_time_reminder, Some(expected));
     }
     Ok(())
 }
 
-async fn load_config_from_toml(config_toml: &str) -> std::io::Result<Config> {
-    let codex_home = tempdir()?;
-    let config_toml = toml::from_str(config_toml).expect("TOML should deserialize");
-    Config::load_from_base_config_with_overrides(
-        config_toml,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await
-}
-
 #[tokio::test]
 async fn runtime_config_defaults_model_availability_nux() {
-    let cfg = Config::load_from_base_config_with_overrides(
-        ConfigToml::default(),
-        ConfigOverrides::default(),
-        tempdir().expect("tempdir").abs(),
-    )
-    .await
-    .expect("load config");
+    let cfg = load_base_config(tempdir().expect("tempdir").abs(), ConfigToml::default())
+        .await
+        .expect("load config");
 
     assert_eq!(
         cfg.model_availability_nux,
@@ -751,14 +655,9 @@ async fn runtime_config_uses_tui_raw_output_mode() {
         [tui.presets.2]
         input = "Review the current changes"
     "#;
-    let cfg_toml: ConfigToml = toml::from_str(toml).expect("deserialize raw_output_mode=true");
-    let cfg = Config::load_from_base_config_with_overrides(
-        cfg_toml,
-        ConfigOverrides::default(),
-        tempdir().expect("tempdir").abs(),
-    )
-    .await
-    .expect("load config");
+    let cfg = load_base_toml(tempdir().expect("tempdir").abs(), toml)
+        .await
+        .expect("load config");
 
     assert!(cfg.tui_raw_output_mode);
     assert_eq!(
@@ -831,12 +730,7 @@ async fn runtime_config_resolves_disable_paste_burst() -> anyhow::Result<()> {
             true,
         ),
     ] {
-        let config = Config::load_from_base_config_with_overrides(
-            toml::from_str(toml)?,
-            ConfigOverrides::default(),
-            tempdir()?.abs(),
-        )
-        .await?;
+        let config = load_base_config(tempdir()?.abs(), toml::from_str(toml)?).await?;
 
         assert_eq!(config.disable_paste_burst, expected, "config: {toml}");
     }
@@ -896,13 +790,9 @@ async fn disable_paste_burst_preserves_layering_and_new_key_precedence() -> anyh
 
 #[tokio::test]
 async fn runtime_config_resolves_terminal_resize_reflow_defaults_and_overrides() {
-    let cfg = Config::load_from_base_config_with_overrides(
-        ConfigToml::default(),
-        ConfigOverrides::default(),
-        tempdir().expect("tempdir").abs(),
-    )
-    .await
-    .expect("load default config");
+    let cfg = load_base_config(tempdir().expect("tempdir").abs(), ConfigToml::default())
+        .await
+        .expect("load default config");
 
     assert_eq!(
         cfg.terminal_resize_reflow,
@@ -913,7 +803,8 @@ async fn runtime_config_resolves_terminal_resize_reflow_defaults_and_overrides()
         TerminalResizeReflowMaxRows::Auto
     );
 
-    let cfg = Config::load_from_base_config_with_overrides(
+    let cfg = load_base_config(
+        tempdir().expect("tempdir").abs(),
         ConfigToml {
             tui: Some(Tui {
                 terminal_resize_reflow_max_rows: Some(9000),
@@ -921,8 +812,6 @@ async fn runtime_config_resolves_terminal_resize_reflow_defaults_and_overrides()
             }),
             ..Default::default()
         },
-        ConfigOverrides::default(),
-        tempdir().expect("tempdir").abs(),
     )
     .await
     .expect("load overridden config");
@@ -932,7 +821,8 @@ async fn runtime_config_resolves_terminal_resize_reflow_defaults_and_overrides()
         TerminalResizeReflowMaxRows::Limit(9000)
     );
 
-    let cfg = Config::load_from_base_config_with_overrides(
+    let cfg = load_base_config(
+        tempdir().expect("tempdir").abs(),
         ConfigToml {
             tui: Some(Tui {
                 terminal_resize_reflow_max_rows: Some(0),
@@ -940,8 +830,6 @@ async fn runtime_config_resolves_terminal_resize_reflow_defaults_and_overrides()
             }),
             ..Default::default()
         },
-        ConfigOverrides::default(),
-        tempdir().expect("tempdir").abs(),
     )
     .await
     .expect("load config with disabled resize reflow limits");
@@ -954,14 +842,9 @@ async fn runtime_config_resolves_terminal_resize_reflow_defaults_and_overrides()
 
 #[tokio::test]
 async fn legacy_remote_thread_store_endpoint_is_rejected() {
-    let cfg: ConfigToml =
-        toml::from_str(r#"experimental_thread_store_endpoint = "https://example.com""#)
-            .expect("legacy remote thread-store endpoint should still deserialize");
-
-    let err = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
+    let err = load_base_toml(
         tempdir().expect("tempdir").abs(),
+        r#"experimental_thread_store_endpoint = "https://example.com""#,
     )
     .await
     .expect_err("legacy remote thread-store endpoint should be rejected at load time");
@@ -975,17 +858,14 @@ async fn legacy_remote_thread_store_endpoint_is_rejected() {
 
 #[tokio::test]
 async fn runtime_config_resolves_session_picker_view_default_and_override() {
-    let cfg = Config::load_from_base_config_with_overrides(
-        ConfigToml::default(),
-        ConfigOverrides::default(),
-        tempdir().expect("tempdir").abs(),
-    )
-    .await
-    .expect("load default config");
+    let cfg = load_base_config(tempdir().expect("tempdir").abs(), ConfigToml::default())
+        .await
+        .expect("load default config");
 
     assert_eq!(cfg.tui_session_picker_view, SessionPickerViewMode::Dense);
 
-    let cfg = Config::load_from_base_config_with_overrides(
+    let cfg = load_base_config(
+        tempdir().expect("tempdir").abs(),
         ConfigToml {
             tui: Some(Tui {
                 session_picker_view: Some(SessionPickerViewMode::Comfortable),
@@ -993,8 +873,6 @@ async fn runtime_config_resolves_session_picker_view_default_and_override() {
             }),
             ..Default::default()
         },
-        ConfigOverrides::default(),
-        tempdir().expect("tempdir").abs(),
     )
     .await
     .expect("load root override config");
@@ -1007,17 +885,14 @@ async fn runtime_config_resolves_session_picker_view_default_and_override() {
 
 #[tokio::test]
 async fn runtime_config_resolves_resume_cwd_default_and_override() {
-    let cfg = Config::load_from_base_config_with_overrides(
-        ConfigToml::default(),
-        ConfigOverrides::default(),
-        tempdir().expect("tempdir").abs(),
-    )
-    .await
-    .expect("load default config");
+    let cfg = load_base_config(tempdir().expect("tempdir").abs(), ConfigToml::default())
+        .await
+        .expect("load default config");
 
     assert_eq!(cfg.tui_resume_cwd, None);
 
-    let cfg = Config::load_from_base_config_with_overrides(
+    let cfg = load_base_config(
+        tempdir().expect("tempdir").abs(),
         ConfigToml {
             tui: Some(Tui {
                 resume_cwd: Some(ResumeCwdMode::Session),
@@ -1025,8 +900,6 @@ async fn runtime_config_resolves_resume_cwd_default_and_override() {
             }),
             ..Default::default()
         },
-        ConfigOverrides::default(),
-        tempdir().expect("tempdir").abs(),
     )
     .await
     .expect("load root override config");
@@ -1102,12 +975,7 @@ async fn feedback_enabled_defaults_to_true() -> std::io::Result<()> {
         ..Default::default()
     };
 
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
 
     assert_eq!(config.feedback_enabled, true);
 
@@ -1340,12 +1208,7 @@ async fn feature_table_overrides_legacy_flags() -> std::io::Result<()> {
         ..Default::default()
     };
 
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
 
     assert!(!config.features.enabled(Feature::ApplyPatchFreeform));
 
@@ -1360,12 +1223,7 @@ async fn legacy_toggles_map_to_features() -> std::io::Result<()> {
         ..Default::default()
     };
 
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
 
     assert!(config.features.enabled(Feature::UnifiedExec));
 
@@ -1389,12 +1247,7 @@ async fn legacy_unified_exec_disable_flags_do_not_disable_command_execution() ->
         },
     ] {
         let codex_home = TempDir::new()?;
-        let mut config = Config::load_from_base_config_with_overrides(
-            cfg,
-            ConfigOverrides::default(),
-            codex_home.abs(),
-        )
-        .await?;
+        let mut config = load_base_config(codex_home.abs(), cfg).await?;
 
         assert!(config.features.enabled(Feature::UnifiedExec));
         assert!(config.features.enabled(Feature::ShellTool));
@@ -1427,12 +1280,7 @@ async fn responses_websocket_features_do_not_change_wire_api() -> std::io::Resul
             ..Default::default()
         };
 
-        let config = Config::load_from_base_config_with_overrides(
-            cfg,
-            ConfigOverrides::default(),
-            codex_home.abs(),
-        )
-        .await?;
+        let config = load_base_config(codex_home.abs(), cfg).await?;
 
         assert_eq!(config.model_provider.wire_api, WireApi::Responses);
     }
@@ -1526,13 +1374,10 @@ async fn legacy_profile_selection_is_rejected() -> std::io::Result<()> {
     let mut fixture = create_test_fixture()?;
     fixture.cfg.profile = Some("gpt3".to_string());
 
-    let err = Config::load_from_base_config_with_overrides(
-        fixture.cfg.clone(),
-        ConfigOverrides {
-            cwd: Some(fixture.cwd_path()),
-            ..Default::default()
-        },
+    let err = load_base_config_in_cwd(
         fixture.codex_home(),
+        fixture.cwd_path(),
+        fixture.cfg.clone(),
     )
     .await
     .expect_err("legacy profile selection should be rejected");
@@ -1550,13 +1395,10 @@ async fn legacy_profile_selection_is_rejected() -> std::io::Result<()> {
 async fn metrics_exporter_defaults_to_statsig_when_missing() -> std::io::Result<()> {
     let fixture = create_test_fixture()?;
 
-    let config = Config::load_from_base_config_with_overrides(
-        fixture.cfg.clone(),
-        ConfigOverrides {
-            cwd: Some(fixture.cwd_path()),
-            ..Default::default()
-        },
+    let config = load_base_config_in_cwd(
         fixture.codex_home(),
+        fixture.cwd_path(),
+        fixture.cfg.clone(),
     )
     .await?;
 
@@ -1586,15 +1428,7 @@ async fn trace_exporter_defaults_to_none_when_log_exporter_is_set() -> std::io::
         ..Default::default()
     });
 
-    let mut config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides {
-            cwd: Some(fixture.cwd_path()),
-            ..Default::default()
-        },
-        fixture.codex_home(),
-    )
-    .await?;
+    let mut config = load_base_config_in_cwd(fixture.codex_home(), fixture.cwd_path(), cfg).await?;
 
     assert_eq!(config.otel.tool_result.max_bytes, 8192);
     assert!(!config.otel.log_sse_deltas);
@@ -1629,13 +1463,10 @@ beta = "two"
     )
     .expect("TOML deserialization should succeed");
 
-    let config = Config::load_from_base_config_with_overrides(
-        fixture.cfg.clone(),
-        ConfigOverrides {
-            cwd: Some(fixture.cwd_path()),
-            ..Default::default()
-        },
+    let config = load_base_config_in_cwd(
         fixture.codex_home(),
+        fixture.cwd_path(),
+        fixture.cfg.clone(),
     )
     .await?;
 
@@ -1690,13 +1521,10 @@ alpha = "one\ntwo"
     )
     .expect("TOML deserialization should succeed");
 
-    let config = Config::load_from_base_config_with_overrides(
-        fixture.cfg.clone(),
-        ConfigOverrides {
-            cwd: Some(fixture.cwd_path()),
-            ..Default::default()
-        },
+    let config = load_base_config_in_cwd(
         fixture.codex_home(),
+        fixture.cwd_path(),
+        fixture.cfg.clone(),
     )
     .await?;
 
@@ -1813,15 +1641,7 @@ async fn config_toml_priority_service_tier_uses_priority_request_value() -> std:
     let cwd = fixture.cwd_path();
     let codex_home = fixture.codex_home();
 
-    let config = Config::load_from_base_config_with_overrides(
-        fixture.cfg,
-        ConfigOverrides {
-            cwd: Some(cwd),
-            ..Default::default()
-        },
-        codex_home,
-    )
-    .await?;
+    let config = load_base_config_in_cwd(codex_home, cwd, fixture.cfg).await?;
 
     assert_eq!(
         config.service_tier,
@@ -1837,15 +1657,7 @@ async fn config_toml_service_tier_accepts_arbitrary_string() -> std::io::Result<
     let cwd = fixture.cwd_path();
     let codex_home = fixture.codex_home();
 
-    let config = Config::load_from_base_config_with_overrides(
-        fixture.cfg,
-        ConfigOverrides {
-            cwd: Some(cwd),
-            ..Default::default()
-        },
-        codex_home,
-    )
-    .await?;
+    let config = load_base_config_in_cwd(codex_home, cwd, fixture.cfg).await?;
 
     assert_eq!(
         config.service_tier,
@@ -1861,15 +1673,7 @@ async fn config_toml_legacy_fast_service_tier_uses_priority_request_value() -> s
     let cwd = fixture.cwd_path();
     let codex_home = fixture.codex_home();
 
-    let config = Config::load_from_base_config_with_overrides(
-        fixture.cfg,
-        ConfigOverrides {
-            cwd: Some(cwd),
-            ..Default::default()
-        },
-        codex_home,
-    )
-    .await?;
+    let config = load_base_config_in_cwd(codex_home, cwd, fixture.cfg).await?;
 
     assert_eq!(
         config.service_tier,
@@ -1887,15 +1691,7 @@ async fn fast_default_opt_out_notice_config_is_respected() -> std::io::Result<()
         ..Default::default()
     });
 
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides {
-            cwd: Some(fixture.cwd_path()),
-            ..Default::default()
-        },
-        fixture.codex_home(),
-    )
-    .await?;
+    let config = load_base_config_in_cwd(fixture.codex_home(), fixture.cwd_path(), cfg).await?;
 
     assert_eq!(config.service_tier, None);
     assert_eq!(config.notices.fast_default_opt_out, Some(true));
@@ -2010,18 +1806,12 @@ async fn test_requirements_web_search_mode_allowlist_does_not_warn_when_unset() 
 #[tokio::test]
 async fn config_loads_allow_login_shell_from_toml() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
-    let cfg: ConfigToml = toml::from_str(
+    let config = load_base_toml(
+        codex_home.abs(),
         r#"
 model = "gpt-5.4"
 allow_login_shell = false
 "#,
-    )
-    .expect("TOML deserialization should succeed for allow_login_shell");
-
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
     )
     .await?;
 
@@ -2052,14 +1842,9 @@ async fn config_loads_cloud_skills_with_legacy_noop() -> std::io::Result<()> {
             true,
         ),
     ] {
-        let cfg: ConfigToml = toml::from_str(&format!(
-            "model = \"gpt-5.4\"\n{settings}\n[orchestrator.mcp]\nenabled = false"
-        ))
-        .expect("cloud skill settings should deserialize");
-        let config = Config::load_from_base_config_with_overrides(
-            cfg,
-            ConfigOverrides::default(),
+        let config = load_base_toml(
             codex_home.abs(),
+            &format!("model = \"gpt-5.4\"\n{settings}\n[orchestrator.mcp]\nenabled = false"),
         )
         .await?;
 
@@ -2069,36 +1854,6 @@ async fn config_loads_cloud_skills_with_legacy_noop() -> std::io::Result<()> {
             "{settings}"
         );
     }
-    Ok(())
-}
-
-#[tokio::test]
-async fn config_loads_orchestrator_settings_from_toml() -> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    let cfg: ConfigToml = toml::from_str(
-        r#"
-model = "gpt-5.4"
-
-[orchestrator.skills]
-enabled = false
-
-[orchestrator.mcp]
-enabled = false
-"#,
-    )
-    .expect("TOML deserialization should succeed for orchestrator settings");
-
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
-
-    assert_eq!(
-        (config.cloud_skill_enabled, config.orchestrator_mcp_enabled),
-        (true, false)
-    );
     Ok(())
 }
 
@@ -2169,12 +1924,7 @@ discoverables = [
     );
 
     let codex_home = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
 
     assert_eq!(
         config.tool_suggest,
@@ -2224,12 +1974,7 @@ disabled_tools = [
     );
 
     let codex_home = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
 
     assert_eq!(
         config.tool_suggest,
@@ -2316,12 +2061,7 @@ experimental_realtime_start_instructions = "start instructions from config"
     );
 
     let codex_home = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
 
     assert_eq!(
         config.experimental_realtime_start_instructions.as_deref(),
@@ -2348,12 +2088,7 @@ experimental_realtime_webrtc_call_base_url = "http://127.0.0.1:8082/v1"
         Some("http://127.0.0.1:8082/v1")
     );
     let codex_home = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
 
     assert_eq!(
         config.experimental_realtime_ws_base_url.as_deref(),
@@ -2381,12 +2116,7 @@ experimental_realtime_ws_backend_prompt = "prompt from config"
     );
 
     let codex_home = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
 
     assert_eq!(
         config.experimental_realtime_ws_backend_prompt.as_deref(),
@@ -2410,12 +2140,7 @@ experimental_realtime_ws_startup_context = "startup context from config"
     );
 
     let codex_home = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
 
     assert_eq!(
         config.experimental_realtime_ws_startup_context.as_deref(),
@@ -2439,12 +2164,7 @@ experimental_realtime_ws_model = "realtime-test-model"
     );
 
     let codex_home = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
 
     assert_eq!(
         config.experimental_realtime_ws_model.as_deref(),
@@ -2495,12 +2215,7 @@ transport = "webrtc"
     );
 
     let codex_home = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
 
     assert_eq!(
         config.realtime,
@@ -2521,12 +2236,7 @@ async fn realtime_audio_loads_from_config_toml() -> std::io::Result<()> {
         )).expect("TOML deserialization should succeed");
         let expected_audio = cfg.audio.as_ref().unwrap().clone();
         let codex_home = TempDir::new()?;
-        let config = Config::load_from_base_config_with_overrides(
-            cfg,
-            ConfigOverrides::default(),
-            codex_home.abs(),
-        )
-        .await?;
+        let config = load_base_config(codex_home.abs(), cfg).await?;
         assert_eq!(
             config.realtime_audio,
             codex_config::config_toml::RealtimeAudioConfig {

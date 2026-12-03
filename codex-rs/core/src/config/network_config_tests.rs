@@ -1,9 +1,10 @@
 //! Network policy projection, proxy startup and managed credential settings.
 
 use super::*;
-use crate::config::Config;
 use crate::config::ConfigBuilder;
 use crate::config::ConfigOverrides;
+use crate::config::config_fixture::load_base_config;
+use crate::config::config_fixture::load_base_config_in_cwd;
 use crate::config::resolve_bootstrap_auth_route_config;
 use crate::config::resolve_bootstrap_http_client_factory;
 use crate::config::resolve_bootstrap_respect_system_proxy;
@@ -357,7 +358,9 @@ async fn permissions_profiles_proxy_policy_does_not_start_managed_network_proxy_
     let cwd = TempDir::new()?;
     std::fs::write(cwd.path().join(".git"), "gitdir: nowhere")?;
 
-    let config = Config::load_from_base_config_with_overrides(
+    let config = load_base_config_in_cwd(
+        codex_home.abs(),
+        cwd.path(),
         ConfigToml {
             default_permissions: Some("dev".to_string()),
             permissions: Some(PermissionsToml {
@@ -384,11 +387,6 @@ async fn permissions_profiles_proxy_policy_does_not_start_managed_network_proxy_
             }),
             ..Default::default()
         },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
     )
     .await?;
     assert_eq!(
@@ -408,7 +406,9 @@ async fn permissions_profiles_proxy_policy_starts_managed_network_proxy() -> std
     let cwd = TempDir::new()?;
     std::fs::write(cwd.path().join(".git"), "gitdir: nowhere")?;
 
-    let config = Config::load_from_base_config_with_overrides(
+    let config = load_base_config_in_cwd(
+        codex_home.abs(),
+        cwd.path(),
         ConfigToml {
             default_permissions: Some("dev".to_string()),
             permissions: Some(PermissionsToml {
@@ -437,11 +437,6 @@ async fn permissions_profiles_proxy_policy_starts_managed_network_proxy() -> std
             }),
             ..Default::default()
         },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
     )
     .await?;
     assert_eq!(
@@ -459,16 +454,13 @@ async fn permissions_profiles_proxy_policy_starts_managed_network_proxy() -> std
 async fn network_proxy_feature_is_no_op_without_sandbox_network() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
     let cwd = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
+    let config = load_base_config_in_cwd(
+        codex_home.abs(),
+        cwd.path(),
         ConfigToml {
             features: Some(toml::from_str("network_proxy = true").expect("valid features")),
             ..Default::default()
         },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
     )
     .await?;
 
@@ -607,15 +599,7 @@ async fn network_proxy_feature_matrix_preserves_sandbox_network_semantics() -> s
                 ..Default::default()
             },
         };
-        let config = Config::load_from_base_config_with_overrides(
-            base_config,
-            ConfigOverrides {
-                cwd: Some(cwd.path().to_path_buf()),
-                ..Default::default()
-            },
-            codex_home.abs(),
-        )
-        .await?;
+        let config = load_base_config_in_cwd(codex_home.abs(), cwd.path(), base_config).await?;
 
         assert_eq!(
             config.permissions.network_sandbox_policy(),
@@ -686,7 +670,8 @@ sandbox = "elevated"
 #[tokio::test]
 async fn respect_system_proxy_feature_resolves_enabled() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
+    let config = load_base_config(
+        codex_home.abs(),
         ConfigToml {
             features: Some(
                 toml::from_str(
@@ -698,8 +683,6 @@ respect_system_proxy = true
             ),
             ..Default::default()
         },
-        ConfigOverrides::default(),
-        codex_home.abs(),
     )
     .await?;
 
@@ -1065,7 +1048,9 @@ trust_level = "trusted"
 async fn network_proxy_feature_uses_profile_network_proxy_settings() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
     let cwd = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
+    let config = load_base_config_in_cwd(
+        codex_home.abs(),
+        cwd.path(),
         ConfigToml {
             features: Some(toml::from_str("network_proxy = true").expect("valid features")),
             default_permissions: Some("dev".to_string()),
@@ -1095,11 +1080,6 @@ async fn network_proxy_feature_uses_profile_network_proxy_settings() -> std::io:
             }),
             ..Default::default()
         },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
     )
     .await?;
 
@@ -1122,7 +1102,9 @@ async fn disabled_network_proxy_feature_does_not_start_profile_proxy_policy() ->
 {
     let codex_home = TempDir::new()?;
     let cwd = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
+    let config = load_base_config_in_cwd(
+        codex_home.abs(),
+        cwd.path(),
         ConfigToml {
             features: Some(
                 toml::from_str(
@@ -1160,11 +1142,6 @@ enabled = false
             }),
             ..Default::default()
         },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
     )
     .await?;
 
@@ -1183,7 +1160,9 @@ async fn permissions_profiles_network_disabled_by_default_does_not_start_proxy()
     let cwd = TempDir::new()?;
     std::fs::write(cwd.path().join(".git"), "gitdir: nowhere")?;
 
-    let config = Config::load_from_base_config_with_overrides(
+    let config = load_base_config_in_cwd(
+        codex_home.abs(),
+        cwd.path(),
         ConfigToml {
             default_permissions: Some("dev".to_string()),
             permissions: Some(PermissionsToml {
@@ -1215,11 +1194,6 @@ async fn permissions_profiles_network_disabled_by_default_does_not_start_proxy()
             }),
             ..Default::default()
         },
-        ConfigOverrides {
-            cwd: Some(cwd.path().to_path_buf()),
-            ..Default::default()
-        },
-        codex_home.abs(),
     )
     .await?;
 
