@@ -35,6 +35,7 @@ use crate::config_types::Verbosity;
 use crate::protocol::MultiAgentVersion;
 
 mod access_programs;
+mod catalog_selection;
 mod incremental_tools;
 pub use incremental_tools::IncrementalToolMessages;
 #[path = "openai_models/memento_v2.rs"]
@@ -62,6 +63,8 @@ mod reasoning_effort;
 pub use access_programs::DaybreakAvailability;
 pub use access_programs::ModelAccessPrograms;
 pub use access_programs::SavedDaybreakChoice;
+pub use catalog_selection::ensure_reasoning_effort_supported;
+pub use catalog_selection::find_model;
 pub use guardian_v2::AsyncClassifierMode;
 pub use guardian_v2::GuardianV2ModelConfig;
 pub use guardian_v2::GuardianV2TranscriptModelConfig;
