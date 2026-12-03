@@ -5578,6 +5578,14 @@ pub fn log_dir(cfg: &Config) -> std::io::Result<PathBuf> {
 mod config_fixture;
 
 #[cfg(test)]
+#[path = "agent_config_tests.rs"]
+mod agent_config_tests;
+
+#[cfg(test)]
+#[path = "mcp_config_tests.rs"]
+mod mcp_config_tests;
+
+#[cfg(test)]
 #[path = "config_tests.rs"]
 mod tests;
 
