@@ -5,8 +5,11 @@
 use super::*;
 use crate::config::ConfigBuilder;
 use crate::config::ConfigOverrides;
+use crate::config::config_fixture::http_mcp;
 use crate::config::config_fixture::load_base_config;
 use crate::config::config_fixture::load_base_toml;
+use crate::config::config_fixture::stdio_mcp;
+use crate::config::config_fixture::stdio_mcp_with_args;
 use crate::config::set_project_trust_level;
 use crate::plugins::plugins_manager_for_config;
 use codex_config::CONFIG_TOML_FILE;
@@ -41,71 +44,6 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tempfile::tempdir;
 use toml::Value as TomlValue;
-
-fn stdio_mcp(command: &str) -> McpServerConfig {
-    stdio_mcp_with_args(command, &[])
-}
-
-fn stdio_mcp_with_args(command: &str, args: &[&str]) -> McpServerConfig {
-    McpServerConfig {
-        auth: Default::default(),
-        transport: McpServerTransportConfig::Stdio {
-            command: command.to_string(),
-            args: args.iter().map(ToString::to_string).collect(),
-            env: None,
-            env_vars: Vec::new(),
-            cwd: None,
-        },
-        environment_id: codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID.to_string(),
-        enabled: true,
-        required: false,
-        startup_readiness: Default::default(),
-        supports_parallel_tool_calls: false,
-        tool_input_schema_max_bytes: None,
-        omit_tools_from: None,
-        disabled_reason: None,
-        startup_timeout_sec: None,
-        tool_timeout_sec: None,
-        default_tools_approval_mode: None,
-        enabled_tools: None,
-        disabled_tools: None,
-        scopes: None,
-        oauth: None,
-        oauth_resource: None,
-        tools: HashMap::new(),
-    }
-}
-
-fn http_mcp(url: &str) -> McpServerConfig {
-    McpServerConfig {
-        auth: Default::default(),
-        transport: McpServerTransportConfig::StreamableHttp {
-            url: url.to_string(),
-            bearer_token_env_var: None,
-            http_headers: None,
-            env_http_headers: None,
-            http_headers_helper: None,
-            http_headers_helper_env_vars: None,
-        },
-        environment_id: codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID.to_string(),
-        enabled: true,
-        required: false,
-        startup_readiness: Default::default(),
-        supports_parallel_tool_calls: false,
-        tool_input_schema_max_bytes: None,
-        omit_tools_from: None,
-        disabled_reason: None,
-        startup_timeout_sec: None,
-        tool_timeout_sec: None,
-        default_tools_approval_mode: None,
-        enabled_tools: None,
-        disabled_tools: None,
-        scopes: None,
-        oauth: None,
-        oauth_resource: None,
-        tools: HashMap::new(),
-    }
-}
 
 #[tokio::test]
 async fn load_config_applies_optional_mcp_startup_grace() -> std::io::Result<()> {
