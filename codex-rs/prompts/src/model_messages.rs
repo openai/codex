@@ -189,6 +189,15 @@ impl<'a> ResolvedModelMessages<'a> {
             .and_then(|messages| messages.confirmation_policies.as_ref())
     }
 
+    /// Selects overrides for the freeform asynchronous message tool.
+    pub fn send_message_to_user_async(self) -> Option<&'a ToolMessage> {
+        self.catalog_messages?
+            .tools
+            .as_ref()?
+            .send_message_to_user_async
+            .as_ref()
+    }
+
     /// Resolves the asynchronous user-input tool description.
     pub fn request_user_input_async_description(&self) -> &'a str {
         self.catalog_messages

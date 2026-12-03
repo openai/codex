@@ -678,6 +678,10 @@ pub struct ToolMessages {
     pub indirect_description_prefixes: Option<IndirectDescriptionPrefixes>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_user_message_async: Option<ToolMessage>,
+    /// Freeform async messages. The legacy send_user_message_async key configures
+    /// request_user_input_async.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_message_to_user_async: Option<ToolMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multi_agent: Option<MultiAgentToolMessages>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -715,8 +719,8 @@ pub struct ToolMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<CodexCachedStr>,
     /// Complete JSON Schema encoded as a string. Consumed by Multi-Agent V2 tools, Code Mode wait,
-    /// request_user_input_async (the send_user_message_async catalog key), MCP resource helpers,
-    /// and Memento V2 tools.
+    /// request_user_input_async (the send_user_message_async catalog key),
+    /// send_message_to_user_async, MCP resource helpers, and Memento V2 tools.
     /// Uses the harness's supported schema subset; unrecognized keywords are ignored.
     /// Missing, null, invalid or unsupported structures, or a root without `type: "object"`
     /// retains the harness parameters. Schema semantics must remain API-compatible.
