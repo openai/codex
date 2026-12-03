@@ -9,6 +9,9 @@ mod layer_precedence_tests;
 mod local;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(test, target_os = "macos"))]
+#[path = "managed_preferences_tests.rs"]
+mod managed_preferences_tests;
 mod managed_requirements;
 mod project_discovery;
 #[cfg(test)]
