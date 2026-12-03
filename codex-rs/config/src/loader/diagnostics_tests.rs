@@ -6,12 +6,10 @@ use crate::CONFIG_TOML_FILE;
 use crate::ConfigError;
 use crate::ConfigLoadError;
 use crate::LoaderOverrides;
-use crate::NoopThreadConfigLoader;
 use crate::config_error_from_ignored_toml_fields;
 use crate::config_error_from_toml;
 use crate::config_toml::ConfigToml;
-use crate::loader::load_config_layers_state;
-use crate::loader::test_support::TestFileSystem;
+use crate::loader::test_support::load_layers;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use pretty_assertions::assert_eq;
 use tempfile::tempdir;
@@ -33,13 +31,10 @@ invalid = ["#;
     std::fs::write(&config_path, contents).expect("write config");
 
     let cwd = AbsolutePathBuf::try_from(tmp.path()).expect("cwd");
-    let err = load_config_layers_state(
-        &TestFileSystem,
+    let err = load_layers(
         tmp.path(),
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
+        cwd,
         LoaderOverrides::without_managed_config_for_tests(),
-        &NoopThreadConfigLoader,
     )
     .await
     .expect_err("expected error");
@@ -61,16 +56,9 @@ invalid = ["#;
     let overrides = LoaderOverrides::with_managed_config_path_for_tests(managed_path.clone());
 
     let cwd = AbsolutePathBuf::try_from(tmp.path()).expect("cwd");
-    let err = load_config_layers_state(
-        &TestFileSystem,
-        tmp.path(),
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
-        overrides,
-        &NoopThreadConfigLoader,
-    )
-    .await
-    .expect_err("expected error");
+    let err = load_layers(tmp.path(), cwd, overrides)
+        .await
+        .expect_err("expected error");
 
     let config_error = config_error_from_io(&err);
     let expected_toml_error = toml::from_str::<TomlValue>(contents).expect_err("parse error");

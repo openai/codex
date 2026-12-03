@@ -6,9 +6,7 @@ use crate::CONFIG_TOML_FILE;
 use crate::ConfigLayerEntry;
 use crate::ConfigLayerSource;
 use crate::LoaderOverrides;
-use crate::NoopThreadConfigLoader;
-use crate::loader::load_config_layers_state;
-use crate::loader::test_support::TestFileSystem;
+use crate::loader::test_support::load_layers;
 use crate::loader::test_support::write_project_config;
 use codex_protocol::config_types::TrustLevel;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -48,13 +46,10 @@ async fn project_layers_prefer_closest_cwd() -> std::io::Result<()> {
     )
     .await?;
     let cwd = AbsolutePathBuf::from_absolute_path(&nested)?;
-    let layers = load_config_layers_state(
-        &TestFileSystem,
+    let layers = load_layers(
         &codex_home,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
+        cwd,
         LoaderOverrides::without_managed_config_for_tests(),
-        &NoopThreadConfigLoader,
     )
     .await?;
 
@@ -100,13 +95,10 @@ async fn project_layer_is_added_when_dot_codex_exists_without_config_toml() -> s
     )
     .await?;
     let cwd = AbsolutePathBuf::from_absolute_path(&nested)?;
-    let layers = load_config_layers_state(
-        &TestFileSystem,
+    let layers = load_layers(
         &codex_home,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
+        cwd,
         LoaderOverrides::without_managed_config_for_tests(),
-        &NoopThreadConfigLoader,
     )
     .await?;
 
@@ -139,13 +131,10 @@ async fn codex_home_is_not_loaded_as_project_layer_from_home_dir() -> std::io::R
     .await?;
 
     let cwd = AbsolutePathBuf::from_absolute_path(&home_dir)?;
-    let layers = load_config_layers_state(
-        &TestFileSystem,
+    let layers = load_layers(
         &codex_home,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
+        cwd,
         LoaderOverrides::without_managed_config_for_tests(),
-        &NoopThreadConfigLoader,
     )
     .await?;
 
@@ -201,13 +190,10 @@ async fn codex_home_within_project_tree_is_not_double_loaded() -> std::io::Resul
     .await?;
 
     let cwd = AbsolutePathBuf::from_absolute_path(&nested)?;
-    let layers = load_config_layers_state(
-        &TestFileSystem,
+    let layers = load_layers(
         &project_dot_codex,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
+        cwd,
         LoaderOverrides::without_managed_config_for_tests(),
-        &NoopThreadConfigLoader,
     )
     .await?;
 
@@ -268,13 +254,10 @@ async fn project_root_markers_supports_alternate_markers() -> std::io::Result<()
     .await?;
 
     let cwd = AbsolutePathBuf::from_absolute_path(&nested)?;
-    let layers = load_config_layers_state(
-        &TestFileSystem,
+    let layers = load_layers(
         &codex_home,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
+        cwd,
         LoaderOverrides::without_managed_config_for_tests(),
-        &NoopThreadConfigLoader,
     )
     .await?;
 

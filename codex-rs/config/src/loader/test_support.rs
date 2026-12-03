@@ -4,8 +4,12 @@
 //! The filesystem implements only the operations these tests use.
 
 use crate::CONFIG_TOML_FILE;
+use crate::ConfigLayerStack;
+use crate::ConfigLoadOptions;
+use crate::NoopThreadConfigLoader;
 use crate::config_toml::ConfigToml;
 use crate::config_toml::ProjectConfig;
+use crate::loader::load_config_layers_state;
 use codex_file_system::CopyOptions;
 use codex_file_system::CreateDirectoryOptions;
 use codex_file_system::ExecutorFileSystem;
@@ -21,9 +25,27 @@ use codex_file_system::WalkOptions;
 use codex_file_system::WalkOutcome;
 use codex_file_system::WriteFileOptions;
 use codex_protocol::config_types::TrustLevel;
+use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
 use std::collections::HashMap;
 use std::path::Path;
+
+/// Load the configured layers without CLI overrides or thread settings.
+pub(super) async fn load_layers(
+    codex_home: &Path,
+    cwd: AbsolutePathBuf,
+    options: impl Into<ConfigLoadOptions>,
+) -> std::io::Result<ConfigLayerStack> {
+    load_config_layers_state(
+        &TestFileSystem,
+        codex_home,
+        Some(cwd),
+        &[],
+        options,
+        &NoopThreadConfigLoader,
+    )
+    .await
+}
 
 pub(super) struct TestFileSystem;
 

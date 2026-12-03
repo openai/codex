@@ -7,10 +7,8 @@ use crate::ConfigLayerSource;
 use crate::ConfigLoadOptions;
 use crate::ConstraintError;
 use crate::LoaderOverrides;
-use crate::NoopThreadConfigLoader;
 use crate::RequirementSource;
-use crate::loader::load_config_layers_state;
-use crate::loader::test_support::TestFileSystem;
+use crate::loader::test_support::load_layers;
 use crate::test_support::CloudConfigBundleFixture;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::protocol::AskForApproval;
@@ -53,16 +51,9 @@ flag = false
         Some(base64::prelude::BASE64_STANDARD.encode(raw_managed_preferences.as_bytes()));
 
     let cwd = AbsolutePathBuf::try_from(tmp.path()).expect("cwd");
-    let state = load_config_layers_state(
-        &TestFileSystem,
-        tmp.path(),
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
-        overrides,
-        &NoopThreadConfigLoader,
-    )
-    .await
-    .expect("load config");
+    let state = load_layers(tmp.path(), cwd, overrides)
+        .await
+        .expect("load config");
     let loaded = state.effective_config();
     let nested = loaded
         .get("nested")
@@ -105,13 +96,10 @@ allowed_sandbox_modes = ["read-only"]
         ),
     );
 
-    let state = load_config_layers_state(
-        &TestFileSystem,
+    let state = load_layers(
         tmp.path(),
-        Some(AbsolutePathBuf::try_from(tmp.path())?),
-        &[] as &[(String, TomlValue)],
+        AbsolutePathBuf::try_from(tmp.path())?,
         loader_overrides,
-        &NoopThreadConfigLoader,
     )
     .await?;
 
@@ -162,13 +150,10 @@ model_catalog_json = "models.json"
         ),
     );
 
-    let layers = load_config_layers_state(
-        &TestFileSystem,
+    let layers = load_layers(
         &codex_home,
-        Some(AbsolutePathBuf::try_from(tmp.path())?),
-        &[] as &[(String, TomlValue)],
+        AbsolutePathBuf::try_from(tmp.path())?,
         loader_overrides,
-        &NoopThreadConfigLoader,
     )
     .await?;
     let expected_log_dir = AbsolutePathBuf::resolve_path_against_base("~/.codex/logs", &codex_home);
@@ -214,13 +199,10 @@ allowed_approval_policies = ["never"]
         ),
     );
 
-    let state = load_config_layers_state(
-        &TestFileSystem,
+    let state = load_layers(
         tmp.path(),
-        Some(AbsolutePathBuf::try_from(tmp.path())?),
-        &[] as &[(String, TomlValue)],
+        AbsolutePathBuf::try_from(tmp.path())?,
         loader_overrides,
-        &NoopThreadConfigLoader,
     )
     .await?;
 
@@ -253,11 +235,9 @@ allowed_approval_policies = ["on-request"]
             .as_bytes(),
         ),
     );
-    let state = load_config_layers_state(
-        &TestFileSystem,
+    let state = load_layers(
         tmp.path(),
-        Some(AbsolutePathBuf::try_from(tmp.path())?),
-        &[] as &[(String, TomlValue)],
+        AbsolutePathBuf::try_from(tmp.path())?,
         ConfigLoadOptions {
             loader_overrides,
             cloud_config_bundle: CloudConfigBundleFixture::loader_with_enterprise_requirement(
@@ -265,7 +245,6 @@ allowed_approval_policies = ["on-request"]
             ),
             ..Default::default()
         },
-        &NoopThreadConfigLoader,
     )
     .await?;
 

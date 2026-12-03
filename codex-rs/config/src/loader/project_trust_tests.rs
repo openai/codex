@@ -8,6 +8,7 @@ use crate::LoaderOverrides;
 use crate::NoopThreadConfigLoader;
 use crate::loader::load_config_layers_state;
 use crate::loader::test_support::TestFileSystem;
+use crate::loader::test_support::load_layers;
 use crate::loader::test_support::write_project_config;
 use codex_protocol::config_types::TrustLevel;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -51,13 +52,10 @@ profile = "ignored"
     )
     .await?;
 
-    let layers_untrusted = load_config_layers_state(
-        &TestFileSystem,
+    let layers_untrusted = load_layers(
         &codex_home_untrusted,
-        Some(cwd.clone()),
-        &[] as &[(String, TomlValue)],
+        cwd.clone(),
         LoaderOverrides::without_managed_config_for_tests(),
-        &NoopThreadConfigLoader,
     )
     .await?;
     let project_layers_untrusted: Vec<_> = layers_untrusted
@@ -93,13 +91,10 @@ profile = "ignored"
     )
     .await?;
 
-    let layers_unknown = load_config_layers_state(
-        &TestFileSystem,
+    let layers_unknown = load_layers(
         &codex_home_unknown,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
+        cwd,
         LoaderOverrides::without_managed_config_for_tests(),
-        &NoopThreadConfigLoader,
     )
     .await?;
     let project_layers_unknown: Vec<_> = layers_unknown
@@ -191,13 +186,10 @@ wire_api = "responses"
     .await?;
 
     let cwd = AbsolutePathBuf::from_absolute_path(&project_root)?;
-    let layers = load_config_layers_state(
-        &TestFileSystem,
+    let layers = load_layers(
         &codex_home,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
+        cwd,
         LoaderOverrides::with_managed_config_path_for_tests(managed_config_path),
-        &NoopThreadConfigLoader,
     )
     .await?;
 
@@ -296,13 +288,10 @@ async fn project_trust_does_not_match_configured_alias_for_canonical_cwd() -> st
     )
     .await?;
 
-    let layers = load_config_layers_state(
-        &TestFileSystem,
+    let layers = load_layers(
         &codex_home,
-        Some(AbsolutePathBuf::from_absolute_path(&project_root)?),
-        &[] as &[(String, TomlValue)],
+        AbsolutePathBuf::from_absolute_path(&project_root)?,
         LoaderOverrides::default(),
-        &NoopThreadConfigLoader,
     )
     .await?;
 
@@ -366,15 +355,7 @@ async fn invalid_project_config_ignored_when_untrusted_or_unknown() -> std::io::
             .await?;
         }
 
-        let layers = load_config_layers_state(
-            &TestFileSystem,
-            &codex_home,
-            Some(cwd.clone()),
-            &[] as &[(String, TomlValue)],
-            LoaderOverrides::default(),
-            &NoopThreadConfigLoader,
-        )
-        .await?;
+        let layers = load_layers(&codex_home, cwd.clone(), LoaderOverrides::default()).await?;
         let project_layers: Vec<_> = layers
             .all_layers_high_to_low()
             .filter(|layer| matches!(layer.name, ConfigLayerSource::Project { .. }))
@@ -430,15 +411,7 @@ async fn project_layer_without_config_toml_is_disabled_when_untrusted_or_unknown
             .await?;
         }
 
-        let layers = load_config_layers_state(
-            &TestFileSystem,
-            &codex_home,
-            Some(cwd.clone()),
-            &[] as &[(String, TomlValue)],
-            LoaderOverrides::default(),
-            &NoopThreadConfigLoader,
-        )
-        .await?;
+        let layers = load_layers(&codex_home, cwd.clone(), LoaderOverrides::default()).await?;
         let project_layers: Vec<_> = layers
             .all_layers_high_to_low()
             .filter(|layer| matches!(layer.name, ConfigLayerSource::Project { .. }))

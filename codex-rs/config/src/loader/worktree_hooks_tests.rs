@@ -6,9 +6,7 @@ use crate::CONFIG_TOML_FILE;
 use crate::ConfigLayerEntry;
 use crate::ConfigLayerSource;
 use crate::LoaderOverrides;
-use crate::NoopThreadConfigLoader;
-use crate::loader::load_config_layers_state;
-use crate::loader::test_support::TestFileSystem;
+use crate::loader::test_support::load_layers;
 use crate::loader::test_support::write_project_config;
 use codex_protocol::config_types::TrustLevel;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -124,15 +122,7 @@ async fn linked_worktree_project_layers_keep_worktree_config_but_use_root_repo_h
     .await?;
 
     let cwd = AbsolutePathBuf::from_absolute_path(&worktree_child)?;
-    let layers = load_config_layers_state(
-        &TestFileSystem,
-        &codex_home,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
-        LoaderOverrides::default(),
-        &NoopThreadConfigLoader,
-    )
-    .await?;
+    let layers = load_layers(&codex_home, cwd, LoaderOverrides::default()).await?;
 
     let project_layers: Vec<_> = layers
         .layers_high_to_low()
@@ -209,13 +199,10 @@ async fn forged_linked_worktree_does_not_inherit_repo_trust() -> std::io::Result
     )
     .await?;
 
-    let layers = load_config_layers_state(
-        &TestFileSystem,
+    let layers = load_layers(
         &codex_home,
-        Some(AbsolutePathBuf::from_absolute_path(&attacker_root)?),
-        &[] as &[(String, TomlValue)],
+        AbsolutePathBuf::from_absolute_path(&attacker_root)?,
         LoaderOverrides::default(),
-        &NoopThreadConfigLoader,
     )
     .await?;
     let project_layers = layers
@@ -253,15 +240,7 @@ async fn malformed_untrusted_linked_worktree_does_not_read_root_hooks() -> std::
     .await?;
 
     let cwd = AbsolutePathBuf::from_absolute_path(&worktree_root)?;
-    let layers = load_config_layers_state(
-        &TestFileSystem,
-        &codex_home,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
-        LoaderOverrides::default(),
-        &NoopThreadConfigLoader,
-    )
-    .await?;
+    let layers = load_layers(&codex_home, cwd, LoaderOverrides::default()).await?;
     let project_layers = layers
         .all_layers_high_to_low()
         .filter(|layer| matches!(layer.name, ConfigLayerSource::Project { .. }))
@@ -311,15 +290,7 @@ async fn linked_worktree_project_layers_skip_non_directory_base_config_and_inher
     .await?;
 
     let cwd = AbsolutePathBuf::from_absolute_path(&worktree_child)?;
-    let layers = load_config_layers_state(
-        &TestFileSystem,
-        &codex_home,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
-        LoaderOverrides::default(),
-        &NoopThreadConfigLoader,
-    )
-    .await?;
+    let layers = load_layers(&codex_home, cwd, LoaderOverrides::default()).await?;
 
     let project_layers: Vec<_> = layers
         .layers_high_to_low()
@@ -384,15 +355,7 @@ async fn nested_project_root_markers_do_not_redirect_regular_repo_hooks() -> std
     .await?;
 
     let cwd = AbsolutePathBuf::from_absolute_path(&nested)?;
-    let layers = load_config_layers_state(
-        &TestFileSystem,
-        &codex_home,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
-        LoaderOverrides::default(),
-        &NoopThreadConfigLoader,
-    )
-    .await?;
+    let layers = load_layers(&codex_home, cwd, LoaderOverrides::default()).await?;
 
     let project_layers: Vec<_> = layers
         .layers_high_to_low()

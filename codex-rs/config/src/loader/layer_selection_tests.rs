@@ -9,6 +9,7 @@ use crate::LoaderOverrides;
 use crate::NoopThreadConfigLoader;
 use crate::loader::load_config_layers_state;
 use crate::loader::test_support::TestFileSystem;
+use crate::loader::test_support::load_layers;
 use crate::loader::test_support::write_project_config;
 use crate::test_support::CloudConfigBundleFixture;
 use codex_protocol::config_types::TrustLevel;
@@ -28,16 +29,13 @@ invalid = ["#,
     .expect("write config");
 
     let cwd = AbsolutePathBuf::try_from(tmp.path()).expect("cwd");
-    let layers = load_config_layers_state(
-        &TestFileSystem,
+    let layers = load_layers(
         tmp.path(),
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
+        cwd,
         LoaderOverrides {
             ignore_user_config: true,
             ..LoaderOverrides::without_managed_config_for_tests()
         },
-        &NoopThreadConfigLoader,
     )
     .await?;
 
@@ -120,16 +118,13 @@ async fn ignore_rules_marks_config_stack_for_exec_policy_rule_skip() -> std::io:
     let tmp = tempdir().expect("tempdir");
     let cwd = AbsolutePathBuf::try_from(tmp.path()).expect("cwd");
 
-    let layers = load_config_layers_state(
-        &TestFileSystem,
+    let layers = load_layers(
         tmp.path(),
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
+        cwd,
         LoaderOverrides {
             ignore_user_and_project_exec_policy_rules: true,
             ..LoaderOverrides::without_managed_config_for_tests()
         },
-        &NoopThreadConfigLoader,
     )
     .await?;
 

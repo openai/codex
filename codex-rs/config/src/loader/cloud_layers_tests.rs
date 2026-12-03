@@ -12,13 +12,12 @@ use crate::ConfigRequirementsToml;
 use crate::ConstraintError;
 use crate::FilesystemDenyReadPattern;
 use crate::LoaderOverrides;
-use crate::NoopThreadConfigLoader;
 use crate::RequirementSource;
 use crate::RequirementsLayerEntry;
 use crate::compose_requirements;
-use crate::loader::load_config_layers_state;
 use crate::loader::load_requirements_toml;
 use crate::loader::test_support::TestFileSystem;
+use crate::loader::test_support::load_layers;
 use crate::test_support::CloudConfigBundleFixture;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::protocol::AskForApproval;
@@ -137,17 +136,14 @@ async fn load_config_layers_includes_cloud_config_bundle() -> anyhow::Result<()>
     let cloud_config_bundle =
         CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements);
 
-    let layers = load_config_layers_state(
-        &TestFileSystem,
+    let layers = load_layers(
         &codex_home,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
+        cwd,
         ConfigLoadOptions {
             loader_overrides: LoaderOverrides::without_managed_config_for_tests(),
             cloud_config_bundle,
             ..Default::default()
         },
-        &NoopThreadConfigLoader,
     )
     .await?;
 
@@ -197,11 +193,9 @@ review_model = "system-review"
     overrides.system_config_path = Some(system_config_path.clone());
 
     let cwd = AbsolutePathBuf::from_absolute_path(tmp.path())?;
-    let layers = load_config_layers_state(
-        &TestFileSystem,
+    let layers = load_layers(
         &codex_home,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
+        cwd,
         ConfigLoadOptions {
             loader_overrides: overrides,
             cloud_config_bundle: CloudConfigBundleFixture::loader_with_enterprise_config(
@@ -211,7 +205,6 @@ model_provider = "cloud-provider"
             ),
             ..Default::default()
         },
-        &NoopThreadConfigLoader,
     )
     .await?;
 
@@ -282,17 +275,14 @@ statusMessage = "checking"
     let cloud_config_bundle =
         CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements);
 
-    let layers = load_config_layers_state(
-        &TestFileSystem,
+    let layers = load_layers(
         &codex_home,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
+        cwd,
         ConfigLoadOptions {
             loader_overrides: LoaderOverrides::without_managed_config_for_tests(),
             cloud_config_bundle,
             ..Default::default()
         },
-        &NoopThreadConfigLoader,
     )
     .await?;
 
@@ -324,17 +314,14 @@ deny_read = ["secrets/**"]
     let cloud_config_bundle =
         CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements);
 
-    let layers = load_config_layers_state(
-        &TestFileSystem,
+    let layers = load_layers(
         &codex_home,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
+        cwd,
         ConfigLoadOptions {
             loader_overrides: LoaderOverrides::without_managed_config_for_tests(),
             cloud_config_bundle,
             ..Default::default()
         },
-        &NoopThreadConfigLoader,
     )
     .await?;
 
@@ -367,11 +354,9 @@ async fn strict_config_rejects_unknown_cloud_config_key() {
         .expect("create codex home");
     let cwd = AbsolutePathBuf::from_absolute_path(tmp.path()).expect("cwd");
 
-    let err = load_config_layers_state(
-        &TestFileSystem,
+    let err = load_layers(
         &codex_home,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
+        cwd,
         ConfigLoadOptions {
             loader_overrides: LoaderOverrides::without_managed_config_for_tests(),
             strict_config: true,
@@ -379,7 +364,6 @@ async fn strict_config_rejects_unknown_cloud_config_key() {
                 "unknown_key = true",
             ),
         },
-        &NoopThreadConfigLoader,
     )
     .await
     .expect_err("strict config should reject unknown cloud config keys");
@@ -407,17 +391,14 @@ async fn load_config_layers_applies_matching_remote_sandbox_config() -> anyhow::
         "#;
     let cloud_config_bundle =
         CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements);
-    let layers = load_config_layers_state(
-        &TestFileSystem,
+    let layers = load_layers(
         &codex_home,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
+        cwd,
         ConfigLoadOptions {
             loader_overrides: LoaderOverrides::without_managed_config_for_tests(),
             cloud_config_bundle,
             ..Default::default()
         },
-        &NoopThreadConfigLoader,
     )
     .await?;
 
@@ -446,11 +427,9 @@ async fn load_config_layers_fails_when_cloud_config_bundle_loader_fails() -> any
     tokio::fs::create_dir_all(&codex_home).await?;
     let cwd = AbsolutePathBuf::from_absolute_path(tmp.path())?;
 
-    let err = load_config_layers_state(
-        &TestFileSystem,
+    let err = load_layers(
         &codex_home,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
+        cwd,
         ConfigLoadOptions {
             cloud_config_bundle: CloudConfigBundleLoader::new(async {
                 Err(CloudConfigBundleLoadError::new(
@@ -461,7 +440,6 @@ async fn load_config_layers_fails_when_cloud_config_bundle_loader_fails() -> any
             }),
             ..Default::default()
         },
-        &NoopThreadConfigLoader,
     )
     .await
     .expect_err("cloud config bundle failure should fail closed");

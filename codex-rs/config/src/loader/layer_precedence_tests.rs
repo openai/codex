@@ -6,12 +6,12 @@ use crate::CONFIG_TOML_FILE;
 use crate::ConfigLayerEntry;
 use crate::ConfigLayerSource;
 use crate::LoaderOverrides;
-use crate::NoopThreadConfigLoader;
 use crate::SessionThreadConfig;
 use crate::StaticThreadConfigLoader;
 use crate::ThreadConfigSource;
 use crate::loader::load_config_layers_state;
 use crate::loader::test_support::TestFileSystem;
+use crate::loader::test_support::load_layers;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use pretty_assertions::assert_eq;
 use std::collections::BTreeMap;
@@ -46,16 +46,9 @@ extra = true
     let overrides = LoaderOverrides::with_managed_config_path_for_tests(managed_path);
 
     let cwd = AbsolutePathBuf::try_from(tmp.path()).expect("cwd");
-    let state = load_config_layers_state(
-        &TestFileSystem,
-        tmp.path(),
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
-        overrides,
-        &NoopThreadConfigLoader,
-    )
-    .await
-    .expect("load config");
+    let state = load_layers(tmp.path(), cwd, overrides)
+        .await
+        .expect("load config");
     let loaded = state.effective_config();
     let table = loaded.as_table().expect("top-level table expected");
 
@@ -81,13 +74,10 @@ async fn managed_goal_token_budget_overrides_user_config() -> anyhow::Result<()>
     )?;
     std::fs::write(&managed_path, "[goals]\nmax_goal_token_budget = 5000\n")?;
 
-    let state = load_config_layers_state(
-        &TestFileSystem,
+    let state = load_layers(
         tmp.path(),
-        Some(AbsolutePathBuf::try_from(tmp.path())?),
-        &[] as &[(String, TomlValue)],
+        AbsolutePathBuf::try_from(tmp.path())?,
         LoaderOverrides::with_managed_config_path_for_tests(managed_path),
-        &NoopThreadConfigLoader,
     )
     .await?;
 
@@ -109,16 +99,9 @@ async fn returns_packaged_defaults_when_other_layers_are_missing() {
     let overrides = LoaderOverrides::with_managed_config_path_for_tests(managed_path);
 
     let cwd = AbsolutePathBuf::try_from(tmp.path()).expect("cwd");
-    let layers = load_config_layers_state(
-        &TestFileSystem,
-        tmp.path(),
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
-        overrides,
-        &NoopThreadConfigLoader,
-    )
-    .await
-    .expect("load layers");
+    let layers = load_layers(tmp.path(), cwd, overrides)
+        .await
+        .expect("load layers");
     let user_layer = layers
         .get_active_user_layer()
         .expect("expected a user layer even when CODEX_HOME/config.toml does not exist");
@@ -168,16 +151,9 @@ approval_policy = "on-request"
     overrides.user_config_profile = Some("work".parse().expect("profile-v2 name"));
 
     let cwd = AbsolutePathBuf::try_from(tmp.path()).expect("cwd");
-    let layers = load_config_layers_state(
-        &TestFileSystem,
-        tmp.path(),
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
-        overrides,
-        &NoopThreadConfigLoader,
-    )
-    .await
-    .expect("load layers");
+    let layers = load_layers(tmp.path(), cwd, overrides)
+        .await
+        .expect("load layers");
 
     let user_layers = layers
         .layers_low_to_high()
@@ -287,13 +263,10 @@ async fn top_level_allow_managed_hooks_only_in_user_config_does_not_enable_requi
     .expect("write config");
 
     let cwd = AbsolutePathBuf::try_from(tmp.path()).expect("cwd");
-    let layers = load_config_layers_state(
-        &TestFileSystem,
+    let layers = load_layers(
         tmp.path(),
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
+        cwd,
         LoaderOverrides::without_managed_config_for_tests(),
-        &NoopThreadConfigLoader,
     )
     .await?;
 
@@ -321,13 +294,10 @@ command = "python3 /tmp/user-hook.py"
     std::fs::write(tmp.path().join(CONFIG_TOML_FILE), contents).expect("write config");
 
     let cwd = AbsolutePathBuf::try_from(tmp.path()).expect("cwd");
-    let layers = load_config_layers_state(
-        &TestFileSystem,
+    let layers = load_layers(
         tmp.path(),
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
+        cwd,
         LoaderOverrides::without_managed_config_for_tests(),
-        &NoopThreadConfigLoader,
     )
     .await?;
 
