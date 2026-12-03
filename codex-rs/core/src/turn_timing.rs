@@ -108,6 +108,8 @@ struct TurnTimingStateInner {
     first_message_at: Option<Instant>,
 }
 
+type WorldStateWaits = HashMap<&'static str, Duration>;
+
 #[derive(Debug, Default)]
 struct TurnProfileState {
     capture_enabled: bool,
@@ -119,6 +121,7 @@ struct TurnProfileState {
     last_milestone_at: Option<Instant>,
     active_phase: Option<TurnProfilePhase>,
     seen_sampling: bool,
+    world_state_waits: WorldStateWaits,
     before_first_sampling: Duration,
     sampling: Duration,
     compaction: Duration,
@@ -247,12 +250,23 @@ impl TurnTimingState {
             .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
     }
 
+    pub(crate) fn add_world_state_wait(&self, contributor: &'static str, duration: Duration) {
+        let mut state = self.profile_state();
+        if !state.seen_sampling {
+            *state.world_state_waits.entry(contributor).or_default() += duration;
+        }
+    }
+
     pub(crate) fn begin_sampling(
         self: &Arc<Self>,
         telemetry: &SessionTelemetry,
     ) -> TurnProfileTimingGuard {
         let pre_sampling = self.profile_state().begin_sampling(Instant::now());
-        if let Some((is_first_sampling_request, duration)) = pre_sampling {
+        let active = pre_sampling.is_some();
+        if let Some((is_first_sampling_request, duration, waits)) = pre_sampling {
+            for (contributor, wait) in waits {
+                telemetry.record_world_state_wait(contributor, wait);
+            }
             let label_value = if is_first_sampling_request {
                 "true"
             } else {
@@ -267,7 +281,7 @@ impl TurnTimingState {
         TurnProfileTimingGuard {
             timing: Arc::clone(self),
             phase: TurnProfilePhase::Sampling,
-            active: pre_sampling.is_some(),
+            active,
             tool_batch: None,
         }
     }
@@ -375,7 +389,7 @@ impl TurnProfileState {
         };
     }
 
-    fn begin_sampling(&mut self, now: Instant) -> Option<(bool, Duration)> {
+    fn begin_sampling(&mut self, now: Instant) -> Option<(bool, Duration, WorldStateWaits)> {
         if self.completed_profile.is_some()
             || self.started_at.is_none()
             || self.active_phase.is_some()
@@ -394,7 +408,11 @@ impl TurnProfileState {
         self.seen_sampling = true;
         self.active_phase = Some(TurnProfilePhase::Sampling);
         self.sampling_request_count = self.sampling_request_count.saturating_add(1);
-        Some((is_first_sampling_request, pre_sampling))
+        Some((
+            is_first_sampling_request,
+            pre_sampling,
+            std::mem::take(&mut self.world_state_waits),
+        ))
     }
 
     fn record_sampling_retry(&mut self) {

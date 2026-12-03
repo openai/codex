@@ -63,6 +63,8 @@ use codex_protocol::protocol::TokenUsage;
 use codex_protocol::user_input::UserInput;
 use eventsource_stream::Event as StreamEvent;
 use eventsource_stream::EventStreamError as StreamError;
+use opentelemetry::KeyValue;
+use opentelemetry::metrics::Histogram;
 use opentelemetry_sdk::metrics::data::ResourceMetrics;
 use reqwest::Error;
 use reqwest::Response;
@@ -126,6 +128,7 @@ pub struct SessionTelemetryMetadata {
 
 #[derive(Debug, Clone)]
 pub struct SessionTelemetry {
+    world_state_contributor_duration: Histogram<f64>,
     tool_result_log_config: ToolResultLogConfig,
     log_sse_deltas: bool,
     pub(crate) metadata: SessionTelemetryMetadata,
@@ -268,6 +271,19 @@ impl SessionTelemetry {
         if let Err(e) = res {
             tracing::warn!("metrics histogram [{name}] failed: {e}");
         }
+    }
+
+    pub fn record_world_state_wait(&self, contributor: &'static str, duration: Duration) {
+        self.world_state_contributor_duration.record(
+            duration.as_secs_f64() * 1000.0,
+            &[
+                KeyValue::new("contributor", contributor),
+                KeyValue::new(
+                    "product_sku",
+                    self.metadata.product_sku.unwrap_or("unknown"),
+                ),
+            ],
+        );
     }
 
     pub fn record_duration(&self, name: &str, duration: Duration, tags: &[(&str, &str)]) {
@@ -622,6 +638,14 @@ impl SessionTelemetry {
                 }
             });
         Self {
+            // Use the host's histogram view for the first-sample latency distribution.
+            world_state_contributor_duration: opentelemetry::global::meter("codex")
+                .f64_histogram("codex.turn.first_sample.world_state_contributor_duration_ms")
+                .with_description(
+                    "Time spent awaiting a world-state contributor before first sampling.",
+                )
+                .with_unit("ms")
+                .build(),
             tool_result_log_config: ToolResultLogConfig::default(),
             log_sse_deltas: true,
             metadata: SessionTelemetryMetadata {

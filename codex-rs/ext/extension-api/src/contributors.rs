@@ -124,6 +124,11 @@ pub trait McpServerContributor<C: Sync>: Send + Sync {
 /// fragment: thread/session context for stable inputs, and turn context for
 /// fragments that depend on turn-local host state.
 pub trait ContextContributor: Send + Sync {
+    /// Identifies the implementation in telemetry. Keep the name independent of instance data.
+    fn trace_name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
     /// Returns thread-scoped context using the supplied extension state.
     fn contribute_thread_context<'a>(
         &'a self,

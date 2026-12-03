@@ -476,7 +476,8 @@ impl Session {
         let environments = step_context.environments.to_selections();
         let previous_world_state = self.state.lock().await.history.world_state_checkpoint();
         for contributor in self.services.extensions.context_contributors() {
-            for section in contributor
+            let started = std::time::Instant::now();
+            let sections = contributor
                 .contribute_world_state(WorldStateContributionInput {
                     thread_id: self.thread_id(),
                     turn_id: turn_context.sub_id.as_str(),
@@ -489,8 +490,11 @@ impl Session {
                     step_store: &step_context.extension_data,
                     previous_world_state: previous_world_state.as_ref().map(|state| &state.state),
                 })
-                .await
-            {
+                .await;
+            turn_context
+                .turn_timing_state
+                .add_world_state_wait(contributor.trace_name(), started.elapsed());
+            for section in sections {
                 world_state.add_extension_section(section);
             }
         }

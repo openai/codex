@@ -12,6 +12,7 @@ use codex_utils_critical_path::CriticalPath;
 use codex_utils_critical_path::PathDurations;
 use codex_utils_critical_path::WorkKind;
 use pretty_assertions::assert_eq;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
@@ -231,6 +232,30 @@ fn response_item_records_turn_ttft_ignores_empty_non_output_items() {
 }
 
 #[test]
+fn first_sample_takes_total_world_state_wait_per_contributor() {
+    let timing = TurnTimingState::default();
+    let start = Instant::now();
+    let ms = Duration::from_millis;
+    timing.profile_state().start(start);
+    timing.add_world_state_wait("a", ms(8));
+    timing.add_world_state_wait("b", ms(3));
+    timing.add_world_state_wait("a", ms(12));
+
+    assert_eq!(
+        timing.profile_state().begin_sampling(start + ms(23)),
+        Some((true, ms(23), HashMap::from([("a", ms(20)), ("b", ms(3))])))
+    );
+    timing
+        .profile_state()
+        .end_phase(start + ms(30), TurnProfilePhase::Sampling);
+    timing.add_world_state_wait("a", ms(5));
+    assert_eq!(
+        timing.profile_state().begin_sampling(start + ms(35)),
+        Some((false, ms(5), HashMap::new()))
+    );
+}
+
+#[test]
 fn turn_profile_breaks_down_sampling_blocking_and_retry_overhead() {
     let started_at = Instant::now();
     let mut state = TurnProfileState::default();
@@ -238,7 +263,7 @@ fn turn_profile_breaks_down_sampling_blocking_and_retry_overhead() {
 
     assert_eq!(
         state.begin_sampling(started_at + Duration::from_millis(100)),
-        Some((true, Duration::from_millis(100)))
+        Some((true, Duration::from_millis(100), HashMap::new()))
     );
     state.end_phase(
         started_at + Duration::from_millis(600),
@@ -252,7 +277,7 @@ fn turn_profile_breaks_down_sampling_blocking_and_retry_overhead() {
     state.record_sampling_retry();
     assert_eq!(
         state.begin_sampling(started_at + Duration::from_millis(1_000)),
-        Some((false, Duration::from_millis(100)))
+        Some((false, Duration::from_millis(100), HashMap::new()))
     );
     state.end_phase(
         started_at + Duration::from_millis(1_200),
@@ -261,7 +286,7 @@ fn turn_profile_breaks_down_sampling_blocking_and_retry_overhead() {
 
     assert_eq!(
         state.begin_sampling(started_at + Duration::from_millis(1_250)),
-        Some((false, Duration::from_millis(50)))
+        Some((false, Duration::from_millis(50), HashMap::new()))
     );
     state.end_phase(
         started_at + Duration::from_millis(1_300),
@@ -302,7 +327,7 @@ fn turn_profile_counts_compaction_as_an_exclusive_phase() {
     );
     assert_eq!(
         state.begin_sampling(started_at + Duration::from_millis(400)),
-        Some((true, Duration::from_millis(200)))
+        Some((true, Duration::from_millis(200), HashMap::new()))
     );
     state.end_phase(
         started_at + Duration::from_millis(700),
