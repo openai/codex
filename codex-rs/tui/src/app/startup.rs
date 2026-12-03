@@ -313,8 +313,6 @@ impl App {
         managed_worktree: Option<crate::ManagedTuiWorktree>,
         daemon_cli_executable: Option<AbsolutePathBuf>,
     ) -> Result<AppExitInfo> {
-        use tokio_stream::StreamExt;
-
         async fn shutdown_startup_sessions(sessions: impl IntoIterator<Item = AppServerSession>) {
             let shutdowns = sessions.into_iter().map(AppServerSession::shutdown);
             let shutdown_result: std::io::Result<Vec<()>> = futures::future::join_all(shutdowns)
@@ -1682,6 +1680,7 @@ See the Codex keymap documentation for supported actions and examples."
                     cloud_inventory_poll.reset();
                 }
                 tui_events.coalesce_divider_drags = app.divider_drag.is_some();
+                let draw_only = app.defer_input_for_editor();
                 let control = select! {
                     // Leave the previous frame visible and let other app work run between batches.
                     Some(transition) = std::future::ready(app.pending_input_drain), if app.pending_input_drain.is_some() => {
@@ -1843,7 +1842,7 @@ See the Codex keymap documentation for supported actions and examples."
                         }
                         AppRunControl::Continue
                     }
-                    event = tui_events.next(), if app.can_read_terminal_after_thread_switch(tui, &app_event_rx)
+                    event = tui_events.next_event(draw_only), if app.can_read_terminal_after_thread_switch(tui, &app_event_rx)
                         && (app.reconnect.offline || !block_terminal_input_for_pending_startup_events) => {
                         if let Some(event) = event {
                             if (matches!(

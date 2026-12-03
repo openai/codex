@@ -1,3 +1,6 @@
+#[cfg(windows)]
+use crossterm::event::Win32InputMode;
+
 const ENABLE_VIRTUAL_TERMINAL_INPUT: u32 = 0x0200;
 
 #[derive(Clone, Copy)]
@@ -18,8 +21,14 @@ pub(super) fn restored_input_mode(mode: u32, original: VirtualTerminalInput) -> 
 }
 
 #[cfg(windows)]
-static ORIGINAL_VT_INPUT: std::sync::Mutex<Vec<VirtualTerminalInput>> =
-    std::sync::Mutex::new(Vec::new());
+#[derive(Clone, Copy)]
+struct InputSession {
+    original_vt: VirtualTerminalInput,
+    original_reporting: Option<Win32InputMode>,
+}
+
+#[cfg(windows)]
+static INPUT_SESSIONS: std::sync::Mutex<Vec<InputSession>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(windows)]
 fn current_input_mode() -> Option<(windows_sys::Win32::Foundation::HANDLE, u32)> {
@@ -58,21 +67,86 @@ pub(super) fn set_input_record_mode() -> std::io::Result<()> {
     } else {
         VirtualTerminalInput::Disabled
     };
-    ORIGINAL_VT_INPUT
+    INPUT_SESSIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push(original);
+        .push(InputSession {
+            original_vt: original,
+            original_reporting: None,
+        });
     Ok(())
 }
 
 #[cfg(windows)]
-pub(super) fn ensure_input_record_mode() -> std::io::Result<()> {
+fn set_reporting(mode: Win32InputMode) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    out.write_all(match mode {
+        Win32InputMode::Enabled => b"\x1b[?9001h",
+        Win32InputMode::Disabled => b"\x1b[?9001l",
+    })?;
+    out.flush()
+}
+
+// StartupDraft takes input as soon as the terminal is initialized. Use the
+// persistent event reader for the mode reports so it keeps ownership of late
+// replies and queues unrelated typeahead for the draft.
+#[cfg(windows)]
+pub(super) fn negotiate_framed_paste() {
+    let result = crate::terminal_capabilities::terminal_probe::prepare_framed_paste()
+        .and_then(|mode| mode.map(enable_framed_paste).transpose());
+    if let Err(err) = result {
+        tracing::debug!(%err, "failed to enable framed paste");
+    }
+}
+
+// With VT input alone Shift+Enter can arrive as a plain carriage return.
+// Enable Win32 key reports before switching the console to VT input.
+#[cfg(windows)]
+fn enable_framed_paste(original: Win32InputMode) -> std::io::Result<()> {
+    use windows_sys::Win32::System::Console::SetConsoleMode;
+    let mut sessions = INPUT_SESSIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(session) = sessions.last_mut() else {
+        return Ok(());
+    };
+    let Some((handle, mode)) = current_input_mode() else {
+        return Ok(());
+    };
+    set_reporting(Win32InputMode::Enabled)?;
+    if unsafe { SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_INPUT) } == 0 {
+        let err = std::io::Error::last_os_error();
+        set_reporting(original)?;
+        return Err(err);
+    }
+    session.original_reporting.get_or_insert(original);
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn framed_paste_enabled() -> bool {
+    INPUT_SESSIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .last()
+        .is_some_and(|session| session.original_reporting.is_some())
+}
+
+#[cfg(windows)]
+pub(super) fn ensure_input_mode() -> std::io::Result<()> {
     use windows_sys::Win32::System::Console::SetConsoleMode;
 
     let Some((handle, mode)) = current_input_mode() else {
         return Ok(());
     };
-    let requested_mode = input_record_mode(mode);
+    let sessions = INPUT_SESSIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let requested_mode = match sessions.last().and_then(|s| s.original_reporting) {
+        Some(_) => mode | ENABLE_VIRTUAL_TERMINAL_INPUT,
+        None => input_record_mode(mode),
+    };
     if requested_mode != mode && unsafe { SetConsoleMode(handle, requested_mode) } == 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -84,21 +158,40 @@ pub(super) fn ensure_input_record_mode() -> std::io::Result<()> {
 pub(super) fn restore_input_mode() -> std::io::Result<()> {
     use windows_sys::Win32::System::Console::SetConsoleMode;
 
-    let mut original_modes = ORIGINAL_VT_INPUT
+    let mut original_modes = INPUT_SESSIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(original) = original_modes.last().copied() else {
         return Ok(());
     };
-    let Some((handle, mode)) = current_input_mode() else {
-        original_modes.pop();
-        return Ok(());
-    };
-    let requested_mode = restored_input_mode(mode, original);
-    if requested_mode != mode && unsafe { SetConsoleMode(handle, requested_mode) } == 0 {
-        return Err(std::io::Error::last_os_error());
+    if let Some((handle, mode)) = current_input_mode() {
+        let requested_mode = restored_input_mode(mode, original.original_vt);
+        if requested_mode != mode && unsafe { SetConsoleMode(handle, requested_mode) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
     }
-
+    if let Some(reporting) = original.original_reporting {
+        set_reporting(reporting)?;
+    }
     original_modes.pop();
+    Ok(())
+}
+
+/// Keep the persistent parser's partial paste on the Codex side of an editor handoff.
+#[cfg(windows)]
+pub(super) fn prepare_input_handoff(handoff: super::TerminalHandoff) -> std::io::Result<()> {
+    if !crossterm::event::prepare_windows_input_handoff(std::time::Duration::from_secs(
+        /*secs*/ 1,
+    ))? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "terminal input is incomplete; finish the paste before opening the editor",
+        ));
+    }
+    if matches!(handoff, super::TerminalHandoff::KeepScreen) {
+        // An Enter decoded alongside Ctrl+G survives FlushConsoleInputBuffer.
+        // Discard it only after the editor handoff succeeds.
+        crossterm::event::discard_buffered_input()?;
+    }
     Ok(())
 }

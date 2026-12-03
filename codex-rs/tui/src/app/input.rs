@@ -475,6 +475,14 @@ impl App {
         tui.frame_requester().schedule_frame();
     }
 
+    /// Windows can decode Enter alongside Ctrl+G. Keep it queued until the
+    /// editor accepts or rejects the handoff, while still servicing redraws.
+    pub(super) fn defer_input_for_editor(&self) -> bool {
+        cfg!(windows)
+            && self.overlay.is_none()
+            && self.chat_widget.external_editor_state() != ExternalEditorState::Closed
+    }
+
     pub(super) fn request_external_editor_launch(&mut self, tui: &mut tui::Tui) {
         self.chat_widget
             .empty_state_animation

@@ -23,6 +23,12 @@ mod windows_replay;
 /// Default wall-clock budget for each terminal probe or startup probe group.
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_millis(/*millis*/ 250);
 
+/// Query bracketed paste and Win32 reporting with the shared event reader paused.
+#[cfg(windows)]
+pub(crate) fn prepare_framed_paste() -> std::io::Result<Option<crossterm::event::Win32InputMode>> {
+    crossterm::event::prepare_windows_framed_paste(DEFAULT_TIMEOUT)
+}
+
 /// A complete foreground/background pair from the Windows probe or a test fixture.
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]

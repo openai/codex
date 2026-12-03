@@ -12,6 +12,23 @@ use tokio::net::TcpListener;
 
 use super::disconnect::serve_reconnect_requests;
 
+#[cfg(windows)]
+#[tokio::test]
+async fn disconnect_releases_pending_editor_input() {
+    for state in [ExternalEditorState::Requested, ExternalEditorState::Active] {
+        let (mut app, _events, _ops) = make_test_app_with_channels().await;
+        app.app_server_target = AppServerTarget::Cloud;
+        app.chat_widget.set_external_editor_state(state);
+        assert!(app.defer_input_for_editor());
+        app.begin_reconnect();
+        assert!(!app.defer_input_for_editor());
+        assert_eq!(
+            app.chat_widget.external_editor_state(),
+            ExternalEditorState::Closed
+        );
+    }
+}
+
 #[tokio::test]
 async fn reconnect_restores_launch_reviewer_without_a_profile_override() -> Result<()> {
     let (mut app, _events, _ops) = make_test_app_with_channels().await;

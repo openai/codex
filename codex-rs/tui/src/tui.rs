@@ -99,6 +99,8 @@ mod terminal_stderr;
 pub(crate) mod test_support;
 #[cfg(any(windows, test))]
 mod windows_console;
+#[cfg(windows)]
+pub(crate) use windows_console::framed_paste_enabled;
 #[cfg(any(windows, test))]
 mod windows_key_sequence;
 
@@ -517,6 +519,9 @@ pub(crate) fn init() -> Result<InitializedTerminal> {
 
     set_panic_hook();
 
+    #[cfg(windows)]
+    windows_console::negotiate_framed_paste();
+
     #[cfg(unix)]
     let backend = CrosstermBackend::new(stdout());
 
@@ -593,7 +598,7 @@ pub(crate) fn init() -> Result<InitializedTerminal> {
     let enhanced_keys_supported = keyboard_modes::detect_keyboard_enhancement_supported();
 
     #[cfg(windows)]
-    // OSC replies can arrive after their deadline. Do not issue terminal queries before directory
+    // OSC replies can arrive after their deadline. Defer OSC color queries until directory
     // trust and other protected startup screens have finished accepting their security decisions.
     crate::terminal_palette::set_default_colors(/*colors*/ None);
 
@@ -1026,6 +1031,12 @@ impl Tui {
     /// Reclaim terminal modes and stderr after a panic hook ran inside a recovery boundary.
     pub(crate) fn recover_after_caught_panic(&mut self) -> Result<()> {
         set_modes()?;
+        #[cfg(windows)]
+        {
+            self.pause_events();
+            windows_console::negotiate_framed_paste();
+            self.resume_events();
+        }
         self._stderr_guard.recover_after_caught_panic()?;
         self.terminal.invalidate_cursor_state();
         if self.is_owned_screen() || self.mouse_capture != MouseCapture::Inherit {
@@ -1092,7 +1103,10 @@ impl Tui {
     {
         // Pause crossterm events to avoid stdin conflicts with external program `f`.
         self.link_hover.mouse = None;
-        if let Err(err) = self.event_broker.pause_for_handoff() {
+        if let Err(err) = self.event_broker.pause_for_handoff(
+            #[cfg(windows)]
+            handoff,
+        ) {
             self.resume_events();
             return Err(err.into());
         }
@@ -1173,6 +1187,8 @@ impl Tui {
         self.terminal.invalidate_cursor_state();
         // After the external program `f` finishes, reset terminal state and flush any buffered keypresses.
         flush_terminal_input_buffer();
+        #[cfg(windows)]
+        windows_console::negotiate_framed_paste();
 
         if was_alt_screen {
             let _ = self.enter_alt_screen();

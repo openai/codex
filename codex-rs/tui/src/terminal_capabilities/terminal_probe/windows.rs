@@ -47,8 +47,8 @@ pub(crate) fn release_may_be_queued(input: HANDLE) -> bool {
 /// Prefer OSC colors; use native colors only when the renderer shares the console palette.
 ///
 /// Windows Terminal and xterm.js can render a theme unrelated to ConPTY's console color table.
-/// Their OSC responses share the input queue with user input, so the probe preserves and restores
-/// the original console records without changing Windows' input-record mode.
+/// The probe inspects the framed reader's queue in place. With native input it removes color
+/// replies and replays the other records.
 pub(crate) fn default_colors(
     timeout: Duration,
 ) -> io::Result<Option<crate::terminal_palette::DefaultColors>> {
@@ -104,11 +104,74 @@ fn query_osc_default_colors(
     let deadline = Instant::now() + timeout;
     write_all(output, b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\")?;
 
+    if crate::tui::framed_paste_enabled() {
+        return peek_osc_default_colors(input, deadline);
+    }
+
     let mut replay = ConsoleInputReplay::new(input);
     let result = replay.read_until(deadline);
     let replay_result = replay.replay();
     replay_result?;
     result
+}
+
+fn wait_for_input(handle: HANDLE, deadline: Instant) -> io::Result<bool> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Ok(false);
+    }
+    let timeout_ms = remaining.as_millis().clamp(1, u32::MAX as u128) as u32;
+    // SAFETY: The probe holds the console input handle for the entire wait.
+    match unsafe { WaitForSingleObject(handle, timeout_ms) } {
+        WAIT_OBJECT_0 => Ok(true),
+        WAIT_TIMEOUT => Ok(false),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+fn pending_records(handle: HANDLE) -> io::Result<usize> {
+    let mut pending = 0;
+    // SAFETY: The input handle is live and pending points to a writable count.
+    if unsafe { GetNumberOfConsoleInputEvents(handle, &mut pending) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pending as usize)
+}
+
+/// The framed reader consumes OSC replies. Inspect its queue while it is paused.
+/// WriteConsoleInputW would append part of an in-flight frame behind the remaining records.
+fn peek_osc_default_colors(input: HANDLE, deadline: Instant) -> io::Result<Option<DefaultColors>> {
+    let mut records = Vec::new();
+    while wait_for_input(input, deadline)? {
+        let pending = pending_records(input)?;
+        if pending > MAX_WINDOWS_PROBE_RECORDS {
+            break;
+        }
+        if pending == 0 || pending == records.len() {
+            // The handle stays signaled for the records already inspected.
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            std::thread::sleep(remaining.min(Duration::from_millis(/*millis*/ 5)));
+            continue;
+        }
+
+        records.resize(pending, unsafe { std::mem::zeroed::<INPUT_RECORD>() });
+        let mut count = 0;
+        // SAFETY: PeekConsoleInputW writes at most pending records to the allocated slice.
+        if unsafe { PeekConsoleInputW(input, records.as_mut_ptr(), pending as u32, &mut count) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        records.truncate(count as usize);
+        let mut snapshot = BufferedConsoleInput::default();
+        for &record in &records {
+            snapshot.push(record);
+        }
+        if let Some(colors) = terminal_default_colors(&snapshot.bytes) {
+            return Ok(Some(colors));
+        }
+    }
+    Ok(None)
 }
 
 /// Preserve native console records and map response bytes back to their original records.
@@ -184,36 +247,17 @@ impl ConsoleInputReplay {
             if let Some(colors) = terminal_default_colors(&self.input.bytes) {
                 return Ok(Some(colors));
             }
-            if self.input.records.len() >= MAX_WINDOWS_PROBE_RECORDS {
+            if self.input.records.len() >= MAX_WINDOWS_PROBE_RECORDS
+                || !wait_for_input(self.handle, deadline)?
+            {
                 return Ok(None);
             }
-
-            let now = Instant::now();
-            if now >= deadline {
-                return Ok(None);
-            }
-            let timeout_ms = deadline
-                .saturating_duration_since(now)
-                .as_millis()
-                .min(u32::MAX as u128) as u32;
-
-            match unsafe {
-                WaitForSingleObject(self.handle, timeout_ms.max(/*other*/ 1))
-            } {
-                WAIT_OBJECT_0 => {
-                    self.read_available()?;
-                }
-                WAIT_TIMEOUT => return Ok(None),
-                _ => return Err(io::Error::last_os_error()),
-            }
+            self.read_available()?;
         }
     }
 
     fn read_available(&mut self) -> io::Result<usize> {
-        let mut pending = 0;
-        if unsafe { GetNumberOfConsoleInputEvents(self.handle, &mut pending) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let pending = pending_records(self.handle)?;
         if pending == 0 {
             return Ok(0);
         }
@@ -222,7 +266,7 @@ impl ConsoleInputReplay {
             [unsafe { std::mem::zeroed::<INPUT_RECORD>() }; WINDOWS_PROBE_READ_RECORDS];
         let max_records = records
             .len()
-            .min(pending as usize)
+            .min(pending)
             .min(MAX_WINDOWS_PROBE_RECORDS.saturating_sub(self.input.records.len()));
         if max_records == 0 {
             return Ok(0);
@@ -253,11 +297,7 @@ impl ConsoleInputReplay {
         if self.replayed_records == 0 {
             // WriteConsoleInputW appends, so include already queued later records before restoring
             // the earlier records. Preserve one bounded queue snapshot without waiting on input.
-            let mut pending = 0;
-            if unsafe { GetNumberOfConsoleInputEvents(self.handle, &mut pending) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let mut remaining = (pending as usize)
+            let mut remaining = pending_records(self.handle)?
                 .min(MAX_WINDOWS_PROBE_RECORDS.saturating_sub(self.input.records.len()));
             while remaining != 0 {
                 let read = self.read_available()?;

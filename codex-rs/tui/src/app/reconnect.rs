@@ -318,6 +318,10 @@ impl App {
                 );
             }
             self.cancel_pending_key_chord();
+            // Offline dispatch drops LaunchExternalEditor. Release its input hold too.
+            #[cfg(windows)]
+            self.chat_widget
+                .set_external_editor_state(ExternalEditorState::Closed);
             self.overlay = None;
             self.commit_animation = None;
             self.clear_recap_request(crate::app_event::RecapTrigger::Manual);
