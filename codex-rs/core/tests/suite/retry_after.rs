@@ -2048,6 +2048,52 @@ async fn websocket_rate_limit_without_retry_after_is_terminal() -> Result<()> {
     Ok(())
 }
 
+/// A long first overload or rate-limit wait must be visible and interruptible.
+#[test_case::test_case(503, "server_is_overloaded", CodexErrorInfo::ServerOverloaded; "overload")]
+#[test_case::test_case(429, "rate_limit_exceeded", CodexErrorInfo::ResponseStreamDisconnected { http_status_code: Some(429) }; "rate_limit")]
+#[tokio::test]
+async fn websocket_reports_first_long_retry(
+    status: u16,
+    code: &str,
+    expected: CodexErrorInfo,
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = responses::start_websocket_server(vec![vec![
+        vec![
+            responses::ev_response_created("prewarm"),
+            responses::ev_completed("prewarm"),
+        ],
+        vec![json!({
+            "type": "error",
+            "status": status,
+            "error": {"code": code, "headers": {"Retry-After": "360"}}
+        })],
+    ]])
+    .await;
+    let test = test_codex()
+        .with_config(|config| config.model_provider.stream_max_retries = Some(5))
+        .build_with_websocket_server(&server)
+        .await?;
+    server
+        .wait_for_request(/*connection_index*/ 0, /*request_index*/ 0)
+        .await;
+    submit_user_input(&test, "wait for capacity").await?;
+
+    let EventMsg::StreamError(error) =
+        wait_for_event(&test.codex, |ev| matches!(ev, EventMsg::StreamError(_))).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(error.message, "Reconnecting... 1/5");
+    assert_eq!(error.codex_error_info, Some(expected));
+
+    test.codex.submit(Op::Interrupt).await?;
+    wait_for_event(&test.codex, |ev| matches!(ev, EventMsg::TurnAborted(_))).await;
+    assert_eq!(server.connections().iter().map(Vec::len).sum::<usize>(), 2);
+    Ok(())
+}
+
 /// When an overload stops giving advice, it is terminal even if the retry limit
 /// has been reached. The transport must not switch after that terminal error.
 #[test_case::test_case("policy_capacity_unavailable", "server_is_overloaded", CodexErrorInfo::ServerOverloaded; "prior_policy_failure_stays_on_its_attempt")]
