@@ -1,4 +1,4 @@
-//! Poll the displayed thread’s statusline resource until a read fails or the reader is retired.
+//! Refresh the displayed thread’s statusline when its input changes or a timer comes due.
 
 mod resource;
 
@@ -6,7 +6,6 @@ use self::resource::Failure;
 use self::resource::ReadIssue;
 use self::resource::decode_tree;
 use super::ChatWidget;
-use super::statusline_state::StatuslineState;
 use crate::app_event::AppEvent;
 use crate::app_event_sender::AppEventSender;
 use crate::app_server_session::AppServerSession;
@@ -21,18 +20,34 @@ use crate::statusline_provider::ResolvedStatuslineProvider;
 use crate::statusline_provider::StatuslineProvider;
 use crate::ui_tree::UiNode;
 use crate::ui_tree::UiTree;
+use codex_app_server_client::TypedRequestError;
 use codex_config::types::StatusLineProviderId;
 use codex_config::types::StatusLineSelection;
 use codex_protocol::ThreadId;
 use codex_utils_path_uri::PathUri;
+use serde_json::Value;
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::oneshot;
 use tokio::sync::watch;
 use tokio::time::Instant;
-use tokio::time::sleep;
+use tokio::time::sleep_until;
 use tokio::time::timeout_at;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+const INPUT_DEBOUNCE: Duration = Duration::from_millis(/*millis*/ 300);
+const REFRESH_INTERVAL: Duration = Duration::from_secs(/*secs*/ 1);
+const READ_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 5);
+const RETRY_DELAYS: [Duration; 2] = [
+    Duration::from_secs(/*secs*/ 1),
+    Duration::from_secs(/*secs*/ 2),
+];
+
+#[derive(Clone)]
+struct Snapshot {
+    input: Arc<Value>,
+    changed_at: Instant,
+}
 
 pub(super) struct ActiveStatuslineRead {
     token: Uuid,
@@ -41,6 +56,7 @@ pub(super) struct ActiveStatuslineRead {
     provider_from_picker: Option<StatuslineProvider>,
     host_cwd: PathUri,
     startup: watch::Sender<()>,
+    snapshots: watch::Sender<Option<Snapshot>>,
     cancel: CancellationToken,
 }
 
@@ -59,8 +75,6 @@ pub(crate) struct StatuslineReadEvent {
 #[derive(derive_more::Debug)]
 enum ReadStep {
     Start(watch::Receiver<()>),
-    #[debug("Snapshot(..)")]
-    Snapshot(BackendId, oneshot::Sender<StatuslineState>),
     #[debug("Finished(..)")]
     Finished(BackendId, Result<UiTree, Failure>),
 }
@@ -99,7 +113,7 @@ impl ChatWidget {
     ) {
         self.statusline_read = None;
         if let Some(selection) = self.selected_statusline_provider() {
-            self.start_statusline_read(selection.into(), provider_from_picker);
+            self.initialize_statusline_reader(selection.into(), provider_from_picker);
         }
         self.refresh_status_line();
     }
@@ -123,11 +137,11 @@ impl ChatWidget {
             .as_mut()
             .filter(|read| read.thread.is_none() && read.selection == selection)
             .and_then(|read| read.provider_from_picker.take());
-        self.start_statusline_read(selection, provider_from_picker);
+        self.initialize_statusline_reader(selection, provider_from_picker);
         true
     }
 
-    fn start_statusline_read(
+    fn initialize_statusline_reader(
         &mut self,
         selection: ProviderId,
         provider_from_picker: Option<StatuslineProvider>,
@@ -142,15 +156,38 @@ impl ChatWidget {
             provider_from_picker,
             host_cwd: self.session_cwd().clone(),
             startup,
+            snapshots: watch::channel(None).0,
             cancel: CancellationToken::new(),
         });
         self.bottom_pane.set_status_line_enabled(/*enabled*/ true);
         self.set_status_line(Some(
-            UiTree(Some(UiNode::String("Initializing…".into()))).into(),
+            UiTree(Some(UiNode::String("Initializing status line…".into()))).into(),
         ));
         if self.thread_id.is_some() {
             StatuslineReadEvent::send(&self.app_event_tx, token, ReadStep::Start(ready));
         }
+    }
+
+    pub(crate) async fn recheck_statusline_input(&self, owner: &AppServerSession) {
+        let Some(reader) = self.statusline_read.as_ref().filter(|reader| {
+            reader.thread.is_some() && !reader.cancel.is_cancelled() && reader.is_current(self)
+        }) else {
+            return;
+        };
+        let input = self
+            .provider_statusline_state(owner)
+            .await
+            .and_then(|state| serde_json::to_value(state).ok());
+        reader.snapshots.send_if_modified(|snapshot| {
+            if snapshot.as_ref().map(|snapshot| snapshot.input.as_ref()) == input.as_ref() {
+                return false;
+            }
+            *snapshot = input.map(|input| Snapshot {
+                input: Arc::new(input),
+                changed_at: Instant::now(),
+            });
+            true
+        });
     }
 
     pub(super) fn provider_needs_snapshot(&self) -> bool {
@@ -184,15 +221,9 @@ impl ChatWidget {
         }
         match event.step {
             ReadStep::Start(ready) => {
+                self.recheck_statusline_input(owner).await;
                 metrics.record(config, "codex.statusline.provider_started", &[]);
                 footer.start(owner, &self.app_event_tx, ready);
-            }
-            ReadStep::Snapshot(backend, reply) => {
-                if backend == owner.backend_id()
-                    && let Some(state) = self.provider_statusline_state(owner).await
-                {
-                    let _ = reply.send(state);
-                }
             }
             ReadStep::Finished(backend, result) => {
                 if backend != owner.backend_id() {
@@ -254,6 +285,7 @@ impl ActiveStatuslineRead {
         let client = owner.request_handle();
         let backend = owner.backend_id();
         let cwd = self.host_cwd.clone();
+        let mut snapshots = self.snapshots.subscribe();
         let cancel = self.cancel.clone();
         tokio::spawn(async move {
             let result: Option<Result<(), Failure>> = cancel
@@ -281,31 +313,74 @@ impl ActiveStatuslineRead {
                             return Err(Failure::LookupUnavailable);
                         }
                     };
+                    let mut last_read: Option<(Arc<Value>, Instant)> = None;
                     loop {
-                        let (reply, snapshot) = oneshot::channel();
-                        StatuslineReadEvent::send(
-                            &events,
-                            token,
-                            ReadStep::Snapshot(backend, reply),
-                        );
-                        let state = snapshot.await.map_err(|_| Failure::Snapshot)?;
-                        let snapshot =
-                            serde_json::to_value(state).map_err(|_| Failure::Snapshot)?;
-                        let deadline = Instant::now() + Duration::from_secs(/*secs*/ 1);
-                        // A ready reply can win the final poll of timeout_at after the deadline.
-                        let response = match timeout_at(deadline, provider.read(snapshot)).await {
-                            Ok(response) if Instant::now() < deadline => {
-                                response.map_err(ReadIssue::from)?
+                        let mut input = loop {
+                            let latest = snapshots.borrow_and_update().clone().ok_or(Failure::Snapshot)?;
+                            let Some((last_input, completed_at)) = &last_read else {
+                                break latest.input;
+                            };
+                            let refresh_at = *completed_at + REFRESH_INTERVAL;
+                            let due = if last_input == &latest.input {
+                                refresh_at
+                            } else {
+                                // Continuous state changes must not postpone the periodic read.
+                                refresh_at.min(latest.changed_at + INPUT_DEBOUNCE)
+                            };
+                            if Instant::now() >= due {
+                                break latest.input;
                             }
-                            Ok(_) | Err(_) => return Err(ReadIssue::TimedOut.into()),
+                            tokio::select! {
+                                () = sleep_until(due) => {}
+                                result = snapshots.changed() => result.map_err(|_| Failure::Snapshot)?,
+                            }
                         };
-                        let tree = decode_tree(&provider.provider().uri, &response.contents)?;
-                        StatuslineReadEvent::send(
-                            &events,
-                            token,
-                            ReadStep::Finished(backend, Ok(tree)),
-                        );
-                        sleep(Duration::from_secs(/*secs*/ 1)).await;
+                        let mut retry_delays = RETRY_DELAYS.into_iter();
+                        loop {
+                            let started_at = Instant::now();
+                            let deadline = started_at + READ_TIMEOUT;
+                            let mut read = std::pin::pin!(provider.read((*input).clone()));
+                            let result = timeout_at(deadline, read.as_mut()).await;
+                            let read_pending = result.is_err();
+                            // A ready reply can win the final poll of timeout_at after the deadline.
+                            let response = match result {
+                                Ok(response) if Instant::now() < deadline => {
+                                    response.map_err(ReadIssue::from)
+                                }
+                                Ok(Err(TypedRequestError::Transport { .. })) => Err(ReadIssue::Transport),
+                                Ok(_) | Err(_) => Err(ReadIssue::TimedOut),
+                            };
+                            match response.and_then(|response| {
+                                decode_tree(&provider.provider().uri, &response.contents)
+                            }) {
+                                Ok(tree) => {
+                                    last_read = Some((input, Instant::now()));
+                                    StatuslineReadEvent::send(
+                                        &events,
+                                        token,
+                                        ReadStep::Finished(backend, Ok(tree)),
+                                    );
+                                    break;
+                                }
+                                Err(issue @ (ReadIssue::TimedOut | ReadIssue::Rejected(_))) => {
+                                    let retry_at = Instant::now() + retry_delays.next().ok_or(issue)?;
+                                    // The TUI cannot cancel the server's read. Retry only once it
+                                    // has returned, and discard any reply received after the deadline.
+                                    if read_pending {
+                                        match timeout_at(retry_at, read).await {
+                                            Ok(Err(TypedRequestError::Transport { .. })) => {
+                                                return Err(ReadIssue::Transport.into());
+                                            }
+                                            Ok(_) => {}
+                                            Err(_) => return Err(ReadIssue::TimedOut.into()),
+                                        }
+                                    }
+                                    sleep_until(retry_at).await;
+                                    input = snapshots.borrow().as_ref().ok_or(Failure::Snapshot)?.input.clone();
+                                }
+                                Err(issue) => return Err(issue.into()),
+                            }
+                        }
                     }
                 })
                 .await;

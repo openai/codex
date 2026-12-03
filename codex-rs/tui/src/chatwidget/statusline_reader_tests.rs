@@ -1,5 +1,5 @@
 #![cfg(test)]
-//! Exercise the MCP response envelope and the displayed footer’s polling lifecycle.
+//! Exercise the MCP response envelope and the displayed footer’s refresh lifecycle.
 
 use super::*;
 use crate::app_server_session::ThreadParamsMode;
@@ -13,6 +13,7 @@ use codex_app_server_client::CloudCommand;
 use codex_app_server_client::CloudOperation;
 use codex_app_server_client::RequestResult;
 use codex_app_server_protocol::ClientRequest;
+use codex_app_server_protocol::JSONRPCErrorError;
 use codex_app_server_protocol::McpResourceContent;
 use codex_config::types::BuiltinStatusLine;
 use pretty_assertions::assert_eq;
@@ -21,6 +22,7 @@ use ratatui::buffer::Cell;
 use ratatui::layout::Rect;
 use serde_json::json;
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 #[test]
@@ -149,7 +151,7 @@ async fn statusline_reader_waits_for_the_displayed_thread_and_keeps_its_result()
     chat.refresh_status_line();
     let ready = footer(&chat).unwrap();
     insta::assert_snapshot!(format!("{initializing}\n{ready}"), @"
-    Initializing…
+    Initializing status line…
     Ready
     ");
     chat.handle_statusline_read(finish(token, /*root*/ None), &server, &metrics, &app_config)
@@ -168,7 +170,7 @@ async fn statusline_reader_waits_for_the_displayed_thread_and_keeps_its_result()
     let [resumed] = read_events(&mut rx).try_into().unwrap();
     chat.handle_statusline_read(finish(token, /*root*/ None), &server, &metrics, &app_config)
         .await;
-    assert_eq!(footer(&chat).as_deref(), Some("Initializing…"));
+    assert_eq!(footer(&chat).as_deref(), Some("Initializing status line…"));
     let token = resumed.token;
     chat.default_environment_cwd = Some(crate::session_state::EnvironmentCwd {
         path: chat.config.cwd.join("executor-checkout").into(),
@@ -178,20 +180,15 @@ async fn statusline_reader_waits_for_the_displayed_thread_and_keeps_its_result()
     chat.refresh_status_line();
     assert!(read_events(&mut rx).is_empty());
     chat.current_cwd = chat.config.cwd.join("another-project").into();
-    let (reply, snapshot) = oneshot::channel();
     chat.handle_statusline_read(
-        StatuslineReadEvent {
-            token,
-            step: ReadStep::Snapshot(server.backend_id(), reply),
-        },
+        finish(token, Some(UiNode::String("old workspace".into()))),
         &server,
         &metrics,
         &app_config,
     )
     .await;
-    assert!(snapshot.await.is_err());
     let [replacement] = read_events(&mut rx).try_into().unwrap();
-    assert_eq!(footer(&chat).as_deref(), Some("Initializing…"));
+    assert_eq!(footer(&chat).as_deref(), Some("Initializing status line…"));
     let token = replacement.token;
     chat.thread_id = Some(ThreadId::new());
     chat.refresh_status_line();
@@ -202,7 +199,7 @@ async fn statusline_reader_waits_for_the_displayed_thread_and_keeps_its_result()
         &app_config,
     )
     .await;
-    assert_eq!(footer(&chat).as_deref(), Some("Initializing…"));
+    assert_eq!(footer(&chat).as_deref(), Some("Initializing status line…"));
     assert!(collector.snapshot().is_empty());
 }
 
@@ -311,7 +308,6 @@ impl Reader {
     }
 
     async fn read(&mut self, uri: &str) -> Reply {
-        self.dispatch().await;
         let (ClientRequest::McpResourceRead { params, .. }, reply) = self.request().await else {
             panic!("expected the selected resource read");
         };
@@ -346,24 +342,25 @@ async fn advance(millis: u64) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn statusline_polls_one_second_after_completion_including_empty_content() {
+async fn statusline_debounces_changed_input_and_refreshes_unchanged_input() {
     let mut reader = Reader::new().await;
     reader.resolve().await;
-    // A busy TUI can delay the first snapshot without consuming the provider’s read budget.
-    advance(/*millis*/ 6000).await;
     let first = reader.read(URI).await;
-    advance(/*millis*/ 800).await;
+
+    reader.chat.set_model("intermediate-model");
+    reader.chat.recheck_statusline_input(&reader.owner).await;
+    advance(/*millis*/ 200).await;
     reader.assert_idle();
-    let completed = Instant::now();
+    reader.chat.set_model("updated-model");
+    reader.chat.recheck_statusline_input(&reader.owner).await;
+    advance(/*millis*/ 299).await;
+    reader.chat.recheck_statusline_input(&reader.owner).await;
     respond(first, r#""ready""#);
     reader.dispatch().await;
     assert_eq!(footer(&reader.chat).as_deref(), Some("ready"));
-
-    advance(/*millis*/ 999).await;
     reader.assert_idle();
     advance(/*millis*/ 1).await;
-    reader.chat.set_model("updated-model");
-    reader.dispatch().await;
+    let started = Instant::now();
     let (ClientRequest::McpResourceRead { params, .. }, second) = reader.request().await else {
         panic!("expected second resource read");
     };
@@ -372,8 +369,10 @@ async fn statusline_polls_one_second_after_completion_including_empty_content() 
         meta["com.openai/codex-statusline-state"]["thread"]["model"]["display_name"],
         "updated-model"
     );
-    assert_eq!(completed.elapsed(), Duration::from_secs(1));
-    let completed = Instant::now();
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    // A slow successful read still gets a full polling interval before the next read.
+    let read_latency = Duration::from_millis(/*millis*/ 1_200);
+    advance(/*millis*/ 1_200).await;
     respond(second, "null");
     reader.dispatch().await;
     assert_eq!(footer(&reader.chat).as_deref(), Some(""));
@@ -381,17 +380,17 @@ async fn statusline_polls_one_second_after_completion_including_empty_content() 
     reader.assert_idle();
     advance(/*millis*/ 1).await;
     let _third = reader.read(URI).await;
-    assert_eq!(completed.elapsed(), Duration::from_secs(1));
+    assert_eq!(started.elapsed(), read_latency + REFRESH_INTERVAL);
     assert_eq!(reader.collector.snapshot(), ["provider_started 1"]);
 }
 
 #[tokio::test(start_paused = true)]
-async fn statusline_invalid_content_stops_polling_immediately() {
+async fn statusline_invalid_content_stops_immediately() {
     let mut reader = Reader::new().await;
     reader.resolve().await;
     respond(reader.read(URI).await, r#""last good""#);
     reader.dispatch().await;
-    advance(/*millis*/ 1000).await;
+    advance(/*millis*/ 1_000).await;
 
     let invalid = reader.read(URI).await;
     assert_eq!(footer(&reader.chat).as_deref(), Some("last good"));
@@ -411,7 +410,7 @@ async fn statusline_invalid_content_stops_polling_immediately() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn statusline_rpc_error_stops_polling_immediately() {
+async fn statusline_transport_error_stops_immediately() {
     let mut reader = Reader::new().await;
     reader.resolve().await;
     let resolved = Instant::now();
@@ -431,6 +430,38 @@ async fn statusline_rpc_error_stops_polling_immediately() {
     );
     advance(/*millis*/ 60_000).await;
     reader.assert_idle();
+}
+
+#[tokio::test(start_paused = true)]
+async fn statusline_retries_server_errors_with_the_latest_input() {
+    let mut reader = Reader::new().await;
+    reader.resolve().await;
+    let reply = reader.read(URI).await;
+    reply
+        .send(Ok(Err(JSONRPCErrorError {
+            code: -32603,
+            message: "provider failed".into(),
+            data: None,
+        })))
+        .unwrap();
+    advance(/*millis*/ 999).await;
+    reader.chat.set_model("updated-during-backoff");
+    reader.chat.recheck_statusline_input(&reader.owner).await;
+    reader.assert_idle();
+    advance(/*millis*/ 1).await;
+    let started = Instant::now();
+    let (ClientRequest::McpResourceRead { params, .. }, second) = reader.request().await else {
+        panic!("expected a retry");
+    };
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert_eq!(
+        params.meta.unwrap()["com.openai/codex-statusline-state"]["thread"]["model"]["display_name"],
+        "updated-during-backoff"
+    );
+    respond(second, r#""recovered""#);
+    reader.dispatch().await;
+    assert_eq!(footer(&reader.chat).as_deref(), Some("recovered"));
+    assert_eq!(reader.collector.snapshot(), ["provider_started 1"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -461,7 +492,7 @@ async fn statusline_returning_to_a_thread_fetches_fresh_state_and_discards_its_o
         json!({"contents":[{"uri":URI,"mimeType":"application/json","text":"\"old footer\""}]});
     assert!(old.send(Ok(Ok(late.clone()))).is_err());
     assert!(other.send(Ok(Ok(late))).is_err());
-    advance(/*millis*/ 1000).await;
+    advance(/*millis*/ 1_000).await;
     let mut parked = reader.read(URI).await;
     reader.chat.park_voice();
     reader.chat.refresh_status_line();
@@ -475,27 +506,65 @@ async fn statusline_deadline_wins_when_a_late_reply_is_already_queued() {
     reader.resolve().await;
     let reply = reader.read(URI).await;
     // Queue the reply beyond the deadline before letting the reader poll either future.
-    let mut advance = std::pin::pin!(tokio::time::advance(Duration::from_millis(1_001)));
-    assert!(futures::poll!(&mut advance).is_pending());
+    let mut late = std::pin::pin!(tokio::time::advance(Duration::from_millis(5_001)));
+    assert!(futures::poll!(&mut late).is_pending());
     respond(reply, r#""too late""#);
+    late.await;
+    reader.assert_idle();
+    advance(/*millis*/ 1000).await;
+    respond(reader.read(URI).await, r#""retried""#);
     reader.dispatch().await;
-    assert_eq!(
-        footer(&reader.chat).as_deref(),
-        Some("Status line timed out · /statusline")
-    );
+    assert_eq!(footer(&reader.chat).as_deref(), Some("retried"));
 }
 
 #[tokio::test(start_paused = true)]
-async fn statusline_hung_read_stops_polling_after_one_second() {
+async fn statusline_hung_read_is_not_retried_while_outstanding() {
     let mut reader = Reader::new().await;
     reader.resolve().await;
     let held = reader.read(URI).await;
     let started = Instant::now();
+    advance(/*millis*/ 5000).await;
+    reader.assert_idle();
+    assert!(!held.is_closed());
     advance(/*millis*/ 999).await;
     reader.assert_idle();
+    assert!(!held.is_closed());
     advance(/*millis*/ 1).await;
     reader.dispatch().await;
-    assert_eq!(started.elapsed(), Duration::from_secs(1));
+    assert_eq!(started.elapsed(), Duration::from_secs(6));
+    assert!(held.is_closed());
+    assert_eq!(
+        footer(&reader.chat).as_deref(),
+        Some("Status line timed out · /statusline")
+    );
+    advance(/*millis*/ 60_000).await;
+    reader.assert_idle();
+}
+
+#[tokio::test(start_paused = true)]
+async fn statusline_timeouts_retry_after_late_replies_during_backoff() {
+    let mut reader = Reader::new().await;
+    reader.resolve().await;
+    let mut held = reader.read(URI).await;
+    let first = Instant::now();
+    for delay in [1000, 2000] {
+        advance(/*millis*/ 4999).await;
+        reader.assert_idle();
+        assert!(!held.is_closed());
+        advance(/*millis*/ 1).await;
+        assert!(!held.is_closed());
+        advance(/*millis*/ 500).await;
+        respond(held, r#""too late""#);
+        advance(delay - 501).await;
+        reader.assert_idle();
+        advance(/*millis*/ 1).await;
+        let started = Instant::now();
+        held = reader.read(URI).await;
+        assert_eq!(started.elapsed(), Duration::ZERO);
+    }
+    advance(/*millis*/ 5000).await;
+    reader.dispatch().await;
+    assert_eq!(first.elapsed(), Duration::from_secs(18));
     assert_eq!(
         footer(&reader.chat).as_deref(),
         Some("Status line timed out · /statusline")
@@ -613,7 +682,10 @@ async fn statusline_changing_provider_or_reconnecting_discards_the_previous_read
                 .handle(StatuslineReadEvent { token: old, step })
                 .await;
         }
-        assert_eq!(footer(&reader.chat).as_deref(), Some("Initializing…"));
+        assert_eq!(
+            footer(&reader.chat).as_deref(),
+            Some("Initializing status line…")
+        );
         held = next;
     }
     assert_eq!(reader.collector.snapshot(), ["provider_started 3"]);
@@ -623,14 +695,13 @@ async fn statusline_changing_provider_or_reconnecting_discards_the_previous_read
 async fn statusline_explicit_reselection_restarts_a_failed_reader() {
     let mut reader = Reader::new().await;
     reader.resolve().await;
-    let _held = reader.read(URI).await;
-    advance(/*millis*/ 1000).await;
+    respond(reader.read(URI).await, "{");
     reader.dispatch().await;
     reader.chat.refresh_status_line();
     reader.assert_idle();
     assert_eq!(
         footer(&reader.chat).as_deref(),
-        Some("Status line timed out · /statusline")
+        Some("Status line failed · /statusline")
     );
 
     // An explicit choice can arrive while the displayed thread is starting.
@@ -650,6 +721,6 @@ async fn statusline_explicit_reselection_restarts_a_failed_reader() {
     assert_eq!(footer(&reader.chat).as_deref(), Some("restored"));
     assert_eq!(
         reader.collector.snapshot(),
-        ["provider_failed kind=timeout 1", "provider_started 2"]
+        ["provider_failed kind=error 1", "provider_started 2"]
     );
 }

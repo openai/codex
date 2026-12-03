@@ -5,10 +5,43 @@ use codex_protocol::permissions::FileSystemSpecialPath;
 use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
 
+enum SummaryDetail {
+    CategoryOnly,
+    IncludeWritableRoots,
+}
+
 pub fn summarize_permission_profile(
     permission_profile: &PermissionProfile,
     cwd: &PathUri,
     workspace_roots: &[PathUri],
+) -> String {
+    summarize_with_detail(
+        permission_profile,
+        cwd,
+        workspace_roots,
+        SummaryDetail::IncludeWritableRoots,
+    )
+}
+
+/// Summarizes the permission category and network access without listing writable roots.
+pub fn summarize_permission_profile_category(
+    permission_profile: &PermissionProfile,
+    cwd: &PathUri,
+    workspace_roots: &[PathUri],
+) -> String {
+    summarize_with_detail(
+        permission_profile,
+        cwd,
+        workspace_roots,
+        SummaryDetail::CategoryOnly,
+    )
+}
+
+fn summarize_with_detail(
+    permission_profile: &PermissionProfile,
+    cwd: &PathUri,
+    workspace_roots: &[PathUri],
+    detail: SummaryDetail,
 ) -> String {
     let network_access = permission_profile.network_sandbox_policy().is_enabled();
     let mut summary = match permission_profile {
@@ -66,21 +99,26 @@ pub fn summarize_permission_profile(
             }
 
             if workspace_writable && (cwd.is_opaque() || policy.can_write_path(cwd, &context)) {
-                let mut writable_entries = vec!["workdir".to_string()];
-                if slash_tmp_writable {
-                    writable_entries.push("/tmp".to_string());
+                match detail {
+                    SummaryDetail::CategoryOnly => "workspace-write".to_string(),
+                    SummaryDetail::IncludeWritableRoots => {
+                        let mut writable_entries = vec!["workdir".to_string()];
+                        if slash_tmp_writable {
+                            writable_entries.push("/tmp".to_string());
+                        }
+                        if tmpdir_writable {
+                            writable_entries.push("$TMPDIR".to_string());
+                        }
+                        writable_entries.extend(
+                            workspace_roots
+                                .iter()
+                                .filter(|root| root.to_string() != cwd.to_string())
+                                .filter(|root| policy.can_write_path(root, &context))
+                                .map(PathUri::inferred_native_path_string),
+                        );
+                        format!("workspace-write [{}]", writable_entries.join(", "))
+                    }
                 }
-                if tmpdir_writable {
-                    writable_entries.push("$TMPDIR".to_string());
-                }
-                writable_entries.extend(
-                    workspace_roots
-                        .iter()
-                        .filter(|root| root.to_string() != cwd.to_string())
-                        .filter(|root| policy.can_write_path(root, &context))
-                        .map(PathUri::inferred_native_path_string),
-                );
-                format!("workspace-write [{}]", writable_entries.join(", "))
             } else if workspace_writable
                 || other_writes
                 || tmpdir_writable
@@ -153,6 +191,10 @@ mod tests {
                 "workspace-write [workdir, {}] (network access enabled)",
                 writable_root.to_string_lossy()
             )
+        );
+        assert_eq!(
+            summarize_permission_profile_category(&profile, &cwd, &workspace_roots),
+            "workspace-write (network access enabled)"
         );
     }
 
@@ -233,6 +275,10 @@ mod tests {
                 summarize_permission_profile(&profile, &cwd, &roots),
                 expected
             );
+            assert_eq!(
+                summarize_permission_profile_category(&profile, &cwd, &roots),
+                "workspace-write"
+            );
 
             let profile = PermissionProfile::from_runtime_permissions(
                 &FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry::new(
@@ -243,6 +289,10 @@ mod tests {
             );
             assert_eq!(
                 summarize_permission_profile(&profile, &cwd, &roots),
+                "custom permissions"
+            );
+            assert_eq!(
+                summarize_permission_profile_category(&profile, &cwd, &roots),
                 "custom permissions"
             );
         }

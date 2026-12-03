@@ -39,9 +39,9 @@ Use named theme or status colors to follow the user's theme. Codex accepts up to
 
 #### Refresh timing and errors
 
-Each read has one second to finish. After a successful read, Codex waits one second before reading again.
+Codex debounces changes to the snapshot for 300 ms. It also refreshes one second after the last successful read completes, even if the snapshot stays the same or keeps changing.
 
-An error or timeout stops polling. The footer directs you to `/statusline`. Reselect the provider there to restart polling.
+Each read attempt has a 5-second deadline. Codex retries timeouts and app-server errors up to twice, with delays of 1 second and then 2 seconds. A timed-out read must return during the delay before Codex can start the next attempt. Invalid responses and transport failures stop the reader immediately. Reselect the provider in `/statusline` to restart it after a failure.
 
 ### Enable and verify
 

@@ -6,7 +6,7 @@ use codex_app_server_protocol::McpResourceContent;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(super) enum ReadIssue {
-    #[error("timed out after 1 second")]
+    #[error("timed out after 5 seconds")]
     TimedOut,
     #[error("failed in transport")]
     Transport,

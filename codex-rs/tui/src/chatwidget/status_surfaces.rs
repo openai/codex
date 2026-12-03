@@ -19,7 +19,7 @@ use codex_config::ConfigLayerSource;
 use codex_config::os_host_name;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::models::PermissionProfile;
-use codex_utils_sandbox_summary::summarize_permission_profile;
+use codex_utils_sandbox_summary::summarize_permission_profile_category;
 
 /// Items shown in the terminal title when the user has not configured a
 /// custom selection. Unnamed threads omit the name until one is available.
@@ -1265,23 +1265,18 @@ pub(super) fn permissions_display(permissions: &ConfirmedPermissions) -> String 
     {
         return active.id.clone();
     }
-    let summary =
-        summarize_permission_profile(&permissions.profile, &permissions.cwd, &permissions.roots);
-    if let Some(details) = summary.strip_prefix("read-only")
-        && !details.contains("(network access enabled)")
-    {
-        return "Read Only".to_string();
+    let summary = summarize_permission_profile_category(
+        &permissions.profile,
+        &permissions.cwd,
+        &permissions.roots,
+    );
+    match summary.as_str() {
+        "read-only" => "Read Only",
+        "workspace-write" => "Workspace",
+        _ if permissions.profile == PermissionProfile::Disabled => "Full Access",
+        _ => "Custom permissions",
     }
-    if let Some(details) = summary.strip_prefix("workspace-write")
-        && !details.contains("(network access enabled)")
-    {
-        return "Workspace".to_string();
-    }
-    if permissions.profile == PermissionProfile::Disabled {
-        return "Full Access".to_string();
-    }
-
-    "Custom permissions".to_string()
+    .to_string()
 }
 
 fn parse_items_with_invalids<T>(ids: impl IntoIterator<Item = String>) -> (Vec<T>, Vec<String>)

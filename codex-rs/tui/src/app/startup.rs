@@ -1682,6 +1682,10 @@ See the Codex keymap documentation for supported actions and examples."
                 }
                 tui_events.coalesce_divider_drags = app.divider_drag.is_some();
                 let draw_only = app.defer_input_for_editor();
+                // Sample after queued work and event handlers have applied their state changes.
+                app.chat_widget
+                    .recheck_statusline_input(backends.session_at(displayed_session))
+                    .await;
                 let control = select! {
                     // Leave the previous frame visible and let other app work run between batches.
                     Some(transition) = std::future::ready(app.pending_input_drain), if app.pending_input_drain.is_some() => {

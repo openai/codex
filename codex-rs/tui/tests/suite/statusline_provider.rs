@@ -11,6 +11,8 @@ use serde_json::json;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::time::Duration;
+use std::time::Instant;
 use tempfile::TempDir;
 
 fn test_home(cwd: &Path) -> Result<TempDir> {
@@ -90,7 +92,7 @@ async fn statusline_reads_the_selected_stdio_resource_on_the_displayed_thread() 
         };
         let mut terminal = PtyCodex::start_cli(&cwd, client, &args)?;
         terminal
-            .wait_for_screen("Initializing…")
+            .wait_for_screen("Initializing status line…")
             .with_context(|| format!("{mode:?} initialization"))?;
         assert!(!receipt.exists());
         if mode == Setup::Embedded {
@@ -133,9 +135,14 @@ async fn statusline_reads_the_selected_stdio_resource_on_the_displayed_thread() 
                 assert_eq!(state["app"]["display_mode"], "raw");
                 terminal.write_input(b"\x1b")?;
                 terminal.wait_for_screen(&format!("Provider thread {thread}"))?;
+                let changed_at = Instant::now();
                 terminal.write_input(b"/raw off\r")?;
                 terminal.wait_for_screen("Raw output mode off")?;
                 terminal.wait_for_screen(&format!("Provider thread {thread} (standard)"))?;
+                assert!(
+                    changed_at.elapsed() < Duration::from_secs(/*secs*/ 15),
+                    "the footer should refresh on the mode change before the periodic read"
+                );
                 terminal.write_input(b"/statusline\r")?;
                 terminal.wait_for_screen("Choose a status line provider")?;
                 for row in ["Default status line", "fixture / sandbox_meta"] {
