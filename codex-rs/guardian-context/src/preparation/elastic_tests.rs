@@ -210,6 +210,7 @@ fn exact_actions_and_permissions_stay_whole_while_supporting_context_is_capped()
                     items: vec![supporting.clone()],
                 },
                 crate::ContextSection::PlannedAction(crate::PlannedAction {
+                    arguments_truncated: false,
                     kind,
                     reason: Some(supporting.clone()),
                     tool_descriptions: crate::GuardianToolDescriptions::new(

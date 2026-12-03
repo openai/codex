@@ -16,6 +16,7 @@ fn pending_action_replays_the_encrypted_call_with_its_evidence_output() {
     }))
     .unwrap();
     let action = crate::PlannedAction {
+        arguments_truncated: false,
         kind: crate::PlannedActionKind::ToolCall(Box::new(call.clone())),
         reason: None,
         tool_descriptions: None,
@@ -78,6 +79,7 @@ fn elastic_pending_action_defers_the_exact_call_to_final_admission() {
     }))
     .unwrap();
     let action = crate::PlannedAction {
+        arguments_truncated: false,
         kind: crate::PlannedActionKind::ToolCall(Box::new(call.clone())),
         reason: None,
         tool_descriptions: None,

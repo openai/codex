@@ -657,6 +657,7 @@ mod tests {
             cancellation.cancel();
         }
         let start = tokio::time::Instant::now();
+        let mut first_attempt_truncated = true;
         let (_, result, _) = crate::run_with_retry(
             crate::GuardianReviewSessionLimits {
                 max_attempts: 2,
@@ -666,8 +667,8 @@ mod tests {
             },
             Some(&cancellation),
             Some(&telemetry),
-            |_| async {
-                (
+            |_| {
+                std::future::ready((
                     crate::GuardianReviewOutcome::Error(crate::GuardianReviewError::Session {
                         message: "overloaded".into(),
                         error_info: Some(
@@ -675,13 +676,19 @@ mod tests {
                         ),
                         retry_at: Some(start + Duration::from_secs(2)),
                     }),
-                    GuardianReviewAnalyticsResult::without_session(),
+                    GuardianReviewAnalyticsResult {
+                        reviewed_action_truncated: std::mem::take(&mut first_attempt_truncated),
+                        ..GuardianReviewAnalyticsResult::without_session()
+                    },
                     None::<()>,
-                )
+                ))
             },
         )
         .await;
-        assert_eq!(result.attempt_count, attempts);
+        assert_eq!(
+            (result.attempt_count, result.reviewed_action_truncated),
+            (attempts, true)
+        );
         let snapshot = telemetry.snapshot_metrics().unwrap();
         let tags = BTreeMap::from([
             ("failure_reason".to_owned(), "session_error".to_owned()),

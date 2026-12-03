@@ -294,6 +294,7 @@ fn fixed_screenshot_admission_accounts_for_required_and_optional_calls() {
                     omitted_bytes: 0,
                 }),
                 ContextSection::PlannedAction(PlannedAction {
+                    arguments_truncated: false,
                     kind: action.clone(),
                     reason: None,
                     tool_descriptions: None,

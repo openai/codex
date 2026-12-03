@@ -227,6 +227,7 @@ impl Classification {
             ..score_authorization
         };
         let action_section = PlannedAction {
+            arguments_truncated: false,
             tool_descriptions: None,
             kind: PlannedActionKind::Command {
                 json: planned_action.clone(),

@@ -151,6 +151,7 @@ fn changing_retained_context_and_attestations_preserves_history_before_the_curre
                 paths: vec![format!("/skills/skill-{generation}/SKILL.md")],
             };
             let action = PlannedAction {
+                arguments_truncated: false,
                 tool_descriptions: None,
                 kind: PlannedActionKind::Command {
                     json: format!(r#"{{"tool":"inspect","path":"file-{generation}"}}"#),

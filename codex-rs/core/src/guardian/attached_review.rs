@@ -148,8 +148,9 @@ impl AttachedApproval {
                 &approval.request,
                 reasons.retry.clone().or_else(|| reasons.approval.clone()),
                 approval.context.enclosing_invocation_id.as_deref(),
+                config.spawn_config.guardian_sync_elastic_budget.as_ref(),
             )
-            .map_err(|err| GuardianReviewSessionOutcome::PromptBuildFailed(err.into()))?;
+            .map_err(GuardianReviewSessionOutcome::PromptBuildFailed)?;
             let permissions = super::super::super::permissions::for_request(
                 &approval.request,
                 Some(&approval.context),

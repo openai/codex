@@ -218,6 +218,7 @@ fn reused_registry_preserves_section_identity_and_source_roles() {
         reviewing_escalated_exec: false,
     };
     let action = super::PlannedAction {
+        arguments_truncated: false,
         tool_descriptions: None,
         kind: super::PlannedActionKind::Command {
             json: r#"{"tool":"read_file","path":"debug-secret.json"}"#.into(),
@@ -370,6 +371,7 @@ fn reused_registry_preserves_section_identity_and_source_roles() {
         assert_eq!(context, expected);
         if target == ContextTarget::Sync {
             let oversized = super::PlannedAction {
+                arguments_truncated: false,
                 kind: super::PlannedActionKind::ToolCall(Box::new(
                     serde_json::from_value(serde_json::json!({
                         "type": "function_call", "call_id": "large", "name": "send_message",

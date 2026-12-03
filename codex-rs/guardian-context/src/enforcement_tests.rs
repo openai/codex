@@ -323,6 +323,7 @@ fn recovery_shortens_older_history_only_after_optional_evidence() {
 fn planned_action_budget_omits_descriptions_without_changing_arguments() {
     let reason = format!("reason-start {} reason-end", "x".repeat(/*n*/ 10_000));
     let action = crate::PlannedAction {
+        arguments_truncated: false,
         kind: crate::PlannedActionKind::Command {
             json: r#"{"tool":"write_record","arguments":{"description":"required payload"}}"#
                 .to_owned(),

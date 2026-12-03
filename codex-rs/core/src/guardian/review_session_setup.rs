@@ -418,6 +418,7 @@ pub(crate) async fn run_guardian_review_session(
                 prepared.recovery_requested = Arc::default();
                 let (outcome, mut analytics) = pool.review(prepared).await;
                 analytics.context_changed |= result.1.context_changed;
+                analytics.reviewed_action_truncated |= result.1.reviewed_action_truncated;
                 (outcome, analytics)
             } else {
                 result

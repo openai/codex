@@ -9,8 +9,12 @@ use crate::SectionContributor;
 use crate::SectionError;
 use crate::SectionInput;
 use crate::SectionScope;
+use crate::budget::ByteCount;
+use crate::budget::content_framing_tokens;
+use crate::budget::content_tokens;
 use crate::composition::SectionContent;
 use codex_protocol::models::ContentItem;
+use codex_protocol::protocol::TruncationPolicy;
 
 /// Projects an approval action onto the exact JSON reviewed and measured by Guardian.
 /// Host descriptions are optional; nested tool arguments must remain complete.
@@ -29,6 +33,8 @@ pub fn action_for_review(mut action: serde_json::Value) -> serde_json::Value {
 pub struct PlannedAction {
     pub kind: PlannedActionKind,
     pub reason: Option<String>,
+    /// The entry cap replaced the MCP arguments with a preview.
+    pub arguments_truncated: bool,
     /// Untrusted metadata; synchronous preparation applies the selected request policy.
     pub tool_descriptions: Option<GuardianToolDescriptions>,
 }
@@ -95,6 +101,87 @@ pub enum ActionPresentation {
 }
 
 impl PlannedAction {
+    /// Builds an MCP action and marks it if its entry cap requires an arguments preview.
+    pub fn for_mcp(
+        action: serde_json::Value,
+        reason: Option<String>,
+        enclosing_invocation_id: Option<&str>,
+        tool_descriptions: Option<GuardianToolDescriptions>,
+        max_entry_tokens: Option<usize>,
+    ) -> Result<Self, SectionError> {
+        let mut action = action_for_review(action);
+        action.sort_all_objects();
+        let build = |json, arguments_truncated| Self {
+            kind: match enclosing_invocation_id {
+                Some(call_id) => PlannedActionKind::Nested {
+                    json,
+                    enclosing_invocation_id: call_id.to_owned(),
+                    enclosing_call: None,
+                },
+                None => PlannedActionKind::Command { json },
+            },
+            reason,
+            tool_descriptions,
+            arguments_truncated,
+        };
+        let Some(max_entry_tokens) = max_entry_tokens else {
+            return Ok(build(
+                format!("{action:#}"),
+                /*arguments_truncated*/ false,
+            ));
+        };
+        let framing_tokens = content_framing_tokens(/*item_count*/ 1);
+        let fits = |json: &str| {
+            content_tokens(&ContentItem::InputText {
+                text: format!("{json}\n"),
+            })
+            .saturating_add(framing_tokens)
+                <= max_entry_tokens
+        };
+        let max_bytes = TruncationPolicy::Tokens(max_entry_tokens).byte_budget();
+        if ByteCount::measure(|counter| serde_json::to_writer(counter, &action)) <= max_bytes {
+            let pretty = format!("{action:#}");
+            if fits(&pretty) {
+                return Ok(build(pretty, /*arguments_truncated*/ false));
+            }
+            let compact = action.to_string();
+            if fits(&compact) {
+                return Ok(build(compact, /*arguments_truncated*/ false));
+            }
+        }
+
+        let too_large = || SectionError::EvidenceLimitExceeded {
+            section: "planned_action",
+        };
+        let arguments = action
+            .as_object_mut()
+            .and_then(|fields| fields.remove("arguments"))
+            .ok_or_else(too_large)?
+            .to_string();
+        // A fixed marker keeps the escaped entry size monotonic as more bytes are retained.
+        let mut render = |retained_bytes: usize| {
+            let head_bytes = retained_bytes.midpoint(0);
+            let tail_bytes = retained_bytes - head_bytes;
+            let head = &arguments[..arguments.floor_char_boundary(head_bytes)];
+            let tail = &arguments[arguments.ceil_char_boundary(arguments.len() - tail_bytes)..];
+            action["arguments_preview"] = format!("{head}<truncated />{tail}").into();
+            action.to_string()
+        };
+        let (mut lower, mut upper) = (0, max_bytes.min(arguments.len().saturating_sub(1)));
+        while lower < upper {
+            let candidate = lower.midpoint(upper) + 1;
+            if fits(&render(candidate)) {
+                lower = candidate;
+            } else {
+                upper = candidate - 1;
+            }
+        }
+        let preview = render(lower);
+        fits(&preview)
+            .then(|| build(preview, /*arguments_truncated*/ true))
+            .ok_or_else(too_large)
+    }
+
     pub fn render(&self, presentation: ActionPresentation) -> Vec<String> {
         self.render_content(presentation)
             .into_iter()

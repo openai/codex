@@ -41,6 +41,7 @@ fn collect(
     mode: ContextBudgeting,
 ) -> CollectedTranscript {
     let action = PlannedAction {
+        arguments_truncated: false,
         tool_descriptions: None,
         kind: PlannedActionKind::Command {
             json: r#"{"tool":"read_file","path":"README.md"}"#.to_owned(),

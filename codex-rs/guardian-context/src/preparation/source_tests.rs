@@ -236,6 +236,7 @@ fn build_guardian_prompt_truncates_oversized_approval_reason() -> Result<(), Sec
 
     let removed = approval_reason.len() - expected_reason.len();
     let action = crate::PlannedAction {
+        arguments_truncated: false,
         kind: crate::PlannedActionKind::Command {
             json: serde_json::json!({
                 "tool": "exec_command",

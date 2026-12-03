@@ -146,7 +146,7 @@ impl ToolLifecycleContributor for RemoveAuthMetadata {
     }
 }
 
-async fn analytics_client(server: &MockServer) -> AnalyticsEventsClient {
+pub(super) async fn analytics_client(server: &MockServer) -> AnalyticsEventsClient {
     Mock::given(method("POST"))
         .and(path("/codex/analytics-events/events"))
         .respond_with(ResponseTemplate::new(/*status*/ 200))
@@ -162,7 +162,7 @@ async fn analytics_client(server: &MockServer) -> AnalyticsEventsClient {
     )
 }
 
-fn track_thread_start(client: &AnalyticsEventsClient, test: &TestCodex) -> Result<()> {
+pub(super) fn track_thread_start(client: &AnalyticsEventsClient, test: &TestCodex) -> Result<()> {
     let session = &test.session_configured;
     client.track_initialize(
         /*connection_id*/ 1,

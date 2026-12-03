@@ -20,6 +20,9 @@ use codex_core::turn_milestones::TurnMilestoneWatches;
 use codex_exec_server::LOCAL_FS;
 use codex_extension_api::ExtensionDataInit;
 use codex_features::Feature;
+use codex_guardian_context::ElasticBudgetConfig;
+use codex_guardian_context::ElasticSection;
+use codex_guardian_context::ElasticSectionLimits;
 use codex_history::RolloutItem;
 use codex_models_manager::bundled_models_response;
 use codex_protocol::approvals::ElicitationRequest;
@@ -70,6 +73,7 @@ use core_test_support::responses::ev_function_call;
 use core_test_support::responses::ev_function_call_with_namespace;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::mount_sse_sequence;
+use core_test_support::responses::received_analytics_events;
 use core_test_support::responses::sse;
 use core_test_support::responses::sse_completed;
 use core_test_support::responses::start_mock_server;
@@ -87,6 +91,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::time::Duration;
 use test_case::test_case;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
@@ -96,6 +101,9 @@ use wiremock::ResponseTemplate;
 use wiremock::matchers::body_partial_json;
 use wiremock::matchers::method;
 use wiremock::matchers::path_regex;
+
+use super::mcp_auth_elicitation::analytics_client;
+use super::mcp_auth_elicitation::track_thread_start;
 
 #[test_case(ResponseProcessMode::Streaming; "streaming")]
 #[test_case(ResponseProcessMode::AfterCompleteResponse; "after_response_completion")]
@@ -1121,13 +1129,20 @@ async fn approved_mcp_tool_call_metadata_records_prior_user_input_request(
     Ok(())
 }
 
+const MCP_PLANNED_ACTION_ENTRY_TOKENS: usize = 400;
+const MCP_FITTING_ACTION_ENTRY_TOKENS: usize = 4_000;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[test_case(false, false; "unmanaged model")]
-#[test_case(true, false; "protected model")]
-#[test_case(false, true; "work mode link reviewer")]
+#[test_case(false, false, None; "unmanaged model")]
+#[test_case(true, false, None; "protected model")]
+#[test_case(false, true, None; "work mode link reviewer")]
+#[test_case(false, false, Some(MCP_PLANNED_ACTION_ENTRY_TOKENS); "oversized planned action")]
+#[test_case(false, false, Some(MCP_FITTING_ACTION_ENTRY_TOKENS); "complete action under the entry cap")]
+#[test_case(false, false, Some(1); "entry cap cannot fit action metadata")]
 async fn apps_prompt_with_auto_review_routes_actual_mcp_approval_to_guardian(
     protected_model: bool,
     work_link_reviewer: bool,
+    planned_action_entry_tokens: Option<usize>,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -1164,24 +1179,41 @@ async fn apps_prompt_with_auto_review_routes_actual_mcp_approval_to_guardian(
         .with_priority(/*priority*/ 1)
         .mount(&server)
         .await;
+    let analytics = analytics_client(&server).await;
     let call_id = "calendar-default-auto-review";
-    let calendar_args = serde_json::to_string(&json!({
-        "title": "Lunch",
+    const ESCAPED_TITLE_REPEATS: usize = 180;
+    let action_cannot_fit = planned_action_entry_tokens == Some(1);
+    let expect_preview = planned_action_entry_tokens == Some(MCP_PLANNED_ACTION_ENTRY_TOKENS);
+    let repeats = if expect_preview || action_cannot_fit {
+        ESCAPED_TITLE_REPEATS
+    } else {
+        0
+    };
+    let args = json!({
+        "title": format!("Lunch{}", r#"x\"end"#.repeat(repeats)),
         "starts_at": "2026-03-10T12:00:00Z"
-    }))?;
-    let responses = mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_response_created("resp-parent-tool"),
-                ev_function_call_with_namespace(
-                    call_id,
-                    SEARCH_CALENDAR_NAMESPACE,
-                    SEARCH_CALENDAR_CREATE_TOOL,
-                    &calendar_args,
-                ),
-                ev_completed("resp-parent-tool"),
-            ]),
+    });
+    let calendar_args = args.to_string();
+    let mut events = vec![
+        sse(vec![
+            ev_response_created("resp-parent-tool"),
+            ev_function_call_with_namespace(
+                call_id,
+                SEARCH_CALENDAR_NAMESPACE,
+                SEARCH_CALENDAR_CREATE_TOOL,
+                &calendar_args,
+            ),
+            ev_completed("resp-parent-tool"),
+        ]),
+        sse(vec![
+            ev_response_created("resp-parent-done"),
+            ev_assistant_message("msg-parent-done", "done"),
+            ev_completed("resp-parent-done"),
+        ]),
+    ];
+    if !action_cannot_fit {
+        events.insert(
+            /*index*/ 1,
             sse(vec![
                 ev_response_created("resp-guardian-review"),
                 ev_assistant_message(
@@ -1196,16 +1228,12 @@ async fn apps_prompt_with_auto_review_routes_actual_mcp_approval_to_guardian(
                 ),
                 ev_completed("resp-guardian-review"),
             ]),
-            sse(vec![
-                ev_response_created("resp-parent-done"),
-                ev_assistant_message("msg-parent-done", "done"),
-                ev_completed("resp-parent-done"),
-            ]),
-        ],
-    )
-    .await;
+        );
+    }
+    let responses = mount_sse_sequence(&server, events).await;
 
     let mut builder = search_capable_apps_builder(apps_server.chatgpt_base_url.clone())
+        .with_analytics_events_client(analytics.clone())
         .with_config(move |config| {
             let (reviewer, app_reviewer) = if protected_model {
                 (ApprovalsReviewer::AutoReview, ApprovalsReviewer::User)
@@ -1217,6 +1245,16 @@ async fn apps_prompt_with_auto_review_routes_actual_mcp_approval_to_guardian(
                 .features
                 .enable(Feature::ToolCallMcpElicitation)
                 .expect("test config should allow feature update");
+            if let Some(entry_tokens) = planned_action_entry_tokens {
+                let mut budget = ElasticBudgetConfig::default();
+                let section = ElasticSection::PlannedAction;
+                let minimum = codex_guardian_context::DEFAULT_MAX_INPUT_TOKENS
+                    - usize::try_from(budget.total_minimum_tokens()).unwrap()
+                    + budget.section_limits(section).min_total_section_tokens();
+                let limits = ElasticSectionLimits::new(minimum, entry_tokens).unwrap();
+                budget.sections.insert(section, limits);
+                config.guardian_sync_elastic_budget = Some(budget);
+            }
             if work_link_reviewer {
                 config.apps_mcp_product_sku = Some("tpp".to_string());
                 let user_config = toml::from_str(&format!(
@@ -1250,6 +1288,7 @@ approvals_reviewer = "auto_review"
         );
     }
     let test = builder.build_with_auto_env(&server).await?;
+    track_thread_start(&analytics, &test)?;
 
     submit_user_turn(
         &test,
@@ -1273,8 +1312,33 @@ approvals_reviewer = "auto_review"
     .await;
     assert!(
         matches!(route_event, EventMsg::TurnComplete(_)),
-        "expected the app's auto_review setting to route the approval to Guardian"
+        "expected Guardian to resolve the MCP approval without a user prompt"
     );
+    const ANALYTICS_FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
+    tokio::time::timeout(ANALYTICS_FLUSH_TIMEOUT, analytics.flush()).await?;
+    let reviews = received_analytics_events(&server, "codex_guardian_review").await;
+    assert_eq!(
+        reviews
+            .iter()
+            .map(|event| event["event_params"]["reviewed_action_truncated"].as_bool())
+            .collect::<Vec<_>>(),
+        vec![Some(expect_preview)]
+    );
+
+    if action_cannot_fit {
+        let output = responses
+            .requests()
+            .last()
+            .expect("expected the follow-up model request")
+            .function_call_output(call_id)
+            .to_string();
+        assert!(
+            output.contains("Automatic approval review failed: evidence exceeds limits for section planned_action"),
+            "expected Guardian to deny the MCP call because the planned action cannot fit: {output}"
+        );
+        assert!(recorded_apps_tool_calls(&server).await.is_empty());
+        return Ok(());
+    }
 
     let guardian_request = responses
         .requests()
@@ -1283,19 +1347,36 @@ approvals_reviewer = "auto_review"
         .expect("expected a Guardian request for the app MCP approval");
     assert!(guardian_request.body_contains_text("calendar_create_event"));
     assert!(guardian_request.body_contains_text("Lunch"));
-    let prompt = guardian_request.message_input_texts("user").join("\n");
-    let action = prompt
+    let prompt = guardian_request.message_input_texts("user").concat();
+    let action_json = prompt
         .rsplit_once("Planned action JSON:\n")
         .unwrap()
         .1
-        .split_once("\n>>> APPROVAL REQUEST END")
+        .split_once(">>> APPROVAL REQUEST END")
         .unwrap()
         .0;
-    let action: Value = serde_json::from_str(action)?;
-    assert_eq!(
-        action["arguments"],
-        serde_json::from_str::<Value>(&calendar_args)?
-    );
+    let action: Value = serde_json::from_str(action_json)?;
+    if expect_preview {
+        let escaped_bytes = codex_utils_string::serialized_json_bytes(action_json)? - "\"\"".len();
+        assert!(
+            escaped_bytes
+                <= codex_guardian_context::elastic_sender_text_entry_bytes(
+                    MCP_PLANNED_ACTION_ENTRY_TOKENS
+                )
+        );
+        let preview = action["arguments_preview"]
+            .as_str()
+            .expect("arguments preview");
+        assert!(preview.starts_with(r#"{"starts_at":"#) && preview.ends_with(r#"end"}"#));
+        assert!(preview.contains("<truncated "));
+    } else {
+        assert_eq!(action["arguments"], args);
+    }
+    if planned_action_entry_tokens.is_some() {
+        let call = recorded_apps_tool_call_by_call_id(&server, call_id).await;
+        assert_eq!(call.pointer("/params/arguments"), Some(&args));
+        return Ok(());
+    }
     let descriptions = prompt
         .rsplit_once("<guardian_tool_descriptions>")
         .unwrap()

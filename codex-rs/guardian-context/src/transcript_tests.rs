@@ -87,6 +87,7 @@ fn budget_drops_the_enclosing_call_and_its_label_together() {
                 ],
             },
             ContextSection::PlannedAction(crate::PlannedAction {
+                arguments_truncated: false,
                 kind: crate::PlannedActionKind::Nested {
                     json: action.into(),
                     enclosing_invocation_id: "verified".into(),

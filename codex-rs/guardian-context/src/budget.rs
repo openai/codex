@@ -169,7 +169,7 @@ impl ElasticSection {
 }
 
 /// Per-group elastic limits, validated when decoded; not an activation switch.
-/// Entry caps apply to required and optional supporting text; exact actions stay whole.
+/// Entry caps apply to supporting text and synchronous MCP planned-action JSON.
 /// Omitted groups use the synchronous entry caps,
 /// reserving one capped entry as their minimum. Selected exec results and audio use their
 /// dedicated groups only when configured.
