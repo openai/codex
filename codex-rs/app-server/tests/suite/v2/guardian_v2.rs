@@ -671,6 +671,10 @@ async fn luna_websocket(
                 continue;
             };
             let request: Value = serde_json::from_str(&text).expect("valid Luna request");
+            // This loop finishes sending the previous response before reading its late interrupt.
+            if request["type"] == "response.interrupt" {
+                continue;
+            }
             for event in luna_response(&state, request).await {
                 if socket
                     .send(Message::Text(event.to_string().into()))
