@@ -856,13 +856,18 @@ describe("Codex", () => {
       })(),
     });
     const { client, cleanup } = createMockClient(url);
+    const { restore, waitForExit } = codexExecSpy();
 
     try {
       const thread = client.startThread();
       await expect(thread.run("fail")).rejects.toThrow("stream disconnected before completion:");
     } finally {
+      restore();
       cleanup();
       await close();
+      // run() stops reading at turn.failed. Let the CLI release its writer lock
+      // before afterEach removes the temporary CODEX_HOME.
+      await waitForExit();
     }
   }, 10000); // TODO(pakrym): remove timeout
 });
