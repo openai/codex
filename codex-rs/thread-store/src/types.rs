@@ -659,6 +659,20 @@ pub struct StoredThreadItem {
     pub item_json: Vec<u8>,
 }
 
+pub struct TurnItem {
+    /// Original display order, stable across replacements.
+    pub ordinal: i64,
+    pub json: String,
+    pub in_summary: bool,
+}
+
+pub struct TurnItemBatch {
+    pub items: Vec<TurnItem>,
+    pub final_agent_ordinal: Option<i64>,
+    /// Resume after this position, or stop at the requested revision.
+    pub position: i64,
+}
+
 /// A page of persisted items within a thread, optionally filtered to a turn.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ItemPage {

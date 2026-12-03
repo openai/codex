@@ -132,7 +132,7 @@ where
 /// Retries only received SQLite BUSY errors. Each operation must drop or roll back
 /// its transaction before returning an error so even BUSY_SNAPSHOT starts fresh.
 /// SQLite already waits up to five seconds per lock; allow two more attempts.
-pub(crate) async fn retry_on_busy<T, F, Fut>(operation: F) -> anyhow::Result<T>
+pub async fn retry_on_busy<T, F, Fut>(operation: F) -> anyhow::Result<T>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = anyhow::Result<T>>,
