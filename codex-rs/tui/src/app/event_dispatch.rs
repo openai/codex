@@ -350,6 +350,8 @@ impl App {
                 self.continue_misalignment(app_server, review).await;
             }
             AppEvent::CloseMisalignmentReview => self.chat_widget.show_misalignment_policy_precaution(),
+            // A newer refresh can finish before the one background startup request.
+            AppEvent::SkillsListLoaded { .. } if self.skill_load_warnings.startup_complete => {}
             AppEvent::SkillsListLoaded { ref cwd, .. }
                 if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud
                     || self.chat_widget.session_cwd() != cwd =>

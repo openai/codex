@@ -2225,6 +2225,7 @@ impl App {
                 self.chat_widget.add_warning_message(warning);
             }
         } else {
+            self.skill_load_warnings.startup_complete = true;
             self.app_event_tx.send(AppEvent::InsertHistoryCell(Box::new(
                 // The per-file diagnostics already identify every affected skill.
                 history_cell::StartupWarningsCell::new(

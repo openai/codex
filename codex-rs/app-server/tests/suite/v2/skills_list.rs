@@ -628,28 +628,15 @@ async fn skills_list_loads_remote_installed_plugin_skills_from_cache() -> Result
     let _: PluginListResponse =
         timeout(DEFAULT_TIMEOUT, mcp.read_response(plugin_list_request_id)).await??;
 
-    let SkillsListResponse { data } = timeout(DEFAULT_TIMEOUT, async {
-        loop {
-            let skills_list_request_id = mcp
-                .send_skills_list_request(SkillsListParams {
-                    cwds: vec![cwd.path().to_path_buf()],
-                    force_reload: false,
-                })
-                .await?;
-            let response: SkillsListResponse =
-                timeout(DEFAULT_TIMEOUT, mcp.read_response(skills_list_request_id)).await??;
-            if response.data.iter().any(|entry| {
-                entry
-                    .skills
-                    .iter()
-                    .any(|skill| skill.name == "linear:triage-issues")
-            }) {
-                break Ok::<SkillsListResponse, anyhow::Error>(response);
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await??;
+    expect_skills_changed_notification(&mut mcp, DEFAULT_TIMEOUT).await?;
+    let skills_list_request_id = mcp
+        .send_skills_list_request(SkillsListParams {
+            cwds: vec![cwd.path().to_path_buf()],
+            force_reload: false,
+        })
+        .await?;
+    let SkillsListResponse { data } =
+        timeout(DEFAULT_TIMEOUT, mcp.read_response(skills_list_request_id)).await??;
 
     assert_eq!(data.len(), 1);
     assert_eq!(data[0].errors, Vec::new());

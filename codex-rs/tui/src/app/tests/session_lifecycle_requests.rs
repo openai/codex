@@ -95,6 +95,43 @@ async fn diff_result_matches_the_server_session_thread_and_cwd() -> Result<()> {
 }
 
 #[tokio::test]
+async fn late_startup_skills_do_not_overwrite_a_notification_refresh() -> Result<()> {
+    let (mut app, _events, mut ops) = make_test_app_with_channels().await;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let mut server = start_config_write_test_app_server(&app).await?;
+    let cwd = app.config.codex_home.to_path_buf();
+    app.enqueue_primary_thread_session(test_thread_session(ThreadId::new(), cwd), Vec::new())
+        .await?;
+    while ops.try_recv().is_ok() {}
+    let startup = AppEvent::SkillsListLoaded {
+        cwd: app.chat_widget.session_cwd().clone(),
+        result: Ok(SkillsListResponse { data: vec![] }),
+    };
+
+    app.chat_widget.insert_str("$skill-creator");
+    app.chat_widget.handle_server_notification(
+        ServerNotification::SkillsChanged(codex_app_server_protocol::SkillsChangedNotification {}),
+        /*replay_kind*/ None,
+    );
+    app.submit_active_thread_op(&mut server, ops.try_recv()?)
+        .await?;
+    let refreshed = render_bottom_popup(&app.chat_widget, /*width*/ 80);
+    let row = refreshed
+        .lines()
+        .find(|line| line.contains("[Skill]"))
+        .expect("refresh opens the skill picker");
+    insta::assert_snapshot!(row, @"› Skill Creator  [Skill] Create or update a skill");
+
+    app.handle_event(&mut tui, &mut server, startup).await?;
+    assert_eq!(
+        render_bottom_popup(&app.chat_widget, /*width*/ 80),
+        refreshed
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn cloud_skips_skills_refresh_and_ignores_stale_local_result() -> Result<()> {
     use futures::FutureExt;
 

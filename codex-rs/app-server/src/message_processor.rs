@@ -476,6 +476,7 @@ impl MessageProcessor {
             crate::effective_plugin_change::effective_plugins_changed_callback(
                 auth_manager.clone(),
                 Arc::clone(&thread_manager),
+                Arc::clone(&outgoing),
                 config_manager.clone(),
                 config_processor.clone(),
                 request_serialization_queues.clone(),
