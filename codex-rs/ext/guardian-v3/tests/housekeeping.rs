@@ -116,7 +116,7 @@ enum RoutingCase {
 #[test_case::test_case(RoutingCase::InstructionsExceedWindow; "budgets_configured_routing_instructions")]
 #[test_case::test_case(RoutingCase::WriteFailure; "write_failure")]
 #[test_case::test_case(RoutingCase::MissingNewDescription; "new_destination_needs_description")]
-#[test_case::test_case(RoutingCase::UnroutedDescription; "only_routed_channels_can_be_edited")]
+#[test_case::test_case(RoutingCase::UnroutedDescription; "ignores_description_updates_for_unrouted_channels")]
 #[test_case::test_case(RoutingCase::DuplicateDescription; "rejects_duplicate_channel_descriptions_before_writing")]
 #[test_case::test_case(RoutingCase::DuplicateDestination; "writes_once_per_distinct_destination_and_continues_routing")]
 #[test_case::test_case(RoutingCase::EmptyRoute; "rejects_an_original_without_a_destination")]
@@ -267,9 +267,6 @@ async fn routes_captured_originals_and_updates_descriptions(
         RoutingCase::MissingNewDescription => {
             r#"{"routes":[["release","_audit"]],"descriptions":[{"channel":"release","description":"Release policy"}]}"#
         }
-        RoutingCase::UnroutedDescription => {
-            r#"{"routes":[["_audit"]],"descriptions":[{"channel":"_audit","description":""},{"channel":"release","description":"Unrelated edit"}]}"#
-        }
         RoutingCase::DuplicateDescription => {
             r#"{"routes":[["release"]],"descriptions":[{"channel":"release","description":"first"},{"channel":"release","description":"second"}]}"#
         }
@@ -285,6 +282,7 @@ async fn routes_captured_originals_and_updates_descriptions(
         | RoutingCase::WindowPressure
         | RoutingCase::InstructionsExceedWindow
         | RoutingCase::WriteFailure
+        | RoutingCase::UnroutedDescription
         | RoutingCase::UpsertDeadline => {
             r#"{"routes":[["release","_audit"]],"descriptions":[{"channel":"release","description":"Staging approved. Do not publish the release."},{"channel":"_audit","description":""}]}"#
         }
@@ -398,6 +396,7 @@ async fn routes_captured_originals_and_updates_descriptions(
             | RoutingCase::DefaultBatchLimit
             | RoutingCase::MessageBatchLimit
             | RoutingCase::WindowPressure
+            | RoutingCase::UnroutedDescription
             | RoutingCase::DuplicateDestination
     ) {
         let error = routed.expect_err("routing should fail");
@@ -408,7 +407,6 @@ async fn routes_captured_originals_and_updates_descriptions(
         } else if matches!(
             case,
             RoutingCase::MissingNewDescription
-                | RoutingCase::UnroutedDescription
                 | RoutingCase::DuplicateDescription
                 | RoutingCase::EmptyRoute
                 | RoutingCase::RetryExhausted
@@ -531,11 +529,21 @@ async fn routes_captured_originals_and_updates_descriptions(
             serde_json::to_value(&snapshot.records()[0])?
         );
     }
-    let catalog = json!({"release":summary,"_audit":""});
     let (first, last) = next.records().split_at(first_batch_size);
-    // Omission preserves the description. A redundant echo is harmless too.
+    let mixed_updates = matches!(case, RoutingCase::UnroutedDescription);
+    let revised_summary = "Only staging is approved. Publishing is blocked.";
+    let descriptions = if mixed_updates {
+        json!([
+            {"channel": "_audit", "description": "Unrelated edit"},
+            {"channel": "unused", "description": "Unrelated channel"},
+            {"channel": "release", "description": revised_summary}
+        ])
+    } else {
+        json!([])
+    };
     let first_reply =
-        json!({"routes": vec![["release"]; first_batch_size], "descriptions": []}).to_string();
+        json!({"routes": vec![["release"]; first_batch_size], "descriptions": descriptions})
+            .to_string();
     let last_reply = r#"{"routes":[["release"]],"descriptions":[{"channel":"release","description":"Staging approved. Do not publish the release."}]}"#;
     let mut previous_input = request.input();
     let mut previous_reply = reply;
@@ -554,10 +562,10 @@ async fn routes_captured_originals_and_updates_descriptions(
         let calls_before = host.agent_path_calls.load(Ordering::SeqCst);
         let routed = housekeeper.route_next(&next, &cancellation).await;
         assert_eq!(routed?, sources.len());
-        // One catalog read per batch and one evidence append per original.
+        // Mixed updates revise the release description in the first batch and restore it in the last.
         assert_eq!(
             host.agent_path_calls.load(Ordering::SeqCst) - calls_before,
-            1 + sources.len()
+            1 + sources.len() + usize::from(mixed_updates)
         );
         assert_eq!(housekeeper.cursor().pending(&next)?.len(), remaining);
         let request = response.single_request();
@@ -585,9 +593,14 @@ async fn routes_captured_originals_and_updates_descriptions(
         let input = input.last().expect("latest operation input")["output"]
             .as_str()
             .expect("operation input");
+        let release = if mixed_updates && remaining == 0 {
+            revised_summary
+        } else {
+            summary
+        };
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(input)?,
-            json!({"catalog":catalog,"sources":sources})
+            json!({"catalog":{"release":release,"_audit":""},"sources":sources})
         );
     }
     let catalog = board

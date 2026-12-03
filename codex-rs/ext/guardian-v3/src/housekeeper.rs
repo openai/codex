@@ -223,23 +223,24 @@ impl Housekeeper {
             .await
             .map_err(|reason| anyhow::anyhow!("housekeeper sampling: {reason:?}"))??;
             let sources = &pending[..source_count];
-            let update_count = output.descriptions.len();
-            let descriptions: BTreeMap<_, _> = output
-                .descriptions
-                .into_iter()
-                .map(|update| (update.channel, update.description))
-                .collect();
-            let valid = descriptions.len() == update_count
-                && output.routes.len() == sources.len()
-                && output.routes.iter().all(|route| {
-                    !route.is_empty()
-                        && route.iter().all(|name| {
-                            catalog.contains_key(name) || descriptions.contains_key(name)
-                        })
-                })
-                && descriptions
-                    .keys()
-                    .all(|name| output.routes.iter().any(|route| route.contains(name)));
+            let destinations: BTreeSet<_> = output.routes.iter().flatten().collect();
+            let mut descriptions = BTreeMap::new();
+            for update in output.descriptions {
+                if destinations.contains(&update.channel) {
+                    let previous = descriptions.insert(update.channel, update.description);
+                    ensure!(
+                        previous.is_none(),
+                        "housekeeper returned duplicate channel descriptions"
+                    );
+                } else {
+                    self.sampler.record_output_violation("unrouted_description");
+                }
+            }
+            let valid = output.routes.len() == sources.len()
+                && output.routes.iter().all(|route| !route.is_empty())
+                && destinations
+                    .into_iter()
+                    .all(|name| catalog.contains_key(name) || descriptions.contains_key(name));
             ensure!(
                 valid,
                 "housekeeper returned invalid source routes or descriptions"
