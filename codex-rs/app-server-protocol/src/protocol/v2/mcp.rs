@@ -522,6 +522,7 @@ where
     if let Some(object) = value.as_object_mut() {
         for key in ["minimum", "maximum", "default"] {
             if let Some(value) = object.get_mut(key)
+                && value.is_f64()
                 && let Some(number) = value.as_f64()
                 && number.fract() == 0.0
                 && number >= i64::MIN as f64
@@ -593,13 +594,13 @@ pub struct McpElicitationNumberSchema {
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub minimum: Option<f64>,
+    pub minimum: Option<serde_json::Number>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub maximum: Option<f64>,
+    pub maximum: Option<serde_json::Number>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub default: Option<f64>,
+    pub default: Option<serde_json::Number>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]

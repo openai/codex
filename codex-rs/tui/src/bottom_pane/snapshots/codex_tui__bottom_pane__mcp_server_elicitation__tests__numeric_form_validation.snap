@@ -10,7 +10,7 @@ expression: snapshot
 
   amount
 
-  › 4
+  › 9007199254740994
 
-  Enter a value of at most 3. | enter to submit answer | ⌃p / ⌃n change field
-  f6 to decline | esc to cancel
+  Enter a value of at most 9007199254740993. | enter to submit answer
+  ⌃p / ⌃n change field | f6 to decline | esc to cancel

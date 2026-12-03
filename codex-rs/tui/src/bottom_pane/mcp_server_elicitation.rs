@@ -36,6 +36,7 @@ use ratatui::style::Stylize;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
+use serde_json::Number;
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
 
@@ -600,46 +601,65 @@ fn parse_field(
     }
 }
 
-fn format_schema_number(value: f64) -> String {
-    // Shortest float formatting can change the digits of an exact integer.
-    if value.fract() == 0.0 {
-        format!("{value:.0}")
-    } else {
-        value.to_string()
+fn format_schema_number(number: &Number) -> String {
+    if number.is_f64()
+        && let Some(value) = number.as_f64()
+    {
+        // Shortest float formatting can change the digits of an exact integer.
+        if value.fract() == 0.0 {
+            return format!("{value:.0}");
+        }
+        return value.to_string();
     }
+    number.to_string()
+}
+
+// Round only the floating-point operand when comparing it with an exact integer.
+fn less_than(left: &Number, right: &Number) -> Result<bool, String> {
+    let float = |n: &Number| n.as_f64().ok_or("Enter a finite number.");
+    Ok(match (left.as_i128(), right.as_i128()) {
+        (Some(a), Some(b)) => a < b,
+        // Float-to-integer casts saturate. The upper limit, 2^127, is exclusive.
+        (Some(a), None) => {
+            let b = float(right)?;
+            b >= -(i128::MIN as f64) || a < b.ceil() as i128
+        }
+        (None, Some(b)) => {
+            let a = float(left)?;
+            a < i128::MIN as f64 || (a.floor() as i128) < b
+        }
+        (None, None) => float(left)? < float(right)?,
+    })
 }
 
 fn numeric_answer(schema: &McpElicitationNumberSchema, text: &str) -> Result<Value, String> {
     let number = match schema.type_ {
         McpElicitationNumberType::Integer => text
             .parse::<i64>()
-            .map(serde_json::Number::from)
-            .or_else(|_| text.parse::<u64>().map(serde_json::Number::from))
+            .map(Number::from)
+            .or_else(|_| text.parse::<u64>().map(Number::from))
             .map_err(|_| "Enter a whole number.")?,
-        McpElicitationNumberType::Number => text
-            .parse::<serde_json::Number>()
-            .map_err(|_| "Enter a number.")?,
+        McpElicitationNumberType::Number => {
+            text.parse::<Number>().map_err(|_| "Enter a number.")?
+        }
     };
-    let value = number.as_f64().ok_or("Enter a finite number.")?;
-    // Compare integral values without rounding large integers to the nearest float.
-    let integer = number.as_i128();
-    if let Some(min) = schema.minimum
-        && integer.map_or(value < min, |n| n < min.ceil() as i128)
+    if let Some(min) = &schema.minimum
+        && less_than(&number, min)?
     {
         let min = format_schema_number(min);
         return Err(format!("Enter a value of at least {min}."));
     }
-    if let Some(max) = schema.maximum
-        && integer.map_or(value > max, |n| n > max.floor() as i128)
+    if let Some(max) = &schema.maximum
+        && less_than(max, &number)?
     {
         let max = format_schema_number(max);
         return Err(format!("Enter a value of at most {max}."));
     }
     // Send the same value we checked, even with arbitrary-precision JSON enabled.
-    Ok(if integer.is_some() {
+    Ok(if number.as_i128().is_some() {
         Value::Number(number)
     } else {
-        Value::from(value)
+        Value::from(number.as_f64().ok_or("Enter a finite number.")?)
     })
 }
 
@@ -792,7 +812,11 @@ impl McpServerElicitationOverlay {
                     }
                     McpServerElicitationFieldInput::Number(schema) => (
                         ComposerDraft {
-                            text: schema.default.map(format_schema_number).unwrap_or_default(),
+                            text: schema
+                                .default
+                                .as_ref()
+                                .map(format_schema_number)
+                                .unwrap_or_default(),
                             ..ComposerDraft::default()
                         },
                         schema.default.is_some(),
@@ -2210,9 +2234,23 @@ mod tests {
     }
 
     #[test]
+    fn rejects_numbers_outside_integer_bounds() {
+        let schema = serde_json::from_str(&format!(
+            r#"{{"type":"number","minimum":{},"maximum":{}}}"#,
+            i128::MIN,
+            i128::MAX
+        ))
+        .unwrap();
+        for answer in ["-1e40", "1e40"] {
+            assert!(numeric_answer(&schema, answer).is_err());
+        }
+    }
+
+    #[test]
     fn submit_sends_accept_with_typed_content() {
         let (tx, mut rx) = test_sender();
         let thread_id = ThreadId::default();
+        let amount = 9_007_199_254_740_993_i64;
         let request = from_form_request(
             thread_id,
             form_request(
@@ -2220,9 +2258,9 @@ mod tests {
                 serde_json::json!({
                     "type": "object",
                     "properties": {
-                        "amount": {"type": "integer", "minimum": 1, "maximum": 3},
+                        "amount": {"type": "integer", "minimum": amount, "maximum": amount},
                         "price": {"type": "number", "maximum": 0.5, "default": 1},
-                        "reference": {"type": "integer", "default": 1_000_000_000_000_000_128_i64},
+                        "reference": {"type": "integer", "default": 1_000_000_000_000_000_129_i64},
                         "tip": {"type": "number", "default": 1},
                         "confirmed": {
                             "type": "boolean",
@@ -2246,7 +2284,7 @@ mod tests {
             kind: KeyEventKind::Repeat,
             ..enter
         };
-        for invalid in ["0", "1.5", "4"] {
+        for invalid in ["9007199254740992", "1.5", "9007199254740994"] {
             overlay.clear_current_draft();
             overlay.handle_paste(invalid.to_string());
             overlay.handle_key_event(enter);
@@ -2262,7 +2300,7 @@ mod tests {
             .join("\n");
         insta::assert_snapshot!("numeric_form_validation", snapshot);
         overlay.handle_key_event(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
-        overlay.handle_key_event(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
+        overlay.handle_key_event(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE));
         overlay.handle_key_event(enter);
         overlay.handle_key_event(repeat);
         overlay.handle_key_event(enter); // Confirm
@@ -2301,9 +2339,9 @@ mod tests {
                 request_id: request_id("request-1"),
                 decision: McpServerElicitationAction::Accept,
                 content: Some(serde_json::json!({
-                    "amount": 2,
+                    "amount": amount,
                     "price": 0.5,
-                    "reference": 1_000_000_000_000_000_128_i64,
+                    "reference": 1_000_000_000_000_000_129_i64,
                     "confirmed": true,
                 })),
                 meta: None,

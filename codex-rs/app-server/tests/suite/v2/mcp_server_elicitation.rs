@@ -1390,12 +1390,15 @@ fn openai_elicitation_form_schema() -> Value {
     })
 }
 
+const REFERENCE: i64 = 9_007_199_254_740_993;
+
 fn sep1034_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
             "name": {"type": "string", "default": "John Doe"},
             "age": {"type": "integer", "default": 30},
+            "reference": {"type": "integer", "minimum": REFERENCE, "maximum": REFERENCE, "default": REFERENCE},
             "score": {"type": "number", "default": 95.5},
             "status": {
                 "type": "string",
@@ -1412,6 +1415,7 @@ fn sep1034_defaults() -> Value {
     json!({
         "name": "John Doe",
         "age": 30,
+        "reference": REFERENCE,
         "score": 95.5,
         "status": "active",
         "verified": true,
