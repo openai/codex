@@ -34,6 +34,16 @@ use uuid::Uuid;
 // envelope, then allow three source bytes per four base64 characters.
 const MAX_SOCKET_PREVIEW_BYTES: u64 = ((128 << 20) - 1024) / 4 * 3;
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PreviewUnavailable {
+    #[error("Not a UTF-8 text file")]
+    InvalidUtf8,
+    #[error("Not a text file")]
+    Binary,
+    #[error("File previews on Windows hosts are unavailable")]
+    Windows,
+}
+
 impl AppServerFileSystem {
     pub(crate) async fn resolve_thread_file(
         &self,
@@ -90,7 +100,7 @@ impl AppServerFileSystem {
     ) -> Result<Vec<u8>> {
         color_eyre::eyre::ensure!(
             resolved_path.infer_path_convention() == Some(PathConvention::Posix),
-            "File previews on Windows hosts are unavailable"
+            PreviewUnavailable::Windows
         );
         let workspace = self.preview_workspace(source).await?;
         color_eyre::eyre::ensure!(
@@ -148,12 +158,12 @@ impl AppServerSession {
     }
 
     pub(crate) fn preview_text(bytes: Vec<u8>) -> Result<String> {
-        let text = String::from_utf8(bytes).wrap_err("Not a UTF-8 text file")?;
+        let text = String::from_utf8(bytes).map_err(|_| PreviewUnavailable::InvalidUtf8)?;
         color_eyre::eyre::ensure!(
             !text
                 .chars()
                 .any(|ch| ch.is_control() && !matches!(ch, '\t' | '\n' | '\r')),
-            "Not a text file"
+            PreviewUnavailable::Binary
         );
         Ok(text)
     }

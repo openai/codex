@@ -1,4 +1,5 @@
 //! Show the attempted path even when its tab label is truncated.
+use crate::app_server_session::fs::PreviewUnavailable;
 use crate::style;
 use crate::style::StatusTone;
 use codex_app_server_client::TypedRequestError;
@@ -8,12 +9,25 @@ use ratatui::style::Styled;
 
 use ratatui::style::Stylize;
 use ratatui::text::Line;
+use ratatui::text::Span;
 
-pub(super) fn lines(path: &PathUri, error: &Report, width: u16) -> Vec<Line<'static>> {
+fn describe_error(error: &Report) -> (Span<'static>, String) {
+    if let Some(unavailable) = error.downcast_ref::<PreviewUnavailable>() {
+        let heading = match unavailable {
+            PreviewUnavailable::InvalidUtf8 | PreviewUnavailable::Binary => {
+                "No preview available for this file"
+            }
+            PreviewUnavailable::Windows => "Preview unavailable on Windows",
+        };
+        return (
+            heading.set_style(style::secondary_text_style()),
+            String::new(),
+        );
+    }
     // The server sends the OS message, but uses the same RPC code for unrelated failures.
     // Only classify errors for the previewed path.
     let failure = style::status_style(StatusTone::Failure);
-    let (heading, hint) = match error.downcast_ref::<TypedRequestError>() {
+    match error.downcast_ref::<TypedRequestError>() {
         Some(TypedRequestError::Server { method, source })
             if matches!(method.as_str(), "fs/readFile" | "fs/getMetadata") =>
         {
@@ -34,6 +48,10 @@ pub(super) fn lines(path: &PathUri, error: &Report, width: u16) -> Vec<Line<'sta
                     "Permission denied".set_style(failure),
                     "Check your read access, then reopen the link.".to_owned(),
                 ),
+                reason if reason.starts_with("file is too large to read:") => (
+                    "File too large to preview".set_style(failure),
+                    message.to_owned(),
+                ),
                 _ => ("Could not open file".set_style(failure), message.to_owned()),
             }
         }
@@ -41,10 +59,14 @@ pub(super) fn lines(path: &PathUri, error: &Report, width: u16) -> Vec<Line<'sta
             "Could not open file".set_style(failure),
             format!("{error:#}"),
         ),
-    };
+    }
+}
 
+pub(super) fn lines(path: &PathUri, error: &Report, width: u16) -> Vec<Line<'static>> {
+    let (heading, hint) = describe_error(error);
     let width = usize::from(width);
-    let mut lines = vec![Line::from(heading), Line::default()];
+    let mut lines = crate::wrapping::word_wrap_lines([Line::from(heading)], width);
+    lines.push(Line::default());
     let full_path = path.inferred_native_path_string();
     let basename = path.basename();
     // Split the displayed path, so the directory keeps the owning host's separators.
@@ -70,11 +92,13 @@ pub(super) fn lines(path: &PathUri, error: &Report, width: u16) -> Vec<Line<'sta
             lines.push(Line::from(part.into_owned()).set_style(style::secondary_text_style()));
         }
     }
-    lines.push(Line::default());
-    lines.extend(
-        textwrap::wrap(&hint, width)
-            .into_iter()
-            .map(|line| Line::from(line.into_owned())),
-    );
+    if !hint.is_empty() {
+        lines.push(Line::default());
+        lines.extend(
+            textwrap::wrap(&hint, width)
+                .into_iter()
+                .map(|line| Line::from(line.into_owned())),
+        );
+    }
     lines
 }
