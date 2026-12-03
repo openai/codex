@@ -1,6 +1,6 @@
 ---
 source: ext/guardian-v3/tests/housekeeping.rs
-expression: 'context_snapshot::format_request_history_snapshot("Housekeeper routes captured originals and updates channel summaries.", std::slice::from_ref(request), &ContextSnapshotOptions::default().rewrite_known_segments(),)'
+expression: "context_snapshot::format_request_history_snapshot(\"Housekeeper routes captured originals and updates channel summaries.\",\nstd::slice::from_ref(request),\n&ContextSnapshotOptions::default().rewrite_known_segments(),)"
 ---
 Scenario: Housekeeper routes captured originals and updates channel summaries.
 
@@ -8,4 +8,4 @@ Scenario: Housekeeper routes captured originals and updates channel summaries.
 -- request 1 (turn) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:function_call_output/guardian.guardian_housekeeper_input:{"catalog":{"release":"Staging approved."},"sources":[{"id":{"ordinal":1},"original":{"type":"response_i...a":{"client_authored":false,"user_input_order":1}}}]} [hash=7e8342b3bea16ea2]
+01:function_call_output/guardian.guardian_housekeeper_input:{"source_count":1,"catalog":{"release":"Staging approved."},"sources":[{"id":{"ordinal":1},"original":{"...a":{"client_authored":false,"user_input_order":1}}}]} [hash=9c9e0513a6a34c8e]

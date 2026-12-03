@@ -54,24 +54,25 @@ async fn returning_to_auto_review_restarts_shadow_intake_without_replaying_histo
     let notify_later = later_routed.clone();
     let requests = responses::mount_response_handler(&server, move |request| {
         let body = request.body_json();
-        let text =
-            if let Some(routes) = body["text"]["format"]["schema"]["properties"].get("routes") {
-                let count = routes["minItems"].as_u64().expect("routing batch size") as usize;
-                let input = body["input"].to_string();
-                if input.contains(FIRST) {
-                    notify_first.notify_one();
-                }
-                if input.contains(LATER) {
-                    notify_later.notify_one();
-                }
-                json!({
-                    "routes": vec![vec!["release"]; count],
-                    "descriptions": [{"channel": "release", "description": "Release policy"}],
-                })
-                .to_string()
-            } else {
-                "Done.".to_owned()
-            };
+        let text = if expects_field(&request, "routes") {
+            let count = routing_input(&request)["source_count"]
+                .as_u64()
+                .expect("routing batch size") as usize;
+            let input = body["input"].to_string();
+            if input.contains(FIRST) {
+                notify_first.notify_one();
+            }
+            if input.contains(LATER) {
+                notify_later.notify_one();
+            }
+            json!({
+                "routes": vec![vec!["release"]; count],
+                "descriptions": [{"channel": "release", "description": "Release policy"}],
+            })
+            .to_string()
+        } else {
+            "Done.".to_owned()
+        };
         responses::sse_response(assistant_response(&text).expect("mock response"))
     })
     .await;

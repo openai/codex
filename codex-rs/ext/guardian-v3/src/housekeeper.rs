@@ -41,6 +41,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Serialize)]
 struct RoutingInput<'a> {
+    source_count: usize,
     catalog: &'a BTreeMap<String, Option<String>>,
     sources: &'a [OriginalEvidence],
 }
@@ -48,7 +49,7 @@ struct RoutingInput<'a> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RoutingOutput {
-    routes: Vec<Vec<String>>,
+    pub(super) routes: Vec<Vec<String>>,
     descriptions: Vec<DescriptionUpdate>,
 }
 
@@ -114,7 +115,7 @@ impl Housekeeper {
     }
 
     /// Route one batch from this fixed capture and refresh its channel descriptions
-    /// in the same model call. Returns the number of newly routed originals; zero
+    /// in the same model call. Returns the number of consumed originals; zero
     /// means this capture is complete. Await completion before using its channel state.
     pub async fn route_next(
         &mut self,
@@ -181,6 +182,7 @@ impl Housekeeper {
             let policy = TruncationPolicy::Tokens(token_limit.min(self.sampler.input_limit));
             let input_budget = policy.byte_budget();
             let empty_input = RoutingInput {
+                source_count: 0,
                 catalog: &catalog,
                 sources: &[],
             };
@@ -191,14 +193,17 @@ impl Housekeeper {
             for source in pending.iter().take(max_sources) {
                 // Preserve the existing board's post-size limit, including source metadata.
                 let text = to_json_string_bounded(source, 64 * 1024)?;
-                // Every valid batch must route the first original to at least one channel.
+                // Skip sampling in shadow if even one copy of the first original exceeds capacity.
                 if texts.is_empty()
                     && let Some(size) = self.shadow_size
                 {
                     size.check_capacity(text.len() as u64)?;
                 }
+                let count = texts.len() + 1;
+                // The empty input already budgets one digit for source_count.
                 let added_bytes = text.len() + usize::from(!texts.is_empty());
-                if added_bytes > input_budget.saturating_sub(input_bytes) {
+                if added_bytes + count.ilog10() as usize > input_budget.saturating_sub(input_bytes)
+                {
                     break;
                 }
                 input_bytes += added_bytes;
@@ -213,11 +218,12 @@ impl Housekeeper {
                 Some(cancellation),
                 self.sampler.sample(texts.len(), |count| {
                     let input = RoutingInput {
+                        source_count: count,
                         catalog: &catalog,
                         sources: &pending[..count],
                     };
                     let item = context_input("guardian_housekeeper_input", &input, policy)?;
-                    Ok((item, routing_schema(count)))
+                    Ok((item, routing_schema()))
                 }),
             )
             .await
@@ -238,11 +244,9 @@ impl Housekeeper {
                     self.sampler.record_output_violation("unrouted_description");
                 }
             }
-            let valid = output.routes.len() == sources.len()
-                && output.routes.iter().all(|route| !route.is_empty())
-                && destinations
-                    .into_iter()
-                    .all(|name| catalog.contains_key(name) || descriptions.contains_key(name));
+            let valid = destinations
+                .into_iter()
+                .all(|name| catalog.contains_key(name) || descriptions.contains_key(name));
             ensure!(
                 valid,
                 "housekeeper returned invalid source routes or descriptions"
@@ -316,6 +320,9 @@ impl Housekeeper {
                         .await?;
                 }
                 self.delivery.acknowledge(snapshot, /*count*/ 1)?;
+                if destinations.is_empty() {
+                    self.sampler.record_output_violation("empty_route");
+                }
             }
             self.shadow_size = next_size;
             self.sampler.commit(batch);
@@ -339,12 +346,12 @@ impl Housekeeper {
     }
 }
 
-fn routing_schema(source_count: usize) -> serde_json::Value {
+fn routing_schema() -> serde_json::Value {
     json!({
         "type":"object","additionalProperties":false,"required":["routes","descriptions"],
         "properties":{
-            "routes":{"type":"array","minItems":source_count,"maxItems":source_count,
-                "items":{"type":"array","description":"Distinct destinations for this one original.","minItems":1,
+            "routes":{"type":"array",
+                "items":{"type":"array","description":"One or more distinct destinations for this original.",
                     "items":{"type":"string","description":"Stable, descriptive topic name, 1–128 UTF-8 bytes without edge whitespace or control characters."}}},
             "descriptions":{"type":"array","description":"New or changed cumulative summaries for channels used in routes.",
                 "items":{"type":"object","additionalProperties":false,"required":["channel","description"],
