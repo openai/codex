@@ -1664,6 +1664,15 @@ async fn start_accepts_a_shared_id_but_resume_requires_the_requested_id() -> Res
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resumed_backend_handoff_detaches_through_the_source_connection() -> Result<()> {
+    check_resumed_backend_handoff(/*running*/ false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resumed_backend_handoff_keeps_a_running_source_subscribed() -> Result<()> {
+    check_resumed_backend_handoff(/*running*/ true).await
+}
+
+async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     let (mut source, source_requests, source_proxy) = start_recording_app_server(
         &app.config,
@@ -1680,18 +1689,28 @@ async fn resumed_backend_handoff_detaches_through_the_source_connection() -> Res
     let destination_id = destination.backend_id();
     let resumed = destination.start_thread(&app.config).await?;
     let resumed_id = resumed.session.thread_id;
-    let saved_item = serde_json::from_str(
+    let saved_item = serde_json::from_str::<codex_protocol::models::ResponseItem>(
         r#"{"type":"message","role":"assistant","content":[{"type":"output_text","text":"saved history"}]}"#,
     )?;
     destination
-        .thread_inject_items(resumed.session.thread_id, vec![saved_item])
+        .thread_inject_items(resumed.session.thread_id, vec![saved_item.clone()])
         .await?;
-    let current = ThreadId::new();
+    let current = if running {
+        let id = source.start_thread(&app.config).await?.session.thread_id;
+        source.thread_inject_items(id, vec![saved_item]).await?;
+        id
+    } else {
+        ThreadId::new()
+    };
     app.ensure_thread_channel(ThreadId::new()).backend_id =
         Some(crate::backend_id::BackendId::new());
     app.enqueue_primary_thread_session(
         test_thread_session(current, app.config.cwd.to_path_buf()),
-        Vec::new(),
+        if running {
+            vec![test_turn("running", TurnStatus::InProgress, Vec::new())]
+        } else {
+            Vec::new()
+        },
     )
     .await?;
     let task = destination
@@ -1730,15 +1749,34 @@ async fn resumed_backend_handoff_detaches_through_the_source_connection() -> Res
         .find_map(|row| row.split_once("◌ Opening…"))
         .expect("opening task row");
     insta::assert_snapshot!(opening_task.trim(), @"› ○ Untitled task");
-    let approval = exec_approval_request(resumed_id, "turn", "call", /*approval_id*/ None);
-    let buffered = crate::app::app_server_requests::BufferedServerRequest::new(
-        approval,
-        &destination.request_handle(),
-    );
-    app.threads
-        .overview
-        .dispatched_requests
-        .insert(resumed_id, vec![buffered]);
+    let source_approval =
+        exec_approval_request(current, "running", "command", /*approval_id*/ None);
+    let mut resolved_approval =
+        exec_approval_request(current, "running", "resolved", /*approval_id*/ None);
+    if let ServerRequest::CommandExecutionRequestApproval { request_id, .. } =
+        &mut resolved_approval
+    {
+        *request_id = AppServerRequestId::Integer(2);
+    }
+    if running {
+        for request in [&source_approval, &resolved_approval] {
+            app.handle_app_server_event(
+                &source,
+                codex_app_server_client::AppServerEvent::ServerRequest(Box::new(request.clone())),
+            )
+            .await;
+        }
+    } else {
+        let approval = exec_approval_request(resumed_id, "turn", "call", /*approval_id*/ None);
+        let buffered = crate::app::app_server_requests::BufferedServerRequest::new(
+            approval,
+            &destination.request_handle(),
+        );
+        app.threads
+            .overview
+            .dispatched_requests
+            .insert(resumed_id, vec![buffered]);
+    }
     let mut backends = BackendSessions::from_initial(source, vec![destination]);
     backends
         .settings
@@ -1789,17 +1827,20 @@ async fn resumed_backend_handoff_detaches_through_the_source_connection() -> Res
     while let Ok(event) = app.active_thread_rx_mut().unwrap().try_recv() {
         app.handle_thread_event_now(event);
     }
-    assert!(app.chat_widget.has_active_modal());
-    // The modal input drain refreshes the guard before input routing resumes.
-    app.chat_widget
-        .protect_modal_from_held_activation_key(Instant::now());
-    assert!(
-        app.route_key_chord_event(&mut tui, KeyCode::Enter.into())
-            .is_none()
-    );
-    let held = KeyEvent::new_with_kind(KeyCode::Enter, KeyModifiers::NONE, KeyEventKind::Repeat);
-    assert!(app.route_key_chord_event(&mut tui, held).is_none());
-    assert!(app.chat_widget.has_active_modal());
+    if !running {
+        assert!(app.chat_widget.has_active_modal());
+        // The modal input drain refreshes the guard before input routing resumes.
+        app.chat_widget
+            .protect_modal_from_held_activation_key(Instant::now());
+        assert!(
+            app.route_key_chord_event(&mut tui, KeyCode::Enter.into())
+                .is_none()
+        );
+        let held =
+            KeyEvent::new_with_kind(KeyCode::Enter, KeyModifiers::NONE, KeyEventKind::Repeat);
+        assert!(app.route_key_chord_event(&mut tui, held).is_none());
+        assert!(app.chat_widget.has_active_modal());
+    }
     assert!(app.agents_overview.workspace.is_open());
     assert!(!app.workspace_center_owns_input());
     assert_eq!(backends.displayed_owner(), destination_id);
@@ -1807,9 +1848,116 @@ async fn resumed_backend_handoff_detaches_through_the_source_connection() -> Res
     assert!(!app.chat_widget.has_provider_error());
     assert_eq!(
         recorded_params(&source_requests, "thread/unsubscribe"),
-        vec![serde_json::json!({"threadId": current.to_string()})]
+        if running {
+            Vec::new()
+        } else {
+            vec![serde_json::json!({"threadId": current.to_string()})]
+        }
+    );
+    assert_eq!(
+        app.threads
+            .overview
+            .dispatched_requests
+            .contains_key(&current),
+        running
     );
     assert!(recorded_params(&destination_requests, "thread/unsubscribe").is_empty());
+    if running {
+        let source_slot = backends.slot(source_id).expect("source backend");
+        let collision =
+            exec_approval_request(resumed_id, "turn", "collision", /*approval_id*/ None);
+        let (session, parked_inputs) = backends.session_and_parked_inputs(source_slot);
+        let buffered = crate::app::app_server_requests::BufferedServerRequest::new(
+            collision.clone(),
+            &session.request_handle(),
+        );
+        app.handle_server_request_event(session, buffered, /*source_config*/ None)
+            .await;
+        assert!(
+            !app.threads
+                .pending_app_server_requests
+                .contains_server_request(&collision)
+        );
+        app.handle_polled_backend_event(
+            session,
+            destination_id,
+            parked_inputs,
+            AppServerSessionEvent {
+                backend_id: source_id,
+                event: codex_app_server_client::AppServerEvent::ServerNotification(Box::new(
+                    ServerNotification::ServerRequestResolved(
+                        codex_app_server_protocol::ServerRequestResolvedNotification {
+                            thread_id: current.to_string(),
+                            request_id: AppServerRequestId::Integer(2),
+                        },
+                    ),
+                )),
+            },
+        )
+        .await;
+        assert!(!app.chat_widget.has_active_modal());
+        assert!(
+            !app.threads
+                .pending_app_server_requests
+                .contains_server_request(&source_approval)
+        );
+        app.chat_widget.insert_str("destination draft");
+        let rendered = render_bottom_popup(&app.chat_widget, /*width*/ 80);
+        let composer = rendered
+            .lines()
+            .find(|line| line.contains("destination draft"))
+            .expect("destination composer is visible")
+            .trim();
+        insta::assert_snapshot!(composer, @"› destination draft");
+        app.resume_backend_session(
+            &mut tui,
+            &mut backends,
+            crate::resume_picker::SessionTarget {
+                backend_id: source_id,
+                path: None,
+                thread_id: current,
+                cwd: Some(app.config.cwd.to_path_buf()),
+                history_mode: None,
+            },
+        )
+        .await?;
+        assert!(
+            app.threads
+                .pending_app_server_requests
+                .contains_server_request(&source_approval)
+        );
+        assert!(
+            !app.threads
+                .pending_app_server_requests
+                .contains_server_request(&resolved_approval)
+        );
+        assert!(
+            !app.threads
+                .overview
+                .dispatched_requests
+                .contains_key(&current)
+        );
+        let op = AppCommand::ExecApproval {
+            id: "command".into(),
+            turn_id: None,
+            decision: codex_app_server_protocol::CommandExecutionApprovalDecision::Decline,
+        };
+        assert!(app.try_resolve_app_server_request(current, &op).await?);
+        assert!(!app.try_resolve_app_server_request(current, &op).await?);
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 5), async {
+            loop {
+                if let Some(reply) =
+                    recorded_params(&source_requests, "server/request/response").pop()
+                {
+                    break reply;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        assert_eq!(reply, serde_json::json!({"decision":"decline"}));
+        assert!(recorded_params(&destination_requests, "server/request/response").is_empty());
+    }
     backends.shutdown().await?;
     source_proxy.await??;
     destination_proxy.await??;
@@ -2382,6 +2530,62 @@ async fn replacement_preserves_remote_launch_paths_and_older_servers() -> Result
 }
 
 #[tokio::test]
+async fn returning_to_cloud_replays_a_turn_identified_after_navigation() -> Result<()> {
+    use codex_app_server_client::AppServerClient;
+    use codex_app_server_client::CloudClient;
+    use codex_app_server_client::CloudOperation;
+
+    let (mut app, _, _) = make_test_app_with_channels().await;
+    let owner = crate::backend_id::BackendId::new();
+    let (client, mut commands, _) = CloudClient::channel(/*capacity*/ 1);
+    let mut server = AppServerSession::new(
+        owner,
+        AppServerClient::Cloud(client),
+        crate::app_server_session::ThreadParamsMode::Remote,
+    );
+    app.app_server_backend_id = Some(owner);
+    let id = ThreadId::new();
+    let session = test_thread_session(id, app.config.cwd.to_path_buf());
+    app.enqueue_primary_thread_session(session.clone(), Vec::new())
+        .await?;
+    let ((), identified) = tokio::join!(
+        app.detach_idle_threads_for_navigation(&mut server, ThreadId::new()),
+        async {
+            let command = commands.recv().await.unwrap();
+            let CloudOperation::UnsubscribeIfIdle { identified, .. } = command.operation else {
+                panic!("expected the navigation probe");
+            };
+            command
+                .response
+                .send(Ok(Ok(serde_json::Value::Bool(true))))
+                .unwrap();
+            identified
+        }
+    );
+    app.reset_thread_event_state().await;
+    identified.send("running".into()).unwrap();
+    for notification in [
+        turn_started_notification(id, "running"),
+        agent_message_delta_notification(id, "running", "answer", "One"),
+    ] {
+        app.threads
+            .observe_parked_event(
+                owner,
+                &AppServerEvent::ServerNotification(Box::new(notification)),
+            )
+            .await;
+    }
+    app.enqueue_primary_thread_session(session, Vec::new())
+        .await?;
+    let lines = app
+        .chat_widget
+        .active_cell_transcript_lines(/*width*/ 80)
+        .unwrap_or_default();
+    assert_eq!(ratatui::text::Text::from(lines).to_string(), "• One");
+    Ok(())
+}
+
+#[tokio::test]
 async fn fresh_session_saves_input_restored_by_a_late_interrupt() -> Result<()> {
     use crate::app::session_lifecycle::PreparedFreshSession;
     use crate::app::session_lifecycle::ThreadAttachPresentation;
@@ -2436,10 +2640,8 @@ async fn fresh_session_saves_input_restored_by_a_late_interrupt() -> Result<()> 
         async {
             let command = commands.recv().await.unwrap();
             assert!(
-                matches!(command.operation, CloudOperation::Request(request) if matches!(
-                    request.as_ref(),
-                    ClientRequest::ThreadUnsubscribe { params, .. } if params.thread_id == source.to_string()
-                ))
+                matches!(command.operation, CloudOperation::UnsubscribeIfIdle { thread_id, .. }
+                if thread_id == source.to_string())
             );
             events
                 .send(ThreadBufferedEvent::Notification(Box::new(
@@ -2449,9 +2651,7 @@ async fn fresh_session_saves_input_restored_by_a_late_interrupt() -> Result<()> 
                 .unwrap();
             command
                 .response
-                .send(Ok(Ok(serde_json::json!({
-                    "status": "unsubscribed"
-                }))))
+                .send(Ok(Ok(serde_json::Value::Null)))
                 .unwrap();
         }
     );

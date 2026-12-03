@@ -41,14 +41,20 @@ impl App {
         &mut self,
         unsupported: super::app_server_requests::UnsupportedAppServerRequest,
         request: &BufferedServerRequest,
+        owner: crate::backend_id::BackendId,
     ) {
         tracing::warn!(
             request_id = ?unsupported.request_id,
             message = unsupported.message,
             "rejecting unsupported app-server request"
         );
-        self.chat_widget
-            .add_error_message(unsupported.message.clone());
+        if self
+            .app_server_backend_id
+            .is_none_or(|displayed| displayed == owner)
+        {
+            self.chat_widget
+                .add_error_message(unsupported.message.clone());
+        }
         let result = request
             .reply
             .clone()
@@ -69,6 +75,9 @@ impl App {
         app_server_client: &AppServerSession,
         event: AppServerEvent,
     ) {
+        self.threads
+            .observe_parked_event(app_server_client.backend_id(), &event)
+            .await;
         match event {
             AppServerEvent::CloudInventoryChanged(lifecycle) => {
                 self.invalidate_cloud_inventory(app_server_client, lifecycle.as_deref());
@@ -163,8 +172,12 @@ impl App {
             AppServerEvent::ServerRequest(request) => {
                 let request =
                     BufferedServerRequest::new(*request, &app_server_client.request_handle());
-                self.handle_server_request_event(app_server_client, request)
-                    .await;
+                self.handle_server_request_event(
+                    app_server_client,
+                    request,
+                    /*source_config*/ None,
+                )
+                .await;
                 self.repaint_agents_overview();
             }
             AppServerEvent::ThreadStreamReconnected(thread_id) => {
@@ -738,9 +751,18 @@ impl App {
         &mut self,
         app_server_client: &AppServerSession,
         buffered_request: BufferedServerRequest,
+        source_config: Option<&crate::legacy_core::config::Config>,
     ) {
         let request = &buffered_request.request;
         let thread_id = server_request_thread_id(request);
+        let backend_id = app_server_client.backend_id();
+        if thread_id
+            .and_then(|id| self.thread_backend_id(id))
+            .is_some_and(|owner| owner != backend_id)
+        {
+            // A shared server may deliver a request owned by another client.
+            return;
+        }
         if let Some((kind, _)) =
             thread_id.and_then(|id| self.threads.temporary_structured_requests.get(&id))
         {
@@ -759,6 +781,7 @@ impl App {
                             .to_string(),
                 },
                 &buffered_request,
+                app_server_client.backend_id(),
             )
             .await;
             return;
@@ -766,7 +789,6 @@ impl App {
         if let ServerRequest::DynamicToolCall { request_id, params } = &request {
             let tui_tool = params.namespace.as_deref() == Some(crate::dynamic_tools::NAMESPACE);
             // Another client may own this request on a shared server.
-            let backend_id = app_server_client.backend_id();
             let key = (backend_id, request_id.clone());
             if self.threads.dynamic_tool_tasks.contains_key(&key)
                 || (!tui_tool && !app_server_client.uses_embedded_app_server())
@@ -815,6 +837,7 @@ impl App {
                 return;
             }
             let app_event_tx = self.backend_completion_sender(backend_id);
+            let config = source_config.unwrap_or(&self.config);
             let generation = uuid::Uuid::new_v4();
             let request_handle = app_server_client.request_handle();
             let status_updates = self.dynamic_tool_status_updates.subscribe();
@@ -832,10 +855,10 @@ impl App {
             let mut thread_start_params =
                 crate::app_server_session::thread_start_params_from_config(
                     crate::app_server_session::LaunchOverrides::for_session(
-                        &self.config,
+                        config,
                         app_server_client.thread_params_mode(),
                     ),
-                    &self.config,
+                    config,
                     app_server_client.thread_params_mode(),
                     app_server_client.remote_cwd_override(),
                     /*session_start_source*/ None,
@@ -843,7 +866,7 @@ impl App {
             app_server_client
                 .thread_tool_transport()
                 .configure(&mut thread_start_params);
-            let features = self.config.features.get().clone();
+            let features = config.features.get().clone();
             let task = tokio::spawn(async move {
                 let response = crate::dynamic_tools::execute(
                     request_handle,
@@ -905,6 +928,7 @@ impl App {
                     message: "side conversation was closed".to_string(),
                 },
                 &buffered_request,
+                app_server_client.backend_id(),
             )
             .await;
             return;
@@ -919,8 +943,12 @@ impl App {
                 .pending_app_server_requests
                 .note_buffered_request(&buffered_request)
             {
-                self.reject_unsupported_app_server_request(unsupported, &buffered_request)
-                    .await;
+                self.reject_unsupported_app_server_request(
+                    unsupported,
+                    &buffered_request,
+                    app_server_client.backend_id(),
+                )
+                .await;
                 return;
             }
             self.pending_primary_events
@@ -945,6 +973,7 @@ impl App {
                     message: format!("failed to localize requested filesystem paths: {err}"),
                 },
                 &buffered_request,
+                app_server_client.backend_id(),
             )
             .await;
             return;
@@ -1005,6 +1034,12 @@ impl App {
             else {
                 return;
             };
+            if self
+                .thread_backend_id(parent_thread_id)
+                .is_some_and(|owner| owner != backend_id)
+            {
+                return;
+            }
             if !self.owns_thread_for_routing(parent_thread_id) {
                 if self
                     .threads
@@ -1028,8 +1063,12 @@ impl App {
             .pending_app_server_requests
             .note_buffered_request(&buffered_request);
         if let Some(unsupported) = unsupported {
-            self.reject_unsupported_app_server_request(unsupported, &buffered_request)
-                .await;
+            self.reject_unsupported_app_server_request(
+                unsupported,
+                &buffered_request,
+                app_server_client.backend_id(),
+            )
+            .await;
             return;
         }
 

@@ -10,6 +10,7 @@ use crate::backend_id::BackendId;
 use crate::chatwidget::ThreadInputState;
 use codex_app_server_client::AppServerEvent;
 use codex_app_server_protocol::ServerNotification;
+use codex_app_server_protocol::ThreadItemPayload;
 use codex_protocol::ThreadId;
 use std::collections::HashMap;
 
@@ -25,6 +26,9 @@ impl App {
             if event.backend_id != app_server.backend_id() {
                 return;
             }
+            self.threads
+                .observe_parked_event(event.backend_id, &event.event)
+                .await;
             if let AppServerEvent::CloudInventoryChanged(lifecycle) = &event.event {
                 self.invalidate_cloud_inventory(app_server, lifecycle.as_deref());
                 return;
@@ -106,11 +110,29 @@ impl App {
                 ) {
                     parked_inputs.remove(&thread_id);
                 }
-                if lifecycle_changed
-                    && self.backend_registry.owner(thread_id) == Some(event.backend_id)
-                {
-                    self.track_agents_overview_notification(notification);
-                    self.repaint_agents_overview();
+                if self.backend_registry.owner(thread_id) == Some(event.backend_id) {
+                    if let ServerNotification::ItemCompleted(item) = notification
+                        && let ThreadItemPayload::UserMessage {
+                            client_id: Some(client_id),
+                            ..
+                        } = &item.item.payload
+                        && let Some(input) = parked_inputs.get_mut(&thread_id)
+                    {
+                        input.reconcile_confirmed_messages(std::slice::from_ref(client_id));
+                    }
+                    if lifecycle_changed
+                        || matches!(
+                            notification,
+                            ServerNotification::ThreadStatusChanged(_)
+                                | ServerNotification::ThreadReadStateChanged(_)
+                        )
+                    {
+                        self.track_agents_overview_notification(notification);
+                        self.repaint_agents_overview();
+                    }
+                    if let ServerNotification::ThreadStatusChanged(status) = notification {
+                        let _ = self.dynamic_tool_status_updates.send(status.clone());
+                    }
                 }
                 if let ServerNotification::ThreadSettingsUpdated(settings) = notification
                     && self.backend_registry.owner(thread_id) == Some(event.backend_id)

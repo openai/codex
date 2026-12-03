@@ -102,8 +102,10 @@ pub(super) struct ThreadEventStore {
     pub(super) attachment_prefix: Option<usize>,
     pub(super) pending_interactive_replay: PendingInteractiveReplayState,
     pub(super) active_turn_id: Option<String>,
+    pub(super) pending_cloud_turn: Option<tokio::sync::oneshot::Receiver<String>>,
     // Replay still needs the current turn's start after it falls out of the event buffer.
     pub(super) evicted_active_turn: Option<Box<Turn>>,
+    pub(super) buffer_truncated: bool,
     // Retain the active item even if its start falls out of the bounded replay buffer.
     pub(super) active_reasoning_item: Option<codex_app_server_protocol::ItemStartedNotification>,
     // Lifecycle identity must survive bounded replay-buffer eviction.
@@ -154,7 +156,9 @@ impl ThreadEventStore {
             attachment_prefix: None,
             pending_interactive_replay: PendingInteractiveReplayState::default(),
             active_turn_id: None,
+            pending_cloud_turn: None,
             evicted_active_turn: None,
+            buffer_truncated: false,
             active_reasoning_item: None,
             latest_turn_id: None,
             pending_interrupt_turn_id: None,
@@ -186,6 +190,7 @@ impl ThreadEventStore {
     }
 
     pub(super) fn rebase_buffer_after_session_refresh(&mut self) {
+        self.buffer_truncated = false;
         let tail = self
             .attachment_prefix
             .take()
@@ -230,12 +235,30 @@ impl ThreadEventStore {
     }
 
     pub(super) fn set_active_turn_id(&mut self, turn_id: String) {
+        self.pending_cloud_turn = None;
         self.latest_turn_id = Some(turn_id.clone());
         self.active_turn_id = Some(turn_id);
     }
 
     pub(super) fn push_notification(&mut self, notification: ServerNotification) {
         self.push_notification_inner(Cow::Owned(notification));
+    }
+
+    /// The worker sends the ID before forwarding its first transcript event.
+    pub(super) fn poll_cloud_turn(&mut self) {
+        use tokio::sync::oneshot::error::TryRecvError;
+        if let Some(pending) = &mut self.pending_cloud_turn {
+            match pending.try_recv() {
+                Ok(id) => self.set_active_turn_id(id),
+                Err(TryRecvError::Closed) => self.pending_cloud_turn = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+    }
+
+    pub(super) fn has_parked_turn(&mut self) -> bool {
+        self.poll_cloud_turn();
+        self.active_turn_id().is_some() || self.pending_cloud_turn.is_some()
     }
 
     pub(super) fn push_notification_ref(&mut self, notification: &ServerNotification) {
@@ -420,6 +443,24 @@ impl ThreadEventStore {
         item_id: &str,
     ) -> Option<Vec<codex_app_server_protocol::FileUpdateChange>> {
         file_change_changes(self.buffer.iter(), &self.turns, turn_id, item_id)
+    }
+
+    /// A continuous attachment's snapshot ends exactly where the unread events
+    /// begin. A new history page may be ahead of or behind that boundary.
+    pub(super) fn resume_parked_turn(
+        &mut self,
+        session: &ThreadSessionState,
+    ) -> Option<ThreadEventSnapshot> {
+        if session.read_only_history || self.buffer_truncated || self.active_turn_id().is_none() {
+            return None;
+        }
+        self.session = Some(session.clone());
+        // Requests and input follow their existing navigation handoff.
+        self.input_state = None;
+        self.pending_interactive_replay = PendingInteractiveReplayState::default();
+        self.buffer
+            .retain(|event| matches!(event, ThreadBufferedEvent::Notification(_)));
+        Some(self.snapshot())
     }
 
     pub(super) fn snapshot(&self) -> ThreadEventSnapshot {

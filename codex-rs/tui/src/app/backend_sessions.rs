@@ -300,7 +300,7 @@ impl BackendSessions {
                 let event = match event {
                     Some(event)
                         if owner != request_owner
-                            && matches!(&event.event, AppServerEvent::ServerRequest(_)) =>
+                            && matches!(&event.event, AppServerEvent::ServerRequest(request) if !matches!(request.as_ref(), codex_app_server_protocol::ServerRequest::DynamicToolCall { .. })) =>
                     {
                         entry.pending_events.push_back(event);
                         cx.waker().wake_by_ref();

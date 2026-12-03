@@ -34,6 +34,11 @@ use color_eyre::eyre::Result;
 // Bound recovery to recent messages when item paging is unavailable.
 const READ_ONLY_HISTORY_TURN_LIMIT: u32 = 100;
 
+pub(crate) struct NavigationResume {
+    pub(crate) thread: AppServerStartedThread,
+    pub(crate) replaced_stream: bool,
+}
+
 impl AppServerSession {
     /// Read a conflicting thread without taking its writer lease. This is a snapshot, not an
     /// attachment: the caller must not route turns through this session.
@@ -169,18 +174,22 @@ impl AppServerSession {
         thread_id: ThreadId,
         model_settings: ResumeModelSettings,
         permission_overrides: crate::resume_permissions::ResumePermissions,
-    ) -> Result<AppServerStartedThread> {
+    ) -> Result<NavigationResume> {
         let (ThreadParamsMode::Cloud, AppServerRequestHandle::Cloud(handle)) =
             (self.thread_params_mode(), self.request_handle())
         else {
-            return Box::pin(self.resume_thread_with_permission_overrides(
+            let thread = Box::pin(self.resume_thread_with_permission_overrides(
                 local_settings,
                 config,
                 thread_id,
                 model_settings,
                 permission_overrides,
             ))
-            .await;
+            .await?;
+            return Ok(NavigationResume {
+                thread,
+                replaced_stream: false,
+            });
         };
         let (mut response, scoped) = handle
             .prepare_thread_resume(
@@ -214,7 +223,7 @@ impl AppServerSession {
             /*cwd_convention*/ None,
         )
         .await?;
-        scoped.commit_prepared_resume().await.map_err(|err| {
+        let continuous = scoped.commit_prepared_resume().await.map_err(|err| {
             bootstrap_request_error("thread/resume failed during TUI bootstrap", err)
         })?;
         self.unread_revisions.remove(&thread_id);
@@ -223,7 +232,10 @@ impl AppServerSession {
             self.remember_task_tool_thread(thread_id);
             started.task_tools_available = true;
         }
-        Ok(started)
+        Ok(NavigationResume {
+            thread: started,
+            replaced_stream: !continuous,
+        })
     }
 
     pub(crate) async fn resume_thread_with_permission_overrides(

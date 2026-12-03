@@ -827,11 +827,15 @@ async fn changing_cloud_environment_carries_staged_settings_to_first_turn() -> R
         &mut tui,
         &mut backends,
         owner,
-        NewBackendSession::ChangeCloudEnvironment(None),
+        NewBackendSession::ChangeCloudEnvironment {
+            source: owner.thread(source),
+            environment: None,
+        },
     ));
     tokio::time::timeout(std::time::Duration::from_secs(30), default_switch)
         .await?
         .expect("switch to Default");
+    let default_draft = app.current_displayed_thread_id().expect("Default draft");
     let saved = codex_app_server_client::SavedEnvironment {
         id: "asenvcfg_saved".into(),
         name: "Saved".into(),
@@ -841,7 +845,10 @@ async fn changing_cloud_environment_carries_staged_settings_to_first_turn() -> R
         &mut tui,
         &mut backends,
         owner,
-        NewBackendSession::ChangeCloudEnvironment(Some(saved)),
+        NewBackendSession::ChangeCloudEnvironment {
+            source: owner.thread(default_draft),
+            environment: Some(saved),
+        },
     ));
     tokio::time::timeout(std::time::Duration::from_secs(30), switch)
         .await?
@@ -957,6 +964,13 @@ async fn cloud_environment_preference_falls_back_when_catalog_is_unavailable() -
                         .unwrap();
                     return;
                 }
+                CloudOperation::UnsubscribeIfIdle { .. } => {
+                    command
+                        .response
+                        .send(Ok(Ok(serde_json::Value::Null)))
+                        .unwrap();
+                    continue;
+                }
                 _ => panic!("unexpected Cloud operation for this draft"),
             };
             let _ = command.response.send(proxy.request(request).await);
@@ -965,7 +979,10 @@ async fn cloud_environment_preference_falls_back_when_catalog_is_unavailable() -
     for (owner, selection) in [
         (
             cloud_owner,
-            NewBackendSession::ChangeCloudEnvironment(Some(saved.clone())),
+            NewBackendSession::ChangeCloudEnvironment {
+                source: cloud_owner.thread(app.current_displayed_thread_id().expect("Cloud draft")),
+                environment: Some(saved.clone()),
+            },
         ),
         (local_owner, NewBackendSession::CarryDraft),
         (cloud_owner, NewBackendSession::CarryDraft),
@@ -1045,21 +1062,25 @@ async fn cloud_environment_preference_falls_back_when_catalog_is_unavailable() -
     );
     app.backend_preference_context.cli_cloud_environment = None;
 
-    for (owner, selection, expected) in [
-        (local_owner, NewBackendSession::Fresh { name: None }, None),
-        (cloud_owner, NewBackendSession::Fresh { name: None }, None),
-        (
-            cloud_owner,
-            NewBackendSession::ChangeCloudEnvironment(None),
-            None,
-        ),
-        (cloud_owner, NewBackendSession::Fresh { name: None }, None),
+    for (owner, reset_environment) in [
+        (local_owner, false),
+        (cloud_owner, false),
+        (cloud_owner, true),
+        (cloud_owner, false),
     ] {
+        let selection = if reset_environment {
+            NewBackendSession::ChangeCloudEnvironment {
+                source: owner.thread(app.current_displayed_thread_id().expect("Cloud draft")),
+                environment: None,
+            }
+        } else {
+            NewBackendSession::Fresh { name: None }
+        };
         Box::pin(app.start_new_session_on_other_backend(&mut tui, &mut backends, owner, selection))
             .await
             .expect("start conversation");
         if owner == cloud_owner {
-            assert_eq!(started_rx.try_recv()?, expected);
+            assert_eq!(started_rx.try_recv()?, None);
         }
     }
 

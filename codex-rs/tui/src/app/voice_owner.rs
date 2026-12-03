@@ -164,8 +164,18 @@ impl App {
                 continue;
             }
             self.cancel_cloud_inventory_refresh(app_server).await;
-            if let Err(err) = app_server.thread_unsubscribe(thread_id).await {
-                tracing::warn!("failed to unsubscribe thread {thread_id}: {err}");
+            let detached = if destination.is_some() {
+                self.unsubscribe_idle_thread(app_server, thread_id).await
+            } else {
+                app_server
+                    .thread_unsubscribe(thread_id)
+                    .await
+                    .map(|()| true)
+            };
+            match detached {
+                Ok(false) => continue,
+                Ok(true) => {}
+                Err(err) => tracing::warn!("failed to unsubscribe thread {thread_id}: {err}"),
             }
             self.abort_thread_event_listener(thread_id);
             self.threads.pending_server_profiles.remove(&thread_id);

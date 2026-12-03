@@ -629,7 +629,14 @@ impl App {
         thread_id: ThreadId,
         thread: &codex_app_server_protocol::Thread,
     ) -> Option<AppServerStartedThread> {
-        if !matches!(thread.status, codex_app_server_protocol::ThreadStatus::Idle) {
+        // Admission can precede the first turn notification and history page.
+        // A parked turn needs a live resume even if readback still looks blank.
+        if !matches!(thread.status, codex_app_server_protocol::ThreadStatus::Idle)
+            || self
+                .threads
+                .parked_stores
+                .contains_key(&app_server.backend_id().thread(thread_id))
+        {
             return None;
         }
         let mut blank = self
@@ -682,6 +689,38 @@ impl App {
         // An untouched task may have no rollout to resume yet.
         blank.session.thread_name.clone_from(&thread.name);
         Some(blank)
+    }
+
+    pub(super) async fn resume_for_navigation(
+        &mut self,
+        tui: &mut tui::Tui,
+        app_server: &mut AppServerSession,
+        (config, local_settings): (&Config, &crate::local_settings::LocalSettings),
+        thread_id: ThreadId,
+        model: crate::app_server_session::ResumeModelSettings,
+        permissions: crate::resume_permissions::ResumePermissions,
+    ) -> Result<AppServerStartedThread> {
+        let key = app_server.backend_id().thread(thread_id);
+        let parked_pagination = self
+            .threads
+            .parked_stores
+            .contains_key(&key)
+            .then(|| app_server.history_pagination(thread_id));
+        let resume = crate::boxed_future!(app_server.resume_thread_for_navigation(
+            local_settings,
+            config.clone(),
+            thread_id,
+            model,
+            permissions,
+        ));
+        let resumed = self.wait_for_opening_task(tui, resume).await?;
+        if resumed.replaced_stream {
+            self.threads.parked_stores.remove(&key);
+        } else if let Some(page) = parked_pagination {
+            // Page backwards from the transcript that will actually be replayed.
+            app_server.restore_history_pagination(thread_id, page);
+        }
+        Ok(resumed.thread)
     }
 
     pub(super) async fn prepare_target_session(
@@ -754,14 +793,15 @@ impl App {
         let resumed = match live_blank {
             Some(thread) => Ok(thread),
             None => {
-                let resume = crate::boxed_future!(app_server.resume_thread_for_navigation(
-                    &local_settings,
-                    resume_config.clone(),
+                crate::boxed_future!(self.resume_for_navigation(
+                    tui,
+                    app_server,
+                    (&resume_config, &local_settings),
                     thread_id,
                     model_settings,
                     permission_overrides,
-                ));
-                self.wait_for_opening_task(tui, resume).await
+                ))
+                .await
             }
         };
         let mut history_notice = None;

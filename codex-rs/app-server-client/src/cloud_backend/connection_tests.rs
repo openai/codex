@@ -137,7 +137,7 @@ async fn rejected_rename_preserves_loaded_cloud_thread_name() -> Result<()> {
     .await;
     assert!(rejected.unwrap_err().is::<cloud::MutationError>());
     assert_eq!(
-        requests.read_thread(&read, /*status*/ None)?["thread"]["name"],
+        requests.read_thread(&read, /*status*/ None, /*parked*/ None)?["thread"]["name"],
         "Old"
     );
     assert!(notifications.try_recv().is_err());
@@ -794,6 +794,160 @@ async fn failed_replacement_keeps_old_thread_until_new_attachment_succeeds() -> 
     Ok(())
 }
 
+async fn native_reply_events() -> Result<(Box<cloud::TranscriptEvent>, cloud::Event)> {
+    let server = MockServer::start().await;
+    // Native Attach frames for thread t: reply i receives "d", then turn u completes.
+    let frames = [
+        b"\0\0\0\0\x13\x0a\x11\x82\x02\x0e\x12\x0c\x0a\x01d\x12\x01i\x1a\x01t\x22\x01u".as_slice(),
+        b"\0\0\0\0\x11\x0a\x0f\xba\x01\x0c\x12\x0a\x0a\x01t\x12\x05\x22\x01u\x40\x01",
+    ]
+    .concat();
+    Mock::given(method("POST"))
+        .and(path(
+            "/oaiproto.codex_app_server_backend.ThreadService/Attach",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(frames, "application/grpc"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let native = cloud::Client::new(
+        &codex_http_client::HttpClientFactory::new(
+            codex_http_client::OutboundProxyPolicy::ReqwestDefault,
+        ),
+        &server.uri(),
+        cloud::Credentials::new("synthetic-bearer", "synthetic-account")?,
+    )?;
+    let mut stream = native.attach("t").await?;
+    let cloud::Event::Transcript(delta) = stream.next().await.expect("native text delta")? else {
+        panic!("expected native transcript");
+    };
+    let done = stream.next().await.expect("native turn completion")?;
+    Ok((delta, done))
+}
+
+#[tokio::test]
+async fn outgoing_burst_retains_only_live_native_replies() -> Result<()> {
+    let (delta, _) = native_reply_events().await?;
+    let idle = b"\x1a\x09\x12\x07\x0a\x02\x12\x00\x12\x01t";
+    for same_backend in [true, false] {
+        for live in [true, false] {
+            let (output, mut events) = mpsc::unbounded_channel();
+            let mut replies = Replies::default();
+            let (input, receiver) = futures::channel::mpsc::unbounded();
+            replies.install("t", receiver.boxed(), /*first_event*/ None, &output);
+            // These frames are ready when navigation commits. The producer stays open.
+            for _ in 0..PREPARED_EVENT_LIMIT {
+                input.unbounded_send(Ok(cloud::Event::Notification(idle.as_slice().into())))?;
+            }
+            if live {
+                input.unbounded_send(Ok(cloud::Event::Transcript(delta.clone())))?;
+            }
+            if same_backend {
+                replies.install_replacement("other", (stream::pending().boxed(), None), &output);
+            }
+            let (identified, observer) = oneshot::channel();
+            replies.retain_for_navigation("t", &output, identified);
+            while replies.next_event(&output).now_or_never().is_some() {}
+
+            let turn = observer.now_or_never().expect("probe settled").ok();
+            let mut text = String::new();
+            while let Ok(event) = events.try_recv() {
+                if let AppServerEvent::ServerNotification(notification) = event
+                    && let protocol::ServerNotification::AgentMessageDelta(delta) = *notification
+                {
+                    text.push_str(&delta.delta);
+                }
+            }
+            let expected = if live {
+                (Some("u"), true, "d")
+            } else {
+                (None, false, "")
+            };
+            assert_eq!(
+                (turn.as_deref(), !input.is_closed(), text.as_str()),
+                expected,
+                "same_backend={same_backend}, live={live}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn retained_native_reply_continues_across_selection_until_its_turn_finishes() -> Result<()> {
+    let (delta, done) = native_reply_events().await?;
+    let (mut client, _, output) = CloudClient::channel(/*capacity*/ 1);
+    let mut replies = Replies::default();
+    let (input, receiver) = futures::channel::mpsc::unbounded();
+    replies
+        .replace("t", async { Ok(receiver.boxed()) }, &output)
+        .await?;
+    // Navigation sees the pending active status before any transcript frame.
+    let active = b"\x1a\x0d\x12\x0b\x0a\x06\x22\x04\x0a\x02\x08\x01\x12\x01t";
+    input.unbounded_send(Ok(cloud::Event::Notification(active.as_slice().into())))?;
+    assert!(replies.retain_for_navigation("t", &output, oneshot::channel().0));
+    let _ = client.next_event().await;
+    replies
+        .replace("other", async { Ok(stream::pending().boxed()) }, &output)
+        .await?;
+    assert!(replies.retain_for_navigation("t", &output, oneshot::channel().0));
+    input.unbounded_send(Ok(cloud::Event::Transcript(delta)))?;
+    replies.next_event(&output).await;
+    let Some(AppServerEvent::ServerNotification(notification)) = client.next_event().await else {
+        panic!("expected the retained thread's delta");
+    };
+    let protocol::ServerNotification::AgentMessageDelta(delta) = *notification else {
+        panic!("expected retained delta");
+    };
+    assert_eq!(
+        delta,
+        protocol::AgentMessageDeltaNotification {
+            thread_id: "t".into(),
+            turn_id: "u".into(),
+            item_id: "i".into(),
+            delta: "d".into(),
+        }
+    );
+    replies.admit_turn("other", &output)?;
+    assert!(replies.admit_turn("t", &output).is_err());
+    let idle = b"\x1a\x09\x12\x07\x0a\x02\x12\x00\x12\x01t";
+    input.unbounded_send(Ok(cloud::Event::Notification(idle.as_slice().into())))?;
+    replies.next_event(&output).await;
+    let _ = client.next_event().await;
+    replies
+        .replace(
+            "t",
+            async { panic!("return must reuse the retained stream") },
+            &output,
+        )
+        .await?;
+    replies.admit_turn("t", &output)?;
+    replies
+        .replace("other", async { Ok(stream::pending().boxed()) }, &output)
+        .await?;
+    input.unbounded_send(Ok(done))?;
+    drop(input);
+    assert!(
+        replies
+            .replace(
+                "t",
+                async { panic!("probe must inspect the retained stream") },
+                &output
+            )
+            .await
+            .is_err()
+    );
+    // The failed promotion must not discard the parked turn's completion.
+    replies.next_event(&output).await;
+    assert!(
+        matches!(client.next_event().await, Some(AppServerEvent::ServerNotification(n))
+        if matches!(*n, protocol::ServerNotification::TurnCompleted(ref turn) if turn.thread_id == "t" && turn.turn.id == "u"))
+    );
+    assert!(!replies.retain_for_navigation("t", &output, oneshot::channel().0));
+    replies.admit_turn("other", &output)?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn prepared_resume_keeps_the_previous_stream_until_handoff() -> Result<()> {
     let server = MockServer::start().await;
@@ -823,7 +977,7 @@ async fn prepared_resume_keeps_the_previous_stream_until_handoff() -> Result<()>
         .insert_header("grpc-status", "0")
         .set_body_raw(partial_page, "application/grpc");
     let add = ResponseTemplate::new(503);
-    for (rpc, response, count) in [("ListItems", list, 8), ("AddUserMessage", add, 4)] {
+    for (rpc, response, count) in [("ListItems", list, 12), ("AddUserMessage", add, 6)] {
         let path_name = format!("/oaiproto.codex_app_server_backend.ThreadService/{rpc}");
         Mock::given(method("POST"))
             .and(path(path_name))
@@ -834,7 +988,16 @@ async fn prepared_resume_keeps_the_previous_stream_until_handoff() -> Result<()>
     }
     let waiting = b"\x1a\x0d\x12\x0b\x0a\x06\x22\x04\x0a\x02\x08\x01\x12\x01b";
     let idle = b"\x1a\x09\x12\x07\x0a\x02\x12\x00\x12\x01b";
-    for outcome in ["eof", "burst", "shutdown", "abandon", "reused", "stale"] {
+    for outcome in [
+        "eof",
+        "burst",
+        "shutdown",
+        "abandon",
+        "reused",
+        "stale",
+        "parked",
+        "parked_eof",
+    ] {
         let (mut client, commands, output) = CloudClient::channel(/*capacity*/ 1);
         let (scoped, history, _) = CloudClient::channel(/*capacity*/ 1);
         let mut requests = requests::Requests {
@@ -860,17 +1023,43 @@ async fn prepared_resume_keeps_the_previous_stream_until_handoff() -> Result<()>
             rx.recv().await.map(|event| (event, rx))
         });
         let reused = matches!(outcome, "reused" | "stale");
-        let first = cloud::Event::ServerRequest(Default::default());
+        let reservation = Arc::new(());
+        let opened = if matches!(outcome, "parked" | "parked_eof") {
+            // The stream already belongs to b when the history read starts.
+            replies.parked.push_back(parked::Reply {
+                attachment: Attachment {
+                    turn: Some(RunningTurn {
+                        turn_id: Some("u".into()),
+                    }),
+                    identified: Vec::new(),
+                    thread_id: "b".into(),
+                    stream: stream.boxed(),
+                },
+                reservation: Arc::downgrade(&reservation),
+                checking: false,
+                thread: None,
+                status: None,
+            });
+            None
+        } else {
+            (!reused).then(|| {
+                (
+                    stream.boxed(),
+                    Some(cloud::Event::ServerRequest(Default::default())),
+                )
+            })
+        };
         let candidate = PreparedResume {
             settings: settings(if reused { "a" } else { "b" })?,
-            opened: (!reused).then(|| (stream.boxed(), Some(first))),
+            opened,
             history,
             generation: replies.generation - u64::from(outcome == "stale"),
+            reservation,
             canceled_recovery: None,
             warning: None,
         };
         // The EOF case closes after a second, distinguishable buffered event.
-        let incoming = (outcome != "eof").then_some(incoming);
+        let incoming = (!matches!(outcome, "eof" | "parked_eof")).then_some(incoming);
         let drive = async {
             let handle = scoped.request_handle();
             let page = |cursor: Option<&str>| {
@@ -901,10 +1090,24 @@ async fn prepared_resume_keeps_the_previous_stream_until_handoff() -> Result<()>
                 incoming.as_ref().unwrap().closed().await;
             } else if outcome != "shutdown" {
                 let commit = handle.commit_prepared_resume().await;
-                assert_eq!(commit.is_ok(), matches!(outcome, "burst" | "reused"));
+                assert_eq!(
+                    commit.ok(),
+                    match outcome {
+                        "burst" => Some(false),
+                        "reused" | "parked" => Some(true),
+                        _ => None,
+                    }
+                );
                 if outcome == "eof" {
                     assert!(client.next_event().now_or_never().is_none());
                 }
+            }
+            if outcome == "parked" {
+                // The parked stream's idle event follows the committed history boundary.
+                while !matches!(
+                    client.next_event().await,
+                    Some(AppServerEvent::CloudInventoryChanged(Some(_)))
+                ) {}
             }
             if outcome == "burst" {
                 // One partial-history warning plus the entire live burst, including its unread tail.
@@ -934,7 +1137,7 @@ async fn prepared_resume_keeps_the_previous_stream_until_handoff() -> Result<()>
         })
         .await?;
         observed?;
-        let committed = outcome == "burst";
+        let committed = matches!(outcome, "burst" | "parked");
         assert_eq!(
             requests.loaded.unwrap().thread.id,
             if committed { "b" } else { "a" }
@@ -946,7 +1149,7 @@ async fn prepared_resume_keeps_the_previous_stream_until_handoff() -> Result<()>
         assert_eq!(
             requests.warned_partial_history.as_deref(),
             match outcome {
-                "burst" => Some("b"),
+                "burst" | "parked" => Some("b"),
                 "reused" => None,
                 _ => Some("a"),
             }
@@ -1027,6 +1230,8 @@ async fn accepted_idle_reconnect_reports_changed_login() -> Result<()> {
     let mut replies = Replies {
         idle: Some(recovery),
         active: Some(Attachment {
+            turn: None,
+            identified: Vec::new(),
             thread_id: "t".into(),
             stream: stream::empty().boxed(),
         }),
@@ -1055,6 +1260,8 @@ async fn accepted_idle_reconnect_reports_changed_login() -> Result<()> {
     Arc::make_mut(&mut replies.idle.as_mut().unwrap().login).mode =
         codex_protocol::auth::AuthMode::PersonalAccessToken;
     replies.active = Some(Attachment {
+        turn: None,
+        identified: Vec::new(),
         thread_id: "t".into(),
         stream: stream::empty().boxed(),
     });
@@ -1070,6 +1277,26 @@ async fn accepted_idle_reconnect_reports_changed_login() -> Result<()> {
         )
     );
     assert!(!handle.reconnect_idle_thread("t"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn idle_releases_reply_parked_on_status_alone() -> Result<()> {
+    let (output, _events) = mpsc::unbounded_channel();
+    let mut replies = Replies::default();
+    let (input, receiver) = futures::channel::mpsc::unbounded();
+    let active = b"\x1a\x0d\x12\x0b\x0a\x06\x22\x04\x0a\x02\x08\x01\x12\x01t";
+    input.unbounded_send(Ok(cloud::Event::Notification(active.as_slice().into())))?;
+    replies
+        .replace("t", async { Ok(receiver.boxed()) }, &output)
+        .await?;
+    replies
+        .replace("other", async { Ok(stream::pending().boxed()) }, &output)
+        .await?;
+    let idle = b"\x1a\x09\x12\x07\x0a\x02\x12\x00\x12\x01t";
+    input.unbounded_send(Ok(cloud::Event::Notification(idle.as_slice().into())))?;
+    replies.next_event(&output).await;
+    assert!(input.is_closed());
     Ok(())
 }
 
@@ -1123,6 +1350,13 @@ async fn attachment_tracks_its_status_and_reports_account_inventory_changes() ->
         assert_eq!(serde_json::to_value(lifecycle)?, expected);
         let status = expected.pointer("/params/status").unwrap_or(&waiting);
         assert_eq!(&serde_json::to_value(replies.thread_status("t"))?, status);
+        assert_eq!(
+            replies
+                .active
+                .as_ref()
+                .is_some_and(|active| active.turn.is_some()),
+            status == &waiting
+        );
         assert!(handle.has_attachment());
         replies.forward_next(&output).await;
     }

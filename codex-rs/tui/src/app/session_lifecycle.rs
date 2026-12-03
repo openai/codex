@@ -1173,6 +1173,11 @@ impl App {
     }
 
     pub(super) async fn reset_thread_event_state(&mut self) {
+        self.reset_thread_event_state_for(/*destination*/ None)
+            .await;
+    }
+
+    async fn reset_thread_event_state_for(&mut self, destination: Option<ThreadId>) {
         let removed: Vec<_> = self
             .threads
             .side_threads
@@ -1186,9 +1191,25 @@ impl App {
         let voice_owner = self.voice_owner_thread_id();
         let mut previous_pending = std::mem::take(&mut self.threads.pending_app_server_requests);
         // Move retained tasks' approvals to background routing before clearing request bookkeeping.
+        self.threads.prune_parked_stores().await;
         for (thread_id, requests) in &mut self.threads.overview.dispatched_requests {
             if let Some(channel) = self.threads.thread_event_channels.get(thread_id) {
-                for request in channel.store.lock().await.pending_replay_requests() {
+                let mut store = channel.store.lock().await;
+                if let Some(owner) = channel.backend_id.or(self.app_server_backend_id)
+                    && Some(*thread_id) != destination
+                    && store.has_parked_turn()
+                    && !store.buffer_truncated
+                    && !channel.history_may_be_incomplete
+                    && channel.attachment() == ThreadEventAttachment::Live
+                    && Some(*thread_id) != voice_owner
+                    && !self.threads.side_threads.contains_key(thread_id)
+                {
+                    self.threads
+                        .parked_stores
+                        .entry(owner.thread(*thread_id))
+                        .or_insert_with(|| Arc::clone(&channel.store));
+                }
+                for request in store.pending_replay_requests() {
                     if !requests
                         .iter()
                         .any(|pending| pending.request.id() == request.id())
@@ -1715,7 +1736,7 @@ impl App {
         {
             blank.session = session.clone();
         }
-        self.detach_current_thread_for_navigation(app_server, Some(started.session.thread_id))
+        self.detach_idle_threads_for_navigation(app_server, started.session.thread_id)
             .await;
         self.local_settings = local_settings;
         self.refresh_server_version_overview_notice(CODEX_CLI_VERSION);
@@ -1903,7 +1924,8 @@ impl App {
         } else {
             AppEvent::ResetTranscriptForThreadSwitch
         });
-        self.reset_thread_event_state().await;
+        self.reset_thread_event_state_for(Some(started.session.thread_id))
+            .await;
         let mut init = self.chatwidget_init_for_forked_or_resumed_thread(
             tui,
             self.config.clone(),
@@ -2274,7 +2296,7 @@ impl App {
                 self.agents_overview.input_states.insert(id, input);
             }
         }
-        self.detach_current_thread_for_navigation(app_server, Some(resumed_thread_id))
+        self.detach_idle_threads_for_navigation(app_server, resumed_thread_id)
             .await;
         self.local_settings = local_settings;
         self.refresh_server_version_overview_notice(CODEX_CLI_VERSION);

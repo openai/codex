@@ -28,8 +28,13 @@ pub(super) struct Requests {
 
 pub(super) enum Response {
     Value(Value),
+    Admission {
+        value: Value,
+        running_turn: Option<String>,
+    },
     Attach(Box<protocol::ThreadResumeResponse>),
     Archived(String),
+    NameSaved(protocol::ThreadSetNameParams),
 }
 
 pub(crate) async fn list_turns(
@@ -91,6 +96,7 @@ impl Requests {
         &self,
         params: &protocol::ThreadReadParams,
         status: Option<&cloud::ThreadStatus>,
+        parked: Option<&protocol::Thread>,
     ) -> Result<Value> {
         if params.include_turns {
             bail!("Use paginated history for cloud conversations.");
@@ -98,9 +104,11 @@ impl Requests {
         let loaded = self
             .loaded
             .as_deref()
-            .filter(|loaded| loaded.thread.id == params.thread_id)
+            .map(|settings| &settings.thread)
+            .filter(|thread| thread.id == params.thread_id)
+            .or(parked)
             .ok_or_else(|| eyre!("Open this cloud conversation before reading its transcript."))?;
-        let mut thread = serde_json::to_value(&loaded.thread)?;
+        let mut thread = serde_json::to_value(loaded)?;
         if let Some(status) = status {
             thread["status"] = serde_json::to_value(status)?;
         }
@@ -131,8 +139,7 @@ impl Requests {
                 self.client
                     .set_thread_name(&params.thread_id, &params.name)
                     .await?;
-                self.thread_name_saved(params, output);
-                serde_json::to_value(protocol::ThreadSetNameResponse {})?
+                return Ok(Response::NameSaved(params));
             }
             Request::ThreadArchive { params, .. } => {
                 self.client.archive_thread(&params.thread_id).await?;
@@ -252,12 +259,25 @@ impl Requests {
                     }
                     result => result?,
                 };
-                if matches!(mode, cloud::SubmissionMode::Steer) {
+                let running_turn = match &admission.outcome {
+                    cloud::AdmissionOutcome::Started(turn)
+                    | cloud::AdmissionOutcome::Steered(turn)
+                        if turn.status == cloud::TurnStatus::InProgress =>
+                    {
+                        Some(turn.id.clone())
+                    }
+                    _ => None,
+                };
+                let value = if matches!(mode, cloud::SubmissionMode::Steer) {
                     serde_json::to_value(admitted_message(admission.outcome)?)?
                 } else {
                     let turn = admitted_turn(admission.outcome)?;
                     serde_json::to_value(protocol::TurnStartResponse { turn })?
-                }
+                };
+                return Ok(Response::Admission {
+                    value,
+                    running_turn,
+                });
             }
             Request::TurnInterrupt { params, .. } => {
                 self.client

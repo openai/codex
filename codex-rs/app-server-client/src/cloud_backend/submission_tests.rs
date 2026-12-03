@@ -55,6 +55,8 @@ async fn native_submission_uses_one_admission_and_keeps_preflight_guards() -> Re
     let (reply_sender, stream) = futures::channel::mpsc::unbounded();
     let mut replies = Replies {
         active: Some(Attachment {
+            turn: None,
+            identified: Vec::new(),
             thread_id: "t".into(),
             stream: stream.boxed(),
         }),

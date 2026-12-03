@@ -899,12 +899,13 @@ async fn cycling_from_a_blank_cloud_task_releases_its_page_before_unsubscribe() 
             async {
                 held_page.response.closed().await;
                 let command = commands.recv().await.expect("blank Cloud unsubscribe");
-                assert!(matches!(command.operation, CloudOperation::Request(request)
-                    if matches!(request.as_ref(), ClientRequest::ThreadUnsubscribe { params, .. }
-                        if params.thread_id == id.to_string())));
+                assert!(
+                    matches!(command.operation, CloudOperation::UnsubscribeIfIdle { thread_id, .. }
+                    if thread_id == id.to_string())
+                );
                 command
                     .response
-                    .send(Ok(Ok(json!({"status": "unsubscribed"}))))
+                    .send(Ok(Ok(serde_json::Value::Null)))
                     .unwrap();
             }
         )
@@ -1019,13 +1020,11 @@ async fn overview_local_enter_drops_the_displayed_cloud_list_before_detach() -> 
         let command = commands.recv().await.expect("outgoing Cloud detach");
         assert!(matches!(
             command.operation,
-            CloudOperation::Request(request)
-                if matches!(request.as_ref(), ClientRequest::ThreadUnsubscribe { params, .. }
-                    if params.thread_id == cloud_id.to_string())
+            CloudOperation::UnsubscribeIfIdle { thread_id, .. } if thread_id == cloud_id.to_string()
         ));
         command
             .response
-            .send(Ok(Ok(json!({"status": "unsubscribed"}))))
+            .send(Ok(Ok(serde_json::Value::Null)))
             .unwrap();
     };
     let (resumed, ()) = tokio::time::timeout(timeout, async {

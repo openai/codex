@@ -283,6 +283,15 @@ impl AppServerSession {
             .and_then(|selection| selection.model.as_ref())
             .map_or(model.as_str(), |selection| selection.model.as_str());
         let program = preflight(selected_model).map_err(UserMessageSubmissionFailure::Preflight)?;
+        // Navigation can run before the event loop consumes the start notification.
+        let mut admitted_id = |turn: codex_app_server_protocol::Turn| {
+            if turn.status == codex_app_server_protocol::TurnStatus::InProgress
+                && !turn.id.is_empty()
+            {
+                *active_turn = Some(turn.id.clone());
+            }
+            turn.id
+        };
         let take_selection = |session: &mut Self| {
             selection.as_ref()?;
             let settings = session.cloud_turn_settings.lock().remove(&thread_id);
@@ -306,11 +315,11 @@ impl AppServerSession {
             let result = handle.submit_user_message(params).await;
             let admission = match result {
                 Ok(CloudUserMessageReceipt::Started(turn)) => {
-                    Ok(UserMessageAdmission::Started(turn.id))
+                    Ok(UserMessageAdmission::Started(admitted_id(turn)))
                 }
                 // A successful steer saves these settings for subsequent starts.
                 Ok(CloudUserMessageReceipt::Steered(turn)) => {
-                    Ok(UserMessageAdmission::Steered(turn.id))
+                    Ok(UserMessageAdmission::Steered(admitted_id(turn)))
                 }
                 Ok(CloudUserMessageReceipt::Duplicate { .. }) => {
                     return Ok((UserMessageAdmission::Duplicate, None));
@@ -351,7 +360,7 @@ impl AppServerSession {
         )
         .await
         .map(|response| {
-            let admission = UserMessageAdmission::StartResponse(response.turn.id);
+            let admission = UserMessageAdmission::StartResponse(admitted_id(response.turn));
             (admission, take_selection(self))
         })
         .map_err(

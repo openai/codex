@@ -336,10 +336,182 @@ async fn agents_overview_acknowledges_inactive_steer_before_interrupt() -> Resul
     Box::pin(interrupt_after_inactive_steer(SteerSwitch::BetweenTasks)).await
 }
 
+async fn open_local_task(
+    app: &mut App,
+    model: &StreamingSseServer,
+    cwd: &std::path::Path,
+) -> Result<(AppServerSession, crate::tui::Tui)> {
+    app_test_support::MockResponsesConfig::new(model.uri())
+        .with_approval_policy("on-request")
+        .with_extra_config(&format!(
+            "[projects.{}]\ntrust_level = 'trusted'",
+            serde_json::to_string(cwd)?
+        ))
+        .write(&app.config.codex_home)?;
+    app.config = app.rebuild_config_for_cwd(cwd.to_path_buf()).await?;
+    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.pause_events();
+    app.app_server_backend_id = Some(server.backend_id());
+    app.start_agents_overview_session(
+        &mut tui,
+        &mut server,
+        Some(cwd.to_path_buf()),
+        /*managed_worktree*/ None,
+        /*startup_draft*/ None,
+    )
+    .await?;
+    Ok((server, tui))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> {
+    use crate::app::backend_selection::NewBackendSession;
+    use crate::app::backend_sessions::BackendSessions;
+    use crate::resume_picker::SessionTarget;
+
+    core_test_support::skip_if_no_network!(Ok(()));
+    for (switch_backend, switch_before_first_event) in [(false, false), (true, false), (true, true)]
+    {
+        let mut chunks = Vec::new();
+        let [before, while_away, after] = [
+            vec![
+                ev_response_created("count"),
+                responses::ev_message_item_added("answer", ""),
+                responses::ev_output_text_delta("One"),
+            ],
+            vec![responses::ev_output_text_delta(" two")],
+            vec![
+                responses::ev_output_text_delta(" three"),
+                ev_assistant_message("answer", "One two three"),
+                ev_completed("count"),
+            ],
+        ]
+        .map(|events| {
+            let (release, gate) = oneshot::channel();
+            chunks.push(StreamingSseChunk {
+                gate: Some(gate),
+                body: responses::sse(events),
+            });
+            release
+        });
+        let (model, _) = start_streaming_sse_server(vec![chunks]).await;
+        let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+        let folder = tempdir()?;
+        let cwd = folder.path().canonicalize()?;
+        let (source, mut tui) = open_local_task(&mut app, &model, &cwd).await?;
+        let backend_id = source.backend_id();
+        let mut backends = BackendSessions::new(source);
+        let source_slot = backends.displayed;
+        let thread_id = app.chat_widget.thread_id().unwrap();
+        let preview = |app: &App| {
+            let lines = app
+                .chat_widget
+                .active_cell_transcript_lines(/*width*/ 80)
+                .unwrap_or_default();
+            ratatui::text::Text::from(lines).to_string()
+        };
+        let receive_delta = async |app: &mut App, backends: &mut BackendSessions| {
+            loop {
+                let (owner, event) = time::timeout(
+                    Duration::from_secs(/*secs*/ 5),
+                    backends.next_event(/*paused_backend*/ None),
+                )
+                .await
+                .expect("app-server should emit a reply delta");
+                let event = event.expect("connected");
+                let delta = matches!(&event.event, AppServerEvent::ServerNotification(n)
+                    if matches!(n.as_ref(), ServerNotification::AgentMessageDelta(_)));
+                let displayed = backends.displayed_owner();
+                let slot = backends.slot(owner).unwrap();
+                let (server, inputs) = backends.session_and_parked_inputs(slot);
+                app.handle_polled_backend_event(server, displayed, inputs, event)
+                    .await;
+                drain_active_thread_events(app);
+                if delta {
+                    break;
+                }
+            }
+        };
+
+        let source = backends.session_at_mut(source_slot);
+        submit_prompt(&mut app, "Count to three");
+        app.submit_thread_op(source, thread_id, next_user_turn_event(&mut events))
+            .await?;
+        before.send(()).unwrap();
+        if !switch_before_first_event {
+            receive_delta(&mut app, &mut backends).await;
+            assert_eq!(preview(&app), "• One");
+        }
+
+        if switch_backend {
+            let other = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+            let id = other.backend_id();
+            backends.settings.insert(id, app.backend_settings());
+            backends.insert(other);
+            Box::pin(app.start_new_session_on_other_backend(
+                &mut tui,
+                &mut backends,
+                id,
+                NewBackendSession::Fresh { name: None },
+            ))
+            .await
+            .expect("open a fresh conversation");
+        } else {
+            app.start_agents_overview_session(
+                &mut tui,
+                backends.session_at_mut(source_slot),
+                Some(cwd.clone()),
+                /*managed_worktree*/ None,
+                /*startup_draft*/ None,
+            )
+            .await?;
+        }
+        assert_ne!(app.chat_widget.thread_id(), Some(thread_id));
+        if switch_before_first_event {
+            receive_delta(&mut app, &mut backends).await;
+        }
+        while_away.send(()).unwrap();
+        receive_delta(&mut app, &mut backends).await;
+        assert!(!preview(&app).contains("two"));
+
+        if switch_backend {
+            app.resume_backend_session(
+                &mut tui,
+                &mut backends,
+                SessionTarget {
+                    backend_id,
+                    path: None,
+                    thread_id,
+                    cwd: Some(cwd),
+                    history_mode: None,
+                },
+            )
+            .await?;
+        } else {
+            app.select_agents_overview_thread(
+                &mut tui,
+                backends.session_at_mut(source_slot),
+                thread_id,
+            )
+            .await?;
+        }
+        drain_active_thread_events(&mut app);
+        assert_eq!(app.chat_widget.thread_id(), Some(thread_id));
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(preview(&app), @"• One two");
+        }
+        after.send(()).unwrap();
+        receive_delta(&mut app, &mut backends).await;
+        assert_eq!(preview(&app), "• One two three");
+        wait_for_turn_completed(&mut app, backends.session_at_mut(source_slot), thread_id).await;
+        backends.shutdown().await?;
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn embedded_session_switch_routes_background_approval_and_restores_draft() -> Result<()> {
-    use app_test_support::MockResponsesConfig;
-
     core_test_support::skip_if_no_network!(Ok(()));
     let (release_command, gate) = oneshot::channel();
     let (model, _) = start_streaming_sse_server(vec![
@@ -357,25 +529,7 @@ async fn embedded_session_switch_routes_background_approval_and_restores_draft()
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     let folder = tempdir()?;
     let cwd = folder.path().canonicalize()?;
-    MockResponsesConfig::new(model.uri())
-        .with_approval_policy("on-request")
-        .with_extra_config(&format!(
-            "[projects.{}]\ntrust_level = 'trusted'",
-            serde_json::to_string(&cwd)?
-        ))
-        .write(&app.config.codex_home)?;
-    app.config = app.rebuild_config_for_cwd(cwd.clone()).await?;
-    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
-    let mut tui = crate::tui::test_support::make_test_tui()?;
-    tui.pause_events();
-    app.start_agents_overview_session(
-        &mut tui,
-        &mut server,
-        Some(cwd.clone()),
-        /*managed_worktree*/ None,
-        /*startup_draft*/ None,
-    )
-    .await?;
+    let (mut server, mut tui) = open_local_task(&mut app, &model, &cwd).await?;
     let first = app.chat_widget.thread_id().expect("first session");
     submit_prompt(&mut app, "Run the command");
     app.submit_thread_op(&mut server, first, next_user_turn_event(&mut events))

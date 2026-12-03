@@ -54,6 +54,11 @@ pub enum CloudOperation {
     SubmitUserMessage(Box<TurnStartParams>),
     /// Apply the result of a name write that already succeeded outside the command queue.
     ThreadNameSaved(ThreadSetNameParams),
+    /// Navigation may release this attachment only if it has no live turn.
+    UnsubscribeIfIdle {
+        thread_id: String,
+        identified: oneshot::Sender<String>,
+    },
     ResumeDisconnectedThread {
         thread_id: String,
         require_history: bool,
@@ -500,10 +505,29 @@ impl CloudRequestHandle {
         ))
     }
 
-    /// Installs the prepared attachment on the worker before its next ordinary command.
-    pub async fn commit_prepared_resume(&self) -> Result<(), TypedRequestError> {
+    /// Installs the prepared attachment and reports whether its existing reply stream continued.
+    pub async fn commit_prepared_resume(&self) -> Result<bool, TypedRequestError> {
         let response = self.send(CloudOperation::CommitPreparedResume).await;
-        crate::decode_typed_response("thread/resume", response)
+        let reused: Option<bool> = crate::decode_typed_response("thread/resume", response)?;
+        Ok(reused.unwrap_or_default())
+    }
+
+    /// Returns a receiver when navigation retains the attachment. It identifies the
+    /// live turn as soon as known, or closes if the attachment is released first.
+    pub async fn unsubscribe_if_idle(
+        &self,
+        thread_id: String,
+    ) -> io::Result<Option<oneshot::Receiver<String>>> {
+        let (identified, receiver) = oneshot::channel();
+        let value = self
+            .send(CloudOperation::UnsubscribeIfIdle {
+                thread_id,
+                identified,
+            })
+            .await?
+            .map_err(|error| io::Error::other(error.message))?;
+        let retained: Option<bool> = serde_json::from_value(value).map_err(io::Error::other)?;
+        Ok(retained.unwrap_or_default().then_some(receiver))
     }
 
     async fn send(&self, operation: CloudOperation) -> io::Result<RequestResult> {

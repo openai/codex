@@ -278,6 +278,26 @@ impl AppServerSession {
         self.older_item_cursor(thread_id).is_some()
     }
 
+    pub(crate) fn history_pagination(
+        &self,
+        thread_id: ThreadId,
+    ) -> Option<ThreadHistoryPagination> {
+        self.history_pagination.get(&thread_id).cloned()
+    }
+
+    pub(crate) fn restore_history_pagination(
+        &mut self,
+        thread_id: ThreadId,
+        page: Option<ThreadHistoryPagination>,
+    ) {
+        if let Some(mut page) = page {
+            page.loading_older = false;
+            self.history_pagination.insert(thread_id, page);
+        } else {
+            self.history_pagination.remove(&thread_id);
+        }
+    }
+
     pub(crate) fn older_item_cursor(&self, thread_id: ThreadId) -> Option<&str> {
         self.history_pagination
             .get(&thread_id)

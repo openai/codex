@@ -1,4 +1,4 @@
-//! Adapts native Cloud requests and the currently open conversation’s reply stream.
+//! Adapts native Cloud requests, the foreground reply stream and other running turns.
 //! A replacement becomes active only after its native attachment opens successfully.
 //! Loaded-thread queries report reply attachments, not retained resume metadata.
 
@@ -6,6 +6,7 @@ mod auth;
 mod cloud_project;
 mod events;
 mod idle;
+mod parked;
 mod requests;
 pub(crate) use requests::list_turns;
 mod thread_title;
@@ -72,8 +73,22 @@ struct MissingReplyAttachment;
 pub struct CloudRecoverySignInChanged;
 
 struct Attachment {
+    turn: Option<RunningTurn>,
+    identified: Vec<oneshot::Sender<String>>,
     thread_id: String,
     stream: ReplyStream,
+}
+
+/// A retained turn may have only an active-thread status until its first frame.
+#[derive(Clone, PartialEq, Eq)]
+struct RunningTurn {
+    turn_id: Option<String>,
+}
+
+impl RunningTurn {
+    fn matches(&self, id: &str) -> bool {
+        self.turn_id.as_deref().is_none_or(|current| current == id)
+    }
 }
 
 #[derive(Default)]
@@ -81,6 +96,12 @@ struct Replies {
     catching_up: bool,
     idle: Option<idle::Recovery>,
     active: Option<Attachment>,
+    // An activation snapshot cannot override a newer transcript event.
+    turn_revision: u64,
+    // Track terminal IDs only while an admission receipt is outstanding.
+    admission_completions: Option<std::collections::HashSet<String>>,
+    parked: std::collections::VecDeque<parked::Reply>,
+    poll_parked_first: bool,
     attached: Arc<AtomicBool>,
     generation: u64,
     stream_losses: CloudStreamLosses,
@@ -90,33 +111,58 @@ struct Replies {
 
 impl Replies {
     fn set_active(&mut self, active: Option<Attachment>) {
+        if active.is_some() {
+            self.generation = self.generation.wrapping_add(1);
+        }
         self.catching_up = false;
+        self.turn_revision = 0;
         self.active = active;
         self.attached
             .store(self.active.is_some(), Ordering::Relaxed);
     }
 
     async fn next_event(&mut self, output: &mpsc::UnboundedSender<AppServerEvent>) {
+        if self.parked.is_empty() {
+            return self.next_foreground_event(output).await;
+        }
+        // A selection can cancel this poll. All streams and pending opens remain in the worker.
+        std::future::poll_fn(|cx| {
+            if self.poll_parked_first && self.poll_parked(cx, output).is_ready() {
+                self.poll_parked_first = false;
+                return std::task::Poll::Ready(());
+            }
+            let foreground = std::pin::pin!(self.next_foreground_event(output)).poll(cx);
+            if foreground.is_ready() {
+                self.poll_parked_first = true;
+                return foreground;
+            }
+            if !self.poll_parked_first {
+                return self.poll_parked(cx, output);
+            }
+            std::task::Poll::Pending
+        })
+        .await
+    }
+
+    async fn next_foreground_event(&mut self, output: &mpsc::UnboundedSender<AppServerEvent>) {
         if let Some(recovery) = &mut self.idle
             && let Some((root, _, open)) = &mut recovery.held
         {
             let opened = open.await;
             let root = std::mem::take(root);
             recovery.held = None;
-            if let Some(opened) = opened {
+            if let Some(mut opened) = opened {
                 if let Err(reason) = recovery.check_permit() {
                     let _ = opened.ack.send(Err(io::Error::other(reason)));
                     return;
                 }
-                let (stream, first) = match check_prepared_stream((opened.stream, opened.first)) {
-                    Ok(attachment) => attachment,
-                    Err(error) => {
-                        let _ = opened
-                            .ack
-                            .send(Err(idle::reply_stream_error(error.as_ref())));
-                        return;
-                    }
-                };
+                if let Err(error) = check_prepared_stream(&mut opened.stream, opened.first.as_ref())
+                {
+                    let _ = opened
+                        .ack
+                        .send(Err(idle::reply_stream_error(error.as_ref())));
+                    return;
+                }
                 // Commit through the acknowledgement. If the caller timed out
                 // and closed it first, leave the stream held and drop it here.
                 if opened.ack.send(Ok(())).is_err() {
@@ -125,7 +171,7 @@ impl Replies {
                 recovery.installed = Some(tokio::time::Instant::now());
                 recovery.observed_idle = None;
                 self.stream_losses.supersede(&root);
-                self.install(&root, stream, first, output);
+                self.install(&root, opened.stream, opened.first, output);
                 self.catching_up = true;
             }
         } else {
@@ -187,13 +233,9 @@ impl Replies {
             active.stream.next().await
         };
         match next {
-            Some(Ok(event)) => forward(
-                &active.thread_id,
-                event,
-                output,
-                &mut self.latest_status,
-                self.idle.as_mut(),
-            ),
+            Some(Ok(event)) => {
+                self.forward_active(event, output);
+            }
             ended => {
                 let id = active.thread_id.clone();
                 let error = ended.and_then(Result::err);
@@ -262,6 +304,15 @@ impl Replies {
         open: impl Future<Output = Result<ReplyStream, cloud::Error>>,
         output: &mpsc::UnboundedSender<AppServerEvent>,
     ) -> Result<()> {
+        if let Some(reply) = self
+            .parked
+            .iter_mut()
+            .find(|reply| reply.attachment.thread_id == id)
+        {
+            reply.check_connected()?;
+            self.promote_parked(id, output);
+            return Ok(());
+        }
         if let Some(opened) = self.open_attachment(id, open, output).await? {
             self.install_replacement(id, opened, output);
         }
@@ -288,12 +339,18 @@ impl Replies {
         (stream, first): OpenReplyStream,
         output: &mpsc::UnboundedSender<AppServerEvent>,
     ) {
+        self.prepare_replacement(id, output);
+        self.install(id, stream, first, output);
+    }
+
+    fn prepare_replacement(&mut self, id: &str, output: &mpsc::UnboundedSender<AppServerEvent>) {
+        let checking = self.poll_outgoing_turn(output);
         if let Some(idle) = &mut self.idle {
             idle.reset();
         }
         self.stream_losses.supersede(id);
+        self.park_outgoing(checking);
         self.latest_status = None;
-        self.install(id, stream, first, output);
     }
 
     fn install(
@@ -303,19 +360,14 @@ impl Replies {
         first_event: Option<cloud::Event>,
         output: &mpsc::UnboundedSender<AppServerEvent>,
     ) {
-        self.generation = self.generation.wrapping_add(1);
         self.set_active(Some(Attachment {
+            turn: None,
+            identified: Vec::new(),
             thread_id: id.to_owned(),
             stream,
         }));
         if let Some(event) = first_event {
-            forward(
-                id,
-                event,
-                output,
-                &mut self.latest_status,
-                self.idle.as_mut(),
-            );
+            self.forward_active(event, output);
         }
     }
 
@@ -350,6 +402,7 @@ impl Replies {
         {
             self.set_active(/*active*/ None);
         }
+        self.parked.retain(|reply| reply.attachment.thread_id != id);
     }
 
     fn admit_turn(
@@ -472,8 +525,30 @@ async fn run_worker_with_prepared(
                 return;
             }
             CloudOperation::ThreadNameSaved(params) => {
-                requests.thread_name_saved(params, output);
+                replies.thread_name_saved(requests, params, output);
                 let _ = command.response.send(Ok(Ok(Value::Null)));
+                continue;
+            }
+            CloudOperation::UnsubscribeIfIdle {
+                thread_id,
+                identified,
+            } => {
+                if command.response.is_closed() {
+                    continue;
+                }
+                let retained = replies.retain_for_navigation(&thread_id, output, identified);
+                if replies
+                    .active
+                    .as_ref()
+                    .is_none_or(|active| active.thread_id != thread_id)
+                {
+                    replies.park_loaded(
+                        requests
+                            .loaded
+                            .take_if(|settings| settings.thread.id == thread_id),
+                    );
+                }
+                let _ = command.response.send(Ok(Ok(Value::Bool(retained))));
                 continue;
             }
             CloudOperation::Request(request) => {
@@ -689,6 +764,8 @@ struct PreparedResume {
     opened: Option<OpenReplyStream>,
     history: mpsc::Receiver<crate::CloudCommand>,
     generation: u64,
+    // Dropping the candidate releases its parked stream, including on cancellation.
+    reservation: Arc<()>,
     canceled_recovery: Option<Arc<str>>,
     warning: Option<AppServerEvent>,
 }
@@ -696,17 +773,32 @@ struct PreparedResume {
 const PREPARED_EVENT_LIMIT: usize = 8;
 
 fn check_prepared_stream(
-    (mut stream, first): OpenReplyStream,
-) -> Result<OpenReplyStream, Option<cloud::Error>> {
+    stream: &mut ReplyStream,
+    first: Option<&cloud::Event>,
+) -> Result<(), Option<cloud::Error>> {
     let mut prefix = Vec::new();
-    // The regular stream path forwards the prefix and unread tail in order.
+    let mut result = Ok(());
     for _ in usize::from(first.is_some())..PREPARED_EVENT_LIMIT {
-        let Some(event) = check_reply_stream(&mut stream)? else {
-            break;
-        };
-        prefix.push(Ok(event));
+        match check_reply_stream(stream) {
+            Ok(Some(event)) => prefix.push(Ok(event)),
+            Ok(None) => break,
+            Err(error) => {
+                result = Err(error);
+                break;
+            }
+        }
     }
-    Ok((futures::stream::iter(prefix).chain(stream).boxed(), first))
+    // A failed promotion still owes events to the parked thread. Preserve the
+    // prefix, replacing the tail with EOF only if the probe found it terminal.
+    if result.is_err() || !prefix.is_empty() {
+        let tail = std::mem::replace(stream, futures::stream::empty().boxed());
+        *stream = if result.is_ok() {
+            futures::stream::iter(prefix).chain(tail).boxed()
+        } else {
+            futures::stream::iter(prefix).boxed()
+        };
+    }
+    result
 }
 
 async fn prepare_thread_resume(
@@ -730,11 +822,17 @@ async fn prepare_thread_resume(
             };
             let value = serde_json::to_value(&settings)?;
             let id = &settings.thread.id;
-            let opened = replies.open_attachment(id, requests.client.attach(id), output).await?;
-            Ok((settings, value, opened))
+            let reservation = Arc::new(());
+            let opened = if let Some(reply) = replies.parked.iter_mut().find(|reply| &reply.attachment.thread_id == id) {
+                reply.reservation = Arc::downgrade(&reservation);
+                None
+            } else {
+                replies.open_attachment(id, requests.client.attach(id), output).await?
+            };
+            Ok((settings, value, opened, reservation))
         } => prepared,
     };
-    let (settings, value, opened) = match prepared {
+    let (settings, value, opened, reservation) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
             let _ = ready.send(Ok(request_result(Err(error))));
@@ -747,6 +845,7 @@ async fn prepare_thread_resume(
         opened,
         history,
         generation: replies.generation,
+        reservation,
         canceled_recovery: None,
         warning: None,
     })
@@ -768,20 +867,34 @@ async fn advance_prepared_resume(
         match operation {
             CloudOperation::CommitPreparedResume => {
                 let ready = match candidate.opened {
-                    Some(opened) => check_prepared_stream(opened)
-                        .map(Some)
+                    Some((mut stream, first)) => check_prepared_stream(&mut stream, first.as_ref())
+                        .map(|()| Some((stream, first)))
                         .map_err(activation_stream_error),
                     None if replies.admit_turn(id, output).is_ok()
                         && replies.generation == candidate.generation =>
                     {
                         Ok(None)
                     }
-                    None => Err(MissingReplyAttachment.into()),
+                    None => replies
+                        .parked
+                        .iter_mut()
+                        .find(|reply| {
+                            reply
+                                .reservation
+                                .ptr_eq(&Arc::downgrade(&candidate.reservation))
+                        })
+                        .ok_or_else(|| MissingReplyAttachment.into())
+                        .and_then(parked::Reply::check_connected)
+                        .map(|()| None),
                 };
                 match ready {
                     Ok(opened) => {
                         // No await between accepting the handoff and replacing the state.
-                        if response.send(Ok(Ok(Value::Null))).is_ok() {
+                        let continued = opened.is_none();
+                        if response.send(Ok(Ok(Value::Bool(continued)))).is_ok() {
+                            if continued {
+                                replies.promote_parked(id, output);
+                            }
                             if let Some(opened) = opened {
                                 replies.install_replacement(id, opened, output);
                                 let status = &candidate.settings.thread.status;
@@ -792,7 +905,7 @@ async fn advance_prepared_resume(
                             }
                             requests.warned_partial_history =
                                 candidate.warning.as_ref().map(|_| id.clone());
-                            requests.loaded = Some(candidate.settings);
+                            replies.set_loaded(requests, candidate.settings);
                             if let Some(warning) = candidate.warning {
                                 let _ = output.send(warning);
                             }
@@ -866,12 +979,23 @@ async fn handle_request(
         // when the RPC result won the worker's select before the stream did.
         let _ = tokio::task::unconstrained(replies.forward_next(output)).now_or_never();
         return Ok(serde_json::json!({
-            "data": replies.active.iter().map(|active| &active.thread_id).collect::<Vec<_>>(),
+            "data": replies.active.iter().map(|active| &active.thread_id).chain(replies.parked.iter().map(|reply| &reply.attachment.thread_id)).collect::<Vec<_>>(),
             "nextCursor": null,
         }));
     }
     if let protocol::ClientRequest::ThreadRead { params, .. } = &request {
-        return requests.read_thread(params, replies.thread_status(&params.thread_id));
+        let parked = replies
+            .parked
+            .iter()
+            .find(|reply| reply.attachment.thread_id == params.thread_id);
+        let status = replies
+            .thread_status(&params.thread_id)
+            .or_else(|| parked?.status.as_ref().map(|(_, status)| status));
+        return requests.read_thread(
+            params,
+            status,
+            parked.and_then(|reply| reply.thread.as_ref()),
+        );
     }
     if let protocol::ClientRequest::ThreadUnsubscribe { params, .. } = &request {
         let status = if requests
@@ -881,6 +1005,13 @@ async fn handle_request(
         {
             replies.detach(&params.thread_id);
             requests.loaded = None;
+            protocol::ThreadUnsubscribeStatus::Unsubscribed
+        } else if replies
+            .parked
+            .iter()
+            .any(|reply| reply.attachment.thread_id == params.thread_id)
+        {
+            replies.detach(&params.thread_id);
             protocol::ThreadUnsubscribeStatus::Unsubscribed
         } else {
             protocol::ThreadUnsubscribeStatus::NotSubscribed
@@ -898,6 +1029,14 @@ async fn handle_request(
             .is_some_and(|attachment| attachment.thread_id == params.thread_id),
         _ => false,
     };
+    let generation = replies.generation;
+    let previous_turn = replies
+        .active
+        .as_ref()
+        .and_then(|active| active.turn.clone());
+    if matches!(&request, protocol::ClientRequest::TurnStart { .. }) {
+        replies.admission_completions = Some(Default::default());
+    }
     let response = {
         let handling = requests.handle(request, mode, environment, output);
         tokio::pin!(handling);
@@ -905,7 +1044,7 @@ async fn handle_request(
             // Local admission validation finishes before the RPC yields. Poll without
             // listening to the stream so a pending mutation cannot inherit stale idle.
             match handling.as_mut().now_or_never() {
-                Some(Err(error)) if error.is::<PreflightRejection>() => return Err(error),
+                Some(Err(error)) if error.is::<PreflightRejection>() => Some(Err(error)),
                 result => {
                     recovery.observed_idle = None;
                     result
@@ -919,8 +1058,29 @@ async fn handle_request(
             None => replies.while_listening(handling, output).await,
         }
     };
+    let completed = replies.admission_completions.take();
     match response? {
         requests::Response::Value(value) => Ok(value),
+        requests::Response::NameSaved(params) => {
+            replies.thread_name_saved(requests, params, output);
+            Ok(serde_json::to_value(protocol::ThreadSetNameResponse {})?)
+        }
+        requests::Response::Admission {
+            value,
+            running_turn,
+        } => {
+            if generation == replies.generation
+                && let Some(active) = &mut replies.active
+                && let Some(id) = running_turn
+                && completed.is_some_and(|completed| !completed.contains(&id))
+                && active.turn.as_ref().is_none_or(|running| {
+                    Some(running) == previous_turn.as_ref() || running.matches(&id)
+                })
+            {
+                active.identify(id);
+            }
+            Ok(value)
+        }
         requests::Response::Archived(thread_id) => {
             replies.detach(&thread_id);
             replies.stream_losses.supersede(&thread_id);
@@ -951,7 +1111,7 @@ async fn handle_request(
                     protocol::ThreadStatus::Idle
                 ));
             }
-            requests.loaded = Some(settings);
+            replies.set_loaded(requests, settings);
             requests.warned_partial_history = None;
             Ok(result)
         }

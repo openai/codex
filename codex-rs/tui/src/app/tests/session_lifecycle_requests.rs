@@ -1721,6 +1721,7 @@ async fn cloud_resume_picker_reconciles_admitted_steers() -> Result<()> {
                         .unwrap();
                     break;
                 }
+                CloudOperation::UnsubscribeIfIdle { .. } => Ok(serde_json::Value::Null),
                 _ => panic!("unexpected Cloud operation while resuming"),
             };
             command.response.send(Ok(reply)).unwrap();

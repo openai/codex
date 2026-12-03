@@ -551,6 +551,7 @@ impl App {
             self.cancel_agents_overview_refresh(owner);
         }
         let reconnecting = app_server.backend_id();
+        self.threads.forget_parked_stores(reconnecting);
         let registry = &self.backend_registry;
         self.threads
             .pending_app_server_requests
