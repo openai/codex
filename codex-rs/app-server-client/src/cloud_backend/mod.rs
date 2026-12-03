@@ -3,6 +3,7 @@
 //! Loaded-thread queries report reply attachments, not retained resume metadata.
 
 mod auth;
+mod cloud_project;
 mod events;
 mod idle;
 mod requests;
@@ -35,6 +36,7 @@ use tokio::sync::oneshot;
 pub use auth::connect;
 pub use auth::connect_cli;
 pub use auth::validate_cli_config;
+pub use cloud_project::project_from_local_cwd;
 pub(super) use thread_title::CloudTitleClient;
 
 type ReplyStream = BoxStream<'static, Result<cloud::Event, cloud::Error>>;

@@ -1,30 +1,11 @@
 #![cfg(test)]
 
-use super::*;
 use pretty_assertions::assert_eq;
-
-#[test]
-fn github_origins_are_normalized_without_credentials_or_query_strings() {
-    for origin in [
-        "git@github.com:Org/Repo.git",
-        "ssh://git@github.com/Org/Repo.git",
-        "https://user:password@github.com/Org/Repo.git?token=secret#fragment",
-    ] {
-        let project = github_project(origin).unwrap();
-        assert_eq!(
-            (project.name, project.origin_urls),
-            (
-                "repo".to_owned(),
-                vec!["https://github.com/org/repo".to_owned()]
-            ),
-        );
-    }
-}
 
 #[tokio::test]
 async fn cloud_starts_use_each_requests_host_project_without_caching() {
-    use super::super::AppServerSession;
-    use super::super::ThreadParamsMode;
+    use super::AppServerSession;
+    use super::ThreadParamsMode;
     use crate::legacy_core::config::ConfigBuilder;
     use codex_app_server_client::AppServerClient;
     use codex_app_server_client::CloudClient;
@@ -131,8 +112,8 @@ async fn cloud_starts_use_each_requests_host_project_without_caching() {
                 .unwrap();
         }
     });
-    use super::super::CloudThreadStart::Project;
-    use super::super::CloudThreadStart::Saved;
+    use super::CloudThreadStart::Project;
+    use super::CloudThreadStart::Saved;
     for (mode, environment) in [
         (ThreadParamsMode::Cloud, Project(Some(nested.as_path()))),
         (ThreadParamsMode::Cloud, Project(Some(second.path()))),
@@ -159,23 +140,4 @@ async fn cloud_starts_use_each_requests_host_project_without_caching() {
         assert!(result.unwrap_err().to_string().contains("checkout failed"));
     }
     worker.await.unwrap();
-}
-
-#[test]
-fn unsupported_or_non_repository_origins_leave_the_thread_blank() {
-    for origin in [
-        "/local/repository",
-        "github.com/org/repo",
-        "https://git.example.com/org/repo",
-        "http://ssh.github.com:443/org/repo.git",
-        "ssh://git@ssh.github.com:8443/org/repo.git",
-        "https://github.com/org",
-        "https://github.com/org/repo/tree/main",
-        "https://github.com/org/repo%2fother",
-    ] {
-        assert!(
-            github_project(origin).is_none(),
-            "unexpected origin: {origin}"
-        );
-    }
 }

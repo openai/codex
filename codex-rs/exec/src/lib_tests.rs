@@ -288,6 +288,7 @@ fn runtime_warnings_are_filtered_to_the_primary_thread() {
             &ServerNotification::Warning(warning),
             primary_thread_id,
             turn_id,
+            /*cloud_turn_started*/ None,
         )
     });
 
@@ -311,9 +312,33 @@ fn runtime_warnings_are_filtered_to_the_primary_thread() {
             ..recovery
         }),
     ]
-    .map(|notification| should_process_notification(&notification, primary_thread_id, turn_id));
+    .map(|notification| {
+        should_process_notification(
+            &notification,
+            primary_thread_id,
+            turn_id,
+            /*cloud_turn_started*/ None,
+        )
+    });
 
     assert_eq!(outcomes, [true, true, false, false]);
+}
+
+#[test]
+fn cloud_exec_emits_only_the_first_start_for_the_admitted_turn() {
+    let mut started = false;
+    let emitted = ["other", "admitted", "admitted"].map(|id| {
+        let event = serde_json::from_value(serde_json::json!({
+            "method": "turn/started",
+            "params": {
+                "threadId": "thread",
+                "turn": {"id": id, "items": [], "itemsView": "notLoaded", "status": "inProgress"}
+            }
+        }))
+        .unwrap();
+        should_process_notification(&event, "thread", "admitted", Some(&mut started))
+    });
+    assert_eq!(emitted, [false, true, false]);
 }
 
 #[tokio::test]

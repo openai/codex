@@ -4,18 +4,24 @@ use clap::Parser;
 use clap::ValueEnum;
 use codex_protocol::protocol::ThreadSource;
 use codex_utils_cli::CliConfigOverrides;
+use codex_utils_cli::CloudOptions;
 use codex_utils_cli::SharedCliOptions;
 use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
 #[command(
     version,
+    mut_arg("cloud", |arg| arg.global(true)),
+    mut_arg("cloud_env", |arg| arg.global(true)),
     override_usage = "codex exec [OPTIONS] [PROMPT]\n       codex exec [OPTIONS] <COMMAND> [ARGS]"
 )]
 pub struct Cli {
     /// Action to perform. If omitted, runs a new non-interactive session.
     #[command(subcommand)]
     pub command: Option<Command>,
+
+    #[command(flatten)]
+    pub cloud: CloudOptions,
 
     /// Connect to an existing app server.
     /// Explicit --model and -c model_reasoning_effort overrides update the remote thread

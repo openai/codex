@@ -1,10 +1,12 @@
-//! Execute a noninteractive turn on an existing app server, using its configuration and credentials.
+//! Execute noninteractive turns via an external app server or native Cloud connection.
 
 use super::*;
 use anyhow::Context;
+use codex_app_server_client::EnvironmentSelection;
 use codex_app_server_client::RemoteAppServerClient;
 use codex_app_server_client::RemoteAppServerConnectArgs;
 use codex_app_server_client::RemoteAppServerEndpoint;
+use codex_app_server_client::cloud_backend;
 
 pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::Result<()> {
     anyhow::ensure!(
@@ -17,6 +19,7 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
             && cli.cyber_access_program.is_none()
             && cli.output_schema.is_none()
             && cli.images.is_empty()
+            && !matches!(&cli.command, Some(ExecCommand::Resume(args)) if !args.images.is_empty())
             && !cli.oss
             && cli.oss_provider.is_none()
             && cli.config_profile_v2.is_none()
@@ -58,40 +61,14 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
     }
     // Match local exec precedence: --model wins over -c model=... .
     let model = cli.model.clone().or(model);
-    let (session_id, prompt) = match cli.command {
-        None => (None, resolve_root_prompt(cli.prompt)),
-        Some(ExecCommand::Resume(args)) => {
-            anyhow::ensure!(
-                !args.last && !args.all && args.images.is_empty(),
-                "remote resume requires a thread UUID"
-            );
-            let id = args
-                .session_id
-                .filter(|id| Uuid::parse_str(id).is_ok())
-                .ok_or_else(|| anyhow::anyhow!("remote resume requires a thread UUID"))?;
-            (Some(id), resolve_prompt(args.prompt.or(cli.prompt)))
-        }
-        _ => anyhow::bail!("--remote supports exec and exec resume"),
-    };
-    let bound_output = cli
-        .last_message_file
-        .as_deref()
-        .map(codex_exec_server::BoundOutput::open)
-        .transpose()?;
-    let mut processor: Box<dyn EventProcessor> = if cli.json {
-        Box::new(EventProcessorWithJsonOutput::new(cli.last_message_file))
-    } else {
-        let ansi = match cli.color {
-            cli::Color::Always => true,
-            cli::Color::Never => false,
-            cli::Color::Auto => supports_color::on_cached(Stream::Stderr).is_some(),
-        };
-        Box::new(EventProcessorWithHumanOutput::create_with_ansi(
-            ansi,
-            /*config*/ None,
-            cli.last_message_file,
-        ))
-    };
+    let turn = prepare(
+        cli.command,
+        cli.prompt,
+        Vec::new(),
+        cli.color,
+        cli.last_message_file,
+        cli.json,
+    )?;
     let client = AppServerClient::Remote(
         RemoteAppServerClient::connect(RemoteAppServerConnectArgs {
             required_human_approval: false,
@@ -105,6 +82,166 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
         })
         .await?,
     );
+    run_turn(client, turn, model, effort, /*environment*/ None).await
+}
+
+pub(super) fn validate_cloud(cli: &Cli) -> anyhow::Result<()> {
+    cli.cloud
+        .validate(
+            &cli.shared,
+            &cli.config_overrides,
+            matches!(cli.command, Some(ExecCommand::Resume(_))),
+        )
+        .map_err(anyhow::Error::msg)?;
+    if !cli.cloud.enabled {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        cli.remote.is_none() && cli.remote_auth_token_env.is_none(),
+        "--cloud cannot be combined with --remote"
+    );
+    anyhow::ensure!(
+        !cli.trust
+            && !cli.ephemeral
+            && !cli.ignore_rules
+            && cli.thread_source.is_none()
+            && cli.cyber_access_program.is_none()
+            && cli.output_schema.is_none(),
+        "--cloud does not support --trust, --ephemeral, --ignore-rules, --thread-source, --cyber-access-program or --output-schema"
+    );
+    anyhow::ensure!(
+        !matches!(
+            cli.command,
+            Some(ExecCommand::Fork(_) | ExecCommand::Review(_))
+        ),
+        "Cloud does not support exec fork or review"
+    );
+    Ok(())
+}
+
+pub(super) async fn run_cloud(
+    turn: PreparedTurn,
+    config: &Config,
+    model: Option<String>,
+    saved_environment: Option<String>,
+    loader_overrides: LoaderOverrides,
+    strict_config: bool,
+) -> anyhow::Result<()> {
+    let client = cloud_backend::connect_cli(
+        config,
+        loader_overrides,
+        strict_config,
+        codex_cloud_config::managed_config_bundle_loader_for_auth,
+    )
+    .await
+    .map_err(|err| anyhow::anyhow!("{err}"))?;
+    let environment = match saved_environment {
+        Some(id) => Some(EnvironmentSelection::Saved(id)),
+        None if turn.session_id.is_none() => {
+            cloud_backend::project_from_local_cwd(config.cwd.as_path())
+                .await
+                .map(EnvironmentSelection::Project)
+        }
+        None => None,
+    };
+    run_turn(client, turn, model, /*effort*/ None, environment).await
+}
+
+pub(super) struct PreparedTurn {
+    session_id: Option<String>,
+    input: Vec<codex_app_server_protocol::UserInput>,
+    processor: Box<dyn EventProcessor>,
+    bound_output: Option<codex_exec_server::BoundOutput>,
+}
+
+pub(super) fn prepare(
+    command: Option<ExecCommand>,
+    prompt: Option<String>,
+    mut images: Vec<PathBuf>,
+    color: cli::Color,
+    last_message_file: Option<PathBuf>,
+    json: bool,
+) -> anyhow::Result<PreparedTurn> {
+    let (session_id, prompt) = match command {
+        None => (None, resolve_root_prompt(prompt)),
+        Some(ExecCommand::Resume(args)) => {
+            anyhow::ensure!(
+                !args.last && !args.all,
+                "remote resume requires a thread UUID"
+            );
+            let id = args
+                .session_id
+                .filter(|id| Uuid::parse_str(id).is_ok())
+                .ok_or_else(|| anyhow::anyhow!("remote resume requires a thread UUID"))?;
+            images.extend(args.images);
+            (Some(id), resolve_prompt(args.prompt.or(prompt)))
+        }
+        _ => anyhow::bail!("--remote supports exec and exec resume"),
+    };
+    let mut input = Vec::new();
+    // Bound aggregate memory while preparing inline images. The Cloud client
+    // enforces the tighter encoded request limit before submitting the turn.
+    let mut image_bytes = 0;
+    for path in images {
+        let mut image = UserInput::LocalImage { path, detail: None };
+        codex_user_input::snapshot_local_user_input(&mut image)?;
+        if let UserInput::Image {
+            image: codex_protocol::models::ImageReference::Inline { image_url },
+            ..
+        } = &image
+        {
+            image_bytes += image_url.len();
+            anyhow::ensure!(
+                image_bytes <= 4 * 1024 * 1024,
+                "Cloud image attachments exceed 4 MiB"
+            );
+        }
+        input.push(image.into());
+    }
+    input.push(codex_app_server_protocol::UserInput::Text {
+        text: prompt,
+        text_elements: Vec::new(),
+    });
+    let bound_output = last_message_file
+        .as_deref()
+        .map(codex_exec_server::BoundOutput::open)
+        .transpose()?;
+    let processor: Box<dyn EventProcessor> = if json {
+        Box::new(EventProcessorWithJsonOutput::new(last_message_file))
+    } else {
+        let ansi = match color {
+            cli::Color::Always => true,
+            cli::Color::Never => false,
+            cli::Color::Auto => supports_color::on_cached(Stream::Stderr).is_some(),
+        };
+        Box::new(EventProcessorWithHumanOutput::create_with_ansi(
+            ansi,
+            /*config*/ None,
+            last_message_file,
+        ))
+    };
+    Ok(PreparedTurn {
+        session_id,
+        input,
+        processor,
+        bound_output,
+    })
+}
+
+async fn run_turn(
+    client: AppServerClient,
+    turn: PreparedTurn,
+    model: Option<String>,
+    effort: Option<codex_protocol::openai_models::ReasoningEffort>,
+    environment: Option<EnvironmentSelection>,
+) -> anyhow::Result<()> {
+    let PreparedTurn {
+        session_id,
+        input,
+        mut processor,
+        bound_output,
+    } = turn;
+    let is_cloud = matches!(client, AppServerClient::Cloud(_));
     let mut ids = RequestIdSequencer::new();
     let (thread, policy, reviewer) = if let Some(thread_id) = session_id {
         let response = client
@@ -123,19 +260,28 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
             response.approvals_reviewer,
         )
     } else {
-        let response = client
-            .request_typed::<ThreadStartResponse>(ClientRequest::ThreadStart {
-                request_id: ids.next(),
-                params: ThreadStartParams {
-                    model: model.clone(),
-                    ..Default::default()
-                },
-            })
-            .await?;
+        let request_id = ids.next();
+        let params = ThreadStartParams {
+            model: model.clone(),
+            ..Default::default()
+        };
+        let started: ThreadStartResponse = match environment {
+            Some(environment) => {
+                client
+                    .request_handle()
+                    .start_cloud_thread_with_environment(request_id, params, environment)
+                    .await?
+            }
+            None => {
+                client
+                    .request_typed(ClientRequest::ThreadStart { request_id, params })
+                    .await?
+            }
+        };
         (
-            response.thread,
-            response.approval_policy,
-            response.approvals_reviewer,
+            started.thread,
+            started.approval_policy,
+            started.approvals_reviewer,
         )
     };
     anyhow::ensure!(
@@ -153,24 +299,36 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
             let _ = interrupt_tx.send(());
         }
     });
-    let response: TurnStartResponse = client
+    let message_id = is_cloud.then(|| ThreadId::new().to_string());
+    let response = client
         .request_typed(ClientRequest::TurnStart {
             request_id: ids.next(),
             params: TurnStartParams {
                 thread_id: thread.id.clone(),
                 turn_trigger: Some("exec".into()),
-                input: vec![codex_app_server_protocol::UserInput::Text {
-                    text: prompt,
-                    text_elements: Vec::new(),
-                }],
-                // Like other app-server clients, explicit overrides apply to this
-                // turn and subsequent turns. Omission preserves the thread settings.
-                model,
+                client_user_message_id: message_id.clone(),
+                input,
+                // Cloud exec selects its model at thread creation. Remote overrides
+                // apply to the submitted turn, including on resume.
+                model: if is_cloud { None } else { model },
                 effort,
                 ..Default::default()
             },
         })
-        .await?;
+        .await;
+    // Cloud reports local preflight rejections as JSON-RPC invalid params.
+    let response: TurnStartResponse = match message_id {
+        Some(_) if matches!(&response, Err(TypedRequestError::Server { source, .. }) if source.code == -32602) => {
+            response?
+        }
+        Some(id) => response.with_context(|| {
+            format!(
+                "Check Cloud thread {} (message {id}) before retrying submission",
+                thread.id
+            )
+        })?,
+        None => response?,
+    };
     finish_turn(
         client,
         ids,
@@ -186,3 +344,7 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
     )
     .await
 }
+
+#[cfg(test)]
+#[path = "remote_tests.rs"]
+mod tests;

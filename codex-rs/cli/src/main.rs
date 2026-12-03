@@ -1074,10 +1074,10 @@ async fn dispatch_cli(
     if (cli.interactive.cloud.enabled || cli.interactive.cloud.environment.is_some())
         && !matches!(
             cli.subcommand,
-            None | Some(Subcommand::Agents(_) | Subcommand::Resume(_))
+            None | Some(Subcommand::Agents(_) | Subcommand::Resume(_) | Subcommand::Exec(_))
         )
     {
-        anyhow::bail!("--cloud supports interactive sessions, agents, and resume");
+        anyhow::bail!("--cloud supports interactive sessions, agents, resume, and exec");
     }
     if let Some(Subcommand::Fork(command)) = &cli.subcommand
         && (command.config_overrides.0.cloud.enabled
@@ -1222,6 +1222,12 @@ async fn dispatch_cli(
                 .await??;
         }
         Some(Subcommand::Exec(mut exec_cli)) => {
+            exec_cli.cloud.inherit(interactive.cloud);
+            if exec_cli.cloud.enabled
+                && (interactive.approval_policy.is_some() || interactive.web_search)
+            {
+                anyhow::bail!("--cloud uses server-managed permissions and web search");
+            }
             if let Some(root_endpoint) = &root_remote
                 && let Some(exec_endpoint) = &exec_cli.remote
                 && root_endpoint != exec_endpoint

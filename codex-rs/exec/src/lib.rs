@@ -280,6 +280,7 @@ fn exec_stderr_env_filter() -> (EnvFilter, Option<mcp_log_filter::McpWorkerFilte
 }
 
 pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
+    remote::validate_cloud(&cli)?;
     if let Some(endpoint) = codex_app_server_client::resolve_remote_endpoint(
         cli.remote.clone(),
         cli.remote_auth_token_env.clone(),
@@ -299,6 +300,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
         mut command,
         remote: _,
         remote_auth_token_env: _,
+        cloud,
         strict_config,
         shared,
         thread_source,
@@ -716,11 +718,40 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
 
     set_default_client_residency_requirement(config.enforce_residency.value());
 
-    if !is_workload_identity_selected()
+    // Cloud checks the saved ChatGPT login at connection time. The local check
+    // prefers CODEX_API_KEY and can clear the saved login on a mismatch.
+    if !cloud.enabled
+        && !is_workload_identity_selected()
         && let Err(err) = enforce_login_restrictions(&config.auth_config()).await
     {
         eprintln!("{err}");
         std::process::exit(1);
+    }
+
+    if cloud.enabled {
+        codex_app_server_client::cloud_backend::validate_cli_config(&config)
+            .map_err(|err| anyhow::anyhow!("{err}"))?;
+        anyhow::ensure!(
+            skip_git_repo_check || get_git_repo_root(config.cwd.as_path()).is_some(),
+            "Not inside a trusted directory and --skip-git-repo-check was not specified."
+        );
+        let turn = remote::prepare(command, prompt, images, color, last_message_file, json_mode)?;
+        let model = if overrides.model.is_some()
+            || cli_kv_overrides.iter().any(|(key, _)| key == "model")
+        {
+            config.model.clone()
+        } else {
+            None
+        };
+        return remote::run_cloud(
+            turn,
+            &config,
+            model,
+            cloud.environment,
+            loader_overrides,
+            strict_config,
+        )
+        .await;
     }
 
     let otel = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1476,6 +1507,7 @@ async fn finish_turn(
     // Track whether a fatal error was reported by the server so we can
     // exit with a non-zero status for automation-friendly signaling.
     let mut error_seen = false;
+    let mut cloud_turn_started = matches!(client, AppServerClient::Cloud(_)).then_some(false);
     let mut interrupt_channel_open = true;
     let primary_thread_id_for_requests = thread_id;
     loop {
@@ -1511,7 +1543,10 @@ async fn finish_turn(
         };
 
         let Some(server_event) = server_event else {
-            if matches!(client, AppServerClient::Remote(_)) {
+            if matches!(
+                client,
+                AppServerClient::Remote(_) | AppServerClient::Cloud(_)
+            ) {
                 anyhow::bail!("app-server disconnected before turn completion");
             }
             break;
@@ -1546,15 +1581,24 @@ async fn finish_turn(
                     &notification,
                     &primary_thread_id_for_requests,
                     &task_id,
+                    cloud_turn_started.as_mut(),
                 ) {
-                    maybe_backfill_turn_completed_items(
+                    if let Err(err) = maybe_backfill_turn_completed_items(
                         thread_ephemeral,
                         history_mode,
                         &client,
                         &mut request_ids,
                         &mut notification,
                     )
-                    .await;
+                    .await
+                    {
+                        if matches!(client, AppServerClient::Cloud(_))
+                            && matches!(&notification, ServerNotification::TurnCompleted(turn) if turn.turn.status == codex_app_server_protocol::TurnStatus::Completed)
+                        {
+                            anyhow::bail!("Could not recover the Cloud reply: {err}");
+                        }
+                        warn!("{err}");
+                    }
 
                     match event_processor.process_server_notification(notification) {
                         CodexStatus::Running => {}
@@ -1579,7 +1623,17 @@ async fn finish_turn(
             AppServerEvent::ThreadStreamDisconnected(error) => {
                 anyhow::bail!("app-server stream disconnected: {}", error.error.message)
             }
-            AppServerEvent::CloudInventoryChanged(_)
+            AppServerEvent::CloudInventoryChanged(Some(notification)) => {
+                if let ServerNotification::ThreadStatusChanged(status) = *notification
+                    && status.thread_id == primary_thread_id_for_requests
+                    && matches!(status.status, codex_app_server_protocol::ThreadStatus::Active { active_flags } if !active_flags.is_empty())
+                {
+                    anyhow::bail!(
+                        "Cloud thread {primary_thread_id_for_requests} is waiting for approval or user input. Open it in an interactive client to continue."
+                    );
+                }
+            }
+            AppServerEvent::CloudInventoryChanged(None)
             | AppServerEvent::ThreadStreamReconnected(_) => {}
             AppServerEvent::Lagged { skipped } => {
                 let message = lagged_event_warning_message(skipped);
@@ -1967,6 +2021,7 @@ fn should_process_notification(
     notification: &ServerNotification,
     thread_id: &str,
     turn_id: &str,
+    cloud_turn_started: Option<&mut bool>,
 ) -> bool {
     match notification {
         ServerNotification::ConfigWarning(_) | ServerNotification::DeprecationNotice(_) => true,
@@ -2021,7 +2076,10 @@ fn should_process_notification(
             notification.thread_id == thread_id && notification.turn_id == turn_id
         }
         ServerNotification::TurnStarted(notification) => {
-            notification.thread_id == thread_id && notification.turn.id == turn_id
+            // Cloud may deliver duplicate starts for the admitted turn.
+            notification.thread_id == thread_id
+                && notification.turn.id == turn_id
+                && !cloud_turn_started.is_some_and(|seen| std::mem::replace(seen, true))
         }
         _ => false,
     }
@@ -2033,15 +2091,15 @@ async fn maybe_backfill_turn_completed_items(
     client: &AppServerClient,
     request_ids: &mut RequestIdSequencer,
     notification: &mut ServerNotification,
-) {
+) -> anyhow::Result<()> {
     // In-process delivery may drop non-terminal item notifications under backpressure while still
     // guaranteeing `turn/completed`. Recover the completed turn's items before shutdown.
     if !should_backfill_turn_completed_items(thread_ephemeral, notification) {
-        return;
+        return Ok(());
     }
 
     let ServerNotification::TurnCompleted(payload) = notification else {
-        return;
+        return Ok(());
     };
 
     if history_mode == ThreadHistoryMode::Paginated {
@@ -2066,25 +2124,24 @@ async fn maybe_backfill_turn_completed_items(
             {
                 Ok(page) => page,
                 Err(err) => {
-                    warn!("thread/items/list failed during turn completion: {err}");
-                    return;
+                    anyhow::bail!("thread/items/list failed during turn completion: {err}");
                 }
             };
             for entry in page.data {
                 match ThreadItem::try_from(entry) {
                     Ok(item) => items.push(item),
                     Err(err) => {
-                        warn!(
+                        anyhow::bail!(
                             "thread/items/list returned an incomplete item during turn completion: {err}"
                         );
-                        return;
                     }
                 }
             }
             let Some(next) = page.next_cursor else { break };
             if !seen_cursors.insert(next.clone()) {
-                warn!("thread/items/list returned a repeated cursor during turn completion");
-                return;
+                anyhow::bail!(
+                    "thread/items/list returned a repeated cursor during turn completion"
+                );
             }
             cursor = Some(ThreadItemsListCursor::Opaque(next));
         }
@@ -2099,7 +2156,7 @@ async fn maybe_backfill_turn_completed_items(
             }
         }
         payload.turn.items = items;
-        return;
+        return Ok(());
     }
 
     let response = send_request_with_response::<ThreadReadResponse>(
@@ -2125,6 +2182,7 @@ async fn maybe_backfill_turn_completed_items(
             warn!("thread/read failed while backfilling turn items for turn completion: {err}");
         }
     }
+    Ok(())
 }
 
 /// Returns true only when `exec` can safely recover missing turn items from

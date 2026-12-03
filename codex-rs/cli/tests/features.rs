@@ -347,6 +347,43 @@ async fn features_list_honors_cloud_managed_feature_requirements() -> Result<()>
 }
 
 #[test]
+fn cloud_exec_preserves_chatgpt_login_when_an_api_key_is_exported() -> Result<()> {
+    let home = TempDir::new()?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        "cli_auth_credentials_store = 'file'\nforced_login_method = 'chatgpt'\n",
+    )?;
+    write_chatgpt_auth(
+        home.path(),
+        ChatGptAuthFixture::new("test-access-token")
+            .account_id("test-workspace")
+            .chatgpt_account_id("test-workspace")
+            .plan_type("free"),
+        AuthCredentialsStoreMode::File,
+    )?;
+    let auth_path = home.path().join("auth.json");
+    let saved_auth = std::fs::read(&auth_path)?;
+    // Invalid resume input stops exec before it can connect to Cloud.
+    let output = codex_command(home.path())?
+        .current_dir(home.path())
+        .env_remove("CODEX_ACCESS_TOKEN")
+        .env_remove("OPENAI_API_KEY")
+        .env("CODEX_API_KEY", "test-api-key")
+        .args(["exec", "--cloud", "--skip-git-repo-check"])
+        .args(["resume", "invalid-id", "hello"])
+        .assert()
+        .failure();
+    let error = std::str::from_utf8(&output.get_output().stderr)?;
+    assert!(
+        error.contains("remote resume requires a thread UUID")
+            || error.contains("Cloud cannot enforce managed execution requirements"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(auth_path)?, saved_auth);
+    Ok(())
+}
+
+#[test]
 fn cloud_launch_uses_the_interactive_terminal_with_or_without_a_prompt() -> Result<()> {
     let home = TempDir::new()?;
     for args in [vec!["--cloud"], vec!["--cloud", "hello"]] {

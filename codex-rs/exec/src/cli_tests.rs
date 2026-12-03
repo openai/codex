@@ -2,6 +2,21 @@ use super::*;
 use pretty_assertions::assert_eq;
 
 #[test]
+fn cloud_exec_rejects_unsupported_options_before_starting_a_thread() {
+    for args in [
+        vec!["--cloud", "--ephemeral", "hello"],
+        vec!["review", "--cloud", "--uncommitted"],
+        vec!["fork", "--cloud", "thread", "hello"],
+        vec!["resume", "--cloud", "--env", "saved", "thread", "hello"],
+        vec!["--cloud", "--remote", "unix://", "hello"],
+    ] {
+        let cli = Cli::try_parse_from(std::iter::once("codex-exec").chain(args)).unwrap();
+        assert!(cli.cloud.enabled);
+        assert!(crate::remote::validate_cloud(&cli).is_err());
+    }
+}
+
+#[test]
 fn resume_parses_prompt_after_global_flags() {
     const PROMPT: &str = "echo resume-with-global-flags-after-subcommand";
     let cli = Cli::parse_from([

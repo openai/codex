@@ -105,3 +105,29 @@ fn completed_reply_preserves_the_full_text_phase_questions_and_timestamp() -> Re
     );
     Ok(())
 }
+
+#[test]
+fn unknown_completion_status_still_finishes_the_matching_turn() -> Result<()> {
+    let summary = cloud::TurnSummary {
+        id: "turn".into(),
+        status: cloud::TurnStatus::Unknown(99),
+        started_at: Some(1),
+        completed_at: Some(2),
+        duration_ms: Some(1_000),
+        error: None,
+    };
+    let update = cloud::TranscriptUpdate::TurnCompleted(summary);
+    let Some(protocol::ServerNotification::TurnCompleted(actual)) =
+        transcript("thread".into(), update)?
+    else {
+        panic!("expected a terminal turn notification");
+    };
+    assert_eq!(actual.thread_id, "thread");
+    assert_eq!(actual.turn.id, "turn");
+    assert_eq!(actual.turn.status, protocol::TurnStatus::Failed);
+    assert_eq!(
+        actual.turn.error.unwrap().message,
+        "The cloud returned an unsupported turn status."
+    );
+    Ok(())
+}

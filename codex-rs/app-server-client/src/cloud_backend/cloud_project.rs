@@ -1,10 +1,10 @@
 //! Resolves a host project into credential-free GitHub checkout metadata.
 //! Local paths never become cloud executor cwd values or public wire fields.
 
-use codex_app_server_client::ProjectEnvironment;
+use crate::ProjectEnvironment;
 use std::path::Path;
 
-pub(super) async fn from_local_cwd(cwd: &Path) -> Option<ProjectEnvironment> {
+pub async fn project_from_local_cwd(cwd: &Path) -> Option<ProjectEnvironment> {
     let origin = codex_git_utils::get_git_origin_url(cwd).await?;
     github_project(origin.as_str())
 }
