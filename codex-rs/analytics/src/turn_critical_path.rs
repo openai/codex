@@ -61,7 +61,7 @@ pub struct TurnCriticalPathDurations {
     pub unknown_ms: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct CriticalPathEventParams {
     critical_path_status: &'static str,
     critical_path_duration_ms: Option<u64>,
