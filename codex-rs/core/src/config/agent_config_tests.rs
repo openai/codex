@@ -3,6 +3,8 @@
 //! Agent role discovery, precedence and multi-agent runtime settings.
 
 use super::*;
+use crate::config::config_fixture::load_base_config;
+use crate::config::config_fixture::load_base_toml;
 use crate::context::ContextualUserFragment;
 use crate::session::multi_agents::resolve_usage_hints;
 use codex_config::CONFIG_TOML_FILE;
@@ -47,12 +49,7 @@ async fn load_config_rejects_missing_agent_role_config_file() -> std::io::Result
         ..Default::default()
     };
 
-    let result = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await;
+    let result = load_base_config(codex_home.abs(), cfg).await;
     let err = result.expect_err("missing role config file should be rejected");
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     let message = err.to_string();
@@ -992,12 +989,7 @@ async fn load_config_resolves_agent_controls() -> std::io::Result<()> {
         ..Default::default()
     };
 
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
 
     assert_eq!(
         (
@@ -1019,168 +1011,54 @@ async fn load_config_resolves_agent_controls() -> std::io::Result<()> {
     Ok(())
 }
 
+fn config_with_nicknames(candidates: &[&str]) -> ConfigToml {
+    ConfigToml {
+        agents: Some(AgentsToml {
+            roles: BTreeMap::from([(
+                "researcher".to_string(),
+                AgentRoleToml {
+                    description: Some("Research role".to_string()),
+                    nickname_candidates: Some(candidates.iter().map(ToString::to_string).collect()),
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
 #[tokio::test]
 async fn load_config_normalizes_agent_role_nickname_candidates() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
-    let cfg = ConfigToml {
-        agents: Some(AgentsToml {
-            enabled: None,
-            max_concurrent_threads_per_session: None,
-            max_depth: None,
-            default_subagent_model: None,
-            default_subagent_reasoning_effort: None,
-            job_max_runtime_seconds: None,
-            interrupt_message: None,
-            roles: BTreeMap::from([(
-                "researcher".to_string(),
-                AgentRoleToml {
-                    description: Some("Research role".to_string()),
-                    config_file: None,
-                    nickname_candidates: Some(vec![
-                        "  Hypatia  ".to_string(),
-                        "Noether".to_string(),
-                    ]),
-                },
-            )]),
-        }),
-        ..Default::default()
-    };
-
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let cfg = config_with_nicknames(&["  Hypatia  ", "Noether"]);
+    let config = load_base_config(codex_home.abs(), cfg).await?;
 
     assert_eq!(
-        config
-            .agent_roles
-            .get("researcher")
-            .and_then(|role| role.nickname_candidates.as_ref())
-            .map(|candidates| candidates.iter().map(String::as_str).collect::<Vec<_>>()),
-        Some(vec!["Hypatia", "Noether"])
+        config.agent_roles["researcher"].nickname_candidates,
+        Some(vec!["Hypatia".to_string(), "Noether".to_string()])
     );
-
     Ok(())
 }
 
+#[test_case::test_case(&[], "must contain at least one name"; "empty")]
+#[test_case::test_case(&["Hypatia", " Hypatia "], "cannot contain duplicates"; "duplicate after trimming")]
+#[test_case::test_case(
+    &["Agent <One>"],
+    "may only contain ASCII letters, digits, spaces, hyphens, and underscores";
+    "unsafe characters"
+)]
 #[tokio::test]
-async fn load_config_rejects_empty_agent_role_nickname_candidates() -> std::io::Result<()> {
+async fn load_config_rejects_invalid_agent_role_nickname_candidates(
+    candidates: &[&str],
+    reason: &str,
+) -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
-    let cfg = ConfigToml {
-        agents: Some(AgentsToml {
-            enabled: None,
-            max_concurrent_threads_per_session: None,
-            max_depth: None,
-            default_subagent_model: None,
-            default_subagent_reasoning_effort: None,
-            job_max_runtime_seconds: None,
-            interrupt_message: None,
-            roles: BTreeMap::from([(
-                "researcher".to_string(),
-                AgentRoleToml {
-                    description: Some("Research role".to_string()),
-                    config_file: None,
-                    nickname_candidates: Some(Vec::new()),
-                },
-            )]),
-        }),
-        ..Default::default()
-    };
-
-    let result = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await;
-    let err = result.expect_err("empty nickname candidates should be rejected");
+    let cfg = config_with_nicknames(candidates);
+    let err = load_base_config(codex_home.abs(), cfg).await.unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-    assert!(
-        err.to_string()
-            .contains("agents.researcher.nickname_candidates")
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn load_config_rejects_duplicate_agent_role_nickname_candidates() -> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    let cfg = ConfigToml {
-        agents: Some(AgentsToml {
-            enabled: None,
-            max_concurrent_threads_per_session: None,
-            max_depth: None,
-            default_subagent_model: None,
-            default_subagent_reasoning_effort: None,
-            job_max_runtime_seconds: None,
-            interrupt_message: None,
-            roles: BTreeMap::from([(
-                "researcher".to_string(),
-                AgentRoleToml {
-                    description: Some("Research role".to_string()),
-                    config_file: None,
-                    nickname_candidates: Some(vec!["Hypatia".to_string(), " Hypatia ".to_string()]),
-                },
-            )]),
-        }),
-        ..Default::default()
-    };
-
-    let result = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await;
-    let err = result.expect_err("duplicate nickname candidates should be rejected");
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-    assert!(
-        err.to_string()
-            .contains("agents.researcher.nickname_candidates cannot contain duplicates")
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn load_config_rejects_unsafe_agent_role_nickname_candidates() -> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    let cfg = ConfigToml {
-        agents: Some(AgentsToml {
-            enabled: None,
-            max_concurrent_threads_per_session: None,
-            max_depth: None,
-            default_subagent_model: None,
-            default_subagent_reasoning_effort: None,
-            job_max_runtime_seconds: None,
-            interrupt_message: None,
-            roles: BTreeMap::from([(
-                "researcher".to_string(),
-                AgentRoleToml {
-                    description: Some("Research role".to_string()),
-                    config_file: None,
-                    nickname_candidates: Some(vec!["Agent <One>".to_string()]),
-                },
-            )]),
-        }),
-        ..Default::default()
-    };
-
-    let result = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await;
-    let err = result.expect_err("unsafe nickname candidates should be rejected");
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-    assert!(err.to_string().contains(
-            "agents.researcher.nickname_candidates may only contain ASCII letters, digits, spaces, hyphens, and underscores"
-        ));
-
+    let expected = format!("agents.researcher.nickname_candidates {reason}");
+    assert!(err.to_string().contains(&expected), "{err}");
     Ok(())
 }
 
@@ -1494,13 +1372,7 @@ sleep_tool = true
 "#,
     ] {
         let codex_home = tempdir()?;
-        let config_toml = toml::from_str(config_toml).expect("TOML should deserialize");
-        let config = Config::load_from_base_config_with_overrides(
-            config_toml,
-            ConfigOverrides::default(),
-            codex_home.abs(),
-        )
-        .await?;
+        let config = load_base_toml(codex_home.abs(), config_toml).await?;
 
         assert!(!config.multi_agent_v2.wait_agent_enabled);
     }

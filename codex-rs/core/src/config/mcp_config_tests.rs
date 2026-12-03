@@ -5,6 +5,8 @@
 use super::*;
 use crate::config::ConfigBuilder;
 use crate::config::ConfigOverrides;
+use crate::config::config_fixture::load_base_config;
+use crate::config::config_fixture::load_base_toml;
 use crate::config::set_project_trust_level;
 use crate::plugins::plugins_manager_for_config;
 use codex_config::CONFIG_TOML_FILE;
@@ -108,14 +110,7 @@ fn http_mcp(url: &str) -> McpServerConfig {
 #[tokio::test]
 async fn load_config_applies_optional_mcp_startup_grace() -> std::io::Result<()> {
     let codex_home = tempdir()?;
-    let config_toml: ConfigToml = toml::from_str("mcp_optional_startup_grace_ms = 2500")
-        .expect("optional MCP startup grace should parse from config.toml");
-    let config = Config::load_from_base_config_with_overrides(
-        config_toml,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_toml(codex_home.abs(), "mcp_optional_startup_grace_ms = 2500").await?;
 
     assert_eq!(
         config.mcp_optional_startup_grace,
@@ -161,14 +156,7 @@ async fn load_config_resolves_non_prefixed_mcp_tool_servers() -> std::io::Result
 
     for (config_contents, expected_servers, expected_prefix) in cases {
         let codex_home = tempdir()?;
-        let config_toml = toml::from_str::<ConfigToml>(config_contents)
-            .expect("TOML deserialization should succeed");
-        let config = Config::load_from_base_config_with_overrides(
-            config_toml,
-            ConfigOverrides::default(),
-            codex_home.abs(),
-        )
-        .await?;
+        let config = load_base_toml(codex_home.abs(), config_contents).await?;
 
         assert_eq!(config.non_prefixed_mcp_tool_servers, expected_servers);
         assert_eq!(config.prefix_mcp_tool_names(), expected_prefix);
@@ -1345,12 +1333,7 @@ startup_timeout_ms = 2500
 #[tokio::test]
 async fn to_mcp_config_preserves_apps_feature_from_config() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
-    let mut config = Config::load_from_base_config_with_overrides(
-        ConfigToml::default(),
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let mut config = load_base_config(codex_home.abs(), ConfigToml::default()).await?;
     let plugins_manager =
         plugins_manager_for_config(&config, auth_manager_from_optional_auth(/*auth*/ None));
 
@@ -1373,12 +1356,7 @@ async fn to_mcp_config_preserves_apps_feature_from_config() -> std::io::Result<(
 #[tokio::test]
 async fn to_mcp_config_flows_mcp_tool_prefix_from_feature() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
-    let mut config = Config::load_from_base_config_with_overrides(
-        ConfigToml::default(),
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let mut config = load_base_config(codex_home.abs(), ConfigToml::default()).await?;
     let plugins_manager =
         plugins_manager_for_config(&config, auth_manager_from_optional_auth(/*auth*/ None));
 
@@ -1410,12 +1388,7 @@ async fn to_mcp_config_flows_mcp_tool_prefix_from_feature() -> std::io::Result<(
 #[tokio::test]
 async fn to_mcp_config_flows_independent_mcp_2026_features() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
-    let mut config = Config::load_from_base_config_with_overrides(
-        ConfigToml::default(),
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let mut config = load_base_config(codex_home.abs(), ConfigToml::default()).await?;
     let plugins_manager =
         plugins_manager_for_config(&config, auth_manager_from_optional_auth(/*auth*/ None));
 
@@ -1464,12 +1437,7 @@ async fn to_mcp_config_flows_independent_mcp_2026_features() -> std::io::Result<
 #[tokio::test]
 async fn to_mcp_config_preserves_auth_elicitation_feature_from_config() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
-    let mut config = Config::load_from_base_config_with_overrides(
-        ConfigToml::default(),
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let mut config = load_base_config(codex_home.abs(), ConfigToml::default()).await?;
     let plugins_manager =
         plugins_manager_for_config(&config, auth_manager_from_optional_auth(/*auth*/ None));
 
@@ -1516,43 +1484,28 @@ bearer_token = "secret"
     Ok(())
 }
 
-#[test]
-fn config_toml_deserializes_mcp_oauth_callback_port() {
-    let toml = r#"mcp_oauth_callback_port = 4321"#;
-    let cfg: ConfigToml =
-        toml::from_str(toml).expect("TOML deserialization should succeed for callback port");
+#[tokio::test]
+async fn config_loads_mcp_oauth_callback_port_from_toml() -> std::io::Result<()> {
+    let cfg: ConfigToml = toml::from_str("mcp_oauth_callback_port = 4321").expect("valid port");
     assert_eq!(cfg.mcp_oauth_callback_port, Some(4321));
-}
 
-#[test]
-fn config_toml_deserializes_mcp_oauth_callback_url() {
-    let toml = r#"mcp_oauth_callback_url = "https://example.com/callback""#;
-    let cfg: ConfigToml =
-        toml::from_str(toml).expect("TOML deserialization should succeed for callback URL");
-    assert_eq!(
-        cfg.mcp_oauth_callback_url.as_deref(),
-        Some("https://example.com/callback")
-    );
+    let codex_home = TempDir::new()?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
+    assert_eq!(config.mcp_oauth_callback_port, Some(4321));
+    Ok(())
 }
 
 #[tokio::test]
-async fn config_loads_mcp_oauth_callback_port_from_toml() -> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    let toml = r#"
-model = "gpt-5.4"
-mcp_oauth_callback_port = 5678
-"#;
+async fn config_loads_mcp_oauth_callback_url_from_toml() -> std::io::Result<()> {
     let cfg: ConfigToml =
-        toml::from_str(toml).expect("TOML deserialization should succeed for callback port");
+        toml::from_str(r#"mcp_oauth_callback_url = "https://example.com/callback""#)
+            .expect("valid callback URL");
+    let expected = Some("https://example.com/callback");
+    assert_eq!(cfg.mcp_oauth_callback_url.as_deref(), expected);
 
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
-
-    assert_eq!(config.mcp_oauth_callback_port, Some(5678));
+    let codex_home = TempDir::new()?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
+    assert_eq!(config.mcp_oauth_callback_url.as_deref(), expected);
     Ok(())
 }
 
@@ -1563,41 +1516,9 @@ async fn config_loads_apps_mcp_product_sku_from_toml() -> std::io::Result<()> {
 model = "gpt-5.4"
 apps_mcp_product_sku = "tpp"
 "#;
-    let cfg: ConfigToml =
-        toml::from_str(toml).expect("TOML deserialization should succeed for apps MCP SKU");
-
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
+    let config = load_base_toml(codex_home.abs(), toml).await?;
 
     assert_eq!(config.apps_mcp_product_sku.as_deref(), Some("tpp"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn config_loads_mcp_oauth_callback_url_from_toml() -> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    let toml = r#"
-model = "gpt-5.4"
-mcp_oauth_callback_url = "https://example.com/callback"
-"#;
-    let cfg: ConfigToml =
-        toml::from_str(toml).expect("TOML deserialization should succeed for callback URL");
-
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
-
-    assert_eq!(
-        config.mcp_oauth_callback_url.as_deref(),
-        Some("https://example.com/callback")
-    );
     Ok(())
 }
 
