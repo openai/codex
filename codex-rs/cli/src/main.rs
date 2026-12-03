@@ -1087,9 +1087,9 @@ async fn dispatch_cli(
     }
     reject_unsupported_worktree_for_subcommand(cli.interactive.shared.worktree, &cli.subcommand)?;
     if !matches!(&cli.subcommand, Some(Subcommand::AppServer(_))) {
-        cli.config_overrides
-            .legacy_keys()
-            .map_err(anyhow::Error::msg)?;
+        cli.interactive.shared.override_usage =
+            codex_utils_cli::OverrideUsage::capture(&cli.config_overrides)
+                .map_err(anyhow::Error::msg)?;
     }
     config_override_args::expand_flags(&mut cli)?;
     let MultitoolCli {

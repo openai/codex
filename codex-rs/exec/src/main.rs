@@ -38,11 +38,10 @@ fn parse_cli(args: impl IntoIterator<Item = impl Into<OsString>>) -> anyhow::Res
     if top_cli.inner.command.is_some() && !top_cli.config_overrides.raw_overrides.is_empty() {
         top_cli.config_overrides = collect_config_overrides(TopCli::command(), args)?;
     }
-    top_cli
-        .config_overrides
-        .legacy_keys()
-        .map_err(anyhow::Error::msg)?;
     let mut inner = top_cli.inner;
+    inner.shared.override_usage =
+        codex_utils_cli::OverrideUsage::capture(&top_cli.config_overrides)
+            .map_err(anyhow::Error::msg)?;
     inner
         .config_overrides
         .prepend_root_overrides(top_cli.config_overrides);

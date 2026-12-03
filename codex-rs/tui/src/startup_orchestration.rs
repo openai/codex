@@ -164,13 +164,24 @@ pub(super) async fn run_main_inner(
         codex_app_server_client::EmbeddedNetworkPolicy::load(&launch_loader_overrides).await;
     let workload_identity_selected = is_workload_identity_selected();
 
-    let mut daemon_exclusion = daemon_startup::exclusion(
-        &cli,
-        &cli_kv_overrides,
-        &launch_loader_overrides,
-        workload_identity_selected,
-        |name| std::env::var_os(name).is_some(),
-    );
+    let override_usage = std::mem::take(&mut cli.shared.override_usage);
+    let exclusion = |overrides: &[_]| {
+        daemon_startup::exclusion(
+            &cli,
+            overrides,
+            &launch_loader_overrides,
+            workload_identity_selected,
+            |name| std::env::var_os(name).is_some(),
+        )
+    };
+    let mut daemon_exclusion = exclusion(&cli_kv_overrides);
+    // The policy reports only the first exclusion. Check the remaining flags
+    // too, because -c can mask other reasons to select an embedded server.
+    let overrides_block_initial_discovery = daemon_exclusion.is_some()
+        && override_usage.explicit_entries() > 0
+        && cli_kv_overrides
+            .get(override_usage.explicit_entries()..)
+            .is_some_and(|remaining| exclusion(remaining).is_none());
     // Preserve first-login preflight for search even when --no-daemon or an
     // explicit executor rules out a shared server.
     let embedded_search_preflight = cli.web_search
@@ -518,11 +529,10 @@ pub(super) async fn run_main_inner(
 
     // A custom OSS provider can come from the CLI or the merged config. Its auth
     // settings are launch-specific, so keep it on the embedded startup path.
-    if implicit_connection
-        && daemon_exclusion.is_none()
-        && let Some(provider) = model_provider_override.as_deref()
-        && !daemon_startup::is_builtin_oss_provider(provider)
-    {
+    let custom_oss_provider = model_provider_override
+        .as_deref()
+        .is_some_and(|provider| !daemon_startup::is_builtin_oss_provider(provider));
+    if implicit_connection && daemon_exclusion.is_none() && custom_oss_provider {
         daemon_exclusion = Some(daemon_startup::CUSTOM_OSS_PROVIDER_EXCLUSION);
         app_server_target = AppServerTarget::Embedded;
     }
@@ -633,8 +643,10 @@ pub(super) async fn run_main_inner(
         && implicit_connection
         && !cli.no_daemon
         && !app_server_target.uses_remote_workspace();
-    if auto_start_daemon
-        && daemon_exclusion.is_none()
+    let overrides_block_discovery =
+        implicit_connection && overrides_block_initial_discovery && !custom_oss_provider;
+    let wizard_possible = auto_start_daemon
+        && (daemon_exclusion.is_none() || overrides_block_discovery)
         && [Feature::GcpSetupWizard, Feature::GatewaySetupWizard]
             .into_iter()
             .any(|feature| {
@@ -645,7 +657,16 @@ pub(super) async fn run_main_inner(
                     &AppServerTarget::Embedded,
                     feature,
                 )
-            })
+            });
+    let eligibility = DaemonEligibility {
+        excluded: daemon_exclusion.is_some(),
+        overrides_block_discovery,
+        overrides_may_block_auto_start: auto_start_daemon
+            && overrides_block_discovery
+            && !daemon_startup::uses_wsl_drvfs(&config.codex_home),
+        wizard_possible,
+    };
+    if eligibility.needs_wizard_auth()
         && startup_draft
             .run_until(
                 config
@@ -833,6 +854,14 @@ pub(super) async fn run_main_inner(
         ),
     ]);
     let selected_local_daemon = matches!(app_server_target, AppServerTarget::LocalDaemon { .. });
+    let command = match session_action {
+        _ if cli.agents_overview => "agents",
+        startup_draft::StartupDraftSessionAction::Resume => "resume",
+        startup_draft::StartupDraftSessionAction::Fork => "fork",
+        startup_draft::StartupDraftSessionAction::New
+        | startup_draft::StartupDraftSessionAction::NewWhileRunning => "tui",
+    };
+    let analytics_enabled = config.analytics_enabled;
     let launch_telemetry = move |app_server_mode| {
         let Some(metrics) = metrics else {
             return Vec::new();
@@ -844,6 +873,14 @@ pub(super) async fn run_main_inner(
             ("multiplexer", multiplexer),
         ]);
         let _ = metrics.counter("codex.tui.start", /*inc*/ 1, &launch_tags);
+        override_usage.record(
+            analytics_enabled,
+            command,
+            eligibility.override_label(app_server_mode),
+            |name, tags| {
+                let _ = metrics.counter(name, /*inc*/ 1, tags);
+            },
+        );
         if app_server_mode == "in_process" {
             let reason = match daemon_exclusion {
                 _ if elevated_warning.is_some() => "windows_elevated",
@@ -1116,4 +1153,29 @@ pub(super) async fn run_main_inner(
     }
 
     app_result
+}
+
+struct DaemonEligibility {
+    excluded: bool,
+    overrides_block_discovery: bool,
+    overrides_may_block_auto_start: bool,
+    wizard_possible: bool,
+}
+
+impl DaemonEligibility {
+    fn needs_wizard_auth(&self) -> bool {
+        self.wizard_possible && !self.excluded
+    }
+
+    fn override_label(&self, mode: &str) -> &'static str {
+        if mode != "in_process" || !self.overrides_block_discovery {
+            "none"
+        } else if !self.overrides_may_block_auto_start {
+            "discovery_only"
+        } else if self.wizard_possible {
+            "auto_start_unknown"
+        } else {
+            "auto_start"
+        }
+    }
 }

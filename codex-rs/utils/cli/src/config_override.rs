@@ -184,7 +184,22 @@ fn collect_legacy_keys(
             }
         }
         _ => {
-            keys.insert(path.to_owned());
+            // Coalesce frozen loader and serde aliases only for key reporting.
+            let key = match path {
+                "agents.max_threads" => "agents.max_concurrent_threads_per_session",
+                "memories.no_memories_if_mcp_or_web_search" => {
+                    "memories.disable_on_external_context"
+                }
+                "tui.whimsy" => "tui.effects.starfield",
+                "ghost_snapshot.ignore_untracked_files_over_bytes" => {
+                    "ghost_snapshot.ignore_large_untracked_files"
+                }
+                "ghost_snapshot.large_untracked_dir_warning_threshold" => {
+                    "ghost_snapshot.ignore_large_untracked_dirs"
+                }
+                _ => path,
+            };
+            keys.insert(key.to_owned());
         }
     }
     Ok(())
@@ -275,7 +290,7 @@ mod tests {
                 "profiles.*.features.guardianv3.shadow_enabled".to_string(),
                 "skills.config.enabled".to_string(),
                 "skills.config.path".to_string(),
-                "tui.whimsy".to_string(),
+                "tui.effects.starfield".to_string(),
             ])
         );
     }

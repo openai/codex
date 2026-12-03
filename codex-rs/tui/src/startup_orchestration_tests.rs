@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+use super::DaemonEligibility;
+use super::LoaderOverrides;
+use super::daemon_startup;
 use super::safe_to_log;
 use pretty_assertions::assert_eq;
 use std::sync::Mutex;
@@ -55,4 +58,34 @@ fn websocket_credentials_and_payloads_are_not_recorded_even_at_trace() {
             assert_eq!(logs.contains(secret), !apply_filter, "{secret}");
         }
     }
+}
+
+#[test]
+fn embedded_override_classification_needs_no_wizard_auth() {
+    let overrides = [("web_search".into(), toml::Value::String("live".into()))];
+    let excluded = |kv: &[_]| {
+        daemon_startup::config_exclusion(
+            kv,
+            &LoaderOverrides::default(),
+            /*strict_config*/ false,
+            /*bypass_hook_trust*/ false,
+        )
+        .is_some()
+    };
+    let mut eligibility = DaemonEligibility {
+        excluded: excluded(&overrides),
+        overrides_block_discovery: excluded(&overrides) && !excluded(&[]),
+        overrides_may_block_auto_start: false,
+        wizard_possible: false,
+    };
+    assert_eq!(eligibility.override_label("in_process"), "discovery_only");
+    eligibility.overrides_may_block_auto_start = true;
+    assert_eq!(eligibility.override_label("in_process"), "auto_start");
+    eligibility.wizard_possible = true;
+    assert!(!eligibility.needs_wizard_auth());
+    assert_eq!(
+        eligibility.override_label("in_process"),
+        "auto_start_unknown"
+    );
+    assert_eq!(eligibility.override_label("unconfirmed"), "none");
 }

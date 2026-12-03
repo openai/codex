@@ -329,6 +329,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
     let mut shared = shared.into_inner();
     shared.take_auto_review_config_overrides(&mut config_overrides);
     let SharedCliOptions {
+        override_usage,
         images,
         model: model_cli_arg,
         oss,
@@ -740,6 +741,22 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
             None
         }
     };
+    if let Some(metrics) = otel.as_ref().and_then(codex_otel::OtelProvider::metrics) {
+        let command_name = match &command {
+            None => "exec",
+            Some(ExecCommand::Resume(_)) => "exec_resume",
+            Some(ExecCommand::Fork(_)) => "exec_fork",
+            Some(ExecCommand::Review(_)) => "review",
+        };
+        override_usage.record(
+            config.analytics_enabled,
+            command_name,
+            "none",
+            |name, tags| {
+                let _ = metrics.counter(name, /*inc*/ 1, tags);
+            },
+        );
+    }
     codex_core::otel_init::record_process_start(otel.as_ref(), "codex_exec");
     codex_core::otel_init::install_sqlite_telemetry(otel.as_ref(), "codex_exec");
 

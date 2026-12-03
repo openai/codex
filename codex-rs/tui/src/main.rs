@@ -25,11 +25,10 @@ fn main() -> anyhow::Result<()> {
     codex_build_info::initialize!();
     arg0_dispatch_or_else(|arg0_paths: Arg0DispatchPaths| async move {
         let top_cli = TopCli::parse();
-        top_cli
-            .config_overrides
-            .legacy_keys()
-            .map_err(anyhow::Error::msg)?;
         let mut inner = top_cli.inner;
+        inner.shared.override_usage =
+            codex_utils_cli::OverrideUsage::capture(&top_cli.config_overrides)
+                .map_err(anyhow::Error::msg)?;
         inner
             .config_overrides
             .raw_overrides
