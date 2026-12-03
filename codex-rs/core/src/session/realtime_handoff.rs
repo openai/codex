@@ -1,7 +1,9 @@
 //! Routes realtime input through ordinary admission and publishes its durable history projection.
 
+use super::InputOrigin;
 use super::session::Session;
 use super::turn_input;
+use crate::realtime_conversation::AttestedHandoffSource;
 use crate::realtime_conversation::RealtimeConversationManager;
 use crate::realtime_history::handoff::HandoffSettlement;
 use crate::realtime_history::handoff::PreparedRealtimeInput;
@@ -183,6 +185,7 @@ impl Session {
         self: &Arc<Self>,
         handoff: &codex_protocol::protocol::RealtimeHandoffRequested,
         preserve_transcript: bool,
+        source: Option<&AttestedHandoffSource>,
     ) -> Result<(), &'static str> {
         let history = match &self.realtime_history {
             Some(history) if history.lock().await.frames_enabled() => history,
@@ -191,12 +194,17 @@ impl Session {
                     handoff,
                     preserve_transcript,
                 ) {
-                    return self.route_realtime_text_input(text).await;
+                    return self
+                        .route_realtime_text_input(
+                            text,
+                            source.map(|source| source.media_call_id.as_str()),
+                        )
+                        .await;
                 }
                 return Ok(());
             }
         };
-        let prepared = {
+        let (prepared, media_call_id) = {
             let mut state = history.lock().await;
             let Some(prepared) = state.prepare_handoff(handoff) else {
                 return Ok(());
@@ -204,7 +212,12 @@ impl Session {
             if !state.reserve_handoff(prepared.id) {
                 return Ok(());
             }
-            prepared
+            let media_call_id = state.live_media_call_id(
+                source.filter(|_| prepared.cached_envelope.is_none()),
+                &prepared.session_id,
+                &prepared.sources,
+            );
+            (prepared, media_call_id)
         };
         let submission_id = prepared.id.to_string();
         let mode = if let Some(envelope) = &prepared.cached_envelope {
@@ -244,7 +257,10 @@ impl Session {
             request.into(),
             mode,
             submission_id.clone(),
-            Some(prepared.id),
+            Some(turn_input::RealtimeAdmission {
+                handoff_id: Some(prepared.id),
+                media_call_id,
+            }),
         )
         .await
         {
@@ -272,18 +288,28 @@ impl Session {
         }
     }
 
-    async fn route_realtime_text_input(self: &Arc<Self>, text: String) -> Result<(), &'static str> {
+    async fn route_realtime_text_input(
+        self: &Arc<Self>,
+        text: String,
+        media_call_id: Option<&str>,
+    ) -> Result<(), &'static str> {
         let submission_id = Uuid::now_v7().to_string();
-        let submission = turn_input::handle(
+        let request = TurnInputRequest::user_input(vec![ResolvedUserInput::text(text)]).on_start(
+            TurnStartOptions {
+                turn_trigger: Some("realtime".to_string()),
+                ..Default::default()
+            },
+        );
+        let submission = turn_input::admit(
             self,
-            TurnInputRequest::user_input(vec![ResolvedUserInput::text(text)]).on_start(
-                TurnStartOptions {
-                    turn_trigger: Some("realtime".to_string()),
-                    ..Default::default()
-                },
-            ),
+            &tracing::Span::none(),
+            request.into(),
             TurnInputMode::StartOrSteer,
             submission_id.clone(),
+            Some(turn_input::RealtimeAdmission {
+                handoff_id: None,
+                media_call_id,
+            }),
         )
         .await;
         match submission {
@@ -456,13 +482,23 @@ impl Session {
         clippy::await_holding_invalid_type,
         reason = "Keep durable carryover and live model history in the same order as agent input."
     )]
-    pub(crate) async fn record_realtime_carryover(&self, instruction: &str) -> std::io::Result<()> {
+    pub(crate) async fn record_realtime_carryover(
+        &self,
+        instruction: &str,
+        source: Option<&AttestedHandoffSource>,
+    ) -> std::io::Result<()> {
         let history = self
             .realtime_history
             .as_ref()
             .ok_or_else(|| std::io::Error::other("realtime history is disabled"))?;
-        let Some(prepared) = history.lock().await.prepare_carryover(instruction) else {
-            return Ok(());
+        let (prepared, media_call_id) = {
+            let mut state = history.lock().await;
+            let Some(prepared) = state.prepare_carryover(instruction) else {
+                return Ok(());
+            };
+            let media_call_id =
+                state.live_media_call_id(source, &prepared.session_id, &prepared.sources);
+            (prepared, media_call_id)
         };
         let receipt = prepared
             .receipt
@@ -474,6 +510,7 @@ impl Session {
         records.push(receipt.clone());
         let context = self.new_inject_items_context().await;
         {
+            let active = self.active_turn.lock().await;
             let mut state = self.state.lock().await;
             self.live_thread_for_persistence("retain realtime context")
                 .map_err(std::io::Error::other)?
@@ -484,6 +521,9 @@ impl Session {
                 std::slice::from_mut(&mut input),
                 context.model_info().truncation_policy.into(),
             );
+            if let Some(task) = active.as_ref().and_then(|turn| turn.task.as_ref()) {
+                InputOrigin::transcript(media_call_id).record(&task.turn_context);
+            }
         }
         history
             .lock()

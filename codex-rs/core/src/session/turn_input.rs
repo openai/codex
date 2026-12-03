@@ -33,6 +33,7 @@ use crate::context::world_state::AdditionalContextState;
 use crate::state::ActiveTurn;
 use crate::state::TurnState;
 use crate::tasks::RegularTask;
+use codex_extension_api::NativeRealtimeOrigin;
 use codex_features::Feature;
 use codex_history::CodexHarnessMetadata;
 use codex_history::ResponseItemEnvelope;
@@ -216,6 +217,11 @@ impl PreparedTurnInputSettings {
         let Some((turn_context, settings_snapshot)) = turn_context else {
             return Ok(None);
         };
+        if kind == TurnStartKind::Recovery {
+            // Recovered prompts are already in model history, but their live provenance
+            // cannot be renewed. A later steer must not reinterpret the recovered input.
+            super::InputOrigin::UNKNOWN.record(&turn_context);
+        }
         turn_context
             .turn_metadata_state
             .update_responsesapi_client_metadata(ResponsesApiClientMetadataUpdate {
@@ -265,6 +271,7 @@ impl PreparedTurnInputSettings {
     }
 }
 
+#[cfg(test)]
 pub(super) async fn handle(
     session: &Arc<Session>,
     request: impl Into<WithTurnExtensionData<TurnInputRequest>>,
@@ -277,9 +284,15 @@ pub(super) async fn handle(
         request.into(),
         mode,
         submission_id,
-        /*realtime_handoff_id*/ None,
+        /*realtime_admission*/ None,
     )
     .await
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RealtimeAdmission<'a> {
+    pub(super) handoff_id: Option<uuid::Uuid>,
+    pub(super) media_call_id: Option<&'a str>,
 }
 
 #[tracing::instrument(
@@ -294,7 +307,7 @@ pub(super) async fn admit(
     mut request: WithTurnExtensionData<TurnInputRequest>,
     mode: TurnInputMode,
     submission_id: String,
-    realtime_handoff_id: Option<uuid::Uuid>,
+    realtime_admission: Option<RealtimeAdmission<'_>>,
 ) -> CodexResult<TurnInputSubmission> {
     session.conversation.check_history_recovery()?;
     let goal_daybreak = request
@@ -339,7 +352,7 @@ pub(super) async fn admit(
                 dispatch_span,
                 request,
                 submission_id,
-                realtime_handoff_id,
+                realtime_admission,
             )
             .await
         }
@@ -359,7 +372,7 @@ pub(super) async fn admit(
                 submission_id,
                 kind,
                 /*expected_previous_turn_id*/ None,
-                realtime_handoff_id,
+                realtime_admission,
                 goal_daybreak.filter(|_| kind == TurnStartKind::Automatic),
             )
             .await
@@ -390,7 +403,7 @@ pub(super) async fn admit(
                 submission_id,
                 TurnStartKind::Recovery,
                 Some(expected_previous_turn_id),
-                realtime_handoff_id,
+                realtime_admission,
                 /*goal_daybreak*/ None,
             )
             .await
@@ -402,7 +415,7 @@ pub(super) async fn admit(
                 request,
                 expected_turn_id,
                 submission_id,
-                realtime_handoff_id,
+                realtime_admission,
             )
             .await
         }
@@ -446,7 +459,7 @@ pub(super) async fn handle_recovery(
         submission_id,
         TurnStartKind::Recovery,
         /*expected_previous_turn_id*/ None,
-        /*realtime_handoff_id*/ None,
+        /*realtime_admission*/ None,
         /*goal_daybreak*/ None,
     )
     .await;
@@ -458,7 +471,7 @@ pub(super) async fn handle_recovery(
 
 fn user_input_metadata(
     request: &mut TurnInputRequest,
-    realtime_handoff_id: Option<uuid::Uuid>,
+    realtime_admission: Option<RealtimeAdmission<'_>>,
 ) -> UserInputMetadata {
     const DICTATION_KEY: &str = "codex_app_used_dictation";
     // Capture provenance on this input before applying mutable turn metadata.
@@ -471,11 +484,19 @@ fn user_input_metadata(
         .patch
         .as_mut()
         .and_then(|map| map.remove(DICTATION_KEY));
+    let native_realtime_origin = match realtime_admission {
+        Some(admission) => super::input_origin::voice_origin(admission.media_call_id),
+        None if request.start.turn_trigger.as_deref() == Some("realtime") => {
+            NativeRealtimeOrigin::Ambiguous
+        }
+        None => NativeRealtimeOrigin::Typed,
+    };
     UserInputMetadata {
+        native_realtime_origin,
         used_dictation: patch.or(replacement).and_then(|value| value.parse().ok()),
         origin: UserInputOrigin::from_turn_trigger(request.start.turn_trigger.as_deref()),
         response_item_uuid: request.user_item_uuid,
-        realtime_handoff_id,
+        realtime_handoff_id: realtime_admission.and_then(|admission| admission.handoff_id),
         extension_data: request.user_input_extension_data.clone(),
         ..Default::default()
     }
@@ -486,7 +507,7 @@ async fn start_or_steer(
     dispatch_span: &tracing::Span,
     request: WithTurnExtensionData<TurnInputRequest>,
     submission_id: String,
-    realtime_handoff_id: Option<uuid::Uuid>,
+    realtime_admission: Option<RealtimeAdmission<'_>>,
 ) -> CodexResult<TurnInputSubmission> {
     if matches!(
         request.request.input,
@@ -498,7 +519,7 @@ async fn start_or_steer(
         mut request,
         turn_extension_init,
     } = request;
-    let input_metadata = user_input_metadata(&mut request, realtime_handoff_id);
+    let input_metadata = user_input_metadata(&mut request, realtime_admission);
     let TurnInputRequest {
         mut input,
         thread_settings,
@@ -625,14 +646,14 @@ async fn start_if_idle(
     submission_id: String,
     kind: TurnStartKind,
     expected_previous_turn_id: Option<String>,
-    realtime_handoff_id: Option<uuid::Uuid>,
+    realtime_admission: Option<RealtimeAdmission<'_>>,
     goal_daybreak: Option<Arc<GoalDaybreakAdmission>>,
 ) -> CodexResult<TurnInputSubmission> {
     let WithTurnExtensionData {
         mut request,
         turn_extension_init,
     } = request;
-    let input_metadata = user_input_metadata(&mut request, realtime_handoff_id);
+    let input_metadata = user_input_metadata(&mut request, realtime_admission);
     let TurnInputRequest {
         mut input,
         thread_settings,
@@ -811,13 +832,13 @@ async fn steer(
     request: WithTurnExtensionData<TurnInputRequest>,
     expected_turn_id: String,
     submission_id: String,
-    realtime_handoff_id: Option<uuid::Uuid>,
+    realtime_admission: Option<RealtimeAdmission<'_>>,
 ) -> CodexResult<TurnInputSubmission> {
     let WithTurnExtensionData {
         mut request,
         turn_extension_init,
     } = request;
-    let input_metadata = user_input_metadata(&mut request, realtime_handoff_id);
+    let input_metadata = user_input_metadata(&mut request, realtime_admission);
     let TurnInputRequest {
         mut input,
         thread_settings,

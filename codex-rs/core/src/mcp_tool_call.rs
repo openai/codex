@@ -532,7 +532,8 @@ async fn handle_approved_mcp_tool_call(
     let mcp_tool = McpToolContext::from_prepared_call(
         &prepared_call,
         turn_context.config.mcp_servers.get().get(&server),
-    );
+    )
+    .with_native_realtime_origin(call_id, step_context.native_realtime_origin.clone());
     let span = mcp_tool_call_span(
         sess,
         turn_context,

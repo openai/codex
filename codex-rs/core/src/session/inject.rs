@@ -1,5 +1,6 @@
 //! Records client injections and preserves their existing active-turn delivery.
 
+use super::InputOrigin;
 use super::RealtimeRecord;
 use super::TurnInput as PendingTurnInput;
 use super::session::Session;
@@ -285,22 +286,32 @@ impl Session {
         .await
     }
 
-    pub(crate) async fn record_realtime_session_chunk(
+    pub(crate) async fn record_input_item(
         &self,
         turn: &TurnContext,
+        model_info: &ModelInfo,
         item: ResponseItemEnvelope,
+        origin: InputOrigin,
     ) -> std::io::Result<()> {
-        self.try_ensure_rollout_materialized(PersistContext::Standard)
-            .await?;
+        let sealed_chunk = matches!(origin, InputOrigin::Transcript(_))
+            && item
+                .metadata
+                .as_ref()
+                .is_some_and(|m| m.realtime_session_input.is_some());
+        if sealed_chunk {
+            self.try_ensure_rollout_materialized(PersistContext::Standard)
+                .await?;
+        }
         let (items, images) = self
-            .prepare_conversation_items_for_history(turn, turn.model_info(), vec![item])
+            .prepare_conversation_items_for_history(turn, model_info, vec![item])
             .await;
         self.record_prepared_items(
             turn,
-            turn.model_info(),
+            model_info,
             items,
             images,
-            Some(RealtimeRecord::Chunk),
+            sealed_chunk.then_some(RealtimeRecord::Chunk),
+            Some(origin),
         )
         .await
         .map(|_| ())

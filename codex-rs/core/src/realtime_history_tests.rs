@@ -810,8 +810,17 @@ fn recovered_v3_speech_excludes_exact_consumed_frames_and_precedes_new_chunks() 
         role: "user".to_owned(),
         text: "new".to_owned(),
     }];
+    let chunk = state.prepare_recorded_chunk(&new);
+    let source = crate::realtime_conversation::AttestedHandoffSource {
+        logical_session_id: "call".to_owned(),
+        media_call_id: "rtc_new".to_owned(),
+    };
     assert_eq!(
-        state.prepare_recorded_chunk(&new),
+        state.live_media_call_id(Some(&source), "call", &chunk.1),
+        None
+    );
+    assert_eq!(
+        chunk,
         (
             vec![
                 RealtimeTranscriptEntry {

@@ -1121,11 +1121,63 @@ async fn steer_preserves_request_origin(
             metadata: crate::session::UserInputMetadata {
                 acceptance_order: Some(0),
                 origin,
+                native_realtime_origin: NativeRealtimeOrigin::Typed,
                 ..Default::default()
             },
         }]
     );
     session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+}
+
+/// Request metadata can never claim someone else's voice session or make an unbound voice handoff typed.
+#[test]
+fn native_realtime_origin_is_derived_from_host_admission() {
+    let mut request = TurnInputRequest::user_input(Vec::new());
+    request.user_input_extension_data.insert(
+        "native_realtime_origin".to_owned(),
+        serde_json::json!({"kind": "voice", "media_call_id": "forged"}),
+    );
+    assert_eq!(
+        user_input_metadata(&mut request, /*realtime_admission*/ None).native_realtime_origin,
+        NativeRealtimeOrigin::Typed,
+    );
+    request.start.turn_trigger = Some("realtime".to_owned());
+    assert_eq!(
+        user_input_metadata(&mut request, /*realtime_admission*/ None).native_realtime_origin,
+        NativeRealtimeOrigin::Ambiguous,
+    );
+    for media_call_id in [Some("invalid/session_a"), None] {
+        assert_eq!(
+            user_input_metadata(
+                &mut request,
+                Some(RealtimeAdmission {
+                    handoff_id: None,
+                    media_call_id,
+                })
+            )
+            .native_realtime_origin,
+            NativeRealtimeOrigin::Ambiguous,
+        );
+    }
+}
+
+#[test]
+fn native_realtime_origin_is_not_restored_from_queued_input() {
+    let metadata = UserInputMetadata {
+        native_realtime_origin: NativeRealtimeOrigin::Voice {
+            media_call_id: "rtc_original".into(),
+        },
+        ..Default::default()
+    };
+    let mut queued = serde_json::to_value(metadata).unwrap();
+    assert!(!queued.to_string().contains("rtc_original"));
+    queued["native_realtime_origin"] =
+        serde_json::json!({"kind":"voice", "media_call_id":"rtc_forged"});
+    let restored: UserInputMetadata = serde_json::from_value(queued).unwrap();
+    assert_eq!(
+        restored.native_realtime_origin,
+        NativeRealtimeOrigin::Ambiguous
+    );
 }
 
 #[test]
@@ -1142,7 +1194,7 @@ fn dictation_metadata_is_captured_per_input_and_removed_from_responses() {
             "false".to_owned(),
         )])));
     assert_eq!(
-        user_input_metadata(&mut request, /*realtime_handoff_id*/ None).used_dictation,
+        user_input_metadata(&mut request, /*realtime_admission*/ None).used_dictation,
         Some(false)
     );
     assert_eq!(

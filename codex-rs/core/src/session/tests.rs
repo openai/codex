@@ -301,6 +301,7 @@ impl StepContext {
         Arc::new(Self {
             active_collaboration_mode: settings.active_collaboration_mode(/*previous*/ None),
             sampled_through_sequence: None,
+            native_realtime_origin: Default::default(),
             worker_self_stop: None,
             turn_cancellation: tokio_util::sync::CancellationToken::new(),
             preempt: turn
@@ -13022,6 +13023,7 @@ async fn steered_input_reopens_mailbox_delivery_for_current_turn() {
             TurnInput::UserInput {
                 metadata: crate::session::UserInputMetadata {
                     acceptance_order: Some(0),
+                    native_realtime_origin: codex_extension_api::NativeRealtimeOrigin::Typed,
                     ..Default::default()
                 },
                 content: vec![ResolvedUserInput::text("follow up".to_string())],
@@ -13077,6 +13079,7 @@ async fn stale_defer_mailbox_delivery_does_not_override_steered_input() {
             TurnInput::UserInput {
                 metadata: crate::session::UserInputMetadata {
                     acceptance_order: Some(0),
+                    native_realtime_origin: codex_extension_api::NativeRealtimeOrigin::Typed,
                     ..Default::default()
                 },
                 content: vec![ResolvedUserInput::text("follow up".to_string())],

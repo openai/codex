@@ -114,6 +114,24 @@ impl RealtimeHistoryState {
         status
     }
 
+    /// Persisted speech cannot inherit the attestation of a reconnected transport.
+    pub(crate) fn live_media_call_id<'a>(
+        &self,
+        source: Option<&'a crate::realtime_conversation::AttestedHandoffSource>,
+        session_id: &str,
+        sources: &[String],
+    ) -> Option<&'a str> {
+        let source = source?;
+        if source.logical_session_id != session_id
+            || sources
+                .iter()
+                .any(|id| self.recovered_frame_ids.contains(id))
+        {
+            return None;
+        }
+        Some(&source.media_call_id)
+    }
+
     /// Build one chunk's exact frame provenance before recording its canonical model input.
     /// Frozen speech must precede new speech so reconnect cannot reverse model input order.
     pub(crate) fn prepare_recorded_chunk(

@@ -38,6 +38,8 @@ pub(crate) struct WorkerSelfStop {
 pub(crate) struct StepContext {
     /// Input prefix captured for this normal inference attempt, acknowledged with its output.
     pub(crate) sampled_through_sequence: Option<u64>,
+    /// Input origin frozen when sampling begins; unrelated steers cannot retarget an issued tool.
+    pub(crate) native_realtime_origin: codex_extension_api::NativeRealtimeOrigin,
     /// Only tools from this V3 sampling attempt can stop its automatic follow-up.
     pub(crate) worker_self_stop: Option<Arc<WorkerSelfStop>>,
     /// Final serving value for this invocation; retained by its code cell across waits.

@@ -275,6 +275,7 @@ pub(crate) use reasoning_effort::RequestEffortUsage;
 pub(crate) use submission::Submission;
 use submission::SubmissionOp;
 mod cloud_plugins;
+mod input_origin;
 mod input_queue;
 mod mcp;
 mod mcp_prewarm;
@@ -314,6 +315,7 @@ pub(crate) use self::environment::ThreadEnvironmentDefaults;
 #[cfg(test)]
 use self::handlers::submission_dispatch_span;
 use self::handlers::submission_loop;
+pub(crate) use self::input_origin::InputOrigin;
 pub(crate) use self::input_queue::InputQueueActivity;
 pub(crate) use self::input_queue::InputQueueEntry;
 pub(crate) use self::input_queue::SubmittedAdditionalContext;
@@ -4333,6 +4335,7 @@ impl Session {
             items,
             image_preparations,
             /*realtime*/ None,
+            /*origin*/ None,
         )
         .await
         .unwrap_or_default()
@@ -4349,6 +4352,7 @@ impl Session {
         mut items: Vec<ResponseItemEnvelope>,
         image_preparations: Vec<ImagePreparationMetadata>,
         realtime: Option<RealtimeRecord<'_>>,
+        origin: Option<InputOrigin>,
     ) -> std::io::Result<u64> {
         // Save the originating history budget for replay.
         // Preserve any existing tool-specific override.
@@ -4474,6 +4478,9 @@ impl Session {
                     history.record_annotated_items(&mut items, policy);
                 });
                 review_write = token;
+            }
+            if let Some(origin) = origin {
+                origin.record(turn_context);
             }
             if initial_settings_pending {
                 state.take_initial_settings_pending();
@@ -4977,6 +4984,7 @@ impl Session {
         Ok(Arc::new(StepContext {
             active_collaboration_mode,
             sampled_through_sequence: None,
+            native_realtime_origin: Default::default(),
             worker_self_stop: None,
             serving_assessment: None,
             guardian_probe: None,
@@ -5084,6 +5092,8 @@ impl Session {
                 std::slice::from_mut(&mut response_item),
                 model_info.truncation_policy.into(),
             );
+            // Both queued and batched agent mail can add instructions to a voice turn.
+            InputOrigin::UNKNOWN.record(turn_context);
             // Record the item and its sender at the history write, before shutdown can cancel persistence.
             self.services
                 .rollout_thread_trace
@@ -6445,6 +6455,8 @@ impl Session {
                 prepared_items,
                 image_preparations,
                 realtime.as_ref().map(RealtimeRecord::Handoff),
+                (!input.is_empty())
+                    .then_some(InputOrigin::Accepted(metadata.native_realtime_origin)),
             )
             .await
         {

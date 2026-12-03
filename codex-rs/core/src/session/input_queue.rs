@@ -24,6 +24,9 @@ use tokio_util::task::AbortOnDropHandle;
 /// Host capture metadata belonging to one input, including steers within another turn.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserInputMetadata {
+    /// Never restore a trusted live attachment from a persisted queue or caller metadata.
+    #[serde(skip)]
+    pub native_realtime_origin: codex_extension_api::NativeRealtimeOrigin,
     /// Private extension data carried with this queued input through completion.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extension_data: BTreeMap<String, serde_json::Value>,

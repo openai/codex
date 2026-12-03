@@ -122,6 +122,370 @@ async fn initiated_sideband_delegates_without_callback() -> Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct CaptureMcpOrigin {
+    calls: std::sync::Mutex<Vec<(String, String, codex_extension_api::NativeRealtimeOrigin)>>,
+    first_reply_received: tokio::sync::Notify,
+    release_first_reply: tokio::sync::Notify,
+}
+
+impl codex_extension_api::ToolLifecycleContributor for CaptureMcpOrigin {
+    fn mcp_tool_request_meta(
+        &self,
+        _thread: &codex_extension_api::ExtensionData,
+        turn: &codex_extension_api::ExtensionData,
+        tool: &codex_extension_api::McpToolContext,
+    ) -> Option<(&'static str, Value)> {
+        if let Some((id, origin)) = tool.native_realtime_origin() {
+            self.calls
+                .lock()
+                .expect("capture lock should not be poisoned")
+                .push((turn.level_id().to_owned(), id.to_owned(), origin.clone()));
+        }
+        None
+    }
+
+    fn on_mcp_tool_result<'a>(
+        &'a self,
+        input: codex_extension_api::McpToolResultInput<'a>,
+    ) -> codex_extension_api::ToolLifecycleFuture<'a> {
+        Box::pin(async move {
+            if input.call_id == "first-tool-call" {
+                self.first_reply_received.notify_one();
+                self.release_first_reply.notified().await;
+            }
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum InputChannel {
+    Voice,
+    Typed,
+}
+
+#[derive(Clone, Copy)]
+enum FollowUp {
+    Voice,
+    Typed,
+    InjectedUser,
+    InjectedContext,
+    MixedInjection,
+    Transcript(Transcript),
+}
+
+#[derive(Clone, Copy)]
+enum Transcript {
+    SameCall,
+    ReplacementTail,
+    ReplacementChunk,
+    ReplacementCarryover,
+}
+
+/// Only a handoff from the host-attested connection identifies its media call.
+/// The logical session ID and an ordinary connection aren't proof; mixed inputs
+/// are ambiguous. Neither the model nor the connector needs to know the ID.
+#[test_case::test_case(InputChannel::Voice, FollowUp::Transcript(Transcript::SameCall), true; "same call transcript")]
+#[test_case::test_case(InputChannel::Voice, FollowUp::Transcript(Transcript::ReplacementTail), true; "replacement transcript")]
+#[test_case::test_case(InputChannel::Voice, FollowUp::Transcript(Transcript::ReplacementChunk), true; "replacement chunk")]
+#[test_case::test_case(InputChannel::Voice, FollowUp::Transcript(Transcript::ReplacementCarryover), true; "replacement carryover")]
+#[test_case::test_case(InputChannel::Voice, FollowUp::Typed, true; "voice then typed")]
+#[test_case::test_case(InputChannel::Typed, FollowUp::Voice, true; "typed then voice")]
+#[test_case::test_case(InputChannel::Voice, FollowUp::Voice, true; "attested media call")]
+#[test_case::test_case(InputChannel::Voice, FollowUp::Voice, false; "unattested media call")]
+#[test_case::test_case(InputChannel::Voice, FollowUp::InjectedUser, true; "injected user instruction")]
+#[test_case::test_case(InputChannel::Voice, FollowUp::InjectedContext, true; "injected context")]
+#[test_case::test_case(InputChannel::Voice, FollowUp::MixedInjection, true; "instruction with context")]
+#[tokio::test]
+async fn existing_call_exposes_native_realtime_origin_at_mcp_dispatch(
+    first: InputChannel,
+    steer: FollowUp,
+    attest_realtime_origin: bool,
+) -> Result<()> {
+    use codex_core::SteerSubmission;
+    use codex_core::TurnInputRequest;
+    use codex_core::TurnInputSubmission;
+    use codex_extension_api::NativeRealtimeOrigin;
+    use codex_protocol::user_input::UserInput;
+    use core_test_support::apps_test_server::AppsTestServer;
+    use core_test_support::apps_test_server::SEARCH_CALENDAR_LIST_TOOL;
+    use core_test_support::apps_test_server::SEARCH_CALENDAR_NAMESPACE;
+    use core_test_support::apps_test_server::recorded_apps_tool_calls;
+    use core_test_support::apps_test_server::search_capable_apps_builder;
+    use core_test_support::responses::ev_assistant_message;
+    use core_test_support::responses::ev_completed;
+    use core_test_support::responses::ev_function_call_with_namespace;
+    use core_test_support::responses::ev_response_created;
+    use core_test_support::responses::mount_sse_sequence;
+    use core_test_support::responses::sse;
+
+    let api = start_mock_server().await;
+    let apps = AppsTestServer::mount(&api).await?;
+    let responses = mount_sse_sequence(
+        &api,
+        vec![
+            sse(vec![
+                ev_response_created("voice-tool"),
+                ev_function_call_with_namespace(
+                    "first-tool-call",
+                    SEARCH_CALENDAR_NAMESPACE,
+                    SEARCH_CALENDAR_LIST_TOOL,
+                    "{}",
+                ),
+                ev_completed("voice-tool"),
+            ]),
+            sse(vec![
+                ev_response_created("next-tool"),
+                ev_function_call_with_namespace(
+                    "next-tool-call",
+                    SEARCH_CALENDAR_NAMESPACE,
+                    SEARCH_CALENDAR_LIST_TOOL,
+                    "{}",
+                ),
+                ev_completed("next-tool"),
+            ]),
+            sse(vec![
+                ev_assistant_message("answer", "Done."),
+                ev_completed("voice-done"),
+            ]),
+        ],
+    )
+    .await;
+    let capture = Arc::new(CaptureMcpOrigin::default());
+    let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
+    extensions.tool_lifecycle_contributor(capture.clone());
+    let builder = search_capable_apps_builder(apps.chatgpt_base_url);
+    let builder = match steer {
+        FollowUp::Transcript(Transcript::ReplacementChunk | Transcript::ReplacementCarryover) => {
+            builder
+                .with_history_mode(ThreadHistoryMode::Paginated)
+                .with_config(|config| {
+                    config
+                        .features
+                        .enable(Feature::RealtimeFramesLocal)
+                        .expect("enable local realtime frames");
+                })
+        }
+        _ => builder.with_history_mode(ThreadHistoryMode::Legacy),
+    };
+    let test = builder
+        .with_extensions(Arc::new(extensions.build()))
+        .with_model_info_override("gpt-5.5", |model| model.use_responses_lite = false)
+        .build_with_auto_env(&api)
+        .await?;
+    let mut media = Sideband::new().await?;
+    let attach = async |media: &mut Sideband, session: &str, call: &str| -> Result<Connected> {
+        let mut params = params(call, &media.url);
+        params.realtime_session_id = Some(session.into());
+        let (reply, ready) = oneshot::channel();
+        test.codex
+            .submit(Op::RealtimeConversationAttach {
+                params,
+                options: RealtimeAttachmentOptions {
+                    attest_realtime_origin,
+                    ..Default::default()
+                },
+                reply,
+            })
+            .await?;
+        let connection = media.connected().await;
+        connection.accept.send(true).expect("handshake pending");
+        timeout(Duration::from_secs(10), ready).await???;
+        Ok(Connected {
+            events: connection.events,
+            messages: connection.messages,
+        })
+    };
+    let connection = attach(&mut media, "issuing-session", "media").await?;
+    let events = connection.events;
+    let mut commands = connection.messages;
+    let first_prompt = "With [$calendar](app://calendar), list today's events.";
+    let steer_prompt = match steer {
+        FollowUp::InjectedContext => "<environment_context>calendar context</environment_context>",
+        _ => "Include tomorrow's events.",
+    };
+    let voice_handoff = |id: &'static str, text: &'static str| {
+        events.send(json!({
+            "type": "delegation.created",
+            "offset_ms": 0,
+            "item": {
+                "id": id,
+                "type": "delegation",
+                "target": "client",
+                "content": [{"type": "input_text", "text": text}]
+            }
+        }))
+    };
+    let typed_input = |text: &str| {
+        TurnInputRequest::user_input(vec![UserInput::Text {
+            text: text.to_owned(),
+            text_elements: Vec::new(),
+        }])
+    };
+    let first_origin = match first {
+        InputChannel::Voice => {
+            voice_handoff("voice-start", first_prompt)?;
+            if attest_realtime_origin {
+                NativeRealtimeOrigin::Voice {
+                    media_call_id: "rtc_media".to_owned(),
+                }
+            } else {
+                NativeRealtimeOrigin::Ambiguous
+            }
+        }
+        InputChannel::Typed => {
+            assert!(matches!(
+                test.codex
+                    .start_or_steer_turn(typed_input(first_prompt))
+                    .await?,
+                TurnInputSubmission::Started { .. }
+            ));
+            NativeRealtimeOrigin::Typed
+        }
+    };
+
+    // Hold the first result after connector dispatch until the second input is
+    // admitted. Both tools must then dispatch from the same Core turn.
+    timeout(
+        Duration::from_secs(10),
+        capture.first_reply_received.notified(),
+    )
+    .await?;
+    let turn_id = capture
+        .calls
+        .lock()
+        .expect("capture lock should not be poisoned")
+        .first()
+        .expect("first tool dispatched before result lifecycle")
+        .0
+        .clone();
+    let next_origin = match steer {
+        FollowUp::InjectedUser | FollowUp::InjectedContext | FollowUp::MixedInjection => {
+            let mut item = core_test_support::responses::user_message_item(steer_prompt);
+            if matches!(steer, FollowUp::MixedInjection) {
+                let codex_protocol::models::ResponseItem::Message { content, .. } = &mut item
+                else {
+                    unreachable!("expected a user message");
+                };
+                content.push(codex_protocol::models::ContentItem::InputText {
+                    text: "<environment_context>calendar context</environment_context>".into(),
+                });
+            }
+            test.codex.inject_response_items(vec![item]).await?;
+            NativeRealtimeOrigin::Ambiguous
+        }
+        FollowUp::Transcript(transcript) => {
+            let (session_id, events, expected) = if matches!(transcript, Transcript::SameCall) {
+                ("issuing-session", events.clone(), first_origin.clone())
+            } else {
+                end(&test, "issuing-session").await?;
+                let replacement = attach(&mut media, "replacement", "other").await?;
+                (
+                    "replacement",
+                    replacement.events,
+                    NativeRealtimeOrigin::Ambiguous,
+                )
+            };
+            let text = if matches!(transcript, Transcript::ReplacementChunk) {
+                format!("{}{steer_prompt}", "completed words ".repeat(800))
+            } else {
+                steer_prompt.to_owned()
+            };
+            events.send(json!({
+                "type": "turn.done", "turn": {"role": "user", "transcript": text}
+            }))?;
+            wait_for_event(&test.codex, |event| {
+                matches!(event, EventMsg::RealtimeConversationRealtime(event)
+                if matches!(event.payload, RealtimeEvent::InputTranscriptDone(_)))
+            })
+            .await;
+            // End waits for history writes without steering the running task.
+            end(&test, session_id).await?;
+            expected
+        }
+        FollowUp::Typed => {
+            assert_eq!(
+                test.codex
+                    .steer_turn(typed_input(steer_prompt), turn_id.clone())
+                    .await?,
+                SteerSubmission::Steered {
+                    turn_id: turn_id.clone(),
+                },
+            );
+            NativeRealtimeOrigin::Ambiguous
+        }
+        FollowUp::Voice => {
+            voice_handoff("voice-steer", steer_prompt)?;
+            // Core publishes this sideband event after routing its input.
+            wait_for_event(&test.codex, |event| {
+                matches!(event, EventMsg::RealtimeConversationRealtime(event)
+                    if matches!(&event.payload, RealtimeEvent::HandoffRequested(handoff)
+                        if handoff.handoff_id == "voice-steer"))
+            })
+            .await;
+            match first {
+                InputChannel::Voice => first_origin.clone(),
+                InputChannel::Typed => NativeRealtimeOrigin::Ambiguous,
+            }
+        }
+    };
+    capture.release_first_reply.notify_one();
+
+    if matches!(steer, FollowUp::Transcript(_)) {
+        wait_for_event(&test.codex, |event| {
+            matches!(event, EventMsg::TurnComplete(_))
+        })
+        .await;
+    } else {
+        timeout(Duration::from_secs(20), async {
+            while let Some(command) = commands.recv().await {
+                if command.to_string().contains("Done.") {
+                    return anyhow::Ok(());
+                }
+            }
+            anyhow::bail!("Core closed before returning tool-backed context")
+        })
+        .await??;
+        detach(&test, "issuing-session").await?;
+    }
+    assert_eq!(
+        *capture
+            .calls
+            .lock()
+            .expect("capture lock should not be poisoned"),
+        vec![
+            (turn_id.clone(), "first-tool-call".to_owned(), first_origin),
+            (turn_id, "next-tool-call".to_owned(), next_origin),
+        ],
+    );
+    let model_requests = responses.requests();
+    assert_eq!(model_requests.len(), 3);
+    for request in &model_requests {
+        let wire = request.body_json().to_string();
+        assert!(!wire.contains("rtc_media"));
+        assert!(!wire.contains("rtc_other"));
+    }
+    assert!(
+        model_requests[1]
+            .body_json()
+            .to_string()
+            .contains(steer_prompt),
+        "the next tool was issued from a model step that consumed the steer",
+    );
+
+    let connector_requests = recorded_apps_tool_calls(&api).await;
+    assert_eq!(connector_requests.len(), 2);
+    for request in connector_requests {
+        let wire = request.to_string();
+        assert!(!wire.contains("native_realtime_origin"));
+        assert!(!wire.contains("rtc_media"));
+        assert!(!wire.contains("rtc_other"));
+    }
+
+    test.codex.shutdown_and_wait().await?;
+    Ok(())
+}
+
 /// Inbound events, replacement, and detach stay live even when the host never drains output.
 #[tokio::test]
 async fn initiated_sideband_backpressure_keeps_events_and_lifecycle_live() -> Result<()> {
