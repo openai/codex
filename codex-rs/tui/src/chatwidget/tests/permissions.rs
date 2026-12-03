@@ -39,6 +39,8 @@ async fn remote_windows_agent_permission_uses_server_selection() {
 
 #[tokio::test]
 async fn diff_profile_requires_a_matching_local_daemon_workspace() {
+    use crate::branch_summary::PullRequestLookup;
+
     let (mut chat, _rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.set_permission_profile_from_session_snapshot(PermissionProfileSnapshot::active(
         PermissionProfile::read_only(),
@@ -64,6 +66,10 @@ async fn diff_profile_requires_a_matching_local_daemon_workspace() {
     assert_eq!(chat.diff_permission_profile(), None);
     chat.thread_settings_confirmed = true;
     assert_eq!(chat.diff_permission_profile().as_deref(), Some("project"));
+    assert_eq!(
+        chat.pull_request_lookup(),
+        PullRequestLookup::Profile("project".into())
+    );
 
     environments[0]
         .runtime_workspace_roots
@@ -75,6 +81,7 @@ async fn diff_profile_requires_a_matching_local_daemon_workspace() {
     environments[0].environment_id = "remote".into();
     chat.default_environment_cwd = crate::session_state::default_environment_cwd(&environments);
     assert_eq!(chat.diff_permission_profile(), None);
+    assert_eq!(chat.pull_request_lookup(), PullRequestLookup::DaemonDefault);
     environments[0].environment_id = codex_exec_server::LOCAL_ENVIRONMENT_ID.into();
     chat.default_environment_cwd = crate::session_state::default_environment_cwd(&environments);
     chat.config.config_layer_stack = codex_config::ConfigLayerStack::new(
@@ -91,6 +98,20 @@ async fn diff_profile_requires_a_matching_local_daemon_workspace() {
     )
     .unwrap();
     assert_eq!(chat.diff_permission_profile(), None);
+    assert_eq!(chat.pull_request_lookup(), PullRequestLookup::DaemonDefault);
+
+    chat.config.config_layer_stack = requirements_stack(Default::default());
+    chat.set_permission_profile_from_session_snapshot(PermissionProfileSnapshot::legacy(
+        PermissionProfile::Disabled,
+    ))
+    .unwrap();
+    assert_eq!(
+        chat.pull_request_lookup(),
+        PullRequestLookup::Profile(":danger-full-access".into())
+    );
+    chat.config.config_layer_stack =
+        requirements_stack(toml::from_str("[application.network]\nenabled = true").unwrap());
+    assert_eq!(chat.pull_request_lookup(), PullRequestLookup::Skip);
 }
 
 #[tokio::test]

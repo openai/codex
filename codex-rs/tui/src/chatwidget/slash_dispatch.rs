@@ -121,7 +121,9 @@ impl ChatWidget {
 
     /// Re-anchor the local daemon's sandbox at the session cwd. A profile ID
     /// cannot carry extra runtime roots or permissions from a remote executor.
-    pub(crate) fn diff_permission_profile(&self) -> Option<String> {
+    pub(super) fn local_workspace_permissions(
+        &self,
+    ) -> Option<&crate::legacy_core::config::Permissions> {
         if !self.remote_connection.as_ref()?.is_local_daemon {
             return None;
         }
@@ -156,8 +158,11 @@ impl ChatWidget {
         {
             return None;
         }
-        self.config
-            .permissions
+        Some(&self.config.permissions)
+    }
+
+    pub(crate) fn diff_permission_profile(&self) -> Option<String> {
+        self.local_workspace_permissions()?
             .active_permission_profile()
             .map(|profile| profile.id)
     }

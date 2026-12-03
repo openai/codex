@@ -206,6 +206,44 @@ impl WorkspaceCommandExecutor for AppServerWorkspaceCommandRunner {
         Box<dyn Future<Output = Result<WorkspaceCommandOutput, WorkspaceCommandError>> + Send + '_>,
     > {
         Box::pin(async move {
+            if command.permission_profile.is_some()
+                && command.argv.first().is_some_and(|program| program == "gh")
+            {
+                // gh cannot enforce host restrictions. Older daemons may omit
+                // application rules, so distinguish missing fields from explicit null.
+                let requirements = self.request_handle.request_typed::<serde_json::Value>(
+                    ClientRequest::ConfigRequirementsRead {
+                        request_id: RequestId::String(format!(
+                            "workspace-requirements-{}",
+                            Uuid::new_v4()
+                        )),
+                        params: None,
+                    },
+                );
+                let response = tokio::time::timeout(command.timeout, requirements)
+                    .await
+                    .map_err(|_| WorkspaceCommandError::new("timed out checking gh permissions"))?
+                    .map_err(|err| WorkspaceCommandError::new(err.to_string()))?;
+                let unrestricted = [
+                    "/requirements",
+                    "/requirements/application",
+                    "/requirements/application/network",
+                ]
+                .iter()
+                .any(|path| {
+                    response
+                        .pointer(path)
+                        .is_some_and(serde_json::Value::is_null)
+                }) || response
+                    .pointer("/requirements/application/network/enabled")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(false);
+                if !unrestricted {
+                    return Err(WorkspaceCommandError::new(
+                        "cannot verify application network permissions for gh",
+                    ));
+                }
+            }
             let timeout_ms = i64::try_from(command.timeout.as_millis()).unwrap_or(i64::MAX);
             let env = if command.env.is_empty() {
                 None

@@ -8,7 +8,7 @@ use pretty_assertions::assert_eq;
 
 const SAFETY_BUFFERING_HEADER_TEXT: &str = "Giving this request a little extra thought";
 
-fn thread_settings_for_test(
+pub(super) fn thread_settings_for_test(
     model: &str,
     thread_id: ThreadId,
 ) -> codex_app_server_protocol::ThreadSettingsUpdatedNotification {

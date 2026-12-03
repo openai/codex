@@ -111,17 +111,24 @@ pub(crate) async fn current_branch_name(
     Some(output.stdout.trim().to_string()).filter(|name| !name.is_empty())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PullRequestLookup {
+    Skip,
+    DaemonDefault,
+    Profile(String),
+}
+
 /// Resolves PR and branch-change metadata for one status-line working directory.
 ///
 /// The PR and diff-stat probes run concurrently because each is independent and both are optional.
-/// The returned summary is suitable for caching by `cwd`; callers should discard it if the active
-/// status-line cwd changes before the async lookup completes.
+/// Discard results if the workspace, thread, or PR lookup permissions change.
 pub(crate) async fn status_line_git_summary(
     runner: &dyn WorkspaceCommandExecutor,
     cwd: &Path,
+    lookup: &PullRequestLookup,
 ) -> StatusLineGitSummary {
     let (pull_request, branch_change_stats) = tokio::join!(
-        open_pull_request(runner, cwd),
+        open_pull_request(runner, cwd, lookup),
         branch_diff_stats_to_default_branch(runner, cwd),
     );
     StatusLineGitSummary {
@@ -339,39 +346,44 @@ async fn git_ref_exists(
 async fn open_pull_request(
     runner: &dyn WorkspaceCommandExecutor,
     cwd: &Path,
+    lookup: &PullRequestLookup,
 ) -> Option<StatusLinePullRequest> {
-    if let Some(pull_request) = open_pull_request_for_current_branch(runner, cwd).await {
+    let profile = match lookup {
+        PullRequestLookup::Skip => return None,
+        PullRequestLookup::DaemonDefault => None,
+        PullRequestLookup::Profile(id) => Some(id.as_str()),
+    };
+    // Only fall back after a completed probe. Avoid repeating a failed policy read.
+    let output = run_gh_command(
+        runner,
+        cwd,
+        profile,
+        &["pr", "view", "--json", "number,url,state"],
+    )
+    .await
+    .ok()?;
+    if output.success()
+        && let Some(pull_request) = pull_request_from_view_output(&output.stdout)
+    {
         return Some(pull_request);
     }
 
-    open_pull_request_for_head_commit(runner, cwd).await
-}
-
-/// Uses GitHub CLI's current-branch PR lookup.
-async fn open_pull_request_for_current_branch(
-    runner: &dyn WorkspaceCommandExecutor,
-    cwd: &Path,
-) -> Option<StatusLinePullRequest> {
-    let output = run_gh_command(runner, cwd, &["pr", "view", "--json", "number,url,state"])
-        .await
-        .ok()?;
-    if !output.success() {
-        return None;
-    }
-    pull_request_from_view_output(&output.stdout)
+    open_pull_request_for_head_commit(runner, cwd, profile).await
 }
 
 /// Looks up open PRs for `HEAD` across the upstream/fork repository search order.
 async fn open_pull_request_for_head_commit(
     runner: &dyn WorkspaceCommandExecutor,
     cwd: &Path,
+    profile: Option<&str>,
 ) -> Option<StatusLinePullRequest> {
     let head_sha = current_head_sha(runner, cwd).await?;
-    for repo in gh_repo_search_order(runner, cwd).await? {
+    for repo in gh_repo_search_order(runner, cwd, profile).await? {
         let endpoint = format!("repos/{repo}/commits/{head_sha}/pulls");
         let output = run_gh_command(
             runner,
             cwd,
+            profile,
             &[
                 "api",
                 "-H",
@@ -407,10 +419,12 @@ async fn current_head_sha(runner: &dyn WorkspaceCommandExecutor, cwd: &Path) -> 
 async fn gh_repo_search_order(
     runner: &dyn WorkspaceCommandExecutor,
     cwd: &Path,
+    profile: Option<&str>,
 ) -> Option<Vec<String>> {
     let output = run_gh_command(
         runner,
         cwd,
+        profile,
         &["repo", "view", "--json", "nameWithOwner,parent"],
     )
     .await
@@ -491,18 +505,20 @@ async fn run_git_command(
 async fn run_gh_command(
     runner: &dyn WorkspaceCommandExecutor,
     cwd: &Path,
+    profile: Option<&str>,
     args: &[&str],
 ) -> Result<WorkspaceCommandOutput, crate::workspace_command::WorkspaceCommandError> {
     let mut argv = Vec::with_capacity(args.len() + 1);
     argv.push("gh".to_string());
     argv.extend(args.iter().map(|arg| (*arg).to_string()));
-    runner
-        .run(
-            WorkspaceCommand::new(argv, cwd.to_path_buf())
-                .env("GH_PROMPT_DISABLED", "1")
-                .env("GIT_TERMINAL_PROMPT", "0"),
-        )
-        .await
+    let mut command = WorkspaceCommand::new(argv, cwd.to_path_buf())
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if let Some(profile) = profile {
+        command.permission_profile = Some(profile.to_owned());
+        command = command.env("GIT_ALLOW_PROTOCOL", "");
+    }
+    runner.run(command).await
 }
 
 #[cfg(test)]
@@ -573,9 +589,13 @@ mod tests {
             r#"{"number":20252,"url":"https://github.com/openai/codex/pull/20252","state":"OPEN"}"#,
         )]);
 
-        let pull_request = open_pull_request(&runner, Path::new("/repo"))
-            .await
-            .expect("pull request");
+        let pull_request = open_pull_request(
+            &runner,
+            Path::new("/repo"),
+            &PullRequestLookup::DaemonDefault,
+        )
+        .await
+        .expect("pull request");
 
         assert_eq!(
             pull_request,
@@ -585,6 +605,33 @@ mod tests {
             }
         );
         assert!(!runner.saw(&["git", "rev-parse", "HEAD"]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_policy_read_skips_gh_and_commit_fallback() {
+        use crate::workspace_command::AppServerWorkspaceCommandRunner;
+        use codex_app_server_client::AppServerClient;
+        use codex_app_server_client::CloudClient;
+        use codex_app_server_client::CloudOperation;
+        use codex_app_server_protocol::ClientRequest;
+
+        let (client, mut commands, _events) = CloudClient::channel(/*capacity*/ 2);
+        let runner =
+            AppServerWorkspaceCommandRunner::new(AppServerClient::Cloud(client).request_handle());
+        let lookup = PullRequestLookup::Profile("work".into());
+        // Leave the policy request unanswered and let Tokio advance to its deadline.
+        assert_eq!(
+            open_pull_request(&runner, Path::new("/repo"), &lookup).await,
+            None
+        );
+        let CloudOperation::Request(request) = commands.try_recv().unwrap().operation else {
+            panic!("expected a policy read");
+        };
+        assert!(matches!(
+            *request,
+            ClientRequest::ConfigRequirementsRead { .. }
+        ));
+        assert!(commands.is_empty());
     }
 
     #[tokio::test]
@@ -618,9 +665,13 @@ mod tests {
             ),
         ]);
 
-        let pull_request = open_pull_request(&runner, Path::new("/repo"))
-            .await
-            .expect("pull request");
+        let pull_request = open_pull_request(
+            &runner,
+            Path::new("/repo"),
+            &PullRequestLookup::Profile(":danger-full-access".into()),
+        )
+        .await
+        .expect("pull request");
 
         assert_eq!(
             pull_request,
@@ -629,6 +680,10 @@ mod tests {
                 url: "https://github.com/openai/codex/pull/20252".to_string(),
             }
         );
+        for command in runner.seen.lock().unwrap().iter() {
+            let expected = (command.argv[0] == "gh").then_some(":danger-full-access");
+            assert_eq!(command.permission_profile.as_deref(), expected);
+        }
         assert!(runner.saw(&[
             "gh",
             "api",
@@ -696,7 +751,7 @@ mod tests {
 
     struct FakeRunner {
         responses: Mutex<VecDeque<FakeResponse>>,
-        seen: Mutex<Vec<Vec<String>>>,
+        seen: Mutex<Vec<WorkspaceCommand>>,
     }
 
     impl FakeRunner {
@@ -722,7 +777,7 @@ mod tests {
                 .lock()
                 .expect("seen lock")
                 .iter()
-                .any(|seen| seen == &argv)
+                .any(|seen| seen.argv == argv)
         }
     }
 
@@ -737,10 +792,7 @@ mod tests {
                     + '_,
             >,
         > {
-            self.seen
-                .lock()
-                .expect("seen lock")
-                .push(command.argv.clone());
+            self.seen.lock().expect("seen lock").push(command.clone());
             Box::pin(async move {
                 let mut responses = self.responses.lock().expect("responses lock");
                 let index = responses

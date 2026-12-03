@@ -6,6 +6,7 @@
 use super::*;
 use crate::bottom_pane::status_line_from_segments;
 use crate::branch_summary;
+use crate::branch_summary::PullRequestLookup;
 use crate::chatwidget::limit_label_for_window;
 use crate::chatwidget::rate_limits::get_limits_duration;
 use crate::model_catalog::LUNA_RESERVE_MODEL;
@@ -152,13 +153,13 @@ impl ChatWidget {
 
         if !selections.uses_git_summary() {
             self.status_line_git_summary = None;
-            self.status_line_git_summary_pending = false;
+            self.status_line_git_summary_pending = None;
             self.status_line_git_summary_lookup_complete = false;
         } else {
             let cwd = self.session_cwd().to_path_buf();
-            self.sync_status_line_git_summary_state(&cwd);
+            let lookup = self.sync_status_line_git_summary_state(&cwd, selections);
             if !self.status_line_git_summary_lookup_complete {
-                self.request_status_line_git_summary(cwd);
+                self.request_status_line_git_summary(cwd, lookup);
             }
         }
 
@@ -436,8 +437,8 @@ impl ChatWidget {
             return;
         }
         let cwd = self.session_cwd().to_path_buf();
-        self.sync_status_line_git_summary_state(&cwd);
-        self.request_status_line_git_summary(cwd);
+        let lookup = self.sync_status_line_git_summary_state(&cwd, &selections);
+        self.request_status_line_git_summary(cwd, lookup);
     }
 
     /// Parses configured status-line ids into known items and collects unknown ids.
@@ -604,14 +605,56 @@ impl ChatWidget {
         self.status_line_branch_lookup_complete = false;
     }
 
-    fn sync_status_line_git_summary_state(&mut self, cwd: &Path) {
-        if self.status_line_git_summary_cwd.as_deref() == Some(cwd) {
-            return;
+    pub(super) fn pull_request_lookup(&self) -> PullRequestLookup {
+        let Some(permissions) = self.local_workspace_permissions() else {
+            return PullRequestLookup::DaemonDefault;
+        };
+        // gh cannot enforce application host restrictions. Do not grant it the
+        // thread's network access if managed configuration is missing or restricted.
+        let layers = &self.config.config_layer_stack;
+        if layers.ensure_config_server_applied().is_err()
+            || layers
+                .requirements()
+                .application
+                .as_ref()
+                .and_then(|app| app.value.network.as_ref())
+                .is_some_and(|network| network.enabled)
+        {
+            return PullRequestLookup::Skip;
         }
-        self.status_line_git_summary_cwd = Some(cwd.to_path_buf());
-        self.status_line_git_summary = None;
-        self.status_line_git_summary_pending = false;
-        self.status_line_git_summary_lookup_complete = false;
+        if let Some(profile) = permissions.active_permission_profile() {
+            PullRequestLookup::Profile(profile.id)
+        } else if permissions.permission_profile() == &PermissionProfile::Disabled {
+            // Legacy Full Access, including --yolo, may have no named profile.
+            PullRequestLookup::Profile(
+                codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS.to_owned(),
+            )
+        } else {
+            PullRequestLookup::DaemonDefault
+        }
+    }
+
+    fn sync_status_line_git_summary_state(
+        &mut self,
+        cwd: &Path,
+        selections: &StatusSurfaceSelections,
+    ) -> PullRequestLookup {
+        let lookup = if selections
+            .status_line_items
+            .contains(&StatusLineItem::PullRequestNumber)
+        {
+            self.pull_request_lookup()
+        } else {
+            PullRequestLookup::Skip
+        };
+        let context = (cwd.to_path_buf(), self.thread_id(), lookup.clone());
+        if self.status_line_git_summary_context.as_ref() != Some(&context) {
+            self.status_line_git_summary_context = Some(context);
+            self.status_line_git_summary = None;
+            self.status_line_git_summary_pending = None;
+            self.status_line_git_summary_lookup_complete = false;
+        }
+        lookup
     }
 
     /// Starts an async git-branch lookup unless one is already running.
@@ -634,20 +677,24 @@ impl ChatWidget {
         });
     }
 
-    fn request_status_line_git_summary(&mut self, cwd: PathBuf) {
-        if self.status_line_git_summary_pending {
+    fn request_status_line_git_summary(&mut self, cwd: PathBuf, lookup: PullRequestLookup) {
+        if self.status_line_git_summary_pending.is_some() {
             return;
         }
         let Some(runner) = self.workspace_command_runner.clone() else {
             self.status_line_git_summary_lookup_complete = true;
             return;
         };
-        self.status_line_git_summary_pending = true;
         let tx = self.app_event_tx.clone();
-        tokio::spawn(async move {
-            let summary = branch_summary::status_line_git_summary(runner.as_ref(), &cwd).await;
-            tx.send(AppEvent::StatusLineGitSummaryUpdated { cwd, summary });
+        let task = tokio::spawn(async move {
+            let summary =
+                branch_summary::status_line_git_summary(runner.as_ref(), &cwd, &lookup).await;
+            tx.send(AppEvent::StatusLineGitSummaryUpdated {
+                task: tokio::task::id(),
+                summary,
+            });
         });
+        self.status_line_git_summary_pending = Some(tokio_util::task::AbortOnDropHandle::new(task));
     }
 
     fn uses_workspace_headline(&self, status_line_items: &[StatusLineItem]) -> bool {

@@ -201,15 +201,19 @@ impl ChatWidget {
     /// Stores async Git summary lookup results for the current status-line cwd.
     pub(crate) fn set_status_line_git_summary(
         &mut self,
-        cwd: PathBuf,
+        task: tokio::task::Id,
         summary: StatusLineGitSummary,
     ) {
-        if self.status_line_git_summary_cwd.as_ref() != Some(&cwd) {
-            self.status_line_git_summary_pending = false;
+        if self
+            .status_line_git_summary_pending
+            .as_ref()
+            .map(|pending| pending.abort_handle().id())
+            != Some(task)
+        {
             return;
         }
         self.status_line_git_summary = Some(summary);
-        self.status_line_git_summary_pending = false;
+        self.status_line_git_summary_pending = None;
         self.status_line_git_summary_lookup_complete = true;
         self.refresh_status_surfaces();
     }
