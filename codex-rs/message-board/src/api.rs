@@ -217,16 +217,19 @@ impl TryFrom<String> for ChannelDescription {
     type Error = CodexErr;
 
     fn try_from(text: String) -> Result<Self> {
-        if text.len() > 512 {
-            return Err(CodexErr::InvalidRequest(
-                "channel descriptions must contain at most 512 UTF-8 bytes".into(),
-            ));
+        if text.len() > Self::MAX_BYTES {
+            return Err(CodexErr::InvalidRequest(format!(
+                "channel descriptions must contain at most {} UTF-8 bytes",
+                Self::MAX_BYTES
+            )));
         }
         Ok(Self(text))
     }
 }
 
 impl ChannelDescription {
+    pub const MAX_BYTES: usize = 512;
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

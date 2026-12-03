@@ -5,6 +5,7 @@
 use crate::EvidenceCursor;
 use crate::EvidenceSnapshot;
 use crate::OriginalEvidence;
+use crate::TRUNCATION_MARKER;
 use crate::housekeeper_sampler::HousekeeperSampler;
 use crate::inbox::LiveDelivery;
 use crate::sampling::context_input;
@@ -26,6 +27,7 @@ use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::TruncationPolicy;
 use codex_utils_string::to_json_string_bounded;
+use codex_utils_string::truncate_middle_with_marker;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::json;
@@ -54,7 +56,7 @@ pub(super) struct RoutingOutput {
 #[serde(deny_unknown_fields)]
 struct DescriptionUpdate {
     channel: String,
-    description: ChannelDescription,
+    description: String,
 }
 
 /// One serial housekeeper for an append-only root history and its private board.
@@ -252,7 +254,16 @@ impl Housekeeper {
                     size.with_batch(catalog.len() + added, &output.routes, &texts)
                 })
                 .transpose()?;
-            for (channel_name, description) in descriptions {
+            for (channel_name, mut description) in descriptions {
+                if description.len() > ChannelDescription::MAX_BYTES {
+                    self.sampler
+                        .record_output_violation("description_truncated");
+                    description = truncate_middle_with_marker(
+                        &description,
+                        ChannelDescription::MAX_BYTES,
+                        TRUNCATION_MARKER,
+                    );
+                }
                 if catalog.get(&channel_name).and_then(Option::as_deref)
                     == Some(description.as_str())
                 {
@@ -263,7 +274,7 @@ impl Housekeeper {
                     self.owner,
                     UpsertChannelRequest {
                         channel_name,
-                        description,
+                        description: description.try_into()?,
                     },
                 );
                 run_before_review_deadline(deadline, Some(cancellation), upsert)

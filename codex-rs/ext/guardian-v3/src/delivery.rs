@@ -2,6 +2,7 @@
 //! records when possible and include the board ID for retrieving the original.
 
 use crate::EvidenceId;
+use crate::TRUNCATION_MARKER;
 use crate::sampling::context_input;
 use anyhow::Context;
 use anyhow::ensure;
@@ -18,7 +19,6 @@ use std::cmp::Reverse;
 use uuid::Uuid;
 
 const EVIDENCE: &str = "guardian_original_evidence";
-const MARKER: &str = "…[truncated]…";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -98,8 +98,10 @@ fn fit_record(original: &RawValue, budget: usize) -> anyhow::Result<Value> {
             if bytes <= budget {
                 break;
             }
-            if size > MARKER.len() + 2 {
-                let target = size.saturating_sub(bytes - budget).max(MARKER.len() + 2);
+            if size > TRUNCATION_MARKER.len() + 2 {
+                let target = size
+                    .saturating_sub(bytes - budget)
+                    .max(TRUNCATION_MARKER.len() + 2);
                 *text = fit_text(text, target)?;
                 bytes -= size - serialized_json_bytes(text)?;
             }
@@ -137,7 +139,7 @@ fn fit_text(text: &str, budget: usize) -> anyhow::Result<String> {
     let available = budget.checked_sub(2).context("no room for a JSON string")?;
     let mut limit = available.min(text.len());
     loop {
-        let message = truncate_middle_with_marker(text, limit, MARKER);
+        let message = truncate_middle_with_marker(text, limit, TRUNCATION_MARKER);
         let encoded = serialized_json_bytes(&message)? - 2;
         if encoded <= available {
             return Ok(message);

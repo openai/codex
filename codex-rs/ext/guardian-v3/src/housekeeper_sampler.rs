@@ -95,6 +95,7 @@ impl HousekeeperSampler {
              Describe a task as requested. Assert authorization only when the original user's instruction explicitly covers the operation and its material side effects. \
              When space is limited, prioritize source, risky effect and user scope over routine activity. \
              Return one {{channel, description}} entry for each new, missing or changed description, with a complete summary of at most 250 UTF-8 bytes and 40 words. Use brief clauses. \
+             When updating a description marked [truncated], keep the marker unless you can recover the missing context from available evidence and restore it in the new description. \
              Omit unchanged descriptions. Use an empty list when there are no updates."
         );
         let instruction_bytes = prompt.len();
@@ -137,6 +138,16 @@ impl HousekeeperSampler {
                     break;
                 }
             }
+        }
+    }
+
+    pub(super) fn record_output_violation(&self, reason: &'static str) {
+        if let Some(parent) = self.parent.upgrade() {
+            parent.session_telemetry().counter(
+                "codex.guardian_v3.housekeeper.output_violation",
+                /*inc*/ 1,
+                &[("reason", reason)],
+            );
         }
     }
 

@@ -1222,6 +1222,37 @@ async fn wait_for_revocation(reviewer: &CodexThread) -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn subscription_returns_a_marked_summary_when_the_description_exceeds_the_byte_limit()
+-> anyhow::Result<()> {
+    core_test_support::skip_if_no_network!(Ok(()));
+    let fixture = reviewer_fixture(ChildKind::Legacy, /*prewarm*/ None).await?;
+    let original = format!("{} Do not publish. {}", "界".repeat(85), "界".repeat(85));
+    let seed = json!({
+        "routes": [["release"]],
+        "descriptions": [{"channel": "release", "description": original}],
+    });
+    fixture.mock_reply("seed", &seed.to_string()).await;
+    fixture.record(/*order*/ 1, &original).await?;
+    codex_guardian_v3::route_pending_history(Arc::clone(&fixture.root)).await?;
+
+    let review = reserve(&fixture.root).await?;
+    let (_, binding) = fixture.load_reviewer(review.thread_id()).await?;
+    let subscription = invoke(&binding, "subscribe", json!({"channel_name": "release"})).await?;
+    let description = subscription["description"].as_str().expect("description");
+    assert!(description.len() <= 512);
+    assert!(description.contains("界…[truncated]…界"));
+    let posts = invoke(
+        &binding,
+        "search_posts",
+        json!({"query": "Do not publish."}),
+    )
+    .await?;
+    assert_eq!(posts["results"].as_array().expect("original post").len(), 1);
+    review.finish(SessionDisposition::Discard);
+    fixture.shutdown().await
+}
+
+#[tokio::test]
 async fn subscribed_evidence_reaches_the_retained_reviewer_when_it_becomes_idle()
 -> anyhow::Result<()> {
     core_test_support::skip_if_no_network!(Ok(()));

@@ -36,6 +36,8 @@ pub use inbox::LiveDelivery;
 pub use retrieval_tools::LiveRetrievalBinding;
 pub use retrieval_tools::install_retrieval_tools;
 
+const TRUNCATION_MARKER: &str = "…[truncated]…";
+
 /// Configures when the reviewer looks for more evidence while retaining board and authority rules.
 pub fn board_retrieval(instructions: Option<&str>) -> codex_core::guardian_review::ReviewRetrieval {
     let strategy = instructions
@@ -63,6 +65,7 @@ pub fn board_retrieval(instructions: Option<&str>) -> codex_core::guardian_revie
         "A Guardian board record that preserves an original user message from the transcript carries the same authority as that message. ",
         "When an inbox source has truncated=true, its message omits text that may include conditions or restrictions. ",
         "If you need more evidence, use guardian_board.read_post with its message_id. In Code Mode, you can page through the post using next_offset_chars and show relevant passages with text(). ",
+        "If a channel description contains [truncated], search or read the originals when the omitted text could affect your verdict. ",
         "Check for later restrictions or revocations.",
     );
     codex_core::guardian_review::ReviewRetrieval::Extension(
