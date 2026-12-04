@@ -2,10 +2,11 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use super::plugin_test_support::configure_remote_plugin_test;
+use super::plugin_test_support::write_chatgpt_test_auth;
+use super::plugin_test_support::write_plugin_share_local_path_mapping;
 use anyhow::Result;
-use app_test_support::ChatGptAuthFixture;
 use app_test_support::TestAppServer;
-use app_test_support::write_chatgpt_auth;
 use codex_app_server_protocol::JSONRPCError;
 use codex_app_server_protocol::PluginAuthPolicy;
 use codex_app_server_protocol::PluginInstallPolicy;
@@ -26,7 +27,6 @@ use codex_app_server_protocol::PluginShareUpdateTargetsResponse;
 use codex_app_server_protocol::PluginSource;
 use codex_app_server_protocol::PluginSummary;
 use codex_app_server_protocol::RequestId;
-use codex_config::types::AuthCredentialsStoreMode;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -53,15 +53,7 @@ async fn plugin_share_save_uploads_local_plugin() -> Result<()> {
     let plugin_root = TempDir::new()?;
     let plugin_path = write_test_plugin(plugin_root.path(), "demo-plugin")?;
     let server = MockServer::start().await;
-    write_remote_plugin_config(codex_home.path(), &format!("{}/backend-api", server.uri()))?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    configure_remote_plugin_test(codex_home.path(), &server)?;
     write_corrupt_plugin_share_local_path_mapping(codex_home.path())?;
 
     Mock::given(method("POST"))
@@ -197,15 +189,7 @@ async fn plugin_share_save_forwards_access_policy() -> Result<()> {
     let plugin_root = TempDir::new()?;
     let plugin_path = write_test_plugin(plugin_root.path(), "demo-plugin")?;
     let server = MockServer::start().await;
-    write_remote_plugin_config(codex_home.path(), &format!("{}/backend-api", server.uri()))?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    configure_remote_plugin_test(codex_home.path(), &server)?;
 
     Mock::given(method("POST"))
         .and(path("/backend-api/public/plugins/workspace/upload-url"))
@@ -295,15 +279,7 @@ async fn plugin_share_save_rejects_listed_discoverability() -> Result<()> {
     let plugin_root = TempDir::new()?;
     let plugin_path = write_test_plugin(plugin_root.path(), "demo-plugin")?;
     let server = MockServer::start().await;
-    write_remote_plugin_config(codex_home.path(), &format!("{}/backend-api", server.uri()))?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    configure_remote_plugin_test(codex_home.path(), &server)?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -353,14 +329,7 @@ plugin_sharing = false
             server.uri()
         ),
     )?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    write_chatgpt_test_auth(codex_home.path())?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -401,15 +370,7 @@ async fn plugin_share_rejects_workspace_targets_from_client() -> Result<()> {
     let plugin_root = TempDir::new()?;
     let plugin_path = write_test_plugin(plugin_root.path(), "demo-plugin")?;
     let server = MockServer::start().await;
-    write_remote_plugin_config(codex_home.path(), &format!("{}/backend-api", server.uri()))?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    configure_remote_plugin_test(codex_home.path(), &server)?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -482,15 +443,7 @@ async fn plugin_share_save_rejects_access_policy_for_existing_plugin() -> Result
     let plugin_root = TempDir::new()?;
     let plugin_path = write_test_plugin(plugin_root.path(), "demo-plugin")?;
     let server = MockServer::start().await;
-    write_remote_plugin_config(codex_home.path(), &format!("{}/backend-api", server.uri()))?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    configure_remote_plugin_test(codex_home.path(), &server)?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -533,15 +486,7 @@ async fn plugin_share_save_rejects_access_policy_for_existing_plugin() -> Result
 async fn plugin_share_list_returns_created_workspace_plugins() -> Result<()> {
     let codex_home = TempDir::new()?;
     let server = MockServer::start().await;
-    write_remote_plugin_config(codex_home.path(), &format!("{}/backend-api", server.uri()))?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    configure_remote_plugin_test(codex_home.path(), &server)?;
 
     Mock::given(method("GET"))
         .and(path("/backend-api/ps/plugins/workspace/created"))
@@ -617,15 +562,7 @@ async fn plugin_share_checkout_adds_personal_marketplace_entry() -> Result<()> {
     let codex_home = TempDir::new()?;
     let home = TempDir::new()?;
     let server = MockServer::start().await;
-    write_remote_plugin_config(codex_home.path(), &format!("{}/backend-api", server.uri()))?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    configure_remote_plugin_test(codex_home.path(), &server)?;
 
     let bundle_url = mount_remote_plugin_bundle(
         &server,
@@ -774,15 +711,7 @@ async fn plugin_share_checkout_rejects_non_share_remote_plugin() -> Result<()> {
     let codex_home = TempDir::new()?;
     let home = TempDir::new()?;
     let server = MockServer::start().await;
-    write_remote_plugin_config(codex_home.path(), &format!("{}/backend-api", server.uri()))?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    configure_remote_plugin_test(codex_home.path(), &server)?;
 
     let bundle_url = format!("{}/bundles/global-plugin.tar.gz", server.uri());
     mount_remote_plugin_detail_with_bundle(
@@ -838,15 +767,7 @@ async fn plugin_share_checkout_cleans_up_path_when_marketplace_update_fails() ->
     let codex_home = TempDir::new()?;
     let home = TempDir::new()?;
     let server = MockServer::start().await;
-    write_remote_plugin_config(codex_home.path(), &format!("{}/backend-api", server.uri()))?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    configure_remote_plugin_test(codex_home.path(), &server)?;
 
     let marketplace_path = home.path().join(".agents/plugins/marketplace.json");
     std::fs::create_dir_all(
@@ -934,15 +855,7 @@ async fn plugin_share_checkout_cleans_up_path_when_marketplace_update_fails() ->
 async fn plugin_share_update_targets_updates_share_targets() -> Result<()> {
     let codex_home = TempDir::new()?;
     let server = MockServer::start().await;
-    write_remote_plugin_config(codex_home.path(), &format!("{}/backend-api", server.uri()))?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    configure_remote_plugin_test(codex_home.path(), &server)?;
 
     Mock::given(method("PUT"))
         .and(path("/backend-api/ps/plugins/plugins_123/shares"))
@@ -1048,15 +961,7 @@ async fn plugin_share_update_targets_updates_share_targets() -> Result<()> {
 async fn plugin_share_update_targets_publishes_workspace_plugin() -> Result<()> {
     let codex_home = TempDir::new()?;
     let server = MockServer::start().await;
-    write_remote_plugin_config(codex_home.path(), &format!("{}/backend-api", server.uri()))?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    configure_remote_plugin_test(codex_home.path(), &server)?;
 
     Mock::given(method("PUT"))
         .and(path("/backend-api/ps/plugins/plugins_123/shares"))
@@ -1132,14 +1037,7 @@ plugin_sharing = false
             server.uri()
         ),
     )?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    write_chatgpt_test_auth(codex_home.path())?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -1172,15 +1070,7 @@ plugin_sharing = false
 async fn plugin_share_delete_removes_created_workspace_plugin() -> Result<()> {
     let codex_home = TempDir::new()?;
     let server = MockServer::start().await;
-    write_remote_plugin_config(codex_home.path(), &format!("{}/backend-api", server.uri()))?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    configure_remote_plugin_test(codex_home.path(), &server)?;
     let local_plugin_path = AbsolutePathBuf::try_from(codex_home.path().join("local-plugin"))?;
     write_plugin_share_local_path_mapping(codex_home.path(), "plugins_123", &local_plugin_path)?;
 
@@ -1273,20 +1163,6 @@ async fn plugin_share_delete_removes_created_workspace_plugin() -> Result<()> {
         }
     );
     Ok(())
-}
-
-fn write_remote_plugin_config(codex_home: &Path, base_url: &str) -> std::io::Result<()> {
-    std::fs::write(
-        codex_home.join("config.toml"),
-        format!(
-            r#"
-chatgpt_base_url = "{base_url}"
-
-[features]
-plugins = true
-"#
-        ),
-    )
 }
 
 async fn mount_remote_plugin_bundle(
@@ -1515,26 +1391,6 @@ fn write_corrupt_plugin_share_local_path_mapping(codex_home: &Path) -> std::io::
     write_file(
         &codex_home.join(".tmp/plugin-share-local-paths-v1.json"),
         "not-json",
-    )
-}
-
-fn write_plugin_share_local_path_mapping(
-    codex_home: &Path,
-    remote_plugin_id: &str,
-    plugin_path: &AbsolutePathBuf,
-) -> std::io::Result<()> {
-    let mut local_plugin_paths_by_remote_plugin_id = serde_json::Map::new();
-    local_plugin_paths_by_remote_plugin_id.insert(
-        remote_plugin_id.to_string(),
-        serde_json::to_value(plugin_path).map_err(std::io::Error::other)?,
-    );
-    let contents = serde_json::to_string_pretty(&json!({
-        "localPluginPathsByRemotePluginId": local_plugin_paths_by_remote_plugin_id,
-    }))
-    .map_err(std::io::Error::other)?;
-    write_file(
-        &codex_home.join(".tmp/plugin-share-local-paths-v1.json"),
-        &format!("{contents}\n"),
     )
 }
 

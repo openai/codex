@@ -1,19 +1,20 @@
 use std::time::Duration;
 
+use super::plugin_test_support::configure_remote_plugin_test;
+use super::plugin_test_support::write_chatgpt_test_auth;
+use super::plugin_test_support::write_installed_plugin;
 use anyhow::Result;
 use anyhow::bail;
-use app_test_support::ChatGptAuthFixture;
 use app_test_support::DEFAULT_CLIENT_NAME;
 use app_test_support::TestAppServer;
 use app_test_support::start_analytics_events_server;
-use app_test_support::write_chatgpt_auth;
 use codex_app_server_protocol::PluginUninstallParams;
 use codex_app_server_protocol::PluginUninstallResponse;
 use codex_app_server_protocol::RequestId;
-use codex_config::types::AuthCredentialsStoreMode;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use tempfile::TempDir;
+use test_case::test_case;
 use tokio::time::timeout;
 use wiremock::Mock;
 use wiremock::MockServer;
@@ -29,7 +30,7 @@ const WORKSPACE_REMOTE_PLUGIN_ID: &str = "plugins_69f27c3e67848191a45cbaa5f2adb3
 #[tokio::test]
 async fn plugin_uninstall_removes_plugin_cache_and_config_entry() -> Result<()> {
     let codex_home = TempDir::new()?;
-    write_installed_plugin(&codex_home, "debug", "sample-plugin")?;
+    write_installed_plugin(codex_home.path(), "debug", "sample-plugin")?;
     std::fs::write(
         codex_home.path().join("config.toml"),
         r#"[features]
@@ -67,7 +68,7 @@ enabled = true
 async fn plugin_uninstall_tracks_analytics_event() -> Result<()> {
     let analytics_server = start_analytics_events_server().await?;
     let codex_home = TempDir::new()?;
-    write_installed_plugin(&codex_home, "debug", "sample-plugin")?;
+    write_installed_plugin(codex_home.path(), "debug", "sample-plugin")?;
     std::fs::write(
         codex_home.path().join("config.toml"),
         format!(
@@ -75,14 +76,7 @@ async fn plugin_uninstall_tracks_analytics_event() -> Result<()> {
             analytics_server.uri()
         ),
     )?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    write_chatgpt_test_auth(codex_home.path())?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -168,18 +162,7 @@ plugins = false
 async fn plugin_uninstall_writes_remote_plugin_to_cloud_when_remote_plugin_enabled() -> Result<()> {
     let codex_home = TempDir::new()?;
     let server = MockServer::start().await;
-    write_remote_plugin_catalog_config(
-        codex_home.path(),
-        &format!("{}/backend-api/", server.uri()),
-    )?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    configure_remote_plugin_test(codex_home.path(), &server)?;
 
     mount_remote_plugin_detail(&server, REMOTE_PLUGIN_ID, "1.0.0", "GLOBAL").await;
 
@@ -266,18 +249,7 @@ async fn plugin_uninstall_writes_remote_plugin_to_cloud_when_remote_plugin_enabl
 async fn plugin_uninstall_uses_detail_scope_for_cache_namespace() -> Result<()> {
     let codex_home = TempDir::new()?;
     let server = MockServer::start().await;
-    write_remote_plugin_catalog_config(
-        codex_home.path(),
-        &format!("{}/backend-api/", server.uri()),
-    )?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    configure_remote_plugin_test(codex_home.path(), &server)?;
     mount_remote_plugin_detail(&server, REMOTE_PLUGIN_ID, "1.0.0", "WORKSPACE").await;
 
     Mock::given(method("POST"))
@@ -330,18 +302,7 @@ async fn plugin_uninstall_uses_detail_scope_for_cache_namespace() -> Result<()> 
 async fn plugin_uninstall_accepts_workspace_remote_plugin_id_shape() -> Result<()> {
     let codex_home = TempDir::new()?;
     let server = MockServer::start().await;
-    write_remote_plugin_catalog_config(
-        codex_home.path(),
-        &format!("{}/backend-api/", server.uri()),
-    )?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    configure_remote_plugin_test(codex_home.path(), &server)?;
     mount_remote_plugin_detail_with_name(
         &server,
         WORKSPACE_REMOTE_PLUGIN_ID,
@@ -395,18 +356,7 @@ async fn plugin_uninstall_accepts_workspace_remote_plugin_id_shape() -> Result<(
 async fn plugin_uninstall_rejects_before_post_when_remote_detail_fetch_fails() -> Result<()> {
     let codex_home = TempDir::new()?;
     let server = MockServer::start().await;
-    write_remote_plugin_catalog_config(
-        codex_home.path(),
-        &format!("{}/backend-api/", server.uri()),
-    )?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    configure_remote_plugin_test(codex_home.path(), &server)?;
 
     let legacy_remote_plugin_cache_root = codex_home.path().join(format!(
         "plugins/cache/openai-curated-remote/{REMOTE_PLUGIN_ID}"
@@ -449,14 +399,14 @@ async fn plugin_uninstall_rejects_before_post_when_remote_detail_fetch_fails() -
     Ok(())
 }
 
+#[test_case("sample plugin"; "space")]
+#[test_case("linear/../../oops"; "path traversal")]
+#[test_case(""; "empty")]
 #[tokio::test]
-async fn plugin_uninstall_rejects_remote_plugin_id_with_spaces_before_network_call() -> Result<()> {
+async fn plugin_uninstall_rejects_invalid_remote_plugin_id(plugin_id: &str) -> Result<()> {
     let codex_home = TempDir::new()?;
     let server = MockServer::start().await;
-    write_remote_plugin_catalog_config(
-        codex_home.path(),
-        &format!("{}/backend-api/", server.uri()),
-    )?;
+    configure_remote_plugin_test(codex_home.path(), &server)?;
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
         .build_initialized_with_timeout(DEFAULT_TIMEOUT)
@@ -464,81 +414,7 @@ async fn plugin_uninstall_rejects_remote_plugin_id_with_spaces_before_network_ca
 
     let request_id = mcp
         .send_plugin_uninstall_request(PluginUninstallParams {
-            plugin_id: "sample plugin".to_string(),
-        })
-        .await?;
-
-    let err = timeout(
-        DEFAULT_TIMEOUT,
-        mcp.read_stream_until_error_message(RequestId::Integer(request_id)),
-    )
-    .await??;
-
-    assert_eq!(err.error.code, -32600);
-    assert!(err.error.message.contains("invalid remote plugin id"));
-    wait_for_remote_plugin_request_count(
-        &server,
-        "POST",
-        "/ps/plugins/sample plugin/uninstall",
-        /*expected_count*/ 0,
-    )
-    .await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn plugin_uninstall_rejects_invalid_remote_plugin_id_before_network_call() -> Result<()> {
-    let codex_home = TempDir::new()?;
-    let server = MockServer::start().await;
-    write_remote_plugin_catalog_config(
-        codex_home.path(),
-        &format!("{}/backend-api/", server.uri()),
-    )?;
-    let mut mcp = TestAppServer::builder()
-        .with_codex_home(codex_home.path())
-        .build_initialized_with_timeout(DEFAULT_TIMEOUT)
-        .await?;
-
-    let request_id = mcp
-        .send_plugin_uninstall_request(PluginUninstallParams {
-            plugin_id: "linear/../../oops".to_string(),
-        })
-        .await?;
-
-    let err = timeout(
-        DEFAULT_TIMEOUT,
-        mcp.read_stream_until_error_message(RequestId::Integer(request_id)),
-    )
-    .await??;
-
-    assert_eq!(err.error.code, -32600);
-    assert!(err.error.message.contains("invalid remote plugin id"));
-    wait_for_remote_plugin_request_count(
-        &server,
-        "POST",
-        "/ps/plugins/linear/../../oops/uninstall",
-        /*expected_count*/ 0,
-    )
-    .await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn plugin_uninstall_rejects_empty_remote_plugin_id() -> Result<()> {
-    let codex_home = TempDir::new()?;
-    let server = MockServer::start().await;
-    write_remote_plugin_catalog_config(
-        codex_home.path(),
-        &format!("{}/backend-api/", server.uri()),
-    )?;
-    let mut mcp = TestAppServer::builder()
-        .with_codex_home(codex_home.path())
-        .build_initialized_with_timeout(DEFAULT_TIMEOUT)
-        .await?;
-
-    let request_id = mcp
-        .send_plugin_uninstall_request(PluginUninstallParams {
-            plugin_id: String::new(),
+            plugin_id: plugin_id.to_string(),
         })
         .await?;
     let err = timeout(
@@ -550,6 +426,15 @@ async fn plugin_uninstall_rejects_empty_remote_plugin_id() -> Result<()> {
     assert_eq!(err.error.code, -32600);
     assert!(err.error.message.contains("invalid remote plugin id"));
 
+    // The traversal case resolves to /ps/oops, outside /ps/plugins/.
+    for request in server.received_requests().await.expect("recorded requests") {
+        let path = request.url.path();
+        assert!(
+            !path.starts_with("/backend-api/ps/"),
+            "unexpected {} {path}",
+            request.method
+        );
+    }
     Ok(())
 }
 
@@ -563,42 +448,6 @@ async fn uninstall_plugin(
         })
         .await?;
     timeout(DEFAULT_TIMEOUT, mcp.read_response(request_id)).await?
-}
-
-fn write_installed_plugin(
-    codex_home: &TempDir,
-    marketplace_name: &str,
-    plugin_name: &str,
-) -> Result<()> {
-    let plugin_root = codex_home
-        .path()
-        .join("plugins/cache")
-        .join(marketplace_name)
-        .join(plugin_name)
-        .join("local/.codex-plugin");
-    std::fs::create_dir_all(&plugin_root)?;
-    std::fs::write(
-        plugin_root.join("plugin.json"),
-        format!(r#"{{"name":"{plugin_name}"}}"#),
-    )?;
-    Ok(())
-}
-
-fn write_remote_plugin_catalog_config(
-    codex_home: &std::path::Path,
-    base_url: &str,
-) -> std::io::Result<()> {
-    std::fs::write(
-        codex_home.join("config.toml"),
-        format!(
-            r#"
-chatgpt_base_url = "{base_url}"
-
-[features]
-plugins = true
-"#
-        ),
-    )
 }
 
 async fn mount_remote_plugin_detail(

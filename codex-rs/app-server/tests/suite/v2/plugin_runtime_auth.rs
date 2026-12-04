@@ -2,9 +2,12 @@
 
 use super::*;
 use anyhow::Context;
+use app_test_support::ChatGptAuthFixture;
+use app_test_support::write_chatgpt_auth;
 use base64::Engine;
 use codex_app_server_protocol::PluginUninstallParams;
 use codex_app_server_protocol::PluginUninstallResponse;
+use codex_config::types::AuthCredentialsStoreMode;
 use core_test_support::runtime_auth::PROBE_SERVER;
 use core_test_support::runtime_auth::run_harness_through_proxy;
 use pretty_assertions::assert_eq;

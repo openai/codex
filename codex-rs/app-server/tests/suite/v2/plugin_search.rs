@@ -1,9 +1,8 @@
 use std::time::Duration;
 
+use super::plugin_test_support::write_chatgpt_test_auth;
 use anyhow::Result;
-use app_test_support::ChatGptAuthFixture;
 use app_test_support::TestAppServer;
-use app_test_support::write_chatgpt_auth;
 use codex_app_server_protocol::PluginSearchParams;
 use codex_app_server_protocol::PluginSearchResponse;
 use codex_app_server_protocol::PluginSearchScope;
@@ -42,14 +41,7 @@ plugin_sharing = false
             server.uri()
         ),
     )?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    write_chatgpt_test_auth(codex_home.path())?;
 
     Mock::given(method("GET"))
         .and(path("/backend-api/ps/plugins/search"))
@@ -152,14 +144,7 @@ remote_plugin = false
             server.uri()
         ),
     )?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    write_chatgpt_test_auth(codex_home.path())?;
 
     Mock::given(method("GET"))
         .and(path("/backend-api/ps/plugins/search"))
@@ -312,7 +297,7 @@ async fn plugin_search_stitches_local_results_into_the_first_remote_page() -> Re
         &local_plugins,
     )?;
     write_remote_plugin_search_config(codex_home.path(), &server, /*remote_plugin*/ true)?;
-    write_chatgpt_search_auth(codex_home.path())?;
+    write_chatgpt_test_auth(codex_home.path())?;
 
     Mock::given(method("GET"))
         .and(path("/backend-api/ps/plugins/search"))
@@ -629,7 +614,7 @@ enabled = true
             server.uri()
         ),
     )?;
-    write_chatgpt_search_auth(codex_home.path())?;
+    write_chatgpt_test_auth(codex_home.path())?;
 
     Mock::given(method("GET"))
         .and(path("/backend-api/ps/plugins/search"))
@@ -780,18 +765,6 @@ remote_plugin = {remote_plugin}
 "#,
             server.uri()
         ),
-    )?;
-    Ok(())
-}
-
-fn write_chatgpt_search_auth(codex_home: &std::path::Path) -> Result<()> {
-    write_chatgpt_auth(
-        codex_home,
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
     )?;
     Ok(())
 }

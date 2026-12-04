@@ -2,17 +2,15 @@
 
 use std::time::Duration;
 
+use super::plugin_test_support::write_chatgpt_test_auth;
 use anyhow::Result;
-use app_test_support::ChatGptAuthFixture;
 use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
-use app_test_support::write_chatgpt_auth;
 use codex_app_server_protocol::PluginReconcileChangedPlugin;
 use codex_app_server_protocol::PluginReconcileResponse;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::UserInput;
-use codex_config::types::AuthCredentialsStoreMode;
 use codex_features::Feature;
 use core_test_support::responses;
 use flate2::Compression;
@@ -277,14 +275,7 @@ async fn start_app_server(server: &MockServer) -> Result<(TestAppServer, TempDir
         .disable_feature(Feature::RemotePlugin)
         .disable_feature(Feature::PluginSharing)
         .write(codex_home.path())?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
+    write_chatgpt_test_auth(codex_home.path())?;
     let app_server = TestAppServer::builder()
         .with_codex_home(codex_home.path())
         .without_managed_config()

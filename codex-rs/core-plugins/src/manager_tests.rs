@@ -7,7 +7,6 @@ use crate::ToolSuggestDiscoverablePlugin;
 use crate::ToolSuggestPluginDiscoveryInput;
 use crate::installed_marketplaces::marketplace_install_root;
 use crate::loader::load_plugin_skill_inventory;
-use crate::loader::load_plugins_from_layer_stack;
 use crate::loader::plugin_capability_summary_from_root;
 use crate::loader::refresh_non_curated_plugin_cache;
 use crate::marketplace::MarketplacePluginInstallPolicy;
@@ -19,7 +18,7 @@ use crate::remote::RemoteInstalledPlugin;
 use crate::startup_sync::curated_plugins_repo_path;
 use crate::test_support::TEST_CURATED_PLUGIN_CACHE_VERSION;
 use crate::test_support::TEST_CURATED_PLUGIN_SHA;
-use crate::test_support::load_plugins_config as load_plugins_config_input;
+use crate::test_support::load_plugins_config as load_config;
 use crate::test_support::set_test_auth;
 use crate::test_support::set_test_auth_mode;
 use crate::test_support::test_auth_manager;
@@ -47,6 +46,7 @@ use codex_config::RequirementSource;
 use codex_config::RequirementsLayerEntry;
 use codex_config::SkillConfigRules;
 use codex_config::compose_requirements;
+use codex_config::loader::project_trust_key;
 use codex_config::types::McpServerTransportConfig;
 use codex_login::CodexAuth;
 use codex_login::test_support::auth_manager_with_agent_identity;
@@ -64,7 +64,6 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 use tempfile::TempDir;
-use toml::Value;
 use wiremock::Mock;
 use wiremock::MockServer;
 use wiremock::ResponseTemplate;
@@ -74,6 +73,12 @@ use wiremock::matchers::path;
 use wiremock::matchers::query_param;
 
 const MAX_CAPABILITY_SUMMARY_DESCRIPTION_LEN: usize = 1024;
+const SAMPLE_PLUGIN_CONFIG: &str = r#"[features]
+plugins = true
+
+[plugins."sample@test"]
+enabled = true
+"#;
 
 #[path = "marketplace_policy/curated_loading_tests.rs"]
 mod curated_marketplace_policy;
@@ -940,6 +945,22 @@ async fn plugin_auth_projection_reprojects_cached_plugins_when_auth_changes() {
     );
 }
 
+fn write_local_marketplace(repo_root: &Path, plugin_names: &[&str]) {
+    let plugins = plugin_names
+        .iter()
+        .map(|name| {
+            serde_json::json!({
+                "name": name,
+                "source": {"source": "local", "path": format!("./{name}")},
+            })
+        })
+        .collect::<Vec<_>>();
+    write_file(
+        &repo_root.join(".agents/plugins/marketplace.json"),
+        &serde_json::json!({"name": "debug", "plugins": plugins}).to_string(),
+    );
+}
+
 fn write_plugin_with_version(
     root: &Path,
     dir_name: &str,
@@ -999,26 +1020,6 @@ fn run_git(repo: &Path, args: &[&str]) {
     );
 }
 
-fn plugin_config_toml(enabled: bool, plugins_feature_enabled: bool) -> String {
-    let mut root = toml::map::Map::new();
-
-    let mut features = toml::map::Map::new();
-    features.insert(
-        "plugins".to_string(),
-        Value::Boolean(plugins_feature_enabled),
-    );
-    root.insert("features".to_string(), Value::Table(features));
-
-    let mut plugin = toml::map::Map::new();
-    plugin.insert("enabled".to_string(), Value::Boolean(enabled));
-
-    let mut plugins = toml::map::Map::new();
-    plugins.insert("sample@test".to_string(), Value::Table(plugin));
-    root.insert("plugins".to_string(), Value::Table(plugins));
-
-    toml::to_string(&Value::Table(root)).expect("plugin test config should serialize")
-}
-
 async fn load_plugins_from_config(
     config_toml: &str,
     codex_home: &Path,
@@ -1029,10 +1030,6 @@ async fn load_plugins_from_config(
     test_plugins_manager_with_options(codex_home.to_path_buf(), Some(Product::Codex), auth_mode)
         .plugins_for_config(&config)
         .await
-}
-
-async fn load_config(codex_home: &Path, cwd: &Path) -> PluginsConfigInput {
-    load_plugins_config_input(codex_home, cwd).await
 }
 
 fn remote_installed_linear_plugin() -> RemoteInstalledPlugin {
@@ -1090,6 +1087,37 @@ async fn loaded_plugin_names(manager: &PluginsManager, config: &PluginsConfigInp
         .collect()
 }
 
+fn http_server(url: &str) -> McpServerConfig {
+    McpServerConfig {
+        auth: Default::default(),
+        transport: McpServerTransportConfig::StreamableHttp {
+            url: url.to_string(),
+            bearer_token_env_var: None,
+            http_headers: None,
+            env_http_headers: None,
+            http_headers_helper: None,
+            http_headers_helper_env_vars: None,
+        },
+        environment_id: "local".to_string(),
+        enabled: true,
+        required: false,
+        startup_readiness: Default::default(),
+        supports_parallel_tool_calls: false,
+        tool_input_schema_max_bytes: None,
+        omit_tools_from: None,
+        disabled_reason: None,
+        startup_timeout_sec: None,
+        tool_timeout_sec: None,
+        default_tools_approval_mode: None,
+        enabled_tools: None,
+        disabled_tools: None,
+        scopes: None,
+        oauth: None,
+        oauth_resource: None,
+        tools: HashMap::new(),
+    }
+}
+
 #[tokio::test]
 async fn load_plugins_loads_default_skills_and_mcp_servers() {
     let codex_home = TempDir::new().unwrap();
@@ -1136,7 +1164,7 @@ async fn load_plugins_loads_default_skills_and_mcp_servers() {
     );
 
     let outcome = load_plugins_from_config(
-        &plugin_config_toml(/*enabled*/ true, /*plugins_feature_enabled*/ true),
+        SAMPLE_PLUGIN_CONFIG,
         codex_home.path(),
         Some(AuthMode::Chatgpt),
     )
@@ -1161,37 +1189,13 @@ async fn load_plugins_loads_default_skills_and_mcp_servers() {
             mcp_servers: HashMap::from([(
                 "sample".to_string(),
                 McpServerConfig {
-                    auth: Default::default(),
-                    transport: McpServerTransportConfig::StreamableHttp {
-                        url: "https://sample.example/mcp".to_string(),
-                        bearer_token_env_var: None,
-                        http_headers: None,
-                        env_http_headers: None,
-                        http_headers_helper: None,
-                        http_headers_helper_env_vars: None,
-                    },
-                    environment_id: "local".to_string(),
-                    enabled: true,
-                    required: false,
-                    startup_readiness: Default::default(),
-                    supports_parallel_tool_calls: false,
-                    tool_input_schema_max_bytes: None,
-                    omit_tools_from: None,
-                    disabled_reason: None,
-                    startup_timeout_sec: None,
-                    tool_timeout_sec: None,
-                    default_tools_approval_mode: None,
-                    enabled_tools: None,
-                    disabled_tools: None,
-                    scopes: None,
                     oauth: Some(McpServerOAuthConfig {
                         client_id: Some("client-id".to_string()),
                         callback_url: None,
                         callback_port: Some(3118),
                         ..Default::default()
                     }),
-                    oauth_resource: None,
-                    tools: HashMap::new(),
+                    ..http_server("https://sample.example/mcp")
                 },
             )]),
             apps: vec![app_declaration("example", "connector_example")],
@@ -1265,34 +1269,7 @@ enabled = true
         outcome.plugins()[0].mcp_servers,
         HashMap::from([(
             "counter".to_string(),
-            McpServerConfig {
-                auth: Default::default(),
-                transport: McpServerTransportConfig::StreamableHttp {
-                    url: "https://sample.example/counter/mcp".to_string(),
-                    bearer_token_env_var: None,
-                    http_headers: None,
-                    env_http_headers: None,
-                    http_headers_helper: None,
-                    http_headers_helper_env_vars: None,
-                },
-                environment_id: "local".to_string(),
-                enabled: true,
-                required: false,
-                startup_readiness: Default::default(),
-                supports_parallel_tool_calls: false,
-                tool_input_schema_max_bytes: None,
-                omit_tools_from: None,
-                disabled_reason: None,
-                startup_timeout_sec: None,
-                tool_timeout_sec: None,
-                default_tools_approval_mode: None,
-                enabled_tools: None,
-                disabled_tools: None,
-                scopes: None,
-                oauth: None,
-                oauth_resource: None,
-                tools: HashMap::new(),
-            },
+            http_server("https://sample.example/counter/mcp"),
         )])
     );
 }
@@ -2351,7 +2328,7 @@ async fn capability_summary_sanitizes_plugin_descriptions_to_one_line() {
     );
 
     let outcome = load_plugins_from_config(
-        &plugin_config_toml(/*enabled*/ true, /*plugins_feature_enabled*/ true),
+        SAMPLE_PLUGIN_CONFIG,
         codex_home.path(),
         /*auth_mode*/ None,
     )
@@ -2391,7 +2368,7 @@ async fn capability_summary_truncates_overlong_plugin_descriptions() {
     );
 
     let outcome = load_plugins_from_config(
-        &plugin_config_toml(/*enabled*/ true, /*plugins_feature_enabled*/ true),
+        SAMPLE_PLUGIN_CONFIG,
         codex_home.path(),
         /*auth_mode*/ None,
     )
@@ -2404,6 +2381,33 @@ async fn capability_summary_truncates_overlong_plugin_descriptions() {
     assert_eq!(
         outcome.capability_summaries()[0].description,
         Some("x".repeat(MAX_CAPABILITY_SUMMARY_DESCRIPTION_LEN))
+    );
+}
+
+fn write_manifest_components(plugin_root: &Path) {
+    write_file(
+        &plugin_root.join("skills/default-skill/SKILL.md"),
+        "---\nname: default-skill\ndescription: default skill\n---\n",
+    );
+    write_file(
+        &plugin_root.join("custom-skills/custom-skill/SKILL.md"),
+        "---\nname: custom-skill\ndescription: custom skill\n---\n",
+    );
+    write_file(
+        &plugin_root.join(".mcp.json"),
+        r#"{"mcpServers":{"default":{"type":"http","url":"https://default.example/mcp"}}}"#,
+    );
+    write_file(
+        &plugin_root.join("config/custom.mcp.json"),
+        r#"{"mcpServers":{"custom":{"type":"http","url":"https://custom.example/mcp"}}}"#,
+    );
+    write_file(
+        &plugin_root.join(".app.json"),
+        r#"{"apps":{"default-app":{"id":"connector_default"}}}"#,
+    );
+    write_file(
+        &plugin_root.join("config/custom.app.json"),
+        r#"{"apps":{"custom-app":{"id":"connector_custom"}}}"#,
     );
 }
 
@@ -2442,10 +2446,7 @@ async fn load_plugins_uses_manifest_configured_component_paths() {
 }}"#
             ),
         );
-        write_file(
-            &plugin_root.join("skills/default-skill/SKILL.md"),
-            "---\nname: default-skill\ndescription: default skill\n---\n",
-        );
+        write_manifest_components(&plugin_root);
         write_file(
             &plugin_root.join("skills/abc/SKILL.md"),
             "---\nname: abc\ndescription: abc skill\n---\n",
@@ -2455,57 +2456,12 @@ async fn load_plugins_uses_manifest_configured_component_paths() {
             "---\nname: edk\ndescription: edk skill\n---\n",
         );
         write_file(
-            &plugin_root.join("custom-skills/custom-skill/SKILL.md"),
-            "---\nname: custom-skill\ndescription: custom skill\n---\n",
-        );
-        write_file(
             &plugin_root.join("extra-skills/extra-skill/SKILL.md"),
             "---\nname: extra-skill\ndescription: extra skill\n---\n",
         );
-        write_file(
-            &plugin_root.join(".mcp.json"),
-            r#"{
-  "mcpServers": {
-    "default": {
-      "type": "http",
-      "url": "https://default.example/mcp"
-    }
-  }
-}"#,
-        );
-        write_file(
-            &plugin_root.join("config/custom.mcp.json"),
-            r#"{
-  "mcpServers": {
-    "custom": {
-      "type": "http",
-      "url": "https://custom.example/mcp"
-    }
-  }
-}"#,
-        );
-        write_file(
-            &plugin_root.join(".app.json"),
-            r#"{
-  "apps": {
-    "default-app": {
-      "id": "connector_default"
-    }
-  }
-}"#,
-        );
-        write_file(
-            &plugin_root.join("config/custom.app.json"),
-            r#"{
-  "apps": {
-    "custom-app": {
-      "id": "connector_custom"
-    }
-  }
-}"#,
-        );
+
         let outcome = load_plugins_from_config(
-            &plugin_config_toml(/*enabled*/ true, /*plugins_feature_enabled*/ true),
+            SAMPLE_PLUGIN_CONFIG,
             codex_home.path(),
             Some(AuthMode::Chatgpt),
         )
@@ -2522,34 +2478,7 @@ async fn load_plugins_uses_manifest_configured_component_paths() {
             outcome.plugins()[0].mcp_servers,
             HashMap::from([(
                 "custom".to_string(),
-                McpServerConfig {
-                    auth: Default::default(),
-                    transport: McpServerTransportConfig::StreamableHttp {
-                        url: "https://custom.example/mcp".to_string(),
-                        bearer_token_env_var: None,
-                        http_headers: None,
-                        env_http_headers: None,
-                        http_headers_helper: None,
-                        http_headers_helper_env_vars: None,
-                    },
-                    environment_id: "local".to_string(),
-                    enabled: true,
-                    required: false,
-                    startup_readiness: Default::default(),
-                    supports_parallel_tool_calls: false,
-                    tool_input_schema_max_bytes: None,
-                    omit_tools_from: None,
-                    disabled_reason: None,
-                    startup_timeout_sec: None,
-                    tool_timeout_sec: None,
-                    default_tools_approval_mode: None,
-                    enabled_tools: None,
-                    disabled_tools: None,
-                    scopes: None,
-                    oauth: None,
-                    oauth_resource: None,
-                    tools: HashMap::new(),
-                },
+                http_server("https://custom.example/mcp"),
             )])
         );
         assert_eq!(
@@ -2806,59 +2735,10 @@ async fn load_plugins_ignores_manifest_component_paths_without_dot_slash() {
   "apps": "config/custom.app.json"
 }"#,
     );
-    write_file(
-        &plugin_root.join("skills/default-skill/SKILL.md"),
-        "---\nname: default-skill\ndescription: default skill\n---\n",
-    );
-    write_file(
-        &plugin_root.join("custom-skills/custom-skill/SKILL.md"),
-        "---\nname: custom-skill\ndescription: custom skill\n---\n",
-    );
-    write_file(
-        &plugin_root.join(".mcp.json"),
-        r#"{
-  "mcpServers": {
-    "default": {
-      "type": "http",
-      "url": "https://default.example/mcp"
-    }
-  }
-}"#,
-    );
-    write_file(
-        &plugin_root.join("config/custom.mcp.json"),
-        r#"{
-  "mcpServers": {
-    "custom": {
-      "type": "http",
-      "url": "https://custom.example/mcp"
-    }
-  }
-}"#,
-    );
-    write_file(
-        &plugin_root.join(".app.json"),
-        r#"{
-  "apps": {
-    "default-app": {
-      "id": "connector_default"
-    }
-  }
-}"#,
-    );
-    write_file(
-        &plugin_root.join("config/custom.app.json"),
-        r#"{
-  "apps": {
-    "custom-app": {
-      "id": "connector_custom"
-    }
-  }
-}"#,
-    );
+    write_manifest_components(&plugin_root);
 
     let outcome = load_plugins_from_config(
-        &plugin_config_toml(/*enabled*/ true, /*plugins_feature_enabled*/ true),
+        SAMPLE_PLUGIN_CONFIG,
         codex_home.path(),
         Some(AuthMode::Chatgpt),
     )
@@ -2872,34 +2752,7 @@ async fn load_plugins_ignores_manifest_component_paths_without_dot_slash() {
         outcome.plugins()[0].mcp_servers,
         HashMap::from([(
             "default".to_string(),
-            McpServerConfig {
-                auth: Default::default(),
-                transport: McpServerTransportConfig::StreamableHttp {
-                    url: "https://default.example/mcp".to_string(),
-                    bearer_token_env_var: None,
-                    http_headers: None,
-                    env_http_headers: None,
-                    http_headers_helper: None,
-                    http_headers_helper_env_vars: None,
-                },
-                environment_id: "local".to_string(),
-                enabled: true,
-                required: false,
-                startup_readiness: Default::default(),
-                supports_parallel_tool_calls: false,
-                tool_input_schema_max_bytes: None,
-                omit_tools_from: None,
-                disabled_reason: None,
-                startup_timeout_sec: None,
-                tool_timeout_sec: None,
-                default_tools_approval_mode: None,
-                enabled_tools: None,
-                disabled_tools: None,
-                scopes: None,
-                oauth: None,
-                oauth_resource: None,
-                tools: HashMap::new(),
-            },
+            http_server("https://default.example/mcp"),
         )])
     );
     assert_eq!(
@@ -2933,7 +2786,7 @@ async fn load_plugins_ignores_invalid_manifest_skills_shape() {
     );
 
     let outcome = load_plugins_from_config(
-        &plugin_config_toml(/*enabled*/ true, /*plugins_feature_enabled*/ true),
+        SAMPLE_PLUGIN_CONFIG,
         codex_home.path(),
         /*auth_mode*/ None,
     )
@@ -2971,9 +2824,12 @@ async fn load_plugins_preserves_disabled_plugins_without_effective_contributions
     );
 
     let outcome = load_plugins_from_config(
-        &plugin_config_toml(
-            /*enabled*/ false, /*plugins_feature_enabled*/ true,
-        ),
+        r#"[features]
+plugins = true
+
+[plugins."sample@test"]
+enabled = false
+"#,
         codex_home.path(),
         /*auth_mode*/ None,
     )
@@ -3048,28 +2904,21 @@ async fn effective_apps_dedupes_connector_ids_across_plugins() {
 }"#,
     );
 
-    let mut root = toml::map::Map::new();
-    let mut features = toml::map::Map::new();
-    features.insert("plugins".to_string(), Value::Boolean(true));
-    features.insert("apps".to_string(), Value::Boolean(true));
-    root.insert("features".to_string(), Value::Table(features));
+    let outcome = load_plugins_from_config(
+        r#"[features]
+plugins = true
+apps = true
 
-    let mut plugins = toml::map::Map::new();
+[plugins."plugin-a@test"]
+enabled = true
 
-    let mut plugin_a = toml::map::Map::new();
-    plugin_a.insert("enabled".to_string(), Value::Boolean(true));
-    plugins.insert("plugin-a@test".to_string(), Value::Table(plugin_a));
-
-    let mut plugin_b = toml::map::Map::new();
-    plugin_b.insert("enabled".to_string(), Value::Boolean(true));
-    plugins.insert("plugin-b@test".to_string(), Value::Table(plugin_b));
-
-    root.insert("plugins".to_string(), Value::Table(plugins));
-    let config_toml =
-        toml::to_string(&Value::Table(root)).expect("plugin test config should serialize");
-
-    let outcome =
-        load_plugins_from_config(&config_toml, codex_home.path(), Some(AuthMode::Chatgpt)).await;
+[plugins."plugin-b@test"]
+enabled = true
+"#,
+        codex_home.path(),
+        Some(AuthMode::Chatgpt),
+    )
+    .await;
 
     assert_eq!(
         outcome.effective_apps(),
@@ -3110,7 +2959,7 @@ async fn effective_apps_preserves_app_config_order() {
     );
 
     let outcome = load_plugins_from_config(
-        &plugin_config_toml(/*enabled*/ true, /*plugins_feature_enabled*/ true),
+        SAMPLE_PLUGIN_CONFIG,
         codex_home.path(),
         Some(AuthMode::Chatgpt),
     )
@@ -3130,34 +2979,6 @@ fn capability_index_filters_inactive_and_zero_capability_plugins() {
     let codex_home = TempDir::new().unwrap();
     let connector = |id: &str| AppConnectorId(id.to_string());
     let app = |name: &str, connector_id: &str| app_declaration(name, connector_id);
-    let http_server = |url: &str| McpServerConfig {
-        auth: Default::default(),
-        transport: McpServerTransportConfig::StreamableHttp {
-            url: url.to_string(),
-            bearer_token_env_var: None,
-            http_headers: None,
-            env_http_headers: None,
-            http_headers_helper: None,
-            http_headers_helper_env_vars: None,
-        },
-        environment_id: "local".to_string(),
-        enabled: true,
-        required: false,
-        startup_readiness: Default::default(),
-        supports_parallel_tool_calls: false,
-        tool_input_schema_max_bytes: None,
-        omit_tools_from: None,
-        disabled_reason: None,
-        startup_timeout_sec: None,
-        tool_timeout_sec: None,
-        default_tools_approval_mode: None,
-        enabled_tools: None,
-        disabled_tools: None,
-        scopes: None,
-        oauth: None,
-        oauth_resource: None,
-        tools: HashMap::new(),
-    };
     let plugin = |config_name: &str, dir_name: &str, manifest_name: &str| LoadedPlugin {
         config_name: config_name.to_string(),
         remote_plugin_id: None,
@@ -3268,9 +3089,12 @@ async fn load_plugins_returns_empty_when_feature_disabled() {
     );
     write_file(
         &codex_home.path().join(CONFIG_TOML_FILE),
-        &plugin_config_toml(
-            /*enabled*/ true, /*plugins_feature_enabled*/ false,
-        ),
+        r#"[features]
+plugins = false
+
+[plugins."sample@test"]
+enabled = true
+"#,
     );
 
     let config = load_config(codex_home.path(), codex_home.path()).await;
@@ -3305,10 +3129,8 @@ async fn plugin_cache_reuses_effective_configurations() {
     );
 
     let user_file = codex_home.path().join(CONFIG_TOML_FILE).abs();
-    let user_config: toml::Value = toml::from_str(&plugin_config_toml(
-        /*enabled*/ true, /*plugins_feature_enabled*/ true,
-    ))
-    .expect("user config should parse");
+    let user_config: toml::Value =
+        toml::from_str(SAMPLE_PLUGIN_CONFIG).expect("user config should parse");
     let stack = |session_config: &str| {
         ConfigLayerStack::new(
             vec![
@@ -3796,20 +3618,13 @@ async fn load_plugins_rejects_invalid_plugin_keys() {
         r#"{"name":"sample"}"#,
     );
 
-    let mut root = toml::map::Map::new();
-    let mut features = toml::map::Map::new();
-    features.insert("plugins".to_string(), Value::Boolean(true));
-    root.insert("features".to_string(), Value::Table(features));
-
-    let mut plugin = toml::map::Map::new();
-    plugin.insert("enabled".to_string(), Value::Boolean(true));
-
-    let mut plugins = toml::map::Map::new();
-    plugins.insert("sample".to_string(), Value::Table(plugin));
-    root.insert("plugins".to_string(), Value::Table(plugins));
-
     let outcome = load_plugins_from_config(
-        &toml::to_string(&Value::Table(root)).expect("plugin test config should serialize"),
+        r#"[features]
+plugins = true
+
+[plugins.sample]
+enabled = true
+"#,
         codex_home.path(),
         /*auth_mode*/ None,
     )
@@ -4004,29 +3819,13 @@ async fn install_plugin_uses_manifest_version_for_non_curated_plugins() {
     let tmp = tempfile::tempdir().unwrap();
     let repo_root = tmp.path().join("repo");
     fs::create_dir_all(repo_root.join(".git")).unwrap();
-    fs::create_dir_all(repo_root.join(".agents/plugins")).unwrap();
     write_plugin_with_version(
         &repo_root,
         "sample-plugin",
         "sample-plugin",
         Some("1.2.3-beta+7"),
     );
-    fs::write(
-        repo_root.join(".agents/plugins/marketplace.json"),
-        r#"{
-  "name": "debug",
-  "plugins": [
-    {
-      "name": "sample-plugin",
-      "source": {
-        "source": "local",
-        "path": "./sample-plugin"
-      }
-    }
-  ]
-}"#,
-    )
-    .unwrap();
+    write_local_marketplace(&repo_root, &["sample-plugin"]);
 
     let result = test_plugins_manager(tmp.path().to_path_buf())
         .install_plugin(
@@ -4319,7 +4118,6 @@ async fn list_marketplaces_includes_enabled_state() {
     let tmp = tempfile::tempdir().unwrap();
     let repo_root = tmp.path().join("repo");
     fs::create_dir_all(repo_root.join(".git")).unwrap();
-    fs::create_dir_all(repo_root.join(".agents/plugins")).unwrap();
     write_plugin(
         &tmp.path().join("plugins/cache/debug"),
         "enabled-plugin/local",
@@ -4330,29 +4128,7 @@ async fn list_marketplaces_includes_enabled_state() {
         "disabled-plugin/local",
         "disabled-plugin",
     );
-    fs::write(
-        repo_root.join(".agents/plugins/marketplace.json"),
-        r#"{
-  "name": "debug",
-  "plugins": [
-    {
-      "name": "enabled-plugin",
-      "source": {
-        "source": "local",
-        "path": "./enabled-plugin"
-      }
-    },
-    {
-      "name": "disabled-plugin",
-      "source": {
-        "source": "local",
-        "path": "./disabled-plugin"
-      }
-    }
-  ]
-}"#,
-    )
-    .unwrap();
+    write_local_marketplace(&repo_root, &["enabled-plugin", "disabled-plugin"]);
     write_file(
         &tmp.path().join(CONFIG_TOML_FILE),
         r#"[features]
@@ -4447,23 +4223,7 @@ async fn list_marketplaces_returns_empty_when_feature_disabled() {
     let tmp = tempfile::tempdir().unwrap();
     let repo_root = tmp.path().join("repo");
     fs::create_dir_all(repo_root.join(".git")).unwrap();
-    fs::create_dir_all(repo_root.join(".agents/plugins")).unwrap();
-    fs::write(
-        repo_root.join(".agents/plugins/marketplace.json"),
-        r#"{
-  "name": "debug",
-  "plugins": [
-    {
-      "name": "enabled-plugin",
-      "source": {
-        "source": "local",
-        "path": "./enabled-plugin"
-      }
-    }
-  ]
-}"#,
-    )
-    .unwrap();
+    write_local_marketplace(&repo_root, &["enabled-plugin"]);
     write_file(
         &tmp.path().join(CONFIG_TOML_FILE),
         r#"[features]
@@ -4575,25 +4335,9 @@ async fn read_plugin_for_config_returns_plugins_disabled_when_feature_disabled()
     let tmp = tempfile::tempdir().unwrap();
     let repo_root = tmp.path().join("repo");
     fs::create_dir_all(repo_root.join(".git")).unwrap();
-    fs::create_dir_all(repo_root.join(".agents/plugins")).unwrap();
     let marketplace_path =
         AbsolutePathBuf::try_from(repo_root.join(".agents/plugins/marketplace.json")).unwrap();
-    fs::write(
-        marketplace_path.as_path(),
-        r#"{
-  "name": "debug",
-  "plugins": [
-    {
-      "name": "enabled-plugin",
-      "source": {
-        "source": "local",
-        "path": "./enabled-plugin"
-      }
-    }
-  ]
-}"#,
-    )
-    .unwrap();
+    write_local_marketplace(&repo_root, &["enabled-plugin"]);
     write_file(
         &tmp.path().join(CONFIG_TOML_FILE),
         r#"[features]
@@ -4624,22 +4368,7 @@ async fn read_plugin_for_config_filters_mcp_servers_for_codex_backend_auth() {
     let tmp = tempfile::tempdir().unwrap();
     let repo_root = tmp.path().join("repo");
     fs::create_dir_all(repo_root.join(".git")).unwrap();
-    fs::create_dir_all(repo_root.join(".agents/plugins")).unwrap();
-    write_file(
-        &repo_root.join(".agents/plugins/marketplace.json"),
-        r#"{
-  "name": "debug",
-  "plugins": [
-    {
-      "name": "sample-plugin",
-      "source": {
-        "source": "local",
-        "path": "./sample-plugin"
-      }
-    }
-  ]
-}"#,
-    );
+    write_local_marketplace(&repo_root, &["sample-plugin"]);
     write_file(
         &repo_root.join("sample-plugin/.codex-plugin/plugin.json"),
         r#"{"name":"sample-plugin"}"#,
@@ -4954,22 +4683,7 @@ async fn read_plugin_for_config_uses_user_layer_skill_settings_only() {
     let repo_root = tmp.path().join("repo");
     let plugin_root = repo_root.join("enabled-plugin");
     fs::create_dir_all(repo_root.join(".git")).unwrap();
-    fs::create_dir_all(repo_root.join(".agents/plugins")).unwrap();
-    write_file(
-        &repo_root.join(".agents/plugins/marketplace.json"),
-        r#"{
-  "name": "debug",
-  "plugins": [
-    {
-      "name": "enabled-plugin",
-      "source": {
-        "source": "local",
-        "path": "./enabled-plugin"
-      }
-    }
-  ]
-}"#,
-    );
+    write_local_marketplace(&repo_root, &["enabled-plugin"]);
     write_file(
         &plugin_root.join(".codex-plugin/plugin.json"),
         r#"{"name":"enabled-plugin"}"#,
@@ -5624,6 +5338,12 @@ async fn list_marketplaces_selects_curated_catalog_only_from_authentication() {
             OPENAI_API_CURATED_MARKETPLACE_NAME,
         ),
         (
+            AMAZON_BEDROCK_PROVIDER_ID,
+            AMAZON_BEDROCK_PROVIDER_ID,
+            Some(AuthMode::Chatgpt),
+            OPENAI_CURATED_MARKETPLACE_NAME,
+        ),
+        (
             "openai",
             "ollama",
             Some(AuthMode::Chatgpt),
@@ -5676,45 +5396,6 @@ plugins = true
 }
 
 #[tokio::test]
-async fn list_marketplaces_uses_chatgpt_curated_manifest_for_bedrock_with_chatgpt_auth() {
-    let tmp = tempfile::tempdir().unwrap();
-    let curated_root = curated_plugins_repo_path(tmp.path());
-
-    write_file(
-        &tmp.path().join(CONFIG_TOML_FILE),
-        r#"model_provider = "amazon-bedrock"
-
-[features]
-plugins = true
-"#,
-    );
-    write_openai_curated_marketplace(&curated_root, &["chatgpt-plugin"]);
-    write_openai_api_curated_marketplace(&curated_root, &["api-plugin"]);
-
-    let config = load_config(tmp.path(), tmp.path()).await;
-    let manager = test_plugins_manager_with_options(
-        tmp.path().to_path_buf(),
-        Some(Product::Codex),
-        Some(AuthMode::Chatgpt),
-    );
-    let marketplaces = manager
-        .list_marketplaces_for_config(&config, &[], /*include_openai_curated*/ true)
-        .unwrap()
-        .marketplaces;
-
-    assert!(
-        marketplaces
-            .iter()
-            .any(|marketplace| marketplace.name == OPENAI_CURATED_MARKETPLACE_NAME)
-    );
-    assert!(
-        marketplaces
-            .iter()
-            .all(|marketplace| marketplace.name != OPENAI_API_CURATED_MARKETPLACE_NAME)
-    );
-}
-
-#[tokio::test]
 async fn list_marketplaces_skips_missing_api_curated_manifest() {
     let tmp = tempfile::tempdir().unwrap();
     let curated_root = curated_plugins_repo_path(tmp.path());
@@ -5751,13 +5432,41 @@ plugins = true
 }
 
 #[tokio::test]
-async fn list_marketplaces_includes_installed_marketplace_roots() {
+async fn list_marketplaces_only_includes_configured_installed_roots() {
     let tmp = tempfile::tempdir().unwrap();
     let marketplace_root = marketplace_install_root(tmp.path()).join("debug");
     let plugin_root = marketplace_root.join("plugins/sample");
+    let marketplace_path =
+        AbsolutePathBuf::try_from(marketplace_root.join(".agents/plugins/marketplace.json"))
+            .unwrap();
+    write_file(
+        marketplace_path.as_path(),
+        r#"{
+  "name": "debug",
+  "plugins": [{"name": "sample", "source": {"source": "local", "path": "./plugins/sample"}}]
+}"#,
+    );
+    write_file(
+        &plugin_root.join(".codex-plugin/plugin.json"),
+        r#"{"name":"sample"}"#,
+    );
+
+    let manager = test_plugins_manager(tmp.path().to_path_buf());
+    let config_path = tmp.path().join(CONFIG_TOML_FILE);
+    write_file(&config_path, "[features]\nplugins = true\n");
+    let config = load_config(tmp.path(), tmp.path()).await;
+    let marketplaces = manager
+        .list_marketplaces_for_config(&config, &[], /*include_openai_curated*/ true)
+        .unwrap()
+        .marketplaces;
+    assert!(
+        marketplaces
+            .iter()
+            .all(|marketplace| marketplace.path != marketplace_path)
+    );
 
     write_file(
-        &tmp.path().join(CONFIG_TOML_FILE),
+        &config_path,
         r#"[features]
 plugins = true
 
@@ -5767,51 +5476,14 @@ source_type = "git"
 source = "/tmp/debug"
 "#,
     );
-    fs::create_dir_all(marketplace_root.join(".agents/plugins")).unwrap();
-    fs::create_dir_all(plugin_root.join(".codex-plugin")).unwrap();
-    fs::write(
-        marketplace_root.join(".agents/plugins/marketplace.json"),
-        r#"{
-  "name": "debug",
-  "plugins": [
-    {
-      "name": "sample",
-      "source": {
-        "source": "local",
-        "path": "./plugins/sample"
-      }
-    }
-  ]
-}"#,
-    )
-    .unwrap();
-    fs::write(
-        plugin_root.join(".codex-plugin/plugin.json"),
-        r#"{"name":"sample"}"#,
-    )
-    .unwrap();
     let config = load_config(tmp.path(), tmp.path()).await;
-    let marketplaces = test_plugins_manager(tmp.path().to_path_buf())
+    let marketplace = manager
         .list_marketplaces_for_config(&config, &[], /*include_openai_curated*/ true)
         .unwrap()
-        .marketplaces;
-
-    let marketplace = marketplaces
+        .marketplaces
         .into_iter()
-        .find(|marketplace| {
-            marketplace.path
-                == AbsolutePathBuf::try_from(
-                    marketplace_root.join(".agents/plugins/marketplace.json"),
-                )
-                .unwrap()
-        })
-        .expect("installed marketplace should be listed");
-
-    assert_eq!(
-        marketplace.path,
-        AbsolutePathBuf::try_from(marketplace_root.join(".agents/plugins/marketplace.json"))
-            .unwrap()
-    );
+        .find(|marketplace| marketplace.path == marketplace_path)
+        .expect("configured marketplace should be listed");
     assert_eq!(marketplace.plugins.len(), 1);
     assert_eq!(marketplace.plugins[0].id, "sample@debug");
     assert_eq!(
@@ -5922,123 +5594,6 @@ source = "{remote_repo_url}"
             description: Some("After upgrade".to_string()),
             ..expected
         }]
-    );
-}
-
-#[tokio::test]
-async fn list_marketplaces_uses_config_when_known_registry_is_malformed() {
-    let tmp = tempfile::tempdir().unwrap();
-    let marketplace_root = marketplace_install_root(tmp.path()).join("debug");
-    let plugin_root = marketplace_root.join("plugins/sample");
-    let registry_path = tmp.path().join(".tmp/known_marketplaces.json");
-
-    write_file(
-        &tmp.path().join(CONFIG_TOML_FILE),
-        r#"[features]
-plugins = true
-
-[marketplaces.debug]
-last_updated = "2026-04-10T12:34:56Z"
-source_type = "git"
-source = "/tmp/debug"
-"#,
-    );
-    fs::create_dir_all(marketplace_root.join(".agents/plugins")).unwrap();
-    fs::create_dir_all(plugin_root.join(".codex-plugin")).unwrap();
-    fs::write(
-        marketplace_root.join(".agents/plugins/marketplace.json"),
-        r#"{
-  "name": "debug",
-  "plugins": [
-    {
-      "name": "sample",
-      "source": {
-        "source": "local",
-        "path": "./plugins/sample"
-      }
-    }
-  ]
-}"#,
-    )
-    .unwrap();
-    fs::write(
-        plugin_root.join(".codex-plugin/plugin.json"),
-        r#"{"name":"sample"}"#,
-    )
-    .unwrap();
-    fs::create_dir_all(registry_path.parent().unwrap()).unwrap();
-    fs::write(registry_path, "{not valid json").unwrap();
-
-    let config = load_config(tmp.path(), tmp.path()).await;
-    let marketplaces = test_plugins_manager(tmp.path().to_path_buf())
-        .list_marketplaces_for_config(&config, &[], /*include_openai_curated*/ true)
-        .unwrap()
-        .marketplaces;
-
-    let marketplace = marketplaces
-        .into_iter()
-        .find(|marketplace| {
-            marketplace.path
-                == AbsolutePathBuf::try_from(
-                    marketplace_root.join(".agents/plugins/marketplace.json"),
-                )
-                .unwrap()
-        })
-        .expect("configured marketplace should be discovered");
-
-    assert_eq!(marketplace.plugins[0].id, "sample@debug");
-}
-
-#[tokio::test]
-async fn list_marketplaces_ignores_installed_roots_missing_from_config() {
-    let tmp = tempfile::tempdir().unwrap();
-    let marketplace_root = marketplace_install_root(tmp.path()).join("debug");
-    let plugin_root = marketplace_root.join("plugins/sample");
-
-    write_file(
-        &tmp.path().join(CONFIG_TOML_FILE),
-        r#"[features]
-plugins = true
-"#,
-    );
-    fs::create_dir_all(marketplace_root.join(".agents/plugins")).unwrap();
-    fs::create_dir_all(plugin_root.join(".codex-plugin")).unwrap();
-    fs::write(
-        marketplace_root.join(".agents/plugins/marketplace.json"),
-        r#"{
-  "name": "debug",
-  "plugins": [
-    {
-      "name": "sample",
-      "source": {
-        "source": "local",
-        "path": "./plugins/sample"
-      }
-    }
-  ]
-}"#,
-    )
-    .unwrap();
-    fs::write(
-        plugin_root.join(".codex-plugin/plugin.json"),
-        r#"{"name":"sample"}"#,
-    )
-    .unwrap();
-    let config = load_config(tmp.path(), tmp.path()).await;
-    let marketplaces = test_plugins_manager(tmp.path().to_path_buf())
-        .list_marketplaces_for_config(&config, &[], /*include_openai_curated*/ true)
-        .unwrap()
-        .marketplaces;
-
-    assert!(
-        marketplaces.iter().all(|marketplace| {
-            marketplace.path
-                != AbsolutePathBuf::try_from(
-                    marketplace_root.join(".agents/plugins/marketplace.json"),
-                )
-                .unwrap()
-        }),
-        "installed marketplace root missing from config should not be listed"
     );
 }
 
@@ -6195,23 +5750,7 @@ async fn list_marketplaces_marks_configured_plugin_uninstalled_when_cache_is_mis
     let tmp = tempfile::tempdir().unwrap();
     let repo_root = tmp.path().join("repo");
     fs::create_dir_all(repo_root.join(".git")).unwrap();
-    fs::create_dir_all(repo_root.join(".agents/plugins")).unwrap();
-    fs::write(
-        repo_root.join(".agents/plugins/marketplace.json"),
-        r#"{
-  "name": "debug",
-  "plugins": [
-    {
-      "name": "sample-plugin",
-      "source": {
-        "source": "local",
-        "path": "./sample-plugin"
-      }
-    }
-  ]
-}"#,
-    )
-    .unwrap();
+    write_local_marketplace(&repo_root, &["sample-plugin"]);
     write_file(
         &tmp.path().join(CONFIG_TOML_FILE),
         r#"[features]
@@ -6987,36 +6526,12 @@ fn refresh_non_curated_plugin_cache_replaces_existing_local_version_with_manifes
     let tmp = tempfile::tempdir().unwrap();
     let repo_root = tmp.path().join("repo");
     fs::create_dir_all(repo_root.join(".git")).unwrap();
-    fs::create_dir_all(repo_root.join(".agents/plugins")).unwrap();
     write_plugin_with_version(&repo_root, "sample-plugin", "sample-plugin", Some("1.2.3"));
-    write_file(
-        &repo_root.join(".agents/plugins/marketplace.json"),
-        r#"{
-  "name": "debug",
-  "plugins": [
-    {
-      "name": "sample-plugin",
-      "source": {
-        "source": "local",
-        "path": "./sample-plugin"
-      }
-    }
-  ]
-}"#,
-    );
+    write_local_marketplace(&repo_root, &["sample-plugin"]);
     write_plugin(
         &tmp.path().join("plugins/cache/debug"),
         "sample-plugin/local",
         "sample-plugin",
-    );
-    write_file(
-        &tmp.path().join(CONFIG_TOML_FILE),
-        r#"[features]
-plugins = true
-
-[plugins."sample-plugin@debug"]
-enabled = true
-"#,
     );
 
     assert!(
@@ -7051,16 +6566,7 @@ async fn non_curated_plugin_cache_refresh_preserves_manual_priority() {
         "sample-plugin",
         Some("1.0.0"),
     );
-    write_file(
-        &marketplace_root.join(".agents/plugins/marketplace.json"),
-        r#"{
-  "name": "debug",
-  "plugins": [{
-    "name": "sample-plugin",
-    "source": { "source": "local", "path": "./sample-plugin" }
-  }]
-}"#,
-    );
+    write_local_marketplace(&marketplace_root, &["sample-plugin"]);
     write_file(
         &codex_home.path().join(CONFIG_TOML_FILE),
         r#"[features]
@@ -7070,7 +6576,7 @@ plugins = true
 enabled = true
 "#,
     );
-    let config = load_plugins_config_input(codex_home.path(), &marketplace_root).await;
+    let config = load_config(codex_home.path(), &marketplace_root).await;
     let context = PluginMarketplaceContext {
         global_config: config.clone(),
         scopes: vec![PluginMarketplaceScope {
@@ -7165,51 +6671,22 @@ enabled = true
 }
 
 #[test]
-fn refresh_non_curated_plugin_cache_reinstalls_missing_configured_plugin_with_manifest_version() {
+fn refresh_non_curated_plugin_cache_installs_missing_version_once() {
     let tmp = tempfile::tempdir().unwrap();
     let repo_root = tmp.path().join("repo");
     fs::create_dir_all(repo_root.join(".git")).unwrap();
-    fs::create_dir_all(repo_root.join(".agents/plugins")).unwrap();
     write_plugin_with_version(&repo_root, "sample-plugin", "sample-plugin", Some("1.2.3"));
-    write_file(
-        &repo_root.join(".agents/plugins/marketplace.json"),
-        r#"{
-  "name": "debug",
-  "plugins": [
-    {
-      "name": "sample-plugin",
-      "source": {
-        "source": "local",
-        "path": "./sample-plugin"
-      }
-    }
-  ]
-}"#,
-    );
-    write_file(
-        &tmp.path().join(CONFIG_TOML_FILE),
-        r#"[features]
-plugins = true
+    write_local_marketplace(&repo_root, &["sample-plugin"]);
 
-[plugins."sample-plugin@debug"]
-enabled = true
-"#,
-    );
-
-    assert!(
-        refresh_non_curated_plugin_cache(
-            tmp.path(),
-            &[AbsolutePathBuf::try_from(repo_root).unwrap()],
-            &["sample-plugin@debug".to_string()],
-        )
-        .expect("cache refresh should reinstall missing configured plugin")
-    );
-
+    let roots = [AbsolutePathBuf::try_from(repo_root).unwrap()];
+    let plugins = ["sample-plugin@debug".to_string()];
+    assert!(refresh_non_curated_plugin_cache(tmp.path(), &roots, &plugins).unwrap());
     assert!(
         tmp.path()
             .join("plugins/cache/debug/sample-plugin/1.2.3")
             .is_dir()
     );
+    assert!(!refresh_non_curated_plugin_cache(tmp.path(), &roots, &plugins).unwrap());
 }
 
 #[test]
@@ -7246,15 +6723,6 @@ fn refresh_non_curated_plugin_cache_refreshes_configured_git_source() {
 }}"#
         ),
     );
-    write_file(
-        &tmp.path().join(CONFIG_TOML_FILE),
-        r#"[features]
-plugins = true
-
-[plugins."sample-plugin@debug"]
-enabled = true
-"#,
-    );
 
     assert!(
         refresh_non_curated_plugin_cache(
@@ -7273,76 +6741,13 @@ enabled = true
 }
 
 #[test]
-fn refresh_non_curated_plugin_cache_returns_false_when_configured_plugins_are_current() {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo_root = tmp.path().join("repo");
-    fs::create_dir_all(repo_root.join(".git")).unwrap();
-    fs::create_dir_all(repo_root.join(".agents/plugins")).unwrap();
-    write_plugin_with_version(&repo_root, "sample-plugin", "sample-plugin", Some("1.2.3"));
-    write_file(
-        &repo_root.join(".agents/plugins/marketplace.json"),
-        r#"{
-  "name": "debug",
-  "plugins": [
-    {
-      "name": "sample-plugin",
-      "source": {
-        "source": "local",
-        "path": "./sample-plugin"
-      }
-    }
-  ]
-}"#,
-    );
-    write_plugin_with_version(
-        &tmp.path().join("plugins/cache/debug"),
-        "sample-plugin/1.2.3",
-        "sample-plugin",
-        Some("1.2.3"),
-    );
-    write_file(
-        &tmp.path().join(CONFIG_TOML_FILE),
-        r#"[features]
-plugins = true
-
-[plugins."sample-plugin@debug"]
-enabled = true
-"#,
-    );
-
-    assert!(
-        !refresh_non_curated_plugin_cache(
-            tmp.path(),
-            &[AbsolutePathBuf::try_from(repo_root).unwrap()],
-            &["sample-plugin@debug".to_string()],
-        )
-        .expect("cache refresh should be a no-op when configured plugins are current")
-    );
-}
-
-#[test]
 fn refresh_non_curated_plugin_cache_force_reinstalls_current_local_version() {
     let tmp = tempfile::tempdir().unwrap();
     let repo_root = tmp.path().join("repo");
     fs::create_dir_all(repo_root.join(".git")).unwrap();
-    fs::create_dir_all(repo_root.join(".agents/plugins")).unwrap();
     write_plugin(&repo_root, "sample-plugin", "sample-plugin");
     fs::write(repo_root.join("sample-plugin/skills/SKILL.md"), "new skill").unwrap();
-    write_file(
-        &repo_root.join(".agents/plugins/marketplace.json"),
-        r#"{
-  "name": "debug",
-  "plugins": [
-    {
-      "name": "sample-plugin",
-      "source": {
-        "source": "local",
-        "path": "./sample-plugin"
-      }
-    }
-  ]
-}"#,
-    );
+    write_local_marketplace(&repo_root, &["sample-plugin"]);
     write_plugin(
         &tmp.path().join("plugins/cache/debug"),
         "sample-plugin/local",
@@ -7354,15 +6759,6 @@ fn refresh_non_curated_plugin_cache_force_reinstalls_current_local_version() {
         "old skill",
     )
     .unwrap();
-    write_file(
-        &tmp.path().join(CONFIG_TOML_FILE),
-        r#"[features]
-plugins = true
-
-[plugins."sample-plugin@debug"]
-enabled = true
-"#,
-    );
 
     assert!(
         refresh_non_curated_plugin_cache_with_mode(
@@ -7391,40 +6787,9 @@ fn refresh_non_curated_plugin_cache_ignores_invalid_unconfigured_plugin_versions
     let tmp = tempfile::tempdir().unwrap();
     let repo_root = tmp.path().join("repo");
     fs::create_dir_all(repo_root.join(".git")).unwrap();
-    fs::create_dir_all(repo_root.join(".agents/plugins")).unwrap();
     write_plugin_with_version(&repo_root, "sample-plugin", "sample-plugin", Some("1.2.3"));
     write_plugin_with_version(&repo_root, "broken-plugin", "broken-plugin", Some("   "));
-    write_file(
-        &repo_root.join(".agents/plugins/marketplace.json"),
-        r#"{
-  "name": "debug",
-  "plugins": [
-    {
-      "name": "sample-plugin",
-      "source": {
-        "source": "local",
-        "path": "./sample-plugin"
-      }
-    },
-    {
-      "name": "broken-plugin",
-      "source": {
-        "source": "local",
-        "path": "./broken-plugin"
-      }
-    }
-  ]
-}"#,
-    );
-    write_file(
-        &tmp.path().join(CONFIG_TOML_FILE),
-        r#"[features]
-plugins = true
-
-[plugins."sample-plugin@debug"]
-enabled = true
-"#,
-    );
+    write_local_marketplace(&repo_root, &["sample-plugin", "broken-plugin"]);
 
     assert!(
         refresh_non_curated_plugin_cache(
@@ -7487,55 +6852,27 @@ fn refresh_non_curated_plugin_cache_continues_after_plugin_error() {
 async fn load_plugins_uses_project_config_files() {
     let codex_home = TempDir::new().unwrap();
     let project_root = codex_home.path().join("project");
-    let plugin_root = codex_home
-        .path()
-        .join("plugins/cache")
-        .join("test/sample/local");
-
-    write_file(
-        &plugin_root.join(".codex-plugin/plugin.json"),
-        r#"{"name":"sample"}"#,
-    );
+    fs::create_dir_all(project_root.join(".git")).unwrap();
+    write_cached_plugin(codex_home.path(), "test", "sample");
     write_file(
         &project_root.join(".codex/config.toml"),
-        &plugin_config_toml(/*enabled*/ true, /*plugins_feature_enabled*/ true),
+        SAMPLE_PLUGIN_CONFIG,
+    );
+    let project_key = toml::Value::String(project_trust_key(&project_root));
+    write_file(
+        &codex_home.path().join(CONFIG_TOML_FILE),
+        &format!("[projects.{project_key}]\ntrust_level = 'trusted'\n"),
     );
 
-    let stack = ConfigLayerStack::new(
-        vec![ConfigLayerEntry::new(
-            ConfigLayerSource::Project {
-                dot_codex_folder: AbsolutePathBuf::try_from(project_root.join(".codex")).unwrap(),
-            },
-            toml::from_str(&plugin_config_toml(
-                /*enabled*/ true, /*plugins_feature_enabled*/ true,
-            ))
-            .expect("project config should parse"),
-        )],
-        ConfigRequirements::default(),
-        ConfigRequirementsToml::default(),
-    )
-    .expect("config layer stack should build");
-
-    let plugins = load_plugins_from_layer_stack(
-        &stack,
-        &stack
-            .effective_config()
-            .try_into::<codex_config::config_toml::ConfigToml>()
-            .unwrap()
-            .plugins,
-        crate::remote_plugin_id_resolver::RemoteInstalledPluginsSnapshot::default(),
-        &PluginStore::new(codex_home.path().to_path_buf()),
-        /*plugin_skill_snapshots*/ None,
-        Some(Product::Codex),
-        /*remote_global_catalog_active*/ false,
-        test_skill_root_loader().as_ref(),
-    )
-    .await;
-
+    let config = load_config(codex_home.path(), &project_root).await;
+    let outcome = test_plugins_manager(codex_home.path().to_path_buf())
+        .plugins_for_config(&config)
+        .await;
     assert_eq!(
-        plugins
+        outcome
+            .plugins()
             .iter()
-            .map(|plugin| (plugin.config_name.as_str(), plugin.enabled))
+            .map(|plugin| (plugin.config_name.as_str(), plugin.is_active()))
             .collect::<Vec<_>>(),
         vec![("sample@test", true)]
     );
@@ -7572,7 +6909,7 @@ async fn plugin_hooks_for_layer_stack_loads_configured_plugin_hooks() {
     );
     write_file(
         &codex_home.path().join(CONFIG_TOML_FILE),
-        &plugin_config_toml(/*enabled*/ true, /*plugins_feature_enabled*/ true),
+        SAMPLE_PLUGIN_CONFIG,
     );
     let config = load_config(codex_home.path(), codex_home.path()).await;
 
