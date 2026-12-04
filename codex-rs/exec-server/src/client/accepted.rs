@@ -250,6 +250,8 @@ impl LazyRemoteExecServerClient {
             current_client: std::sync::Arc::new(std::sync::Mutex::new(Some(client))),
             reconnect: std::sync::Arc::new(std::sync::Mutex::new(None)),
             refresh_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+            retired: Default::default(),
+            retirement: Default::default(),
             environment_connection_state_tx,
             connection_observer: Default::default(),
         }

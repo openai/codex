@@ -768,7 +768,7 @@ async fn superseded_refresh_lookup_does_not_retire_a_newer_session() -> Result<(
     tokio::pin!(refreshing);
     assert!(futures::poll!(refreshing.as_mut()).is_pending());
     *registry.target.lock().unwrap() = new.target.clone();
-    original.inner.retire().await;
+    original.inner.retire(EXECUTOR_REPLACED).await;
     let replacement = client.get().await?;
     release.send(()).unwrap();
     refreshing.await?;
@@ -832,6 +832,92 @@ async fn provisioned_environment_waits_for_offline_executor_on_the_same_handle()
         environment.cached_executor_registration_id(),
         Some(executor.target.registration.clone())
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn retirement_closes_only_the_selected_environment_connection() -> Result<()> {
+    let _clock = freeze_clock();
+    let executor = Executor::start(Validator::default()).await?;
+    let (_, registry) = executor.client()?;
+    let (other, _) = executor.client()?;
+    let other = other.get().await?;
+    let manager = crate::EnvironmentManager::from_snapshot(
+        crate::environment_provider::EnvironmentProviderSnapshot {
+            environments: Vec::new(),
+            default: crate::environment_provider::EnvironmentDefault::Disabled,
+            include_local: false,
+        },
+        /*local_runtime_paths*/ None,
+        HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+    )?;
+    let environment = manager
+        .materialize_pending_noise_environment("environment".to_owned(), registry.clone())?;
+    manager.report_environment_provisioning_status(
+        "environment".to_owned(),
+        Ok(crate::EnvironmentReadyInfo::default()),
+        registry.clone(),
+    )?;
+    environment.info().await?;
+    let calls_before = registry.calls.load(Ordering::Relaxed);
+
+    tokio::try_join!(
+        environment.retire_connection(),
+        environment.retire_connection()
+    )?;
+    executor.detached.notified().await;
+
+    let state = environment.subscribe_connection_state().unwrap();
+    assert_eq!(*state.borrow(), EnvironmentConnectionState::Disconnected);
+    assert!(matches!(
+        environment.info().await,
+        Err(ExecServerError::Disconnected(_))
+    ));
+    assert!(matches!(
+        environment.refresh_connection().await,
+        Err(ExecServerError::Disconnected(_))
+    ));
+    assert_eq!(registry.calls.load(Ordering::Relaxed), calls_before);
+    other.environment_status().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn retirement_cancels_startup_and_explicit_refresh() -> Result<()> {
+    let _clock = freeze_clock();
+    let executor = Executor::start(Validator::default()).await?;
+    let (client, registry) = executor.client()?;
+    let startup_lookup = registry.block_next_lookup();
+    let startup = tokio::spawn({
+        let client = client.clone();
+        async move { client.wait_until_ready().await }
+    });
+    registry.lookup_started.notified().await;
+
+    let refresh_lookup = registry.block_next_lookup();
+    let refresh = tokio::spawn({
+        let client = client.clone();
+        async move { client.refresh_connection().await }
+    });
+    registry.lookup_started.notified().await;
+    client.retire_connection().await?;
+
+    assert!(matches!(
+        startup.await?,
+        Err(ExecServerError::Disconnected(_))
+    ));
+    assert!(matches!(
+        refresh.await?,
+        Err(ExecServerError::Disconnected(_))
+    ));
+    assert!(startup_lookup.send(()).is_err());
+    assert!(refresh_lookup.send(()).is_err());
+    assert!(client.startup_finished());
+    assert!(matches!(
+        client.get().await,
+        Err(ExecServerError::Disconnected(_))
+    ));
+    assert_eq!(registry.calls.load(Ordering::Relaxed), 2);
     Ok(())
 }
 
@@ -1130,7 +1216,7 @@ async fn retirement_rejects_pending_mutation_before_stream_cleanup() -> Result<(
         // Hold stream cleanup. Cover both a late response and one already queued
         // for the caller when retirement begins; closing the socket alone misses the latter.
         let streams = rpc.client.inner.http_body_streams_write_lock.lock().await;
-        let retirement = rpc.client.inner.retire();
+        let retirement = rpc.client.inner.retire(EXECUTOR_REPLACED);
         tokio::pin!(retirement);
         assert!(futures::poll!(retirement.as_mut()).is_pending());
         if !response_queued {
@@ -1203,7 +1289,7 @@ async fn retirement_rejects_pending_process_start_before_stream_cleanup() -> Res
             .await?;
         }
         let streams = rpc.client.inner.http_body_streams_write_lock.lock().await;
-        let retirement = rpc.client.inner.retire();
+        let retirement = rpc.client.inner.retire(EXECUTOR_REPLACED);
         tokio::pin!(retirement);
         assert!(futures::poll!(retirement.as_mut()).is_pending());
         if !response_queued {
@@ -1341,7 +1427,7 @@ async fn late_recovery_callback_cannot_overwrite_retirement() -> Result<()> {
     original
         .inner
         .request_recovery(rpc, "late old transport callback".to_owned());
-    original.inner.retire().await;
+    original.inner.retire(EXECUTOR_REPLACED).await;
     // A failed replacement adds no further wakeup in the base implementation.
     assert_eq!(
         *state.borrow_and_update(),
