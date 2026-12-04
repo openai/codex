@@ -213,9 +213,19 @@ fn serialize_function_output_caps_read_resource_payload() {
     let expected = truncate_text(&serialized, truncation_policy * 1.2);
 
     let output = serialize_function_output(payload, truncation_policy)
-        .expect("serialize bounded function output")
-        .log_output();
+        .expect("serialize bounded function output");
+    let args = ToolPayload::Function {
+        arguments: "{}".to_string(),
+    };
 
-    assert_ne!(output, serialized);
-    assert_eq!(output, expected);
+    assert_ne!(expected, serialized);
+    assert_eq!(output.log_output(), expected);
+    assert_eq!(
+        output.to_response_item("read", &args),
+        FunctionToolOutput::from_text(expected, Some(true)).to_response_item("read", &args)
+    );
+    assert_eq!(
+        output.post_tool_use_response("read", &args),
+        Some(Value::String(serialized))
+    );
 }

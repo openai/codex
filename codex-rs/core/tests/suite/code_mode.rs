@@ -7481,6 +7481,50 @@ async fn code_mode_deduplicates_printed_mcp_results_only_when_enabled(enabled: b
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn code_mode_can_decode_mcp_resources_larger_than_the_model_output_limit() -> Result<()> {
+    use serde_json::json;
+
+    skip_if_no_network!(Ok(()));
+
+    let server = responses::start_mock_server().await;
+    AppsTestServer::mount(&server).await?;
+    let blob = BASE64_STANDARD.encode([0xab; 8_192]);
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"method": "resources/read"})))
+        .respond_with(move |request: &Request| {
+            let body: Value = request.body_json().unwrap();
+            ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0",
+                "id": body["id"],
+                "result": {"contents": [{"uri": "file:///data", "blob": blob}]},
+            }))
+        })
+        .with_priority(1)
+        .mount(&server)
+        .await;
+
+    let url = format!("{}/api/codex/ps/mcp", server.uri());
+    let code = r#"
+const resource = await tools.read_mcp_resource({ server: "files", uri: "file:///data" });
+const bytes = Uint8Array.fromBase64(JSON.parse(resource).contents[0].blob);
+text([bytes.length, bytes.every(byte => byte === 0xab)]);
+"#;
+    let (_, follow_up) =
+        run_code_mode_turn_with_config(&server, "Read the binary resource", code, move |config| {
+            config.tool_output_token_limit = Some(1_000);
+            let files = serde_json::from_value(json!({"url": url})).unwrap();
+            config
+                .mcp_servers
+                .set(HashMap::from([("files".to_string(), files)]))
+                .unwrap();
+        })
+        .await?;
+    let (output, _) = custom_tool_output_body_and_success(&follow_up.single_request(), "call-1");
+    assert_eq!(output, "[8192,true]");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn code_mode_can_print_structured_mcp_tool_result_fields() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
