@@ -107,11 +107,15 @@ impl Discovery {
         // protocol error can be classified as a discovery reply without an ID.
         if matches_probe || (idless && (!legacy || modern)) {
             self.probe_id = None;
-            // Some legacy helpers answer unknown methods with {}. Let rmcp initialize
-            // on this pipe, or skip the empty reply if initialize is already in flight.
+            // Some helpers reject pre-initialize requests with {} or a tool error.
+            // Let rmcp initialize on this pipe, or skip the reply if initialize is in flight.
             if !matches!(self.outcome, Some(DiscoveryOutcome::Reply))
                 && let JsonRpcMessage::Response(response) = reply
-                && matches!(response.result, ServerResult::EmptyResult(_))
+                && match &response.result {
+                    ServerResult::EmptyResult(_) => true,
+                    ServerResult::CallToolResult(result) => result.is_error == Some(true),
+                    _ => false,
+                }
             {
                 *message = Some(JsonRpcMessage::error(
                     ErrorData::method_not_found::<DiscoverRequestMethod>(),

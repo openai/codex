@@ -283,6 +283,31 @@ async fn unmarked_stdio_helpers_recover_from_failed_or_late_discovery() -> anyho
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stdio_discovery_tool_error_allows_legacy_initialize_on_a_fresh_helper()
+-> anyhow::Result<()> {
+    exercise_stdio_server(
+        "legacy-tool-error",
+        McpProtocolMode::DiscoverLocalStdio,
+        /*opt_in*/ false,
+        /*use_executor*/ false,
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stdio_discovery_does_not_fall_back_on_a_successful_tool_result() {
+    let error = exercise_stdio_server(
+        "legacy-tool-success",
+        McpProtocolMode::DiscoverLocalStdio,
+        /*opt_in*/ false,
+        /*use_executor*/ false,
+    )
+    .await
+    .expect_err("a successful tool result is not a discovery error");
+    assert!(format!("{error:#}").contains("Unknown method"), "{error:#}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn legacy_initialize_can_outlive_the_discovery_watchdog() -> anyhow::Result<()> {
     exercise_stdio_server(
         "legacy-slow",

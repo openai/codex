@@ -50,6 +50,8 @@ fn main() -> Result<()> {
             | "legacy-init-first"
             | "legacy-reject-late-initialize"
             | "legacy-empty-discover"
+            | "legacy-tool-error"
+            | "legacy-tool-success"
             | "legacy-late"
             | "legacy-silent"
             | "legacy-slow"
@@ -111,6 +113,17 @@ fn main() -> Result<()> {
                 write_message(
                     &mut stdout,
                     json!({"jsonrpc": "2.0", "id": message["id"], "result": {}}),
+                )?;
+            }
+            "server/discover"
+                if matches!(mode.as_str(), "legacy-tool-error" | "legacy-tool-success") =>
+            {
+                write_message(
+                    &mut stdout,
+                    json!({"jsonrpc": "2.0", "id": message["id"], "result": {
+                        "isError": mode == "legacy-tool-error",
+                        "content": [{"type": "text", "text": "Unknown method"}]
+                    }}),
                 )?;
             }
             // The first helper makes its version offer only after it receives initialize.
@@ -187,7 +200,9 @@ fn main() -> Result<()> {
             "initialize"
                 if matches!(
                     mode.as_str(),
-                    "legacy-reject-late-initialize" | "legacy-delayed-init-first"
+                    "legacy-reject-late-initialize"
+                        | "legacy-delayed-init-first"
+                        | "legacy-tool-error"
                 ) && index != 0 =>
             {
                 if mode == "legacy-delayed-init-first" {
