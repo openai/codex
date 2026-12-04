@@ -27,6 +27,7 @@ use crate::local_stdio_io::LocalStdio;
 use crate::local_stdio_io::Stderr;
 use crate::local_stdio_io::Stdin;
 use crate::protocol_mode::McpProtocolMode;
+use crate::protocol_mode::matches_response_id;
 use codex_utils_pty::Child;
 
 pub(super) struct LocalStdioTransport {
@@ -86,13 +87,7 @@ impl Discovery {
             ),
             _ => return false,
         };
-        let matches_id = |sent: &RequestId| match (sent, id) {
-            (RequestId::Number(sent), Some(RequestId::String(received))) => {
-                received.parse::<i64>().ok() == Some(*sent)
-            }
-            (_, Some(received)) => sent == received,
-            (_, None) => false,
-        };
+        let matches_id = |sent: &RequestId| id.is_some_and(|id| matches_response_id(sent, id));
         let legacy = self.initialize_id.is_some();
         let matches_probe = self.probe_id.as_ref().is_some_and(matches_id);
         let idless = self.probe_id.is_some() && id.is_none();

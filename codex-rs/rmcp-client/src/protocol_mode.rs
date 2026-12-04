@@ -2,7 +2,16 @@ use std::ffi::OsStr;
 use std::io;
 
 use rmcp::model::ProtocolVersion;
+use rmcp::model::RequestId;
 use rmcp::service::ClientLifecycleMode;
+
+/// Match rmcp's startup correlation rule. Some gateways stringify numeric request IDs.
+pub(crate) fn matches_response_id(sent: &RequestId, received: &RequestId) -> bool {
+    match (sent, received) {
+        (RequestId::Number(n), RequestId::String(s)) => s.parse::<i64>().ok() == Some(*n),
+        _ => sent == received,
+    }
+}
 
 /// MCP compatibility policy selected once when a Codex session is created.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

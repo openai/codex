@@ -64,6 +64,7 @@ use crate::bounded_stdio_transport::MAX_MCP_STDIO_LINE_BYTES;
 use crate::event_notification_transport::MAX_EVENT_NOTIFICATION_BYTES;
 use crate::http_client_redirect::SameOriginRedirectHttpClient;
 use crate::oauth::OAuthRuntime;
+use crate::protocol_mode::matches_response_id;
 
 use crate::www_authenticate::insufficient_scope_challenge;
 
@@ -576,16 +577,13 @@ impl StreamableHttpClientAdapter {
                 &message,
                 reply,
                 allow_uncorrelated_http_rejection,
-            );
-            if is_discovery_request
-                && let JsonRpcMessage::Request(request) = &message
-                && let JsonRpcMessage::Error(error) = &reply
-                && error.id.as_ref() == Some(&request.id)
-            {
+            )?;
+            if is_discovery_request && let JsonRpcMessage::Error(error) = &reply {
                 if error.error.code == ErrorCode::UNSUPPORTED_PROTOCOL_VERSION {
                     self.modern_version_offered.store(true, Ordering::Relaxed);
                 }
-                if is_reoffer && error.error.code == ErrorCode::METHOD_NOT_FOUND {
+                // A version offer already established that the server speaks modern MCP.
+                if is_reoffer && !is_modern_discovery_error(error.error.code) {
                     return Err(StreamableHttpError::UnexpectedServerResponse(
                         format!(
                             "server rejected discovery after offering a modern protocol: {}",
@@ -607,21 +605,45 @@ impl StreamableHttpClientAdapter {
             let initial_discovery = sessionless_discovery && !is_reoffer;
             let discovery_bad_request =
                 sessionless_discovery && response.status == StatusCode::BAD_REQUEST.as_u16();
-            let challenge = if discovery_bad_request {
-                response_header(&response.headers, WWW_AUTHENTICATE.as_str())
+            let challenge = is_discovery_request
+                .then(|| response_header(&response.headers, WWW_AUTHENTICATE.as_str()))
+                .flatten();
+            let status = StatusCode::from_u16(response.status).ok();
+            // An HTTP auth failure or redirect must not turn into a discovery fallback
+            // just because its body is a matching JSON-RPC error.
+            let blocked_discovery = is_discovery_request
+                && status.is_some_and(|status| {
+                    status.is_redirection()
+                        || matches!(
+                            status,
+                            StatusCode::UNAUTHORIZED
+                                | StatusCode::FORBIDDEN
+                                | StatusCode::PROXY_AUTHENTICATION_REQUIRED
+                        )
+                });
+            let rpc_error = if !blocked_discovery
+                && !retryable_post_response_status(mcp_method.as_deref(), response.status)
+                && (is_json || discovery_bad_request)
+            {
+                parse_json_rpc_error(&body)
             } else {
                 None
             };
+            let correlated_error = matches!(
+                (&message, &rpc_error),
+                (JsonRpcMessage::Request(request), Some(JsonRpcMessage::Error(error)))
+                    if error.id.as_ref().is_some_and(|id| matches_response_id(&request.id, id))
+            );
             let rpc_rejection = discovery_bad_request && requires_rpc_validation(&body);
             // A legacy server may reject the version or missing session before RPC dispatch,
             // so the HTTP response can lack a usable JSON-RPC envelope (or matching ID).
             // https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#backward-compatibility
-            let try_initialize = match StatusCode::from_u16(response.status).ok() {
+            let try_initialize = match status {
                 Some(StatusCode::BAD_REQUEST) if initial_discovery => {
-                    challenge.is_none() && !rpc_rejection
+                    challenge.is_none() && !rpc_rejection && !correlated_error
                 }
                 Some(StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED) => {
-                    initial_discovery && !is_json
+                    initial_discovery && !is_json && challenge.is_none()
                 }
                 _ => false,
             };
@@ -637,21 +659,19 @@ impl StreamableHttpClientAdapter {
                 );
                 return Ok(StreamableHttpPostResponse::Json(legacy_error, None));
             }
-            if !retryable_post_response_status(mcp_method.as_deref(), response.status)
-                && (is_json || discovery_bad_request)
-                && let Some(response_message) = parse_json_rpc_error(&body)
-            {
+            if let Some(response_message) = rpc_error {
                 let reply = classify(response_message, initial_discovery && discovery_bad_request)?;
                 // A challenge rules out a speculative fallback, but a known legacy
                 // rejection still warrants initialize, which may itself return 401.
                 if challenge.is_none()
-                    || rpc_rejection
-                    || matches!(&reply, JsonRpcMessage::Error(error) if error.error.code == ErrorCode::METHOD_NOT_FOUND)
+                    || matches!(&reply, JsonRpcMessage::Error(error)
+                        if error.error.code == ErrorCode::METHOD_NOT_FOUND || is_modern_discovery_error(error.error.code))
                 {
                     return Ok(StreamableHttpPostResponse::Json(reply, session_id));
                 }
             }
             let challenge = challenge
+                .filter(|_| discovery_bad_request)
                 .map(|value| format!(" (WWW-Authenticate: {})", body_preview(value)))
                 .unwrap_or_default();
             return Err(StreamableHttpError::UnexpectedServerResponse(
@@ -1126,14 +1146,18 @@ fn requires_rpc_validation(body: &[u8]) -> bool {
         code: ErrorCode,
     }
     serde_json::from_slice::<Rejection>(body).is_ok_and(|response| {
-        matches!(
-            response.error.code,
-            ErrorCode::METHOD_NOT_FOUND
-                | ErrorCode::HEADER_MISMATCH
-                | ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY
-                | ErrorCode::UNSUPPORTED_PROTOCOL_VERSION
-        )
+        response.error.code == ErrorCode::METHOD_NOT_FOUND
+            || is_modern_discovery_error(response.error.code)
     })
+}
+
+fn is_modern_discovery_error(code: ErrorCode) -> bool {
+    matches!(
+        code,
+        ErrorCode::HEADER_MISMATCH
+            | ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY
+            | ErrorCode::UNSUPPORTED_PROTOCOL_VERSION
+    )
 }
 
 fn parse_json_rpc_error(body: &[u8]) -> Option<ServerJsonRpcMessage> {
@@ -1167,44 +1191,35 @@ fn mcp_redirect_policy(
     }
 }
 
-// rmcp's automatic lifecycle does not yet recognize deployed legacy discovery
-// rejection shapes. Remove this compatibility shim once the SDK does:
-// https://github.com/modelcontextprotocol/rust-sdk/issues/1040
+// Translate explicit legacy version offers and pre-dispatch rejections for rmcp.
+// Leave ordinary correlated errors intact so Auto can decide whether to initialize.
 pub(super) fn legacy_discovery_fallback_response(
     request: &ClientJsonRpcMessage,
     response: ServerJsonRpcMessage,
     allow_uncorrelated_http_rejection: bool,
-) -> ServerJsonRpcMessage {
+) -> std::result::Result<ServerJsonRpcMessage, StreamableHttpError<StreamableHttpClientAdapterError>>
+{
     let JsonRpcMessage::Request(request) = request else {
-        return response;
+        return Ok(response);
     };
     if request.request.method() != DiscoverRequestMethod::VALUE {
-        return response;
-    }
-
-    if let JsonRpcMessage::Error(error) = &response
-        && error.error.code == ErrorCode::METHOD_NOT_FOUND
-        && error.id.as_ref() != Some(&request.id)
-    {
-        return ServerJsonRpcMessage::error(
-            ErrorData::new(
-                ErrorCode::HEADER_MISMATCH,
-                "server/discover method-not-found response did not match its request ID",
-                None,
-            ),
-            Some(request.id.clone()),
-        );
+        return Ok(response);
     }
 
     let requires_legacy_initialization = match &response {
-        JsonRpcMessage::Response(response) if response.id == request.id => match &response.result {
-            ServerResult::DiscoverResult(result) => {
-                only_known_legacy_protocol_versions(&result.supported_versions)
+        JsonRpcMessage::Response(response) if matches_response_id(&request.id, &response.id) => {
+            match &response.result {
+                ServerResult::DiscoverResult(result) => {
+                    only_known_legacy_protocol_versions(&result.supported_versions)
+                }
+                _ => false,
             }
-            _ => false,
-        },
+        }
         JsonRpcMessage::Error(error)
-            if error.id.as_ref() == Some(&request.id)
+            if error
+                .id
+                .as_ref()
+                .is_some_and(|id| matches_response_id(&request.id, id))
                 && error.error.code == ErrorCode::UNSUPPORTED_PROTOCOL_VERSION
                 && let Some(supported) = error
                     .error
@@ -1216,7 +1231,12 @@ pub(super) fn legacy_discovery_fallback_response(
             serde_json::from_value::<Vec<ProtocolVersion>>(supported.clone())
                 .is_ok_and(|versions| only_known_legacy_protocol_versions(&versions))
         }
-        JsonRpcMessage::Error(error) if error.id.as_ref() == Some(&request.id) => {
+        JsonRpcMessage::Error(error)
+            if error
+                .id
+                .as_ref()
+                .is_some_and(|id| matches_response_id(&request.id, id)) =>
+        {
             matches!(
                 error.error.code,
                 ErrorCode::UNSUPPORTED_PROTOCOL_VERSION
@@ -1235,31 +1255,26 @@ pub(super) fn legacy_discovery_fallback_response(
     };
 
     if requires_legacy_initialization {
-        ServerJsonRpcMessage::error(
+        return Ok(ServerJsonRpcMessage::error(
             ErrorData::new(
                 ErrorCode::METHOD_NOT_FOUND,
                 "MCP discovery requires legacy initialization",
                 None,
             ),
             Some(request.id.clone()),
-        )
-    } else {
-        let mut response = response;
-        if let JsonRpcMessage::Error(error) = &mut response
-            && !matches!(
-                error.error.code,
-                ErrorCode::METHOD_NOT_FOUND
-                    | ErrorCode::UNSUPPORTED_PROTOCOL_VERSION
-                    | ErrorCode::HEADER_MISMATCH
-                    | ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY
-            )
-        {
-            // rmcp 3.1.3 falls back on other discovery errors, so mark unproven
-            // rejections as modern failures while preserving their diagnostics.
-            error.error.code = ErrorCode::HEADER_MISMATCH;
-        }
-        response
+        ));
     }
+    if let JsonRpcMessage::Error(error) = &response
+        && !error
+            .id
+            .as_ref()
+            .is_some_and(|id| matches_response_id(&request.id, id))
+    {
+        return Err(StreamableHttpError::UnexpectedServerResponse(
+            "server/discover error response did not match its request ID".into(),
+        ));
+    }
+    Ok(response)
 }
 
 fn only_known_legacy_protocol_versions(versions: &[ProtocolVersion]) -> bool {

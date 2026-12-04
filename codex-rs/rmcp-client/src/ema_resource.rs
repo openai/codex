@@ -299,7 +299,7 @@ pub(super) async fn discover_ema_resource(request: EmaDiscoveryRequest<'_>) -> R
                             message,
                             response.status() == StatusCode::BAD_REQUEST,
                         ),
-                        JsonRpcMessage::Error(error) if error.error.code == ErrorCode::METHOD_NOT_FOUND
+                        Ok(JsonRpcMessage::Error(error)) if error.error.code == ErrorCode::METHOD_NOT_FOUND
                     ),
                     None => matches!(
                         response.status(),
