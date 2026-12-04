@@ -1,3 +1,4 @@
+use codex_guardian_context::AudioTranscript;
 use codex_history::CompactionCheckpoint;
 use codex_history::RetainedContext;
 
@@ -23,6 +24,26 @@ pub trait ConversationHistorySnapshot: Send + Sync {
 
     /// Returns the snapshot's response items in conversation order.
     fn items(&self) -> Box<dyn Iterator<Item = &ResponseItem> + Send + '_>;
+
+    /// Returns response items with the host metadata captured by this snapshot.
+    fn items_with_metadata(
+        &self,
+    ) -> Box<
+        dyn Iterator<Item = (&ResponseItem, Option<&codex_history::CodexHarnessMetadata>)>
+            + Send
+            + '_,
+    > {
+        Box::new(self.items().map(|item| (item, None)))
+    }
+
+    /// Returns completed file-audio transcripts captured with this history item.
+    fn audio_transcripts_for<'a>(
+        &'a self,
+        _item: &'a ResponseItem,
+        _metadata: Option<&'a codex_history::CodexHarnessMetadata>,
+    ) -> Box<dyn Iterator<Item = AudioTranscript<'a>> + Send + 'a> {
+        Box::new(std::iter::empty())
+    }
 
     /// Host-owned retained facts captured atomically with the parent model window.
     /// These facts may be available while review still uses a legacy transcript.
@@ -60,9 +81,8 @@ pub trait ConversationHistorySnapshot: Send + Sync {
     /// Legacy providers cannot establish completeness from a message ID alone.
     fn review_items_with_sources(
         &self,
-    ) -> Box<dyn Iterator<Item = (&ResponseItem, Option<&codex_history::RetainedSource>)> + Send + '_>
-    {
-        Box::new(self.review_items().map(|item| (item, None)))
+    ) -> Box<dyn Iterator<Item = codex_guardian_context::SectionHistoryItem<'_>> + Send + '_> {
+        Box::new(self.review_items().map(|item| (item, None, None)))
     }
 
     /// Changes whenever offsets into the retained review evidence become invalid.

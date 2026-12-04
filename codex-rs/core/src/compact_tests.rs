@@ -717,7 +717,7 @@ fn build_compacted_history_preserves_user_message_passthrough_metadata(attribute
             {"type": "input_text", "text": "</image>"},
             {"type": "input_text", "text": "first user message"},
             {"type": "input_text", "text": "<audio>"},
-            {"type": "input_audio", "audio_url": "file://audio.wav"},
+            {"type": "input_audio", "file_id": "file-audio"},
             {"type": "input_text", "text": "</audio>"}
         ],
         "internal_chat_message_metadata_passthrough": {
@@ -731,9 +731,13 @@ fn build_compacted_history_preserves_user_message_passthrough_metadata(attribute
         }
     }))
     .unwrap();
+    let mut harness_metadata = CodexHarnessMetadata::default();
+    harness_metadata
+        .file_audio_transcripts
+        .insert("file-audio".to_string(), "discarded speech".into());
     let original = ResponseItemEnvelope {
         item: original,
-        metadata: Some(CodexHarnessMetadata::default()),
+        metadata: Some(harness_metadata),
     };
     let history = compact_items(std::slice::from_ref(&original), "summary text");
 

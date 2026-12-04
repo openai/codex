@@ -346,8 +346,28 @@ pub(super) fn project_file_audio(
                 retain_aligned(sources, &keep);
             }
         }
-        role != "user" || !content.is_empty()
+        if role == "user" && content.is_empty() {
+            return false;
+        }
+        retain_referenced_audio_transcripts(envelope);
+        true
     });
+}
+
+/// Keep persisted transcripts paired with the audio that remains after a rewrite.
+pub(crate) fn retain_referenced_audio_transcripts(envelope: &mut ResponseItemEnvelope) {
+    if let Some(metadata) = &mut envelope.metadata
+        && !metadata.file_audio_transcripts.is_empty()
+    {
+        let file_ids = envelope
+            .item
+            .file_audio_ids()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        metadata
+            .file_audio_transcripts
+            .retain(|file_id, _| file_ids.contains(file_id.as_str()));
+    }
 }
 
 fn retain_aligned<T>(items: &mut Vec<T>, keep: &[bool]) {

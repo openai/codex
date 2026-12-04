@@ -40,8 +40,10 @@ use codex_attachment_store::AttachmentStore;
 use codex_context_fragments::set_annotated_content;
 use codex_context_fragments::to_annotated_content;
 use codex_extension_api::ConversationHistorySnapshot;
+use codex_guardian_context::AudioTranscript;
 use codex_guardian_context::ContextBudgeting;
 use codex_guardian_context::SectionHistory;
+use codex_guardian_context::SectionHistoryItem;
 use codex_guardian_context::TranscriptHistory;
 use codex_history::CodexHarnessMetadata;
 use codex_history::GuardianHistoryCheckpoint;
@@ -217,6 +219,7 @@ struct SharedConversationHistory {
     items: Arc<Vec<ResponseItemEnvelope>>,
     review_history: Option<TranscriptHistory>,
     retained_context: Arc<RetainedContext>,
+    rejected_audio_file_ids: Arc<BTreeSet<String>>,
     guardian_review_mode: GuardianContextMode,
     guardian_include_additional_context: bool,
     history_version: u64,
@@ -249,26 +252,25 @@ impl ConversationHistorySnapshot for SharedConversationHistory {
     }
 
     fn review_items(&self) -> Box<dyn Iterator<Item = &ResponseItem> + Send + '_> {
-        Box::new(self.review_items_with_sources().map(|(item, _)| item))
+        Box::new(self.review_items_with_sources().map(|(item, _, _)| item))
     }
 
     fn review_items_with_sources(
         &self,
-    ) -> Box<dyn Iterator<Item = (&ResponseItem, Option<&codex_history::RetainedSource>)> + Send + '_>
-    {
+    ) -> Box<dyn Iterator<Item = SectionHistoryItem<'_>> + Send + '_> {
         if self.guardian_review_mode != GuardianContextMode::ThreadOwned {
-            let items = self.review_history.as_ref().map_or_else(
-                || self.items(),
-                |history| {
-                    Box::new(
-                        history
-                            .reviewable_items()
-                            .filter(|item| self.allows_additional_context(item))
-                            .map(|item| &item.item),
-                    )
-                },
+            if let Some(history) = &self.review_history {
+                return Box::new(
+                    history
+                        .reviewable_items()
+                        .filter(|item| self.allows_additional_context(item))
+                        .map(|item| (&item.item, None, item.metadata.as_ref())),
+                );
+            }
+            return Box::new(
+                self.items_with_sources()
+                    .map(|(item, _, metadata)| (item, None, metadata)),
             );
-            return Box::new(items.map(|item| (item, None)));
         }
         Box::new(self.items_with_sources())
     }
@@ -295,8 +297,38 @@ impl ConversationHistorySnapshot for SharedConversationHistory {
         self.guardian_review_context_revision
     }
 
+    fn audio_transcripts_for<'a>(
+        &'a self,
+        item: &'a ResponseItem,
+        metadata: Option<&'a CodexHarnessMetadata>,
+    ) -> Box<dyn Iterator<Item = AudioTranscript<'a>> + Send + 'a> {
+        if let Some(metadata) = metadata
+            && !metadata.file_audio_transcripts.is_empty()
+            && matches!(item, ResponseItem::Message { role, .. } if role == "user")
+            && let Some(turn_id) = item.turn_id()
+        {
+            return Box::new(item.file_audio_ids().filter_map(move |file_id| {
+                if self.rejected_audio_file_ids.contains(file_id) {
+                    return None;
+                }
+                let text = metadata.file_audio_transcripts.get(file_id)?.as_ref();
+                Some(AudioTranscript::UserInput { turn_id, text })
+            }));
+        }
+        Box::new(std::iter::empty())
+    }
+
     fn items(&self) -> Box<dyn Iterator<Item = &ResponseItem> + Send + '_> {
-        Box::new(self.items_with_sources().map(|(item, _)| item))
+        Box::new(self.items_with_sources().map(|(item, _, _)| item))
+    }
+
+    fn items_with_metadata(
+        &self,
+    ) -> Box<dyn Iterator<Item = (&ResponseItem, Option<&CodexHarnessMetadata>)> + Send + '_> {
+        Box::new(
+            self.items_with_sources()
+                .map(|(item, _, metadata)| (item, metadata)),
+        )
     }
 }
 
@@ -309,10 +341,7 @@ impl SharedConversationHistory {
                 .is_some_and(|metadata| metadata.additional_context_tool_output)
     }
 
-    fn items_with_sources(
-        &self,
-    ) -> impl Iterator<Item = (&ResponseItem, Option<&codex_history::RetainedSource>)> + Send + '_
-    {
+    fn items_with_sources(&self) -> impl Iterator<Item = SectionHistoryItem<'_>> + Send + '_ {
         self.items
             .iter()
             .filter(|envelope| self.allows_additional_context(envelope))
@@ -325,6 +354,7 @@ impl SharedConversationHistory {
                         .metadata
                         .as_ref()
                         .and_then(|metadata| metadata.retained_source.as_ref()),
+                    envelope.metadata.as_ref(),
                 )
             })
     }
@@ -392,6 +422,7 @@ impl ContextManager {
             items: Arc::clone(&self.items),
             review_history: self.review_history.clone(),
             retained_context: Arc::clone(&self.retained_context),
+            rejected_audio_file_ids: Arc::clone(&self.rejected_audio_file_ids),
             guardian_review_mode: self.guardian_review_mode,
             guardian_include_additional_context: self.guardian_include_additional_context,
             history_version: self.history_version,
@@ -926,6 +957,9 @@ impl ContextManager {
         let previous_len = rejected.len();
         rejected.extend(ids);
         if rejected.len() != previous_len {
+            if let Some(review_history) = &mut self.review_history {
+                review_history.invalidate_projection();
+            }
             self.history_version = self.history_version.saturating_add(1);
             self.guardian_review_context_revision = next_guardian_review_context_revision();
             self.guardian_evidence_changes.notify();

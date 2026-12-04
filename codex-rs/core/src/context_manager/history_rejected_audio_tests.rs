@@ -223,6 +223,7 @@ fn projection_removes_only_rejected_audio_and_keeps_metadata_aligned() {
             text: "first".to_string(),
         },
         file_audio("file_a"),
+        file_audio("file_b"),
     ]);
     let ResponseItem::Message {
         internal_chat_message_metadata_passthrough,
@@ -235,22 +236,41 @@ fn projection_removes_only_rejected_audio_and_keeps_metadata_aligned() {
         content_item_kinds: Some(vec![
             ContentItemKind("user.text".to_string()),
             ContentItemKind("user.audio".to_string()),
+            ContentItemKind("user.audio".to_string()),
         ]),
         ..Default::default()
     });
     let second = message(vec![file_audio("file_b")]);
     let rejected_only = message(vec![file_audio("file_a")]);
     let raw = vec![first, second.clone(), rejected_only];
-    let mut projected = raw
-        .clone()
-        .into_iter()
-        .map(ResponseItemEnvelope::new)
-        .collect();
-    project_file_audio(&mut projected, &BTreeSet::from(["file_a".to_string()]));
-    let projected = projected
-        .into_iter()
-        .map(ResponseItemEnvelope::into_item)
-        .collect::<Vec<_>>();
+    let mut projected = raw.clone();
+    let mut metadata = vec![
+        Some(CodexHarnessMetadata {
+            file_audio_transcripts: [
+                ("file_a".to_string(), "Rejected audio".into()),
+                ("file_b".to_string(), "Retained audio".into()),
+            ]
+            .into(),
+            ..Default::default()
+        }),
+        None,
+        None,
+    ];
+    project_compaction_audio(
+        &mut projected,
+        &mut metadata,
+        &BTreeSet::from(["file_a".to_string()]),
+    );
+    assert_eq!(
+        metadata,
+        vec![
+            Some(CodexHarnessMetadata {
+                file_audio_transcripts: [("file_b".to_string(), "Retained audio".into())].into(),
+                ..Default::default()
+            }),
+            None,
+        ]
+    );
 
     let ResponseItem::Message {
         content,
@@ -262,13 +282,19 @@ fn projection_removes_only_rejected_audio_and_keeps_metadata_aligned() {
     };
     assert_eq!(
         content,
-        &[ContentItem::InputText {
-            text: "first".to_string()
-        }]
+        &[
+            ContentItem::InputText {
+                text: "first".to_string()
+            },
+            file_audio("file_b"),
+        ]
     );
     assert_eq!(
         metadata.content_item_kinds,
-        Some(vec![ContentItemKind("user.text".to_string())])
+        Some(vec![
+            ContentItemKind("user.text".to_string()),
+            ContentItemKind("user.audio".to_string()),
+        ])
     );
     assert_eq!(projected[1], second);
     assert_eq!(projected.len(), 2);

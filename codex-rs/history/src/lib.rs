@@ -20,6 +20,7 @@ pub use initialization::HistoryInitialization;
 
 use std::borrow::Borrow;
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::ops::DerefMut;
 use std::path::PathBuf;
@@ -101,6 +102,11 @@ pub struct CodexHarnessMetadata {
     /// Original inline images to sanitize again on resume or fork.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub image_replay_sources: Vec<ImageReplaySource>,
+
+    /// Completed file-audio transcripts keyed by the final upload file ID.
+    /// Persisted with the item and never model-visible.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub file_audio_transcripts: BTreeMap<String, Arc<str>>,
 
     /// Complete retained records actually delivered by this Guardian message. Host-only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

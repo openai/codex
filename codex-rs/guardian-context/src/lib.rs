@@ -229,6 +229,13 @@ pub struct SectionInput<'a> {
     pub node_repl: Option<&'a NodeReplContext<'a>>,
 }
 
+/// One response item with its retained provenance and host-owned metadata.
+pub type SectionHistoryItem<'a> = (
+    &'a ResponseItem,
+    Option<&'a codex_history::RetainedSource>,
+    Option<&'a codex_history::CodexHarnessMetadata>,
+);
+
 /// Supplies repeatable, zero-copy access to a host-owned conversation snapshot.
 ///
 /// Implementations return a fresh iterator for every call so independently
@@ -240,11 +247,8 @@ pub trait SectionHistory: Send + Sync {
 
     /// Original source metadata stays attached to the exact unshortened history item.
     /// Legacy providers cannot establish completeness from a message ID alone.
-    fn items_with_sources(
-        &self,
-    ) -> Box<dyn Iterator<Item = (&ResponseItem, Option<&codex_history::RetainedSource>)> + Send + '_>
-    {
-        Box::new(self.items().map(|item| (item, None)))
+    fn items_with_sources(&self) -> Box<dyn Iterator<Item = SectionHistoryItem<'_>> + Send + '_> {
+        Box::new(self.items().map(|item| (item, None, None)))
     }
 
     /// Returns an item's completed audio transcripts in recording order. The host makes
@@ -253,6 +257,7 @@ pub trait SectionHistory: Send + Sync {
     fn audio_transcripts_for<'a>(
         &'a self,
         _item: &'a ResponseItem,
+        _metadata: Option<&'a codex_history::CodexHarnessMetadata>,
     ) -> Box<dyn Iterator<Item = AudioTranscript<'a>> + Send + 'a> {
         Box::new(std::iter::empty())
     }

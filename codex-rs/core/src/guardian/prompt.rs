@@ -5,6 +5,7 @@ use codex_guardian_context::ContextProfile;
 use codex_guardian_context::GuardianRootMessage;
 use codex_guardian_context::SectionError;
 use codex_guardian_context::SectionHistory;
+use codex_guardian_context::SectionHistoryItem;
 use codex_guardian_context::SectionInput;
 use codex_guardian_context::SelectedExecOutputPredicate;
 #[cfg(test)]
@@ -232,22 +233,31 @@ struct GuardianReviewHistory<'a> {
 }
 
 impl SectionHistory for GuardianReviewHistory<'_> {
+    fn audio_transcripts_for<'a>(
+        &'a self,
+        item: &'a ResponseItem,
+        metadata: Option<&'a codex_history::CodexHarnessMetadata>,
+    ) -> Box<dyn Iterator<Item = AudioTranscript<'a>> + Send + 'a> {
+        self.history.audio_transcripts_for(item, metadata)
+    }
+
     fn retained_context(&self) -> Option<&codex_history::RetainedContext> {
         self.retained_context
     }
 
     fn items(&self) -> Box<dyn Iterator<Item = &ResponseItem> + Send + '_> {
-        Box::new(self.items_with_sources().map(|(item, _)| item))
+        Box::new(self.items_with_sources().map(|(item, _, _)| item))
     }
 
-    fn items_with_sources(
-        &self,
-    ) -> Box<dyn Iterator<Item = (&ResponseItem, Option<&codex_history::RetainedSource>)> + Send + '_>
-    {
+    fn items_with_sources(&self) -> Box<dyn Iterator<Item = SectionHistoryItem<'_>> + Send + '_> {
         if self.use_parent_checkpoint && !self.history.uses_parent_context_for_review() {
             // The checkpoint replaces the legacy backup. Preserve the current
             // parent window without claiming complete legacy source metadata.
-            Box::new(self.history.items().map(|item| (item, None)))
+            Box::new(
+                self.history
+                    .items_with_metadata()
+                    .map(|(item, metadata)| (item, None, metadata)),
+            )
         } else {
             self.history.review_items_with_sources()
         }
@@ -276,18 +286,16 @@ impl SectionHistory for FilteredGuardianHistory<'_> {
     fn audio_transcripts_for<'a>(
         &'a self,
         item: &'a ResponseItem,
+        metadata: Option<&'a codex_history::CodexHarnessMetadata>,
     ) -> Box<dyn Iterator<Item = AudioTranscript<'a>> + Send + 'a> {
-        self.0.audio_transcripts_for(item)
+        self.0.audio_transcripts_for(item, metadata)
     }
 
-    fn items_with_sources(
-        &self,
-    ) -> Box<dyn Iterator<Item = (&ResponseItem, Option<&codex_history::RetainedSource>)> + Send + '_>
-    {
+    fn items_with_sources(&self) -> Box<dyn Iterator<Item = SectionHistoryItem<'_>> + Send + '_> {
         Box::new(
             self.0
                 .items_with_sources()
-                .filter(|(item, _)| !is_guardian_context_message(item)),
+                .filter(|(item, _, _)| !is_guardian_context_message(item)),
         )
     }
 
@@ -296,7 +304,7 @@ impl SectionHistory for FilteredGuardianHistory<'_> {
     }
 
     fn items(&self) -> Box<dyn Iterator<Item = &ResponseItem> + Send + '_> {
-        Box::new(self.items_with_sources().map(|(item, _)| item))
+        Box::new(self.items_with_sources().map(|(item, _, _)| item))
     }
 
     fn render_original_assistant(

@@ -527,6 +527,8 @@ fn response_item_envelope_stores_metadata_beside_rollout_payload() -> Result<()>
             metadata: Some(CodexHarnessMetadata {
                 history_sequence: Some(9),
                 sampled_through_sequence: Some(7),
+                file_audio_transcripts: [("file-audio".to_owned(), "recorded speech".into())]
+                    .into(),
                 guardian_mcp_handoff: Some(handoff.clone()),
                 client_authored: true,
                 history_truncation_token_limit: Some(20_000),
@@ -547,6 +549,9 @@ fn response_item_envelope_stores_metadata_beside_rollout_payload() -> Result<()>
             "metadata": {
                 "history_sequence": 9,
                 "sampled_through_sequence": 7,
+                "file_audio_transcripts": {
+                    "file-audio": "recorded speech",
+                },
                 "guardian_mcp_handoff": {},
                 "client_authored": true,
                 "fallback_token_limit_override": 20_000,
@@ -565,6 +570,7 @@ fn response_item_envelope_stores_metadata_beside_rollout_payload() -> Result<()>
         Some(CodexHarnessMetadata {
             history_sequence: Some(9),
             sampled_through_sequence: Some(7),
+            file_audio_transcripts: [("file-audio".to_owned(), "recorded speech".into())].into(),
             guardian_mcp_handoff: Some(handoff),
             client_authored: true,
             history_truncation_token_limit: Some(20_000),

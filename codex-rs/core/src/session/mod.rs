@@ -27,6 +27,7 @@ use crate::attestation::AttestationProvider;
 use crate::compact;
 use crate::compact::CompactedHistoryMetadata;
 use crate::config::ManagedFeatures;
+use crate::context::AudioTranscriptProvider;
 use crate::context::ContextualUserFragment;
 use crate::context::DeveloperInstructions;
 use crate::context::GuardianPolicy;
@@ -253,6 +254,7 @@ use codex_protocol::error::Result as CodexResult;
 use codex_protocol::exec_output::StreamOutput;
 
 pub(crate) mod async_compaction;
+mod audio_transcript_capture;
 pub(crate) mod file_audio;
 pub(crate) use file_audio::FileAudioDurations;
 
@@ -6473,7 +6475,7 @@ impl Session {
                 codex_history::HEARTBEAT_CONTENT_KIND.to_owned(),
             )]);
         }
-        let (prepared_items, image_preparations) = self
+        let (mut prepared_items, image_preparations) = self
             .prepare_conversation_items_for_history(
                 turn_context,
                 model_info,
@@ -6491,18 +6493,39 @@ impl Session {
             &prepared_items,
             &user_image_content_indices,
         );
-        if let Err(error) = self
-            .record_prepared_items(
-                turn_context,
-                model_info,
-                prepared_items,
-                image_preparations,
-                realtime.as_ref().map(RealtimeRecord::Handoff),
-                (!input.is_empty())
-                    .then_some(InputOrigin::Accepted(metadata.native_realtime_origin)),
-            )
-            .await
+        let capture_result = if let Some(user_envelope) = prepared_items.first_mut()
+            && user_envelope.item.file_audio_ids().next().is_some()
+            && let Some(provider) = self
+                .services
+                .thread_extension_data
+                .get::<AudioTranscriptProvider>()
         {
+            let rejected_file_ids = self.state.lock().await.history.rejected_audio_file_ids();
+            audio_transcript_capture::capture_user_audio(
+                provider.as_ref(),
+                user_envelope,
+                rejected_file_ids.as_ref(),
+            )
+            .map_err(std::io::Error::other)
+        } else {
+            Ok(())
+        };
+        let record_result = match capture_result {
+            Ok(()) => self
+                .record_prepared_items(
+                    turn_context,
+                    model_info,
+                    prepared_items,
+                    image_preparations,
+                    realtime.as_ref().map(RealtimeRecord::Handoff),
+                    (!input.is_empty())
+                        .then_some(InputOrigin::Accepted(metadata.native_realtime_origin)),
+                )
+                .await
+                .map(|_| ()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = record_result {
             if let Some(prepared) = realtime {
                 self.reject_realtime_handoff(prepared.id).await;
             }

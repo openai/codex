@@ -2,6 +2,7 @@
 
 use super::RetainedImageBudget;
 use crate::context_manager::estimate_image_reference_bytes;
+use crate::context_manager::rejected_audio::retain_referenced_audio_transcripts;
 use crate::session::FileAudioDurations;
 use codex_context_fragments::AnnotatedContent;
 use codex_context_fragments::set_annotated_content;
@@ -100,6 +101,7 @@ pub(super) fn truncate_message_to_token_budget(
     }
     retained.reverse();
     set_annotated_content(&mut envelope.item, retained)?;
+    retain_referenced_audio_transcripts(&mut envelope);
     if let Some(metadata) = &mut envelope.metadata {
         metadata.mark_retained_sources_incomplete();
     }

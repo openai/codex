@@ -256,6 +256,11 @@ impl TranscriptHistory {
             .filter(|item| !crate::is_inherited_manual_approval(item))
     }
 
+    /// Invalidates incremental cursors after a host-side projection changes entry offsets.
+    pub fn invalidate_projection(&mut self) {
+        self.generation = self.generation.saturating_add(1);
+    }
+
     /// Generation of the retained prefix, independent of parent compaction.
     pub fn generation(&self) -> u64 {
         self.generation

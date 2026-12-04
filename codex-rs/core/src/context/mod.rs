@@ -3,6 +3,7 @@
 mod agent_message_board_notification;
 mod approved_command_prefix_saved;
 mod apps_instructions;
+mod audio_transcript_provider;
 mod available_plugins_instructions;
 mod base_instructions;
 mod compaction_summary;
@@ -61,6 +62,7 @@ pub(crate) use approved_command_prefix_saved::ApprovedCommandPrefixSaved;
 pub(crate) use approved_command_prefix_saved::SAVED_PREFIX_KIND;
 pub(crate) use apps_instructions::AppsInstructions;
 pub(crate) use apps_instructions::CatalogAppsInstructions;
+pub use audio_transcript_provider::AudioTranscriptProvider;
 pub(crate) use available_plugins_instructions::AvailablePluginsInstructions;
 pub(crate) use base_instructions::BaseInstructionsFragment;
 pub use codex_context_fragments::AnsweredQuestion;

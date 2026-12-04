@@ -59,6 +59,7 @@ impl SectionHistory for History<'_> {
     fn audio_transcripts_for<'a>(
         &'a self,
         item: &'a ResponseItem,
+        _metadata: Option<&'a codex_history::CodexHarnessMetadata>,
     ) -> Box<dyn Iterator<Item = AudioTranscript<'a>> + Send + 'a> {
         Box::new(self.audio.iter().filter_map(move |(source, transcript)| {
             std::ptr::eq(*source, item).then_some(*transcript)

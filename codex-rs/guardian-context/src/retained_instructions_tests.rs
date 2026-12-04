@@ -463,15 +463,7 @@ impl crate::SectionHistory for RetainedTranscript {
     }
     fn items_with_sources(
         &self,
-    ) -> Box<
-        dyn Iterator<
-                Item = (
-                    &codex_protocol::models::ResponseItem,
-                    Option<&codex_history::RetainedSource>,
-                ),
-            > + Send
-            + '_,
-    > {
+    ) -> Box<dyn Iterator<Item = crate::SectionHistoryItem<'_>> + Send + '_> {
         Box::new(self.messages.iter().map(|envelope| {
             (
                 &envelope.item,
@@ -479,6 +471,7 @@ impl crate::SectionHistory for RetainedTranscript {
                     .metadata
                     .as_ref()
                     .and_then(|metadata| metadata.retained_source.as_ref()),
+                envelope.metadata.as_ref(),
             )
         }))
     }
