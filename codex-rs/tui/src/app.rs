@@ -204,6 +204,7 @@ mod agent_status_feed;
 #[cfg(any(unix, windows))]
 mod agents_overview;
 mod agents_overview_actions;
+mod agents_overview_archive;
 mod agents_overview_details;
 pub(crate) mod agents_overview_discovery;
 mod agents_overview_threads;

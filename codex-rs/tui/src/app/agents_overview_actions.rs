@@ -52,7 +52,7 @@ impl Renderable for LifecycleHeader {
 }
 
 /// Keep browsing responsive without queuing actions against a locked server.
-async fn run_lifecycle_modal<T>(
+pub(super) async fn run_lifecycle_modal<T>(
     tui: &mut tui::Tui,
     app: &mut App,
     operation: impl Future<Output = T>,
@@ -413,7 +413,11 @@ impl App {
             }
             self.prepare_agents_overview_removal(&removed);
             for removed_id in removed {
-                self.remove_agents_overview_thread(removed_id);
+                if action == AgentsOverviewAction::Archive {
+                    self.archive_agents_overview_thread(removed_id);
+                } else {
+                    self.remove_agents_overview_thread(removed_id);
+                }
                 self.threads.overview.activity.remove(&removed_id);
                 self.threads.overview.last_messages.remove(&removed_id);
                 self.threads.overview.usage.remove(&removed_id);

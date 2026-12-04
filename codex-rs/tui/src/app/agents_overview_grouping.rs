@@ -191,13 +191,23 @@ impl AgentsOverviewView {
                 }
                 pinned.extend(visible);
                 // Stable grouping preserves pin order, then the supplied newest-first order.
-                pinned.sort_by_key(|index| self.rows[*index].group);
+                pinned.sort_by_key(|&index| {
+                    let row = &self.rows[index];
+                    (
+                        row.archived,
+                        row.archived && !self.is_pinned(index),
+                        row.group,
+                    )
+                });
                 return pinned;
             }
             AgentsOverviewGrouping::Model => visible
                 .sort_by_key(|index| (model_name(&self.rows[*index].thread), date_key(*index))),
         }
         pinned.extend(visible);
+        if state.searching {
+            pinned.sort_by_key(|&index| self.rows[index].archived);
+        }
         pinned
     }
 
@@ -207,6 +217,11 @@ impl AgentsOverviewView {
         left: usize,
         right: usize,
     ) -> bool {
+        if self.rows[left].archived != self.rows[right].archived
+            || (self.rows[left].archived && self.is_pinned(left) != self.is_pinned(right))
+        {
+            return false;
+        }
         match grouping {
             AgentsOverviewGrouping::Status => self.rows[left].group == self.rows[right].group,
             _ if self.is_pinned(left) || self.is_pinned(right) => {

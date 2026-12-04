@@ -427,6 +427,7 @@ impl App {
                 | ServerNotification::ThreadSettingsUpdated(_)
                 | ServerNotification::ThreadNameUpdated(_)
                 | ServerNotification::ThreadArchived(_)
+                | ServerNotification::ThreadUnarchived(_)
                 | ServerNotification::ThreadDeleted(_)
                 | ServerNotification::ThreadClosed(_)
         ) {

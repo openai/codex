@@ -661,6 +661,13 @@ async fn live_center_pages_visible_rows_without_wrapping() {
             .collect::<Vec<_>>();
         let mut view = app.agents_overview_view(threads.clone(), Some(first));
         if offline {
+            // Cross both a project boundary and the start of the archive.
+            let archived = view
+                .rows
+                .iter()
+                .position(|row| row.thread_id == ThreadId::from_u128(100 + count - 1))
+                .unwrap();
+            view.rows[archived].archived = true;
             // Each title and its context should be reachable in a short viewport.
             for height in 7..=11 {
                 use crossterm::event::MouseEventKind;
@@ -682,6 +689,21 @@ async fn live_center_pages_visible_rows_without_wrapping() {
                         );
                         pages.push_str(&frame);
                     }
+                    if height == 8 {
+                        let archive_page = pages
+                            .lines()
+                            .skip_while(|line| !line.contains("Archived"))
+                            .take(2)
+                            .map(str::trim)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        insta::allow_duplicates! {
+                            insta::assert_snapshot!(archive_page, @r"
+                            Archived
+                            ○ Paging task 29
+                            ");
+                        }
+                    }
                     for index in 0..count {
                         assert!(pages.contains(&format!("Paging task {index:02}")));
                         if height > 7 {
@@ -695,6 +717,7 @@ async fn live_center_pages_visible_rows_without_wrapping() {
                 }
                 view.follow_keyboard_selection();
             }
+            view.rows[archived].archived = false;
             app.agents_overview
                 .view_state
                 .lock()
@@ -1214,6 +1237,7 @@ async fn live_center_fixed_shortcuts_yield_to_configured_actions() {
                 .server_version_notice = None;
             view.handle_key_event(KeyCode::Char('/').into());
             assert!(!screen(&view, /*width*/ 100, /*height*/ 24).contains("enter open"));
+            assert_matches!(rx.try_recv(), Ok(AppEvent::SearchAgentsOverview(..)));
         }
         view.handle_key_event(key);
         assert!(!view.is_complete());
@@ -1323,6 +1347,117 @@ async fn live_center_search_row_appears_only_while_editing() {
 }
 
 #[tokio::test]
+async fn empty_search_moves_live_archives_below_active_groups_and_rejects_stale_restore()
+-> Result<()> {
+    let (mut app, mut rx, _) = make_test_app_with_channels().await;
+    let mut session = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    let owner = session.backend_id();
+    app.app_server_backend_id = Some(owner);
+    app.backend_registry.connect(&session);
+    let [active, pin] = [ThreadId::new(), ThreadId::new()];
+    for (id, name) in [(active, "Active task"), (pin, "Saved task")] {
+        app.backend_registry.observe(owner, id);
+        app.threads.overview.threads.insert(
+            id,
+            Some(overview_thread(
+                id,
+                /*parent_thread_id*/ None,
+                name,
+                ThreadStatus::NotLoaded,
+            )),
+        );
+    }
+    app.agents_overview
+        .pins_by_backend
+        .insert(owner, Some(vec![pin]));
+    app.threads.overview.unread.insert(pin);
+    let rows = |app: &App| {
+        app.threads
+            .overview
+            .threads
+            .values()
+            .flatten()
+            .cloned()
+            .collect()
+    };
+    let mut view = app.agents_overview_view(rows(&app), Some(pin));
+    view.handle_key_event(KeyCode::Char('/').into());
+    let _ = screen(&view, /*width*/ 88, /*height*/ 20);
+    let scan = std::iter::from_fn(|| rx.try_recv().ok())
+        .find_map(|event| match event {
+            AppEvent::SearchAgentsOverview(id, _) => Some(id),
+            _ => None,
+        })
+        .expect("empty search");
+    app.agents_overview.search_id = scan;
+    app.track_agents_overview_notification(&ServerNotification::ThreadArchived(
+        ThreadArchivedNotification {
+            thread_id: pin.to_string(),
+        },
+    ));
+    view = app.agents_overview_view(rows(&app), Some(pin));
+    assert!(view.rows[view.selected_index().unwrap()].unread);
+    let rendered = screen(&view, /*width*/ 88, /*height*/ 20);
+    assert!(painted_row(&rendered, "Active task") < painted_row(&rendered, "Archived"));
+    let headings = rendered
+        .lines()
+        .skip_while(|line| !line.contains("Archived"))
+        .take(2)
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::assert_snapshot!(headings, @r"
+    Archived
+    Pinned  1
+    ");
+    assert!(rendered.contains("enter restore and open"), "{rendered}");
+    app.agents_overview.view_state.lock().unwrap().restoring = true;
+    let restoring = screen(&view, /*width*/ 88, /*height*/ 20);
+    insta::assert_snapshot!(restoring.lines().last().unwrap().trim(), @"Restoring task…  You can still browse.");
+    assert_eq!(
+        view.on_ctrl_c(),
+        crate::bottom_pane::CancellationEvent::Handled
+    );
+    view.handle_key_event(KeyCode::Home.into());
+    assert_eq!(view.rows[view.selected_index().unwrap()].thread_id, active);
+    view.handle_key_event(KeyCode::Esc.into());
+    view.handle_key_event(KeyCode::Enter.into());
+    view.handle_paste("another query".into());
+    assert!(rx.try_recv().is_err());
+    assert!(
+        app.agents_overview
+            .view_state
+            .lock()
+            .unwrap()
+            .editing_metadata()
+    );
+    app.agents_overview.view_state.lock().unwrap().restoring = false;
+    view = app.agents_overview_view(rows(&app), Some(pin));
+    view.handle_key_event(KeyCode::Delete.into());
+    assert!(rx.try_recv().is_err());
+    view.handle_key_event(KeyCode::Enter.into());
+    assert_matches!(rx.try_recv(), Ok(AppEvent::RestoreArchivedAgentsOverviewThread { thread_id, scan_id }) if thread_id == pin && scan_id == scan);
+    app.track_agents_overview_notification(&ServerNotification::ThreadDeleted(
+        ThreadDeletedNotification {
+            thread_id: pin.to_string(),
+        },
+    ));
+    assert!(
+        !app.restore_archived_agents_overview_thread(
+            &mut crate::tui::test_support::make_test_tui()?,
+            &mut session,
+            pin,
+            scan
+        )
+        .await
+    );
+    let view = app.agents_overview_view(rows(&app), /*selected_thread_id*/ None);
+    assert_eq!(view.thread_ids(), vec![active]);
+    session.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn backspace_edits_search_and_rename_without_deleting_tasks() {
     let mut app = make_test_app().await;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1343,7 +1478,10 @@ async fn backspace_edits_search_and_rename_without_deleting_tasks() {
         view.handle_key_event(KeyCode::Backspace.into());
         assert_eq!(screen(&view, /*width*/ 88, /*height*/ 16), initial);
         if key == '/' {
-            assert_matches!(rx.try_recv(), Ok(AppEvent::SearchAgentsOverview(..)));
+            // Initial empty query, edit, then back to the empty query.
+            for _ in 0..3 {
+                assert_matches!(rx.try_recv(), Ok(AppEvent::SearchAgentsOverview(..)));
+            }
         }
         assert!(rx.try_recv().is_err());
         view.handle_key_event(KeyCode::Esc.into());

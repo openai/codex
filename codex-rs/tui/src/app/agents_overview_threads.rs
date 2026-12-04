@@ -63,6 +63,11 @@ impl App {
     pub(super) fn remove_agents_overview_thread(&mut self, thread_id: ThreadId) {
         self.prepare_agents_overview_removal(&std::collections::HashSet::from([thread_id]));
         self.threads.overview.search_matches.remove(&thread_id);
+        self.threads.overview.archived_threads.remove(&thread_id);
+        self.threads
+            .overview
+            .archived_pins
+            .retain(|id| *id != thread_id);
         self.threads.overview.removed_threads.insert(thread_id);
         self.threads
             .overview
@@ -128,6 +133,15 @@ impl App {
             .or_else(|| self.threads.overview.search_matches.get_mut(&thread_id));
         match notification {
             ServerNotification::ThreadReadStateChanged(change) => {
+                if let Some(search) = &mut self
+                    .agents_overview
+                    .view_state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .history
+                {
+                    search.changed_receipts.insert(thread_id);
+                }
                 if change.read_state.first_unread.is_some() {
                     self.threads.overview.unread.insert(thread_id);
                 } else {
@@ -150,7 +164,17 @@ impl App {
                 if started.thread.ephemeral {
                     return;
                 }
+                if let Some(search) = &mut self
+                    .agents_overview
+                    .view_state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .history
+                {
+                    search.archive_changes.insert(thread_id);
+                }
                 self.threads.overview.removed_threads.remove(&thread_id);
+                self.threads.overview.archived_threads.remove(&thread_id);
                 let mut thread = started.thread.clone();
                 thread.turns.clear();
                 self.threads.overview.search_matches.remove(&thread_id);
@@ -171,11 +195,15 @@ impl App {
                 self.threads.overview.activity.remove(&thread_id);
                 self.threads.overview.last_messages.remove(&thread_id);
                 self.threads.overview.usage.remove(&thread_id);
-                self.remove_agents_overview_thread(thread_id);
+                if matches!(notification, ServerNotification::ThreadArchived(_)) {
+                    self.archive_agents_overview_thread(thread_id);
+                } else {
+                    self.remove_agents_overview_thread(thread_id);
+                }
                 self.threads.overview.refresh_thread_ids.remove(&thread_id);
             }
             ServerNotification::ThreadUnarchived(_) => {
-                self.threads.overview.removed_threads.remove(&thread_id);
+                self.unarchive_agents_overview_thread(thread_id);
             }
             ServerNotification::ThreadClosed(_) => {
                 self.threads
@@ -478,7 +506,8 @@ impl App {
                 let mut threads = HashMap::new();
                 let mut last_messages = HashMap::new();
                 let mut recent_seed_complete = true;
-                let pinned_thread_ids = match list_pinned_threads(&request_handle).await {
+                let pins = list_pinned_threads(&request_handle, /*archived*/ false).await;
+                let pinned_thread_ids = match pins {
                     Ok(Some(pinned_threads)) => {
                         let mut ids = Vec::with_capacity(pinned_threads.len());
                         for (thread, is_unread) in pinned_threads {

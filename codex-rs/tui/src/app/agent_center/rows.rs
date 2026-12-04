@@ -52,6 +52,11 @@ impl AgentsOverviewView {
             width: area.width.saturating_sub(/*rhs*/ 1),
             ..area
         };
+        // Start an empty query on first paint. Typing before paint replaces it
+        // without scheduling a redundant search of the entire history.
+        if self.state().search.is_empty() {
+            self.load_search_matches(/*additional*/ 0);
+        }
         let indices = self.selectable_indices();
         let mut state = self.state();
         let padding = u16::from(area.height >= 3);
@@ -240,6 +245,10 @@ impl AgentsOverviewView {
                         opening_visible = true;
                         self.render_opening_spinner(opening, rect.x + 2, rect.y, style, buf);
                     }
+                    continue;
+                }
+                TaskListRow::Archived => {
+                    line("Archived".bold(), rect, buf);
                     continue;
                 }
                 TaskListRow::Gap => continue,

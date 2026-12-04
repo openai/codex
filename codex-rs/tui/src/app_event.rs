@@ -406,7 +406,7 @@ pub(crate) enum AppEvent {
         id: Uuid,
         backend_id: crate::backend_id::BackendId,
         rows: Vec<(Thread, bool)>,
-        cursor: crate::app::agents_overview_discovery::AgentsOverviewDiscovery,
+        cursor: crate::app::agents_overview_discovery::HistoryCursor,
         ok: bool,
     },
     RefreshViewedThread {
@@ -429,6 +429,11 @@ pub(crate) enum AppEvent {
     /// Open a linked conversation in its owning session tree.
     OpenThreadLink {
         thread_id: ThreadId,
+    },
+    /// Restore only if the result still belongs to the originating search.
+    RestoreArchivedAgentsOverviewThread {
+        thread_id: ThreadId,
+        scan_id: Uuid,
     },
     SelectAgentsOverviewThread {
         thread_id: ThreadId,

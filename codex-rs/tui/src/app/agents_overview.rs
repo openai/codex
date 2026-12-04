@@ -45,6 +45,10 @@ pub(super) struct OverviewThreads {
     /// Missing metadata records a local resume until the next metadata refresh.
     pub(super) threads: HashMap<ThreadId, Option<Thread>>,
     pub(super) search_matches: HashMap<ThreadId, Thread>,
+    /// Known archives survive query changes until a restoration or active search page.
+    /// A removal without this marker is a deletion.
+    pub(super) archived_threads: HashSet<ThreadId>,
+    pub(super) archived_pins: Vec<ThreadId>,
     /// Lifecycle removals take precedence over delayed tool registration responses.
     pub(super) removed_threads: HashSet<ThreadId>,
     /// Local visibility only; activity and metadata refreshes never reveal hidden roots.
@@ -300,6 +304,7 @@ impl App {
                                 .contains_key(&id)
                         {
                             self.threads.overview.removed_threads.remove(&id);
+                            self.threads.overview.archived_threads.remove(&id);
                         }
                     }
                     if !discovery.has_more() {
@@ -315,7 +320,10 @@ impl App {
                         .insert(refresh_backend_id, discovery);
                 }
                 for (thread_id, thread) in refresh.threads {
-                    if self.threads.overview.removed_threads.contains(&thread_id) {
+                    // A buffered dashboard page may predate the archived search result.
+                    if self.threads.overview.removed_threads.contains(&thread_id)
+                        || self.threads.overview.archived_threads.contains(&thread_id)
+                    {
                         continue;
                     }
                     if thread.is_some()
@@ -465,6 +473,20 @@ impl App {
             .overview
             .removed_threads
             .retain(|thread_id| self.backend_registry.owner(*thread_id) != Some(backend_id));
+        self.threads
+            .overview
+            .archived_threads
+            .retain(|id| self.backend_registry.owner(*id) != Some(backend_id));
+        if self.app_server_backend_id == Some(backend_id) {
+            // A notification gap invalidates both the archive markers and any buffered pages.
+            self.threads.overview.search_matches.clear();
+            self.threads.overview.archived_pins.clear();
+            overview
+                .view_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .restart_history_search();
+        }
         overview
             .view_state
             .lock()
@@ -698,6 +720,12 @@ impl App {
                 label_style: backend_id
                     .map(|owner| self.backend_registry.thread_label_style(owner))
                     .unwrap_or_default(),
+                archived: self.threads.overview.archived_threads.contains(&thread_id)
+                    && self
+                        .threads
+                        .overview
+                        .search_matches
+                        .contains_key(&thread_id),
                 search_id: self
                     .threads
                     .overview
@@ -736,6 +764,13 @@ impl App {
                 .map(|(rank, id)| (id, rank))
                 .collect()
         });
+        for (rank, id) in self.threads.overview.archived_pins.iter().enumerate() {
+            if self.threads.overview.archived_threads.contains(id) {
+                view.pinned_thread_ranks
+                    .get_or_insert_default()
+                    .insert(*id, rank);
+            }
+        }
         view.can_return_to_chat =
             self.pending_startup_thread_start || self.current_displayed_thread_id().is_some();
         view.pin_action_supported = self

@@ -690,8 +690,7 @@ async fn overview_recovers_a_cloud_task_after_a_missed_unarchive() -> Result<()>
     assert!(held_list.response.is_closed());
 
     // The previous archive was observed, but its unarchive notification was missed.
-    app.threads.overview.threads.remove(&thread_id);
-    app.threads.overview.removed_threads.insert(thread_id);
+    app.archive_agents_overview_thread(thread_id);
     crate::app::test_support::enable_side_retention(&mut app)?;
     app.open_agents_overview(&cloud);
     let reopened = tokio::time::timeout(timeout, next_cloud_overview_list(&mut commands)).await?;
@@ -741,6 +740,7 @@ async fn overview_recovers_a_cloud_task_after_a_missed_unarchive() -> Result<()>
     assert_eq!(app.overview_selected_thread_id(), Some(thread_id));
     assert!(!app.agents_overview.refresh_failed_backends.contains(&owner));
     assert!(!app.threads.overview.removed_threads.contains(&thread_id));
+    assert!(!app.threads.overview.archived_threads.contains(&thread_id));
     assert_eq!(
         app.threads.overview.threads[&thread_id],
         Some(listed.clone())
@@ -1475,6 +1475,29 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
         })
         .collect();
     let last_recent_id = ThreadId::from_string(&reopened_recent.last().unwrap().id)?;
+    let shelf_id = ThreadId::new();
+    let mut shelf = overview_thread(
+        shelf_id,
+        /*parent_thread_id*/ None,
+        "Shelf",
+        ThreadStatus::NotLoaded,
+    );
+    if mixed_sources {
+        shelf.source = SessionSource::Exec;
+    }
+    let indexed_archive = overview_thread(
+        ThreadId::new(),
+        /*parent_thread_id*/ None,
+        "Indexed archive",
+        ThreadStatus::NotLoaded,
+    );
+    let cached_shelf = shelf.clone();
+    let moving_id = ThreadId::new();
+    let mut moving = shelf.clone();
+    moving.id = moving_id.to_string();
+    let moving_pin = moving.clone();
+    let moved = Arc::new(AtomicBool::new(false));
+    let server_moved = Arc::clone(&moved);
     let show_reopened_pin = Arc::new(AtomicBool::new(false));
     let expected_first_twenty: HashSet<_> = rows[1..21]
         .iter()
@@ -1489,6 +1512,8 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
         let mut cursors = Vec::new();
         let mut created_first_pages = 0;
         let mut fail_loaded_list = mixed_sources;
+        let mut restores = 0;
+        let mut fail_refresh = true;
         while let Some(Ok(Message::Text(text))) = socket.next().await {
             let JSONRPCMessage::Request(request) = serde_json::from_str(&text)? else {
                 continue;
@@ -1501,6 +1526,40 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
                     continue;
                 }
                 "thread/loaded/list" => json!({"data": [], "nextCursor": null}),
+                // SQLite can list the indexed archive. Only the rollout-aware listing
+                // can page through to Shelf in the same source.
+                "thread/list"
+                    if params["archived"] == true
+                        && params["sourceKinds"] == json!([])
+                        && params["sortKey"] != "section_position"
+                        && !mixed_sources =>
+                {
+                    assert!(params["currentAccountOnly"] == true);
+                    let scans_rollouts = params["useStateDbOnly"] != true;
+                    if params["cursor"] == "disk-only-archive" && scans_rollouts {
+                        json!({"data": [&shelf], "nextCursor": null})
+                    } else {
+                        json!({
+                            "data": [&indexed_archive],
+                            "nextCursor": scans_rollouts.then_some("disk-only-archive"),
+                        })
+                    }
+                }
+                "thread/list" if params["archived"] == true => {
+                    let interactive = params["sourceKinds"] == json!([]);
+                    let pinned = params["sortKey"] == "section_position";
+                    assert!(params["currentAccountOnly"] == true);
+                    let found = mixed_sources && !interactive;
+                    let mut data = if found { vec![&shelf] } else { vec![] };
+                    if found && pinned && server_moved.load(Ordering::SeqCst) {
+                        if std::mem::take(&mut fail_refresh) {
+                            socket.send(Message::Text(json!({"id": request.id, "error":{"code":-32603,"message":"transient"}}).to_string().into())).await?;
+                            continue;
+                        }
+                        data.push(&moving_pin);
+                    }
+                    json!({"data": data, "nextCursor": null})
+                }
                 "thread/list" => {
                     assert!(params["originators"].is_null());
                     if params["sortKey"] == "section_position" {
@@ -1571,6 +1630,19 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
                         json!({"data": source_rows[cursor..end], "nextCursor": (end < source_rows.len()).then(|| end.to_string())})
                     }
                 }
+                "thread/unarchive" => {
+                    assert_eq!(params["threadId"], shelf.id);
+                    restores += 1;
+                    if restores == 1 {
+                        socket.send(Message::Text(json!({"id": request.id, "error":{"code":-32603,"message":"try again"}}).to_string().into())).await?;
+                        continue;
+                    }
+                    json!({"thread": shelf})
+                }
+                "thread/read" if params["threadId"] == shelf.id => {
+                    socket.send(Message::Text(json!({"id": request.id, "error":{"code":-32603,"message":"cannot open"}}).to_string().into())).await?;
+                    continue;
+                }
                 "thread/read" => {
                     assert_ne!(params["includeTurns"], true);
                     let thread = rows
@@ -1601,8 +1673,9 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
                 ))
                 .await?;
         }
-        // One switch to Created, then one search typed in several edits.
-        assert_eq!(created_first_pages, 2);
+        // One switch to Created, one search typed in several edits, then the archive query.
+        assert_eq!(created_first_pages, 3);
+        assert_eq!(restores, 2);
         Ok::<_, color_eyre::Report>(cursors)
     });
     let mut session = AppServerSession::new(
@@ -1686,6 +1759,10 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
     view = app.agents_overview_view(browse_rows(), Some(ids[12]));
     assert_eq!(view.thread_ids()[view.selected_index().unwrap()], ids[12]);
     assert!(!view.thread_ids().contains(&ids[23]));
+    // A rescan must also recover a missed unarchive of a retained result.
+    let stale = expected[&ids[23]].clone().unwrap();
+    app.threads.overview.search_matches.insert(ids[23], stale);
+    app.archive_agents_overview_thread(ids[23]);
     let old_id = app.agents_overview.search_id;
     view.handle_key_event(KeyCode::Tab.into());
     app.apply_agents_overview_search_page(
@@ -1880,6 +1957,95 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
     } else {
         assert!(!app.agents_overview.has_more(&app.backend_registry));
     }
+    view.handle_key_event(KeyCode::Char('/').into());
+    // The cached active copy predates an archive by a different process.
+    app.threads
+        .overview
+        .threads
+        .insert(shelf_id, Some(cached_shelf));
+    view.handle_paste("Shelf".into());
+    finish_history_search(&mut app, &mut tui, &mut session, &mut rx).await?;
+    assert!(!app.threads.overview.threads.contains_key(&shelf_id));
+    assert_eq!(
+        app.threads.overview.archived_pins.contains(&shelf_id),
+        mixed_sources
+    );
+    if mixed_sources {
+        // The first active pin belongs after the existing archived pin. Refresh
+        // that order even when the scan is exhausted and the screen is full.
+        app.backend_registry.observe(owner, moving_id);
+        app.threads.overview.threads.insert(moving_id, Some(moving));
+        app.agents_overview
+            .pins_by_backend
+            .insert(owner, Some(vec![moving_id, reopened_pin_id]));
+        app.agents_overview
+            .view_state
+            .lock()
+            .unwrap()
+            .history
+            .as_mut()
+            .unwrap()
+            .target = 1;
+        moved.store(true, Ordering::SeqCst);
+        app.archive_agents_overview_thread(moving_id);
+        app.repaint_agents_overview();
+        finish_history_search(&mut app, &mut tui, &mut session, &mut rx).await?;
+        view = app.agents_overview_view(Vec::new(), Some(moving_id));
+        assert!(
+            super::command_center::screen(&view, /*width*/ 100, /*height*/ 16)
+                .contains("Show more (retry)")
+        );
+        view.load_search_matches(/*additional*/ 10);
+        finish_history_search(&mut app, &mut tui, &mut session, &mut rx).await?;
+        assert_eq!(app.threads.overview.archived_pins, [shelf_id, moving_id]);
+        let state = app.agents_overview.view_state.lock().unwrap();
+        let search = state.history.as_ref().unwrap();
+        assert_eq!(search.target, 1);
+        assert!(!search.cursor.has_more());
+    }
+    // A blocked switch must not send an unarchive request or prevent retry.
+    app.threads.pending_server_profiles.insert(
+        reopened_pin_id,
+        crate::app_event::PermissionProfileSelection {
+            profile_id: "pending".into(),
+            approval_policy: None,
+            approvals_reviewer: None,
+            display_label: "pending".into(),
+        },
+    );
+    for restored in [false, false, true] {
+        view = app.agents_overview_view(Vec::new(), Some(shelf_id));
+        assert!(view.rows[view.selected_index().unwrap()].archived);
+        view.handle_key_event(KeyCode::Enter.into());
+        view.handle_key_event(KeyCode::Enter.into());
+        let event = std::iter::from_fn(|| rx.try_recv().ok())
+            .find(|e| matches!(e, AppEvent::RestoreArchivedAgentsOverviewThread { .. }))
+            .expect("restore selected archive");
+        assert!(
+            !std::iter::from_fn(|| rx.try_recv().ok())
+                .any(|e| matches!(e, AppEvent::RestoreArchivedAgentsOverviewThread { .. }))
+        );
+        Box::pin(app.handle_event(&mut tui, &mut session, event)).await?;
+        let pending = app.threads.pending_server_profiles.remove(&reopened_pin_id);
+        if pending.is_some() {
+            assert!(app.threads.overview.archived_threads.contains(&shelf_id));
+            continue;
+        }
+        // Both failures preserve the query. Only a failed restore leaves the row archived.
+        assert_eq!(
+            app.agents_overview.view_state.lock().unwrap().search,
+            "Shelf"
+        );
+        assert_eq!(
+            app.threads.overview.threads.contains_key(&shelf_id),
+            restored
+        );
+        assert_eq!(
+            app.threads.overview.archived_threads.contains(&shelf_id),
+            !restored
+        );
+        app.chat_widget.handle_key_event(KeyCode::Enter.into());
+    }
     session.shutdown().await?;
     assert_eq!(
         server.await??,
@@ -1890,6 +2056,81 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
             vec![0, 10, 10, 20, 0, 0, 0, 10]
         }
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn query_changes_keep_known_archives_out_of_delayed_dashboard_pages() -> Result<()> {
+    use crate::app::agents_overview_discovery::HistoryCursor;
+    use crate::app::agents_overview_discovery::HistorySearch;
+
+    let mut app = make_test_app().await;
+    let session = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    let owner = session.backend_id();
+    app.app_server_backend_id = Some(owner);
+    app.backend_registry.connect(&session);
+    let id = ThreadId::new();
+    let thread = overview_thread(
+        id,
+        /*parent_thread_id*/ None,
+        "Archived task",
+        ThreadStatus::NotLoaded,
+    );
+    let scan = Uuid::new_v4();
+    app.agents_overview.search_id = scan;
+    app.agents_overview.view_state.lock().unwrap().history = Some(HistorySearch {
+        id: scan,
+        scan_id: scan,
+        ..Default::default()
+    });
+    app.backend_registry.observe(owner, id);
+    app.threads.overview.archived_threads.insert(id);
+    app.threads
+        .overview
+        .search_matches
+        .insert(id, thread.clone());
+
+    // Editing the query evicts cached rows, not the known lifecycle state.
+    let next_scan = Uuid::new_v4();
+    app.agents_overview.view_state.lock().unwrap().history = Some(HistorySearch {
+        id: next_scan,
+        scan_id: next_scan,
+        ..Default::default()
+    });
+    app.search_agents_overview(&session, next_scan, /*limit*/ 10);
+    assert!(app.threads.overview.search_matches.is_empty());
+    assert!(app.threads.overview.archived_threads.contains(&id));
+
+    // This active dashboard page predates discovering the archive.
+    let refresh_id = Uuid::new_v4();
+    app.agents_overview.active_refresh = Some((refresh_id, owner));
+    app.apply_agents_overview_thread_refresh(
+        &session,
+        refresh_id,
+        Ok(AgentsOverviewThreadRefresh {
+            cleared_unread: Vec::new(),
+            threads: HashMap::from([(id, Some((thread.clone(), false, /*latest_prompt*/ None)))]),
+            last_messages: HashMap::new(),
+            recent_seed_complete: true,
+            discovery: None,
+            pinned_thread_ids: None,
+        }),
+    );
+    assert!(!app.threads.overview.threads.contains_key(&id));
+    assert!(app.threads.overview.archived_threads.contains(&id));
+
+    // A fresh active search page can observe another process restoring it.
+    app.apply_agents_overview_search_page(
+        next_scan,
+        owner,
+        vec![(thread, false)],
+        HistoryCursor::default(),
+        /*ok*/ true,
+    );
+    assert!(!app.threads.overview.archived_threads.contains(&id));
+    assert!(app.threads.overview.search_matches.contains_key(&id));
+    app.agents_overview.view_state.lock().unwrap().history = None;
+    session.shutdown().await?;
     Ok(())
 }
 

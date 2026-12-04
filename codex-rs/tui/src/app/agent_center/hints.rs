@@ -216,6 +216,7 @@ impl AgentsOverviewView {
         {
             let action = match self.selected {
                 _ if state.rename_target.is_some() => "rename",
+                index if self.rows.get(index).is_some_and(|row| row.archived) => "restore and open",
                 _ => "open",
             };
             hints.push((hint.display_label(), action.into()));

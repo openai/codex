@@ -10,6 +10,7 @@ use std::ops::Range;
 pub(super) const STATUS_COLUMNS_MIN_WIDTH: u16 = 57;
 
 pub(super) enum TaskListRow {
+    Archived,
     Group(usize),
     Task(usize),
     Context(usize),
@@ -27,7 +28,7 @@ impl TaskListRow {
         match self {
             Self::Task(index) => Some(*index),
             Self::ShowMore => Some(usize::MAX),
-            Self::Group(_) | Self::Context(_) | Self::Gap => None,
+            Self::Archived | Self::Group(_) | Self::Context(_) | Self::Gap => None,
         }
     }
 }
@@ -57,8 +58,17 @@ pub(super) fn visible_page(
     }
     if selected <= start {
         start = selected;
-        if height > 1 && selected > 0 && matches!(entries[selected - 1], TaskListRow::Group(_)) {
+        if height > 1
+            && selected > 0
+            && matches!(
+                entries[selected - 1],
+                TaskListRow::Group(_) | TaskListRow::Archived
+            )
+        {
             start -= 1;
+            if height > 2 && start > 0 && matches!(entries[start - 1], TaskListRow::Archived) {
+                start -= 1;
+            }
         }
     }
     let context = height > 1 && matches!(entries.get(selected + 1), Some(TaskListRow::Context(_)));
@@ -76,7 +86,19 @@ impl AgentsOverviewView {
         let mut rows = self.grouped_rows(indices, state);
         // A heading or separator would occupy the only line and hide the task.
         if state.scroll_area.height == 1 {
-            rows.retain(|row| !matches!(row, TaskListRow::Group(_) | TaskListRow::Gap));
+            rows.retain(|row| {
+                !matches!(
+                    row,
+                    TaskListRow::Archived | TaskListRow::Group(_) | TaskListRow::Gap
+                )
+            });
+        } else if state.scroll_area.height == 2
+            && let Some(start) = rows
+                .iter()
+                .position(|row| matches!(row, TaskListRow::Archived))
+        {
+            // Keep the archive heading and its first task together.
+            rows.remove(start + 1);
         }
         rows
     }
@@ -93,6 +115,11 @@ impl AgentsOverviewView {
             if previous.is_none_or(|previous| !self.same_group(state.grouping, previous, index)) {
                 if !entries.is_empty() {
                     entries.push(TaskListRow::Gap);
+                }
+                if self.rows[index].archived
+                    && previous.is_none_or(|prev| !self.rows[prev].archived)
+                {
+                    entries.push(TaskListRow::Archived);
                 }
                 entries.push(TaskListRow::Group(index));
             }
@@ -138,6 +165,7 @@ impl AgentsOverviewView {
                     current = Some(sections.len())
                 }
                 TaskListRow::Task(_)
+                | TaskListRow::Archived
                 | TaskListRow::Context(_)
                 | TaskListRow::Gap
                 | TaskListRow::ShowMore => {}
