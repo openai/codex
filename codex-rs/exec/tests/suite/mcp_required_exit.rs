@@ -94,6 +94,71 @@ async fn optional_http_mcp_failure_is_reported_once_without_endpoint_credentials
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_discovery_reports_the_initialize_status_once() -> anyhow::Result<()> {
+    let test = test_codex_exec();
+    let mcp = responses::start_mock_server().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"method": "server/discover"})))
+        .respond_with(ResponseTemplate::new(503).set_body_string("DISCOVERY_BODY"))
+        .mount(&mcp)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"method": "initialize"})))
+        .respond_with(ResponseTemplate::new(404).set_body_string("INITIALIZE_BODY"))
+        .mount(&mcp)
+        .await;
+    fs::write(
+        test.home_path().join("config.toml"),
+        format!(
+            "mcp_optional_startup_grace_ms = 0\n[features]\nmcp_2026_07_28 = true\n[mcp_servers.status]\nurl = '{}/mcp?apiKey=TEST_SECRET'\n",
+            mcp.uri(),
+        ),
+    )?;
+    let server = responses::start_mock_server().await;
+    responses::mount_sse_once(&server, responses::sse_completed("resp_1")).await;
+    let result = test
+        .cmd_with_server(&server)
+        .env_remove("RUST_LOG")
+        .args(["--ephemeral", "--skip-git-repo-check", "hello"])
+        .assert()
+        .success();
+    let methods: Vec<_> = mcp
+        .received_requests()
+        .await
+        .expect("recorded requests")
+        .iter()
+        .filter(|request| request.method == wiremock::http::Method::POST)
+        .map(|request| request.body_json::<Value>().expect("JSON-RPC request")["method"].clone())
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "server/discover",
+            "server/discover",
+            "server/discover",
+            "initialize"
+        ]
+    );
+    let stderr = std::str::from_utf8(&result.get_output().stderr)?;
+    let warnings: Vec<_> = stderr
+        .lines()
+        .filter_map(|line| {
+            line.split_once("codex_mcp_startup: ")
+                .map(|(_, warning)| warning)
+        })
+        .collect();
+    assert_eq!(
+        warnings,
+        [r#"MCP server unavailable server_name="status" reason="HTTP 404 Not Found""#]
+    );
+    assert!(!stderr.contains("rmcp::transport::worker"));
+    assert!(!stderr.contains("TEST_SECRET"));
+    assert!(!stderr.contains("DISCOVERY_BODY"));
+    assert!(!stderr.contains("INITIALIZE_BODY"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn optional_http_mcp_pending_at_grace_is_reported() -> anyhow::Result<()> {
     let test = test_codex_exec();
     let listener = TcpListener::bind("127.0.0.1:0")?;

@@ -94,6 +94,7 @@ use codex_rmcp_client::StreamableHttpBearerToken;
 use codex_rmcp_client::StreamableHttpRedirectMode;
 use codex_rmcp_client::ToolWithConnectorId;
 use codex_rmcp_client::is_authentication_required_error;
+use codex_rmcp_client::startup_http_status;
 use futures::future::BoxFuture;
 use futures::future::FutureExt;
 use futures::future::Shared;
@@ -477,22 +478,19 @@ impl ManagedClientStartup {
             // HTTP startup and the optional grace deadline share one warning gate.
             if let Err(StartupOutcomeError::Failed {
                 error: detail,
+                http_status,
                 is_authentication_required,
                 ..
             }) = &outcome
             {
                 if let Some(warning_emitted) = startup_warning_emitted {
-                    let status = detail
-                        .split_once("unexpected server response: HTTP ")
-                        .and_then(|(_, response)| response.split_once(':'))
-                        .and_then(|(status, _)| status.parse::<u16>().ok());
                     let reason = if *is_authentication_required {
                         "authentication required; sign in to the MCP server"
-                    } else if status == Some(403) {
+                    } else if *http_status == Some(403) {
                         "HTTP 403 Forbidden"
-                    } else if status == Some(404) {
+                    } else if *http_status == Some(404) {
                         "HTTP 404 Not Found"
-                    } else if status.is_some() {
+                    } else if http_status.is_some() {
                         "HTTP response error"
                     } else if detail.contains("certificate") {
                         "TLS certificate error"
@@ -885,6 +883,7 @@ pub(crate) enum StartupOutcomeError {
     #[error("MCP startup failed: {error}")]
     Failed {
         error: String,
+        http_status: Option<u16>,
         is_authentication_required: bool,
         is_ema_authentication_required: bool,
         shutdown: Option<StartupShutdown>,
@@ -920,6 +919,7 @@ impl From<anyhow::Error> for StartupOutcomeError {
         let is_authentication_required = is_authentication_required_error(&error);
         Self::Failed {
             error: format!("{error:#}"),
+            http_status: startup_http_status(&error),
             is_authentication_required,
             is_ema_authentication_required: is_authentication_required
                 && (error.downcast_ref::<EmaTokenSourceError>().is_some()

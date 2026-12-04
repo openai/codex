@@ -770,6 +770,7 @@ async fn connection_statuses_observe_clients_without_starting_them() {
             StartupOutcomeError::Failed {
                 error: "broken".to_string(),
                 is_authentication_required: false,
+                http_status: None,
                 is_ema_authentication_required: false,
                 shutdown: None,
             },
@@ -779,6 +780,7 @@ async fn connection_statuses_observe_clients_without_starting_them() {
             StartupOutcomeError::Failed {
                 error: "login".to_string(),
                 is_authentication_required: true,
+                http_status: None,
                 is_ema_authentication_required: false,
                 shutdown: None,
             },
@@ -868,6 +870,7 @@ async fn connection_statuses_follow_latest_reconnect_outcome() {
                     0 | 1 => Err(StartupOutcomeError::Failed {
                         error: "retry failed".to_string(),
                         is_authentication_required: attempt == 0,
+                        http_status: None,
                         is_ema_authentication_required: false,
                         shutdown: None,
                     }),
@@ -1040,6 +1043,7 @@ fn create_test_manager_with_failed_apps_startup(
     let client: ManagedClientFuture = futures::future::ready(Err(StartupOutcomeError::Failed {
         error: "startup failed".to_string(),
         is_authentication_required: false,
+        http_status: None,
         is_ema_authentication_required: false,
         shutdown: None,
     }))
@@ -3590,6 +3594,7 @@ async fn stable_catalog_revisions_ignore_terminal_optional_server_failures() {
         StartupOutcomeError::Failed {
             error: "optional startup failed".to_string(),
             is_authentication_required: false,
+            http_status: None,
             is_ema_authentication_required: false,
             shutdown: None,
         },
@@ -4629,6 +4634,7 @@ async fn list_all_tools_uses_shared_codex_apps_cache_when_client_startup_fails()
         StartupOutcomeError::Failed {
             error: "startup failed".to_string(),
             is_authentication_required: false,
+            http_status: None,
             is_ema_authentication_required: false,
             shutdown: None,
         },
@@ -4796,6 +4802,7 @@ async fn later_tool_list_retries_after_failed_reconnect_and_keeps_cached_tools()
                 Err(StartupOutcomeError::Failed {
                     error: "recreated startup failed".to_string(),
                     is_authentication_required: false,
+                    http_status: None,
                     is_ema_authentication_required: false,
                     shutdown: None,
                 })
@@ -5678,6 +5685,7 @@ fn mcp_init_error_display_prompts_for_login_when_auth_required() {
         StartupOutcomeError::Failed {
             error: "OAuth refresh token was rejected: invalid_grant".to_string(),
             is_authentication_required: true,
+            http_status: None,
             is_ema_authentication_required: false,
             shutdown: None,
         },
@@ -5711,6 +5719,7 @@ fn mcp_init_error_display_identifies_oauth_reauthentication() {
     let error = StartupOutcomeError::Failed {
         error: "authorization required: Bearer error=\"invalid_token\"".to_string(),
         is_authentication_required: true,
+        http_status: None,
         is_ema_authentication_required: false,
         shutdown: None,
     };
@@ -5776,6 +5785,7 @@ fn mcp_startup_failure_reason_requires_existing_oauth_and_auth_failure() {
         let error = StartupOutcomeError::Failed {
             error: "startup failed".to_string(),
             is_authentication_required,
+            http_status: None,
             is_ema_authentication_required: false,
             shutdown: None,
         };
@@ -6735,6 +6745,7 @@ async fn reconciliation_retries_non_oauth_authentication_failures() {
     connection.client.client = futures::future::ready(Err(StartupOutcomeError::Failed {
         error: "bearer token rejected".to_string(),
         is_authentication_required: true,
+        http_status: None,
         is_ema_authentication_required: false,
         shutdown: None,
     }))

@@ -166,6 +166,7 @@ async fn capture_binding_distinguishes_skipped_waits_and_startup_errors() -> any
             StartupOutcomeError::Failed {
                 error: "sensitive startup detail".to_string(),
                 is_authentication_required: false,
+                http_status: None,
                 is_ema_authentication_required: false,
                 shutdown: None,
             },

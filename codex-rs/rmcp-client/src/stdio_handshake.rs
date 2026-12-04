@@ -56,7 +56,13 @@ pub(super) fn restart_mode(
         }
         _ => unreachable!("a late discovery reply is a response or error"),
     }
-    .map_err(|source| HandshakeError { source }.into())
+    .map_err(|source| {
+        HandshakeError {
+            source,
+            status: None,
+        }
+        .into()
+    })
 }
 
 fn offered_restart_mode(error: &ErrorData) -> Option<McpProtocolMode> {

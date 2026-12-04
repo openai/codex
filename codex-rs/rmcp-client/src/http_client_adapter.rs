@@ -12,8 +12,6 @@ use std::io;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -94,6 +92,16 @@ pub enum StreamableHttpRedirectMode {
     Disabled,
 }
 
+/// Shared by the transports for a single handshake, including its retries.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct HttpHandshake {
+    pub(crate) deadline: Option<Instant>,
+    pub(crate) final_attempt: bool,
+    // rmcp can turn an HTTP failure into a JSON-RPC error, dropping the status.
+    pub(crate) last_error_status: Option<u16>,
+    modern_version_offered: bool,
+}
+
 #[derive(Clone)]
 pub(crate) struct StreamableHttpClientAdapter {
     request_hook: Option<crate::McpRequestHookProvider>,
@@ -102,10 +110,9 @@ pub(crate) struct StreamableHttpClientAdapter {
     default_headers: HeaderMap,
     auth_provider: Option<Arc<dyn AuthProviderResolver>>,
     event_stream_cancellations: Arc<Mutex<HashMap<RequestId, oneshot::Sender<()>>>>,
-    modern_version_offered: Arc<AtomicBool>,
     has_configured_headers: bool,
     redirect_mode: StreamableHttpRedirectMode,
-    initialize_deadline: Arc<Mutex<Option<Instant>>>,
+    handshake: Arc<Mutex<HttpHandshake>>,
     initialize_cancellation: Option<CancellationToken>,
     handshake_cleanup: Option<RecoveryHandshakeCleanup>,
     // The SDK sends handshakes on its worker without request metadata.
@@ -138,9 +145,12 @@ pub(crate) enum StreamableHttpClientAdapterError {
     HandshakeHttpRequest(ExecServerError),
     #[error("MCP request hook rejected the message: {0}")]
     RequestHook(String),
-    // Keep the HTTP status prefix used by the credential-safe MCP startup warning.
     #[error("unexpected server response: HTTP {status}: {body}")]
-    RetryableStatus { status: u16, body: String },
+    HttpStatus {
+        status: u16,
+        body: String,
+        retryable: bool,
+    },
     #[error("invalid HTTP header: {0}")]
     Header(String),
     #[error("MCP response body exceeds {maximum_bytes} bytes")]
@@ -154,7 +164,7 @@ impl StreamableHttpClientAdapter {
         auth_provider: Option<Arc<dyn AuthProviderResolver>>,
         has_configured_headers: bool,
         redirect_mode: StreamableHttpRedirectMode,
-        initialize_deadline: Arc<Mutex<Option<Instant>>>,
+        handshake: Arc<Mutex<HttpHandshake>>,
     ) -> Self {
         Self {
             request_hook: None,
@@ -163,10 +173,9 @@ impl StreamableHttpClientAdapter {
             default_headers,
             auth_provider,
             event_stream_cancellations: Arc::default(),
-            modern_version_offered: Arc::default(),
             has_configured_headers,
             redirect_mode,
-            initialize_deadline,
+            handshake,
             initialize_cancellation: None,
             handshake_cleanup: None,
             handshake_trace: crate::trace_context::current_w3c_trace_context(),
@@ -322,6 +331,23 @@ impl StreamableHttpClientAdapter {
         }
 
         let (mcp_method, mcp_request_id) = client_jsonrpc_message_fields(&message);
+        let is_discovery_request = mcp_method.as_deref() == Some(DiscoverRequestMethod::VALUE);
+        let is_handshake_request = matches!(
+            mcp_method.as_deref(),
+            Some("initialize" | "notifications/initialized")
+        ) || is_discovery_request;
+        // Only the current POST's status can describe a terminal handshake failure.
+        // Clear it before auth and I/O, either of which can fail without a response.
+        let handshake = if is_handshake_request {
+            let mut state = self
+                .handshake
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            state.last_error_status = None;
+            *state
+        } else {
+            HttpHandshake::default()
+        };
         let recovery_allocation = self
             .handshake_cleanup
             .as_ref()
@@ -395,7 +421,6 @@ impl StreamableHttpClientAdapter {
             prepared.apply_headers(&mut headers).map_err(hook_error)?;
         }
 
-        let is_discovery_request = mcp_method.as_deref() == Some(DiscoverRequestMethod::VALUE);
         let is_event_stream_request = mcp_method.as_deref() == Some("events/stream");
         let uses_modern_protocol = headers
             .get(HEADER_MCP_PROTOCOL_VERSION)
@@ -411,24 +436,6 @@ impl StreamableHttpClientAdapter {
         } else {
             self.redirect_policy(&headers)
         };
-        let is_handshake_request = matches!(
-            mcp_method.as_deref(),
-            Some("initialize" | "notifications/initialized")
-        ) || is_discovery_request;
-        let timeout_ms = if is_handshake_request && self.initialize_cancellation.is_none() {
-            let deadline = *self
-                .initialize_deadline
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            deadline.map(|deadline| {
-                let millis = deadline
-                    .saturating_duration_since(Instant::now())
-                    .as_millis();
-                u64::try_from(millis).unwrap_or(u64::MAX).max(1)
-            })
-        } else {
-            None
-        };
         let handshake_trace = if is_discovery_request || mcp_method.as_deref() == Some("initialize")
         {
             self.handshake_trace.as_ref()
@@ -442,24 +449,19 @@ impl StreamableHttpClientAdapter {
         );
         let body = serde_json::to_vec(&body).map_err(StreamableHttpError::Deserialize)?;
         let has_authorization_header = headers.contains_key(AUTHORIZATION);
-        let timeout_ms = if is_handshake_request && self.initialize_cancellation.is_some() {
-            let remaining = self
-                .initialize_deadline
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .map(|deadline| deadline.saturating_duration_since(Instant::now()));
-            match remaining {
-                Some(remaining) if remaining.is_zero() => {
+        let timeout_ms = if let Some(deadline) = handshake.deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let millis = if self.initialize_cancellation.is_some() {
+                if remaining.is_zero() {
                     return Err(StreamableHttpError::TransportChannelClosed);
                 }
-                Some(remaining) => Some(
-                    u64::try_from(remaining.as_nanos().div_ceil(/*rhs*/ 1_000_000))
-                        .unwrap_or(u64::MAX),
-                ),
-                None => None,
-            }
+                remaining.as_nanos().div_ceil(/*rhs*/ 1_000_000)
+            } else {
+                remaining.as_millis().max(1)
+            };
+            Some(u64::try_from(millis).unwrap_or(u64::MAX))
         } else {
-            timeout_ms
+            None
         };
 
         let request = self
@@ -505,6 +507,12 @@ impl StreamableHttpClientAdapter {
             }
         };
 
+        if is_handshake_request && !status_is_success(response.status) {
+            self.handshake
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .last_error_status = Some(response.status);
+        }
         if status_is_success(response.status)
             && let Some((cleanup, uri, auth, headers)) = recovery_allocation
             && let Some(session) = response_header(&response.headers, HEADER_SESSION_ID)
@@ -572,20 +580,27 @@ impl StreamableHttpClientAdapter {
 
         let content_type = response_header(&response.headers, CONTENT_TYPE);
         let session_id = response_header(&response.headers, HEADER_SESSION_ID);
-        // rmcp can send a second sessionless probe after a correlated -32022.
-        // Keep negotiation on the modern path for the lifetime of this transport.
-        let is_reoffer =
-            is_discovery_request && self.modern_version_offered.load(Ordering::Relaxed);
+        // A version offer rules out a downgrade, even if a retry rebuilt the transport.
+        let is_reoffer = is_discovery_request && handshake.modern_version_offered;
+        let remember_version_offer = |reply: &ServerJsonRpcMessage| {
+            if is_discovery_request
+                && let JsonRpcMessage::Error(error) = reply
+                && error.error.code == ErrorCode::UNSUPPORTED_PROTOCOL_VERSION
+            {
+                self.handshake
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .modern_version_offered = true;
+            }
+        };
         let classify = |reply, allow_uncorrelated_http_rejection| {
             let reply = legacy_discovery_fallback_response(
                 &message,
                 reply,
                 allow_uncorrelated_http_rejection,
             )?;
+            remember_version_offer(&reply);
             if is_discovery_request && let JsonRpcMessage::Error(error) = &reply {
-                if error.error.code == ErrorCode::UNSUPPORTED_PROTOCOL_VERSION {
-                    self.modern_version_offered.store(true, Ordering::Relaxed);
-                }
                 // A version offer already established that the server speaks modern MCP.
                 if is_reoffer && !is_modern_discovery_error(error.error.code) {
                     return Err(StreamableHttpError::UnexpectedServerResponse(
@@ -617,22 +632,44 @@ impl StreamableHttpClientAdapter {
                     .filter(|_| discovery_bad_request)
                     .map(|value| format!(" (WWW-Authenticate: {})", body_preview(value)))
                     .unwrap_or_default();
-                StreamableHttpError::UnexpectedServerResponse(
-                    format!("HTTP {status}: {}{auth}", preview()).into(),
-                )
+                StreamableHttpError::Client(StreamableHttpClientAdapterError::HttpStatus {
+                    status,
+                    body: format!("{}{auth}", preview()),
+                    retryable: false,
+                })
             };
             let retry = || {
-                StreamableHttpError::Client(StreamableHttpClientAdapterError::RetryableStatus {
+                // The status still requires a retry, but a correlated version offer
+                // must survive it. Apply the same ID and legacy-version checks.
+                if is_discovery_request
+                    && let HttpRejection::RpcError(error) = classify_http_rejection(status, &body)
+                    && let Ok(reply) = legacy_discovery_fallback_response(
+                        &message,
+                        JsonRpcMessage::Error(error),
+                        /*allow_uncorrelated_http_rejection*/ false,
+                    )
+                {
+                    remember_version_offer(&reply);
+                }
+                StreamableHttpError::Client(StreamableHttpClientAdapterError::HttpStatus {
                     status,
                     body: preview(),
+                    retryable: true,
                 })
             };
 
-            // A sessionless discovery request can be rejected before JSON-RPC dispatch.
-            // Match rmcp's built-in client for 4xx, keeping auth and retries on their own paths.
+            // Only a sessionless probe can be rejected before JSON-RPC dispatch.
+            // Retry transient errors first. On the last attempt a 5xx can mean
+            // the server consistently fails to dispatch an unknown method.
             let can_retry = is_handshake_request || mcp_method.as_deref() == Some("tools/list");
             let discovery_rejection = match status {
-                408 | 429 | 500 | 502 | 503 | 504 if can_retry => return Err(retry()),
+                408 | 429 if can_retry => return Err(retry()),
+                500 | 502 | 503 | 504 if can_retry => {
+                    if !initial_discovery || !handshake.final_attempt {
+                        return Err(retry());
+                    }
+                    true
+                }
                 300..=399 | 401 | 403 | 407 if is_discovery_request => return Err(http_error()),
                 400..=499 => sessionless_discovery,
                 _ => false,

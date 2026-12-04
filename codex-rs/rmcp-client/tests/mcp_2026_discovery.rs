@@ -519,7 +519,7 @@ async fn modern_discovery_accepts_metadata_namespaced_server_identity_over_sse()
 
 #[tokio::test]
 async fn modern_discovery_retries_transient_http_failures() -> anyhow::Result<()> {
-    for status in [408, 429, 503] {
+    for status in [408, 429, 500, 503] {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/mcp"))
@@ -831,12 +831,14 @@ async fn failed_legacy_fallback_keeps_the_original_discovery_error() -> anyhow::
     Mock::given(method("POST"))
         .respond_with(move |request: &Request| {
             let body: Value = request.body_json().expect("valid JSON-RPC request");
-            let error = match body["method"].as_str() {
-                Some("server/discover") => discovery_error.clone(),
-                Some("initialize") => json!({"code": -32603, "message": "initialize failed"}),
+            let (status, error) = match body["method"].as_str() {
+                Some("server/discover") => (400, discovery_error.clone()),
+                Some("initialize") => {
+                    (404, json!({"code": -32603, "message": "initialize failed"}))
+                }
                 other => panic!("unexpected request: {other:?}"),
             };
-            ResponseTemplate::new(400).set_body_json(json!({
+            ResponseTemplate::new(status).set_body_json(json!({
                 "jsonrpc": "2.0", "id": body["id"], "error": error,
             }))
         })
@@ -848,6 +850,7 @@ async fn failed_legacy_fallback_keeps_the_original_discovery_error() -> anyhow::
     let error = initialize_client(&client)
         .await
         .expect_err("both handshakes failed");
+    assert_eq!(codex_rmcp_client::startup_http_status(&error), Some(404));
     let discovery =
         error.chain().find_map(
             |cause| match cause.downcast_ref::<ClientInitializeError>() {
@@ -1468,7 +1471,7 @@ async fn rejection_after_modern_version_offer_stops_discovery() -> anyhow::Resul
     ] {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .respond_with(|request: &Request| {
+            .respond_with(move |request: &Request| {
                 let body: Value = request.body_json().unwrap();
                 ResponseTemplate::new(400).set_body_json(json!({
                     "jsonrpc": "2.0", "id": body["id"],
@@ -1507,7 +1510,7 @@ async fn rejection_after_modern_version_offer_stops_discovery() -> anyhow::Resul
             .iter()
             .map(|r| r.body_json::<Value>().unwrap()["method"].clone())
             .collect();
-        assert_eq!(methods, ["server/discover", "server/discover"]);
+        assert_eq!(methods, vec!["server/discover"; 2]);
         client.shutdown().await;
     }
     Ok(())

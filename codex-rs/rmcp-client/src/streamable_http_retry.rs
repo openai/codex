@@ -1,4 +1,6 @@
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -6,10 +8,12 @@ use anyhow::Result;
 use anyhow::anyhow;
 use codex_exec_server::ExecServerError;
 use futures::future::BoxFuture;
+use rmcp::service::ClientInitializeError;
 use rmcp::transport::streamable_http_client::StreamableHttpError;
 use tokio::time;
 use tracing::warn;
 
+use crate::http_client_adapter::HttpHandshake;
 use crate::http_client_adapter::StreamableHttpClientAdapterError;
 
 use super::InitializeContext;
@@ -17,9 +21,20 @@ use super::InitializeMode;
 use super::PendingTransport;
 use super::ReadySession;
 use super::RmcpClient;
+use super::TransportRecipe;
 
 const JSON_RPC_INTERNAL_ERROR_CODE: i64 = -32603;
 pub(super) const STREAMABLE_HTTP_RETRY_DELAYS_MS: [u64; 2] = [250, 1_000];
+
+// One handshake can span multiple transports. Forget its negotiation state on
+// completion or cancellation so session recovery starts with a fresh budget.
+struct HttpHandshakeGuard<'a>(&'a Mutex<HttpHandshake>);
+
+impl Drop for HttpHandshakeGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = HttpHandshake::default();
+    }
+}
 
 impl RmcpClient {
     // Box the entire retry loop once so startup and recovery share the handshake code.
@@ -29,7 +44,12 @@ impl RmcpClient {
         initialize_context: &'a InitializeContext,
         mode: InitializeMode,
     ) -> BoxFuture<'a, Result<Arc<ReadySession>>> {
-        Box::pin(self.connect_with_retries(initial_transport, initialize_context, mode))
+        Box::pin(self.connect_with_retries(
+            initial_transport,
+            initialize_context,
+            mode,
+            &STREAMABLE_HTTP_RETRY_DELAYS_MS,
+        ))
     }
 
     async fn connect_with_retries(
@@ -37,39 +57,23 @@ impl RmcpClient {
         initial_transport: PendingTransport,
         initialize_context: &InitializeContext,
         mode: InitializeMode,
+        retry_delays_ms: &[u64],
     ) -> Result<Arc<ReadySession>> {
         let timeout = initialize_context.timeout;
-        let should_retry = match &initial_transport {
-            PendingTransport::ByteStream { .. } | PendingTransport::Stdio { .. } => false,
-            PendingTransport::StreamableHttp { .. }
-            | PendingTransport::StreamableHttpWithOAuth { .. }
-            | PendingTransport::StreamableHttpWithAccessTokenOnly { .. } => true,
+        let handshake = match &self.transport_recipe {
+            TransportRecipe::StreamableHttp { handshake, .. } => {
+                Some(HttpHandshakeGuard(handshake))
+            }
+            TransportRecipe::InProcess { .. }
+            | TransportRecipe::ParentSocket(_)
+            | TransportRecipe::Stdio { .. } => None,
         };
         let mut retry_deadline = timeout.map(|duration| Instant::now() + duration);
-        let mut pending_transport = Some(initial_transport);
+        let mut transport = initial_transport;
+        let mut retries = retry_delays_ms.iter().copied().enumerate();
 
-        for (attempt, retry_delay_ms) in STREAMABLE_HTTP_RETRY_DELAYS_MS
-            .iter()
-            .copied()
-            .map(Some)
-            .chain(std::iter::once(None))
-            .enumerate()
-        {
-            let transport = match pending_transport.take() {
-                Some(transport) => transport,
-                None => {
-                    let remaining = remaining_initialize_timeout(timeout, retry_deadline)?;
-                    match remaining {
-                        Some(remaining) => time::timeout(
-                            remaining,
-                            Self::pending_transport_for(&self.transport_recipe, mode),
-                        )
-                        .await
-                        .map_err(|_| initialize_timeout_error(timeout, remaining))??,
-                        None => Self::pending_transport_for(&self.transport_recipe, mode).await?,
-                    }
-                }
-            };
+        loop {
+            let retry = retries.next();
             if let PendingTransport::StreamableHttpWithOAuth { oauth_runtime, .. } = &transport {
                 // OAuth refresh has its own lock and provider request bounds. Exclude it from the
                 // MCP handshake budget, and finish persistence before attempting initialize.
@@ -89,35 +93,46 @@ impl RmcpClient {
                     Some(attempt_timeout.map_or(remaining, |init| init.min(remaining)));
             }
 
-            match self
+            if let Some(handshake) = &handshake {
+                let mut state = handshake.0.lock().unwrap_or_else(PoisonError::into_inner);
+                state.deadline =
+                    attempt_timeout.and_then(|duration| Instant::now().checked_add(duration));
+                state.final_attempt = retry.is_none();
+                state.last_error_status = None;
+            }
+            let error = match self
                 .connect_pending_transport(transport, initialize_context, attempt_timeout)
                 .await
             {
                 Ok(result) => return Ok(result),
-                Err(error) if should_retry && Self::is_retryable_initialize_error(&error) => {
-                    let Some(retry_delay_ms) = retry_delay_ms else {
-                        return Err(error);
-                    };
-                    let delay = Duration::from_millis(retry_delay_ms);
-                    warn!(
-                        attempt = attempt + 1,
-                        max_attempts = STREAMABLE_HTTP_RETRY_DELAYS_MS.len() + 1,
-                        delay_ms = delay.as_millis(),
-                        error = %error,
-                        "streamable HTTP MCP initialize failed with a retryable error; retrying"
-                    );
-                    if !sleep_with_retry_deadline(delay, retry_deadline).await {
-                        let duration = timeout.unwrap_or(delay);
-                        return Err(anyhow!(
-                            "timed out handshaking with MCP server after {duration:?}"
-                        ));
-                    }
-                }
-                Err(error) => return Err(error),
+                Err(error) => error,
+            };
+            let Some((attempt, delay_ms)) = retry else {
+                return Err(error);
+            };
+            if handshake.is_none() || !Self::is_retryable_initialize_error(&error) {
+                return Err(error);
             }
-        }
 
-        unreachable!("initialize retry loop should return on success or final error")
+            warn!(
+                attempt = attempt + 1,
+                max_attempts = retry_delays_ms.len() + 1,
+                delay_ms,
+                error = %error,
+                "streamable HTTP MCP initialize failed with a retryable error; retrying"
+            );
+            let delay = Duration::from_millis(delay_ms);
+            if !sleep_with_retry_deadline(delay, retry_deadline).await {
+                return Err(initialize_timeout_error(timeout, delay));
+            }
+            let pending = Self::pending_transport_for(&self.transport_recipe, mode);
+            transport = match remaining_initialize_timeout(timeout, retry_deadline)? {
+                Some(remaining) => time::timeout(remaining, pending)
+                    .await
+                    .map_err(|_| initialize_timeout_error(timeout, remaining))??,
+                None => pending.await?,
+            };
+        }
     }
 
     fn is_retryable_initialize_error(error: &anyhow::Error) -> bool {
@@ -126,37 +141,19 @@ impl RmcpClient {
                 .downcast_ref::<HandshakeError>()
                 .is_some_and(|error| Self::is_retryable_client_initialize_error(&error.source))
                 || source
-                    .downcast_ref::<rmcp::service::ClientInitializeError>()
+                    .downcast_ref::<ClientInitializeError>()
                     .is_some_and(Self::is_retryable_client_initialize_error)
         })
     }
 
-    fn is_retryable_client_initialize_error(error: &rmcp::service::ClientInitializeError) -> bool {
-        match error {
-            rmcp::service::ClientInitializeError::LegacyFallbackFailed { fallback, .. } => {
-                Self::is_retryable_client_initialize_error(fallback)
+    fn is_retryable_client_initialize_error(error: &ClientInitializeError) -> bool {
+        match handshake_http_error(error) {
+            Some(("send initialize request" | "send discover request", error)) => {
+                Self::is_retryable_streamable_http_error(error)
             }
-            rmcp::service::ClientInitializeError::TransportError { error, context }
-                if matches!(
-                    context.as_ref(),
-                    "send initialize request" | "send discover request"
-                ) =>
-            {
-                error
-                    .error
-                    .downcast_ref::<StreamableHttpError<StreamableHttpClientAdapterError>>()
-                    .is_some_and(Self::is_retryable_streamable_http_error)
-            }
-            rmcp::service::ClientInitializeError::TransportError { error, context }
-                if context.as_ref() == "send initialized notification" =>
-            {
-                error
-                    .error
-                    .downcast_ref::<StreamableHttpError<StreamableHttpClientAdapterError>>()
-                    .is_some_and(|error| {
-                        matches!(error, StreamableHttpError::TransportChannelClosed)
-                            || Self::is_retryable_streamable_http_error(error)
-                    })
+            Some(("send initialized notification", error)) => {
+                matches!(error, StreamableHttpError::TransportChannelClosed)
+                    || Self::is_retryable_streamable_http_error(error)
             }
             _ => false,
         }
@@ -183,9 +180,10 @@ impl RmcpClient {
                 }
                 _ => false,
             },
-            StreamableHttpError::Client(StreamableHttpClientAdapterError::RetryableStatus {
+            StreamableHttpError::Client(StreamableHttpClientAdapterError::HttpStatus {
+                retryable,
                 ..
-            }) => true,
+            }) => *retryable,
             StreamableHttpError::AuthRequired(_)
             | StreamableHttpError::InsufficientScope(_)
             | StreamableHttpError::SessionExpired
@@ -200,6 +198,19 @@ impl RmcpClient {
             _ => false,
         }
     }
+}
+
+// After fallback the initialize failure determines whether to retry.
+fn handshake_http_error(
+    mut error: &ClientInitializeError,
+) -> Option<(&str, &StreamableHttpError<StreamableHttpClientAdapterError>)> {
+    while let ClientInitializeError::LegacyFallbackFailed { fallback, .. } = error {
+        error = fallback;
+    }
+    let ClientInitializeError::TransportError { error, context } = error else {
+        return None;
+    };
+    Some((context, error.error.downcast_ref()?))
 }
 
 fn remaining_initialize_timeout(
@@ -237,9 +248,10 @@ pub(super) async fn sleep_with_retry_deadline(delay: Duration, deadline: Option<
 
 #[derive(Debug, thiserror::Error)]
 #[error("handshaking with MCP server failed: {source}")]
-pub(super) struct HandshakeError {
+pub(crate) struct HandshakeError {
     #[source]
-    pub(super) source: rmcp::service::ClientInitializeError,
+    pub(super) source: ClientInitializeError,
+    pub(crate) status: Option<u16>,
 }
 
 #[cfg(test)]

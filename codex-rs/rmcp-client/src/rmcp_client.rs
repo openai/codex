@@ -6,7 +6,6 @@ use std::io;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::sync::OnceLock;
-use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
@@ -85,6 +84,7 @@ use tracing::warn;
 use crate::elicitation_client_service::ElicitationClientService;
 use crate::event_notification_transport::capture_event_notifications;
 use crate::event_notification_transport::event_notification_channel;
+use crate::http_client_adapter::HttpHandshake;
 use crate::http_client_adapter::RecoveryHandshakeGuard;
 use crate::http_client_adapter::StreamableHttpClientAdapter;
 use crate::http_client_adapter::StreamableHttpClientAdapterError;
@@ -125,7 +125,7 @@ mod streamable_http_retry;
 
 use self::session_expiry_transport::serve_http_transport;
 use self::session_expiry_transport::spawn_http_transport;
-use self::streamable_http_retry::HandshakeError;
+pub(crate) use self::streamable_http_retry::HandshakeError;
 use self::streamable_http_retry::STREAMABLE_HTTP_RETRY_DELAYS_MS;
 use self::streamable_http_retry::sleep_with_retry_deadline;
 
@@ -244,18 +244,8 @@ enum TransportRecipe {
         redirect_mode: StreamableHttpRedirectMode,
         oauth_refresh_mode: McpOAuthRefreshMode,
         request_hook: Option<crate::McpRequestHookProvider>,
-        initialize_deadline: Arc<StdMutex<Option<Instant>>>,
+        handshake: Arc<StdMutex<HttpHandshake>>,
     },
-}
-
-struct InitializeDeadlineGuard {
-    deadline: Arc<StdMutex<Option<Instant>>>,
-}
-
-impl Drop for InitializeDeadlineGuard {
-    fn drop(&mut self) {
-        *self.deadline.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    }
 }
 
 #[derive(Clone)]
@@ -796,7 +786,7 @@ impl RmcpClient {
             redirect_mode,
             oauth_refresh_mode,
             request_hook,
-            initialize_deadline: Arc::new(StdMutex::new(None)),
+            handshake: Arc::default(),
         };
         let transport = Self::create_pending_transport(&transport_recipe).await?;
         Ok(Self {
@@ -1656,7 +1646,7 @@ impl RmcpClient {
                 redirect_mode,
                 oauth_refresh_mode,
                 request_hook,
-                initialize_deadline,
+                handshake,
             } => {
                 let has_configured_headers = matches!(
                     bearer_token,
@@ -1753,7 +1743,7 @@ impl RmcpClient {
                         has_configured_headers,
                         *redirect_mode,
                         *oauth_refresh_mode,
-                        Arc::clone(initialize_deadline),
+                        Arc::clone(handshake),
                         oauth_config.as_deref(),
                         request_hook.clone(),
                         mode,
@@ -1784,7 +1774,7 @@ impl RmcpClient {
                                 /*auth_provider*/ None,
                                 has_configured_headers,
                                 *redirect_mode,
-                                Arc::clone(initialize_deadline),
+                                Arc::clone(handshake),
                             );
                             let handshake_rejection =
                                 adapter.set_request_hook(request_hook.clone());
@@ -1813,7 +1803,7 @@ impl RmcpClient {
                         auth_provider,
                         has_configured_headers,
                         *redirect_mode,
-                        Arc::clone(initialize_deadline),
+                        Arc::clone(handshake),
                     );
                     let handshake_rejection = adapter.set_request_hook(request_hook.clone());
                     let (initialize_cancellation, handshake_cleanup) =
@@ -1849,23 +1839,6 @@ impl RmcpClient {
                 Box::new(move |id, request| send_elicitation(id, request)),
                 self.elicitation_pause_state.clone(),
             )
-        };
-        let _initialize_deadline = match &self.transport_recipe {
-            TransportRecipe::StreamableHttp {
-                initialize_deadline,
-                ..
-            } => {
-                *initialize_deadline
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) =
-                    timeout.and_then(|duration| Instant::now().checked_add(duration));
-                Some(InitializeDeadlineGuard {
-                    deadline: Arc::clone(initialize_deadline),
-                })
-            }
-            TransportRecipe::InProcess { .. }
-            | TransportRecipe::ParentSocket(_)
-            | TransportRecipe::Stdio { .. } => None,
         };
         let lifecycle = self.protocol_mode.client_lifecycle();
         let session_expired = CancellationToken::new();
@@ -1986,7 +1959,18 @@ impl RmcpClient {
                 None
             };
             let (Some(mode), Some((_, process))) = (mode, discovery) else {
-                return initial?.map_err(|source| HandshakeError { source }.into());
+                return initial?.map_err(|source| {
+                    let status = match &self.transport_recipe {
+                        TransportRecipe::StreamableHttp { handshake, .. } => {
+                            handshake
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .last_error_status
+                        }
+                        _ => None,
+                    };
+                    HandshakeError { source, status }.into()
+                });
             };
             let retry_timeout = if mode == McpProtocolMode::Legacy {
                 timeout
@@ -2010,9 +1994,13 @@ impl RmcpClient {
                     }
                     mode => mode.client_lifecycle(),
                 };
-                connect_stdio(fresh, lifecycle)
-                    .await
-                    .map_err(|source| HandshakeError { source }.into())
+                connect_stdio(fresh, lifecycle).await.map_err(|source| {
+                    HandshakeError {
+                        source,
+                        status: None,
+                    }
+                    .into()
+                })
             })
             .await?
         };
@@ -2389,7 +2377,7 @@ async fn create_oauth_transport_and_runtime(
     has_configured_headers: bool,
     redirect_mode: StreamableHttpRedirectMode,
     oauth_refresh_mode: McpOAuthRefreshMode,
-    initialize_deadline: Arc<StdMutex<Option<Instant>>>,
+    handshake: Arc<StdMutex<HttpHandshake>>,
     oauth_config: Option<&McpServerOAuthConfig>,
     request_hook: Option<crate::McpRequestHookProvider>,
     mode: InitializeMode,
@@ -2445,7 +2433,7 @@ async fn create_oauth_transport_and_runtime(
         /*auth_provider*/ None,
         has_configured_headers,
         redirect_mode,
-        initialize_deadline,
+        handshake,
     );
 
     let handshake_rejection = http_client.set_request_hook(request_hook);

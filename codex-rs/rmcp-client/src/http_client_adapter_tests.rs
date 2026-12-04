@@ -626,6 +626,81 @@ async fn automatic_event_stream_reconnect_refreshes_request_auth() -> anyhow::Re
 }
 
 #[tokio::test]
+async fn final_discovery_attempt_classifies_http_rejections_without_retrying() -> anyhow::Result<()>
+{
+    use rmcp::model::JsonRpcMessage;
+    use rmcp::transport::streamable_http_client::StreamableHttpClient;
+    use rmcp::transport::streamable_http_client::StreamableHttpPostResponse;
+    use wiremock::Mock;
+    use wiremock::ResponseTemplate;
+    use wiremock::matchers::method;
+
+    let server = MockServer::start().await;
+    let adapter = super::StreamableHttpClientAdapter::new(
+        codex_exec_server::Environment::default_for_tests().get_http_client(),
+        HeaderMap::new(),
+        /*auth_provider*/ None,
+        /*has_configured_headers*/ false,
+        StreamableHttpRedirectMode::Legacy,
+        Default::default(),
+    );
+    adapter.handshake.lock().expect("handshake").final_attempt = true;
+    let post = |uri: Arc<str>| {
+        adapter.post_message(
+            uri,
+            serde_json::from_value(
+                json!({"jsonrpc": "2.0", "id": 7, "method": "server/discover", "params": {}}),
+            )
+            .expect("discovery request"),
+            /*session_id*/ None,
+            /*auth_token*/ None,
+            Default::default(),
+        )
+    };
+    for (response, expected_code) in [
+        // The Java servlet wraps the exception outside JSON-RPC.
+        (ResponseTemplate::new(500).set_body_json(json!({
+            "message": "Missing handler for request type: server/discover",
+            "jsonRpcError": {"code": -32603, "message": "Internal error"},
+        })), -32600),
+        (ResponseTemplate::new(502).set_body_string("upstream error"), -32600),
+        (ResponseTemplate::new(503).set_body_json(json!({
+            "jsonrpc": "2.0", "id": 7, "error": {"code": -32000, "message": "discovery rejected"},
+        })), -32000),
+        (ResponseTemplate::new(504).set_body_string("upstream error"), -32600),
+    ] {
+        let _mock = Mock::given(method("POST"))
+            .respond_with(response)
+            .mount_as_scoped(&server)
+            .await;
+        let StreamableHttpPostResponse::Json(JsonRpcMessage::Error(error), None) =
+            post(server.uri().into()).await?
+        else {
+            panic!("expected a discovery error for rmcp Auto");
+        };
+        assert_eq!(error.id, Some(rmcp::model::RequestId::Number(7)));
+        assert_eq!(error.error.code.0, expected_code);
+    }
+    for response in [
+        ResponseTemplate::new(408),
+        ResponseTemplate::new(429).insert_header("retry-after", "1"),
+        ResponseTemplate::new(503).insert_header("www-authenticate", "Bearer"),
+        ResponseTemplate::new(500).set_body_json(json!({
+            "jsonrpc": "2.0", "id": "unrelated",
+            "error": {"code": -32000, "message": "wrong request"},
+        })),
+        ResponseTemplate::new(500).set_body_json(json!({"error": {"code": -32021}})),
+    ] {
+        let _mock = Mock::given(method("POST"))
+            .respond_with(response)
+            .mount_as_scoped(&server)
+            .await;
+        assert!(post(server.uri().into()).await.is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn rejection_of_a_reply_cannot_answer_a_request_with_the_same_id() -> anyhow::Result<()> {
     use std::sync::Arc;
 
