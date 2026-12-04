@@ -1304,7 +1304,7 @@ async fn subscription_returns_a_marked_summary_when_the_description_exceeds_the_
 -> anyhow::Result<()> {
     core_test_support::skip_if_no_network!(Ok(()));
     let fixture = reviewer_fixture(ChildKind::Legacy, /*prewarm*/ None).await?;
-    let original = format!("{} Do not publish. {}", "界".repeat(85), "界".repeat(85));
+    let original = format!("{} Do not publish. {}", "界".repeat(267), "界".repeat(267));
     let seed = json!({
         "routes":[{"id":1,"channels":["release"]}],
         "descriptions": [{"channel": "release", "description": original}],
@@ -1317,7 +1317,7 @@ async fn subscription_returns_a_marked_summary_when_the_description_exceeds_the_
     let (_, binding) = fixture.load_reviewer(review.thread_id()).await?;
     let subscription = invoke(&binding, "subscribe", json!({"channel_name": "release"})).await?;
     let description = subscription["description"].as_str().expect("description");
-    assert!(description.len() <= 512);
+    assert!((513..=1600).contains(&description.len()));
     assert!(description.contains("界…[truncated]…界"));
     let posts = invoke(
         &binding,

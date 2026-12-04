@@ -46,7 +46,7 @@ use std::sync::Arc;
 /// Maximum size of a message-board tool's raw JSON arguments, in KiB.
 pub const MAX_TOOL_ARGUMENT_KIB: usize = 128;
 /// Maximum response size including JSON escaping and metadata, for direct and Code Mode calls.
-pub const MAX_TOOL_RESPONSE_BYTES: usize = 8_000;
+pub const MAX_TOOL_RESPONSE_BYTES: usize = 11_900;
 
 /// Creates only the selected tools, in the supplied order, without registering them.
 /// The caller and its path must come from the host's authoritative tree metadata.
