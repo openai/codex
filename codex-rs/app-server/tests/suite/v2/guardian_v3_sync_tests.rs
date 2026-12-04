@@ -193,13 +193,8 @@ pub(super) fn channel_reply(input: &Value, channel: &str, description: Option<&s
     reply.to_string()
 }
 
-fn route_release(request: &responses::ResponsesRequest, routing_failure: bool) -> String {
-    let input = routing_input(&request.body_json());
-    let text = if routing_failure {
-        channel_reply(&input, "unknown-channel", /*description*/ None)
-    } else {
-        release_reply(&input)
-    };
+fn route_release(request: &responses::ResponsesRequest) -> String {
+    let text = release_reply(&routing_input(&request.body_json()));
     responses::sse(vec![
         responses::ev_assistant_message("route", &text),
         responses::ev_completed("route"),
@@ -270,7 +265,7 @@ async fn pending_mcp_action_uses_the_configured_reviewer(
                 );
                 return wiremock::ResponseTemplate::new(/*s*/ 307).insert_header("location", url);
             }
-            route_release(&request, /*routing_failure*/ false)
+            route_release(&request)
         } else if arguments.get("outcome").is_some() {
             if ask_to_subscribe.swap(false, Ordering::SeqCst) {
                 return responses::sse_response(responses::sse(vec![
@@ -912,7 +907,10 @@ async fn recorded_v3_review(case: ReviewCase) -> Result<()> {
     let replies = Mutex::new(replies.into_iter());
     let requests = responses::mount_response_handler(&server, move |request| {
         if expects_field(&request, "routes") {
-            let response = responses::sse_response(route_release(&request, routing_failure));
+            if routing_failure {
+                return wiremock::ResponseTemplate::new(/*s*/ 400);
+            }
+            let response = responses::sse_response(route_release(&request));
             if routing_timeout {
                 response.set_delay(TIMEOUT)
             } else {

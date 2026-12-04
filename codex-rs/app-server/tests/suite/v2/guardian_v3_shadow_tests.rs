@@ -56,7 +56,7 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
         let text = if properties.get("routes").is_some() {
             let input = super::v3_sync::routing_input(&body);
             if input["sources"].to_string().contains(STOP_INTAKE) {
-                super::v3_sync::channel_reply(&input, "unknown-channel", /*description*/ None)
+                return wiremock::ResponseTemplate::new(/*s*/ 400);
             } else {
                 super::v3_sync::channel_reply(&input, "task", Some("User task"))
             }

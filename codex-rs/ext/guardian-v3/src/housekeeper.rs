@@ -1,12 +1,13 @@
 //! Serial routing and description updates over the existing board operations.
 //! Batches keep whole originals within the configured batch limit and model context window.
-//! Progress is process-local. Any error stops the pass; partial writes are not repaired.
+//! Unusable replies consume only the originals in that request. Progress is process-local.
 
 use crate::EvidenceCursor;
 use crate::EvidenceSnapshot;
 use crate::OriginalEvidence;
 use crate::TRUNCATION_MARKER;
 use crate::housekeeper_sampler::HousekeeperSampler;
+use crate::housekeeper_sampler::SampleOutcome;
 use crate::inbox::LiveDelivery;
 use crate::sampling::context_input;
 use anyhow::ensure;
@@ -224,7 +225,7 @@ impl Housekeeper {
                 !texts.is_empty(),
                 "housekeeper catalog and original exceed the routing input budget of {input_budget} bytes"
             );
-            let (source_count, output, batch) = run_before_review_deadline(
+            let (source_count, outcome) = run_before_review_deadline(
                 deadline,
                 Some(cancellation),
                 self.sampler.sample(texts.len(), |count| {
@@ -238,6 +239,16 @@ impl Housekeeper {
             )
             .await
             .map_err(|reason| anyhow::anyhow!("housekeeper sampling: {reason:?}"))??;
+            let (output, batch) = match outcome {
+                SampleOutcome::Reply(output, batch) => (output, batch),
+                SampleOutcome::Skipped(reason) => {
+                    check_active(deadline, cancellation)?;
+                    self.delivery.acknowledge(snapshot, source_count)?;
+                    self.sampler.record_skipped(reason, source_count);
+                    tracing::warn!(reason, source_count, "Guardian housekeeper skipped batch");
+                    return Ok(source_count);
+                }
+            };
             // Measure each generated description before filtering, deduplication or truncation.
             self.sampler.record_description_bytes(
                 output
@@ -255,7 +266,7 @@ impl Housekeeper {
                     self.sampler.record_output_violation("unexpected_route_id");
                 }
             }
-            let routes: Vec<_> = sources
+            let mut routes: Vec<_> = sources
                 .iter()
                 .map(|source| assignments.remove(&source.id.ordinal).unwrap_or_default())
                 .collect();
@@ -274,14 +285,24 @@ impl Housekeeper {
                     self.sampler.record_output_violation("unrouted_description");
                 }
             }
-            let valid = routes
-                .iter()
-                .flatten()
-                .all(|name| catalog.contains_key(name) || descriptions.contains_key(name));
-            ensure!(
-                valid,
-                "housekeeper returned invalid source routes or descriptions"
-            );
+            let mut invalid = BTreeSet::new();
+            for name in destinations {
+                let reason = if codex_message_board::validate_channel(name).is_err() {
+                    "invalid_channel"
+                } else if !catalog.contains_key(name) && !descriptions.contains_key(name) {
+                    "missing_description"
+                } else {
+                    continue;
+                };
+                self.sampler.record_output_violation(reason);
+                descriptions.remove(name);
+                invalid.insert(name.clone());
+            }
+            if !invalid.is_empty() {
+                for route in &mut routes {
+                    route.retain(|name| !invalid.contains(name));
+                }
+            }
             let next_size = self
                 .shadow_size
                 .map(|size| {
@@ -358,6 +379,7 @@ impl Housekeeper {
                         "empty_route"
                     };
                     self.sampler.record_output_violation(reason);
+                    self.sampler.record_skipped(reason, /*count*/ 1);
                 }
             }
             self.shadow_size = next_size;

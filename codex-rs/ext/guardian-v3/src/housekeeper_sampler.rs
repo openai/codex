@@ -1,11 +1,12 @@
 //! One tool-free inference client and append-only conversation per live root worker.
-//! Under window pressure only whole, completed routing batches are evicted.
+//! Under window pressure, requests omit whole batches and evict them only on commit.
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Weak;
 
 use anyhow::Context;
 use anyhow::ensure;
+use codex_api::ApiError;
 use codex_api::Reasoning;
 use codex_api::ReasoningContext;
 use codex_api::ResponseEvent;
@@ -53,6 +54,13 @@ pub(super) struct HousekeeperSampler {
 pub(super) struct SampledBatch {
     items: Vec<ResponseItem>,
     tokens: usize,
+    // Prefix omitted from this request. Evict it only when committing the reply.
+    omitted: usize,
+}
+
+pub(super) enum SampleOutcome {
+    Reply(RoutingOutput, SampledBatch),
+    Skipped(&'static str),
 }
 
 impl HousekeeperSampler {
@@ -169,11 +177,21 @@ impl HousekeeperSampler {
         }
     }
 
+    pub(super) fn record_skipped(&self, reason: &'static str, count: usize) {
+        if let Some(parent) = self.parent.upgrade() {
+            parent.session_telemetry().counter(
+                "codex.guardian_v3.housekeeper.skipped_originals",
+                count as i64,
+                &[("reason", reason)],
+            );
+        }
+    }
+
     pub(super) async fn sample(
         &mut self,
         max_sources: usize,
         build_request: impl Fn(usize) -> anyhow::Result<ResponseItem>,
-    ) -> anyhow::Result<(usize, RoutingOutput, SampledBatch)> {
+    ) -> anyhow::Result<(usize, SampleOutcome)> {
         let parent = self.parent.upgrade().context("Guardian root stopped")?;
         let mut item_id = None;
         let mut lower = 1;
@@ -181,7 +199,7 @@ impl HousekeeperSampler {
         let mut count = upper;
         // Most batches fit immediately. Otherwise select the longest fitting prefix before
         // touching retained history or opening the transport. All probes size the same item ID.
-        let mut batch = loop {
+        let batch = loop {
             let mut input = build_request(count)?;
             if let Some(prefix) = input.id_prefix() {
                 let id = item_id.get_or_insert_with(|| parent.context_ids().next_item(prefix));
@@ -193,6 +211,7 @@ impl HousekeeperSampler {
                     break SampledBatch {
                         items: vec![input],
                         tokens,
+                        omitted: 0,
                     };
                 }
                 lower = count;
@@ -203,27 +222,27 @@ impl HousekeeperSampler {
             count = lower + (upper - lower).div_ceil(2);
         };
         drop(parent);
-        let routes = self.sample_reply(&mut batch).await?;
-        Ok((count, routes, batch))
+        Ok((count, self.sample_reply(batch).await?))
     }
 
-    async fn sample_reply(&mut self, batch: &mut SampledBatch) -> anyhow::Result<RoutingOutput> {
+    async fn sample_reply(&mut self, mut batch: SampledBatch) -> anyhow::Result<SampleOutcome> {
         let history_budget = self
             .input_limit
             .checked_sub(self.fixed_tokens.saturating_add(batch.tokens))
             .context("housekeeper batch exceeds model input window")?;
-        while self.retained_tokens > history_budget {
-            let batch = self
-                .batches
-                .pop_front()
-                .context("inconsistent housekeeper history")?;
-            self.retained_tokens -= batch.tokens;
+        let mut retained = self.retained_tokens;
+        for previous in &self.batches {
+            if retained <= history_budget {
+                break;
+            }
+            retained -= previous.tokens;
+            batch.omitted += 1;
         }
         let mut attempt = self.transport.start_batch();
         loop {
             let result = async {
                 let parent = self.parent.upgrade().context("Guardian root stopped")?;
-                let request = self.request(batch);
+                let request = self.request(&batch);
                 let pending = self
                     .transport
                     .stream(
@@ -238,10 +257,14 @@ impl HousekeeperSampler {
                 Self::read_response(pending).await
             };
             match result.await {
-                Ok((routes, output)) => {
+                Ok(None) => {
+                    self.record_output_violation("invalid_response");
+                    return Ok(SampleOutcome::Skipped("invalid_response"));
+                }
+                Ok(Some((routes, output))) => {
                     batch.tokens += output.iter().map(estimate_input_tokens).sum::<usize>();
                     batch.items.extend(output);
-                    return Ok(routes);
+                    return Ok(SampleOutcome::Reply(routes, batch));
                 }
                 Err(error) => {
                     if !self
@@ -258,7 +281,11 @@ impl HousekeeperSampler {
 
     fn request(&self, batch: &SampledBatch) -> ResponsesApiRequest {
         let mut input: Vec<_> = std::iter::once(&self.instructions)
-            .chain(self.batches.iter().flat_map(|batch| &batch.items))
+            .chain(
+                self.batches
+                    .range(batch.omitted..)
+                    .flat_map(|batch| &batch.items),
+            )
             .chain(&batch.items)
             .cloned()
             .collect();
@@ -307,9 +334,13 @@ impl HousekeeperSampler {
 
     async fn read_response(
         mut pending: PendingResponse,
-    ) -> anyhow::Result<(RoutingOutput, Vec<ResponseItem>)> {
+    ) -> anyhow::Result<Option<(RoutingOutput, Vec<ResponseItem>)>> {
         let mut output = Vec::new();
         while let Some(event) = pending.stream.rx_event.recv().await {
+            if matches!(&event, Err(ApiError::ResponseIncomplete(details)) if details.reason == "max_output_tokens")
+            {
+                return Ok(None);
+            }
             match event? {
                 ResponseEvent::OutputItemDone(item) => {
                     let retain = match &item {
@@ -322,46 +353,41 @@ impl HousekeeperSampler {
                         }
                         _ => false,
                     };
-                    ensure!(retain, "unexpected item in tool-free housekeeper response");
+                    if !retain {
+                        return Ok(None);
+                    }
                     output.push(item);
                 }
                 ResponseEvent::Completed {
                     end_turn: Some(false),
                     ..
-                } => anyhow::bail!("incomplete housekeeper turn"),
+                } => return Ok(None),
                 ResponseEvent::Completed { .. } => {
                     drop(pending.stream.interrupt.take());
-                    let text = output
-                        .iter()
-                        .rev()
-                        .find_map(|item| match item {
-                            ResponseItem::Message {
-                                role,
-                                phase: None | Some(MessagePhase::FinalAnswer),
-                                content,
-                                ..
-                            } if role == "assistant" => codex_core::content_items_to_text(content),
-                            _ => None,
-                        })
-                        .context("missing housekeeper routing reply")?;
-                    let routes = serde_json::from_str(&text).map_err(|e| {
-                        anyhow::anyhow!(
-                            "housekeeper returned invalid JSON ({:?} at line {} column {})",
-                            e.classify(),
-                            e.line(),
-                            e.column()
-                        )
-                    })?;
-                    return Ok((routes, output));
+                    let text = output.iter().rev().find_map(|item| match item {
+                        ResponseItem::Message {
+                            role,
+                            phase: None | Some(MessagePhase::FinalAnswer),
+                            content,
+                            ..
+                        } if role == "assistant" => codex_core::content_items_to_text(content),
+                        _ => None,
+                    });
+                    return Ok(text
+                        .and_then(|text| serde_json::from_str(&text).ok())
+                        .map(|routes| (routes, output)));
                 }
                 _ => {}
             }
         }
-        anyhow::bail!("housekeeper response ended before completion")
+        Ok(None)
     }
 
     /// Called only after routing validation and board writes have succeeded.
     pub(super) fn commit(&mut self, batch: SampledBatch) {
+        for previous in self.batches.drain(..batch.omitted) {
+            self.retained_tokens -= previous.tokens;
+        }
         self.retained_tokens += batch.tokens;
         self.batches.push_back(batch);
     }

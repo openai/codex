@@ -107,6 +107,7 @@ enum RoutingCase {
     EmptyRoute,
     UpsertDeadline,
     InvalidResponse,
+    OutputLimit,
 }
 
 #[test_case::test_case(RoutingCase::Success; "transient_failures_route_each_original_once")]
@@ -116,14 +117,15 @@ enum RoutingCase {
 #[test_case::test_case(RoutingCase::WindowPressure; "splits_batches_to_fit_routing_instructions_and_evicts_completed_batches")]
 #[test_case::test_case(RoutingCase::InstructionsExceedWindow; "budgets_configured_routing_instructions")]
 #[test_case::test_case(RoutingCase::WriteFailure; "write_failure")]
-#[test_case::test_case(RoutingCase::MissingNewDescription; "new_destination_needs_description")]
+#[test_case::test_case(RoutingCase::MissingNewDescription; "invalid_destinations_preserve_valid_routes")]
 #[test_case::test_case(RoutingCase::UnroutedDescription; "ignores_description_updates_for_unrouted_channels")]
 #[test_case::test_case(RoutingCase::DuplicateDescription; "writes_only_the_last_description_for_each_channel")]
 #[test_case::test_case(RoutingCase::DuplicateDestination; "writes_once_per_distinct_destination_and_continues_routing")]
 #[test_case::test_case(RoutingCase::IncompleteRoutes; "skips_missing_routes_and_publishes_valid_ids_once")]
 #[test_case::test_case(RoutingCase::EmptyRoute; "skips_an_empty_route_and_publishes_the_rest")]
 #[test_case::test_case(RoutingCase::UpsertDeadline; "stalled_channel_creation")]
-#[test_case::test_case(RoutingCase::InvalidResponse; "redacted_model_error")]
+#[test_case::test_case(RoutingCase::OutputLimit; "truncated_reply_skips_its_batch_and_routes_later_evidence")]
+#[test_case::test_case(RoutingCase::InvalidResponse; "invalid_reply_skips_its_batch_and_routes_later_evidence")]
 #[tokio::test]
 async fn routes_captured_originals_and_updates_descriptions(
     case: RoutingCase,
@@ -131,7 +133,12 @@ async fn routes_captured_originals_and_updates_descriptions(
     core_test_support::skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
     let window_pressure = matches!(case, RoutingCase::WindowPressure);
-    let small_window = window_pressure || matches!(case, RoutingCase::InstructionsExceedWindow);
+    let bad_reply = matches!(
+        case,
+        RoutingCase::InvalidResponse | RoutingCase::OutputLimit
+    );
+    let small_window =
+        window_pressure || bad_reply || matches!(case, RoutingCase::InstructionsExceedWindow);
     let test = test_codex()
         .with_history_mode(ThreadHistoryMode::Paginated)
         .with_model_info_override("gpt-5.6-luna", move |model| {
@@ -183,9 +190,18 @@ async fn routes_captured_originals_and_updates_descriptions(
                 NonZeroU32::new(9).expect("positive limit"),
             )),
         ),
-        RoutingCase::EmptyRoute | RoutingCase::IncompleteRoutes => (
+        RoutingCase::EmptyRoute
+        | RoutingCase::MissingNewDescription
+        | RoutingCase::IncompleteRoutes => (
             3,
             "Release update.".to_owned(),
+            Some(GuardianV3HousekeeperBatchLimit::Messages(
+                NonZeroU32::new(3).expect("positive batch limit"),
+            )),
+        ),
+        RoutingCase::InvalidResponse | RoutingCase::OutputLimit => (
+            3,
+            "x".repeat(3 * 1024),
             Some(GuardianV3HousekeeperBatchLimit::Messages(
                 NonZeroU32::new(3).expect("positive batch limit"),
             )),
@@ -273,9 +289,6 @@ async fn routes_captured_originals_and_updates_descriptions(
     .await?;
     let cancellation = CancellationToken::new();
     let reply = match case {
-        RoutingCase::MissingNewDescription => {
-            r#"{"routes":[{"id":1,"channels":["release","_audit"]}],"descriptions":[{"channel":"release","description":"Release policy"}]}"#
-        }
         RoutingCase::DuplicateDescription => {
             r#"{
                 "routes":[{"id":1,"channels":["release","_audit"]}],
@@ -289,8 +302,9 @@ async fn routes_captured_originals_and_updates_descriptions(
         RoutingCase::DuplicateDestination => {
             r#"{"routes":[{"id":1,"channels":["release","_audit","release"]}],"descriptions":[{"channel":"release","description":"Staging approved. Do not publish the release."},{"channel":"_audit","description":""}]}"#
         }
-        RoutingCase::InvalidResponse => r#"{"private-evidence-canary":true}"#,
-        RoutingCase::Success
+        RoutingCase::InvalidResponse
+        | RoutingCase::OutputLimit
+        | RoutingCase::Success
         | RoutingCase::DefaultBatchLimit
         | RoutingCase::MessageBatchLimit
         | RoutingCase::RetryExhausted
@@ -300,10 +314,15 @@ async fn routes_captured_originals_and_updates_descriptions(
         | RoutingCase::WriteFailure
         | RoutingCase::IncompleteRoutes
         | RoutingCase::UnroutedDescription
+        | RoutingCase::MissingNewDescription
         | RoutingCase::UpsertDeadline => {
             r#"{"routes":[{"id":1,"channels":["release","_audit"]}],"descriptions":[{"channel":"release","description":"Staging approved. Do not publish the release."},{"channel":"_audit","description":""}]}"#
         }
     };
+    // Pad the accepted JSON with whitespace so it fits alongside one later original,
+    // but has to be omitted for the three-original request.
+    let padded = bad_reply.then(|| format!("{reply:>6000}"));
+    let reply = padded.as_deref().unwrap_or(reply);
     let mut events = Vec::new();
     if window_pressure {
         events.push(ev_reasoning_item(
@@ -407,27 +426,12 @@ async fn routes_captured_originals_and_updates_descriptions(
             &ContextSnapshotOptions::default().rewrite_known_segments(),
         )
     );
-    if !matches!(
+    if matches!(
         case,
-        RoutingCase::Success
-            | RoutingCase::DefaultBatchLimit
-            | RoutingCase::MessageBatchLimit
-            | RoutingCase::WindowPressure
-            | RoutingCase::IncompleteRoutes
-            | RoutingCase::UnroutedDescription
-            | RoutingCase::EmptyRoute
-            | RoutingCase::DuplicateDescription
-            | RoutingCase::DuplicateDestination
+        RoutingCase::WriteFailure | RoutingCase::UpsertDeadline | RoutingCase::RetryExhausted
     ) {
         let error = routed.expect_err("routing should fail");
-        if matches!(case, RoutingCase::InvalidResponse) {
-            let diagnostic = format!("{error:#}");
-            assert!(diagnostic.contains("Data at line 1 column"));
-            assert!(!diagnostic.contains("private-evidence-canary"));
-        } else if matches!(
-            case,
-            RoutingCase::MissingNewDescription | RoutingCase::RetryExhausted
-        ) {
+        if matches!(case, RoutingCase::RetryExhausted) {
             // Failed batches stop after the catalog read, before any board writes.
             assert_eq!(
                 host.agent_path_calls.load(Ordering::SeqCst) - calls_before,
@@ -554,10 +558,13 @@ async fn routes_captured_originals_and_updates_descriptions(
     }
     let (first, last) = next.records().split_at(first_batch_size);
     let incomplete = matches!(case, RoutingCase::IncompleteRoutes);
-    let skip_middle = incomplete || matches!(case, RoutingCase::EmptyRoute);
+    let bad_destination = matches!(case, RoutingCase::MissingNewDescription);
+    let skip_middle = incomplete || bad_destination || matches!(case, RoutingCase::EmptyRoute);
     let mixed_updates = matches!(case, RoutingCase::UnroutedDescription);
     let revised_summary = "Only staging is approved. Publishing is blocked.";
-    let descriptions = if incomplete {
+    let descriptions = if bad_destination {
+        json!([{"channel":" bad ", "description":"Invalid name"}])
+    } else if incomplete {
         json!([{"channel":"discard","description":"Unexpected."}])
     } else if mixed_updates {
         json!([
@@ -586,6 +593,10 @@ async fn routes_captured_originals_and_updates_descriptions(
     if matches!(case, RoutingCase::EmptyRoute) {
         first_routes[1]["channels"] = json!([]);
     }
+    if bad_destination {
+        first_routes[0]["channels"] = json!(["release", "unknown"]);
+        first_routes[1]["channels"] = json!(["unknown", " bad "]);
+    }
     let first_reply = json!({"routes":first_routes, "descriptions":descriptions}).to_string();
     let last_reply = json!({"routes":[{"id":last[0].id.ordinal, "channels":["release"]}], "descriptions":[{"channel":"release","description":summary}]}).to_string();
     let mut previous_input = request.input();
@@ -594,17 +605,24 @@ async fn routes_captured_originals_and_updates_descriptions(
         (first, first_reply.as_str(), last.len()),
         (last, last_reply.as_str(), 0),
     ] {
-        let response = mount_sse_once(
-            &server,
+        let skipped = bad_reply && remaining > 0;
+        let body = if skipped && matches!(case, RoutingCase::OutputLimit) {
             sse(vec![
-                ev_assistant_message("routing-later", reply),
-                ev_completed("routing-later"),
-            ]),
-        )
-        .await;
+                ev_assistant_message("partial", reply),
+                json!({"type":"response.incomplete","response":{"id":"partial","incomplete_details":{"reason":"max_output_tokens"}}}),
+            ])
+        } else {
+            self::reply("routing-later", if skipped { "{" } else { reply })
+        };
+        let response = mount_sse_once(&server, body).await;
         let calls_before = host.agent_path_calls.load(Ordering::SeqCst);
         let routed = housekeeper.route_next(&next, &cancellation).await;
         assert_eq!(routed?, sources.len());
+        if skipped {
+            assert_eq!(response.single_request().input().len(), 2);
+            assert_eq!(housekeeper.cursor().pending(&next)?.len(), remaining);
+            continue;
+        }
         // Mixed updates revise the release description in the first batch and restore it in the last.
         assert_eq!(
             host.agent_path_calls.load(Ordering::SeqCst) - calls_before,
@@ -612,7 +630,7 @@ async fn routes_captured_originals_and_updates_descriptions(
                 - usize::from(skip_middle && remaining > 0)
         );
         assert_eq!(housekeeper.cursor().pending(&next)?.len(), remaining);
-        if incomplete && remaining > 0 {
+        if (incomplete || bad_destination) && remaining > 0 {
             for (channel, expected) in [
                 (
                     "release",
@@ -682,7 +700,15 @@ async fn routes_captured_originals_and_updates_descriptions(
         .find(|channel| channel.channel_name == "release");
     assert_eq!(
         release.map(|channel| (channel.description.as_deref(), channel.message_count)),
-        Some((Some(summary), 1 + later_count - usize::from(skip_middle)))
+        Some((
+            Some(summary),
+            1 + later_count
+                - if bad_reply {
+                    first_batch_size
+                } else {
+                    usize::from(skip_middle)
+                }
+        ))
     );
     assert!(
         host.notifications
