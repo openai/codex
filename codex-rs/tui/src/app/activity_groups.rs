@@ -3,6 +3,8 @@
 //! Only persisted member adjacency within one turn permits joins. Overlay callbacks retain the
 //! displayed source revision before canonical cells are replaced or absorbed into the live tail.
 
+use super::view_history::HistoryOutput;
+use super::view_history::HistoryPrint;
 use super::*;
 use crate::exec_cell::ExecCell;
 use crate::thread_transcript::join_computer_groups;
@@ -26,35 +28,52 @@ impl App {
     pub(crate) fn complete_background_command(
         &mut self,
         tui: &mut tui::Tui,
+        completed: Box<ExecCell>,
+    ) {
+        self.update_history(tui, |view, output| {
+            view.complete_background_command(output, completed)
+        });
+    }
+}
+
+impl ThreadView {
+    pub(super) fn complete_background_command(
+        &mut self,
+        output: &mut HistoryOutput<'_>,
         mut completed: Box<ExecCell>,
     ) {
         let Some((index, member, mut group)) =
             pending_command_group(&self.transcript_cells, &completed.group.calls[0].call_id)
         else {
             // The transcript may have been cleared while the command was running.
-            self.insert_history_cell(tui, completed);
+            self.insert_history_cell(output, completed);
             return;
         };
         // Consolidation replaces an unprinted launch. Otherwise append just this result.
-        let thread_view = self.thread_views.current_mut();
-        let owner = &thread_view.transcript_cells[index];
-        if !tui.is_owned_screen()
-            && !thread_view.native_history.contains(owner)
-            && !thread_view
-                .native_history
-                .defer_command_result(owner, &completed)
+        let owner = &self.transcript_cells[index];
+        if let Some(width) = output.native_width
+            && !self.native_history.contains(owner)
+            && !self.native_history.defer_command_result(owner, &completed)
         {
-            let width = self
-                .chat_widget
-                .history_wrap_width(tui.terminal.last_known_screen_size.width);
-            self.insert_history_cell_lines(tui, completed.as_ref(), width);
+            output.print = Some(HistoryPrint::Lines(
+                self.display_lines_for_history_insert(completed.as_ref(), width),
+            ));
         }
         group.group.calls[member] = completed.group.calls.remove(0);
-        self.replace_activity_group(index..index + 1, Arc::new(group));
-        tui.frame_requester().schedule_frame();
+        output.redraw = true;
+        self.replace_activity_group(
+            index..index + 1,
+            Arc::new(group),
+            output.overlay.as_deref_mut(),
+        );
     }
 
-    pub(super) fn join_older_activity_group(&mut self, boundary: usize, turns: &[Turn]) {
+    pub(super) fn join_older_activity_group(
+        &mut self,
+        boundary: usize,
+        turns: &[Turn],
+        mut overlay: Option<&mut Overlay>,
+    ) {
         let Some(start) = self.transcript_cells[..boundary]
             .iter()
             .rposition(|cell| !crate::thread_transcript::is_hidden_activity_detail(cell))
@@ -75,37 +94,32 @@ impl App {
             ) else {
                 return;
             };
-            self.replace_activity_group(start..newer_index, older);
+            self.replace_activity_group(start..newer_index, older, overlay.as_deref_mut());
             newer_index = start + 1;
         }
         if newer_index == self.transcript_cells.len() {
-            let thread_view = self.thread_views.current_mut();
-            let Some((previous_revision, hydrated_revision)) = thread_view
+            let Some((previous_revision, hydrated_revision)) = self
                 .chat_widget
-                .prepend_active_computer_history(
-                    thread_view.transcript_cells[start].as_ref(),
-                    turns,
-                )
+                .prepend_active_computer_history(self.transcript_cells[start].as_ref(), turns)
                 .or_else(|| {
-                    thread_view.chat_widget.prepend_active_exploration_history(
-                        thread_view.transcript_cells[start].as_ref(),
+                    self.chat_widget.prepend_active_exploration_history(
+                        self.transcript_cells[start].as_ref(),
                         turns,
                     )
                 })
             else {
                 return;
             };
-
-            thread_view.transcript_view.absorb_tail_into_live(
-                &thread_view.transcript_cells,
+            self.transcript_view.absorb_tail_into_live(
+                &self.transcript_cells,
                 previous_revision,
                 hydrated_revision,
             );
-            if let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut() {
+            if let Some(Overlay::Transcript(overlay)) = overlay {
                 overlay.absorb_tail_into_live(previous_revision, hydrated_revision);
             }
             self.transcript_cells.pop();
-            self.retain_native_history();
+            self.native_history.retain(&self.transcript_cells);
             return;
         }
         let Some(newer) = self.transcript_cells.get(newer_index) else {
@@ -116,25 +130,20 @@ impl App {
         else {
             return;
         };
-        self.replace_activity_group(start..newer_index + 1, group);
+        self.replace_activity_group(start..newer_index + 1, group, overlay);
     }
 
     fn replace_activity_group(
         &mut self,
         range: std::ops::Range<usize>,
         group: Arc<dyn HistoryCell>,
+        overlay: Option<&mut Overlay>,
     ) {
-        let thread_view = self.thread_views.current_mut();
-        thread_view
-            .native_history
-            .consolidate(&thread_view.transcript_cells[range.clone()], &group);
-
-        thread_view.transcript_view.replace_group(
-            &thread_view.transcript_cells,
-            range.clone(),
-            &group,
-        );
-        if let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut() {
+        self.native_history
+            .consolidate(&self.transcript_cells[range.clone()], &group);
+        self.transcript_view
+            .replace_group(&self.transcript_cells, range.clone(), &group);
+        if let Some(Overlay::Transcript(overlay)) = overlay {
             overlay.regroup_cells(range.clone(), Arc::clone(&group));
         }
         self.transcript_cells.splice(range, [group]);

@@ -4,6 +4,8 @@
 //! state, and resetting transcript-related app state after `/clear` or Ctrl-L. Owned-screen sessions
 //! keep committed cells as the render source and never enqueue terminal-scrollback rows here.
 
+use super::view_history::HistoryOutput;
+use super::view_history::HistoryPrint;
 use super::*;
 
 const DESKTOP_THREAD_OPENED_MESSAGE: &str = "Opened this session in the Desktop app.";
@@ -27,6 +29,16 @@ impl App {
         mut cell: Box<dyn HistoryCell>,
     ) {
         self.link_viewed_image(cell.as_mut());
+        self.update_history(tui, |view, output| view.insert_history_cell(output, cell));
+    }
+}
+
+impl ThreadView {
+    pub(super) fn insert_history_cell(
+        &mut self,
+        output: &mut HistoryOutput<'_>,
+        cell: Box<dyn HistoryCell>,
+    ) {
         // Global deprecations can be delivered again by hidden threads. Scope deduplication to
         // retained history so clearing or rebuilding a transcript can show the notice again.
         if let Some(notice) = cell
@@ -51,38 +63,47 @@ impl App {
             .as_any()
             .downcast_ref::<history_cell::StartupWarningsCell>()
         {
-            self.merge_startup_warnings(tui, warnings);
+            self.merge_startup_warnings(output, warnings);
             return;
         }
         let is_session_header = cell.as_any().is::<history_cell::SessionInfoCell>();
-        let cell: Arc<dyn HistoryCell> = cell.into();
-        if let Some(Overlay::Transcript(t)) = &mut self.overlay {
-            t.insert_cell(cell.clone());
-            tui.frame_requester().schedule_frame();
-        }
-        self.transcript_cells.push(cell.clone());
-        let deferred = tui.is_owned_screen() || self.native_history.insert(&cell);
-        self.render_inserted_history_cell(tui, &cell, deferred);
+        self.append_history_cell(output, cell.into());
         // A committed cell can unblock a settled /usage card that was waiting
         // behind a transient active cell or a provisional stream tail.
         self.chat_widget.request_pending_usage_output_insertion();
         if is_session_header {
-            self.merge_startup_warnings(tui, &history_cell::StartupWarningsCell::default());
+            self.merge_startup_warnings(output, &history_cell::StartupWarningsCell::default());
         }
     }
 
+    pub(super) fn append_history_cell(
+        &mut self,
+        output: &mut HistoryOutput<'_>,
+        cell: Arc<dyn HistoryCell>,
+    ) {
+        if let Some(Overlay::Transcript(overlay)) = &mut output.overlay {
+            overlay.insert_cell(cell.clone());
+            output.redraw = true;
+        }
+        self.transcript_cells.push(cell.clone());
+        if output.native_width.is_some() && !self.native_history.insert(&cell) {
+            output.print = Some(HistoryPrint::Cell(cell));
+        } else {
+            output.redraw = true;
+        }
+    }
+}
+
+impl App {
     pub(super) fn render_inserted_history_cell(
         &mut self,
         tui: &mut tui::Tui,
         cell: &Arc<dyn HistoryCell>,
-        deferred: bool,
     ) {
         let width = self
             .chat_widget
             .history_wrap_width(tui.terminal.last_known_screen_size.width);
-        if deferred {
-            tui.frame_requester().schedule_frame();
-        } else if self.initial_history_replay_buffer.is_some() {
+        if self.initial_history_replay_buffer.is_some() {
             self.insert_history_cell_lines_with_initial_replay_buffer(tui, cell.as_ref(), width);
         } else {
             self.insert_history_cell_lines(tui, cell.as_ref(), width);

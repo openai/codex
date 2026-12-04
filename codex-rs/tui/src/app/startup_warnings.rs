@@ -1,5 +1,6 @@
 //! Detect Linux NFS migration permission warnings and coalesce retained startup diagnostics.
 
+use super::view_history::HistoryOutput;
 use super::*;
 use crate::history_cell::StartupWarningsCell;
 
@@ -7,6 +8,18 @@ impl App {
     pub(super) fn merge_startup_warnings(
         &mut self,
         tui: &mut tui::Tui,
+        incoming: &StartupWarningsCell,
+    ) {
+        self.update_history(tui, |view, output| {
+            view.merge_startup_warnings(output, incoming)
+        });
+    }
+}
+
+impl ThreadView {
+    pub(super) fn merge_startup_warnings(
+        &mut self,
+        output: &mut HistoryOutput<'_>,
         incoming: &StartupWarningsCell,
     ) {
         let existing = self
@@ -52,14 +65,12 @@ impl App {
             header.map_or(/*default*/ 0, |index| index + 1),
             Arc::new(warnings),
         );
-        self.retain_native_history();
-        if let Some(Overlay::Transcript(overlay)) = &mut self.overlay {
-            overlay.replace_cells(self.thread_views.current().transcript_cells.clone());
+        self.native_history.retain(&self.transcript_cells);
+        if let Some(Overlay::Transcript(overlay)) = &mut output.overlay {
+            overlay.replace_cells(self.transcript_cells.clone());
         }
-        if self.backtrack.overlay_preview_active {
-            self.apply_backtrack_selection_internal(self.backtrack.nth_user_message);
-        }
-        tui.frame_requester().schedule_frame();
+        output.refresh_backtrack = self.backtrack.overlay_preview_active;
+        output.redraw = true;
     }
 }
 

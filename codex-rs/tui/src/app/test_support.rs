@@ -15,6 +15,36 @@ use codex_models_manager::test_support::get_model_offline_for_tests;
 pub(crate) use super::cloud_switch_wait::ClipboardHandoff;
 pub(crate) use super::cloud_switch_wait::wait_for_cloud_switch;
 
+impl App {
+    pub(super) fn handle_consolidate_agent_message(
+        &mut self,
+        tui: &mut tui::Tui,
+        source: history_cell::AgentMarkdownCell,
+        emitted_cells: usize,
+        scrollback_reflow: crate::app_event::ConsolidationScrollbackReflow,
+        deferred_history_cell: Option<Box<dyn HistoryCell>>,
+    ) -> Result<()> {
+        let reflow = self.update_history(tui, |view, output| {
+            view.consolidate_agent_message(
+                output,
+                source,
+                emitted_cells,
+                scrollback_reflow,
+                deferred_history_cell,
+            )
+        });
+        self.finish_stream_reflow(tui, reflow)
+    }
+
+    pub(super) fn join_older_activity_group(&mut self, boundary: usize, turns: &[Turn]) {
+        self.thread_views.current_mut().join_older_activity_group(
+            boundary,
+            turns,
+            self.overlay.as_mut(),
+        );
+    }
+}
+
 impl super::thread_views::ThreadView {
     pub(super) fn render_transcript(&mut self, area: Rect, buf: &mut ratatui::buffer::Buffer) {
         self.transcript_view

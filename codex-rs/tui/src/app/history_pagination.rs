@@ -192,7 +192,11 @@ impl App {
             images,
         );
         if !inserted.is_empty() {
-            self.join_older_activity_group(inserted.end, &turns);
+            self.thread_views.current_mut().join_older_activity_group(
+                inserted.end,
+                &turns,
+                self.overlay.as_mut(),
+            );
         }
         merge_older_turns(&mut store.lock().await.turns, turns);
         self.scrollback_has_older_history = app_server.has_older_history(thread_id);

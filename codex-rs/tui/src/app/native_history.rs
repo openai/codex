@@ -153,7 +153,7 @@ impl App {
             self.native_history.pending.pop_front();
         }
         for cell in ready {
-            self.render_inserted_history_cell(tui, &cell, /*deferred*/ false);
+            self.render_inserted_history_cell(tui, &cell);
         }
         if self
             .native_history

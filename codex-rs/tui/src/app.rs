@@ -323,6 +323,7 @@ mod user_turn_submission;
 mod user_verification;
 mod user_verification_errors;
 mod user_verification_requests;
+mod view_history;
 mod voice_owner;
 #[cfg(test)]
 #[path = "app/warnings_tests.rs"]
@@ -343,6 +344,7 @@ use self::side::SideThreadState;
 use self::side_companion::SideCompanion;
 use self::startup_prompts::*;
 use self::thread_events::*;
+use self::thread_views::ThreadView;
 use self::thread_views::ThreadViews;
 
 const EXTERNAL_EDITOR_HINT: &str = "Save and close external editor to continue.";

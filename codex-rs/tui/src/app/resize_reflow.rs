@@ -86,8 +86,10 @@ impl App {
         self.has_emitted_history_lines = false;
         self.deferred_history_lines.clear();
     }
+}
 
-    fn display_lines_for_history_insert(
+impl super::ThreadView {
+    pub(super) fn display_lines_for_history_insert(
         &mut self,
         cell: &dyn HistoryCell,
         width: u16,
@@ -102,7 +104,9 @@ impl App {
         }
         display
     }
+}
 
+impl App {
     pub(super) fn insert_history_cell_lines(
         &mut self,
         tui: &mut tui::Tui,
