@@ -518,52 +518,44 @@ async fn modern_discovery_accepts_metadata_namespaced_server_identity_over_sse()
 }
 
 #[tokio::test]
-async fn modern_discovery_retries_transient_service_unavailable() -> anyhow::Result<()> {
-    let server = MockServer::start().await;
-    let observed = Arc::new(Mutex::new(Vec::<Value>::new()));
-    let recorded = Arc::clone(&observed);
-
-    Mock::given(method("POST"))
-        .and(path("/mcp"))
-        .respond_with(move |request: &Request| {
-            let body: Value = request.body_json().expect("valid JSON-RPC request");
-            assert_eq!(body["method"], "server/discover");
-            let attempt = {
-                let mut requests = recorded.lock().expect("requests lock");
-                requests.push(body.clone());
-                requests.len()
-            };
-            if attempt == 1 {
-                ResponseTemplate::new(503).set_body_json(json!({
+async fn modern_discovery_retries_transient_http_failures() -> anyhow::Result<()> {
+    for status in [408, 429, 503] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/mcp"))
+            .respond_with(move |request: &Request| {
+                let body: Value = request.body_json().expect("valid JSON-RPC request");
+                ResponseTemplate::new(status).set_body_json(json!({
                     "jsonrpc": "2.0",
                     "id": body["id"],
-                    "error": {
-                        "code": -32000,
-                        "message": "service unavailable",
-                    },
+                    "error": {"code": -32000, "message": "temporarily unavailable"},
                 }))
-            } else {
-                modern_discover_response(&body)
-            }
-        })
-        .expect(2)
-        .mount(&server)
-        .await;
+            })
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/mcp"))
+            .respond_with(|request: &Request| {
+                modern_discover_response(&request.body_json().expect("valid JSON-RPC request"))
+            })
+            .mount(&server)
+            .await;
 
-    let client = create_client(&server, McpProtocolMode::V20260728).await?;
-    initialize_client(&client).await?;
-    {
-        let requests = observed.lock().expect("requests lock");
-        assert_eq!(
-            requests
-                .iter()
-                .map(|request| request["method"].as_str())
-                .collect::<Vec<_>>(),
-            vec![Some("server/discover"), Some("server/discover")],
-            "transient discovery failures must retry without falling back to legacy initialization"
-        );
+        let client = create_client(&server, McpProtocolMode::V20260728).await?;
+        initialize_client(&client).await?;
+        let methods: Vec<_> = server
+            .received_requests()
+            .await
+            .expect("recorded requests")
+            .iter()
+            .map(|request| {
+                request.body_json::<Value>().expect("JSON-RPC request")["method"].clone()
+            })
+            .collect();
+        assert_eq!(methods, ["server/discover", "server/discover"]);
+        client.shutdown().await;
     }
-    client.shutdown().await;
     Ok(())
 }
 
@@ -767,6 +759,7 @@ async fn modern_mode_leaves_correlated_discovery_errors_to_sdk_fallback() -> any
         (200, -32603, "text/event-stream", false, true),
         (400, -32000, "application/json", false, false),
         (422, -32000, "application/json", false, false),
+        (422, -32000, "text/plain", false, false),
         (404, -32601, "application/json", true, false),
         (422, -32601, "application/json", true, true),
     ] {
@@ -796,7 +789,7 @@ async fn modern_mode_leaves_correlated_discovery_errors_to_sdk_fallback() -> any
                         if content_type == "text/event-stream" {
                             response.set_body_raw(format!("data: {error}\n\n"), content_type)
                         } else {
-                            response.set_body_json(error)
+                            response.set_body_raw(error.to_string(), content_type)
                         }
                     }
                     "initialize" => {
@@ -1151,6 +1144,8 @@ async fn modern_discovery_rejects_uncorrelated_method_not_found_errors() -> anyh
         (200, json!("unrelated-request")),
         (400, Value::Null),
         (400, json!("unrelated-request")),
+        (422, Value::Null),
+        (422, json!("unrelated-request")),
     ] {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -1215,6 +1210,20 @@ async fn modern_mode_falls_back_for_legacy_http_prevalidation_errors() -> anyhow
         ),
         ResponseTemplate::new(400),
         ResponseTemplate::new(400).set_body_string("Bad Request"),
+        ResponseTemplate::new(400).set_body_json(json!({
+            "error": {"code": 400, "message": "Expected initialize"}
+        })),
+        ResponseTemplate::new(400).set_body_string("[ERROR] Expected initialize"),
+        // Stateful rmcp 0.8.5 rejects discovery with 415. Later releases use 422.
+        ResponseTemplate::new(415).set_body_string("Unsupported Media Type"),
+        ResponseTemplate::new(422)
+            .set_body_string("Unexpected message, expect initialize request")
+            .insert_header("mcp-session-id", "discard"),
+        ResponseTemplate::new(422).set_body_json(json!({"detail": "unknown method"})),
+        ResponseTemplate::new(422).set_body_json(json!({
+            "jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": "not initialized"}
+        })),
+        ResponseTemplate::new(406),
     ] {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -1364,8 +1373,50 @@ async fn modern_mode_negotiates_a_server_selected_legacy_protocol_version() -> a
 }
 
 #[tokio::test]
-async fn modern_discovery_preserves_challenges_and_malformed_modern_errors() -> anyhow::Result<()> {
+async fn modern_discovery_rejects_challenges_and_unexpected_rpc() -> anyhow::Result<()> {
     for (rejection, diagnostic) in [
+        (
+            ResponseTemplate::new(422)
+                .set_body_json(modern_discover_result(&json!({"id": "unrelated"}))),
+            "HTTP 422",
+        ),
+        (
+            ResponseTemplate::new(422)
+                .set_body_json(json!({"jsonrpc": "2.0", "id": 0, "error": {"code": -32000}})),
+            "HTTP 422",
+        ),
+        (
+            ResponseTemplate::new(422).set_body_string(r#"{"jsonrpc":"2.0","error":"#),
+            "HTTP 422",
+        ),
+        (
+            ResponseTemplate::new(400).set_body_string(r#" [ {"jsonrpc":"2.0","error":"#),
+            "HTTP 400",
+        ),
+        (
+            ResponseTemplate::new(400).set_body_json(json!({
+                "id": "unrelated", "error": {"code": 400, "message": "Expected initialize"}
+            })),
+            "HTTP 400",
+        ),
+        (
+            ResponseTemplate::new(400)
+                .insert_header("www-authenticate", "Bearer")
+                .set_body_json(json!({"error": {"code": 400, "message": "Expected initialize"}})),
+            "HTTP 400",
+        ),
+        (
+            ResponseTemplate::new(400)
+                .insert_header("www-authenticate", "Bearer")
+                .set_body_string("[ERROR] Expected initialize"),
+            "HTTP 400",
+        ),
+        (
+            ResponseTemplate::new(422).set_body_json(
+                json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}),
+            ),
+            "HTTP 422",
+        ),
         (
             ResponseTemplate::new(400)
                 .insert_header("www-authenticate", "Bearer")
@@ -1373,8 +1424,22 @@ async fn modern_discovery_preserves_challenges_and_malformed_modern_errors() -> 
             "HTTP 400: ambiguous rejection (WWW-Authenticate: Bearer)",
         ),
         (
+            ResponseTemplate::new(422).set_body_json(json!({"error": {"code": 400}})),
+            "HTTP 422",
+        ),
+        (
             ResponseTemplate::new(400).set_body_json(json!({"error": {"code": -32021}})),
             "-32021",
+        ),
+        (
+            ResponseTemplate::new(422).set_body_json(json!({"error": {"code": -32021}})),
+            "-32021",
+        ),
+        (
+            ResponseTemplate::new(422)
+                .insert_header("www-authenticate", "Bearer")
+                .set_body_string("authentication required"),
+            "HTTP 422",
         ),
     ] {
         let server = MockServer::start().await;
@@ -1399,6 +1464,7 @@ async fn rejection_after_modern_version_offer_stops_discovery() -> anyhow::Resul
         (200, Some(-32601)),
         (200, Some(-32000)),
         (404, None),
+        (422, None),
     ] {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -1455,6 +1521,9 @@ async fn modern_discovery_rejects_non_legacy_http_prevalidation_errors() -> anyh
         (400, -32020, None, "application/json"),
         (400, -32020, None, "text/plain"),
         (400, -32022, Some("unrelated-request"), "application/json"),
+        (400, -32000, Some("unrelated-request"), "application/json"),
+        (422, -32020, None, "text/plain"),
+        (422, -32000, Some("unrelated-request"), "text/plain"),
         (401, -32000, None, "application/json"),
         (403, -32000, None, "application/json"),
         (200, -32000, None, "application/json"),

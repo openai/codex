@@ -68,7 +68,10 @@ fn streamable_http_retry_classifies_transport_and_auth_errors() {
                 "http response stream `http-1` received seq 2, expected 1".to_string(),
             ),
         )),
-        StreamableHttpError::UnexpectedServerResponse("HTTP 502: upstream failure".into()),
+        StreamableHttpError::Client(StreamableHttpClientAdapterError::RetryableStatus {
+            status: 502,
+            body: "upstream failure".to_string(),
+        }),
         StreamableHttpError::UnexpectedServerResponse("HTTP 400: bad request".into()),
         StreamableHttpError::Client(StreamableHttpClientAdapterError::Auth(
             codex_api::AuthError::Transient("credential refresh unavailable".to_string()),

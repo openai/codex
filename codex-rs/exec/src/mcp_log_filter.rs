@@ -41,6 +41,7 @@ impl Visit for WorkerMessage {
                 .strip_prefix("worker quit with fatal: Transport channel closed, when ")
                 .is_some_and(|error| {
                     error.starts_with("Client(HandshakeHttpRequest(")
+                        || error.starts_with("Client(RetryableStatus {")
                         || error.starts_with("UnexpectedServerResponse(")
                 })
                 || (message.starts_with("worker quit with fatal: ")

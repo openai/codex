@@ -43,6 +43,7 @@ use rmcp::model::ConstString;
 use rmcp::model::DiscoverRequestMethod;
 use rmcp::model::ErrorCode;
 use rmcp::model::ErrorData;
+use rmcp::model::JsonRpcError;
 use rmcp::model::JsonRpcMessage;
 use rmcp::model::ProtocolVersion;
 use rmcp::model::RequestId;
@@ -137,6 +138,9 @@ pub(crate) enum StreamableHttpClientAdapterError {
     HandshakeHttpRequest(ExecServerError),
     #[error("MCP request hook rejected the message: {0}")]
     RequestHook(String),
+    // Keep the HTTP status prefix used by the credential-safe MCP startup warning.
+    #[error("unexpected server response: HTTP {status}: {body}")]
+    RetryableStatus { status: u16, body: String },
     #[error("invalid HTTP header: {0}")]
     Header(String),
     #[error("MCP response body exceeds {maximum_bytes} bytes")]
@@ -603,85 +607,91 @@ impl StreamableHttpClientAdapter {
             let sessionless_discovery =
                 is_discovery_request && !headers.contains_key(HEADER_SESSION_ID);
             let initial_discovery = sessionless_discovery && !is_reoffer;
-            let discovery_bad_request =
-                sessionless_discovery && response.status == StatusCode::BAD_REQUEST.as_u16();
-            let challenge = is_discovery_request
-                .then(|| response_header(&response.headers, WWW_AUTHENTICATE.as_str()))
-                .flatten();
-            let status = StatusCode::from_u16(response.status).ok();
-            // An HTTP auth failure or redirect must not turn into a discovery fallback
-            // just because its body is a matching JSON-RPC error.
-            let blocked_discovery = is_discovery_request
-                && status.is_some_and(|status| {
-                    status.is_redirection()
-                        || matches!(
-                            status,
-                            StatusCode::UNAUTHORIZED
-                                | StatusCode::FORBIDDEN
-                                | StatusCode::PROXY_AUTHENTICATION_REQUIRED
-                        )
-                });
-            let rpc_error = if !blocked_discovery
-                && !retryable_post_response_status(mcp_method.as_deref(), response.status)
-                && (is_json || discovery_bad_request)
-            {
-                parse_json_rpc_error(&body)
-            } else {
-                None
+            let status = response.status;
+            let discovery_bad_request = sessionless_discovery && status == 400;
+            let challenge = response_header(&response.headers, WWW_AUTHENTICATE.as_str());
+            let preview = || body_preview(String::from_utf8_lossy(&body).into_owned());
+            let http_error = || {
+                let auth = challenge
+                    .as_deref()
+                    .filter(|_| discovery_bad_request)
+                    .map(|value| format!(" (WWW-Authenticate: {})", body_preview(value)))
+                    .unwrap_or_default();
+                StreamableHttpError::UnexpectedServerResponse(
+                    format!("HTTP {status}: {}{auth}", preview()).into(),
+                )
             };
-            let correlated_error = matches!(
-                (&message, &rpc_error),
-                (JsonRpcMessage::Request(request), Some(JsonRpcMessage::Error(error)))
-                    if error.id.as_ref().is_some_and(|id| matches_response_id(&request.id, id))
-            );
-            let rpc_rejection = discovery_bad_request && requires_rpc_validation(&body);
-            // A legacy server may reject the version or missing session before RPC dispatch,
-            // so the HTTP response can lack a usable JSON-RPC envelope (or matching ID).
-            // https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#backward-compatibility
-            let try_initialize = match status {
-                Some(StatusCode::BAD_REQUEST) if initial_discovery => {
-                    challenge.is_none() && !rpc_rejection && !correlated_error
-                }
-                Some(StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED) => {
-                    initial_discovery && !is_json && challenge.is_none()
-                }
+            let retry = || {
+                StreamableHttpError::Client(StreamableHttpClientAdapterError::RetryableStatus {
+                    status,
+                    body: preview(),
+                })
+            };
+
+            // A sessionless discovery request can be rejected before JSON-RPC dispatch.
+            // Match rmcp's built-in client for 4xx, keeping auth and retries on their own paths.
+            let can_retry = is_handshake_request || mcp_method.as_deref() == Some("tools/list");
+            let discovery_rejection = match status {
+                408 | 429 | 500 | 502 | 503 | 504 if can_retry => return Err(retry()),
+                300..=399 | 401 | 403 | 407 if is_discovery_request => return Err(http_error()),
+                400..=499 => sessionless_discovery,
                 _ => false,
             };
-            if try_initialize && let JsonRpcMessage::Request(request) = &message {
-                // Signal rmcp's Auto lifecycle to start a new handshake without a session ID.
-                let legacy_error = ServerJsonRpcMessage::error(
-                    ErrorData::new(
-                        ErrorCode::METHOD_NOT_FOUND,
-                        format!("server/discover rejected with HTTP {}", response.status),
-                        None,
-                    ),
-                    Some(request.id.clone()),
-                );
-                return Ok(StreamableHttpPostResponse::Json(legacy_error, None));
+            if !discovery_rejection && !is_json {
+                return Err(http_error());
             }
-            if let Some(response_message) = rpc_error {
-                let reply = classify(response_message, initial_discovery && discovery_bad_request)?;
-                // A challenge rules out a speculative fallback, but a known legacy
-                // rejection still warrants initialize, which may itself return 401.
-                if challenge.is_none()
-                    || matches!(&reply, JsonRpcMessage::Error(error)
-                        if error.error.code == ErrorCode::METHOD_NOT_FOUND || is_modern_discovery_error(error.error.code))
+            let fallback_id = match &message {
+                JsonRpcMessage::Request(request)
+                    if initial_discovery && discovery_rejection && challenge.is_none() =>
                 {
-                    return Ok(StreamableHttpPostResponse::Json(reply, session_id));
+                    Some(&request.id)
                 }
+                _ => None,
+            };
+            let error = match (classify_http_rejection(status, &body), fallback_id) {
+                (HttpRejection::Http, Some(id)) => {
+                    return Ok(StreamableHttpPostResponse::Json(
+                        ServerJsonRpcMessage::error(
+                            ErrorData::invalid_request(
+                                format!("server/discover rejected with HTTP {status}"),
+                                None,
+                            ),
+                            Some(id.clone()),
+                        ),
+                        None,
+                    ));
+                }
+                // Middleware can reject the request before reading its ID. Python's
+                // HTTP 400 uses "server-error". Keep strict correlation for protocol errors.
+                (HttpRejection::RpcError(error), Some(id))
+                    if !is_modern_discovery_error(error.error.code)
+                        && error.error.code != ErrorCode::METHOD_NOT_FOUND
+                        && (error.id.is_none()
+                            || (discovery_bad_request
+                                && matches!(&error.id, Some(RequestId::String(value)) if value.as_ref() == "server-error"))) =>
+                {
+                    return Ok(StreamableHttpPostResponse::Json(
+                        ServerJsonRpcMessage::error(error.error, Some(id.clone())),
+                        None,
+                    ));
+                }
+                (HttpRejection::RpcError(error), _) => error,
+                (HttpRejection::UnexpectedRpc | HttpRejection::Http, _) => return Err(http_error()),
+            };
+            let reply = classify(
+                JsonRpcMessage::Error(error),
+                initial_discovery && discovery_bad_request,
+            )?;
+            // A challenge alone is ambiguous. An explicit legacy rejection or
+            // modern negotiation response still identifies the protocol.
+            if is_discovery_request
+                && challenge.is_some()
+                && !matches!(&reply, JsonRpcMessage::Error(error)
+                    if error.error.code == ErrorCode::METHOD_NOT_FOUND || is_modern_discovery_error(error.error.code))
+            {
+                return Err(http_error());
             }
-            let challenge = challenge
-                .filter(|_| discovery_bad_request)
-                .map(|value| format!(" (WWW-Authenticate: {})", body_preview(value)))
-                .unwrap_or_default();
-            return Err(StreamableHttpError::UnexpectedServerResponse(
-                format!(
-                    "HTTP {}: {}{challenge}",
-                    response.status,
-                    body_preview(String::from_utf8_lossy(&body).to_string())
-                )
-                .into(),
-            ));
+            return Ok(StreamableHttpPostResponse::Json(reply, session_id));
         }
         match content_type.as_deref() {
             Some(content_type) if content_type.starts_with(EVENT_STREAM_MIME_TYPE) => {
@@ -1106,49 +1116,53 @@ fn status_is_success(status: u16) -> bool {
     StatusCode::from_u16(status).is_ok_and(|status| status.is_success())
 }
 
-fn retryable_post_response_status(mcp_method: Option<&str>, status: u16) -> bool {
-    let Ok(status) = StatusCode::from_u16(status) else {
-        return false;
+enum HttpRejection {
+    RpcError(JsonRpcError),
+    UnexpectedRpc,
+    Http,
+}
+
+// A result, request, notification, or malformed RPC cannot authorize fallback.
+// Ordinary gateway JSON (e.g. {"detail": ...}) is still an HTTP rejection.
+fn classify_http_rejection(status: u16, body: &[u8]) -> HttpRejection {
+    match serde_json::from_slice::<ServerJsonRpcMessage>(body) {
+        Ok(JsonRpcMessage::Error(error)) => return HttpRejection::RpcError(error),
+        Ok(_) => return HttpRejection::UnexpectedRpc,
+        Err(_) => {}
+    }
+    let looks_like_rpc = |value: &serde_json::Value| {
+        value.get("jsonrpc").is_some()
+            || value.get("result").is_some()
+            || value.get("method").is_some()
+            // Gateways can repeat the HTTP status in error.code without an RPC envelope.
+            || value.pointer("/error/code").is_some_and(|code| {
+                code.is_number()
+                    && (value.get("id").is_some() || code.as_u64() != Some(u64::from(status)))
+            })
     };
-    is_retryable_http_status(status)
-        && matches!(
-            mcp_method,
-            Some(
-                DiscoverRequestMethod::VALUE
-                    | "initialize"
-                    | "notifications/initialized"
-                    | "tools/list"
-            )
-        )
-}
-
-fn is_retryable_http_status(status: StatusCode) -> bool {
-    matches!(
-        status,
-        StatusCode::REQUEST_TIMEOUT
-            | StatusCode::TOO_MANY_REQUESTS
-            | StatusCode::INTERNAL_SERVER_ERROR
-            | StatusCode::BAD_GATEWAY
-            | StatusCode::SERVICE_UNAVAILABLE
-            | StatusCode::GATEWAY_TIMEOUT
-    )
-}
-
-// Inspect the code even if the rest of the envelope is malformed. Leave version
-// negotiation and method-not-found ID correlation to the existing RPC path.
-fn requires_rpc_validation(body: &[u8]) -> bool {
-    #[derive(serde::Deserialize)]
-    struct Rejection {
-        error: Code,
+    match serde_json::from_slice::<serde_json::Value>(body) {
+        Ok(value)
+            if looks_like_rpc(&value)
+                || value
+                    .as_array()
+                    .is_some_and(|batch| batch.iter().any(looks_like_rpc)) =>
+        {
+            HttpRejection::UnexpectedRpc
+        }
+        Err(error) => {
+            let body = body.trim_ascii_start();
+            // Keep truncated batches and batches containing RPC objects distinct from
+            // bracketed plain text such as "[ERROR] Expected initialize".
+            if body.starts_with(b"{")
+                || (body.starts_with(b"[") && (error.is_eof() || body.contains(&b'{')))
+            {
+                HttpRejection::UnexpectedRpc
+            } else {
+                HttpRejection::Http
+            }
+        }
+        _ => HttpRejection::Http,
     }
-    #[derive(serde::Deserialize)]
-    struct Code {
-        code: ErrorCode,
-    }
-    serde_json::from_slice::<Rejection>(body).is_ok_and(|response| {
-        response.error.code == ErrorCode::METHOD_NOT_FOUND
-            || is_modern_discovery_error(response.error.code)
-    })
 }
 
 fn is_modern_discovery_error(code: ErrorCode) -> bool {
@@ -1158,13 +1172,6 @@ fn is_modern_discovery_error(code: ErrorCode) -> bool {
             | ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY
             | ErrorCode::UNSUPPORTED_PROTOCOL_VERSION
     )
-}
-
-fn parse_json_rpc_error(body: &[u8]) -> Option<ServerJsonRpcMessage> {
-    match serde_json::from_slice::<ServerJsonRpcMessage>(body) {
-        Ok(message @ JsonRpcMessage::Error(_)) => Some(message),
-        _ => None,
-    }
 }
 
 fn mcp_redirect_policy(
