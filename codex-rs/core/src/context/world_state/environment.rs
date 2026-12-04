@@ -9,6 +9,7 @@ use crate::context::environment_context::FileSystemContext;
 use crate::context::environment_context::FileSystemFormat;
 use crate::context::environment_context::NetworkContext;
 use crate::context::environment_context::push_xml_escaped_text;
+use crate::environment_selection::EnvironmentStatus;
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::environment_selection::TurnEnvironmentState;
 use crate::session::turn_context::TurnContext;
@@ -489,13 +490,11 @@ fn push_environment_values(rendered: &mut String, environment: &EnvironmentState
     rendered.push_str("<cwd>");
     push_xml_escaped_text(rendered, &environment.cwd.inferred_native_path_string());
     rendered.push_str("</cwd>\n");
-    if environment.status == EnvironmentStatus::Starting {
+    if environment.status != EnvironmentStatus::Available {
         rendered.push_str(indent);
-        rendered.push_str("<status>starting</status>\n");
-    }
-    if environment.status == EnvironmentStatus::Failed {
-        rendered.push_str(indent);
-        rendered.push_str("<status>failed</status>\n");
+        rendered.push_str("<status>");
+        rendered.push_str(environment.status.as_str());
+        rendered.push_str("</status>\n");
     }
     if let Some(error) = &environment.error {
         rendered.push_str(indent);
@@ -613,14 +612,6 @@ impl EnvironmentSnapshot {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum EnvironmentStatus {
-    Starting,
-    Available,
-    Failed,
-}
-
 async fn powershell_version(shell_path: &Path) -> Option<String> {
     if let Some(version) = {
         let versions = POWERSHELL_VERSIONS.lock().await;
@@ -674,7 +665,7 @@ fn environment_states<'a>(
             let permissions = environment.permission_profile();
             EnvironmentState {
                 cwd: environment.cwd().clone(),
-                status: EnvironmentStatus::Available,
+                status: EnvironmentStatus::attached(environment.environment()),
                 error: None,
                 shell: environment
                     .shell

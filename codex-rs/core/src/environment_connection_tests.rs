@@ -1,4 +1,4 @@
-//! Exercise lifecycle forwarding against real recovering exec-server transports.
+//! Exercise lifecycle events and model-visible status during exec-server recovery.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,6 +9,7 @@ use codex_exec_server::EnvironmentConnectionState;
 use codex_protocol::protocol::EnvironmentConnectionEvent;
 use codex_protocol::protocol::Event;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol_test_support::ContentItemTestExt;
 use futures::SinkExt;
 use futures::StreamExt;
 use pretty_assertions::assert_eq;
@@ -25,7 +26,49 @@ use tokio_util::task::AbortOnDropHandle;
 
 use super::ConnectionEventStreams;
 use super::EnvironmentAttachment;
+use super::TurnEnvironment;
+use super::TurnEnvironmentState;
 use super::tests::read_websocket_json;
+use crate::context::world_state::EnvironmentsState;
+use crate::context::world_state::PreviousSectionState;
+use crate::context::world_state::test_support::FragmentSectionTestExt;
+use crate::session::step_context::StepContext;
+use crate::session::tests::make_session_and_context;
+use crate::tools::context::ToolCallSource;
+use crate::tools::context::ToolInvocation;
+use crate::tools::context::ToolPayload;
+use crate::tools::handlers::WaitForEnvironmentHandler;
+use crate::tools::registry::ToolExecutor;
+
+async fn wait_invocation(attachment: Arc<EnvironmentAttachment>) -> ToolInvocation {
+    let (session, mut turn) = make_session_and_context().await;
+    let local = turn.initial_environments.local().unwrap();
+    let mut selection = local.selection.clone();
+    selection.environment_id = "remote".into();
+    let remote = TurnEnvironment::from_attachment(
+        selection,
+        local.config_origin,
+        attachment,
+        /*shell*/ None,
+    );
+    turn.initial_environments.environments = vec![TurnEnvironmentState::Ready(remote)];
+    let turn = Arc::new(turn);
+    ToolInvocation {
+        session: session.into(),
+        step_context: StepContext::for_test(Arc::clone(&turn)),
+        turn,
+        cancellation_token: CancellationToken::new(),
+        tracker: Default::default(),
+        call_id: "wait".into(),
+        tool_name: WaitForEnvironmentHandler::default().tool_name(),
+        source: ToolCallSource::Direct,
+        payload: ToolPayload::Function {
+            arguments: json!({"environment_id": "remote"}).to_string(),
+        },
+        native_call: None,
+        environments: Default::default(),
+    }
+}
 
 // Keep paused time from advancing during socket I/O; only the test advances it.
 fn freeze_clock() -> std::sync::mpsc::Sender<()> {
@@ -76,7 +119,6 @@ enum Recovery {
 #[test_case::test_case(0, Recovery::Rejected; "nonretryable_failure")]
 #[tokio::test]
 async fn lifecycle_waits_for_recovery(retries: usize, recovery: Recovery) {
-    let clock = freeze_clock();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let environment = Arc::new(
         Environment::create_for_tests(Some(format!("ws://{}", listener.local_addr().unwrap())))
@@ -84,6 +126,43 @@ async fn lifecycle_waits_for_recovery(retries: usize, recovery: Recovery) {
     );
     let (attachment, _detach_on_drop, events) =
         EnvironmentAttachment::new("remote", Arc::clone(&environment));
+    let wait = wait_invocation(Arc::clone(&attachment)).await;
+    let clock = freeze_clock();
+    // Keep the same admitted step across the outage, just as a model sampling request does.
+    let mut previous = None;
+    let mut assert_model_status = async |status: &str| {
+        let state = EnvironmentsState::from_turn_context_with_environments(
+            &wait.turn,
+            &wait.step_context.environments,
+            /*current_date*/ None,
+            /*mapping*/ None,
+        )
+        .await
+        .unwrap();
+        let (snapshot, update) = state.render_fragment_diff(
+            previous
+                .as_ref()
+                .map_or(PreviousSectionState::Absent, PreviousSectionState::Known),
+        );
+        previous = snapshot;
+        let xml = update
+            .expect("connection change should update model context")
+            .render()
+            .expect_text();
+        if status == "ready" {
+            assert!(!xml.contains("<status>"), "{xml}");
+        } else {
+            assert!(xml.contains(&format!("<status>{status}</status>")), "{xml}");
+        }
+        let result = WaitForEnvironmentHandler::default()
+            .handle(wait.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&result.log_output()).unwrap(),
+            json!({"environment_id": "remote", "status": status})
+        );
+    };
     let received = events.expect("remote connection events");
     let mut raw = environment.subscribe_connection_state().unwrap();
     let (disconnect, disconnected) = oneshot::channel();
@@ -132,6 +211,7 @@ async fn lifecycle_waits_for_recovery(retries: usize, recovery: Recovery) {
         EventMsg::EnvironmentConnected(_)
     ));
     raw.borrow_and_update();
+    assert_model_status("ready").await;
     let disconnected_at = tokio::time::Instant::now();
     disconnect.send(()).unwrap();
     for _ in 0..retries {
@@ -156,6 +236,7 @@ async fn lifecycle_waits_for_recovery(retries: usize, recovery: Recovery) {
         EnvironmentConnectionState::Recovering
     );
     assert!(received.try_recv().is_err());
+    assert_model_status("reconnecting").await;
     resume.send(()).unwrap();
     if recovery == Recovery::TimesOut {
         response_rx.await.unwrap();
@@ -168,9 +249,11 @@ async fn lifecycle_waits_for_recovery(retries: usize, recovery: Recovery) {
     match recovery {
         Recovery::Succeeds => {
             assert!(matches!(event, EventMsg::EnvironmentConnected(_)));
+            assert_model_status("ready").await;
         }
         Recovery::Rejected | Recovery::TimesOut => {
             assert!(matches!(event, EventMsg::EnvironmentDisconnected(_)));
+            assert_model_status("offline").await;
             assert_eq!(
                 *raw.borrow_and_update(),
                 EnvironmentConnectionState::Disconnected
@@ -178,6 +261,7 @@ async fn lifecycle_waits_for_recovery(retries: usize, recovery: Recovery) {
         }
     }
     assert!(received.try_recv().is_err());
+    drop(wait);
     drop(attachment);
     assert!(
         received.recv().await.is_err(),

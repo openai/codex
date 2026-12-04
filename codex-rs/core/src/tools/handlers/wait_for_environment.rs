@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 
+use crate::environment_selection::EnvironmentStatus;
 use crate::environment_selection::TurnEnvironmentState;
 use crate::function_tool::FunctionCallError;
 use crate::tools::context::ToolInvocation;
@@ -122,45 +123,32 @@ impl ToolExecutor<ToolInvocation> for WaitForEnvironmentHandler {
             };
             let args: WaitForEnvironmentArgs = parse_arguments(&arguments)?;
             let environment_id = args.environment_id;
-            let already_ready = step_context
+            let selected = step_context
                 .environments
-                .turn_environments()
-                .any(|environment| environment.selection.environment_id == environment_id);
-            if !already_ready {
-                if let Some(error) =
-                    step_context
-                        .environments
-                        .environments
-                        .iter()
-                        .find_map(|state| match state {
-                            TurnEnvironmentState::Failed {
-                                selection, error, ..
-                            } if selection.environment_id == environment_id => Some(error),
-                            _ => None,
-                        })
-                {
+                .environments
+                .iter()
+                .find(|state| state.selection().environment_id == environment_id);
+            let environment = match selected {
+                Some(TurnEnvironmentState::Ready(environment)) => {
+                    environment.environment().as_ref()
+                }
+                Some(TurnEnvironmentState::Starting(environment)) => environment
+                    .wait_until_ready()
+                    .await
+                    .map_err(|error| environment_failure(&environment_id, &error.to_string()))?,
+                Some(TurnEnvironmentState::Failed { error, .. }) => {
                     return Err(environment_failure(&environment_id, error));
                 }
-                let Some(environment) = step_context
-                    .environments
-                    .starting()
-                    .find(|environment| environment.selection.environment_id == environment_id)
-                    .cloned()
-                else {
+                None => {
                     return Err(FunctionCallError::RespondToModel(format!(
                         "environment `{environment_id}` is neither ready nor starting"
                     )));
-                };
-
-                environment
-                    .wait_until_ready()
-                    .await
-                    .map_err(|error| environment_failure(&environment_id, &error.to_string()))?;
-            }
+                }
+            };
 
             Ok(boxed_tool_output(JsonToolOutput::new(json!({
                 "environment_id": environment_id,
-                "status": "ready",
+                "status": EnvironmentStatus::attached(environment).as_str(),
             }))))
         })
     }
