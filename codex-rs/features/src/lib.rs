@@ -337,7 +337,7 @@ pub enum Feature {
     DeferredToolWorldState,
     /// List only namespace names in the deferred tools hint.
     OmitToolNamespaceDescriptions,
-    /// Removed compatibility flag. World state always tracks retained command sessions.
+    /// Publish retained command sessions in world state.
     CommandSessionsWorldState,
     /// Track top-level tool definitions in world state and emit incremental context updates.
     IncrementalTools,
@@ -2001,8 +2001,8 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::CommandSessionsWorldState,
         key: "command_sessions_world_state",
-        stage: Stage::Removed,
-        default_enabled: false,
+        stage: Stage::Stable,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::IncrementalTools,
