@@ -192,6 +192,52 @@ fn overview_session_stub(
 }
 
 #[tokio::test]
+async fn pin_only_refresh_restores_the_released_startup_task() {
+    let mut app = make_test_app().await;
+    let owner = BackendId::new();
+    let (session, _commands, _events) = overview_session_stub(owner, ThreadParamsMode::Embedded);
+    let id = ThreadId::new();
+    app.threads.overview.unused_startup_thread = Some((owner, id));
+    app.remove_agents_overview_thread(id);
+    let view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
+    app.chat_widget.show_bottom_pane_view(Box::new(view));
+
+    let thread = overview_thread(
+        id,
+        /*parent_thread_id*/ None,
+        "Pinned launch task",
+        ThreadStatus::Idle,
+    );
+    let request = Uuid::new_v4();
+    app.agents_overview.active_refresh = Some((request, owner));
+    app.apply_agents_overview_thread_refresh(
+        &session,
+        request,
+        Ok(AgentsOverviewThreadRefresh {
+            cleared_unread: Vec::new(),
+            last_messages: HashMap::new(),
+            threads: HashMap::from([(id, Some((thread, false, None)))]),
+            recent_seed_complete: true,
+            discovery: None,
+            pinned_thread_ids: Some(Some(vec![id])),
+        }),
+    );
+    let titles = app
+        .agents_overview
+        .visible_thread_ids
+        .iter()
+        .map(|id| {
+            app.threads.overview.threads[id]
+                .as_ref()
+                .unwrap()
+                .preview
+                .as_str()
+        })
+        .collect::<Vec<_>>();
+    insta::assert_snapshot!(format!("{titles:?}"), @r#"["Pinned launch task"]"#);
+}
+
+#[tokio::test]
 async fn refreshing_one_backends_pins_preserves_cross_backend_rank() {
     let mut app = make_test_app().await;
     let local = BackendId::new();
@@ -1356,6 +1402,79 @@ async fn finish_overview_refresh(
     })
     .await
     .expect("overview refresh completed");
+}
+
+#[tokio::test]
+async fn delayed_activity_restores_a_hidden_startup_task_on_either_backend() -> Result<()> {
+    let (mut app, mut events, _) = make_test_app_with_channels().await;
+    let server = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    let owner = server.backend_id();
+    app.open_agents_overview(&server);
+    finish_overview_refresh(&mut app, &server, &mut events).await;
+
+    let startup = ThreadId::from_string(
+        &app_test_support::create_fake_rollout(
+            app.config.codex_home.as_path(),
+            "2025-01-05T12-00-00",
+            "2025-01-05T12:00:00Z",
+            "Started in another client",
+            Some(&app.config.model_provider_id),
+            /*git_info*/ None,
+        )
+        .expect("materialize startup task"),
+    )?;
+    assert!(app.backend_registry.observe(owner, startup));
+    let turn =
+        ServerNotification::TurnStarted(codex_app_server_protocol::TurnStartedNotification {
+            thread_id: startup.to_string(),
+            turn: crate::app::tests::test_turn(
+                "turn",
+                codex_app_server_protocol::TurnStatus::InProgress,
+                Vec::new(),
+            ),
+        });
+    let rename = ServerNotification::ThreadNameUpdated(ThreadNameUpdatedNotification {
+        thread_id: startup.to_string(),
+        thread_name: Some("Started in another client".into()),
+    });
+    let unarchive = ServerNotification::ThreadUnarchived(
+        codex_app_server_protocol::ThreadUnarchivedNotification {
+            thread_id: startup.to_string(),
+        },
+    );
+    for (displayed, notification) in [
+        (owner, turn),
+        (BackendId::new(), rename),
+        (owner, unarchive),
+    ] {
+        app.app_server_backend_id = Some(displayed);
+        app.threads.overview.unused_startup_thread = Some((owner, startup));
+        app.remove_agents_overview_thread(startup);
+        app.repaint_agents_overview();
+        assert!(app.agents_overview.visible_thread_ids.is_empty());
+        app.handle_polled_backend_event(
+            &server,
+            displayed,
+            &mut HashMap::new(),
+            crate::app_server_session::AppServerSessionEvent {
+                backend_id: owner,
+                event: AppServerEvent::ServerNotification(Box::new(notification)),
+            },
+        )
+        .await;
+        assert_eq!(
+            app.agents_overview.active_refresh.map(|(_, id)| id),
+            Some(owner)
+        );
+        finish_overview_refresh(&mut app, &server, &mut events).await;
+        assert_eq!(app.agents_overview.visible_thread_ids, [startup]);
+        let row = app.threads.overview.threads[&startup].as_ref().unwrap();
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(row.preview, @"Started in another client");
+        }
+    }
+    server.shutdown().await?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -2533,12 +2652,18 @@ async fn root_switch_loads_local_preferences_from_disk() -> Result<()> {
     let mut app = Box::pin(make_test_app()).await;
     trust_fixture_folders(&mut app);
     app.local_settings.tui.animations = false;
+    std::fs::write(
+        &app.local_settings.user_config_path,
+        "thread_unload_delay_secs = 0\n",
+    )?;
     let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(
         app.chat_widget.config_ref(),
     ))
     .await?;
     let previous = Box::pin(app_server.start_thread(&app.config)).await?;
-    app.enqueue_primary_thread_session(previous.session, previous.turns)
+    let startup = previous.session.thread_id;
+    app.pending_startup_thread_start = true;
+    app.handle_startup_thread_started(&mut app_server, Ok(previous))
         .await?;
     let target_thread_id = ThreadId::from_string(
         &app_test_support::create_fake_rollout(
@@ -2563,6 +2688,10 @@ async fn root_switch_loads_local_preferences_from_disk() -> Result<()> {
     let expected = crate::test_support::client_settings(&config).for_tui(&tui);
     app.config.features.enable(Feature::TuiWorkspace)?;
     app.local_settings.transcript_mode = tui.transcript_mode();
+    for id in [startup, target_thread_id] {
+        let row = app_server.thread_read(id, /*include_turns*/ false).await?;
+        app.threads.overview.threads.insert(id, Some(row));
+    }
     app.open_agents_overview(&app_server);
 
     Box::pin(app.handle_event(
@@ -2578,7 +2707,30 @@ async fn root_switch_loads_local_preferences_from_disk() -> Result<()> {
     assert_eq!(app.current_displayed_thread_id(), Some(target_thread_id));
     assert_eq!(app.local_settings, expected);
     assert_eq!(app.chat_widget.local_settings, expected);
-    app_server.shutdown().await?;
+    let mut backends =
+        crate::app::backend_sessions::BackendSessions::from_initial(app_server, Vec::new());
+    app.release_abandoned_startup(&mut backends).await;
+    let rows = &app.threads.overview.threads;
+    let titles = app
+        .agents_overview
+        .visible_thread_ids
+        .iter()
+        .map(|id| rows[id].as_ref().unwrap().preview.as_str())
+        .collect::<Vec<_>>();
+    insta::assert_snapshot!(format!("{titles:?}"), @r#"["Target task"]"#);
+    let server = backends.session_at_mut(backends.displayed);
+    tokio::time::timeout(Duration::from_secs(/*secs*/ 5), async {
+        while let Some(event) = server.next_event().await {
+            if matches!(event.event, AppServerEvent::ServerNotification(n)
+                if matches!(*n, ServerNotification::ThreadClosed(ref closed) if closed.thread_id == startup.to_string())) {
+                return;
+            }
+        }
+        panic!("event stream ended before startup thread closed");
+    }).await?;
+    let read = server.thread_read(startup, /*include_turns*/ false).await;
+    assert!(read.is_err());
+    backends.shutdown().await?;
     Ok(())
 }
 

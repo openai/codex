@@ -104,12 +104,39 @@ impl App {
         }
     }
 
-    pub(super) fn track_agents_overview_notification(&mut self, notification: &ServerNotification) {
+    /// Returns whether a hidden startup task needs a metadata read to reappear.
+    pub(super) fn track_agents_overview_notification(
+        &mut self,
+        notification: &ServerNotification,
+    ) -> bool {
         let ServerNotificationThreadTarget::Thread(thread_id) =
             server_notification_thread_target(notification)
         else {
-            return;
+            return false;
         };
+        let mut startup_restored = false;
+        let overview = &mut self.threads.overview;
+        if overview.is_unused_startup(thread_id) {
+            // Another client can start work while the server awaits idle unload.
+            if matches!(
+                notification,
+                ServerNotification::TurnStarted(_)
+                    | ServerNotification::ThreadGoalUpdated(_)
+                    | ServerNotification::ThreadNameUpdated(_)
+                    | ServerNotification::ThreadUnarchived(_)
+            ) || matches!(notification, ServerNotification::ThreadStatusChanged(n) if matches!(n.status, ThreadStatus::Active { .. }))
+            {
+                if overview.clear_unused_startup(thread_id) {
+                    overview.threads.entry(thread_id).or_default();
+                    overview.refresh_thread_ids.insert(thread_id);
+                    startup_restored = true;
+                }
+            } else if matches!(notification, ServerNotification::ThreadStarted(_))
+                && overview.removed_threads.contains(&thread_id)
+            {
+                return false;
+            }
+        }
         if matches!(
             notification,
             ServerNotification::TurnStarted(_)
@@ -162,7 +189,7 @@ impl App {
             }
             ServerNotification::ThreadStarted(started) => {
                 if started.thread.ephemeral {
-                    return;
+                    return false;
                 }
                 if let Some(search) = &mut self
                     .agents_overview
@@ -184,6 +211,7 @@ impl App {
                     .insert(thread_id, Some(thread));
             }
             ServerNotification::ThreadArchived(_) | ServerNotification::ThreadDeleted(_) => {
+                self.threads.overview.clear_unused_startup(thread_id);
                 self.threads
                     .overview
                     .requested_permission_profiles
@@ -281,7 +309,7 @@ impl App {
                         .clone_from(&settings.thread_settings.model_provider);
                 }
             }
-            _ => return,
+            _ => return startup_restored,
         }
         if !matches!(
             notification,
@@ -306,6 +334,7 @@ impl App {
             });
             pending.push(notification.clone());
         }
+        startup_restored
     }
 
     pub(super) fn refresh_agents_overview_threads(&mut self, app_server: &AppServerSession) {
@@ -501,6 +530,11 @@ impl App {
             state.loading = discover && !refresh_recent;
             state.initial_discovery_started_at = (!initialized).then(std::time::Instant::now);
         }
+        let startup = self
+            .threads
+            .overview
+            .unused_startup_thread
+            .map(|(_, id)| id);
         let refresh_task = tokio::spawn(async move {
             let result = async {
                 let mut threads = HashMap::new();
@@ -560,6 +594,7 @@ impl App {
                             threads.insert(thread_id, Some((thread, is_unread, None)));
                         }
                     }
+                    discovery.listed_startup = startup.filter(|id| threads.contains_key(id));
                 }
 
                 // Recheck dots on older rows without fetching their transcript previews.

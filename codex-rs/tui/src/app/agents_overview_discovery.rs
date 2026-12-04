@@ -167,6 +167,7 @@ pub(crate) struct AgentsOverviewDiscovery {
     // Oldest row delivered by Cloud history discovery.
     cloud_frontier: Option<(i64, String)>,
     cloud_refresh: Option<SourcePage>,
+    pub(super) listed_startup: Option<ThreadId>,
     pub(super) fresh_cloud_page_ids: Vec<ThreadId>,
 }
 
@@ -620,11 +621,14 @@ impl App {
                 continue;
             };
             let archived = self.threads.overview.archived_threads.contains(&id);
-            if self.threads.overview.removed_threads.contains(&id) && !archived
-                || cursor.archived != archived && search.archive_changes.contains(&id)
+            if cursor.archived != archived && search.archive_changes.contains(&id)
                 || self.threads.overview.hidden_threads.contains(&id)
                 || !self.backend_registry.observe(backend_id, id)
             {
+                continue;
+            }
+            self.threads.overview.retain_listed_startup(backend_id, id);
+            if self.threads.overview.removed_threads.contains(&id) && !archived {
                 continue;
             }
             search.retained.remove(&id);

@@ -1963,8 +1963,14 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
         .overview
         .threads
         .insert(shelf_id, Some(cached_shelf));
+    if mixed_sources {
+        // This client released the launch task before the other client saved and archived it.
+        app.threads.overview.unused_startup_thread = Some((owner, shelf_id));
+        app.remove_agents_overview_thread(shelf_id);
+    }
     view.handle_paste("Shelf".into());
     finish_history_search(&mut app, &mut tui, &mut session, &mut rx).await?;
+    assert!(app.threads.overview.archived_threads.contains(&shelf_id));
     assert!(!app.threads.overview.threads.contains_key(&shelf_id));
     assert_eq!(
         app.threads.overview.archived_pins.contains(&shelf_id),
@@ -2084,7 +2090,17 @@ async fn query_changes_keep_known_archives_out_of_delayed_dashboard_pages() -> R
         ..Default::default()
     });
     app.backend_registry.observe(owner, id);
-    app.threads.overview.archived_threads.insert(id);
+    app.threads.overview.unused_startup_thread = Some((owner, id));
+    app.remove_agents_overview_thread(id);
+    app.track_agents_overview_notification(&ServerNotification::ThreadArchived(
+        ThreadArchivedNotification {
+            thread_id: id.to_string(),
+        },
+    ));
+    assert!(app.threads.overview.archived_threads.contains(&id));
+
+    // A match first discovered in archived search has only the archive marker.
+    app.threads.overview.removed_threads.remove(&id);
     app.threads
         .overview
         .search_matches

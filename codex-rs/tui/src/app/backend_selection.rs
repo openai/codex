@@ -10,6 +10,7 @@ use super::session_lifecycle::PreparedFreshSession;
 use super::session_lifecycle::ThreadAttachPresentation;
 use super::*;
 use crate::startup_draft::StartupDraftPump;
+use codex_app_server_protocol::ThreadStatus;
 use futures::TryFutureExt;
 
 pub(super) enum NewBackendSession {
@@ -26,6 +27,52 @@ pub(super) enum NewBackendSession {
 pub(crate) use super::backend_preferences::BackendPreferenceContext;
 
 impl App {
+    pub(super) async fn release_abandoned_startup(&mut self, backends: &mut BackendSessions) {
+        let Some((owner, thread_id)) = self.threads.overview.unused_startup_thread else {
+            return;
+        };
+        if self.primary_thread_id.is_none_or(|id| id == thread_id)
+            || self.agents_overview.pending_pin_change.is_some()
+            || self.threads.overview.removed_threads.contains(&thread_id)
+        {
+            return;
+        }
+        let Some(slot) = backends.slot(owner) else {
+            return;
+        };
+        let overview = &self.agents_overview;
+        let parked = backends.parked_inputs_mut(slot);
+        if self.side_thread_for_parent(thread_id).is_some()
+            || overview
+                .input_states
+                .get(&thread_id)
+                .or_else(|| parked.get(&thread_id))
+                .is_some_and(ThreadInputState::has_unsent_input)
+            || matches!(self.threads.overview.dispatched_requests.get(&thread_id), Some(requests) if !requests.is_empty())
+            || matches!(overview.pins_by_backend.get(&owner), Some(Some(pins)) if pins.contains(&thread_id))
+            || matches!(self.threads.overview.threads.get(&thread_id), Some(Some(row)) if row.name.is_some() || !row.preview.is_empty() || matches!(row.status, ThreadStatus::Active { .. }))
+        {
+            self.threads.overview.unused_startup_thread = None;
+            return;
+        }
+        parked.remove(&thread_id);
+        self.remove_agents_overview_thread(thread_id);
+        self.agents_overview.input_states.remove(&thread_id);
+        let overview = &mut self.threads.overview;
+        if overview.blank_sessions.remove(&thread_id).is_some() {
+            let server = backends.session_at_mut(slot);
+            self.cancel_cloud_inventory_refresh(server).await;
+            let unsubscribe = server.thread_unsubscribe(thread_id);
+            tokio::spawn(async move {
+                if let Err(error) = unsubscribe.await {
+                    tracing::warn!(%error, "failed to unsubscribe empty startup thread {thread_id}");
+                }
+            });
+            self.discard_thread_local_state(thread_id).await;
+        }
+        self.repaint_agents_overview();
+    }
+
     pub(super) fn remember_attached_host_project(&mut self, app_server: &AppServerSession) {
         if !app_server.uses_remote_workspace()
             && !crate::uses_remote_workspace_or_environment(

@@ -68,10 +68,36 @@ pub(super) struct OverviewThreads {
     pub(super) requested_permission_profiles: HashMap<ThreadId, PermissionProfileSelection>,
     /// Keep new tasks subscribed and reusable until a first turn makes them resumable.
     pub(super) blank_sessions: HashMap<ThreadId, crate::app_server_session::AppServerStartedThread>,
+    /// The launch session to release on a successful switch if it is still a blank.
+    pub(super) unused_startup_thread: Option<(BackendId, ThreadId)>,
     /// A host switch carries this choice with the draft, but only its original backend can use it.
     pub(super) draft_cloud_environments:
         HashMap<ThreadId, (BackendId, codex_app_server_client::SavedEnvironment)>,
     pub(super) dispatched_requests: HashMap<ThreadId, Vec<BufferedServerRequest>>,
+}
+
+impl OverviewThreads {
+    pub(super) fn is_unused_startup(&self, id: ThreadId) -> bool {
+        self.unused_startup_thread
+            .is_some_and(|(_, startup)| startup == id)
+    }
+
+    /// Stops launch cleanup for this task and reports whether cleanup had already hidden it.
+    pub(super) fn clear_unused_startup(&mut self, id: ThreadId) -> bool {
+        if !self.is_unused_startup(id) {
+            return false;
+        }
+        self.unused_startup_thread = None;
+        self.removed_threads.remove(&id)
+    }
+
+    pub(super) fn retain_listed_startup(&mut self, backend: BackendId, id: ThreadId) {
+        if self.unused_startup_thread == Some((backend, id))
+            && !self.pending_archives.contains_key(&id)
+        {
+            self.clear_unused_startup(id);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -282,6 +308,11 @@ impl App {
                                 self.backend_registry.observe(refresh_backend_id, *id)
                                     && seen.insert(*id)
                             })
+                            .inspect(|&id| {
+                                self.threads
+                                    .overview
+                                    .retain_listed_startup(refresh_backend_id, id)
+                            })
                             .collect()
                     });
                     self.agents_overview
@@ -292,6 +323,11 @@ impl App {
                     self.agents_overview.initialized.insert(refresh_backend_id);
                 }
                 if let Some(mut discovery) = refresh.discovery {
+                    if let Some(id) = discovery.listed_startup.take() {
+                        self.threads
+                            .overview
+                            .retain_listed_startup(refresh_backend_id, id);
+                    }
                     // Fresh Cloud list rows can recover from a missed unarchive.
                     for id in discovery.fresh_cloud_page_ids.drain(..) {
                         if refill_succeeded
@@ -469,10 +505,11 @@ impl App {
         overview.initialized.remove(&backend_id);
         overview.discovery.remove(&backend_id);
         overview.cloud_inventory_dirty.remove(&backend_id);
-        self.threads
-            .overview
-            .removed_threads
-            .retain(|thread_id| self.backend_registry.owner(*thread_id) != Some(backend_id));
+        let retained = &mut self.threads.overview;
+        retained.removed_threads.retain(|id| {
+            retained.unused_startup_thread == Some((backend_id, *id))
+                || self.backend_registry.owner(*id) != Some(backend_id)
+        });
         self.threads
             .overview
             .archived_threads

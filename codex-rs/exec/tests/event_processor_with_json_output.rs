@@ -1415,6 +1415,7 @@ fn final_answer_events(id: &str) -> Vec<ThreadEvent> {
                 id: id.to_string(),
                 details: ThreadItemDetails::AgentMessage(AgentMessageItem {
                     text: "final answer".to_string(),
+                    phase: None,
                 }),
             },
         }),

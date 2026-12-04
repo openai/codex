@@ -1919,6 +1919,11 @@ fn stale_startup_thread_started_removes_local_routing_state() -> Result<()> {
             );
             assert_eq!(app.threads.agent_navigation.get(&stale_thread_id), None);
             assert_eq!(app.active_thread_id, Some(primary_thread_id));
+            let mut backends =
+                crate::app::backend_sessions::BackendSessions::from_initial(app_server, Vec::new());
+            app.release_abandoned_startup(&mut backends).await;
+            let removed = &app.threads.overview.removed_threads;
+            assert!(removed.contains(&stale_thread_id));
             Ok(())
         })
 }

@@ -1481,6 +1481,9 @@ See the Codex keymap documentation for supported actions and examples."
             Ok(exit_reason)
         } else {
             loop {
+                if managed_worktree.is_none() {
+                    app.release_abandoned_startup(&mut backends).await;
+                }
                 let displayed_session = backends.displayed;
                 let displayed_owner = backends.displayed_owner();
                 if let Some(events) = parked_side_completions.remove(&displayed_owner) {

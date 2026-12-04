@@ -185,6 +185,15 @@ impl App {
             pane.cancel_hidden_document_primary(/*visible*/ false);
         }
         let input_state = self.chat_widget.capture_thread_input_state();
+        if self.threads.overview.is_unused_startup(active_id)
+            && (input_state
+                .as_ref()
+                .is_some_and(ThreadInputState::has_unsent_input)
+                || self.chat_widget.thread_name().is_some()
+                || self.backend_draft() != Some(active_id))
+        {
+            self.threads.overview.unused_startup_thread = None;
+        }
         let recap_progress = self.recap.progress();
         if let Some(channel) = self.threads.thread_event_channels.get_mut(&active_id) {
             let mut store = channel.store.lock().await;

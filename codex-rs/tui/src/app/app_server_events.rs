@@ -410,7 +410,7 @@ impl App {
                 .entry(thread_id)
                 .or_default();
         }
-        self.track_agents_overview_notification(&notification);
+        let startup_restored = self.track_agents_overview_notification(&notification);
         if let ServerNotification::ThreadSettingsUpdated(settings) = &notification
             && let Ok(thread_id) = ThreadId::from_string(&settings.thread_id)
             && self
@@ -420,17 +420,19 @@ impl App {
         {
             input.pending_thread_settings = Some(settings.clone());
         }
-        if matches!(
-            &notification,
-            ServerNotification::ThreadStarted(_)
-                | ServerNotification::ThreadStatusChanged(_)
-                | ServerNotification::ThreadSettingsUpdated(_)
-                | ServerNotification::ThreadNameUpdated(_)
-                | ServerNotification::ThreadArchived(_)
-                | ServerNotification::ThreadUnarchived(_)
-                | ServerNotification::ThreadDeleted(_)
-                | ServerNotification::ThreadClosed(_)
-        ) {
+        if startup_restored
+            || matches!(
+                &notification,
+                ServerNotification::ThreadStarted(_)
+                    | ServerNotification::ThreadStatusChanged(_)
+                    | ServerNotification::ThreadSettingsUpdated(_)
+                    | ServerNotification::ThreadNameUpdated(_)
+                    | ServerNotification::ThreadArchived(_)
+                    | ServerNotification::ThreadUnarchived(_)
+                    | ServerNotification::ThreadDeleted(_)
+                    | ServerNotification::ThreadClosed(_)
+            )
+        {
             self.repaint_agents_overview();
             self.refresh_changed_agents_overview_threads(app_server_client);
         }

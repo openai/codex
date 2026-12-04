@@ -413,6 +413,7 @@ impl App {
             }
             self.prepare_agents_overview_removal(&removed);
             for removed_id in removed {
+                self.threads.overview.clear_unused_startup(removed_id);
                 if action == AgentsOverviewAction::Archive {
                     self.archive_agents_overview_thread(removed_id);
                 } else {
