@@ -4510,8 +4510,7 @@
           "type": "array"
         },
         "enabled": {
-          "default": true,
-          "description": "When `false`, Codex skips initializing this plugin MCP server.",
+          "description": "For an enabled plugin, `true` turns on the server even if the plugin's `.mcp.json` disables it. `false` turns it off. Omission preserves the bundled value. Auth and tool restrictions still apply.",
           "type": "boolean"
         },
         "enabled_tools": {

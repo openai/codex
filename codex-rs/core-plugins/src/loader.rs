@@ -962,11 +962,18 @@ async fn load_plugin(
     loaded_plugin
 }
 
-fn apply_plugin_mcp_server_policy(config: &mut McpServerConfig, policy: &PluginMcpServerConfig) {
-    config.enabled = policy.enabled && !policy.has_unsupported_ema_auth;
+fn apply_plugin_mcp_server_enablement(
+    config: &mut McpServerConfig,
+    policy: &PluginMcpServerConfig,
+) {
+    config.enabled = policy.enabled.unwrap_or(config.enabled) && !policy.has_unsupported_ema_auth;
     if policy.has_unsupported_ema_auth {
         config.auth = codex_config::McpServerAuth::EmaAuth;
     }
+}
+
+fn apply_plugin_mcp_server_policy(config: &mut McpServerConfig, policy: &PluginMcpServerConfig) {
+    apply_plugin_mcp_server_enablement(config, policy);
     if let Some(approval_mode) = policy.default_tools_approval_mode {
         config.default_tools_approval_mode = Some(approval_mode);
     }
@@ -1459,17 +1466,14 @@ pub async fn load_configured_plugin_mcp_servers(
     load_plugin_mcp_servers_with_policy(plugin_root, plugin_id, auth_mode, plugin_policy).await
 }
 
-/// Applies user policy without widening the selected plugin's declared restrictions.
+/// Applies selected plugin policy, preserving declared tool restrictions.
 pub fn apply_configured_plugin_mcp_server_policies(
     policies: &HashMap<String, PluginMcpServerConfig>,
     servers: &mut HashMap<String, McpServerConfig>,
 ) {
     for (name, server) in servers {
         if let Some(policy) = policies.get(name) {
-            server.enabled &= policy.enabled && !policy.has_unsupported_ema_auth;
-            if policy.has_unsupported_ema_auth {
-                server.auth = codex_config::McpServerAuth::EmaAuth;
-            }
+            apply_plugin_mcp_server_enablement(server, policy);
             let declared_approval_mode = server.default_tools_approval_mode.unwrap_or_default();
 
             if let Some(approval_mode) = policy.default_tools_approval_mode {

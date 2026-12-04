@@ -587,7 +587,7 @@ default_tools_approval_mode = "auto"
                     },
                 ),
             ]),
-            false,
+            true,
             Some(AppToolApproval::Prompt),
         )
     );
