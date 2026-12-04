@@ -25,7 +25,10 @@ impl ChatComposer {
         let Some(target) = self.draft.textarea.pending_image_target() else {
             return;
         };
-        let path = self.app_event_tx.pasted_images.register(path);
+        let path = self
+            .app_event_tx
+            .pasted_images
+            .register(path, std::path::Path::new("image.png"));
         self.attach_image_at(path, target);
         self.sync_popups();
     }

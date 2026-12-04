@@ -470,7 +470,7 @@ impl ChatWidget {
         let path = self
             .app_event_tx
             .pasted_images
-            .copy(png, ".png")
+            .copy(png, std::path::Path::new("image.png"))
             .map_err(|err| PasteImageError::IoError(err.to_string()))?;
         self.attach_image(path, context);
         Ok(())

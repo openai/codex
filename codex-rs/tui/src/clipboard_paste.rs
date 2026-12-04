@@ -20,15 +20,19 @@ pub(crate) const MAX_PASTED_IMAGE_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Hold unsent copies for the TUI session, including drafts restored by path.
 #[derive(Debug, Default)]
-pub(crate) struct PastedImages(Mutex<HashMap<PathBuf, tempfile::TempPath>>);
+pub(crate) struct PastedImages(Mutex<HashMap<PathBuf, (tempfile::TempPath, std::ffi::OsString)>>);
 
 impl PastedImages {
     pub(crate) fn copy(
         &self,
         source: impl std::io::Read,
-        suffix: &str,
+        source_path: &Path,
     ) -> std::io::Result<PathBuf> {
-        Ok(self.register(Self::stage(source, suffix, Ok)?))
+        let suffix = source_path
+            .extension()
+            .map(|extension| format!(".{}", extension.to_string_lossy()))
+            .unwrap_or_default();
+        Ok(self.register(Self::stage(source, &suffix, Ok)?, source_path))
     }
 
     // Hand off the cleanup guard before the possibly long write. A cancelled job drops it immediately.
@@ -51,12 +55,15 @@ impl PastedImages {
         Ok(owned)
     }
 
-    pub(crate) fn register(&self, tmp: tempfile::TempPath) -> PathBuf {
+    pub(crate) fn register(&self, tmp: tempfile::TempPath, source_path: &Path) -> PathBuf {
         let path = tmp.to_path_buf();
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(path.clone(), tmp);
+            .insert(
+                path.clone(),
+                (tmp, source_path.file_name().unwrap_or_default().to_owned()),
+            );
         path
     }
 
@@ -74,7 +81,7 @@ impl PastedImages {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(path);
-        if let Some(copy) = copy
+        if let Some((copy, _)) = copy
             && let Err(mut err) = copy.keep()
         {
             err.path.disable_cleanup(/*disable_cleanup*/ true);

@@ -52,17 +52,13 @@ impl ChatComposer {
                 tracing::debug!("image dimensions={}x{}", width, height);
                 let format = pasted_image_format(&path_buf);
                 tracing::debug!("attached image format={}", format.label());
-                let suffix = path_buf
-                    .extension()
-                    .map(|extension| format!(".{}", extension.to_string_lossy()))
-                    .unwrap_or_default();
                 if metadata.len() > crate::clipboard_paste::MAX_PASTED_IMAGE_BYTES {
                     return Err(std::io::Error::other("image exceeds the 1 GiB input limit"));
                 }
                 file.rewind()?;
                 self.app_event_tx
                     .pasted_images
-                    .copy(file, &suffix)
+                    .copy(file, &path_buf)
                     .map(Some)
             }
             Err(err) => {
