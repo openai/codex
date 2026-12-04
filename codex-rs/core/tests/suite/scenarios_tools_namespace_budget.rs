@@ -1,4 +1,4 @@
-//! Deferred namespace summaries keep names discoverable when descriptions exceed the budget.
+//! Tool search can discover namespaces even when the hint reaches its byte limit.
 
 use anyhow::Result;
 use codex_core::StartThreadOptions;
@@ -16,14 +16,21 @@ use core_test_support::test_codex::test_codex;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
+#[test_case::test_case(false, ""; "descriptions")]
+#[test_case::test_case(true, ""; "names_only")]
+// The longer names put the names-only hint one byte over 1 KiB.
+#[test_case::test_case(true, "_workspace_records_and_document_search"; "names_only_overflow")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn descriptions_share_space_without_hiding_late_namespaces() -> Result<()> {
+async fn crowded_hints_keep_late_namespaces_discoverable(
+    omit_descriptions: bool,
+    suffix: &str,
+) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = responses::start_mock_server().await;
     let description = "Find records & retrieve <details> from this service. Search by project, owner, date, or status, then read the matching record to answer questions with its title, summary, source link, and relevant activity from the connected workspace.";
     let namespaces = (0..19)
-        .map(|index| format!("service_{index:02}"))
+        .map(|index| format!("service_{index:02}{suffix}"))
         .chain(std::iter::once("zulu_travel".to_string()))
         .collect::<Vec<_>>();
     let input_schema = json!({"type": "object", "properties": {}, "additionalProperties": false});
@@ -45,7 +52,7 @@ async fn descriptions_share_space_without_hiding_late_namespaces() -> Result<()>
         })
         .collect();
     let mut test = test_codex()
-        .with_config(|config| {
+        .with_config(move |config| {
             super::configure_scenario_catalog(config);
             configure_search_capable_model(config);
             config.agents_enabled = false;
@@ -53,6 +60,12 @@ async fn descriptions_share_space_without_hiding_late_namespaces() -> Result<()>
                 .features
                 .enable(Feature::DeferredToolWorldState)
                 .expect("enable deferred namespace summaries");
+            if omit_descriptions {
+                config
+                    .features
+                    .enable(Feature::OmitToolNamespaceDescriptions)
+                    .expect("enable names-only hints");
+            }
         })
         .build_with_auto_env(&server)
         .await?;
@@ -111,23 +124,43 @@ async fn descriptions_share_space_without_hiding_late_namespaces() -> Result<()>
     let [fragment] = tools_sections[0].as_slice() else {
         panic!("expected one initial tools fragment");
     };
-    assert!(fragment.len() <= 4096);
+    // Measure the full hint before the snapshot abbreviates long lines.
     let advertised = fragment
         .lines()
         .filter_map(|line| line.strip_prefix("- "))
-        .map(|line| line.split_once(": ").expect("nonempty description"))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        advertised.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
-        namespaces.iter().map(String::as_str).collect::<Vec<_>>(),
-    );
-    assert!(advertised.iter().all(|(_, shortened)| {
-        shortened.strip_suffix("...").is_some_and(|prefix| {
-            !prefix.is_empty()
-                && prefix.len() < description.len()
-                && description.starts_with(prefix)
+        .map(|row| {
+            if omit_descriptions {
+                return row;
+            }
+            let (name, shortened) = row.split_once(": ").expect("nonempty description");
+            let prefix = shortened
+                .strip_suffix("...")
+                .expect("truncated description");
+            assert!(!prefix.is_empty() && prefix.len() < description.len());
+            assert!(description.starts_with(prefix));
+            name
         })
-    }));
+        .collect::<Vec<_>>();
+    let (snapshot, scenario) = if suffix.is_empty() {
+        assert_eq!(fragment.len(), if omit_descriptions { 303 } else { 4096 });
+        assert_eq!(advertised, namespaces);
+        (
+            if omit_descriptions {
+                "names_only"
+            } else {
+                "names_before_descriptions"
+            },
+            "A crowded tool catalog retains every namespace, discovers a late namespace, and stays unchanged on follow-up.",
+        )
+    } else {
+        assert!(fragment.len() <= 1024);
+        assert_eq!(advertised, namespaces[..18]);
+        assert!(fragment.ends_with("... 2 additional namespaces omitted.\n</tools>"));
+        (
+            "names_only_overflow",
+            "Tool search finds a namespace omitted from the names-only hint, and the hint stays unchanged on follow-up.",
+        )
+    };
     assert_eq!(tools_sections, vec![vec![fragment.clone()]; 3]);
     assert_eq!(
         requests[1].tool_search_output("find-travel")["tools"],
@@ -146,9 +179,9 @@ async fn descriptions_share_space_without_hiding_late_namespaces() -> Result<()>
         }]),
     );
     insta::assert_snapshot!(
-        "names_before_descriptions",
+        snapshot,
         context_snapshot::format_request_history_snapshot(
-            "A crowded tool catalog retains every namespace, discovers a late namespace, and stays unchanged on follow-up.",
+            scenario,
             &requests,
             &ContextSnapshotOptions::default().rewrite_known_segments(),
         )

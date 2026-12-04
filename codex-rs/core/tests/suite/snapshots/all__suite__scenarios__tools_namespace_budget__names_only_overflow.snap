@@ -1,0 +1,46 @@
+---
+source: core/tests/suite/scenarios_tools_namespace_budget.rs
+expression: "context_snapshot::format_request_history_snapshot(scenario, &requests,\n&ContextSnapshotOptions::default().rewrite_known_segments(),)"
+---
+Scenario: Tool search finds a namespace omitted from the names-only hint, and the hint stays unchanged on follow-up.
+
+## Window 1
+-- request 1 (turn) --
+00:message/developer:
+    <MODEL_INSTRUCTIONS>
+01:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - service_00_workspace_records_and_document_search
+        - service_01_workspace_records_and_document_search
+        - service_02_workspace_records_and_document_search
+        - service_03_workspace_records_and_document_search
+        - service_04_workspace_records_and_document_search
+        - service_05_workspace_records_and_document_search
+        - service_06_workspace_records_and_document_search
+        - service_07_workspace_records_and_document_search
+        - service_08_workspace_records_and_document_search
+        - service_09_workspace_records_and_document_search
+        - service_10_workspace_records_and_document_search
+        - service_11_workspace_records_and_document_search
+        - service_12_workspace_records_and_document_search
+        - service_13_workspace_records_and_document_search
+        - service_14_workspace_records_and_document_search
+        - service_15_workspace_records_and_document_search
+        - service_16_workspace_records_and_document_search
+        - service_17_workspace_records_and_document_search
+        ... 2 additional namespaces omitted.
+        </tools>
+02:message/user:
+    <ENVIRONMENT_CONTEXT>
+03:message/user:
+    Find the record search tool for Zulu Travel.
+-- request 2 (turn) --
+04:tool_search_call
+05:tool_search_output
+-- request 3 (turn) --
+06:message/assistant:
+    Zulu Travel provides a record search tool.
+07:message/user:
+    Are the same services still available?

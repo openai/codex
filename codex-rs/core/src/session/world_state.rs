@@ -21,6 +21,7 @@ use crate::context::world_state::ModelCatalogState;
 use crate::context::world_state::ModelInstructionsState;
 use crate::context::world_state::MultiAgentModeState;
 use crate::context::world_state::MultiAgentUsageHintState;
+use crate::context::world_state::NamespaceFormat;
 use crate::context::world_state::PermissionDescription;
 use crate::context::world_state::PermissionsState;
 use crate::context::world_state::PersistentModeState;
@@ -472,8 +473,18 @@ impl Session {
             .enabled(Feature::DeferredToolWorldState)
             && !preserve_parent_tool_declarations
         {
+            let format = if turn_context
+                .config
+                .features
+                .enabled(Feature::OmitToolNamespaceDescriptions)
+            {
+                NamespaceFormat::NamesOnly
+            } else {
+                NamespaceFormat::WithDescriptions
+            };
             world_state.add_section(ToolsState::new(
                 step_context.tool_router.deferred_tool_namespaces(),
+                format,
                 Arc::clone(&extension_metrics),
             ));
         }

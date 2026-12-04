@@ -24,23 +24,41 @@ pub(super) fn truncate_namespace_rows(
     entries
         .into_iter()
         .zip(retained_description_bytes)
-        .map(|((namespace, description), retained_description_bytes)| {
-            retained_description_bytes.map(|retained_description_bytes| {
-                if retained_description_bytes == 0 {
-                    format!("- {namespace}\n")
-                } else if retained_description_bytes == description.len() {
-                    format!("- {namespace}: {description}\n")
-                } else if let Some(prefix_bytes) =
-                    retained_description_bytes.checked_sub(DESCRIPTION_TRUNCATION_SUFFIX.len())
-                {
-                    let prefix = &description[..description.floor_char_boundary(prefix_bytes)];
-                    format!("- {namespace}: {prefix}{DESCRIPTION_TRUNCATION_SUFFIX}\n")
-                } else {
-                    format!("- {namespace}\n")
-                }
-            })
+        .map(|((namespace, description), retained)| {
+            retained.map(|bytes| render_row(namespace, description, bytes))
         })
         .collect()
+}
+
+/// Shorter headings free at most a few dozen bytes. Once all names fit,
+/// spend those bytes in order so they can form readable descriptions.
+pub(super) fn render_compact_rows(
+    groups: &[(&str, &BTreeMap<String, String>)],
+    mut spare: usize,
+) -> Vec<Option<String>> {
+    groups
+        .iter()
+        .flat_map(|(_, names)| names.iter())
+        .map(|(name, description)| {
+            let bytes = spare.saturating_sub(": ".len()).min(description.len());
+            let row = render_row(name, description, bytes);
+            spare -= row.len() - ("- ".len() + name.len() + "\n".len());
+            Some(row)
+        })
+        .collect()
+}
+
+fn render_row(namespace: &str, description: &str, bytes: usize) -> String {
+    if bytes == 0 {
+        format!("- {namespace}\n")
+    } else if bytes == description.len() {
+        format!("- {namespace}: {description}\n")
+    } else if let Some(prefix_bytes) = bytes.checked_sub(DESCRIPTION_TRUNCATION_SUFFIX.len()) {
+        let prefix = &description[..description.floor_char_boundary(prefix_bytes)];
+        format!("- {namespace}: {prefix}{DESCRIPTION_TRUNCATION_SUFFIX}\n")
+    } else {
+        format!("- {namespace}\n")
+    }
 }
 
 /// Reserves all names before sharing description space in character-round order.
