@@ -3,6 +3,7 @@ use codex_feedback::CODEX_APPS_TOOLS_CACHE_ATTACHMENT_FILENAME;
 use codex_feedback::DOCTOR_REPORT_ATTACHMENT_FILENAME;
 use codex_feedback::FEEDBACK_DIAGNOSTICS_ATTACHMENT_FILENAME;
 use codex_feedback::FeedbackDiagnostics;
+use codex_feedback::GUARDIAN_MESSAGE_BOARD_ATTACHMENT_FILENAME;
 use codex_feedback::WINDOWS_SANDBOX_LOG_ATTACHMENT_FILENAME;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
@@ -261,6 +262,12 @@ pub(crate) fn feedback_consent_params(
         Line::from(vec![
             "  • ".into(),
             format!("{CODEX_APP_DIRECTORY_CACHE_ATTACHMENT_FILENAME} (if available)").into(),
+        ])
+        .into(),
+        Line::from(vec![
+            "  • ".into(),
+            format!("{GUARDIAN_MESSAGE_BOARD_ATTACHMENT_FILENAME} (agent tree, if available)")
+                .into(),
         ])
         .into(),
     ];

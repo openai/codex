@@ -30,7 +30,6 @@ use codex_features::GuardianV3ConfigToml;
 use codex_guardian_reviewer::ReviewerTasks;
 use codex_guardian_reviewer::routes_approval_policy_to_guardian;
 use codex_history::HistoryInitialization;
-use codex_message_board::AgentMessageBoard;
 use codex_message_board::LocalAgentMessageBoard;
 use codex_message_board::MessageBoardHost;
 use codex_protocol::AgentPath;
@@ -190,7 +189,7 @@ struct Host {
 
 pub(super) struct RootWorker {
     pub(super) shadow: bool,
-    pub(super) reader: Arc<dyn AgentMessageBoard>,
+    pub(super) reader: Arc<LocalAgentMessageBoard>,
     // Live wakes coalesce. Callers that need to wait supply a reply sender.
     wake: mpsc::Sender<Option<oneshot::Sender<()>>>,
     lifetime: ReviewerTasks,
@@ -303,7 +302,7 @@ impl Host {
         if tree.stop.is_cancelled() {
             return Ok(());
         }
-        let reader: Arc<dyn AgentMessageBoard> = Arc::new(board.read_only_handle());
+        let reader = Arc::new(board.read_only_handle());
         let lifetime = ReviewerTasks {
             cancellation: tree.stop.child_token(),
             ..Default::default()

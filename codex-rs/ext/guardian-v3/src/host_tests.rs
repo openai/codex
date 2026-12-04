@@ -12,6 +12,7 @@ use codex_history::RetainedContextEvent;
 use codex_history::RetainedUserMessage;
 use codex_history::RolloutItem;
 use codex_history::UserInputOrigin;
+use codex_message_board::AgentMessageBoard;
 use codex_message_board::SubscriptionChange;
 use codex_message_board::UpsertChannelRequest;
 use codex_protocol::config_types::ApprovalsReviewer;
@@ -236,7 +237,7 @@ async fn activity_routes_committed_posts_in_source_order(in_memory: bool) -> any
     let binding = thread
         .get::<crate::ActorReviewer>()
         .context("attached reviewer")?
-        .binding(Arc::clone(board))?;
+        .binding(board.clone())?;
     let inbox = &binding.inbox;
     for channel in ["release", "releases-copy"] {
         inbox
@@ -278,6 +279,16 @@ async fn activity_routes_committed_posts_in_source_order(in_memory: bool) -> any
     host.release.notify_one();
     routed.next().await?;
     routed.next().await?;
+    if in_memory {
+        let bytes = crate::feedback_board(&test.thread_manager, root)
+            .await
+            .context("live board")?;
+        let export: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let release = &export["channels"][0];
+        assert_eq!(release["name"], "release");
+        assert_eq!(release["description"], "Release policy");
+        assert_eq!(release["posts"][0]["evidence"]["original"], second_original);
+    }
     // Either channel's copy of the first original is valid. Resolve the IDs the worker selected.
     let mut queued_originals = Vec::new();
     for (ordinal, message_id) in inbox.queued_posts() {
@@ -718,6 +729,14 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
         .thread_extension_init
         .insert(InheritedSessionId(root.into()));
     let child = test.thread_manager.start_thread(options).await?.thread;
+    let child_id = child.startup_metadata().thread_id;
+    if overflow.is_none() {
+        assert!(
+            crate::feedback_board(&test.thread_manager, child_id)
+                .await
+                .is_none()
+        );
+    }
     let child_store = child.thread_extension_data();
     let source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
         parent_thread_id: root,
@@ -908,6 +927,11 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
     let new_reviewer = thread.get::<ShadowReviewer>().context("fresh reviewer")?;
     assert!(!Arc::ptr_eq(&old_reviewer.reviewer, &new_reviewer.reviewer));
     assert!(!new_reviewer.cancellation.is_cancelled());
+    assert!(
+        crate::feedback_board(&test.thread_manager, child_id)
+            .await
+            .is_none()
+    );
 
     // The same child rejoins the fresh board on its next turn.
     turns
@@ -920,11 +944,17 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
         .get::<ShadowReviewer>()
         .context("fresh child reviewer")?;
     assert!(!new_child.cancellation.is_cancelled());
+    let export = crate::feedback_board(&test.thread_manager, child_id)
+        .await
+        .context("re-enrolled child's shadow board")?;
+    let export: serde_json::Value = serde_json::from_slice(&export)?;
+    assert_eq!(export["root_thread_id"], serde_json::json!(root));
+    assert_eq!(export["shadow"], true);
     let reader = Arc::downgrade(&new_worker.reader);
     let binding = child_store
         .get::<crate::ActorReviewer>()
         .context("child actor")?
-        .binding(Arc::clone(&new_worker.reader))?;
+        .binding(new_worker.reader.clone())?;
     let inbox = Arc::downgrade(&binding.inbox);
     drop(binding);
     drop(new_worker);

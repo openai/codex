@@ -11,6 +11,7 @@ expression: popup
         • codex-doctor-report.json
         • codex-apps-tools-cache.json (if available)
         • codex-app-directory-cache.json (if available)
+        • guardian-message-board.json (agent tree, if available)
         • auto-review-rollout-thread-1.jsonl
         • codex-connectivity-diagnostics.txt
 

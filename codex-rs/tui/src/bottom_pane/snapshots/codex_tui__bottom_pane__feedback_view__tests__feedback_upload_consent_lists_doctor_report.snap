@@ -11,5 +11,6 @@ Files may contain prompts, commands, and tool output:
   • codex-doctor-report.json
   • codex-apps-tools-cache.json (if available)
   • codex-app-directory-cache.json (if available)
+  • guardian-message-board.json (agent tree, if available)
   • rollout.jsonl
   • auto-review-rollout.jsonl

@@ -491,6 +491,56 @@ async fn feedback_upload_recovers_persisted_evidence_and_reports_sqlite_failures
     Ok(())
 }
 
+#[tokio::test]
+async fn feedback_includes_the_in_memory_guardian_board_only_with_logs() -> Result<()> {
+    use serde_json::Value;
+
+    let mut app = TestAppServer::builder()
+        .with_args(&[
+            "-c",
+            "features.guardianv3.enabled=true",
+            "-c",
+            "features.guardianv3.message_board_in_memory=true",
+        ])
+        .build_initialized()
+        .await?;
+    let thread = app.start_thread(Default::default()).await?.thread;
+    let output = tempfile::tempdir()?;
+    for include_logs in [false, true] {
+        let destination = output.path().join(format!("feedback-{include_logs}.zip"));
+        let request = app
+            .send_raw_request(
+                "feedback/save",
+                Some(json!({
+                    "classification": "bug",
+                    "threadId": thread.id,
+                    "savePath": destination,
+                    "includeLogs": include_logs,
+                })),
+            )
+            .await?;
+        let _: Value = app.read_response(request).await?;
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(destination)?)?;
+        let manifest: Vec<Value> = serde_json::from_reader(archive.by_name("manifest.json")?)?;
+        let attachment = manifest
+            .iter()
+            .find(|item| item["filename"] == "guardian-message-board.json");
+        if !include_logs {
+            assert!(attachment.is_none());
+            continue;
+        }
+        let attachment = attachment.expect("Guardian board attachment");
+        assert_eq!(attachment["contentType"], "application/json");
+        let entry = attachment["entry"].as_str().expect("archive path");
+        let board: Value = serde_json::from_reader(archive.by_name(entry)?)?;
+        assert_eq!(
+            board,
+            json!({"type": "board", "root_thread_id": thread.id, "shadow": false, "channels": []})
+        );
+    }
+    Ok(())
+}
+
 /// Disabling uploads still permits local ZIPs, with invalid paths and collisions leaving existing files intact.
 #[tokio::test]
 async fn feedback_save_is_local_and_never_overwrites() -> Result<()> {

@@ -10,6 +10,7 @@ use codex_feedback::CODEX_APP_DIRECTORY_CACHE_ATTACHMENT_FILENAME;
 use codex_feedback::CODEX_APPS_TOOLS_CACHE_ATTACHMENT_FILENAME;
 use codex_feedback::FeedbackAttachment;
 use codex_feedback::FeedbackSnapshot;
+use codex_feedback::GUARDIAN_MESSAGE_BOARD_ATTACHMENT_FILENAME;
 #[cfg(target_os = "windows")]
 use codex_feedback::WINDOWS_SANDBOX_LOG_ATTACHMENT_FILENAME;
 use codex_feedback::guardian_review_failures;
@@ -205,6 +206,16 @@ impl FeedbackRequestProcessor {
                 feedback_index = Some(index);
             }
             extra_attachments.extend(failures.attachment);
+            if let Some(id) = conversation_id
+                && let Some(buffer) =
+                    codex_guardian_v3::feedback_board(&self.thread_manager, id).await
+            {
+                extra_attachments.push(FeedbackAttachment {
+                    filename: GUARDIAN_MESSAGE_BOARD_ATTACHMENT_FILENAME.to_string(),
+                    content_type: Some("application/json".to_string()),
+                    buffer,
+                });
+            }
             let (snapshot, sqlite_feedback_logs, legacy_logs) = collect_feedback_logs(
                 &self.feedback,
                 self.log_db.as_ref(),

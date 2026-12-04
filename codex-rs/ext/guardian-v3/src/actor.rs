@@ -76,6 +76,13 @@ impl PreparedReviewer {
 }
 
 impl ActorReviewer {
+    pub(super) async fn shared_worker_for_feedback(&self) -> Option<Arc<RootWorker>> {
+        let root = self.root_thread().await?;
+        let worker = root.thread_extension_data().get::<RootWorker>()?;
+        // A child can retain its cancelled reviewer until it joins a restarted shadow.
+        (!self.lifetime.cancellation.is_cancelled()).then_some(worker)
+    }
+
     pub(super) fn new(
         manager: Weak<ThreadManager>,
         root: ThreadId,
@@ -224,7 +231,7 @@ impl ActorReviewer {
         setup: &PreparedGuardianContext,
         worker: &RootWorker,
     ) -> Result<Conversation, ReviewPreparationError> {
-        let binding = self.binding(Arc::clone(&worker.reader))?;
+        let binding = self.binding(worker.reader.clone())?;
         let stop = self.lifetime.cancellation.child_token();
         let conversation = Conversation::start(
             manager,
@@ -237,7 +244,7 @@ impl ActorReviewer {
         .await
         .map_err(|_| ReviewPreparationError::ReviewerUnavailable)?;
         self.observe_inbox(
-            Arc::clone(&worker.reader),
+            worker.reader.clone(),
             &conversation.inbox,
             Arc::clone(&conversation.thread),
             stop,
