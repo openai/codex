@@ -12,6 +12,8 @@ use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ThreadStartResponse;
 use codex_app_server_transport::daemon_recovery;
 use codex_app_server_transport::daemon_recovery_file_path;
+use codex_protocol::protocol::EventMsg;
+use codex_rollout::RolloutRecorder;
 use codex_uds::UnixStream;
 use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::start_streaming_sse_server;
@@ -746,6 +748,7 @@ async fn managed_shutdown_records_interrupted_turn(outcome: &str) -> Result<()> 
             id.clone(),
             daemon_recovery::InterruptedTurn {
                 turn_id: turn["turn"]["id"].as_str().context("turn ID")?.to_string(),
+                client_turn_id: None,
                 output_schema: Some(schema.clone()),
                 service_tier: Some("default".into()),
                 cyber_access_program: None,
@@ -773,7 +776,15 @@ async fn managed_shutdown_records_interrupted_turn(outcome: &str) -> Result<()> 
     if !interrupted {
         return Ok(());
     }
+    let client_turn_id = "caller/turn:017";
     if outcome == "running" {
+        let mut snapshot = daemon_recovery::read_snapshot(&path)?;
+        snapshot
+            .interrupted
+            .get_mut(&id)
+            .context("interrupted turn")?
+            .client_turn_id = Some(client_turn_id.to_owned());
+        daemon_recovery::write_snapshot(&path, &snapshot)?;
         // A prior recovery can append an older turn's abort after this turn started.
         codex_rollout::append_rollout_item_to_path(
             thread.thread.path.as_ref().context("rollout path")?,
@@ -876,6 +887,39 @@ async fn managed_shutdown_records_interrupted_turn(outcome: &str) -> Result<()> 
         .map(|turn| turn["status"].clone())
         .collect();
     assert_eq!(statuses, vec![json!("interrupted"), json!("inProgress")]);
+    if outcome == "running" {
+        let original_turn_id = turn["turn"]["id"].as_str().context("turn ID")?;
+        let (items, _, _) = RolloutRecorder::load_rollout_items(
+            thread.thread.path.as_deref().context("rollout path")?,
+        )
+        .await?;
+        let abort = items.iter().find_map(|item| match item.event_msg() {
+            Some(EventMsg::TurnAborted(event))
+                if event.turn_id.as_deref() == Some(original_turn_id) =>
+            {
+                Some(event)
+            }
+            _ => None,
+        });
+        let continued_start = items.iter().rev().find_map(|item| match item.event_msg() {
+            Some(EventMsg::TurnStarted(event)) if event.turn_id != original_turn_id => Some(event),
+            _ => None,
+        });
+        assert_eq!(
+            (
+                abort
+                    .context("persisted interrupted turn")?
+                    .client_turn_id
+                    .as_deref(),
+                continued_start
+                    .context("persisted continuation turn")?
+                    .turn_attribution
+                    .as_ref()
+                    .and_then(|attribution| attribution.client_turn_id.as_deref()),
+            ),
+            (Some(client_turn_id), None)
+        );
+    }
     release_compaction
         .send(())
         .expect("continuation is waiting");

@@ -2178,6 +2178,7 @@ mod tests {
         TurnCompleteEvent {
             root_turn_id: None,
             turn_id: turn_id.to_string(),
+            client_turn_id: None,
             started_at: None,
             last_agent_message: None,
             error: None,
@@ -2191,6 +2192,7 @@ mod tests {
         TurnAbortedEvent {
             root_turn_id: None,
             turn_id: Some(turn_id.to_string()),
+            client_turn_id: None,
             started_at: None,
             reason: codex_protocol::protocol::TurnAbortReason::Interrupted,
             error: None,
@@ -3079,6 +3081,7 @@ mod tests {
                 &EventMsg::TurnStarted(codex_protocol::protocol::TurnStartedEvent {
                     turn_attribution: None,
                     turn_id: "turn-1".to_string(),
+                    client_turn_id: None,
                     root_turn_id: None,
                     trace_id: None,
                     started_at: Some(42),
@@ -3116,6 +3119,7 @@ mod tests {
                 msg: EventMsg::TurnStarted(codex_protocol::protocol::TurnStartedEvent {
                     turn_attribution: None,
                     turn_id: "turn-1".to_string(),
+                    client_turn_id: None,
                     root_turn_id: None,
                     trace_id: None,
                     started_at: Some(42),
@@ -3407,6 +3411,7 @@ mod tests {
                 &EventMsg::TurnStarted(codex_protocol::protocol::TurnStartedEvent {
                     turn_attribution: None,
                     turn_id: event_turn_id.clone(),
+                    client_turn_id: None,
                     root_turn_id: None,
                     trace_id: None,
                     started_at: Some(42),
@@ -3564,6 +3569,7 @@ mod tests {
             &EventMsg::TurnStarted(codex_protocol::protocol::TurnStartedEvent {
                 turn_attribution: None,
                 turn_id: event_turn_id.clone(),
+                client_turn_id: None,
                 root_turn_id: None,
                 trace_id: None,
                 started_at: Some(42),

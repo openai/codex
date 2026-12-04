@@ -272,6 +272,7 @@ async fn mark_thread_completed(thread: &CodexThread) {
             EventMsg::TurnComplete(TurnCompleteEvent {
                 root_turn_id: None,
                 turn_id: turn.sub_id.clone(),
+                client_turn_id: None,
                 started_at: None,
                 last_agent_message: Some("done".to_string()),
                 error: None,
@@ -293,6 +294,7 @@ async fn mark_thread_interrupted(thread: &CodexThread) {
             EventMsg::TurnAborted(TurnAbortedEvent {
                 root_turn_id: None,
                 turn_id: Some(turn.sub_id.clone()),
+                client_turn_id: None,
                 started_at: None,
                 reason: TurnAbortReason::Interrupted,
                 error: None,

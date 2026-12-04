@@ -134,6 +134,8 @@ pub struct ThreadHistoryItemChange {
 pub struct ThreadHistoryTurnMetadata {
     pub turn_id: String,
     pub root_turn_id: Option<String>,
+    /// Opaque identifier supplied by the caller when starting this turn.
+    pub client_turn_id: Option<String>,
     pub status: TurnStatus,
     pub error: Option<TurnError>,
     pub started_at: Option<i64>,
@@ -179,6 +181,7 @@ impl ThreadHistoryTurnMetadata {
         Self {
             turn_id: turn.id.clone(),
             root_turn_id: turn.root_turn_id.clone(),
+            client_turn_id: turn.client_turn_id.clone(),
             status: turn.status.clone(),
             error: turn.error.clone(),
             started_at: turn.started_at,
@@ -1510,6 +1513,7 @@ impl ThreadHistoryBuilder {
             .with_started_at(payload.started_at)
             .opened_explicitly();
         turn.root_turn_id = payload.root_turn_id.clone();
+        turn.client_turn_id = payload.client_turn_id.clone();
         self.record_changed_pending_turn(&turn);
         self.current_turn = Some(turn);
     }
@@ -1623,6 +1627,7 @@ impl ThreadHistoryBuilder {
             id,
             has_generated_id,
             root_turn_id: None,
+            client_turn_id: None,
             items: Vec::new(),
             item_index: TurnItemIndex::default(),
             evictable_agent_item: None,
@@ -1956,6 +1961,7 @@ struct PendingTurn {
     id: String,
     has_generated_id: bool,
     root_turn_id: Option<String>,
+    client_turn_id: Option<String>,
     items: Vec<ThreadItemPayload>,
     item_index: TurnItemIndex,
     evictable_agent_item: Option<usize>,

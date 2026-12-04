@@ -1530,6 +1530,7 @@ async fn multi_agent_v2_list_agents_returns_completed_status() {
             EventMsg::TurnComplete(TurnCompleteEvent {
                 root_turn_id: None,
                 turn_id: child_turn.sub_id.clone(),
+                client_turn_id: None,
                 started_at: None,
                 last_agent_message: Some("done".to_string()),
                 error: None,
@@ -1962,6 +1963,7 @@ async fn multi_agent_v2_followup_task_completion_notifies_parent_on_every_turn()
             EventMsg::TurnComplete(TurnCompleteEvent {
                 root_turn_id: None,
                 turn_id: first_turn.sub_id.clone(),
+                client_turn_id: None,
                 started_at: None,
                 last_agent_message: Some("first done".to_string()),
                 error: None,
@@ -2005,6 +2007,7 @@ async fn multi_agent_v2_followup_task_completion_notifies_parent_on_every_turn()
             EventMsg::TurnComplete(TurnCompleteEvent {
                 root_turn_id: None,
                 turn_id: second_turn.sub_id.clone(),
+                client_turn_id: None,
                 started_at: None,
                 last_agent_message: Some("second done".to_string()),
                 error: None,
@@ -2169,6 +2172,7 @@ async fn multi_agent_v2_interrupted_turn_does_not_notify_parent() {
             EventMsg::TurnAborted(TurnAbortedEvent {
                 root_turn_id: None,
                 turn_id: Some(aborted_turn.sub_id.clone()),
+                client_turn_id: None,
                 started_at: None,
                 reason: TurnAbortReason::Interrupted,
                 error: None,

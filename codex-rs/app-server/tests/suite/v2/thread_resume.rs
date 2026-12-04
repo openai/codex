@@ -4751,6 +4751,7 @@ async fn cold_paginated_resume_restores_usage_without_loading_turns(compacted: b
         &RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: canonical_turn_id.to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             trace_id: None,
             started_at: None,
@@ -4917,6 +4918,7 @@ async fn cold_paginated_resume_omits_usage_when_its_turn_is_ambiguous(
         &RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: interrupted_turn_id.to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             trace_id: None,
             started_at: None,
@@ -5061,6 +5063,7 @@ async fn thread_resume_token_usage_replay_ignores_stale_interrupted_tail_turn() 
             "payload": serde_json::to_value(EventMsg::TurnStarted(TurnStartedEvent {
                 turn_attribution: None,
                 turn_id: stale_turn_id.to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 trace_id: None,
                 started_at: None,
@@ -5152,6 +5155,7 @@ async fn thread_resume_token_usage_replay_can_belong_to_interrupted_turn() -> Re
             "payload": serde_json::to_value(EventMsg::TurnStarted(TurnStartedEvent {
                 turn_attribution: None,
                 turn_id: interrupted_turn_id.to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 trace_id: None,
                 started_at: None,
@@ -5209,6 +5213,7 @@ async fn thread_resume_token_usage_replay_can_belong_to_interrupted_turn() -> Re
             "payload": serde_json::to_value(EventMsg::TurnAborted(TurnAbortedEvent {
                 root_turn_id: None,
                 turn_id: Some(interrupted_turn_id.to_string()),
+                client_turn_id: None,
                 started_at: None,
                 reason: TurnAbortReason::Interrupted,
                 error: None,
@@ -5475,6 +5480,7 @@ async fn thread_resume_and_read_interrupt_incomplete_rollout_turn_when_thread_is
             "payload": serde_json::to_value(EventMsg::TurnStarted(TurnStartedEvent {
                 turn_attribution: None,
                 turn_id: turn_id.to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 trace_id: None,
                 started_at: None,

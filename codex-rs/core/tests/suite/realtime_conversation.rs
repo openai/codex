@@ -4575,6 +4575,7 @@ async fn explicit_recovery_dispatches_the_committed_handoff_on_its_receiving_tur
                     codex_protocol::protocol::TurnStartedEvent {
                         turn_attribution: None,
                         turn_id: turn_id.to_string(),
+                        client_turn_id: None,
                         root_turn_id: Some(turn_id.to_string()),
                         trace_id: None,
                         started_at: None,

@@ -44,6 +44,7 @@ pub(super) async fn record(
         let started = EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: turn.sub_id.clone(),
+            client_turn_id: None,
             root_turn_id: Some(turn.sub_id.clone()),
             trace_id: turn.trace_id.clone(),
             started_at: Some(now.timestamp()),
@@ -92,6 +93,7 @@ pub(super) async fn record(
         events.push(EventMsg::TurnComplete(TurnCompleteEvent {
             turn_id: turn.sub_id.clone(),
             root_turn_id: Some(turn.sub_id.clone()),
+            client_turn_id: None,
             last_agent_message: None,
             error: None,
             started_at: Some(now.timestamp()),

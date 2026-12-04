@@ -30,6 +30,7 @@ fn started_state() -> RealtimeHistoryState {
         codex_protocol::protocol::TurnStartedEvent {
             turn_attribution: None,
             turn_id: "turn-1".to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             trace_id: None,
             started_at: None,
@@ -134,6 +135,7 @@ fn interrupted_turn_is_not_associated_with_a_new_voice_session(
         codex_protocol::protocol::TurnStartedEvent {
             turn_attribution: None,
             turn_id: "turn-1".to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             trace_id: None,
             started_at: None,
@@ -144,6 +146,7 @@ fn interrupted_turn_is_not_associated_with_a_new_voice_session(
     let aborted = EventMsg::TurnAborted(TurnAbortedEvent {
         root_turn_id: None,
         turn_id: aborted_turn_id.map(str::to_string),
+        client_turn_id: None,
         reason: TurnAbortReason::Interrupted,
         error: None,
         started_at: None,
@@ -180,6 +183,7 @@ fn interrupted_turn_keeps_its_existing_voice_session_for_late_artifacts() {
     state.observe(&EventMsg::TurnAborted(TurnAbortedEvent {
         root_turn_id: None,
         turn_id: Some("turn-1".to_string()),
+        client_turn_id: None,
         reason: TurnAbortReason::Interrupted,
         error: None,
         started_at: None,

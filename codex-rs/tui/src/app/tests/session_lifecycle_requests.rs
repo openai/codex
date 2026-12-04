@@ -5484,6 +5484,7 @@ async fn older_pagination_reconciles_review_prompts_across_page_boundaries() -> 
     let events = std::iter::once(EventMsg::TurnStarted(TurnStartedEvent {
         turn_attribution: None,
         turn_id: "cross-page-review-turn".to_string(),
+        client_turn_id: None,
         root_turn_id: None,
         trace_id: None,
         started_at: None,
@@ -5650,6 +5651,7 @@ async fn transcript_alt_beginning_loads_every_older_history_page() -> Result<()>
     let events = std::iter::once(EventMsg::TurnStarted(TurnStartedEvent {
         turn_attribution: None,
         turn_id: "multi-page-turn".to_string(),
+        client_turn_id: None,
         root_turn_id: None,
         trace_id: None,
         started_at: None,
@@ -6069,6 +6071,7 @@ async fn underfilled_scrollback_fetches_older_pages_without_opening_the_transcri
     let events = std::iter::once(EventMsg::TurnStarted(TurnStartedEvent {
         turn_attribution: None,
         turn_id: "scrollback-pagination-turn".to_string(),
+        client_turn_id: None,
         root_turn_id: None,
         trace_id: None,
         started_at: None,
@@ -8469,6 +8472,7 @@ async fn command_center_read_only_open_requests_and_failure_preservation() -> Re
                     EventMsg::TurnStarted(TurnStartedEvent {
                         turn_attribution: None,
                         turn_id: format!("saved-turn-{index}"),
+                        client_turn_id: None,
                         root_turn_id: None,
                         trace_id: None,
                         started_at: None,

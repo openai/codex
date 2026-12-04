@@ -368,6 +368,7 @@ impl LegacyRolloutCanonicalizer {
             RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
                 turn_attribution: None,
                 turn_id,
+                client_turn_id: None,
                 root_turn_id: None,
                 trace_id: None,
                 started_at: Some(started_at),
@@ -398,6 +399,7 @@ impl LegacyRolloutCanonicalizer {
             RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
                 root_turn_id: None,
                 turn_id,
+                client_turn_id: None,
                 last_agent_message: None,
                 error: None,
                 started_at: None,

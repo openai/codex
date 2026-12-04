@@ -88,6 +88,7 @@ pub(crate) fn fork_prefix_len(items: &[RolloutItem], n: usize) -> usize {
 pub(crate) struct UnfinishedTurn {
     start_index: usize,
     turn_id: Option<String>,
+    client_turn_id: Option<String>,
     root_turn_id: Option<String>,
     started_at: Option<i64>,
 }
@@ -102,6 +103,7 @@ impl UnfinishedTurn {
             TurnAbortedEvent {
                 root_turn_id: self.root_turn_id,
                 turn_id: self.turn_id,
+                client_turn_id: self.client_turn_id,
                 reason: TurnAbortReason::Interrupted,
                 error: None,
                 started_at: self.started_at,
@@ -125,6 +127,7 @@ pub(crate) fn unfinished_turn(items: &[RolloutItem]) -> Option<UnfinishedTurn> {
         return Some(UnfinishedTurn {
             start_index: builder.active_turn_start_index()?,
             turn_id: Some(turn_id),
+            client_turn_id: metadata.client_turn_id,
             root_turn_id: metadata.root_turn_id,
             started_at: metadata.started_at,
         });
@@ -143,6 +146,7 @@ pub(crate) fn unfinished_turn(items: &[RolloutItem]) -> Option<UnfinishedTurn> {
     Some(UnfinishedTurn {
         start_index,
         turn_id: None,
+        client_turn_id: None,
         root_turn_id: None,
         started_at: None,
     })

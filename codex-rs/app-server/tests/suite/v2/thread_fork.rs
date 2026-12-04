@@ -1329,6 +1329,7 @@ async fn thread_fork_can_cut_before_unfinished_stored_turn() -> Result<()> {
         &RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: unfinished_turn_id.to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             trace_id: None,
             started_at: None,
@@ -1609,6 +1610,7 @@ async fn thread_fork_creates_reference_backed_paginated_thread() -> Result<()> {
         RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: "turn-1".to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             trace_id: None,
             started_at: Some(10),
@@ -1618,6 +1620,7 @@ async fn thread_fork_creates_reference_backed_paginated_thread() -> Result<()> {
         RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
             root_turn_id: None,
             turn_id: "turn-1".to_string(),
+            client_turn_id: None,
             last_agent_message: None,
             error: None,
             started_at: Some(10),
@@ -1992,6 +1995,7 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
         &RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: "active-turn".to_string(),
+            client_turn_id: None,
             root_turn_id: Some("causal-root".to_string()),
             trace_id: None,
             started_at: Some(10),
@@ -2109,6 +2113,7 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
         &RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
             root_turn_id: None,
             turn_id: "active-turn".to_string(),
+            client_turn_id: None,
             last_agent_message: None,
             error: None,
             started_at: Some(10),

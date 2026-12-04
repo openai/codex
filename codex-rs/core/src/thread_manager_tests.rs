@@ -1332,6 +1332,7 @@ fn out_of_range_truncation_drops_pre_user_active_turn_prefix() {
         RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: "turn-2".to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             trace_id: None,
             started_at: None,
@@ -3786,6 +3787,7 @@ fn interrupted_fork_snapshot_appends_interrupt_boundary() {
             RolloutItem::EventMsg(EventMsg::TurnAborted(TurnAbortedEvent {
                 root_turn_id: None,
                 turn_id: None,
+                client_turn_id: None,
                 started_at: None,
                 reason: TurnAbortReason::Interrupted,
                 error: None,
@@ -3817,6 +3819,7 @@ fn disabled_interrupted_fork_snapshot_appends_only_interrupt_event() {
             RolloutItem::EventMsg(EventMsg::TurnAborted(TurnAbortedEvent {
                 root_turn_id: None,
                 turn_id: None,
+                client_turn_id: None,
                 started_at: None,
                 reason: TurnAbortReason::Interrupted,
                 error: None,
@@ -3856,6 +3859,7 @@ fn interrupted_snapshot_is_not_mid_turn() {
         RolloutItem::EventMsg(EventMsg::TurnAborted(TurnAbortedEvent {
             root_turn_id: None,
             turn_id: Some("turn-1".to_string()),
+            client_turn_id: None,
             started_at: None,
             reason: TurnAbortReason::Interrupted,
             error: None,
@@ -4043,6 +4047,7 @@ async fn interrupted_fork_snapshot_does_not_synthesize_turn_id_for_legacy_histor
         EventMsg::TurnAborted(TurnAbortedEvent {
             root_turn_id: None,
             turn_id: None,
+            client_turn_id: None,
             started_at: None,
             reason: TurnAbortReason::Interrupted,
             error: None,
@@ -4113,6 +4118,7 @@ async fn interrupted_fork_snapshot_preserves_explicit_turn_metadata() {
                 RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
                     turn_attribution: None,
                     turn_id: "turn-explicit".to_string(),
+                    client_turn_id: None,
                     root_turn_id: Some("root-turn".to_string()),
                     trace_id: None,
                     started_at: Some(100),
@@ -4161,8 +4167,9 @@ async fn interrupted_fork_snapshot_preserves_explicit_turn_metadata() {
                 started_at: Some(100),
                 reason: TurnAbortReason::Interrupted,
                 error: None,
-            completed_at: None,
-            duration_ms: None,
+                completed_at: None,
+                duration_ms: None,
+                ..
             }), .. } if turn_id == "turn-explicit" && root_turn_id == "root-turn"
         )
     }));

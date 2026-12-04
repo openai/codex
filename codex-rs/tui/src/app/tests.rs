@@ -11651,6 +11651,7 @@ async fn prompt_edit_reverts_earlier_and_first_visible_prompts_in_place_scenario
             RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
                 turn_attribution: None,
                 turn_id: turn_id.to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 trace_id: None,
                 started_at: None,
@@ -11672,6 +11673,7 @@ async fn prompt_edit_reverts_earlier_and_first_visible_prompts_in_place_scenario
             RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
                 root_turn_id: None,
                 turn_id: turn_id.to_string(),
+                client_turn_id: None,
                 last_agent_message: None,
                 error: None,
                 started_at: None,

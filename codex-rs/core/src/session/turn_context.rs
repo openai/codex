@@ -378,7 +378,7 @@ struct PendingInitialInput(Vec<TurnInput>);
 #[derive(Debug)]
 pub struct TurnContext {
     pub(crate) sub_id: String,
-    client_turn_id: Option<String>,
+    pub(crate) client_turn_id: Option<String>,
     pub(crate) trace_id: Option<String>,
     /// Call state at turn creation; model requests use the `StepContext` snapshot.
     pub(crate) realtime_active: bool,

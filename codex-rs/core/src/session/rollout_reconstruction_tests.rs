@@ -282,6 +282,7 @@ fn turn_started(turn_id: &str) -> RolloutItem {
     RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
         turn_attribution: None,
         turn_id: turn_id.to_string(),
+        client_turn_id: None,
         root_turn_id: None,
         trace_id: None,
         started_at: None,
@@ -294,6 +295,7 @@ fn turn_completed(turn_id: &str) -> RolloutItem {
     RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
         root_turn_id: None,
         turn_id: turn_id.to_string(),
+        client_turn_id: None,
         started_at: None,
         last_agent_message: None,
         error: None,
@@ -591,6 +593,7 @@ async fn reconstruct_history_rollback_keeps_history_and_metadata_in_sync_for_com
             codex_protocol::protocol::TurnStartedEvent {
                 turn_attribution: Some(first_attribution.clone()),
                 turn_id: first_turn_id.clone(),
+                client_turn_id: None,
                 root_turn_id: None,
                 trace_id: None,
                 started_at: None,
@@ -615,6 +618,7 @@ async fn reconstruct_history_rollback_keeps_history_and_metadata_in_sync_for_com
                     "root_turn_id": "rolled-back-root"
                 })),
                 turn_id: rolled_back_turn_id.clone(),
+                client_turn_id: None,
                 root_turn_id: None,
                 trace_id: None,
                 started_at: None,
@@ -1210,6 +1214,7 @@ async fn bounded_replay_matches_full_replay_after_empty_turn_compactions(
             codex_protocol::protocol::TurnAbortedEvent {
                 root_turn_id: None,
                 turn_id: Some(format!("wake-{window_number}")),
+                client_turn_id: None,
                 reason: TurnAbortReason::Interrupted,
                 error: None,
                 started_at: None,
@@ -1716,6 +1721,7 @@ async fn record_initial_history_resumed_aborted_turn_without_id_clears_active_tu
             codex_protocol::protocol::TurnAbortedEvent {
                 root_turn_id: None,
                 turn_id: None,
+                client_turn_id: None,
                 started_at: None,
                 reason: TurnAbortReason::Interrupted,
                 error: None,
@@ -1763,6 +1769,7 @@ async fn record_initial_history_resumed_unmatched_abort_preserves_active_turn_fo
             codex_protocol::protocol::TurnAbortedEvent {
                 root_turn_id: None,
                 turn_id: Some(unmatched_abort_turn_id),
+                client_turn_id: None,
                 started_at: None,
                 reason: TurnAbortReason::Interrupted,
                 error: None,

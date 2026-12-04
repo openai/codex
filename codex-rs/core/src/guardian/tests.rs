@@ -2435,6 +2435,7 @@ async fn guardian_reused_trunk_ignores_stale_prior_turn_completion() -> anyhow::
             msg: EventMsg::TurnComplete(TurnCompleteEvent {
                 root_turn_id: None,
                 turn_id: "stale-turn".to_string(),
+                client_turn_id: None,
                 started_at: None,
                 last_agent_message: Some(
                     "{\"risk_level\":\"high\",\"user_authorization\":\"low\",\"outcome\":\"deny\",\"rationale\":\"stale guardian rationale\"}"

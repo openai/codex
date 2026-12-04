@@ -232,6 +232,7 @@ fn turn_complete_event(
         msg: EventMsg::TurnComplete(TurnCompleteEvent {
             root_turn_id: None,
             turn_id: turn_id.to_string(),
+            client_turn_id: None,
             started_at: None,
             last_agent_message: last_agent_message.map(str::to_string),
             error: None,
@@ -248,6 +249,7 @@ fn turn_aborted_event(turn_id: &str) -> Event {
         msg: EventMsg::TurnAborted(TurnAbortedEvent {
             root_turn_id: None,
             turn_id: Some(turn_id.to_string()),
+            client_turn_id: None,
             started_at: None,
             reason: TurnAbortReason::Interrupted,
             error: None,

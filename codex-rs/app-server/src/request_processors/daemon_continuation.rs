@@ -108,6 +108,7 @@ impl ThreadRequestProcessor {
                 TurnAbortedEvent {
                     root_turn_id: None,
                     turn_id: Some(saved.turn_id.clone()),
+                    client_turn_id: saved.client_turn_id,
                     reason: TurnAbortReason::Interrupted,
                     error: None,
                     started_at: None,

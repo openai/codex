@@ -897,10 +897,10 @@ async fn interrupting_regular_turn_waiting_on_startup_prewarm_emits_turn_aborted
         root_turn_id,
         turn_id,
         reason,
-        error: _,
         started_at,
         completed_at,
         duration_ms,
+        ..
     }) = second.msg
     else {
         panic!("expected turn aborted event");
@@ -4408,6 +4408,7 @@ async fn record_initial_history_forked_hydrates_previous_turn_settings() {
             codex_protocol::protocol::TurnStartedEvent {
                 turn_attribution: None,
                 turn_id: turn_id.clone(),
+                client_turn_id: None,
                 root_turn_id: None,
                 trace_id: None,
                 started_at: None,
@@ -4430,6 +4431,7 @@ async fn record_initial_history_forked_hydrates_previous_turn_settings() {
             codex_protocol::protocol::TurnCompleteEvent {
                 root_turn_id: None,
                 turn_id,
+                client_turn_id: None,
                 last_agent_message: None,
                 error: None,
                 started_at: None,
@@ -6340,6 +6342,7 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
                 TurnCompleteEvent {
                     root_turn_id: None,
                     turn_id,
+                    client_turn_id: None,
                     last_agent_message: None,
                     error: None,
                     started_at: None,

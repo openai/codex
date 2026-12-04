@@ -53,6 +53,7 @@ fn turn_started(turn_id: &str) -> RolloutItem {
     RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
         turn_attribution: None,
         turn_id: turn_id.to_string(),
+        client_turn_id: None,
         root_turn_id: None,
         trace_id: None,
         started_at: None,
@@ -65,6 +66,7 @@ fn turn_complete(turn_id: &str) -> RolloutItem {
     RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
         root_turn_id: None,
         turn_id: turn_id.to_string(),
+        client_turn_id: None,
         started_at: None,
         last_agent_message: None,
         error: None,
@@ -78,6 +80,7 @@ fn turn_aborted(turn_id: &str) -> RolloutItem {
     RolloutItem::EventMsg(EventMsg::TurnAborted(TurnAbortedEvent {
         root_turn_id: None,
         turn_id: Some(turn_id.to_string()),
+        client_turn_id: None,
         started_at: None,
         reason: TurnAbortReason::Interrupted,
         error: None,

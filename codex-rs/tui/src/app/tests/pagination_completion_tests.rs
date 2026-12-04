@@ -59,6 +59,7 @@ pub(super) async fn completed_history_app(
         let mut events = vec![EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: turn_id.clone(),
+            client_turn_id: None,
             root_turn_id: None,
             trace_id: None,
             started_at: Some(finished - 125),
@@ -99,6 +100,7 @@ pub(super) async fn completed_history_app(
         events.push(EventMsg::TurnComplete(TurnCompleteEvent {
             root_turn_id: None,
             turn_id,
+            client_turn_id: None,
             last_agent_message: Some(format!("{name} answer")),
             error: None,
             started_at: Some(finished - 125),
