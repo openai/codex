@@ -250,7 +250,7 @@ async fn long_poll_read_fails_after_session_resume() {
 }
 
 #[tokio::test]
-async fn active_session_resume_is_rejected() {
+async fn active_session_resume_is_rejected_until_previous_owner_detaches() {
     let (first_tx, _first_rx) = mpsc::channel(16);
     let registry = SessionRegistry::new(crate::ExecServerTelemetry::default());
     let first_handler = Arc::new(ExecServerHandler::new(
@@ -294,6 +294,15 @@ async fn active_session_resume_is_rejected() {
     );
 
     first_handler.shutdown().await;
+    let resumed = second_handler
+        .initialize(InitializeParams {
+            client_name: "exec-server-test".to_string(),
+            resume_session_id: Some(initialize_response.session_id.clone()),
+        })
+        .await
+        .expect("the rejected connection can resume after detachment");
+    assert_eq!(resumed.session_id, initialize_response.session_id);
+    second_handler.shutdown().await;
 }
 
 #[tokio::test]

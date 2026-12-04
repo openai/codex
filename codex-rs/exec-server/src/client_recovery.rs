@@ -417,9 +417,10 @@ impl Inner {
         let mut registry_retry_attempt = 0;
         let last_error = loop {
             let mut stage = "transport";
+            let attempt_before_resume = registry_retry_attempt;
             let result = match timeout_at(
                 attach_deadline,
-                self.resume_once(&session_id, &mut stage),
+                self.resume_once(&session_id, &mut stage, &mut registry_retry_attempt),
             )
             .await
             {
@@ -438,6 +439,15 @@ impl Inner {
                             break format!("recovery timed out after {SESSION_RECOVERY_TIMEOUT:?}");
                         }
                     }
+                }
+                Ok(Err(error))
+                    if reconnect_immediately(
+                        &error,
+                        attempt_before_resume,
+                        registry_retry_attempt,
+                    ) && Instant::now() < attach_deadline =>
+                {
+                    continue;
                 }
                 Ok(Err(error)) => Err(error),
                 Err(_) => {
@@ -541,6 +551,7 @@ impl Inner {
         self: &Arc<Self>,
         session_id: &str,
         stage: &mut &'static str,
+        registry_retry_attempt: &mut u32,
     ) -> Result<
         (
             Arc<RpcClient>,
@@ -571,7 +582,12 @@ impl Inner {
         client.spawn_rpc_reader(&rpc_client, events_rx);
         *stage = "initialize";
         client
-            .initialize_rpc(&rpc_client, options, noise_context)
+            .initialize_rpc(
+                &rpc_client,
+                options,
+                noise_context,
+                Some(registry_retry_attempt),
+            )
             .await?;
 
         Ok((rpc_client, attempt_permit, executor_registration_id))
@@ -909,6 +925,16 @@ impl ExecServerClient {
             }
         });
     }
+}
+
+// Only a busy initialize retries on the same socket. If it then closes, that
+// wait already spaced this connection from the next registry lookup.
+pub(super) fn reconnect_immediately(
+    error: &ExecServerError,
+    attempt_before_resume: u32,
+    attempt_after_resume: u32,
+) -> bool {
+    matches!(error, ExecServerError::Closed) && attempt_after_resume != attempt_before_resume
 }
 
 pub(crate) fn is_retryable_recovery_error(error: &ExecServerError) -> bool {

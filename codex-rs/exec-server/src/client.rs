@@ -146,6 +146,7 @@ use crate::protocol::WriteParams;
 use crate::protocol::WriteResponse;
 use crate::rpc::RpcCallError;
 use crate::rpc::RpcClient;
+use crate::rpc::SESSION_ALREADY_ATTACHED_ERROR_CODE;
 use crate::rpc_server_requests::MAX_IN_FLIGHT_SERVER_CALLS;
 use codex_http_client::HttpClientFactory;
 
@@ -794,6 +795,7 @@ impl ExecServerClient {
         rpc_client: &RpcClient,
         options: ExecServerClientConnectOptions,
         noise_context: Option<NoiseInitializeContext>,
+        mut registry_retry_attempt: Option<&mut u32>,
     ) -> Result<InitializeResponse, ExecServerError> {
         let ExecServerClientConnectOptions {
             client_name,
@@ -804,6 +806,7 @@ impl ExecServerClient {
             .as_ref()
             .map_or(initialize_timeout, |context| context.timeout_for_error);
 
+        let started = tokio::time::Instant::now();
         timeout(initialize_timeout, async {
             let params = InitializeParams {
                 client_name,
@@ -813,18 +816,34 @@ impl ExecServerClient {
                 // This is the one RPC whose wire method and trace operation
                 // intentionally differ: preserve the compatibility initialize
                 // parent while measuring only the actual RPC as initialize_rpc.
-                let initialize_rpc_span = tracing::info_span!(
-                    parent: &noise_context.span,
-                    "codex.exec_server.remote.initialize_rpc",
-                    otel.kind = "client",
-                    otel.name = "codex.exec_server.remote.initialize_rpc",
-                );
-                let response = rpc_client
-                    .call_untraced(INITIALIZE_METHOD, &params)
-                    .instrument(initialize_rpc_span)
-                    .await;
-                drop(noise_context);
-                response?
+                loop {
+                    let initialize_rpc_span = tracing::info_span!(
+                        parent: &noise_context.span,
+                        "codex.exec_server.remote.initialize_rpc",
+                        otel.kind = "client",
+                        otel.name = "codex.exec_server.remote.initialize_rpc",
+                    );
+                    let response = rpc_client
+                        .call_untraced(INITIALIZE_METHOD, &params)
+                        .instrument(initialize_rpc_span)
+                        .await;
+                    // The old socket can still be detaching. Only this explicit refusal
+                    // leaves the authenticated connection free to initialize again.
+                    if let Err(RpcCallError::Server(error)) = &response
+                        && error.code == SESSION_ALREADY_ATTACHED_ERROR_CODE
+                        && let Some(attempt) = registry_retry_attempt.as_deref_mut()
+                        && let Some(id) = params.resume_session_id.as_deref()
+                        && !rpc_client.is_disconnected()
+                    {
+                        let delay = registry_recovery_retry_delay(id, *attempt);
+                        if delay < initialize_timeout.saturating_sub(started.elapsed()) {
+                            *attempt = attempt.saturating_add(1);
+                            tokio::time::sleep(delay).await;
+                            continue;
+                        }
+                    }
+                    break response?;
+                }
             } else {
                 rpc_client.call(INITIALIZE_METHOD, &params).await?
             };
@@ -1414,7 +1433,12 @@ impl ExecServerClient {
         // fill the bounded event channel and block the initialize response.
         client.spawn_rpc_reader(&rpc_client, events_rx);
         let initialize_response = client
-            .initialize_rpc(&rpc_client, options, noise_context)
+            .initialize_rpc(
+                &rpc_client,
+                options,
+                noise_context,
+                /*registry_retry_attempt*/ None,
+            )
             .await?;
         if let Some(info) = initialize_response.environment_info {
             assert!(

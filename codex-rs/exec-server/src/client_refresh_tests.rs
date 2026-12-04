@@ -10,6 +10,7 @@ use bytes::Bytes;
 use codex_config::ScopedSkillsConfig;
 use futures::future::BoxFuture;
 use pretty_assertions::assert_eq;
+use test_case::test_case;
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::sync::oneshot;
@@ -910,13 +911,14 @@ struct ControlledRpc {
     responses: tokio::sync::mpsc::Sender<crate::connection::JsonRpcConnectionEvent>,
 }
 
-async fn controlled_rpc() -> Result<ControlledRpc> {
+fn controlled_connection() -> (
+    crate::connection::JsonRpcConnection,
+    tokio::sync::mpsc::Receiver<codex_exec_server_protocol::JSONRPCMessage>,
+    tokio::sync::mpsc::Sender<crate::connection::JsonRpcConnectionEvent>,
+) {
     use crate::connection::JsonRpcConnection;
-    use crate::connection::JsonRpcConnectionEvent;
     use crate::connection::JsonRpcTransport;
-    use codex_exec_server_protocol::JSONRPCMessage;
-    use codex_exec_server_protocol::JSONRPCResponse;
-    let (outgoing_tx, mut requests) = tokio::sync::mpsc::channel(/*buffer*/ 8);
+    let (outgoing_tx, requests) = tokio::sync::mpsc::channel(/*buffer*/ 8);
     let (responses, incoming_rx) = tokio::sync::mpsc::channel(/*buffer*/ 8);
     let connection = JsonRpcConnection {
         outgoing_tx,
@@ -925,6 +927,14 @@ async fn controlled_rpc() -> Result<ControlledRpc> {
         task_handles: Vec::new(),
         transport: JsonRpcTransport::Plain,
     };
+    (connection, requests, responses)
+}
+
+async fn controlled_rpc() -> Result<ControlledRpc> {
+    use crate::connection::JsonRpcConnectionEvent;
+    use codex_exec_server_protocol::JSONRPCMessage;
+    use codex_exec_server_protocol::JSONRPCResponse;
+    let (connection, mut requests, responses) = controlled_connection();
     let connecting = ExecServerClient::connect(connection, /*options*/ Default::default());
     tokio::pin!(connecting);
     assert!(futures::poll!(connecting.as_mut()).is_pending());
@@ -949,6 +959,133 @@ async fn controlled_rpc() -> Result<ControlledRpc> {
         requests,
         responses,
     })
+}
+
+#[derive(Clone, Copy)]
+enum BusyResume {
+    Detach,
+    StayAttached,
+    DisconnectDuringBackoff,
+}
+
+#[test_case(Some(1), Duration::from_secs(10), BusyResume::Detach; "reuses one transport across busy responses")]
+#[test_case(Some(1), Duration::from_millis(100), BusyResume::StayAttached; "hands back to recovery if backoff exceeds budget")]
+#[test_case(None, Duration::from_secs(10), BusyResume::StayAttached; "explicit resume does not wait on a live owner")]
+#[test_case(Some(1), Duration::from_secs(10), BusyResume::DisconnectDuringBackoff; "reconnects after one delay if the socket closes during backoff")]
+#[tokio::test(start_paused = true)]
+async fn busy_noise_resume(
+    mut retries: Option<u32>,
+    initialize_timeout: Duration,
+    scenario: BusyResume,
+) -> Result<()> {
+    use crate::client::NoiseInitializeContext;
+    use crate::client::recovery::reconnect_immediately;
+    use crate::connection::JsonRpcConnectionEvent;
+    use crate::rpc::RpcClient;
+    use codex_exec_server_protocol::JSONRPCError;
+    use codex_exec_server_protocol::JSONRPCMessage;
+    use codex_exec_server_protocol::JSONRPCResponse;
+    let original = controlled_rpc().await?;
+    let (connection, mut requests, responses) = controlled_connection();
+    let (rpc, _events) = RpcClient::new(connection);
+    let server = tokio::spawn(async move {
+        let mut ids = Vec::new();
+        let expected_requests = match scenario {
+            BusyResume::Detach => 3,
+            BusyResume::StayAttached | BusyResume::DisconnectDuringBackoff => 1,
+        };
+        for attempt in 0..expected_requests {
+            let Some(JSONRPCMessage::Request(request)) = requests.recv().await else {
+                anyhow::bail!("expected resume request on the same connection");
+            };
+            assert_eq!(request.method, "initialize");
+            assert_eq!(
+                request.params.unwrap()["resumeSessionId"],
+                "controlled-session"
+            );
+            assert!(!ids.contains(&request.id));
+            ids.push(request.id.clone());
+            let reply = if attempt < 2 {
+                JSONRPCMessage::Error(JSONRPCError {
+                    id: request.id,
+                    error: crate::rpc::session_already_attached("busy".to_owned()),
+                })
+            } else {
+                JSONRPCMessage::Response(JSONRPCResponse {
+                    id: request.id,
+                    result: serde_json::json!({"sessionId": "controlled-session"}),
+                })
+            };
+            responses
+                .send(JsonRpcConnectionEvent::message(reply))
+                .await?;
+        }
+        if matches!(scenario, BusyResume::DisconnectDuringBackoff) {
+            // Let the client receive the refusal and enter its backoff first.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            responses
+                .send(JsonRpcConnectionEvent::Disconnected { reason: None })
+                .await?;
+        }
+        anyhow::Ok((requests, responses))
+    });
+    let started = Instant::now();
+    let before = retries;
+    let result = original
+        .client
+        .initialize_rpc(
+            &rpc,
+            crate::client_api::ExecServerClientConnectOptions {
+                initialize_timeout,
+                resume_session_id: Some("controlled-session".to_owned()),
+                ..Default::default()
+            },
+            Some(NoiseInitializeContext {
+                executor_registration_id: "registration".to_owned(),
+                span: tracing::Span::none(),
+                timeout_for_error: initialize_timeout,
+            }),
+            retries.as_mut(),
+        )
+        .await;
+    // A missing retry should close the request stream instead of hanging the server.
+    drop(rpc);
+    let (mut requests, _responses) = server.await??;
+    match scenario {
+        BusyResume::DisconnectDuringBackoff => {
+            let error = result.expect_err("socket closed during the busy delay");
+            let before = before.expect("automatic resume has a retry counter");
+            let after = retries.expect("automatic resume has a retry counter");
+            assert_eq!(after, before + 1);
+            assert_eq!(
+                started.elapsed(),
+                registry_recovery_retry_delay("controlled-session", before)
+            );
+            assert!(reconnect_immediately(&error, before, after));
+            assert!(!reconnect_immediately(&error, before, before));
+        }
+        BusyResume::StayAttached => {
+            assert!(matches!(
+                result,
+                Err(ExecServerError::Server {
+                    code: crate::rpc::SESSION_ALREADY_ATTACHED_ERROR_CODE,
+                    ..
+                })
+            ));
+            assert_eq!(retries, before);
+        }
+        BusyResume::Detach => {
+            result?;
+            assert_eq!(retries, Some(3));
+            assert!(started.elapsed() >= Duration::from_secs(3));
+            assert!(matches!(
+                requests.try_recv(),
+                Ok(JSONRPCMessage::Notification(n)) if n.method == "initialized"
+            ));
+        }
+    }
+    assert!(requests.is_empty());
+    Ok(())
 }
 
 #[tokio::test]
