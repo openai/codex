@@ -1076,23 +1076,14 @@ impl UnifiedExecProcessManager {
                 } else {
                     return Err(UnifiedExecError::StdinClosed);
                 }
-            } else {
-                match process.write(request.input.as_bytes()).await {
-                    Ok(()) => {
-                        // Give the remote process a brief window to react so that we are
-                        // more likely to capture its output in the poll below.
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                    }
-                    Err(err) => {
-                        if !process.has_exited() {
-                            if matches!(err, UnifiedExecError::ProcessFailed { .. }) {
-                                process.terminate();
-                                self.release_process(process_id, Some(locked_process)).await;
-                            }
-                            return Err(err);
-                        }
-                    }
+            } else if let Err(err) = process.write(request.input.as_bytes()).await
+                && !process.has_exited()
+            {
+                if matches!(err, UnifiedExecError::ProcessFailed { .. }) {
+                    process.terminate();
+                    self.release_process(process_id, Some(locked_process)).await;
                 }
+                return Err(err);
             }
         }
 
