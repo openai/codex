@@ -6,14 +6,14 @@
 //!
 //! - Prevent transient UI side effects (e.g. toggles bound to `?`) from triggering on pasted text.
 //! - Ensure Enter is treated as a newline *inside the paste*, not as "submit the message".
-//! - Avoid flicker caused by inserting a typed prefix and then immediately reclassifying it as
-//!   paste once enough chars have arrived.
+//! - Keep tentative text out of the draft until it can be classified. The composer may
+//!   show the first character while it waits, without committing an edit.
 //!
 //! This module provides the `PasteBurst` state machine. `ChatComposer` feeds it only
 //! text-producing character events (plain, Shift, or Windows AltGr) and uses the full buffering
 //! decisions to either:
 //!
-//! - briefly hold a first char (flicker suppression),
+//! - briefly hold a first char for classification,
 //! - buffer a burst as a single pasted string, or
 //! - let input flow through as normal typing.
 //!
@@ -49,8 +49,8 @@
 //! - `active`: true while we are still *actively* accepting characters into the current burst.
 //! - `buffer`: accumulated burst text that will eventually flush as a single `Paste(String)`.
 //!   A non-empty buffer is treated as "in burst context" even if `active` has been cleared.
-//! - `pending_first_char`: a single held char used for flicker suppression. The caller must
-//!   not render this char until it joins a burst through `BeginBufferFromPending` or
+//! - `pending_first_char`: a single tentative char. The caller must
+//!   not commit this char until it joins a burst through `BeginBufferFromPending` or
 //!   `append_control_char_if_active`, or flushes as a normal typed char (`FlushResult::Typed`).
 //! - `last_plain_char_time`/`consecutive_plain_char_burst`: the timing/count heuristic for
 //!   "paste-like" streams.
@@ -103,7 +103,7 @@
 //!
 //! - **Idle**: no buffered text, no pending char.
 //! - **Pending first char**: `pending_first_char` holds one char for up to
-//!   `PASTE_BURST_CHAR_INTERVAL` while we wait to see if a burst follows.
+//!   `PASTE_BURST_CHAR_INTERVAL` of input time, excluding the first preview draw.
 //! - **Active buffer**: `active`/`buffer` holds paste-like content until it times out and flushes.
 //! - **Enter suppress window**: `burst_window_until` keeps Enter treated as newline briefly after
 //!   burst activity so multiline pastes stay grouped.
@@ -111,7 +111,7 @@
 //! # ASCII vs Non-ASCII
 //!
 //! - [`PasteBurst::on_plain_char`] may return [`CharDecision::RetainFirstChar`] to hold the first
-//!   char and avoid flicker.
+//!   char until the caller knows whether it belongs to a paste.
 //! - [`PasteBurst::on_plain_char_no_hold`] never holds (used for IME/non-ASCII paths), since
 //!   holding a non-ASCII character can feel like dropped input.
 //!
@@ -177,7 +177,7 @@ pub(crate) struct PasteBurst {
     burst_window_until: Option<Instant>,
     buffer: String,
     active: bool,
-    // Hold first fast char briefly to avoid rendering flicker
+    // Hold the first character until it can be classified.
     pending_first_char: Option<(char, Instant)>,
 }
 
@@ -186,7 +186,7 @@ pub(crate) enum CharDecision {
     BeginBuffer { retro_chars: u16 },
     /// We are currently buffering; append the current char into the buffer.
     BufferAppend,
-    /// Do not insert/render this char yet; temporarily save the first fast
+    /// Do not commit this char yet; temporarily save the first fast
     /// char while we wait to see if a paste-like burst follows.
     RetainFirstChar,
     /// Begin buffering using the previously saved first char (no retro grab needed).
@@ -220,6 +220,21 @@ impl PasteBurst {
         PASTE_BURST_ACTIVE_IDLE_TIMEOUT + Duration::from_millis(1)
     }
 
+    /// A tentative first key can be painted without consuming it.
+    pub(super) fn pending_char(&self) -> Option<char> {
+        self.pending_first_char.map(|(ch, _)| ch)
+    }
+
+    /// Raw keys are timed when handled. A slow preview must not turn an Enter already
+    /// queued behind the first character into a submit. Exclude that one blocking draw
+    /// from both the first-key and idle clocks, preserving the remaining input interval.
+    pub(super) fn exclude_preview_time(&mut self, elapsed: Duration) {
+        if let Some((_, held_at)) = &mut self.pending_first_char {
+            *held_at += elapsed;
+            self.last_plain_char_time = Some(*held_at);
+        }
+    }
+
     /// Entry point: decide how to treat a plain char with current timing.
     pub fn on_plain_char(&mut self, ch: char, now: Instant) -> CharDecision {
         self.note_plain_char(now);
@@ -230,7 +245,7 @@ impl PasteBurst {
         }
 
         // If we already held a first char and receive a second fast char,
-        // start buffering without retro-grabbing (we never rendered the first).
+        // start buffering without retro-grabbing (we never committed the first).
         if let Some((held, held_at)) = self.pending_first_char
             && now.duration_since(held_at) <= PASTE_BURST_CHAR_INTERVAL
         {
@@ -287,8 +302,7 @@ impl PasteBurst {
     ///
     /// - [`FlushResult::Paste`] when a paste burst was active and buffered text is emitted as one
     ///   pasted string.
-    /// - [`FlushResult::Typed`] when a single fast first char was being held (flicker
-    ///   suppression) and no burst followed before the timeout elapsed.
+    /// - [`FlushResult::Typed`] when the first char timed out without a burst.
     /// - [`FlushResult::None`] when the timeout has not elapsed, or there is nothing to flush.
     pub fn flush_if_due(&mut self, now: Instant) -> FlushResult {
         let timeout = if self.is_active_internal() {

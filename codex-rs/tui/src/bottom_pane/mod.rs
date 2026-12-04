@@ -2464,6 +2464,24 @@ impl BottomPane {
     }
 
     pub(crate) fn is_in_paste_burst(&self) -> bool {
+        self.composer.is_in_paste_burst() || self.other_editor_in_paste_burst()
+    }
+
+    pub(crate) fn prepare_typing_preview(&mut self) -> bool {
+        // Popup selections are filtered by the committed draft. Paint both together.
+        self.no_modal_or_popup_active()
+            && !self.other_editor_in_paste_burst()
+            && self
+                .composer
+                .prepare_typing_preview(tokio::time::Instant::now().into_std())
+    }
+
+    pub(crate) fn finish_typing_preview(&mut self) {
+        self.composer
+            .finish_typing_preview(tokio::time::Instant::now().into_std());
+    }
+
+    fn other_editor_in_paste_burst(&self) -> bool {
         self.view_stack
             .last()
             .is_some_and(|view| view.is_in_paste_burst())
@@ -2471,7 +2489,6 @@ impl BottomPane {
                 .questions
                 .as_deref()
                 .is_some_and(bottom_pane_view::BottomPaneView::is_in_paste_burst)
-            || self.composer.is_in_paste_burst()
     }
 
     pub(crate) fn on_history_lookup_response(&mut self, response: HistoryLookupResponse) {

@@ -272,3 +272,42 @@ fn oversized_pasted_image_reports_error_without_copying() {
         .join("\n");
     insta::assert_snapshot!("oversized_pasted_image_error", message);
 }
+
+/// Behavior: fast "paste-like" ASCII input should buffer and then flush as a single paste. If
+/// the payload is small, it should insert directly (no placeholder).
+#[test]
+fn burst_paste_fast_small_buffers_and_flushes_on_stop() {
+    let (mut composer, _rx) = new_test_composer();
+
+    let count = 32;
+    let mut now = Instant::now();
+    let step = Duration::from_millis(/*millis*/ 1);
+    for _ in 0..count {
+        let _ = composer.handle_input_basic_with_time(
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+            now,
+        );
+        assert!(
+            composer.is_in_paste_burst(),
+            "expected active paste burst during fast typing"
+        );
+        assert!(
+            composer.draft.textarea.text().is_empty(),
+            "text should not appear during burst"
+        );
+        now += step;
+    }
+
+    assert!(
+        composer.draft.textarea.text().is_empty(),
+        "text should remain empty until flush"
+    );
+    let flush_time = now + PasteBurst::recommended_active_flush_delay() + step;
+    let flushed = composer.handle_paste_burst_flush(flush_time);
+    assert!(flushed, "expected buffered text to flush after stop");
+    assert_eq!(composer.draft.textarea.text(), "a".repeat(count));
+    assert!(
+        composer.draft.pending_pastes.is_empty(),
+        "no placeholder for small burst"
+    );
+}

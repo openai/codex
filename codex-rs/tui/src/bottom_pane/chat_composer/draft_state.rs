@@ -9,6 +9,8 @@ use crate::bottom_pane::textarea::TextArea;
 use crate::bottom_pane::textarea::TextAreaState;
 
 pub(super) struct DraftState {
+    /// Set only for a held character eligible to be painted over the rendered draft.
+    pub(super) preview_started: Option<std::time::Instant>,
     pub(super) textarea: TextArea,
     pub(super) textarea_state: RefCell<TextAreaState>,
     pub(super) is_bash_mode: bool,
@@ -26,6 +28,7 @@ pub(super) struct DraftState {
 impl DraftState {
     pub(super) fn new() -> Self {
         Self {
+            preview_started: None,
             textarea: TextArea::new(),
             textarea_state: RefCell::new(TextAreaState::default()),
             is_bash_mode: false,

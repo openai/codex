@@ -708,10 +708,19 @@ impl ChatWidget {
         self.bottom_pane.flush_pending_composer_input();
     }
 
-    // Returns true if caller should skip rendering this frame (a future frame is scheduled).
+    // True defers the regular draw and schedules another tick. A preview may still paint.
     pub(crate) fn handle_paste_burst_tick(&mut self, frame_requester: FrameRequester) -> bool {
         let flushed = self.bottom_pane.flush_paste_burst_if_due();
         self.finish_paste_burst_tick(frame_requester, flushed)
+    }
+
+    pub(crate) fn prepare_typing_preview(&mut self) -> bool {
+        self.external_editor_state == ExternalEditorState::Closed
+            && self.bottom_pane.prepare_typing_preview()
+    }
+
+    pub(crate) fn finish_typing_preview(&mut self) {
+        self.bottom_pane.finish_typing_preview();
     }
 
     pub(crate) fn handle_handoff_paste_tick(&mut self, frame_requester: FrameRequester) -> bool {
@@ -723,7 +732,7 @@ impl ChatWidget {
         if flushed {
             self.refresh_startup_recovery();
         }
-        // Paint the flushed input on this frame unless an editor is still buffering.
+        // Keep the classification timer running even when this draw can preview a single key.
         if self.is_in_paste_burst() {
             frame_requester.schedule_frame_in(
                 crate::bottom_pane::ChatComposer::recommended_paste_flush_delay(),

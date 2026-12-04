@@ -45,6 +45,38 @@ impl HyperlinkCache {
         }
     }
 
+    /// Detect edits touching a linked token, including its leading or trailing punctuation.
+    pub(super) fn touches_link(
+        &self,
+        text: &str,
+        row: usize,
+        row_start: usize,
+        cursor: usize,
+    ) -> bool {
+        if self.hyperlinks.is_empty() {
+            return false;
+        }
+
+        let prefix = text_for_display(&text[row_start..cursor]);
+        let column = self.source_columns[row] + source_text_width(&prefix);
+        let before = text[..cursor]
+            .rsplit(char::is_whitespace)
+            .next()
+            .unwrap_or("");
+        let after = text[cursor..]
+            .split(char::is_whitespace)
+            .next()
+            .unwrap_or("");
+        let start = column.saturating_sub(source_text_width(before));
+        let end = column + source_text_width(after);
+        let first = self
+            .hyperlinks
+            .partition_point(|link| link.columns.end <= start);
+        self.hyperlinks
+            .get(first)
+            .is_some_and(|link| link.columns.start < end)
+    }
+
     /// Attach complete destinations after styling without revisiting offscreen draft text.
     pub(super) fn mark(
         &self,

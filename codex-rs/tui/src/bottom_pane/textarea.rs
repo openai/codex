@@ -580,6 +580,50 @@ impl TextArea {
         self.cursor_pos_with_state(area, TextAreaState::default())
     }
 
+    pub(super) fn can_preview_insertion(&self) -> bool {
+        let target = self.edit_target();
+        !target.replaces_text() && target.start() == self.cursor() && !self.is_vim_replace_mode()
+    }
+
+    /// A preview takes one spare cell on the caret's row. Defer to the editor when the
+    /// insertion might rewrap text or shift multi-column glyphs. For a short ASCII draft
+    /// the suffix can move as already styled cells without re-laying out the text.
+    pub(super) fn preview_suffix_width(&self, area: Rect, x: u16) -> Option<usize> {
+        let text = self.text();
+        let cursor = self.cursor();
+        if x >= area.right().saturating_sub(1) {
+            return None;
+        }
+        // An empty or whitespace-only soft continuation can move back to the previous
+        // row when trailing spaces become interior separators. Use the actual draw's
+        // cached layout. A preflight wrap outside the timed paint can delay queued input.
+        let lines = self.wrapped_lines(area.width);
+        let row = lines
+            .partition_point(|line| line.start <= cursor)
+            .checked_sub(1)?;
+        let start = lines[row].start;
+        if start > 0 && !text[..start].ends_with('\n') && text[start..cursor].trim().is_empty() {
+            return None;
+        }
+        let suffix = &text[cursor..];
+        let suffix_width = if suffix.is_empty() || suffix.starts_with('\n') {
+            0
+        } else {
+            (text.len() + 1 < usize::from(area.width)
+                && suffix.len() + 1 < usize::from(area.right() - x)
+                && text.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
+            .then_some(suffix.len())?
+        };
+
+        let wrap_cache = self.wrap_cache.borrow();
+        let links = wrap_cache
+            .as_ref()?
+            .hyperlinks
+            .get_or_init(|| hyperlinks::HyperlinkCache::new(text, &lines));
+        // Moving existing cells cannot update the destination of an edited URL.
+        (!links.touches_link(text, row, start, cursor)).then_some(suffix_width)
+    }
+
     /// Returns an on-screen cursor position within `area`, accounting for wrapping and scrolling.
     ///
     /// Returns `None` when the viewport or caret is not visible.

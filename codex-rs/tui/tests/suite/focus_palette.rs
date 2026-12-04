@@ -796,9 +796,8 @@ fn no_daemon_skips_startup_and_discovery() -> Result<()> {
         };
         let mut terminal = PtyCodex::start(workspace.path(), home, &["--no-daemon"])?;
         terminal.wait_for_startup()?;
-        terminal.write_input(b"/status")?;
-        terminal.wait_for_screen("show current session configuration")?;
-        terminal.read_output(Duration::from_millis(/*millis*/ 200))?;
+        terminal.write_input(b"\x1b[200~/status\x1b[201~")?;
+        terminal.wait_for_screen("/status")?;
         terminal.write_input(b"\r")?;
         terminal.wait_for_screen("Model:")?;
         ensure!(

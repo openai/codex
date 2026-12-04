@@ -224,9 +224,19 @@ impl ChatComposer {
         }
 
         let state = *self.draft.textarea_state.borrow();
-        self.draft
+        let (x, y) = self
+            .draft
             .textarea
-            .cursor_pos_with_state(layout.textarea, state)
+            .cursor_pos_with_state(layout.textarea, state)?;
+        let advance = self.preview_at(layout.textarea, x).is_some();
+        Some((x + u16::from(advance), y))
+    }
+
+    pub(super) fn preview_at(&self, area: Rect, x: u16) -> Option<(char, usize)> {
+        self.draft.preview_started?;
+        let ch = self.draft.paste_burst.pending_char()?;
+        let suffix = self.draft.textarea.preview_suffix_width(area, x)?;
+        Some((ch, suffix))
     }
 
     pub(crate) fn desired_height_with_options(

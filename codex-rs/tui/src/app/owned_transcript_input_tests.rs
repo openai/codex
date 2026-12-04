@@ -847,13 +847,25 @@ async fn raw_multiline_paste_defers_rendering_and_submits_once() -> Result<()> {
     app.local_settings.tui.animations = false;
     app.transcript_cells = vec![Arc::new(PlainHistoryCell::new(vec!["Before paste".into()]))];
     tokio::time::pause();
-    // The first character starts a possible burst; defer further renders until the draw.
+    // Draw before any time has passed. The next key can still turn this into a paste.
     app.handle_tui_event(
         &mut tui,
         &mut server,
         TuiEvent::Key(KeyCode::Char('D').into()),
     )
     .await?;
+    let before_draw = screen(&tui);
+    app.handle_tui_event(&mut tui, &mut server, TuiEvent::Draw)
+        .await?;
+    let early = screen(&tui);
+    if cfg!(windows) {
+        assert_eq!(early, before_draw);
+    } else {
+        let cursor = tui.terminal.last_known_cursor_pos;
+        let line = early.lines().nth(usize::from(cursor.y)).unwrap();
+        insta::assert_snapshot!(line, @"› D");
+        assert_eq!(cursor.x, 3);
+    }
     let before = crate::custom_terminal::test_support::last_rendered_buffer(&tui.terminal).clone();
     app.transcript_cells = vec![Arc::new(PlainHistoryCell::new(vec!["After paste".into()]))];
     let rest = "ebug\t한국어\tASCII\t0123456789\n".repeat(80) + "end";
@@ -884,7 +896,6 @@ async fn raw_multiline_paste_defers_rendering_and_submits_once() -> Result<()> {
         &before
     );
     assert!(app.chat_widget.queued_user_message_texts().is_empty());
-    let during_paste = screen(&tui);
     // Wait out Windows' active-paste timeout and accidental-Enter suppression window.
     tokio::time::advance(Duration::from_secs(/*secs*/ 1)).await;
     // The draw that flushes the paste should also display it.
@@ -894,7 +905,7 @@ async fn raw_multiline_paste_defers_rendering_and_submits_once() -> Result<()> {
     insta::assert_snapshot!(
         "raw_paste_burst_render",
         format!(
-            "During paste:\n{during_paste}\n\nAfter flush:\n{}",
+            "Before first draw:\n{before_draw}\n\nAfter flush:\n{}",
             screen(&tui)
         )
     );
@@ -907,6 +918,76 @@ async fn raw_multiline_paste_defers_rendering_and_submits_once() -> Result<()> {
     tokio::time::resume();
     server.shutdown().await?;
     tui.set_owned_screen(/*owned*/ false)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn slash_popup_paints_pending_text_and_selection_together() -> Result<()> {
+    let mut app = crate::app::test_support::make_test_app().await;
+    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.set_owned_screen(/*owned*/ true)?;
+    tokio::time::pause();
+    app.handle_tui_event(&mut tui, &mut server, TuiEvent::Paste("/s".into()))
+        .await?;
+    app.handle_tui_event(&mut tui, &mut server, TuiEvent::Draw)
+        .await?;
+    let before = screen(&tui);
+    assert!(before.contains("› /skills "), "{before}");
+
+    app.handle_tui_event(
+        &mut tui,
+        &mut server,
+        TuiEvent::Key(KeyCode::Char('t').into()),
+    )
+    .await?;
+    app.handle_tui_event(&mut tui, &mut server, TuiEvent::Draw)
+        .await?;
+    // A preview of /st would still offer /skills on Enter until the edit settles.
+    assert_eq!(screen(&tui), before);
+    tokio::time::advance(Duration::from_millis(10)).await;
+    app.handle_tui_event(&mut tui, &mut server, TuiEvent::Draw)
+        .await?;
+    let after = screen(&tui);
+    assert!(
+        after.contains("› /st\n") && after.contains("› /status "),
+        "{after}"
+    );
+    tokio::time::resume();
+    server.shutdown().await?;
+    tui.set_owned_screen(/*owned*/ false)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn external_editor_waits_for_pending_character_before_handoff() -> Result<()> {
+    let mut app = crate::app::test_support::make_test_app().await;
+    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tokio::time::pause();
+    app.handle_tui_event(
+        &mut tui,
+        &mut server,
+        TuiEvent::Key(KeyCode::Char('x').into()),
+    )
+    .await?;
+    app.request_external_editor_launch(&mut tui);
+    app.handle_tui_event(&mut tui, &mut server, TuiEvent::Draw)
+        .await?;
+    assert_eq!(
+        app.chat_widget.external_editor_state(),
+        ExternalEditorState::Requested
+    );
+    tokio::time::advance(Duration::from_millis(10)).await;
+    app.handle_tui_event(&mut tui, &mut server, TuiEvent::Draw)
+        .await?;
+    assert_eq!(
+        app.chat_widget.external_editor_state(),
+        ExternalEditorState::Active
+    );
+    assert_eq!(app.chat_widget.composer_text_with_pending(), "x");
+    tokio::time::resume();
+    server.shutdown().await?;
     Ok(())
 }
 

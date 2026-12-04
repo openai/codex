@@ -207,6 +207,35 @@ impl ChatComposer {
         }
     }
 
+    /// Hold special prefixes until classification, since typing them can replace the prompt
+    /// or a skill separator. A single ordinary character can already be shown on this draw.
+    pub(in crate::bottom_pane) fn prepare_typing_preview(&mut self, now: Instant) -> bool {
+        if self.draft.preview_started.is_some() {
+            return false;
+        }
+        let Some(ch) = self.draft.paste_burst.pending_char() else {
+            return false;
+        };
+        let textarea = &self.draft.textarea;
+        if (!ch.is_ascii_graphic() && ch != ' ')
+            || self.draft.skill_completion_space_for_char(ch).is_some()
+            || (ch == '!' && self.config.shell_commands_enabled && textarea.cursor() == 0)
+            || !textarea.can_preview_insertion()
+        {
+            return false;
+        }
+        self.draft.preview_started = Some(now);
+        true
+    }
+
+    pub(in crate::bottom_pane) fn finish_typing_preview(&mut self, now: Instant) {
+        if let Some(started) = self.draft.preview_started {
+            self.draft
+                .paste_burst
+                .exclude_preview_time(now.duration_since(started));
+        }
+    }
+
     /// Applies any due `PasteBurst` flush at time `now`.
     ///
     /// Converts [`PasteBurst::flush_if_due`] results into concrete textarea mutations.
@@ -218,7 +247,11 @@ impl ChatComposer {
     /// - Input handling via [`ChatComposer::handle_input_basic`], so a due burst does not lag.
     /// - Submission, before deciding whether Enter belongs to an active paste burst.
     pub(super) fn handle_paste_burst_flush(&mut self, now: Instant) -> bool {
-        match self.draft.paste_burst.flush_if_due(now) {
+        let result = self.draft.paste_burst.flush_if_due(now);
+        if self.draft.paste_burst.pending_char().is_none() {
+            self.draft.preview_started = None;
+        }
+        match result {
             FlushResult::Paste(pasted) => {
                 // A trailing Enter may still belong to this unmarked paste.
                 self.apply_paste_with_shell_prefix(pasted, ShellPrefixHandling::Interpret);

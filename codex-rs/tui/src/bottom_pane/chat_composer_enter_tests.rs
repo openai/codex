@@ -56,6 +56,35 @@ fn enter_expires_paste_state_without_a_ui_tick() {
 }
 
 #[test]
+fn slow_first_draw_keeps_a_queued_paste_newline_and_later_enter_submits() {
+    let (mut composer, _rx) = new_test_composer();
+    let start = Instant::now();
+    composer.handle_input_basic_with_time(KeyCode::Char('x').into(), start);
+    assert!(composer.prepare_typing_preview(start));
+    let painted = start + Duration::from_millis(20);
+    composer.finish_typing_preview(painted);
+    assert!(!composer.prepare_typing_preview(painted));
+    assert_eq!(
+        composer.handle_submission_with_time(/*should_queue*/ false, painted),
+        (InputResult::None, true)
+    );
+    composer.handle_input_basic_with_time(KeyCode::Char('y').into(), painted);
+    assert_eq!(
+        composer.handle_submission_with_time(
+            /*should_queue*/ false,
+            painted + Duration::from_secs(1)
+        ),
+        (
+            InputResult::Submitted {
+                text: "x\ny".to_string(),
+                text_elements: Vec::new()
+            },
+            true
+        )
+    );
+}
+
+#[test]
 fn plain_enter_submits_expired_vim_insert_input() {
     snapshot_composer_state_with_width(
         "vim_enter_after_expired_paste",

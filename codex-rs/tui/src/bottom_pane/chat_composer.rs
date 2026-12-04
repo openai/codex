@@ -289,8 +289,10 @@
 //! [`PasteBurst`](super::paste_burst::PasteBurst) buffers text-producing keys (plain, Shift, or
 //! Windows AltGr) and integrates buffered text through the composer, avoiding transient shortcut UI.
 //! It briefly holds the first ASCII char or an eligible skill-completion punctuation mark to detect
-//! a burst. Other non-ASCII chars appear immediately for IME responsiveness, but still participate
-//! in burst detection.
+//! a burst. Outside Windows an early draw can show ordinary typing by painting the held
+//! character over the rendered row. The real draft is unchanged until the key settles. Edits
+//! that may replace text or change wrapping wait for classification. Other non-ASCII chars
+//! appear immediately for IME responsiveness, but still participate in burst detection.
 //! Parent views must keep flushing editors that lose focus while input is buffered; a hidden
 //! editor's pending burst can otherwise keep the shared draw loop waiting indefinitely.
 //!
@@ -319,6 +321,8 @@
 //!   pasted text. This preserves the order when a paste arrives before the next burst-flush tick;
 //!   buffered keys have already been classified and go directly through `apply_paste`.
 //!   Image detection probes only regular files. Pasted device and FIFO paths stay literal.
+//! - A typing preview can paint a held character and advance the caret before the edit commits.
+//!   Edits touching a linked URL wait so its text and terminal destination update together.
 //! - Accepted clipboard images during Cloud handoff settle buffered typing before inserting their
 //!   placeholder. This edit keeps a newly settled leading bang literal if navigation fails.
 //! - Startup recovery previews held keys with the live Vim Replace policy without consuming them.
@@ -3900,7 +3904,7 @@ impl ChatComposer {
                         return (InputResult::None, true);
                     }
                     CharDecision::RetainFirstChar => {
-                        // Keep the first fast char pending momentarily.
+                        self.draft.preview_started = None;
                         self.draft.skill_completion_space =
                             completion_punctuation.map(|(space, _)| space);
                         return (InputResult::None, true);
@@ -5009,7 +5013,8 @@ impl ChatComposer {
         if options.max_height.is_none() {
             state.follow_cursor();
         }
-        let textarea_is_empty = self.draft.textarea.text().is_empty() && !self.draft.is_bash_mode;
+        let mut textarea_is_empty =
+            self.draft.textarea.text().is_empty() && !self.draft.is_bash_mode;
         if self.draft.input_enabled {
             if let Some(mask_char) = mask_char {
                 self.draft
@@ -5041,6 +5046,20 @@ impl ChatComposer {
                         &highlights,
                     );
                 }
+            }
+            if self.draft.preview_started.is_some()
+                && let Some((x, y)) = self
+                    .draft
+                    .textarea
+                    .cursor_pos_with_state(textarea_rect, *state)
+                && let Some((ch, suffix)) = self.preview_at(textarea_rect, x)
+                && buf.area.contains((x, y).into())
+                && buf.area.contains((x + suffix as u16, y).into())
+            {
+                let caret = buf.index_of(x, y);
+                buf.content[caret..=caret + suffix].rotate_right(1);
+                buf.content[caret].set_char(mask_char.unwrap_or(ch));
+                textarea_is_empty = false;
             }
         }
         if !options.unfocused && (!self.draft.input_enabled || textarea_is_empty) {
@@ -12131,57 +12150,6 @@ mod tests {
         assert!(flushed, "expected pending first char to flush");
         assert_eq!(composer.draft.textarea.text(), "h");
         assert!(!composer.is_in_paste_burst());
-    }
-
-    /// Behavior: fast "paste-like" ASCII input should buffer and then flush as a single paste. If
-    /// the payload is small, it should insert directly (no placeholder).
-    #[test]
-    fn burst_paste_fast_small_buffers_and_flushes_on_stop() {
-        use crossterm::event::KeyCode;
-        use crossterm::event::KeyEvent;
-        use crossterm::event::KeyModifiers;
-
-        let (tx, _rx) = unbounded_channel::<AppEvent>();
-        let sender = AppEventSender::new(tx);
-        let mut composer = ChatComposer::new(
-            /*has_input_focus*/ true,
-            sender,
-            /*enhanced_keys_supported*/ false,
-            "Ask Codex to do anything".to_string(),
-            /*disable_paste_burst*/ false,
-        );
-
-        let count = 32;
-        let mut now = Instant::now();
-        let step = Duration::from_millis(/*millis*/ 1);
-        for _ in 0..count {
-            let _ = composer.handle_input_basic_with_time(
-                KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
-                now,
-            );
-            assert!(
-                composer.is_in_paste_burst(),
-                "expected active paste burst during fast typing"
-            );
-            assert!(
-                composer.draft.textarea.text().is_empty(),
-                "text should not appear during burst"
-            );
-            now += step;
-        }
-
-        assert!(
-            composer.draft.textarea.text().is_empty(),
-            "text should remain empty until flush"
-        );
-        let flush_time = now + PasteBurst::recommended_active_flush_delay() + step;
-        let flushed = composer.handle_paste_burst_flush(flush_time);
-        assert!(flushed, "expected buffered text to flush after stop");
-        assert_eq!(composer.draft.textarea.text(), "a".repeat(count));
-        assert!(
-            composer.draft.pending_pastes.is_empty(),
-            "no placeholder for small burst"
-        );
     }
 
     /// Behavior: fast "paste-like" ASCII input should buffer and then flush as a single paste. If

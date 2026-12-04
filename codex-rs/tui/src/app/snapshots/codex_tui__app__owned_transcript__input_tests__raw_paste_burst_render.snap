@@ -1,8 +1,8 @@
 ---
 source: tui/src/app/owned_transcript_input_tests.rs
-expression: "format!(\"During paste:\\n{during_paste}\\n\\nAfter flush:\\n{}\", screen(&tui))"
+expression: "format!(\"Before first draw:\\n{before_draw}\\n\\nAfter flush:\\n{}\", screen(&tui))"
 ---
-During paste:
+Before first draw:
 Before paste
 
 
