@@ -20,7 +20,7 @@ impl App {
         effort: Option<ReasoningEffort>,
     ) {
         // A picker left open during recovery or a task switch must not affect the new model.
-        if self.active_thread_id != Some(thread_id)
+        if self.active_thread_id() != Some(thread_id)
             || self.chat_widget.thread_id() != Some(thread_id)
             || self.chat_widget.current_model() != LUNA_RESERVE_MODEL
         {
@@ -51,7 +51,7 @@ impl App {
         if self.rate_limit_refresh_state.has_pending_recovery() {
             return;
         }
-        let Some(thread_id) = self.active_thread_id else {
+        let Some(thread_id) = self.active_thread_id() else {
             return;
         };
         if Some(thread_id) != self.chat_widget.thread_id() {

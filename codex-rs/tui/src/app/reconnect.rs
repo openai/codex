@@ -423,12 +423,13 @@ impl App {
         self.chat_widget.thread_params_mode = app_server.thread_params_mode();
         self.chat_widget.app_server_path_convention = app_server.path_convention();
         self.chat_widget.pending_cloud_turn_settings = app_server.pending_cloud_turn_settings();
-        self.chat_widget.set_local_worktree_operations(
-            !crate::uses_remote_workspace_or_environment(
+        self.thread_views
+            .current_mut()
+            .chat_widget
+            .set_local_worktree_operations(!crate::uses_remote_workspace_or_environment(
                 &self.app_server_target,
                 self.environment_manager.as_ref(),
-            ),
-        );
+            ));
         self.chat_widget.windows_sandbox_local_server =
             !self.app_server_target.uses_remote_workspace()
                 && app_server.app_server_platform_os() == Some("windows");
@@ -706,7 +707,7 @@ impl App {
         if let Some(id) = displayed
             && let Some(snapshot) = self.activate_thread_for_replay(id).await
         {
-            self.active_thread_id = Some(id);
+            self.bind_thread_view(Some(id));
             self.recap.seed_from_turns(&snapshot.turns, Instant::now());
             if let Err(err) = self
                 .render_thread_snapshot(
@@ -730,7 +731,7 @@ impl App {
                 self.schedule_recap_check(id, Instant::now());
             }
         } else {
-            self.active_thread_id = None;
+            self.bind_thread_view(/*thread_id*/ None);
             self.primary_thread_id = None;
             self.primary_session_configured = None;
             let init = self.chatwidget_init_for_forked_or_resumed_thread(

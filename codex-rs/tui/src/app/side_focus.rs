@@ -505,7 +505,11 @@ impl App {
             pane.agents.pending_link = None;
         }
         self.cancel_transcript_browsing(tui);
-        clear_transcript_interaction(&mut self.transcript_view, &self.transcript_cells);
+        let thread_view = self.thread_views.current_mut();
+        clear_transcript_interaction(
+            &mut thread_view.transcript_view,
+            &thread_view.transcript_cells,
+        );
         self.cancel_pending_key_chord();
     }
 

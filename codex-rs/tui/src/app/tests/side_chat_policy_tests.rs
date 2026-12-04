@@ -395,9 +395,8 @@ async fn pending_scrollback_switch_keeps_pasted_input_in_the_source_draft() -> R
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let (mut server, _model, parent) = Box::pin(saved_chat_parent(&mut app, &tui)).await?;
     let child = fork_saved_chat(&app, &mut server, parent).await?;
-    app.active_thread_id = Some(parent);
-    app.chat_widget
-        .handle_thread_session_quiet(test_thread_session(parent, app.config.cwd.to_path_buf()));
+    app.bind_thread_view(Some(parent));
+    app.configure_test_thread_quiet(parent);
     while ops.try_recv().is_ok() {}
 
     let draft = "Check the build";

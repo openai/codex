@@ -2302,7 +2302,7 @@ async fn daybreak_command_persists_and_confirms_each_selection() -> Result<()> {
 
     let started = server.start_thread(&app.config).await?;
     let thread_id = started.session.thread_id;
-    app.active_thread_id = Some(thread_id);
+    app.bind_thread_view(Some(thread_id));
     app.chat_widget.handle_thread_session_quiet(started.session);
     app.chat_widget.update_account_state(
         /*status_account_display*/ None, /*plan_type*/ None,
@@ -2492,7 +2492,7 @@ async fn daybreak_command_persists_and_confirms_each_selection() -> Result<()> {
     while events.try_recv().is_ok() {}
 
     let missing_thread_id = ThreadId::new();
-    app.active_thread_id = Some(missing_thread_id);
+    app.bind_thread_view(Some(missing_thread_id));
     assert!(
         !app.persist_daybreak_selection(&mut server, missing_thread_id, /*enabled*/ true)
             .await
@@ -2501,7 +2501,7 @@ async fn daybreak_command_persists_and_confirms_each_selection() -> Result<()> {
     assert!(!app.chat_widget.daybreak_enabled);
     assert!(!app.config.daybreak_enabled);
 
-    app.active_thread_id = Some(thread_id);
+    app.bind_thread_view(Some(thread_id));
     app.persist_daybreak_selection(&mut server, thread_id, /*enabled*/ true)
         .await;
     assert!(next_history_message(&mut events).contains("Daybreak on"));
@@ -3713,13 +3713,13 @@ async fn delete_current_thread_navigates_only_after_success() -> Result<()> {
         app.app_server_target = target;
         let mut tui = crate::tui::test_support::make_test_tui()?;
         let missing_id = ThreadId::new();
-        app.active_thread_id = Some(missing_id);
+        app.bind_thread_view(Some(missing_id));
         app.chat_widget.insert_str("Retained on failure");
         assert_matches!(
             app.delete_current_thread(&mut tui, &mut server).await?,
             AppRunControl::Continue
         );
-        assert_eq!(app.active_thread_id, Some(missing_id));
+        assert_eq!(app.active_thread_id(), Some(missing_id));
         assert_eq!(
             app.chat_widget.composer_text_with_pending(),
             "Retained on failure"
@@ -3734,7 +3734,7 @@ async fn delete_current_thread_navigates_only_after_success() -> Result<()> {
                 crate::app_server_session::ResumeModelSettings::RestoreFromThread,
             )
             .await?;
-        app.active_thread_id = Some(thread_id);
+        app.bind_thread_view(Some(thread_id));
         app.enqueue_primary_thread_session(resumed.session.clone(), resumed.turns)
             .await?;
         app.chat_widget.handle_thread_session(resumed.session);
@@ -3777,7 +3777,7 @@ async fn delete_current_thread_navigates_only_after_success() -> Result<()> {
             app.delete_current_thread(&mut tui, &mut server).await?,
             AppRunControl::Continue
         );
-        assert_eq!(app.active_thread_id, Some(thread_id));
+        assert_eq!(app.active_thread_id(), Some(thread_id));
         assert!(app.threads.side_threads.contains_key(&side_id));
         assert!(!app.agents_overview_has_focus());
         assert_eq!(recorded_params(&requests, "thread/delete").len(), 1);
@@ -3813,7 +3813,7 @@ async fn delete_current_thread_navigates_only_after_success() -> Result<()> {
         }
         assert_eq!(
             (
-                app.active_thread_id,
+                app.active_thread_id(),
                 app.primary_thread_id,
                 app.chat_widget.thread_id()
             ),
@@ -3997,7 +3997,7 @@ async fn embedded_archive_completes_after_opening_command_center() -> Result<()>
     let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let (_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
-    app.active_thread_id = Some(thread_id);
+    app.bind_thread_view(Some(thread_id));
     Box::pin(app.archive_current_thread(&mut tui, &mut server)).await?;
     assert!(app.agents_overview_has_focus());
     assert_matches!(
@@ -4352,7 +4352,7 @@ async fn archive_current_thread_returns_to_agents() -> Result<()> {
         );
         assert_eq!(
             (
-                app.active_thread_id,
+                app.active_thread_id(),
                 app.primary_thread_id,
                 app.chat_widget.thread_id()
             ),
@@ -8362,7 +8362,7 @@ async fn external_writer_escape_preserves_snapshot_and_explicit_quits() -> Resul
         )
         .await?;
         app.app_server_target = target;
-        app.active_thread_id = Some(thread_id);
+        app.bind_thread_view(Some(thread_id));
         app.primary_thread_id = Some(thread_id);
         app.ensure_thread_channel(thread_id).mark_external_writer();
         app.chat_widget.show_external_writer_thread();
@@ -8405,7 +8405,7 @@ async fn external_writer_escape_preserves_snapshot_and_explicit_quits() -> Resul
             AppRunControl::Continue
         );
         assert!(!app.chat_widget.has_active_view());
-        assert_eq!(app.active_thread_id, Some(thread_id));
+        assert_eq!(app.active_thread_id(), Some(thread_id));
         assert!(app.chat_widget.is_external_writer_view());
         assert_eq!(
             app.chat_widget.composer_text_with_pending(),

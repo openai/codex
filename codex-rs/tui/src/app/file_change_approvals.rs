@@ -22,7 +22,7 @@ impl App {
         &mut self,
         event: ThreadBufferedEvent,
     ) {
-        let changes = match (&event, self.active_thread_id) {
+        let changes = match (&event, self.active_thread_id()) {
             (ThreadBufferedEvent::Request(request), Some(thread_id)) => match request.as_ref() {
                 ServerRequest::FileChangeRequestApproval { params, .. } => {
                     self.thread_file_change_changes(thread_id, &params.turn_id, &params.item_id)

@@ -34,14 +34,15 @@ async fn browsing_loads_before_the_oldest_prompt_after_a_partial_answer() -> Res
                 ])) as Arc<dyn HistoryCell>
             })
             .collect();
-        app.transcript_cells
-            .extend(crate::thread_transcript::thread_items_to_transcript_cells(
+        app.thread_views.current_mut().transcript_cells.extend(
+            crate::thread_transcript::thread_items_to_transcript_cells(
                 Some(thread_id),
                 &app.config.cwd,
                 started.turns.iter().flat_map(Turn::item_payloads).cloned(),
                 crate::thread_transcript::RawReasoningVisibility::Hidden,
                 Some(&app.config),
-            ));
+            ),
+        );
         app.enqueue_primary_thread_session(started.session, started.turns)
             .await?;
         app.scrollback_has_older_history = app_server.has_older_history(thread_id);
@@ -67,7 +68,7 @@ async fn browsing_loads_before_the_oldest_prompt_after_a_partial_answer() -> Res
             ),
             (true, 0)
         );
-        assert!(!app.transcript_view.needs_history(&app.transcript_cells));
+        assert!(!app.transcript_needs_history());
         app.handle_tui_event(&mut tui, &mut app_server, TuiEvent::Draw)
             .await?;
         assert_eq!(

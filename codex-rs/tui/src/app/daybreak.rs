@@ -14,7 +14,7 @@ impl App {
             .config_ref()
             .features
             .enabled(Feature::CliDaybreak)
-            || self.active_thread_id != Some(thread_id)
+            || self.active_thread_id() != Some(thread_id)
         {
             return false;
         }

@@ -108,8 +108,8 @@ async fn older_page_hydration_keeps_pending_computer_and_exploration_completion(
         current.status = TurnStatus::InProgress;
         // Separate projections model reasoning arriving on its own intervening page.
         app.transcript_cells = project(&app, &current.items[..1]);
-        app.transcript_cells
-            .extend(project(&app, &current.items[1..2]));
+        let reasoning = project(&app, &current.items[1..2]);
+        app.transcript_cells.extend(reasoning);
         app.join_older_activity_group(/*boundary*/ 1, std::slice::from_ref(&current));
         assert!(app.transcript_cells.is_empty());
         if matches!(kind, ActivityKind::Computer) {

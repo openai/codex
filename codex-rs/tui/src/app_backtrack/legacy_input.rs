@@ -31,15 +31,16 @@ impl App {
             if self.handle_backtrack_preview_key(tui, *key) {
                 return Ok(true);
             }
+            let thread_view = self.thread_views.current_mut();
             if self.keymap.pager.find.is_pressed(*key) {
                 self.transcript_view.begin_search();
             } else if self.keymap.pager.close.is_pressed(*key)
                 || self.keymap.pager.close_transcript.is_pressed(*key)
             {
                 self.close_transcript_overlay(tui);
-            } else if !self.transcript_view.navigate_pager(
+            } else if !thread_view.transcript_view.navigate_pager(
                 *key,
-                &self.transcript_cells,
+                &thread_view.transcript_cells,
                 &self.keymap.pager,
             ) {
                 return Ok(false);
@@ -238,7 +239,7 @@ impl App {
                 if let Some(Overlay::Transcript(overlay)) = &mut self.overlay {
                     overlay.scroll(rows);
                 } else {
-                    self.transcript_view.scroll(&self.transcript_cells, rows);
+                    self.scroll_transcript(rows);
                 }
                 tui.frame_requester().schedule_frame();
             }

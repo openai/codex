@@ -299,8 +299,7 @@ async fn transcript_flag_off_preserves_viewer_and_backtracking() -> Result<()> {
     let keymap_config = toml::from_str("[composer]\nsubmit = [\"ctrl-x enter\"]")?;
     app.keymap =
         crate::keymap::RuntimeKeymap::from_config(&keymap_config).expect("valid composer chord");
-    app.chat_widget
-        .apply_keymap_update(keymap_config, &app.keymap);
+    app.update_chat_keymap(keymap_config);
     let mut app_server = start_config_write_test_app_server(&app).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let session = test_thread_session(ThreadId::new(), app.config.cwd.to_path_buf());

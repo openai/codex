@@ -11,6 +11,13 @@ use crate::keymap::KeymapContextSet;
 mod select_mode;
 
 impl App {
+    pub(super) fn update_chat_keymap(&mut self, config: codex_config::types::TuiKeymap) {
+        self.thread_views
+            .current_mut()
+            .chat_widget
+            .apply_keymap_update(config, &self.keymap);
+    }
+
     pub(super) fn resolve_key_layout(&self, tui: &tui::Tui, key: KeyEvent) -> KeyEvent {
         self.keymap
             .resolve_layout(key, &self.key_chord_matcher, || {
@@ -94,7 +101,10 @@ impl App {
         // consumes it.
         self.chat_widget
             .observe_config_editor_transition_key_event(key_event);
-        self.transcript_view.set_keymap_bindings(&self.keymap);
+        self.thread_views
+            .current_mut()
+            .transcript_view
+            .set_keymap_bindings(&self.keymap);
         if let Some(overlay) = &mut self.overlay {
             overlay.set_keymap_bindings(&self.keymap);
         }
@@ -524,9 +534,10 @@ impl App {
             self.chat_widget.set_raw_output_mode(enabled);
         }
         if tui.is_owned_screen() {
-            self.transcript_view.set_presentation(
-                self.transcript_view.is_detailed(),
-                self.chat_widget.history_render_mode(),
+            let thread_view = self.thread_views.current_mut();
+            thread_view.transcript_view.set_presentation(
+                thread_view.transcript_view.is_detailed(),
+                thread_view.chat_widget.history_render_mode(),
             );
             tui.frame_requester().schedule_frame();
             return;
@@ -911,7 +922,7 @@ impl App {
     ) -> bool {
         if self.keymap.app.open_warnings.is_pressed(key_event) {
             self.verify_managed_daemon().await;
-            self.chat_widget.open_warnings(&self.transcript_cells);
+            self.open_warnings();
             return true;
         }
         if self.is_side_toggle(key_event) {

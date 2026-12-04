@@ -84,13 +84,13 @@ pub(super) async fn run_lifecycle_modal<T>(
                                 if let Some(view) = &mut app.agents_overview.workspace.view {
                                     super::conversation_workspace::dispatch_docked_key(
                                         view,
-                                        &mut app.chat_widget,
+                                        &mut app.thread_views.current_mut().chat_widget,
                                         key,
                                         app.routed_key_activation,
                                     );
                                 }
                             } else {
-                                app.chat_widget.handle_key_event_with_activation_key(key, app.routed_key_activation);
+                                app.thread_views.current_mut().chat_widget.handle_key_event_with_activation_key(key, app.routed_key_activation);
                             }
                         }
                         tui.frame_requester().schedule_frame();

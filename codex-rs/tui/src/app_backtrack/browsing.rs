@@ -46,9 +46,7 @@ impl App {
         }
         self.backtrack.origin = Some(match &mut self.overlay {
             Some(Overlay::Transcript(overlay)) => BrowsingOrigin::Overlay(overlay.bookmark()),
-            _ if tui.is_owned_screen() => {
-                BrowsingOrigin::Owned(self.transcript_view.bookmark(&self.transcript_cells))
-            }
+            _ if tui.is_owned_screen() => BrowsingOrigin::Owned(self.transcript_bookmark()),
             _ => BrowsingOrigin::Inline,
         });
     }
@@ -80,8 +78,7 @@ impl App {
             if let Some(index) =
                 nth_user_position(&self.transcript_cells, self.backtrack.nth_user_message)
             {
-                self.transcript_view
-                    .jump_to_entry(&self.transcript_cells, index);
+                self.jump_to_transcript_entry(index);
             }
         }
         self.apply_backtrack_selection_internal(self.backtrack.nth_user_message);

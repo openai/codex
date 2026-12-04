@@ -87,7 +87,7 @@ async fn misalignment_continuation_requires_current_review_and_submits_once() ->
         session.approval_policy = AskForApproval::OnRequest;
         session.permission_profile = PermissionProfile::read_only();
         session.active_permission_profile = None;
-        app.active_thread_id = Some(thread_id);
+        app.bind_thread_view(Some(thread_id));
         app.chat_widget.handle_thread_session(session);
         if !reject {
             app.chat_widget.update_account_state(

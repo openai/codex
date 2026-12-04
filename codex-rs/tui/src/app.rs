@@ -88,7 +88,6 @@ use crate::test_support::test_path_buf;
 #[cfg(test)]
 use crate::test_support::test_path_display;
 use crate::token_usage::TokenUsage;
-use crate::transcript_reflow::TranscriptReflowState;
 use crate::tui;
 use crate::tui::TuiEvent;
 use crate::update_action::UpdateAction;
@@ -316,6 +315,7 @@ mod thread_routing;
 mod thread_session_state;
 mod thread_settings;
 mod thread_title;
+pub(crate) mod thread_views;
 mod transcript_export;
 pub(crate) use transcript_export::ExportConflict;
 mod tui_mode_picker;
@@ -343,6 +343,7 @@ use self::side::SideThreadState;
 use self::side_companion::SideCompanion;
 use self::startup_prompts::*;
 use self::thread_events::*;
+use self::thread_views::ThreadViews;
 
 const EXTERNAL_EDITOR_HINT: &str = "Save and close external editor to continue.";
 const THREAD_EVENT_CHANNEL_CAPACITY: usize = 32768;
@@ -584,7 +585,7 @@ pub(crate) struct App {
     pub(crate) app_event_tx: AppEventSender,
     backend_event_generations: HashMap<crate::backend_id::BackendId, uuid::Uuid>,
     backend_registry: backend_registry::BackendRegistry,
-    pub(crate) chat_widget: ChatWidget,
+    pub(crate) thread_views: ThreadViews,
     workspace_command_runner: Option<WorkspaceCommandRunner>,
     /// Legacy bootstrap and server-setting inputs; local preferences live in `local_settings`.
     pub(crate) config: Config,
@@ -609,42 +610,24 @@ pub(crate) struct App {
 
     pub(crate) file_search: FileSearchManager,
 
-    pub(crate) transcript_cells: Vec<Arc<dyn HistoryCell>>,
-    native_history: native_history::NativeHistory,
-    pub(crate) transcript_view: crate::transcript_view::TranscriptView,
     conversation_frame: owned_transcript::ConversationFrame,
 
     // Alternate-screen overlays: transcript, diff, and analytics.
     pub(crate) overlay: Option<Overlay>,
     pub(crate) retained_analytics: Option<Box<crate::analytics::AnalyticsView>>,
-    pub(crate) deferred_history_lines: Vec<crate::terminal_hyperlinks::HyperlinkLine>,
-    has_emitted_history_lines: bool,
-    transcript_reflow: TranscriptReflowState,
-    initial_history_replay_buffer: Option<InitialHistoryReplayBuffer>,
     pending_thread_switch_resets: usize,
     pending_input_drain: Option<ThreadTransition>,
-    pub(crate) scrollback_has_older_history: bool,
 
     pub(crate) enhanced_keys_supported: bool,
     pub(crate) keymap: RuntimeKeymap,
     pub(crate) key_chord_matcher: KeyChordMatcher,
     routed_key_activation: Option<KeyBinding>,
 
-    /// The foreground loop owns stream pacing; stopped animations have no timer.
-    pub(crate) commit_animation: Option<tokio::time::Interval>,
     // Shared across ChatWidget instances so invalid status-line config warnings only emit once.
     status_line_invalid_items_warned: Arc<AtomicBool>,
     // Shared across ChatWidget instances so invalid terminal-title config warnings only emit once.
     terminal_title_invalid_items_warned: Arc<AtomicBool>,
-    // Tracks active skill-load warnings so refreshes do not duplicate history cells.
-    skill_load_warnings: SkillLoadWarningState,
 
-    // Esc-backtracking state grouped
-    pub(crate) backtrack: crate::app_backtrack::BacktrackState,
-    /// When set, the next draw rebuilds terminal scrollback from the retained transcript cells.
-    ///
-    /// This keeps scrollback consistent with the retained transcript after backtracking.
-    pub(crate) backtrack_render_pending: bool,
     pub(crate) feedback: codex_feedback::CodexFeedback,
     feedback_audience: FeedbackAudience,
     environment_manager: Arc<EnvironmentManager>,
@@ -687,7 +670,6 @@ pub(crate) struct App {
     pane_resize: Option<side_pane::PaneResize>,
     passive_link_drag: Option<(ThreadId, Rect)>,
     sidebar_press: Option<side_focus::SidebarPress>,
-    active_thread_id: Option<ThreadId>,
     primary_thread_id: Option<ThreadId>,
     last_subagent_backfill_attempt: Option<ThreadId>,
     primary_session_configured: Option<ThreadSessionState>,
@@ -728,7 +710,6 @@ pub(crate) struct App {
     // Serialize hook enablement writes per hook so stale completions cannot
     // persist an older toggle after a newer one.
     pending_hook_enabled_writes: HashMap<String, Option<bool>>,
-    recap: recap::RecapState,
     // App fixtures keep their home alive across widget replacement; drop it last.
     #[cfg(test)]
     _test_codex_home: Option<tempfile::TempDir>,
@@ -916,8 +897,9 @@ impl App {
         crate::markdown_render::preferences::set_document_links(
             self.transcript_view.document_links,
         );
-        self.transcript_view
-            .sync_patch_approval(self.chat_widget.current_patch_approval());
+        let view = self.thread_views.current_mut();
+        view.transcript_view
+            .sync_patch_approval(view.chat_widget.current_patch_approval());
         // A chooser action must never decide a modal that has not been painted yet.
         if (self.conversation_frame.panel_area().is_some()
             || self.sidebar().is_some_and(|pane| pane.close.is_some()))
@@ -1171,10 +1153,11 @@ impl App {
             self.chat_widget.interrupt_config_editor_transition();
         }
 
+        let view = self.thread_views.current_mut();
         if self.overlay.is_none()
-            && self
+            && view
                 .chat_widget
-                .handle_warning_event(&event, &self.transcript_cells)
+                .handle_warning_event(&event, &view.transcript_cells)
         {
             self.cancel_primed_browsing_for_event(&event);
             return Ok(AppRunControl::Continue);
@@ -1606,7 +1589,7 @@ impl App {
             .empty_state_animation
             .borrow_mut()
             .pause_clock();
-        self.chat_widget.sync_warnings(&self.transcript_cells);
+        self.sync_warnings();
         let dashboard_visible = self.agents_overview_present();
         let dashboard_was_visible = std::mem::replace(
             &mut self.agents_overview.rendered_full_screen,

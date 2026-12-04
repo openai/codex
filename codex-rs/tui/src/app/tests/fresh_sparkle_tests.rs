@@ -297,8 +297,7 @@ async fn overlays_shortcuts_and_key_chords_leave_the_main_sparkle_untouched() ->
     .await?;
     let keymap_config = toml::from_str("[global]\ntoggle_raw_output = [\"ctrl-x r\"]")?;
     app.keymap = RuntimeKeymap::from_config(&keymap_config).expect("valid app chord");
-    app.chat_widget
-        .apply_keymap_update(keymap_config, &app.keymap);
+    app.update_chat_keymap(keymap_config);
     assert!(visible(&app.chat_widget));
 
     let ctrl = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);

@@ -646,13 +646,16 @@ impl App {
                 .rename_target
                 .is_some_and(|id| !self.agents_overview.visible_thread_ids.contains(&id))
         {
-            self.chat_widget.add_info_message(
-                format!(
-                    "The rename target disappeared. Unsubmitted title: {}",
-                    state.input.text()
-                ),
-                /*hint*/ None,
-            );
+            self.thread_views
+                .current_mut()
+                .chat_widget
+                .add_info_message(
+                    format!(
+                        "The rename target disappeared. Unsubmitted title: {}",
+                        state.input.text()
+                    ),
+                    /*hint*/ None,
+                );
             state.rename_target = None;
             state.input.set_text_clearing_elements("");
         }

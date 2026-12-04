@@ -24,7 +24,7 @@ pub(super) async fn continue_with_rewrite(
     prompt: String,
 ) {
     if !supports_server(app_server)
-        || app.active_thread_id != Some(thread_id)
+        || app.active_thread_id() != Some(thread_id)
         || app.primary_thread_id != Some(thread_id)
         || app.chat_widget.last_turn_id() != Some(turn_id.as_str())
         || app.chat_widget.is_user_turn_pending_or_running()
@@ -121,7 +121,7 @@ pub(super) async fn continue_with_rewrite(
             }
         }
     }
-    if attached_fork.is_some_and(|fork_id| app.active_thread_id == Some(fork_id)) {
+    if attached_fork.is_some_and(|fork_id| app.active_thread_id() == Some(fork_id)) {
         app.chat_widget
             .restore_user_message_to_composer(prompt.into());
     }

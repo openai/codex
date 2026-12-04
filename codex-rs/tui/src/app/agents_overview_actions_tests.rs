@@ -1,6 +1,5 @@
 use super::*;
 use crate::app::agents_overview_discovery::list_pinned_threads;
-use crate::app::tests::test_thread_session;
 use crate::app_event::AgentsOverviewAction;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::RequestId;
@@ -147,9 +146,8 @@ async fn cloud_archive_preserves_attached_child_and_other_tasks() -> Result<()> 
     ]);
     app.threads.overview.threads = threads.clone();
     app.primary_thread_id = Some(child);
-    app.active_thread_id = Some(child);
-    app.chat_widget
-        .handle_thread_session(test_thread_session(child, app.config.cwd.to_path_buf()));
+    app.bind_thread_view(Some(child));
+    app.configure_test_thread(child);
     app.chat_widget
         .apply_external_edit("Keep child draft".into());
     let draft = app.chat_widget.capture_thread_input_state();

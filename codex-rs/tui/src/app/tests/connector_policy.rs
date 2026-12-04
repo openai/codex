@@ -117,8 +117,9 @@ async fn app_list_notifications_revalidate_installed_mentions_and_the_current_di
     };
     app.chat_widget
         .on_connectors_loaded(Ok(scoped_snapshot.clone()), /*is_final*/ true);
-    app.chat_widget.on_connector_mentions_loaded(
-        app.chat_widget.connector_scope_generation(),
+    let thread_view = app.thread_views.current_mut();
+    thread_view.chat_widget.on_connector_mentions_loaded(
+        thread_view.chat_widget.connector_scope_generation(),
         Ok(scoped_snapshot.clone()),
     );
     app.chat_widget.insert_str("$");

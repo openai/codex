@@ -76,7 +76,7 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
         ));
         app.runtime_permission_profile_override =
             Some(RuntimePermissionProfileOverride::from_config(&app.config));
-        app.active_thread_id = Some(id);
+        app.bind_thread_view(Some(id));
         app.primary_thread_id = Some(id);
         let mut thread_session = test_thread_session(id, cwd.to_path_buf());
         thread_session.approval_policy = AskForApproval::OnRequest;
@@ -87,9 +87,12 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
             .await
             .set_session(thread_session.clone(), Vec::new());
         app.chat_widget.handle_thread_session(thread_session);
-        app.chat_widget.set_collaboration_mask(
-            crate::collaboration_modes::plan_mask(app.model_catalog.as_ref()).unwrap(),
-        );
+        app.thread_views
+            .current_mut()
+            .chat_widget
+            .set_collaboration_mask(
+                crate::collaboration_modes::plan_mask(app.model_catalog.as_ref()).unwrap(),
+            );
         let cached_mode = app.chat_widget.effective_collaboration_mode().with_updates(
             Some("gpt-test".into()),
             Some(None),
@@ -603,7 +606,7 @@ async fn reconnect_reconciles_offscreen_pending_profile_before_restoring_permiss
     app.runtime_permission_profile_override =
         Some(RuntimePermissionProfileOverride::from_config(&app.config));
     app.primary_thread_id = Some(primary);
-    app.active_thread_id = Some(displayed);
+    app.bind_thread_view(Some(displayed));
     for id in [primary, displayed] {
         let mut session = test_thread_session(id, cwd.clone());
         session.permission_profile = PermissionProfile::Disabled;
@@ -791,14 +794,15 @@ async fn reconnect_exhaustion_and_unknown_initial_thread_stay_offline() -> Resul
         .err()
         .expect("reconnect should time out");
     assert_eq!(start.elapsed().as_secs(), 120);
-    app.active_thread_id = Some(ThreadId::new());
+    app.bind_thread_view(Some(ThreadId::new()));
     app.begin_reconnect();
     app.reconnect.failed = true;
     let target = std::mem::replace(&mut app.app_server_target, AppServerTarget::Cloud);
     assert!(!app.can_retry_reconnect());
     app.app_server_target = target;
     app.reconnect.presentation = ReconnectPresentation::Overview;
-    app.chat_widget.reconnect_failed(app.can_retry_reconnect());
+    let can_retry = app.can_retry_reconnect();
+    app.chat_widget.reconnect_failed(can_retry);
     app.reconnect.presentation = ReconnectPresentation::Conversation;
     assert_snapshot!(
         "reconnect_failed",
@@ -836,7 +840,8 @@ async fn reconnect_exhaustion_and_unknown_initial_thread_stay_offline() -> Resul
         KeyEvent::new(KeyCode::Char('\u{0012}'), KeyModifiers::NONE),
     ] {
         app.reconnect.failed = true;
-        app.chat_widget.reconnect_failed(app.can_retry_reconnect());
+        let can_retry = app.can_retry_reconnect();
+        app.chat_widget.reconnect_failed(can_retry);
         app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(key))
             .await?;
         assert!(app.is_offline());
@@ -897,7 +902,7 @@ async fn reconnect_allows_slow_hydration_but_bounds_a_stalled_server() -> Result
         let elapsed = start.elapsed().as_secs();
         if delay == 15 {
             app.app_server_target = AppServerTarget::Remote { endpoint };
-            app.active_thread_id = Some(id);
+            app.bind_thread_view(Some(id));
             app.primary_thread_id = Some(id);
             let cached = test_thread_session(id, app.config.cwd.to_path_buf());
             app.ensure_thread_channel(id)

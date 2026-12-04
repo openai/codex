@@ -198,9 +198,10 @@ impl App {
             {
                 self.transcript_view.history = TranscriptHistoryState::Partial;
             }
-            self.transcript_view.set_presentation(
+            let thread_view = self.thread_views.current_mut();
+            thread_view.transcript_view.set_presentation(
                 /*detailed*/ true,
-                self.chat_widget.history_render_mode(),
+                thread_view.chat_widget.history_render_mode(),
             );
             tui.frame_requester().schedule_frame();
             return;
@@ -236,9 +237,10 @@ impl App {
     /// Close the current overlay and restore normal UI, retaining Analytics navigation state.
     pub(crate) fn close_transcript_overlay(&mut self, tui: &mut tui::Tui) {
         if tui.is_owned_screen() && self.overlay.is_none() {
-            self.transcript_view.set_presentation(
+            let thread_view = self.thread_views.current_mut();
+            thread_view.transcript_view.set_presentation(
                 /*detailed*/ false,
-                self.chat_widget.history_render_mode(),
+                thread_view.chat_widget.history_render_mode(),
             );
             self.backtrack.overlay_preview_active = false;
             self.reset_backtrack_state();
@@ -370,8 +372,10 @@ impl App {
             }
             if self.overlay.is_none() {
                 self.transcript_view.set_highlight(Some(cell_idx));
-                self.transcript_view
-                    .ensure_entry_visible(&self.transcript_cells, cell_idx);
+                let thread_view = self.thread_views.current_mut();
+                thread_view
+                    .transcript_view
+                    .ensure_entry_visible(&thread_view.transcript_cells, cell_idx);
             }
         } else {
             self.backtrack.nth_user_message = usize::MAX;
@@ -427,8 +431,9 @@ impl App {
             t.motion = crate::motion::MotionMode::from_animations_enabled(
                 self.local_settings.tui.animations && self.local_settings.tui.effects.shimmer,
             );
-            let active_key = self.chat_widget.active_cell_transcript_key();
-            let chat_widget = &self.chat_widget;
+            let thread_view = self.thread_views.current();
+            let active_key = thread_view.chat_widget.active_cell_transcript_key();
+            let chat_widget = &thread_view.chat_widget;
             let detailed = t.is_detailed();
             let size = tui.prepare_draw_size()?;
             t.sync_search_live_tail(size.width.max(/*other*/ 1), active_key, |width| {
@@ -469,19 +474,21 @@ impl App {
                 tui.frame_requester()
                     .schedule_frame_in(std::time::Duration::from_millis(50));
             }
+            let thread_view = self.thread_views.current_mut();
             if pending_follow_id != pending_follow_before
                 && let (Some(id), Some(key)) = (pending_follow_id, select_exit_key)
             {
-                self.backtrack.pending_select_exit_key = Some((id, key));
+                thread_view.backtrack.pending_select_exit_key = Some((id, key));
             }
             let completed_exit_key = completed_copy.and_then(|completed_id| {
-                self.backtrack
+                thread_view
+                    .backtrack
                     .finish_pending_select_exit_key(completed_id, select_mode_closed)
             });
             if select_mode_closed {
-                self.backtrack.select_exit_key = select_exit_key.or(completed_exit_key);
+                thread_view.backtrack.select_exit_key = select_exit_key.or(completed_exit_key);
                 if select_exit_key.is_some() {
-                    self.backtrack.pending_select_exit_key = None;
+                    thread_view.backtrack.pending_select_exit_key = None;
                 }
             }
             if close_overlay {

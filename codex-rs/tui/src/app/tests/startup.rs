@@ -152,10 +152,11 @@ async fn windows_sandbox_setup_completion_requires_matching_pending_mode() -> Re
     let AppEvent::FetchPermissionProfiles { request_id, .. } = events.try_recv()? else {
         panic!("expected profile discovery");
     };
-    app.chat_widget.on_permission_profiles_loaded(
+    let thread_view = app.thread_views.current_mut();
+    thread_view.chat_widget.on_permission_profiles_loaded(
         request_id,
         Ok(crate::permission_discovery::PermissionDiscovery::local(
-            app.chat_widget.config_ref(),
+            thread_view.chat_widget.config_ref(),
         )),
     );
     while events.try_recv().is_ok() {}
@@ -1918,7 +1919,7 @@ fn stale_startup_thread_started_removes_local_routing_state() -> Result<()> {
                     .contains_key(&stale_thread_id)
             );
             assert_eq!(app.threads.agent_navigation.get(&stale_thread_id), None);
-            assert_eq!(app.active_thread_id, Some(primary_thread_id));
+            assert_eq!(app.active_thread_id(), Some(primary_thread_id));
             let mut backends =
                 crate::app::backend_sessions::BackendSessions::from_initial(app_server, Vec::new());
             app.release_abandoned_startup(&mut backends).await;

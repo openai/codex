@@ -113,16 +113,19 @@ async fn provider_views_show_reported_endpoints_and_ids_outside_the_catalog() ->
         default_provider_id: "lmstudio".into(),
         can_change_default: true,
     };
-    app.chat_widget.show_selection_view(list(
-        Some("ollama"),
-        Arc::new(Catalog {
-            backend: server.backend_id(),
-            page,
-        }),
-        /*client_override*/ None,
-        &app.keymap.list,
-        /*notice*/ None,
-    ));
+    app.thread_views
+        .current_mut()
+        .chat_widget
+        .show_selection_view(list(
+            Some("ollama"),
+            Arc::new(Catalog {
+                backend: server.backend_id(),
+                page,
+            }),
+            /*client_override*/ None,
+            &app.keymap.list,
+            /*notice*/ None,
+        ));
     insta::assert_snapshot!(
         "provider_list",
         render_bottom_popup(&app.chat_widget, /*width*/ 80)

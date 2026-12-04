@@ -72,7 +72,7 @@ async fn experimental_features_use_selected_server_profile_and_preserve_task_set
     let (catalog_tx, catalog_rx) = oneshot::channel();
     app.fetch_experimental_features(&server, thread, catalog_tx);
     // Navigation while the write is pending must not change the new task's settings.
-    app.active_thread_id = Some(ThreadId::new());
+    app.bind_thread_view(Some(ThreadId::new()));
     let result = tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 15), response_rx)
         .await??
         .map_err(|error| color_eyre::eyre::eyre!(error))?;

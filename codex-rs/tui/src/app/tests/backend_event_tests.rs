@@ -183,8 +183,7 @@ async fn foreign_backend_events_leave_thread_cache_and_connection_untouched() ->
     let id = ThreadId::new();
     app.primary_thread_id = Some(id);
     set_test_initial_prompt(&mut app, String::new());
-    app.chat_widget
-        .handle_thread_session(test_thread_session(id, app.config.cwd.to_path_buf()));
+    app.configure_test_thread(id);
     app.chat_widget
         .restore_user_message_to_composer("keep draft".into());
     app.ensure_thread_channel(id);

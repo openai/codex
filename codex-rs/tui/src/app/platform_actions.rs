@@ -107,8 +107,12 @@ impl App {
                 && !self.chat_widget.windows_sandbox_config.is_enabled()
                 || self.chat_widget.windows_sandbox_config.requires_elevated();
             if self.windows_sandbox_setup_is_local() {
-                self.chat_widget.maybe_prompt_windows_sandbox_enable(
-                    show_nux && !self.chat_widget.windows_sandbox_elevated_setup_complete,
+                let thread_view = self.thread_views.current_mut();
+                thread_view.chat_widget.maybe_prompt_windows_sandbox_enable(
+                    show_nux
+                        && !thread_view
+                            .chat_widget
+                            .windows_sandbox_elevated_setup_complete,
                 );
             } else if self.windows_sandbox_host() == WindowsSandboxHost::Mixed && show_nux {
                 self.app_event_tx.send(AppEvent::InsertHistoryCell(Box::new(
@@ -135,8 +139,10 @@ impl App {
         {
             Ok(state) => {
                 self.chat_widget.windows_sandbox_config = state;
-                self.chat_widget
-                    .set_windows_sandbox_mode(self.chat_widget.windows_sandbox_config.mode);
+                let thread_view = self.thread_views.current_mut();
+                thread_view
+                    .chat_widget
+                    .set_windows_sandbox_mode(thread_view.chat_widget.windows_sandbox_config.mode);
                 true
             }
             Err(_) => {

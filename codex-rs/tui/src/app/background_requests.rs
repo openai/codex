@@ -95,7 +95,7 @@ impl App {
 
     fn mcp_inventory_request_thread_id(&self, thread_id: Option<ThreadId>) -> Option<ThreadId> {
         thread_id.filter(|thread_id| {
-            self.active_thread_id == Some(*thread_id)
+            self.active_thread_id() == Some(*thread_id)
                 && self
                     .threads
                     .agent_navigation
@@ -815,9 +815,9 @@ impl App {
         };
 
         self.transcript_cells.remove(index);
-        self.native_history.retain(&self.transcript_cells);
+        self.retain_native_history();
         if let Some(Overlay::Transcript(overlay)) = &mut self.overlay {
-            overlay.replace_cells(self.transcript_cells.clone());
+            overlay.replace_cells(self.thread_views.current().transcript_cells.clone());
         }
     }
 }
@@ -1606,7 +1606,7 @@ mod tests {
     async fn mcp_inventory_omits_thread_id_for_closed_agent_thread() {
         let mut app = make_test_app().await;
         let thread_id = ThreadId::new();
-        app.active_thread_id = Some(thread_id);
+        app.bind_thread_view(Some(thread_id));
         app.threads.agent_navigation.upsert(
             thread_id, /*agent_nickname*/ None, /*agent_role*/ None,
             /*is_closed*/ false,

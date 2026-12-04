@@ -59,7 +59,9 @@ impl App {
     }
 
     pub(super) fn finish_clipboard(&mut self, tui: &mut tui::Tui, event: &TuiEvent) {
-        self.chat_widget
+        self.thread_views
+            .current_mut()
+            .chat_widget
             .finish_image_paste(event, self.overlay.is_none());
         let current = tui.is_owned_screen() && self.overlay.is_none();
         let composer_visible = current;
@@ -96,9 +98,12 @@ impl App {
             for (owner, pane) in &mut self.threads.sidebars {
                 pane.finish_document_copy(completion, panel_visible && parent == *owner);
             }
-            let follow =
-                self.transcript_view
-                    .finish_copy(&self.transcript_cells, completion, current);
+            let thread_view = self.thread_views.current_mut();
+            let follow = thread_view.transcript_view.finish_copy(
+                &thread_view.transcript_cells,
+                completion,
+                current,
+            );
             let pending_exit_key = if current {
                 self.backtrack
                     .finish_pending_select_exit_key(completion.0, /*select_mode_closed*/ true)

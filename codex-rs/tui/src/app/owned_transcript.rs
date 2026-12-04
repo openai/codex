@@ -240,9 +240,10 @@ impl App {
     }
 
     pub(super) fn sync_owned_transcript(&mut self, width: u16) -> bool {
-        let chat_widget = &self.chat_widget;
+        let thread_view = self.thread_views.current_mut();
+        let chat_widget = &thread_view.chat_widget;
         let transcript_width = chat_widget.history_wrap_width(width);
-        let view = &mut self.transcript_view;
+        let view = &mut thread_view.transcript_view;
         view.mouse_scroll_speed = self.local_settings.tui.mouse_scroll_speed.unwrap_or(1.0);
         view.copy_on_select = self.local_settings.copy_on_select();
         view.copy_on_select_clear_selection =
@@ -251,7 +252,7 @@ impl App {
         view.set_presentation(view.is_detailed(), chat_widget.history_render_mode());
         let active = chat_widget.active_activity_cell();
         let (live_summary, expanded) = view.sync_live_tool_summary(
-            &self.transcript_cells,
+            &thread_view.transcript_cells,
             self.local_settings.tui.collapse_turn_details,
             active,
         );
@@ -514,9 +515,10 @@ impl App {
                     if let Some(companion) =
                         self.threads.side_companions.get_mut(&panes.passive_thread)
                     {
-                        companion.view.bidi_layout = self.transcript_view.bidi_layout;
-                        companion.view.agent_links = self.transcript_view.agent_links;
-                        companion.view.image_protocol = self.transcript_view.image_protocol;
+                        let thread_view = self.thread_views.current();
+                        companion.view.bidi_layout = thread_view.transcript_view.bidi_layout;
+                        companion.view.agent_links = thread_view.transcript_view.agent_links;
+                        companion.view.image_protocol = thread_view.transcript_view.image_protocol;
                         panes.paint_companion(
                             companion,
                             frame,
@@ -853,7 +855,7 @@ impl App {
             self.transcript_view
                 .rebind_observed_live_revision(previous, reflowed);
         }
-        self.chat_widget.sync_warnings(&self.transcript_cells);
+        self.sync_warnings();
         let motion = MotionMode::from_animations_enabled(
             self.local_settings.tui.animations && self.local_settings.tui.effects.shimmer,
         );
@@ -885,10 +887,11 @@ impl App {
         };
         let now = Instant::now();
         let turn_tip = self.turn_tip(transcript_width, now, frames);
-        let view = &mut self.transcript_view;
-        view.sync_history_tail(&self.transcript_cells);
+        let thread_view = self.thread_views.current_mut();
+        let view = &mut thread_view.transcript_view;
+        view.sync_history_tail(&thread_view.transcript_cells);
         view.prepare_width(transcript_width);
-        if view.advance_search(&self.transcript_cells) {
+        if view.advance_search(&thread_view.transcript_cells) {
             frames.schedule_frame();
         }
         PreparedConversation {
@@ -953,8 +956,9 @@ impl App {
                     ..
                 })
             );
-        let chat_widget = &self.chat_widget;
-        let view = &mut self.transcript_view;
+        let thread_view = self.thread_views.current_mut();
+        let chat_widget = &thread_view.chat_widget;
+        let view = &mut thread_view.transcript_view;
         let active_key = chat_widget.active_cell_transcript_key();
         let footer_width = crate::bottom_pane::inset_footer_hint_area(area).width;
         // Measure the composer to find the space available for transcript rows.
@@ -1007,7 +1011,7 @@ impl App {
         let mut completion_tip_area = view.render_with_turn_tip_space(
             transcript_area,
             frame.buffer,
-            &self.transcript_cells,
+            &thread_view.transcript_cells,
             completion_tip,
         );
         if let Some(gap) = composer_gap.as_mut() {
@@ -1038,12 +1042,12 @@ impl App {
             completion_tip_area = view.render_with_turn_tip_space(
                 transcript_area,
                 frame.buffer,
-                &self.transcript_cells,
+                &thread_view.transcript_cells,
                 completion_tip,
             );
             needs_redraw = false;
         }
-        view.finish_collapse_layout(&self.transcript_cells);
+        view.finish_collapse_layout(&thread_view.transcript_cells);
         let blossom_tick = chat_widget
             .empty_state_animation
             .borrow_mut()
@@ -1136,7 +1140,8 @@ impl App {
             height: area.height.saturating_sub(1),
             ..area
         };
-        let view = &mut self.transcript_view;
+        let thread_view = self.thread_views.current_mut();
+        let view = &mut thread_view.transcript_view;
         let footer = hint_focus
             .is_active()
             .then(|| view.footer_with_navigation(body.width, prepared.motion, "end latest"))
@@ -1178,10 +1183,10 @@ impl App {
         view.render_with_turn_tip_space(
             body,
             frame.buffer,
-            &self.transcript_cells,
+            &thread_view.transcript_cells,
             /*tip*/ None,
         );
-        view.finish_collapse_layout(&self.transcript_cells);
+        view.finish_collapse_layout(&thread_view.transcript_cells);
         // Escape returns to the agent list, so the transcript's Escape hint would be misleading.
         let show_follow_control = std::mem::replace(&mut view.show_follow_control, false);
         let feedback_tick =
@@ -1193,12 +1198,13 @@ impl App {
         {
             frame.set_cursor_position((bottom_area.x + column, bottom_area.y));
         }
-        self.chat_widget
+        thread_view
+            .chat_widget
             .rendered_selection
             .borrow_mut()
             .areas
             .clear();
-        self.chat_widget.note_rendered_width(area.width);
+        thread_view.chat_widget.note_rendered_width(area.width);
         let first_image = frame.image_placements.len();
         frame.image_placements.extend(view.image_placements());
         let tick = (view.is_loading_history()
@@ -1254,7 +1260,7 @@ impl App {
 
     pub(super) fn paint_centered_dialog(&mut self, frame: &mut Frame<'_>) {
         self.conversation_frame.behind_dialog = None;
-        let Some(dialog) = self.chat_widget.centered_dialog() else {
+        let Some(dialog) = self.thread_views.current().chat_widget.centered_dialog() else {
             return;
         };
         let area = frame.area();
@@ -1354,7 +1360,7 @@ impl App {
             };
         }
         if matches!(event, TuiEvent::Draw) {
-            if self.transcript_view.tick_selection(&self.transcript_cells) {
+            if self.tick_transcript_selection() {
                 tui.frame_requester()
                     .schedule_frame_in(crate::tui::TARGET_FRAME_INTERVAL);
             }
@@ -1428,7 +1434,7 @@ impl App {
             if composer_ready && self.chat_widget.handle_composer_mouse(*mouse) {
                 self.handle_composer_selection_release(tui, *mouse);
                 if !is_vertical_wheel {
-                    self.transcript_view.end_selection(&self.transcript_cells);
+                    self.end_transcript_selection();
                     self.transcript_view.end_select_mode();
                     self.transcript_view.cancel_search();
                     self.transcript_view.clear_activity_focus();
@@ -1483,8 +1489,7 @@ impl App {
             && !self.transcript_view.is_select_mode()
             && self.keymap.app.select_transcript.is_pressed(*key)
         {
-            self.transcript_view
-                .begin_select_mode(&self.transcript_cells);
+            self.begin_transcript_selection();
             tui.frame_requester().schedule_frame();
             return Ok(true);
         }
@@ -1590,55 +1595,58 @@ impl App {
         {
             return Ok(false);
         }
-        let was_select_mode = self.transcript_view.is_select_mode();
+        let thread_view = self.thread_views.current_mut();
+        let was_select_mode = thread_view.transcript_view.is_select_mode();
         let select_exit_key = Self::transcript_select_exit_key(event);
         let action = match event {
             TuiEvent::Key(_) if let Some(rows) = chat_scroll => {
-                self.transcript_view.scroll(&self.transcript_cells, rows);
+                thread_view.scroll_transcript(rows);
                 Some(ViewAction::Changed)
             }
-            TuiEvent::Key(key) if was_select_mode && !self.transcript_view.is_search_editing() => {
-                if let Some(action) = self
+            TuiEvent::Key(key)
+                if was_select_mode && !thread_view.transcript_view.is_search_editing() =>
+            {
+                if let Some(action) = thread_view
                     .transcript_view
-                    .handle_select_mode_key(*key, &self.transcript_cells)
+                    .handle_select_mode_key(*key, &thread_view.transcript_cells)
                 {
                     Some(action)
                 } else {
                     if self.keymap.app.find_transcript.is_pressed(*key)
                         || self.keymap.pager.find.is_pressed(*key)
                     {
-                        self.transcript_view.begin_search();
+                        thread_view.transcript_view.begin_search();
                     }
                     Some(ViewAction::Changed)
                 }
             }
             TuiEvent::Key(key)
-                if !self.transcript_view.is_search_editing()
+                if !thread_view.transcript_view.is_search_editing()
                     && self.keymap.app.find_transcript.is_pressed(*key) =>
             {
-                self.transcript_view.begin_search();
+                thread_view.transcript_view.begin_search();
                 Some(ViewAction::Changed)
             }
-            TuiEvent::Key(key) => self
+            TuiEvent::Key(key) => thread_view
                 .transcript_view
-                .handle_key(*key, &self.transcript_cells),
+                .handle_key(*key, &thread_view.transcript_cells),
             TuiEvent::Mouse(mouse) if modal_transcript_mouse => {
-                self.transcript_view.handle_selection_mouse(
+                thread_view.transcript_view.handle_selection_mouse(
                     *mouse,
-                    &self.transcript_cells,
-                    self.chat_widget.current_patch_approval(),
+                    &thread_view.transcript_cells,
+                    thread_view.chat_widget.current_patch_approval(),
                 )
             }
-            TuiEvent::Mouse(mouse) => self
+            TuiEvent::Mouse(mouse) => thread_view
                 .transcript_view
-                .handle_mouse(*mouse, &self.transcript_cells),
+                .handle_mouse(*mouse, &thread_view.transcript_cells),
             TuiEvent::Paste(text) => {
                 if self.transcript_view.is_select_mode()
                     && !self.transcript_view.is_search_editing()
                 {
                     return Ok(true);
                 }
-                self.transcript_view.end_selection(&self.transcript_cells);
+                self.end_transcript_selection();
                 if self.transcript_view.paste_search(text) {
                     Some(ViewAction::Changed)
                 } else {
@@ -1672,9 +1680,10 @@ impl App {
         };
         let resume_following = matches!(action, ViewAction::CopyAndFollow(_));
         if !matches!(action, ViewAction::ExitSelectMode) {
-            if let Some((characters, result)) = self.transcript_view.copy_action(
+            let thread_view = self.thread_views.current_mut();
+            if let Some((characters, result)) = thread_view.transcript_view.copy_action(
                 tui,
-                &self.transcript_cells,
+                &thread_view.transcript_cells,
                 &action,
                 crate::clipboard_copy::CopyFormat::Markdown,
             ) {
@@ -1743,9 +1752,10 @@ impl App {
             return;
         }
         let browsing_needs_history = self.browsing_needs_history();
-        let view = &mut self.transcript_view;
+        let thread_view = self.thread_views.current_mut();
+        let view = &mut thread_view.transcript_view;
         if !browsing_needs_history
-            && !view.needs_history(&self.transcript_cells)
+            && !view.needs_history(&thread_view.transcript_cells)
             && view.history != TranscriptHistoryState::LoadingBeginning
         {
             return;

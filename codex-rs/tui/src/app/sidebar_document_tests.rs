@@ -372,7 +372,8 @@ async fn document_preview_scenario() -> Result<()> {
         TuiEvent::Key(KeyCode::Char('q').into()),
     ))
     .await?;
-    assert!(app.transcript_view.begin_select_mode(&app.transcript_cells));
+    let view = app.thread_views.current_mut();
+    assert!(view.begin_transcript_selection());
     for key in [
         KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
         KeyCode::End.into(),

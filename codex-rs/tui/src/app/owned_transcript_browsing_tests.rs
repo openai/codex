@@ -32,13 +32,12 @@ async fn provider_error_escape_opens_resume_picker() -> Result<()> {
         while events.try_recv().is_ok() {}
         if owned {
             app.render_owned_transcript(&mut tui, Size::new(/*width*/ 80, /*height*/ 16))?;
-            app.transcript_view
-                .jump_to_entry(&app.transcript_cells, /*index*/ 0);
+            app.jump_to_transcript_entry(/*index*/ 0);
             for search in [true, false] {
                 if search {
                     app.transcript_view.begin_search();
                 } else {
-                    assert!(app.transcript_view.begin_select_mode(&app.transcript_cells));
+                    assert!(app.begin_transcript_selection());
                 }
                 assert!(app.transcript_view.has_active_interaction());
                 app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Esc.into()))
@@ -106,14 +105,12 @@ async fn escape_restores_reading_origin_after_details_navigation_and_resize() ->
         app.transcript_view
             .set_presentation(detailed, HistoryRenderMode::Rich);
         app.render_owned_transcript(&mut tui, Size::new(/*width*/ 80, /*height*/ 16))?;
-        app.transcript_view
-            .scroll(&app.transcript_cells, /*rows*/ -12);
+        app.scroll_transcript(/*rows*/ -12);
         let area = Rect::new(
             /*x*/ 0, /*y*/ 0, /*width*/ 80, /*height*/ 8,
         );
         let mut before = Buffer::empty(area);
-        app.transcript_view
-            .render(area, &mut before, &app.transcript_cells);
+        app.render_transcript(area, &mut before);
         let escape_count = if detailed { 1 } else { 2 };
         for _ in 0..escape_count {
             app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Esc.into()))
@@ -141,8 +138,7 @@ async fn escape_restores_reading_origin_after_details_navigation_and_resize() ->
                 .await?;
             assert_eq!(app.transcript_view.is_detailed(), expected_details);
             let mut selected = Buffer::empty(area);
-            app.transcript_view
-                .render(area, &mut selected, &app.transcript_cells);
+            app.render_transcript(area, &mut selected);
             assert!(buffer_text(&selected).contains("first prompt"));
         }
         assert_eq!(app.backtrack.nth_user_message, 0);
@@ -150,8 +146,7 @@ async fn escape_restores_reading_origin_after_details_navigation_and_resize() ->
         app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Esc.into()))
             .await?;
         let mut after = Buffer::empty(area);
-        app.transcript_view
-            .render(area, &mut after, &app.transcript_cells);
+        app.render_transcript(area, &mut after);
         assert_eq!(buffer_text(&after), buffer_text(&before));
         assert_eq!(
             (

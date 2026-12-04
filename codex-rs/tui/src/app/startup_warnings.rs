@@ -52,9 +52,9 @@ impl App {
             header.map_or(/*default*/ 0, |index| index + 1),
             Arc::new(warnings),
         );
-        self.native_history.retain(&self.transcript_cells);
+        self.retain_native_history();
         if let Some(Overlay::Transcript(overlay)) = &mut self.overlay {
-            overlay.replace_cells(self.transcript_cells.clone());
+            overlay.replace_cells(self.thread_views.current().transcript_cells.clone());
         }
         if self.backtrack.overlay_preview_active {
             self.apply_backtrack_selection_internal(self.backtrack.nth_user_message);

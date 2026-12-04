@@ -57,8 +57,7 @@ async fn follow_control_click_preserves_draft_caret_and_composer_geometry() -> R
                 ),
             );
         }
-        app.transcript_view
-            .scroll(&app.transcript_cells, /*rows*/ -10);
+        app.scroll_transcript(/*rows*/ -10);
         tui.screen_size_for_event(&TuiEvent::Resize(size))?;
         app.render_owned_transcript(&mut tui, size)?;
         let scrolled_cursor = tui.terminal.last_known_cursor_pos;
@@ -202,15 +201,18 @@ async fn follow_control_click_preserves_draft_caret_and_composer_geometry() -> R
             tui.screen_size_for_event(&TuiEvent::Resize(size))?;
             app.render_owned_transcript(&mut tui, size)?;
             for key in [KeyCode::F(4), KeyCode::Enter] {
-                app.transcript_view
-                    .handle_key(key.into(), &app.transcript_cells);
+                let thread_view = app.thread_views.current_mut();
+                thread_view
+                    .transcript_view
+                    .handle_key(key.into(), &thread_view.transcript_cells);
             }
             app.render_owned_transcript(&mut tui, size)?;
-            app.transcript_view
-                .scroll(&app.transcript_cells, /*rows*/ 2);
+            app.scroll_transcript(/*rows*/ 2);
             app.render_owned_transcript(&mut tui, size)?;
-            app.transcript_view
-                .handle_key(KeyCode::Enter.into(), &app.transcript_cells);
+            let thread_view = app.thread_views.current_mut();
+            thread_view
+                .transcript_view
+                .handle_key(KeyCode::Enter.into(), &thread_view.transcript_cells);
             app.transcript_view.show_copy_feedback(
                 &Ok(crate::clipboard_copy::CopyStatus::Confirmed),
                 /*characters*/ 24,

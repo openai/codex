@@ -27,10 +27,9 @@ pub(super) fn normalize_reconnect_status(popup: &str) -> String {
 async fn lost_mutation_reply_preserves_work_without_resubmitting() -> Result<()> {
     let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
     let id = ThreadId::new();
-    app.active_thread_id = Some(id);
+    app.bind_thread_view(Some(id));
     app.primary_thread_id = Some(id);
-    app.chat_widget
-        .handle_thread_session(test_thread_session(id, app.config.cwd.to_path_buf()));
+    app.configure_test_thread(id);
     app.ensure_thread_channel(id)
         .store
         .lock()
@@ -385,9 +384,8 @@ async fn disconnected_config_panel_keeps_input() -> Result<()> {
 async fn remote_disconnect_retires_voice_before_reconnecting() -> Result<()> {
     let (mut app, _events, _ops) = make_test_app_with_channels().await;
     let thread_id = ThreadId::new();
-    app.active_thread_id = Some(thread_id);
-    app.chat_widget
-        .handle_thread_session_quiet(test_thread_session(thread_id, app.config.cwd.to_path_buf()));
+    app.bind_thread_view(Some(thread_id));
+    app.configure_test_thread_quiet(thread_id);
     app.app_server_target = AppServerTarget::Remote {
         endpoint: crate::resolve_remote_addr("ws://127.0.0.1:9")?,
     };
@@ -398,7 +396,7 @@ async fn remote_disconnect_retires_voice_before_reconnecting() -> Result<()> {
 
     let (replacement, _, _, _) = make_chatwidget_manual_with_sender().await;
     app.replace_chat_widget(replacement);
-    app.active_thread_id = None;
+    app.bind_thread_view(/*thread_id*/ None);
     let (mut session, _, proxy) =
         super::session_lifecycle_requests::start_recording_remote_app_server(&app.config).await?;
     proxy.abort();
@@ -411,7 +409,7 @@ async fn remote_disconnect_retires_voice_before_reconnecting() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        (app.voice_owner_thread_id(), app.active_thread_id),
+        (app.voice_owner_thread_id(), app.active_thread_id()),
         (None, None)
     );
     assert_eq!(

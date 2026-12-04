@@ -185,8 +185,12 @@ impl App {
             Some(inserted)
         });
         let inserted = self.prepend_older_transcript_cells(cells);
-        self.transcript_view
-            .history_page_loaded(&self.transcript_cells, inserted.clone(), images);
+        let thread_view = self.thread_views.current_mut();
+        thread_view.transcript_view.history_page_loaded(
+            &thread_view.transcript_cells,
+            inserted.clone(),
+            images,
+        );
         if !inserted.is_empty() {
             self.join_older_activity_group(inserted.end, &turns);
         }
@@ -284,12 +288,14 @@ impl App {
         for index in indices {
             self.transcript_cells.remove(index);
         }
-        self.native_history.retain(&self.transcript_cells);
+        self.retain_native_history();
         self.transcript_view.restart_search();
-        self.transcript_view
-            .history_loaded(&self.transcript_cells, 0..0);
+        let thread_view = self.thread_views.current_mut();
+        thread_view
+            .transcript_view
+            .history_loaded(&thread_view.transcript_cells, 0..0);
         if let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut() {
-            overlay.replace_cells(self.transcript_cells.clone());
+            overlay.replace_cells(thread_view.transcript_cells.clone());
         }
     }
 
@@ -393,10 +399,11 @@ impl App {
                     turn.id.clone(),
                 ))));
             }
+            let thread_view = self.thread_views.current_mut();
             if turn.status == TurnStatus::Completed
                 && let Some(completion) = if let Some(pane) =
                     self.threads.side_companions.get_mut(&thread_id)
-                    && self.chat_widget.thread_id() != Some(thread_id)
+                    && thread_view.chat_widget.thread_id() != Some(thread_id)
                 {
                     history_cell::FinalMessageSeparator::from_turn_once(
                         turn,
@@ -405,7 +412,8 @@ impl App {
                         /*fallback_completed_at*/ None,
                     )
                 } else {
-                    self.chat_widget
+                    thread_view
+                        .chat_widget
                         .completion_cell(turn, Some(ReplayKind::ResumeInitialMessages))
                 }
             {
@@ -459,18 +467,12 @@ impl App {
         };
         let continue_to_start = previous == TranscriptHistoryState::LoadingBeginning;
         if continue_to_start && !self.scrollback_has_older_history {
-            if self.transcript_view.is_select_mode() {
-                self.transcript_view
-                    .complete_select_beginning(&self.transcript_cells);
-            } else {
-                self.transcript_view
-                    .jump_to_beginning(&self.transcript_cells);
-            }
+            self.finish_jump_to_beginning();
         }
         if self.scrollback_has_older_history
             && (continue_to_start
                 || self.browsing_needs_history()
-                || self.transcript_view.needs_history(&self.transcript_cells))
+                || self.transcript_needs_history())
             && self.request_older_history_page(app_server, thread_id)
         {
             self.transcript_view.history = if continue_to_start {
@@ -495,11 +497,13 @@ impl App {
     ) {
         let mut continue_to_start = false;
         if let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut() {
-            let previous_state = overlay.set_history_state(if self.scrollback_has_older_history {
-                TranscriptHistoryState::Partial
-            } else {
-                TranscriptHistoryState::Complete
-            });
+            let previous_state = overlay.set_history_state(
+                if self.thread_views.current().scrollback_has_older_history {
+                    TranscriptHistoryState::Partial
+                } else {
+                    TranscriptHistoryState::Complete
+                },
+            );
             continue_to_start = previous_state == TranscriptHistoryState::LoadingBeginning
                 && self.scrollback_has_older_history;
             // Finish a deferred refill if the overlay opened between pages.

@@ -16,7 +16,9 @@ async fn file_path_test_app() -> Result<(Box<App>, tui::Tui, AppServerSession)> 
         vec![test_turn("parent-turn", TurnStatus::Completed, Vec::new())],
     )
     .await?;
-    app.transcript_cells
+    app.thread_views
+        .current_mut()
+        .transcript_cells
         .push(Arc::new(crate::history_cell::AgentMarkdownCell::new(
             "[Guide](./guide.md)".into(),
             app.config.cwd.as_path(),

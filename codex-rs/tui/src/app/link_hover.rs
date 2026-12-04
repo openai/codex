@@ -146,11 +146,13 @@ impl App {
             return false;
         };
         let view = &mut companion.view;
-        view.agent_links = self.transcript_view.agent_links;
-        view.mouse_scroll_speed = self.transcript_view.mouse_scroll_speed;
-        view.copy_on_select = self.transcript_view.copy_on_select;
-        view.copy_on_select_clear_selection = self.transcript_view.copy_on_select_clear_selection;
-        view.primary_selection = self.transcript_view.primary_selection;
+        let thread_view = self.thread_views.current();
+        view.agent_links = thread_view.transcript_view.agent_links;
+        view.mouse_scroll_speed = thread_view.transcript_view.mouse_scroll_speed;
+        view.copy_on_select = thread_view.transcript_view.copy_on_select;
+        view.copy_on_select_clear_selection =
+            thread_view.transcript_view.copy_on_select_clear_selection;
+        view.primary_selection = thread_view.transcript_view.primary_selection;
         let action = match event {
             TuiEvent::Mouse(mouse) => view.handle_mouse(*mouse, &companion.cells),
             TuiEvent::Key(key) if crate::text_selection::is_copy_key(*key) => view

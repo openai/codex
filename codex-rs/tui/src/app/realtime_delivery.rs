@@ -311,7 +311,12 @@ impl App {
         if let Some(owner) = self.background_voice.as_ref()
             && owner.thread_id() == Some(thread_id)
         {
-            for text in self.chat_widget.prepare_background_voice_replay(owner) {
+            for text in self
+                .thread_views
+                .current_mut()
+                .chat_widget
+                .prepare_background_voice_replay(owner)
+            {
                 let key = ("assistant".to_string(), normalized_replay_text(text));
                 if let Some(count) = replayed_voice_texts.get_mut(&key) {
                     *count = count.saturating_sub(/*rhs*/ 1);

@@ -52,7 +52,9 @@ pub(super) fn configure_reserve_catalog(app: &mut App) {
     init.has_chatgpt_account = true;
     init.has_codex_backend_auth = true;
     app.replace_chat_widget(ChatWidget::new_with_app_event(init));
-    app.chat_widget
+    app.thread_views
+        .current_mut()
+        .chat_widget
         .handle_thread_session(app.primary_session_configured.clone().unwrap());
     app.chat_widget.set_model("gpt-5.5");
 }
@@ -105,7 +107,7 @@ async fn luna_reserve_recovery_survives_task_reconstruction() -> Result<()> {
         !app.config
             .codex_home
             .join("tui-luna-reserve")
-            .join(format!("{}.json", app.active_thread_id.unwrap()))
+            .join(format!("{}.json", app.active_thread_id().unwrap()))
             .exists()
     );
     server.shutdown().await?;
@@ -271,7 +273,7 @@ async fn luna_reserve_recovery_restores_task_and_pending_turn_after_fresh_backen
         assert_eq!(
             restored,
             ThreadSettingsUpdateParams {
-                thread_id: app.active_thread_id.unwrap().to_string(),
+                thread_id: app.active_thread_id().unwrap().to_string(),
                 model: Some("gpt-5.5".into()),
                 effort: Some(ReasoningEffortConfig::High),
                 collaboration_mode: Some(original_mode),

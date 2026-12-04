@@ -172,9 +172,11 @@ async fn working_deadline_rearms_and_hidden_rows_do_not_spend_exposure() {
         .push(Arc::new(history_cell::PlainHistoryCell::new(vec![
             "Done.".into(),
         ])));
-    app.threads
-        .turn_tips
-        .ready(thread, "3", app.transcript_cells.last());
+    app.threads.turn_tips.ready(
+        thread,
+        "3",
+        app.thread_views.current_mut().transcript_cells.last(),
+    );
     assert!(app.chat_widget.is_user_turn_pending_or_running());
     assert!(
         app.turn_tip(/*width*/ 100, now + WORKING_DELAY, &frames)
@@ -248,9 +250,11 @@ async fn turn_tip_placements_and_completion_barrier() -> Result<()> {
                     app.insert_history_cell(&mut tui, cell);
                 }
                 AppEvent::TurnTipReady { thread_id, turn_id } => {
-                    app.threads
-                        .turn_tips
-                        .ready(thread_id, &turn_id, app.transcript_cells.last());
+                    app.threads.turn_tips.ready(
+                        thread_id,
+                        &turn_id,
+                        app.thread_views.current_mut().transcript_cells.last(),
+                    );
                     saw_barrier = true;
                 }
                 _ => {}
@@ -363,29 +367,28 @@ async fn turn_tip_placements_and_completion_barrier() -> Result<()> {
                     height - 1,
                 ),
             ] {
-                app.transcript_view.handle_mouse(
+                let thread_view = app.thread_views.current_mut();
+                thread_view.transcript_view.handle_mouse(
                     crossterm::event::MouseEvent {
                         kind,
                         column,
                         row,
                         modifiers: KeyModifiers::NONE,
                     },
-                    &app.transcript_cells,
+                    &thread_view.transcript_cells,
                 );
             }
-            let selected = app
-                .transcript_view
-                .selected_text(&app.transcript_cells)
-                .unwrap();
+            let selected = app.selected_transcript_text().unwrap();
             assert!(selected.contains("Done."));
             assert!(
                 selected.contains(&app.transcript_cells.last().unwrap().raw_lines()[0].to_string())
             );
             assert!(!selected.contains("Try /help"));
-            app.transcript_view.end_selection(&app.transcript_cells);
+            app.end_transcript_selection();
             app.transcript_view.begin_search();
             app.transcript_view.paste_search("Try /help");
-            while app.transcript_view.advance_search(&app.transcript_cells) {}
+            let view = app.thread_views.current_mut();
+            while view.transcript_view.advance_search(&view.transcript_cells) {}
             app.render_owned_transcript(&mut tui, size)?;
             assert!(
                 buffer_text(crate::custom_terminal::test_support::last_rendered_buffer(
@@ -504,10 +507,7 @@ async fn working_tip_stays_put_through_mouse_selection() -> Result<()> {
             );
         }
     }
-    assert_eq!(
-        app.transcript_view.selected_text(&app.transcript_cells),
-        Some("ponse".into()),
-    );
+    assert_eq!(app.selected_transcript_text(), Some("ponse".into()),);
     // Start from the usual following viewport, without an existing transcript selection.
     app.transcript_view.jump_to_latest();
     app.local_settings.tui.copy_on_select = CopyOnSelect::Always;

@@ -564,7 +564,10 @@ impl App {
             self.local_settings.tui.status_line_provider.clone();
         self.config = config;
         self.refresh_transcript_document_links();
-        self.chat_widget.sync_plugin_mentions_config(&self.config);
+        self.thread_views
+            .current_mut()
+            .chat_widget
+            .sync_plugin_mentions_config(&self.config);
         self.chat_widget.refresh_status_line();
         Ok(())
     }
@@ -951,9 +954,12 @@ impl App {
             self.set_approvals_reviewer_in_app_and_widget(self.config.approvals_reviewer);
         }
         if approval_policy_override.is_some() {
-            self.chat_widget.set_approval_policy(AskForApproval::from(
-                self.config.permissions.approval_policy.value(),
-            ));
+            self.thread_views
+                .current_mut()
+                .chat_widget
+                .set_approval_policy(AskForApproval::from(
+                    self.config.permissions.approval_policy.value(),
+                ));
         }
         let permission_profile_override_value = permission_profile_override
             .is_some()

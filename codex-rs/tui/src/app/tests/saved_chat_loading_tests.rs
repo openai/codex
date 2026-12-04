@@ -13,7 +13,10 @@ async fn docked_replay_finishes_while_skills_refresh_is_pending() -> Result<()> 
         .insert(side, side::SideThreadState::new(parent));
     enable_side_retention(&mut app)?;
     let _ = app.config.features.disable(Feature::Plugins);
-    app.chat_widget.sync_plugin_mentions_config(&app.config);
+    app.thread_views
+        .current_mut()
+        .chat_widget
+        .sync_plugin_mentions_config(&app.config);
     let mut tui = crate::tui::test_support::make_test_tui()?;
     tui.set_owned_screen(/*owned*/ true)?;
     let mut session = test_thread_session(parent, app.config.cwd.to_path_buf());
@@ -49,7 +52,7 @@ async fn docked_replay_finishes_while_skills_refresh_is_pending() -> Result<()> 
     while events.try_recv().is_ok() {}
 
     for thread_id in [side, parent] {
-        app.active_thread_id = Some(thread_id);
+        app.bind_thread_view(Some(thread_id));
         app.pending_thread_switch_resets = 1;
         app.app_event_tx
             .send(AppEvent::CodexOp(AppCommand::list_skills(
@@ -118,14 +121,13 @@ async fn saved_chat_retry_and_supersession_with_pending_requests() -> Result<()>
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     let parent = ThreadId::new();
     let children = std::array::from_fn::<_, 4, _>(|_| ThreadId::new());
-    app.chat_widget
-        .handle_thread_session(test_thread_session(parent, app.config.cwd.to_path_buf()));
+    app.configure_test_thread(parent);
     app.chat_widget.replay_thread_turns(
         vec![test_turn("parent-turn", TurnStatus::Completed, Vec::new())],
         crate::chatwidget::ReplayKind::ResumeInitialMessages,
     );
     while events.try_recv().is_ok() {}
-    app.active_thread_id = Some(parent);
+    app.bind_thread_view(Some(parent));
     app.primary_thread_id = Some(parent);
     app.sidebar_mut().show(
         sidebar::SidebarContent::Chooser,

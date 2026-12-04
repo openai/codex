@@ -146,7 +146,7 @@ impl Incoming {
                     .backend_id
                     .is_none_or(|owner| owner == target.backend_id)
                     && (!self.uses_channel(channel)
-                        || app.active_thread_id == Some(child)
+                        || app.active_thread_id() == Some(child)
                         || (app.threads.side_threads.contains_key(&child)
                             && channel.attachment() == ThreadEventAttachment::Live))
             });

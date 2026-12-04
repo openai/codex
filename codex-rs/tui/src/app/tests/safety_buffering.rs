@@ -303,7 +303,7 @@ async fn safety_recourse_handles_a_policy_block() -> Result<()> {
             .find(|event| matches!(event, AppEvent::ContinueSafetyRecourse { .. }))
             .expect("rewrite selection");
         app.handle_event(&mut tui, &mut server, selection).await?;
-        let fork_id = app.active_thread_id.expect("forked thread");
+        let fork_id = app.active_thread_id().expect("forked thread");
         assert_eq!(server.thread_goal_get(fork_id).await?.goal, None);
         assert_eq!(server.thread_goal_get(source_id).await?.goal, Some(goal));
         assert_eq!(app.agents_overview.input_states[&source_id], draft);
@@ -779,7 +779,7 @@ stream_max_retries = 0
     } else {
         Box::pin(app.select_agent_thread(&mut tui, &mut app_server, thread_id)).await?;
     }
-    assert_eq!(app.active_thread_id, Some(thread_id));
+    assert_eq!(app.active_thread_id(), Some(thread_id));
 
     let interrupt = AppCommand::interrupt();
     assert!(
@@ -1204,7 +1204,7 @@ goals = true
     .await;
 
     assert_eq!(app.primary_thread_id, Some(primary_thread_id));
-    assert_eq!(app.active_thread_id, Some(source_thread_id));
+    assert_eq!(app.active_thread_id(), Some(source_thread_id));
     assert_eq!(app.chat_widget.thread_id(), Some(source_thread_id));
     app.primary_thread_id = Some(source_thread_id);
     while app_event_rx.try_recv().is_ok() {}
@@ -1332,7 +1332,7 @@ goals = true
     assert_eq!(app.voice_owner_thread_id(), Some(voice_owner));
 
     if scenario == SafetyRetryScenario::UnsupportedPermissions {
-        assert_eq!(app.active_thread_id, Some(source_thread_id));
+        assert_eq!(app.active_thread_id(), Some(source_thread_id));
         assert_eq!(app.primary_thread_id, Some(source_thread_id));
         assert_eq!(app.chat_widget.thread_id(), Some(source_thread_id));
         assert!(

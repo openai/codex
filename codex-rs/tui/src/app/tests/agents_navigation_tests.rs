@@ -100,10 +100,9 @@ async fn externally_archived_thread_keeps_advertised_agents_navigation() -> Resu
             /*server_version*/ None,
         );
     let id = ThreadId::new();
-    app.active_thread_id = Some(id);
+    app.bind_thread_view(Some(id));
     app.primary_thread_id = Some(id);
-    app.chat_widget
-        .handle_thread_session(test_thread_session(id, app.config.cwd.to_path_buf()));
+    app.configure_test_thread(id);
     app.ensure_thread_channel(id);
     app.handle_app_server_event(
         &app_server,
@@ -219,7 +218,7 @@ async fn pending_windows_sandbox_setup_blocks_thread_replacement() -> Result<()>
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let current = ThreadId::new();
     let other = ThreadId::new();
-    app.active_thread_id = Some(current);
+    app.bind_thread_view(Some(current));
     app.primary_thread_id = Some(current);
     let preset = codex_utils_approval_presets::builtin_approval_presets()
         .into_iter()
@@ -235,7 +234,7 @@ async fn pending_windows_sandbox_setup_blocks_thread_replacement() -> Result<()>
 
     app.select_agent_thread(&mut tui, &mut app_server, other)
         .await?;
-    assert_eq!(app.active_thread_id, Some(current));
+    assert_eq!(app.active_thread_id(), Some(current));
     assert_eq!(app.chat_widget.initial_user_message, prompt);
     let cell = match events.try_recv() {
         Ok(AppEvent::InsertHistoryCell(cell)) => cell,
@@ -252,7 +251,7 @@ async fn pending_windows_sandbox_setup_blocks_thread_replacement() -> Result<()>
         crate::app_event::AgentsOverviewAction::Archive,
     )
     .await?;
-    assert_eq!(app.active_thread_id, Some(current));
+    assert_eq!(app.active_thread_id(), Some(current));
     assert!(events.try_recv().is_err());
 
     app_server.shutdown().await?;
@@ -425,7 +424,7 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
             assert_eq!(
                 (
                     app.primary_thread_id,
-                    app.active_thread_id,
+                    app.active_thread_id(),
                     app.chat_widget.composer_text_with_pending(),
                 ),
                 (None, None, "keep my draft".to_string()),
@@ -439,7 +438,7 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
         assert_matches!(&event, AppEvent::OpenThreadLink { thread_id } if *thread_id == target);
         Box::pin(app.handle_event(&mut tui, &mut app_server, event)).await?;
         assert_eq!(
-            (app.primary_thread_id, app.active_thread_id),
+            (app.primary_thread_id, app.active_thread_id()),
             (Some(root), Some(target))
         );
         if scenario.starts_with("grandchild") {
@@ -456,7 +455,7 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
             Box::pin(app.select_agent_thread(&mut tui, &mut app_server, root)).await?;
             Box::pin(thread_links::open_thread_link(&mut app, &mut tui, &mut app_server, target)).await?;
             assert_eq!(
-                (app.primary_thread_id, app.active_thread_id),
+                (app.primary_thread_id, app.active_thread_id()),
                 (Some(root), Some(target))
             );
         }
@@ -488,7 +487,7 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
             // Following a descendant reattaches the displayed replay-only ancestor.
             Box::pin(thread_links::open_thread_link(&mut app, &mut tui, &mut app_server, target)).await?;
             Box::pin(app.select_agent_thread(&mut tui, &mut app_server, intermediate)).await?;
-            assert_eq!(app.active_thread_id, Some(intermediate));
+            assert_eq!(app.active_thread_id(), Some(intermediate));
             while app.active_thread_rx_mut().unwrap().try_recv().is_ok() {}
             let event = ThreadBufferedEvent::Notification(Box::new(
                 agent_message_delta_notification(intermediate, "turn", "item", "fresh delivery"),
@@ -551,7 +550,7 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
                 "archived draft"
             );
             assert_eq!(
-                (app.primary_thread_id, app.active_thread_id),
+                (app.primary_thread_id, app.active_thread_id()),
                 (Some(root), Some(target))
             );
         }
@@ -564,7 +563,7 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
             Box::pin(app.handle_event(&mut tui, &mut app_server, event)).await?;
             assert_eq!(
                 (
-                    app.active_thread_id,
+                    app.active_thread_id(),
                     app.chat_widget.composer_text_with_pending()
                 ),
                 (Some(target), "keep my draft".to_string()),

@@ -165,8 +165,14 @@ async fn settled_tool_precedes_queued_output_and_is_not_emitted_twice() -> Resul
     app.flush_native_history(&mut tui);
     assert_eq!(tui.pending_history_lines_for_test(), lines);
     // Rollback replay consumes even a queue larger than one frame's drain budget.
-    for cell in app.transcript_cells.iter().rev().take(CELLS_PER_FRAME + 1) {
-        app.native_history.defer(cell);
+    let thread_view = app.thread_views.current_mut();
+    for cell in thread_view
+        .transcript_cells
+        .iter()
+        .rev()
+        .take(CELLS_PER_FRAME + 1)
+    {
+        thread_view.native_history.defer(cell);
     }
     app.rebuild_transcript_after_backtrack(
         &mut tui,

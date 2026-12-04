@@ -95,7 +95,7 @@ impl App {
     ) {
         if app_server.thread_params_mode() == ThreadParamsMode::Cloud {
             let Some(thread_id) = self
-                .active_thread_id
+                .active_thread_id()
                 .filter(|id| Some(*id) == self.chat_widget.thread_id())
             else {
                 self.chat_widget.add_error_message(

@@ -163,9 +163,11 @@ async fn older_page_updates_the_parked_parent_without_moving_focus() -> Result<(
         },
     ))
     .await?;
-    app.chat_widget
+    app.thread_views
+        .current_mut()
+        .chat_widget
         .handle_side_thread_session(test_thread_session(child, app.config.cwd.to_path_buf()));
-    app.active_thread_id = Some(child);
+    app.bind_thread_view(Some(child));
     app.sidebar_mut().show(
         sidebar::SidebarContent::Chat(child),
         sidebar::PaneFocus::Sidebar,
@@ -316,14 +318,12 @@ async fn beginning_navigation_holds_the_view_until_the_last_page_arrives() -> Re
             let bottom = app.render_owned_transcript(tui, size)?;
             let area = Rect::new(/*x*/ 0, /*y*/ 0, size.width, bottom.y);
             let mut buffer = Buffer::empty(area);
-            app.transcript_view
-                .render(area, &mut buffer, &app.transcript_cells);
+            app.render_transcript(area, &mut buffer);
             Ok(buffer)
         };
         render(&mut app, &mut tui)?;
         if initial_scroll != 0 {
-            app.transcript_view
-                .scroll(&app.transcript_cells, initial_scroll);
+            app.scroll_transcript(initial_scroll);
         }
         let before = render(&mut app, &mut tui)?;
 
@@ -433,9 +433,10 @@ async fn returning_to_latest_retains_pending_pages_without_continuing_to_the_beg
         (1, TranscriptHistoryState::Partial),
         (100, TranscriptHistoryState::Complete),
     ] {
-        app.transcript_view.handle_key(
+        let thread_view = app.thread_views.current_mut();
+        thread_view.transcript_view.handle_key(
             KeyEvent::new(KeyCode::Home, KeyModifiers::CONTROL),
-            &app.transcript_cells,
+            &thread_view.transcript_cells,
         );
         let cursor = app_server
             .begin_older_history_page(thread_id)
@@ -449,10 +450,11 @@ async fn returning_to_latest_retains_pending_pages_without_continuing_to_the_beg
             )
             .await?;
         let next_cursor = page.next_cursor.clone();
-        let before = app.transcript_cells.len();
-        app.transcript_view.handle_key(
+        let before = thread_view.transcript_cells.len();
+
+        thread_view.transcript_view.handle_key(
             KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL),
-            &app.transcript_cells,
+            &thread_view.transcript_cells,
         );
         app.handle_older_history_page(&mut tui, &mut app_server, thread_id, &cursor, Ok(page))
             .await?;
@@ -557,13 +559,12 @@ async fn stale_history_completions_preserve_the_current_request_and_failure_can_
         /*x*/ 0, /*y*/ 0, /*width*/ 80, /*height*/ 1,
     );
     let mut buffer = Buffer::empty(area);
-    app.transcript_view
-        .render(area, &mut buffer, &app.transcript_cells);
-    app.transcript_view
-        .jump_to_entry(&app.transcript_cells, /*index*/ 0);
+    app.render_transcript(area, &mut buffer);
+    app.jump_to_transcript_entry(/*index*/ 0);
     app.transcript_view.begin_search();
     app.transcript_view.paste_search("Middle answer");
-    app.transcript_view.advance_search(&app.transcript_cells);
+    let view = app.thread_views.current_mut();
+    view.transcript_view.advance_search(&view.transcript_cells);
     let next_cursor = page.next_cursor.clone().expect("another older page");
     app.handle_older_history_page(&mut tui, &mut app_server, thread_id, &cursor, Ok(page))
         .await?;
@@ -572,13 +573,17 @@ async fn stale_history_completions_preserve_the_current_request_and_failure_can_
     // The received page must be searched before another page can start, even near the top.
     assert!(!app_server.is_older_history_page_pending(thread_id, &next_cursor));
     // Scanning yields after the completion footer before reaching the answer in the same page.
+    let thread_view = app.thread_views.current_mut();
     for _ in 0..8 {
-        if !app.transcript_view.advance_search(&app.transcript_cells) {
+        if !thread_view
+            .transcript_view
+            .advance_search(&thread_view.transcript_cells)
+        {
             break;
         }
     }
-    app.transcript_view
-        .render(area, &mut buffer, &app.transcript_cells);
+
+    thread_view.render_transcript(area, &mut buffer);
     let rendered = buffer
         .content()
         .iter()
@@ -601,10 +606,7 @@ async fn stale_history_completions_preserve_the_current_request_and_failure_can_
     assert!(app_server.is_older_history_page_pending(thread_id, &next_cursor));
     let history = app.transcript_view.history;
     let cell_count = app.transcript_cells.len();
-    app.chat_widget.handle_thread_session(test_thread_session(
-        ThreadId::new(),
-        app.config.cwd.to_path_buf(),
-    ));
+    app.configure_test_thread(ThreadId::new());
     app.handle_older_history_page(
         &mut tui,
         &mut app_server,
@@ -716,7 +718,9 @@ async fn sidebar_files_load_older_items_without_advancing_transcript_history() -
 
     // During a switch, the displayed identity is already the parent but the
     // committed cells can still be from the previously focused side chat.
-    app.transcript_cells
+    app.thread_views
+        .current_mut()
+        .transcript_cells
         .push(Arc::new(crate::history_cell::AgentMarkdownCell::new(
             "[Child only](./child-only.md)".into(),
             app.config.cwd.as_path(),

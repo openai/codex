@@ -159,9 +159,9 @@ impl App {
         };
 
         self.transcript_cells.remove(index);
-        self.native_history.retain(&self.transcript_cells);
+        self.retain_native_history();
         if let Some(Overlay::Transcript(overlay)) = &mut self.overlay {
-            overlay.replace_cells(self.transcript_cells.clone());
+            overlay.replace_cells(self.thread_views.current().transcript_cells.clone());
         }
     }
 
@@ -170,7 +170,7 @@ impl App {
             return;
         }
         match request.trigger {
-            RecapTrigger::Automatic => self.recap.schedule_retry(
+            RecapTrigger::Automatic => self.thread_views.current_mut().recap.schedule_retry(
                 request.thread_id,
                 self.app_event_tx.clone(),
                 request.turn_revision,

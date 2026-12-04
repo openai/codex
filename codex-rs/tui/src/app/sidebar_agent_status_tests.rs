@@ -735,7 +735,7 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
         "#,
     )?;
     app.keymap = crate::keymap::RuntimeKeymap::from_config(&keymap).expect("valid pager bindings");
-    app.chat_widget.apply_keymap_update(keymap, &app.keymap);
+    app.update_chat_keymap(keymap);
     // A short viewport gives the displayed scroll key actual history to move through.
     let screen = side_frame(&mut app, &mut tui, Size::new(/*width*/ 180, /*height*/ 8))?;
     let footer = screen

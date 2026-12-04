@@ -599,7 +599,7 @@ async fn voice_handoff_replay_keeps_public_reasoning_and_hides_private_reasoning
     let mut app = make_test_app().await;
     let (widget, _sender, mut events, _ops) =
         crate::chatwidget::tests::make_chatwidget_manual_with_sender().await;
-    app.active_thread_id = Some(thread_id);
+    app.bind_thread_view(Some(thread_id));
     app.replace_chat_widget(widget);
     app.replay_thread_snapshot(snapshot, /*resume_restored_queue*/ false);
     app.chat_widget.handle_server_notification(

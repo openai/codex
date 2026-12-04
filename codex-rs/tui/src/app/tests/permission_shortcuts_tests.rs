@@ -16,12 +16,8 @@ async fn permission_shortcut_rejections_leave_state_unchanged() -> Result<()> {
     for experimental_api in [false, true] {
         let (mut app, mut events, _op_rx) = make_test_app_with_channels().await;
         let thread_id = ThreadId::new();
-        app.active_thread_id = Some(thread_id);
-        app.chat_widget
-            .handle_thread_session_quiet(test_thread_session(
-                thread_id,
-                app.config.cwd.to_path_buf(),
-            ));
+        app.bind_thread_view(Some(thread_id));
+        app.configure_test_thread_quiet(thread_id);
         let original = RuntimePermissionProfileOverride::from_config(app.chat_widget.config_ref());
         let original_reviewer = app.config.approvals_reviewer;
         let client = crate::start_embedded_app_server_with(

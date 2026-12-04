@@ -111,12 +111,8 @@ async fn cloud_conversations_save_the_first_message_if_generation_is_unavailable
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let (tx, mut events) = unbounded_channel();
     app.app_event_tx = AppEventSender::new(tx);
-    app.active_thread_id = Some(thread_id);
-    app.chat_widget
-        .handle_thread_session(crate::app::tests::test_thread_session(
-            thread_id,
-            app.config.cwd.to_path_buf(),
-        ));
+    app.bind_thread_view(Some(thread_id));
+    app.configure_test_thread(thread_id);
     app.chat_widget
         .setup_terminal_title(vec![crate::bottom_pane::TerminalTitleItem::ThreadName]);
 

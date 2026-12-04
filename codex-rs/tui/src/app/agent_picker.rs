@@ -44,7 +44,12 @@ impl App {
 
     pub(super) fn refresh_collab_history(&mut self) {
         let mut changed = false;
-        let focused = (&mut self.transcript_cells, &mut self.transcript_view, true);
+        let thread_view = self.thread_views.current_mut();
+        let focused = (
+            &mut thread_view.transcript_cells,
+            &mut thread_view.transcript_view,
+            true,
+        );
         let parked = self
             .threads
             .side_companions
@@ -56,7 +61,7 @@ impl App {
                     .as_any()
                     .downcast_ref::<CollabHistoryCell>()
                     .and_then(|cell| {
-                        cell.refreshed(|id| self.chat_widget.collab_agent_metadata(id))
+                        cell.refreshed(|id| thread_view.chat_widget.collab_agent_metadata(id))
                     })
                 else {
                     continue;
@@ -66,7 +71,8 @@ impl App {
                 view.replace_range(cells, range.clone(), &replacement);
                 if is_focused {
                     // Update pending output without rewriting scrollback already handed to the terminal.
-                    self.native_history
+                    thread_view
+                        .native_history
                         .consolidate(&cells[range.clone()], &replacement);
                     if let Some(Overlay::Transcript(overlay)) = &mut self.overlay {
                         overlay.consolidate_cells(range, Arc::clone(&replacement));

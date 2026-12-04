@@ -76,14 +76,15 @@ async fn warning_notice_keeps_details_in_transcript_and_preserves_draft() -> Res
         .positions()
         .find(|position| buffer[*position].symbol() == "⚠")
         .expect("warning badge");
-    assert!(app.chat_widget.handle_warning_event(
+    let thread_view = app.thread_views.current_mut();
+    assert!(thread_view.chat_widget.handle_warning_event(
         &TuiEvent::Mouse(crossterm::event::MouseEvent {
             kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
             column: position.x,
             row: position.y,
             modifiers: KeyModifiers::NONE,
         }),
-        &app.transcript_cells
+        &thread_view.transcript_cells
     ));
     app.chat_widget.handle_key_event(KeyCode::Esc.into());
     app.open_transcript_overlay(&mut tui);
@@ -118,7 +119,7 @@ async fn elevated_launch_warning_appears_in_warning_center() -> Result<()> {
             crate::daemon_startup::ELEVATED_LAUNCH_WARNING.into(),
         ])),
     );
-    app.chat_widget.open_warnings(&app.transcript_cells);
+    app.open_warnings();
     app.render_owned_transcript(&mut tui, size)?;
     insta::assert_snapshot!("elevated_launch_warning_center", screen(&tui));
     tui.set_owned_screen(/*owned*/ false)?;

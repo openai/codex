@@ -151,7 +151,7 @@ pub(super) fn handle(app: &mut App, tui: &mut Tui, server: &AppServerSession, ev
             if origin != backend || !matches!(dismissed.has_changed(), Ok(false)) {
                 return;
             }
-            let chat = &mut app.chat_widget;
+            let chat = &mut app.thread_views.current_mut().chat_widget;
             let view = match result {
                 Ok(page) => list(
                     chat.thread_id()

@@ -37,7 +37,7 @@ async fn deferred_subagent_backfill_replays_parked_request() -> Result<()> {
     let root_id = ThreadId::new();
     attach_thread(&mut app, root_id);
     app.primary_thread_id = Some(root_id);
-    app.active_thread_id = Some(root_id);
+    app.bind_thread_view(Some(root_id));
     let child_id = ThreadId::new();
     let backend_id = BackendId::new();
     let (mut cloud, mut commands, _events) =

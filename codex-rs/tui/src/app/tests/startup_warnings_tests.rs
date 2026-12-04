@@ -56,7 +56,7 @@ async fn deprecation_delivery_deduplicates_retained_transcript() -> Result<()> {
     app.chat_widget
         .handle_server_notification(notice.clone(), /*replay_kind*/ None);
     drain_history(&mut app, &mut tui, &mut events);
-    app.chat_widget.open_warnings(&app.transcript_cells);
+    app.open_warnings();
     app.chat_widget.handle_key_event(KeyCode::Esc.into());
     app.insert_history_cell(
         &mut tui,
@@ -143,10 +143,7 @@ async fn deprecation_delivery_deduplicates_retained_transcript() -> Result<()> {
 async fn startup_warnings_preserve_stream_repair_and_backtrack_selection() -> Result<()> {
     let mut app = crate::app::test_support::make_test_app().await;
     let mut tui = crate::tui::test_support::make_test_tui()?;
-    app.chat_widget.handle_thread_session(test_thread_session(
-        ThreadId::new(),
-        app.config.cwd.to_path_buf(),
-    ));
+    app.configure_test_thread(ThreadId::new());
     app.transcript_cells = vec![Arc::new(UserHistoryCell {
         message: "Selected prompt".into(),
         text_elements: Vec::new(),

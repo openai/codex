@@ -63,7 +63,7 @@ impl App {
         let settings_updated = self.send_thread_settings_update(app_server, params).await;
         if settings_updated
             && let (Some(thread_id), Some(selection)) =
-                (self.active_thread_id, pending_cyber_profile)
+                (self.active_thread_id(), pending_cyber_profile)
         {
             self.threads
                 .pending_server_profiles
@@ -79,7 +79,7 @@ impl App {
         &self,
         model: String,
     ) -> Option<ThreadSettingsUpdateParams> {
-        let thread_id = self.active_thread_id?;
+        let thread_id = self.active_thread_id()?;
         let is_cyber_model = self.model_catalog.try_list_models().is_ok_and(|models| {
             models.iter().any(|preset| {
                 preset.model == model
@@ -132,7 +132,7 @@ impl App {
         &self,
         effort: Option<codex_protocol::openai_models::ReasoningEffort>,
     ) -> Option<ThreadSettingsUpdateParams> {
-        let thread_id = self.active_thread_id?;
+        let thread_id = self.active_thread_id()?;
         Some(ThreadSettingsUpdateParams {
             thread_id: thread_id.to_string(),
             effort,
@@ -145,7 +145,7 @@ impl App {
         &mut self,
         app_server: &mut AppServerSession,
     ) {
-        let Some(thread_id) = self.active_thread_id else {
+        let Some(thread_id) = self.active_thread_id() else {
             return;
         };
         let params = ThreadSettingsUpdateParams {

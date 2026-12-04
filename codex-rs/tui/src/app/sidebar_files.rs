@@ -361,6 +361,8 @@ impl App {
             .active_cell_transcript_hyperlink_lines(LINK_SCAN_WIDTH)
             .unwrap_or_default();
         let visible_links = self
+            .thread_views
+            .current()
             .transcript_cells
             .iter()
             // Skip tool output, which can require rendering and highlighting an entire patch.

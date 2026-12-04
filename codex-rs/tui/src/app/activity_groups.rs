@@ -36,10 +36,13 @@ impl App {
             return;
         };
         // Consolidation replaces an unprinted launch. Otherwise append just this result.
-        let owner = &self.transcript_cells[index];
+        let thread_view = self.thread_views.current_mut();
+        let owner = &thread_view.transcript_cells[index];
         if !tui.is_owned_screen()
-            && !self.native_history.contains(owner)
-            && !self.native_history.defer_command_result(owner, &completed)
+            && !thread_view.native_history.contains(owner)
+            && !thread_view
+                .native_history
+                .defer_command_result(owner, &completed)
         {
             let width = self
                 .chat_widget
@@ -76,20 +79,25 @@ impl App {
             newer_index = start + 1;
         }
         if newer_index == self.transcript_cells.len() {
-            let Some((previous_revision, hydrated_revision)) = self
+            let thread_view = self.thread_views.current_mut();
+            let Some((previous_revision, hydrated_revision)) = thread_view
                 .chat_widget
-                .prepend_active_computer_history(self.transcript_cells[start].as_ref(), turns)
+                .prepend_active_computer_history(
+                    thread_view.transcript_cells[start].as_ref(),
+                    turns,
+                )
                 .or_else(|| {
-                    self.chat_widget.prepend_active_exploration_history(
-                        self.transcript_cells[start].as_ref(),
+                    thread_view.chat_widget.prepend_active_exploration_history(
+                        thread_view.transcript_cells[start].as_ref(),
                         turns,
                     )
                 })
             else {
                 return;
             };
-            self.transcript_view.absorb_tail_into_live(
-                &self.transcript_cells,
+
+            thread_view.transcript_view.absorb_tail_into_live(
+                &thread_view.transcript_cells,
                 previous_revision,
                 hydrated_revision,
             );
@@ -97,7 +105,7 @@ impl App {
                 overlay.absorb_tail_into_live(previous_revision, hydrated_revision);
             }
             self.transcript_cells.pop();
-            self.native_history.retain(&self.transcript_cells);
+            self.retain_native_history();
             return;
         }
         let Some(newer) = self.transcript_cells.get(newer_index) else {
@@ -116,10 +124,16 @@ impl App {
         range: std::ops::Range<usize>,
         group: Arc<dyn HistoryCell>,
     ) {
-        self.native_history
-            .consolidate(&self.transcript_cells[range.clone()], &group);
-        self.transcript_view
-            .replace_group(&self.transcript_cells, range.clone(), &group);
+        let thread_view = self.thread_views.current_mut();
+        thread_view
+            .native_history
+            .consolidate(&thread_view.transcript_cells[range.clone()], &group);
+
+        thread_view.transcript_view.replace_group(
+            &thread_view.transcript_cells,
+            range.clone(),
+            &group,
+        );
         if let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut() {
             overlay.regroup_cells(range.clone(), Arc::clone(&group));
         }

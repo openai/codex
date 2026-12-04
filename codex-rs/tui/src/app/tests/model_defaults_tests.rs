@@ -168,7 +168,7 @@ async fn cloud_ultrafast_toggle_updates_the_conversation_on_admission() -> Resul
         let mut session = test_thread_session(thread_id, app.config.cwd.to_path_buf());
         session.service_tier = current.map(str::to_owned);
         app.chat_widget.handle_thread_session(session);
-        app.active_thread_id = Some(thread_id);
+        app.bind_thread_view(Some(thread_id));
         app.config.service_tier = Some("flex".into());
         let (client, mut commands, _server_events) =
             codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
@@ -303,7 +303,7 @@ async fn cloud_speed_tracks_the_model_staged_for_the_next_turn() -> Result<()> {
         let mut session = test_thread_session(thread_id, app.config.cwd.to_path_buf());
         session.model = initial.into();
         app.chat_widget.handle_thread_session(session);
-        app.active_thread_id = Some(thread_id);
+        app.bind_thread_view(Some(thread_id));
         app.chat_widget
             .set_feature_enabled(Feature::UltrafastMode, /*enabled*/ true);
         let mut tui = crate::tui::test_support::make_test_tui()?;
@@ -424,9 +424,8 @@ async fn cloud_model_selection_waits_for_native_admission() -> Result<()> {
         let unconfirmed = receipt.as_ref().is_err_and(|error| error.code == -32000);
         let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
         let thread_id = ThreadId::new();
-        app.chat_widget
-            .handle_thread_session(test_thread_session(thread_id, app.config.cwd.to_path_buf()));
-        app.active_thread_id = Some(thread_id);
+        app.configure_test_thread(thread_id);
+        app.bind_thread_view(Some(thread_id));
         let original_model = app.chat_widget.current_model().to_string();
         let original_effort = app.chat_widget.current_reasoning_effort();
         let original_tier = app.chat_widget.current_service_tier().map(str::to_owned);
@@ -591,10 +590,7 @@ async fn cloud_model_selection_waits_for_native_admission() -> Result<()> {
             insta::allow_duplicates! {
                 insta::assert_snapshot!(label.unwrap().trim(), @"Accepted for future turns: gpt-5.6-terra · High");
             }
-            app.chat_widget.handle_thread_session(test_thread_session(
-                thread_id,
-                app.config.cwd.to_path_buf(),
-            ));
+            app.configure_test_thread(thread_id);
             assert!(app.chat_widget.cloud_picker_selection.is_none());
         }
         assert_eq!(app.chat_widget.status_line_text(), original_status_line);

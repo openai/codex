@@ -137,7 +137,7 @@ impl App {
 
     pub(super) fn list_realtime_devices(&self, kind: AudioDeviceKind) {
         let tx = self.app_event_tx.clone();
-        let origin = self.active_thread_id;
+        let origin = self.active_thread_id();
         tokio::spawn(async move {
             let result = async {
                 let package = codex_install_context::InstallContext::current()
@@ -175,7 +175,7 @@ impl App {
 
     pub(super) fn load_realtime_voices(&mut self, app_server: &mut AppServerSession) {
         self.voice_settings_pending = true;
-        let origin = self.active_thread_id;
+        let origin = self.active_thread_id();
         let handle = app_server.request_handle();
         let request = ClientRequest::AccountVoiceSettingsRead {
             request_id: app_server.next_request_id(),
@@ -194,7 +194,7 @@ impl App {
         voice: AccountVoiceOption,
     ) {
         self.voice_settings_pending = true;
-        let origin = self.active_thread_id;
+        let origin = self.active_thread_id();
         let handle = app_server.request_handle();
         let request = ClientRequest::AccountVoiceSettingsWrite {
             request_id: app_server.next_request_id(),

@@ -12,18 +12,14 @@ async fn rejected_voice_start_does_not_leave_local_capture_active() -> Result<()
         let (mut app_server, requests, proxy) =
             start_recording_remote_app_server(&app.config).await?;
         let thread_id = ThreadId::new();
-        app.chat_widget
-            .handle_thread_session_quiet(test_thread_session(
-                thread_id,
-                app.config.cwd.to_path_buf(),
-            ));
+        app.configure_test_thread_quiet(thread_id);
         crate::chatwidget::activate_voice_for_thread(&mut app.chat_widget, thread_id);
         assert!(app.chat_widget.may_receive_realtime_transcripts());
         if replay_only {
             app.app_server_target = AppServerTarget::Remote {
                 endpoint: crate::resolve_remote_addr("ws://127.0.0.1:9")?,
             };
-            app.active_thread_id = Some(thread_id);
+            app.bind_thread_view(Some(thread_id));
             app.ensure_thread_channel(thread_id).mark_replay_only();
             assert!(app.thread_unavailable(thread_id));
         }
@@ -72,17 +68,13 @@ async fn rejected_voice_stop_clears_the_owned_session() -> Result<()> {
         let (mut app_server, requests, proxy) =
             start_recording_remote_app_server(&app.config).await?;
         let thread_id = ThreadId::new();
-        app.chat_widget
-            .handle_thread_session_quiet(test_thread_session(
-                thread_id,
-                app.config.cwd.to_path_buf(),
-            ));
+        app.configure_test_thread_quiet(thread_id);
         crate::chatwidget::activate_voice_for_thread(&mut app.chat_widget, thread_id);
         if replay_only {
             app.app_server_target = AppServerTarget::Remote {
                 endpoint: crate::resolve_remote_addr("ws://127.0.0.1:9")?,
             };
-            app.active_thread_id = Some(thread_id);
+            app.bind_thread_view(Some(thread_id));
             app.ensure_thread_channel(thread_id).mark_replay_only();
         }
         let mut tui = crate::tui::test_support::make_test_tui()?;
@@ -111,12 +103,8 @@ async fn background_voice_closes_with_its_owner_not_the_visible_thread() -> Resu
         let (replacement, _, _, _) =
             crate::chatwidget::tests::make_chatwidget_manual_with_sender().await;
         app.replace_chat_widget(replacement);
-        app.chat_widget
-            .handle_thread_session_quiet(test_thread_session(
-                visible,
-                app.config.cwd.to_path_buf(),
-            ));
-        app.active_thread_id = Some(visible);
+        app.configure_test_thread_quiet(visible);
+        app.bind_thread_view(Some(visible));
         let closed = if owner_closed { owner } else { visible };
         let notification = thread_closed_notification(closed);
         if background_backend {
@@ -201,7 +189,7 @@ async fn lifecycle_actions_stop_parked_voice_before_removing_owner() -> Result<(
                 crate::app_server_session::ResumeModelSettings::PreserveExistingThread,
             ))
             .await?;
-            app.active_thread_id = Some(root);
+            app.bind_thread_view(Some(root));
             app.app_server_target = AppServerTarget::Remote {
                 endpoint: crate::resolve_remote_addr("ws://127.0.0.1:9")?,
             };

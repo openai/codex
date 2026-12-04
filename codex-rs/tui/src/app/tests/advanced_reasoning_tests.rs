@@ -21,14 +21,17 @@ async fn fork_current_session_preserves_conversation_ultra() -> Result<()> {
         )
         .expect("create source rollout"),
     )?;
-    app.chat_widget.handle_thread_session(ThreadSessionState {
-        daybreak_enabled: false,
-        windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
-        model: "gpt-5.4".to_string(),
-        model_provider_id: app.config.model_provider_id.clone(),
-        reasoning_effort: Some(ReasoningEffortConfig::Ultra),
-        ..test_thread_session(source_thread_id, test_path_buf("/tmp/project"))
-    });
+    app.thread_views
+        .current_mut()
+        .chat_widget
+        .handle_thread_session(ThreadSessionState {
+            daybreak_enabled: false,
+            windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
+            model: "gpt-5.4".to_string(),
+            model_provider_id: app.config.model_provider_id.clone(),
+            reasoning_effort: Some(ReasoningEffortConfig::Ultra),
+            ..test_thread_session(source_thread_id, test_path_buf("/tmp/project"))
+        });
     app.ensure_thread_channel(source_thread_id);
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;

@@ -105,8 +105,7 @@ async fn external_writer_escape_returns_to_command_center_without_editing() -> R
             app.open_transcript_overlay(&mut tui);
         }
         if scrolled {
-            app.transcript_view
-                .jump_to_entry(&app.transcript_cells, /*index*/ 0);
+            app.jump_to_transcript_entry(/*index*/ 0);
         }
 
         app.handle_tui_event(
@@ -172,14 +171,10 @@ async fn list_spacing_completion_preserves_the_scrolled_reader() -> Result<()> {
         /*x*/ 0, /*y*/ 0, /*width*/ 26, /*height*/ 1,
     );
     let mut before = Buffer::empty(area);
-    app.transcript_view
-        .jump_to_entry(&app.transcript_cells, /*index*/ 0);
-    app.transcript_view
-        .render(area, &mut before, &app.transcript_cells);
-    app.transcript_view
-        .scroll(&app.transcript_cells, /*rows*/ 3);
-    app.transcript_view
-        .render(area, &mut before, &app.transcript_cells);
+    app.jump_to_transcript_entry(/*index*/ 0);
+    app.render_transcript(area, &mut before);
+    app.scroll_transcript(/*rows*/ 3);
+    app.render_transcript(area, &mut before);
     assert!(buffer_text(&before).contains("• c"));
     app.handle_consolidate_agent_message(
         &mut tui,
@@ -192,12 +187,12 @@ async fn list_spacing_completion_preserves_the_scrolled_reader() -> Result<()> {
         /*deferred_history_cell*/ None,
     )?;
     let mut after = Buffer::empty(area);
-    app.transcript_view
-        .render(area, &mut after, &app.transcript_cells);
+    let thread_view = app.thread_views.current_mut();
+    thread_view.render_transcript(area, &mut after);
     assert_eq!(buffer_text(&after), buffer_text(&before));
-    app.transcript_view.jump_to_latest();
-    app.transcript_view
-        .render(area, &mut after, &app.transcript_cells);
+    thread_view.transcript_view.jump_to_latest();
+
+    thread_view.render_transcript(area, &mut after);
     assert_eq!(buffer_text(&after), buffer_text(&before));
     Ok(())
 }
@@ -221,8 +216,7 @@ async fn older_page_loading_uses_the_status_row_without_moving_content_or_cursor
         tui.terminal.resize(size)?;
         app.transcript_view.history = TranscriptHistoryState::Partial;
         app.render_owned_transcript(&mut tui, size)?;
-        app.transcript_view
-            .scroll(&app.transcript_cells, /*rows*/ -3);
+        app.scroll_transcript(/*rows*/ -3);
         let bottom = app.render_owned_transcript(&mut tui, size)?;
         let cursor = tui.terminal.last_known_cursor_pos;
         let before =
@@ -410,14 +404,18 @@ async fn shortcut_keyboard_fits_in_owned_transcript_at_80x24() -> Result<()> {
     assert!(app.transcript_view.is_search_editing());
     assert!(!app.shortcut_guide_owns_input(&tui));
 
-    app.transcript_view
-        .handle_key(KeyCode::Enter.into(), &app.transcript_cells);
+    let thread_view = app.thread_views.current_mut();
+    thread_view
+        .transcript_view
+        .handle_key(KeyCode::Enter.into(), &thread_view.transcript_cells);
     assert!(!app.transcript_view.is_search_editing());
     assert!(app.transcript_view.has_active_interaction());
     assert!(!app.shortcut_guide_owns_input(&tui));
 
-    app.transcript_view
-        .handle_key(KeyCode::Esc.into(), &app.transcript_cells);
+    let thread_view = app.thread_views.current_mut();
+    thread_view
+        .transcript_view
+        .handle_key(KeyCode::Esc.into(), &thread_view.transcript_cells);
     assert!(app.shortcut_guide_owns_input(&tui));
     tui.set_owned_screen(/*owned*/ false)?;
     Ok(())
@@ -459,9 +457,10 @@ async fn owned_transcript_reserves_a_row_above_the_composer() -> Result<()> {
             assert!(app.overlay.is_none() && app.transcript_view.is_detailed());
         }
         if label == "Reading" {
-            app.transcript_view.handle_key(
+            let thread_view = app.thread_views.current_mut();
+            thread_view.transcript_view.handle_key(
                 KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE),
-                &app.transcript_cells,
+                &thread_view.transcript_cells,
             );
         }
         let bottom = app.render_owned_transcript(&mut tui, size)?;
@@ -496,8 +495,10 @@ async fn owned_transcript_reserves_a_row_above_the_composer() -> Result<()> {
         }
         let rendered = normalize_snapshot_paths(buffer_text(buffer));
         snapshots.push(format!("{label}\n{rendered}"));
+        let thread_view = app.thread_views.current_mut();
         assert!(
-            app.transcript_view
+            thread_view
+                .transcript_view
                 .handle_mouse(
                     crossterm::event::MouseEvent {
                         kind: crossterm::event::MouseEventKind::Down(
@@ -507,7 +508,7 @@ async fn owned_transcript_reserves_a_row_above_the_composer() -> Result<()> {
                         row: gap.y,
                         modifiers: KeyModifiers::NONE,
                     },
-                    &app.transcript_cells,
+                    &thread_view.transcript_cells,
                 )
                 .is_none()
         );
@@ -540,8 +541,7 @@ async fn owned_drag_stops_when_focus_or_input_ownership_is_lost() -> Result<()> 
         app.transcript_view = Default::default();
         app.overlay = None;
         app.render_owned_transcript(&mut tui, size)?;
-        app.transcript_view
-            .scroll(&app.transcript_cells, /*rows*/ -12);
+        app.scroll_transcript(/*rows*/ -12);
         app.render_owned_transcript(&mut tui, size)?;
         for (kind, row) in [
             (MouseEventKind::Down(MouseButton::Left), 2),
@@ -558,8 +558,8 @@ async fn owned_drag_stops_when_focus_or_input_ownership_is_lost() -> Result<()> 
                 }),
             )?;
         }
-        assert!(app.transcript_view.tick_selection(&app.transcript_cells));
-        let selected = app.transcript_view.selected_text(&app.transcript_cells);
+        assert!(app.tick_transcript_selection());
+        let selected = app.selected_transcript_text();
         let event = match owner {
             "focus" => TuiEvent::FocusLost,
             "resume" => TuiEvent::Resume,
@@ -584,14 +584,8 @@ async fn owned_drag_stops_when_focus_or_input_ownership_is_lost() -> Result<()> 
             app.handle_owned_transcript_event(&mut tui, &mut app_server, &event)?;
         }
         assert_eq!(app.chat_widget.capture_thread_input_state(), draft);
-        assert!(
-            !app.transcript_view.tick_selection(&app.transcript_cells),
-            "{owner}"
-        );
-        assert_eq!(
-            app.transcript_view.selected_text(&app.transcript_cells),
-            selected
-        );
+        assert!(!app.tick_transcript_selection(), "{owner}");
+        assert_eq!(app.selected_transcript_text(), selected);
     }
     tui.set_owned_screen(/*owned*/ false)?;
     app_server.shutdown().await?;
@@ -637,7 +631,9 @@ async fn owned_details_keep_the_composer_cursor_and_screen() -> Result<()> {
     assert!(rendered.contains("First prompt"));
     assert!(rendered.contains("Second prompt"));
     assert!(rendered.contains("preserved draft"));
-    app.transcript_cells
+    app.thread_views
+        .current_mut()
+        .transcript_cells
         .push(Arc::new(history_cell::AgentMarkdownCell::new(
             "For the complete instructions see the [manual](https://example.com/docs).".into(),
             app.config.cwd.as_path(),
@@ -733,12 +729,7 @@ async fn owned_details_keep_the_composer_cursor_and_screen() -> Result<()> {
         .await?;
         assert_eq!(presented(&tui), [neighbor], "after {kind:?}");
     }
-    assert_eq!(
-        app.transcript_view
-            .selected_text(&app.transcript_cells)
-            .as_deref(),
-        Some("manual")
-    );
+    assert_eq!(app.selected_transcript_text().as_deref(), Some("manual"));
     app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Esc.into()))
         .await?;
     assert_eq!(presented(&tui), [neighbor]);
@@ -1177,9 +1168,10 @@ async fn owned_search_and_selection_consume_input_before_composer_and_backtrack(
     }
     let copy_key = KeyEvent::new(KeyCode::Insert, KeyModifiers::CONTROL);
     assert!(app.transcript_view.owns_interaction_key(copy_key));
-    let copy = app
+    let thread_view = app.thread_views.current_mut();
+    let copy = thread_view
         .transcript_view
-        .handle_key(copy_key, &app.transcript_cells);
+        .handle_key(copy_key, &thread_view.transcript_cells);
     assert!(matches!(copy, Some(ViewAction::Copy(text)) if !text.is_empty()));
     assert!(app.handle_owned_transcript_event(&mut tui, &mut app_server, &escape)?);
     assert!(!app.backtrack.overlay_preview_active);
@@ -1711,8 +1703,7 @@ async fn slash_picker_overlays_history_without_moving_the_transcript_or_composer
         app.chat_widget
             .handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         app.render_owned_transcript(&mut tui, size)?;
-        app.transcript_view
-            .scroll(&app.transcript_cells, /*rows*/ -3);
+        app.scroll_transcript(/*rows*/ -3);
         let bottom = app.render_owned_transcript(&mut tui, size)?;
         let cursor = tui.terminal.last_known_cursor_pos;
         let before =
@@ -1977,7 +1968,10 @@ async fn chat_scroll_keys_move_one_wrapped_row_and_preserve_the_draft() -> Resul
     }))?;
     app.keymap = RuntimeKeymap::from_config(&config).expect("valid chat scroll shortcuts");
     app.local_settings.tui.keymap = config.clone();
-    app.chat_widget.apply_keymap_update(config, &app.keymap);
+    app.thread_views
+        .current_mut()
+        .chat_widget
+        .apply_keymap_update(config, &app.keymap);
     app.chat_widget.apply_external_edit("draft".to_string());
     // One logical line. Two words cannot fit together in the 80-column viewport.
     let paragraph = (1..=40)

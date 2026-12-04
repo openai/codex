@@ -611,7 +611,7 @@ async fn overview_keeps_rows_and_routes_actions_to_the_owner() -> Result<()> {
         Some(&remote)
     );
 
-    app.active_thread_id = Some(ThreadId::new());
+    app.bind_thread_view(Some(ThreadId::new()));
     let mut tui = crate::tui::test_support::make_test_tui()?;
     for (owner, thread_id) in [
         (remote_owner, remote_id),
@@ -1500,7 +1500,7 @@ async fn check_hidden_thread_does_not_refresh_shared_overview(source: &str) {
 
     let parent_thread_id = ThreadId::new();
     app.primary_thread_id = Some(parent_thread_id);
-    app.active_thread_id = Some(parent_thread_id);
+    app.bind_thread_view(Some(parent_thread_id));
     app.ensure_thread_channel(parent_thread_id);
     app.threads
         .overview
@@ -2772,7 +2772,7 @@ async fn root_switch_preserves_idle_root_with_running_subagent() -> Result<()> {
         child_id, /*agent_nickname*/ None, /*agent_role*/ None, /*is_closed*/ false,
     );
     app.threads.agent_navigation.mark_running(child_id);
-    app.active_thread_id = Some(child_id);
+    app.bind_thread_view(Some(child_id));
     let mut tui = crate::tui::test_support::make_test_tui()?;
 
     app.select_agents_overview_thread(&mut tui, &mut app_server, target.session.thread_id)
@@ -3319,7 +3319,7 @@ async fn empty_command_center_can_open_resume_picker() {
 async fn resuming_active_session_closes_command_center() -> Result<()> {
     let mut app = make_test_app().await;
     let thread_id = ThreadId::new();
-    app.active_thread_id = Some(thread_id);
+    app.bind_thread_view(Some(thread_id));
     app.primary_thread_id = Some(thread_id);
     let view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
     app.chat_widget.show_bottom_pane_view(Box::new(view));
@@ -3681,7 +3681,7 @@ async fn check_resume_round_trip(round_trip: ResumeRoundTrip) -> Result<()> {
         AppEvent::ResumeSessionByIdOrName(targets[0].thread_id.to_string()),
     ))
     .await?;
-    assert_eq!(app.active_thread_id, Some(targets[0].thread_id));
+    assert_eq!(app.active_thread_id(), Some(targets[0].thread_id));
     let mut submitted = Vec::new();
     while let Ok(event) = events.try_recv() {
         if let AppEvent::CodexOp(AppCommand::UserTurn { ref items, .. }) = event {
@@ -3854,7 +3854,9 @@ async fn command_center_attach_conflict_opens_read_only_and_retries() -> Result<
     app.chat_widget.insert_str("Retained task draft");
     app.agents_overview.input_states.insert(
         thread_id,
-        app.chat_widget
+        app.thread_views
+            .current_mut()
+            .chat_widget
             .capture_thread_input_state()
             .expect("task draft"),
     );
@@ -4127,7 +4129,7 @@ mod actions;
 async fn overview_fork_preserves_an_open_side_conversation() -> Result<()> {
     let mut app = Box::pin(make_test_app()).await;
     let side = ThreadId::new();
-    app.active_thread_id = Some(side);
+    app.bind_thread_view(Some(side));
     app.threads.side_threads.insert(
         side,
         super::super::side::SideThreadState::new(ThreadId::new()),
@@ -4202,7 +4204,7 @@ async fn overview_fork_keeps_idle_source_input_queued() -> Result<()> {
                 .await
                 .input_state = Some(input);
             let child = ThreadId::new();
-            app.active_thread_id = Some(child);
+            app.bind_thread_view(Some(child));
             let mut session = app
                 .ensure_thread_channel(source)
                 .store

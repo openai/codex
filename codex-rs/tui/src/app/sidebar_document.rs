@@ -1179,11 +1179,12 @@ impl App {
                     None
                 } else if let State::Ready { view, cells, .. } = &mut doc.state {
                     doc.link = None;
-                    view.mouse_scroll_speed = self.transcript_view.mouse_scroll_speed;
-                    view.copy_on_select = self.transcript_view.copy_on_select;
+                    let thread_view = self.thread_views.current();
+                    view.mouse_scroll_speed = thread_view.transcript_view.mouse_scroll_speed;
+                    view.copy_on_select = thread_view.transcript_view.copy_on_select;
                     view.copy_on_select_clear_selection =
-                        self.transcript_view.copy_on_select_clear_selection;
-                    view.primary_selection = self.transcript_view.primary_selection;
+                        thread_view.transcript_view.copy_on_select_clear_selection;
+                    view.primary_selection = thread_view.transcript_view.primary_selection;
                     let mut mouse = *mouse;
                     if matches!(
                         mouse.kind,

@@ -37,7 +37,7 @@ fn render_chat_widget(app: &App) -> String {
 }
 
 async fn prepare_eligible_recap(app: &mut App, thread_id: ThreadId) {
-    app.active_thread_id = Some(thread_id);
+    app.bind_thread_view(Some(thread_id));
     app.transcript_cells
         .push(Arc::new(crate::history_cell::UserHistoryCell {
             message: "Finish the recap implementation".to_string(),
@@ -233,7 +233,7 @@ async fn manual_recap_works_when_auto_recap_disabled() -> Result<()> {
     let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
     app.local_settings.tui.auto_recap = false;
     let thread_id = ThreadId::new();
-    app.active_thread_id = Some(thread_id);
+    app.bind_thread_view(Some(thread_id));
     app.transcript_cells
         .push(Arc::new(crate::history_cell::UserHistoryCell {
             message: "Summarize this conversation".to_string(),
@@ -515,7 +515,7 @@ async fn temporary_recap_threads_disable_memories_and_remote_mcp_servers() -> Re
         .insert(thread_id, (TemporaryThreadKind::Recap, sender));
     // Even if a hidden thread reaches visible routing, it must not prompt.
     app.primary_thread_id = Some(thread_id);
-    app.active_thread_id = Some(thread_id);
+    app.bind_thread_view(Some(thread_id));
     for request in [
         exec_approval_request(thread_id, "turn", "item", /*approval_id*/ None),
         request_user_input_request(thread_id, "turn", "item"),
@@ -622,8 +622,7 @@ async fn recap_check_rejects_a_running_turn() -> Result<()> {
     let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
     let thread_id = ThreadId::new();
     prepare_eligible_recap(&mut app, thread_id).await;
-    app.chat_widget
-        .handle_thread_session(test_thread_session(thread_id, app.config.cwd.to_path_buf()));
+    app.configure_test_thread(thread_id);
     app.chat_widget.handle_server_notification(
         turn_started_notification(thread_id, "active-turn"),
         /*replay_kind*/ None,

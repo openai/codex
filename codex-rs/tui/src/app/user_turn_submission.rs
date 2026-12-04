@@ -32,11 +32,11 @@ pub(super) async fn try_submit_user_turn(
         );
     if is_user_prompt
         && app.primary_thread_id == Some(thread_id)
-        && app.active_thread_id == Some(thread_id)
+        && app.active_thread_id() == Some(thread_id)
         && app.chat_widget.thread_id() == Some(thread_id)
     {
         app.statusline_metrics
-            .record_first_prompt(&app.config, &app.chat_widget);
+            .record_first_prompt(&app.config, &app.thread_views.current_mut().chat_widget);
     }
     let intent = if *turn_trigger == "user" {
         match (*cloud_submission, app_server.thread_params_mode()) {
@@ -112,7 +112,7 @@ pub(super) async fn try_submit_user_turn(
     if let Err(UserMessageSubmissionFailure::Unhandled(error)) = result {
         return Err(error);
     }
-    if app.active_thread_id != Some(thread_id) || app.chat_widget.thread_id() != Some(thread_id) {
+    if app.active_thread_id() != Some(thread_id) || app.chat_widget.thread_id() != Some(thread_id) {
         if let Err(error) = result {
             tracing::warn!(%thread_id, ?error, "User submission failed in a background thread");
         }

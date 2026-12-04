@@ -137,7 +137,7 @@ impl App {
             &self
                 .threads
                 .thread_event_channels
-                .get(&self.active_thread_id?)?
+                .get(&self.active_thread_id()?)?
                 .receiver,
         )
     }
@@ -145,17 +145,18 @@ impl App {
     pub(super) fn active_thread_rx_mut(
         &mut self,
     ) -> Option<&mut mpsc::Receiver<ThreadBufferedEvent>> {
+        let thread_id = self.active_thread_id()?;
         Some(
             &mut self
                 .threads
                 .thread_event_channels
-                .get_mut(&self.active_thread_id?)?
+                .get_mut(&thread_id)?
                 .receiver,
         )
     }
 
     pub(super) async fn activate_thread_channel(&mut self, thread_id: ThreadId) {
-        if self.active_thread_id.is_some() {
+        if self.active_thread_id().is_some() {
             return;
         }
         self.set_thread_active(thread_id, /*active*/ true).await;
@@ -170,12 +171,12 @@ impl App {
                 mode.parent = Some(thread_id);
             }
         }
-        self.active_thread_id = Some(thread_id);
+        self.bind_thread_view(Some(thread_id));
         self.refresh_pending_thread_approvals().await;
     }
 
     pub(super) async fn save_active_thread_state(&mut self) {
-        let Some(active_id) = self.active_thread_id else {
+        let Some(active_id) = self.active_thread_id() else {
             return;
         };
         let parent = self.active_side_parent_thread_id().unwrap_or(active_id);
@@ -241,7 +242,8 @@ impl App {
     }
 
     pub(super) async fn clear_active_thread(&mut self) {
-        if let Some(active_id) = self.active_thread_id.take() {
+        if let Some(active_id) = self.active_thread_id() {
+            self.bind_thread_view(/*thread_id*/ None);
             self.set_thread_active(active_id, /*active*/ false).await;
         }
         self.refresh_pending_thread_approvals().await;
@@ -259,7 +261,7 @@ impl App {
         if !ThreadEventStore::op_can_change_pending_replay_state(op) {
             return;
         }
-        let Some(thread_id) = self.active_thread_id else {
+        let Some(thread_id) = self.active_thread_id() else {
             return;
         };
         self.note_thread_outbound_op(thread_id, op).await;
@@ -310,12 +312,9 @@ impl App {
 
     /// Returns the thread whose transcript is currently on screen.
     ///
-    /// `active_thread_id` is the source of truth during steady state, but the widget can briefly
-    /// lag behind thread bookkeeping during transitions. The footer label and adjacent-thread
-    /// navigation both follow what the user is actually looking at, not whichever thread most
-    /// recently began switching.
+    /// An unbound view may already have received its initial session before channel activation.
     pub(super) fn current_displayed_thread_id(&self) -> Option<ThreadId> {
-        self.active_thread_id.or(self.chat_widget.thread_id())
+        self.active_thread_id().or(self.chat_widget.thread_id())
     }
 
     pub(super) fn ignore_same_thread_resume(
@@ -324,7 +323,7 @@ impl App {
     ) -> bool {
         if self.chat_widget.has_provider_error()
             || self.chat_widget.thread_stream_disconnected
-            || self.active_thread_id != Some(target_session.thread_id)
+            || self.active_thread_id() != Some(target_session.thread_id)
             || self
                 .threads
                 .thread_event_channels
@@ -580,7 +579,7 @@ impl App {
 
         let mut requests = Vec::new();
         for (thread_id, store) in channels {
-            if Some(thread_id) == self.active_thread_id {
+            if Some(thread_id) == self.active_thread_id() {
                 continue;
             }
 
@@ -622,7 +621,7 @@ impl App {
         app_server: &mut AppServerSession,
         op: AppCommand,
     ) -> Result<()> {
-        let Some(thread_id) = self.active_thread_id else {
+        let Some(thread_id) = self.active_thread_id() else {
             if let AppCommand::RealtimeConversationSpeech { delivery_id, .. } = &op {
                 self.chat_widget
                     .restore_undelivered_realtime_speech(*delivery_id);
@@ -1155,7 +1154,8 @@ impl App {
 
         let mut pending_thread_ids = HashSet::new();
         for (thread_id, store) in channels {
-            if Some(thread_id) == self.active_thread_id || Some(thread_id) == side_parent_thread_id
+            if Some(thread_id) == self.active_thread_id()
+                || Some(thread_id) == side_parent_thread_id
             {
                 continue;
             }
@@ -1215,7 +1215,7 @@ impl App {
                     | ServerNotification::TurnCompleted(_)
                     | ServerNotification::ItemCompleted(_)
             )
-            && self.active_thread_id == Some(thread_id)
+            && self.active_thread_id() == Some(thread_id)
             && let Some(channel) = self.threads.thread_event_channels.get(&thread_id)
             && channel.recovered_cloud_history
         {
@@ -1398,7 +1398,10 @@ impl App {
                 }
                 if let Some(companion) = self.threads.side_companions.get_mut(&thread_id)
                     && companion.apply_notification(&notification, &guard, || {
-                        self.chat_widget.new_status_indicator()
+                        self.thread_views
+                            .current()
+                            .chat_widget
+                            .new_status_indicator()
                     })
                 {
                     self.chat_widget.request_redraw();
@@ -1445,7 +1448,7 @@ impl App {
 
         // Settings snapshots do not belong in the transcript queue: apply them in receive order.
         if let Some(ServerNotification::ThreadSettingsUpdated(settings)) = notification.as_ref()
-            && self.active_thread_id == Some(thread_id)
+            && self.active_thread_id() == Some(thread_id)
             && self.chat_widget.thread_id() == Some(thread_id)
         {
             self.chat_widget
@@ -1606,7 +1609,7 @@ impl App {
         thread_id: ThreadId,
         request: ServerRequest,
     ) -> Result<()> {
-        let inactive_interactive_request = if self.active_thread_id != Some(thread_id) {
+        let inactive_interactive_request = if self.active_thread_id() != Some(thread_id) {
             self.interactive_request_for_thread_request(thread_id, &request)
                 .await?
         } else {
@@ -1738,7 +1741,8 @@ impl App {
         {
             return;
         }
-        let config = self.chat_widget.config_ref();
+        let thread_view = self.thread_views.current_mut();
+        let config = thread_view.chat_widget.config_ref();
         self.runtime_approval_policy_override =
             self.runtime_approval_policy_override.filter(|policy| {
                 policy.policy().to_core() == config.permissions.approval_policy.value()
@@ -1758,7 +1762,9 @@ impl App {
             && !profile.matches_config(config)
         {
             if profile.network == config.permissions.network {
-                self.chat_widget.set_permission_network(/*network*/ None);
+                thread_view
+                    .chat_widget
+                    .set_permission_network(/*network*/ None);
             }
             if profile.network == self.config.permissions.network {
                 self.config.permissions.network = None;
@@ -1875,11 +1881,14 @@ impl App {
         self.recap.seed_from_turns(&turns, now);
         self.schedule_recap_check(thread_id, now);
 
-        self.chat_widget.replay_backend_thread_turns(
-            turns,
-            ReplayKind::ResumeInitialMessages,
-            &self.app_server_target,
-        );
+        self.thread_views
+            .current_mut()
+            .chat_widget
+            .replay_backend_thread_turns(
+                turns,
+                ReplayKind::ResumeInitialMessages,
+                &self.app_server_target,
+            );
         if should_buffer_initial_replay {
             self.app_event_tx
                 .send(AppEvent::EndInitialHistoryReplayBuffer);
@@ -2083,7 +2092,7 @@ impl App {
         if !matches!(notification, ServerNotification::ThreadClosed(_)) {
             return None;
         }
-        let active_thread_id = self.active_thread_id?;
+        let active_thread_id = self.active_thread_id()?;
         let primary_thread_id = self.primary_thread_id?;
         if self.pending_shutdown_exit_thread_id == Some(active_thread_id) {
             return None;
@@ -2146,7 +2155,9 @@ impl App {
             .is_some_and(|session| session.collaboration_mode.is_some());
         if let Some(session) = snapshot.session {
             if session.reasoning_effort != Some(ReasoningEffortConfig::Ultra) {
-                self.chat_widget
+                self.thread_views
+                    .current_mut()
+                    .chat_widget
                     .set_plan_mode_reasoning_effort(self.config.plan_mode_reasoning_effort.clone());
             }
             if self.threads.side_threads.contains_key(&session.thread_id) {
@@ -2182,11 +2193,14 @@ impl App {
             },
         );
         if !snapshot.turns.is_empty() {
-            self.chat_widget.replay_backend_thread_turns(
-                snapshot.turns,
-                ReplayKind::ThreadSnapshot,
-                &self.app_server_target,
-            );
+            self.thread_views
+                .current_mut()
+                .chat_widget
+                .replay_backend_thread_turns(
+                    snapshot.turns,
+                    ReplayKind::ThreadSnapshot,
+                    &self.app_server_target,
+                );
         }
         for (event, changes) in snapshot.events.into_iter().zip(request_changes) {
             reasoning_replay.before_event(&event, &mut self.chat_widget);
@@ -2314,7 +2328,7 @@ impl App {
             && let ThreadBufferedEvent::Notification(notification) = &event
             && let ServerNotification::TurnStarted(started) = notification.as_ref()
             && self
-                .active_thread_id
+                .active_thread_id()
                 .is_some_and(|id| id.to_string() == started.thread_id)
             && self.chat_widget.last_turn_id() != Some(started.turn.id.as_str())
         {
@@ -2423,7 +2437,7 @@ impl App {
             ThreadBufferedEvent::Notification(notification)
                 if matches!(notification.as_ref(), ServerNotification::ThreadClosed(_))
         ) && self.pending_shutdown_exit_thread_id
-            == self.active_thread_id;
+            == self.active_thread_id();
 
         // Processing order matters:
         //
@@ -2443,7 +2457,7 @@ impl App {
             }
             self.select_agent_thread(tui, app_server, primary_thread_id)
                 .await?;
-            if self.active_thread_id == Some(primary_thread_id) {
+            if self.active_thread_id() == Some(primary_thread_id) {
                 self.chat_widget.add_info_message(
                     format!(
                         "Agent thread {closed_thread_id} closed. Switched back to main thread."
@@ -2466,7 +2480,7 @@ impl App {
         }
         // Attached side chats generate a title from their first direct submission.
         let attached_side_chat = self
-            .active_thread_id
+            .active_thread_id()
             .and_then(|id| self.threads.side_threads.get(&id))
             .is_some_and(|side| {
                 side.storage == crate::app_server_session::SideChatStorage::Attached
@@ -2486,7 +2500,7 @@ impl App {
         self.handle_thread_event_now_recovering_file_changes(event)
             .await;
         if let Some(user_message) = automatic_title_user_message
-            && let Some(thread_id) = self.active_thread_id
+            && let Some(thread_id) = self.active_thread_id()
         {
             self.generate_thread_title(
                 app_server,

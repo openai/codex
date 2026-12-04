@@ -260,7 +260,7 @@ async fn remote_disconnect_exit_summary_does_not_require_a_local_rollout_or_prin
         },
     };
     let thread_id = ThreadId::from_string("123e4567-e89b-12d3-a456-426614174000").unwrap();
-    app.active_thread_id = Some(thread_id);
+    app.bind_thread_view(Some(thread_id));
     app.chat_widget.handle_thread_session(test_thread_session(
         thread_id,
         test_path_buf("/tmp/project"),
@@ -312,7 +312,7 @@ fn prepare_local_daemon_thread(app: &mut App) -> Result<ThreadId> {
         },
     };
     let thread_id = ThreadId::new();
-    app.active_thread_id = Some(thread_id);
+    app.bind_thread_view(Some(thread_id));
     app.chat_widget.handle_thread_session(test_thread_session(
         thread_id,
         test_path_buf("/tmp/project"),
@@ -461,7 +461,7 @@ async fn exit_interrupts_before_requesting_shutdown() -> Result<()> {
         prepare_background_exit_test(&app, &mut app_event_rx, &mut op_rx).await?;
     let started = app_server.start_thread(&app.config).await?;
     let thread_id = started.session.thread_id;
-    app.active_thread_id = Some(thread_id);
+    app.bind_thread_view(Some(thread_id));
     app.chat_widget
         .handle_thread_session(started.session.clone());
     let goal = app_server
@@ -610,7 +610,7 @@ async fn daemon_ctrl_c_closes_running_side_thread_and_returns_to_parent() -> Res
     open_running_task_exit_menu(&mut app, &mut tui, &mut app_server).await;
 
     assert!(app.chat_widget.no_modal_or_popup_active());
-    assert_eq!(app.active_thread_id, Some(parent_thread_id));
+    assert_eq!(app.active_thread_id(), Some(parent_thread_id));
     assert!(!app.threads.side_threads.contains_key(&side_thread_id));
     assert!(op_rx.try_recv().is_err());
     Ok(())

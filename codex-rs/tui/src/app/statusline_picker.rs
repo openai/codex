@@ -217,12 +217,13 @@ impl App {
             .statusline_picker
             .as_mut()
             .filter(|picker| picker.id == scan)?;
-        if self
+        let thread_view = self.thread_views.current();
+        if thread_view
             .chat_widget
             .selected_index_for_present_view(PICKER)
             .is_none()
-            || !self.chat_widget.custom_statusline_enabled()
-            || !picker.applies_to(self.chat_widget.thread_id(), owner.backend_id())
+            || !thread_view.chat_widget.custom_statusline_enabled()
+            || !picker.applies_to(thread_view.chat_widget.thread_id(), owner.backend_id())
         {
             self.statusline_picker = None;
             return None;

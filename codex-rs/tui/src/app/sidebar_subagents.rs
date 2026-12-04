@@ -113,10 +113,13 @@ impl App {
         {
             return false;
         }
+        let thread_view = self.thread_views.current_mut();
         if self.threads.agent_navigation.is_parent_owned(agent)
-            && self
-                .transcript_view
-                .navigate_pager(*key, &self.transcript_cells, &self.keymap.pager)
+            && thread_view.transcript_view.navigate_pager(
+                *key,
+                &thread_view.transcript_cells,
+                &self.keymap.pager,
+            )
         {
             tui.frame_requester().schedule_frame();
             return true;

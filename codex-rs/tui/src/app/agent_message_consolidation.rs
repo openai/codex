@@ -74,8 +74,10 @@ impl App {
 
         if end - start > fragments {
             if tui.is_owned_screen() {
-                self.transcript_view
-                    .retain_before_regroup(&self.transcript_cells, start..end);
+                let thread_view = self.thread_views.current_mut();
+                thread_view
+                    .transcript_view
+                    .retain_before_regroup(&thread_view.transcript_cells, start..end);
             }
             // Stable partition keeps notices out of the replacement range and
             // preserves their identities in the native output queue.
@@ -99,20 +101,22 @@ impl App {
                 "ConsolidateAgentMessage: replacing cells [{start}..{end}] with AgentMarkdownCell"
             );
             let consolidated: Arc<dyn HistoryCell> = Arc::new(source);
-            self.native_history
-                .consolidate(&self.transcript_cells[start..end], &consolidated);
-            let notices = &self.transcript_cells[end..range.end];
+            let thread_view = self.thread_views.current_mut();
+            thread_view
+                .native_history
+                .consolidate(&thread_view.transcript_cells[start..end], &consolidated);
+            let notices = &thread_view.transcript_cells[end..range.end];
             // Replaying native scrollback clears the terminal's history. Hidden
             // diagnostics and entirely queued answers never split the printed output.
             if !notices.is_empty()
                 && !tui.is_owned_screen()
                 && scrollback_reflow == ConsolidationScrollbackReflow::IfResizeReflowRan
-                && !self.native_history.contains(&consolidated)
+                && !thread_view.native_history.contains(&consolidated)
             {
-                let width = self
+                let width = thread_view
                     .chat_widget
                     .history_wrap_width(tui.terminal.last_known_screen_size.width);
-                let mode = self.chat_widget.history_render_mode();
+                let mode = thread_view.chat_widget.history_render_mode();
                 if notices.iter().any(|notice| {
                     !notice
                         .display_hyperlink_lines_for_mode(width, mode)
@@ -122,14 +126,14 @@ impl App {
                 }
             }
             if tui.is_owned_screen() {
-                self.transcript_view.replace_group(
-                    &self.transcript_cells,
+                thread_view.transcript_view.replace_group(
+                    &thread_view.transcript_cells,
                     start..end,
                     &consolidated,
                 );
             } else {
-                self.transcript_view.replace_range(
-                    &self.transcript_cells,
+                thread_view.transcript_view.replace_range(
+                    &thread_view.transcript_cells,
                     start..end,
                     &consolidated,
                 );
@@ -137,7 +141,7 @@ impl App {
             if let Some(Overlay::Transcript(t)) = &mut self.overlay {
                 t.regroup_answer(
                     range.start,
-                    &self.transcript_cells[range],
+                    &thread_view.transcript_cells[range],
                     fragments,
                     consolidated.clone(),
                 );

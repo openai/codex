@@ -63,9 +63,10 @@ async fn fresh_logo_returns_only_to_the_ordinary_composer() -> Result<()> {
     app.transcript_view.begin_search();
     draw(&mut app, &mut tui, size)?;
     assert!(!has_blossom(&tui));
-    app.transcript_view.handle_key(
+    let thread_view = app.thread_views.current_mut();
+    thread_view.transcript_view.handle_key(
         KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        &app.transcript_cells,
+        &thread_view.transcript_cells,
     );
     draw(&mut app, &mut tui, size)?;
     assert!(has_blossom(&tui));
@@ -310,14 +311,15 @@ async fn empty_state_animation_survives_plain_transcript_clicks() -> Result<()> 
         (MouseEventKind::Drag(MouseButton::Left), 18, false),
         (MouseEventKind::Up(MouseButton::Left), 18, false),
     ] {
-        app.transcript_view.handle_mouse(
+        let thread_view = app.thread_views.current_mut();
+        thread_view.transcript_view.handle_mouse(
             MouseEvent {
                 kind,
                 column,
                 row: 1,
                 modifiers: KeyModifiers::NONE,
             },
-            &app.transcript_cells,
+            &thread_view.transcript_cells,
         );
         draw(&mut app, &mut tui, size)?;
         assert_eq!(has_blossom(&tui), visible);
@@ -325,12 +327,8 @@ async fn empty_state_animation_survives_plain_transcript_clicks() -> Result<()> 
             assert_eq!(tui.terminal.last_known_cursor_pos, cursor);
         }
     }
-    assert!(
-        app.transcript_view
-            .selected_text(&app.transcript_cells)
-            .is_some()
-    );
-    app.transcript_view.end_selection(&app.transcript_cells);
+    assert!(app.selected_transcript_text().is_some());
+    app.end_transcript_selection();
     draw(&mut app, &mut tui, size)?;
     assert!(!has_blossom(&tui));
     app.transcript_view.jump_to_latest();
