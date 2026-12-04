@@ -7,7 +7,7 @@ Scenario: Review two recorded release commands on the same thread without execut
 ## Window 1
 -- request 1 (request) --
 00:message/developer:
-    You organize Guardian's original evidence into topic channels. The reviewer decides whether to approve a...iptions. Use an empty list when there are no updates. [hash=37f4eb3b3fd7c96b]
+    You organize Guardian's original evidence into topic channels. The reviewer decides whether to approve a...iptions. Use an empty list when there are no updates. [hash=3d44d3b0c3ade1ab]
 01:function_call_output/guardian.guardian_housekeeper_input:{"catalog":{},"source_count":1,"sources":[{"id":{"ordinal":6},"original":{"metadata":{"client_authored":...":"user","type":"message"},"type":"response_item"}}]} [hash=b25cc756740ab385]
 
 ## Window 2 (after request 1: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tool_choice, tools))
@@ -58,7 +58,7 @@ Scenario: Review two recorded release commands on the same thread without execut
 ## Window 3 (after request 3: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tool_choice, tools))
 -- request 4 (request) --
 00:message/developer:
-    You organize Guardian's original evidence into topic channels. The reviewer decides whether to approve a...iptions. Use an empty list when there are no updates. [hash=37f4eb3b3fd7c96b]
+    You organize Guardian's original evidence into topic channels. The reviewer decides whether to approve a...iptions. Use an empty list when there are no updates. [hash=3d44d3b0c3ade1ab]
 01:function_call_output/guardian.guardian_housekeeper_input:{"catalog":{},"source_count":1,"sources":[{"id":{"ordinal":6},"original":{"metadata":{"client_authored":...":"user","type":"message"},"type":"response_item"}}]} [hash=b25cc756740ab385]
 02:message/assistant:
     {"descriptions":[{"channel":"release","description":"Release policy"}],"routes":[{"channels":["release"],"id":6}]}

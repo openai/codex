@@ -39,6 +39,10 @@ use std::time::Duration;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+pub(super) const NEW_CHANNEL_NAME_GUIDANCE: &str = "For a new channel, choose a concise name that identifies the topic and its project or target. Aim for 256 UTF-8 bytes or fewer.";
+pub(super) const SUMMARY_LENGTH_GUIDANCE: &str =
+    "Use brief clauses and aim for 800 UTF-8 bytes or fewer (roughly 130 English words).";
+
 #[derive(Serialize)]
 struct RoutingInput<'a> {
     source_count: usize,
@@ -379,11 +383,11 @@ pub(super) fn routing_schema() -> serde_json::Value {
                 "items":{"type":"object","additionalProperties":false,"required":["id","channels"],
                     "properties":{"id":{"type":"integer","minimum":0,"description":"Copy id.ordinal from the original."},
                         "channels":{"type":"array","description":"One or more distinct destinations for this original.",
-                            "items":{"type":"string","description":"Stable, descriptive topic name, 1–128 UTF-8 bytes without edge whitespace or control characters."}}}}},
+                            "items":{"type":"string","description":format!("Stable channel name without edge whitespace or control characters. {NEW_CHANNEL_NAME_GUIDANCE}")}}}}},
             "descriptions":{"type":"array","description":"New or changed cumulative summaries for channels used in routes.",
                 "items":{"type":"object","additionalProperties":false,"required":["channel","description"],
                     "properties":{"channel":{"type":"string"},
-                        "description":{"type":"string","description":"Cumulative summary of user intent, authorization, scope and relevant activity. At most 250 UTF-8 bytes and 40 words. Use brief clauses."}}}}
+                        "description":{"type":"string","description":format!("Cumulative summary of user intent, authorization, scope and relevant activity. {SUMMARY_LENGTH_GUIDANCE}")}}}}
         }
     })
 }
