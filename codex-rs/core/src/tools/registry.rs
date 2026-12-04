@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use crate::function_tool::FunctionCallError;
 use crate::function_tool::OrCancelToolExt;
+use crate::hook_environment_executor::with_tool_environment_hooks;
 use crate::hook_runtime::PreToolUseHookResult;
 use crate::hook_runtime::record_additional_contexts;
 use crate::hook_runtime::run_post_tool_use_hooks;
@@ -149,7 +150,7 @@ pub(crate) trait CoreToolRuntime: ToolExecutor<ToolInvocation> {
         invocation: &ToolInvocation,
         result: &dyn ToolOutput,
     ) -> Option<PostToolUsePayload> {
-        function_post_tool_use_payload(invocation, result, function_hook_tool_name(invocation))
+        function_post_tool_use_payload(invocation, result)
     }
 
     fn pre_tool_use_payload(&self, invocation: &ToolInvocation) -> Option<PreToolUsePayload> {
@@ -1290,14 +1291,28 @@ async fn apply_post_tool_use(
     Ok(Some(outcome))
 }
 
-pub(super) fn function_post_tool_use_payload(
+fn function_post_tool_use_payload(
     invocation: &ToolInvocation,
     result: &dyn ToolOutput,
-    tool_name: HookToolName,
 ) -> Option<PostToolUsePayload> {
     let ToolPayload::Function { arguments } = &invocation.payload else {
         return None;
     };
+
+    if !result.success_for_logging() {
+        return None;
+    }
+    let tool_name = function_hook_tool_name(invocation);
+    let hooks = with_tool_environment_hooks(
+        &invocation.session,
+        &invocation.turn,
+        &invocation.step_context.environments,
+        &invocation.environments.hook_ids(),
+        /*tool_cwd*/ None,
+    );
+    if !hooks.has_post_tool_use_match(tool_name.name(), tool_name.matcher_aliases()) {
+        return None;
+    }
 
     Some(PostToolUsePayload {
         tool_cwd: result.post_tool_use_cwd(),
@@ -1326,7 +1341,7 @@ pub(super) fn function_post_tool_use_payload(
     })
 }
 
-pub(super) fn function_hook_tool_name(invocation: &ToolInvocation) -> HookToolName {
+fn function_hook_tool_name(invocation: &ToolInvocation) -> HookToolName {
     if invocation.tool_name.name == "spawn_agent"
         && (invocation.tool_name.is_default_namespace()
             || invocation.tool_name.namespace.as_deref() == Some(MULTI_AGENT_V1_NAMESPACE))

@@ -6701,6 +6701,29 @@ async fn responses_metadata_uses_selected_harness_analytics_client() {
     }
 }
 
+pub(crate) async fn make_session_and_context_with_post_tool_use_hook(
+    matcher: &str,
+) -> (Session, TurnContext) {
+    let (session, mut turn) = make_session_and_context().await;
+    let hooks = session.hooks().reconfigured(HooksConfig {
+        feature_enabled: true,
+        ..HooksConfig::default()
+    });
+    session.services.hooks.store(Arc::new(hooks));
+    let TurnEnvironmentState::Ready(environment) = &mut turn.initial_environments.environments[0]
+    else {
+        panic!("primary environment should be ready");
+    };
+    environment.config_mut().environment_hooks = serde_json::from_value(json!({
+        "PostToolUse": [{
+            "matcher": matcher,
+            "hooks": [{"type": "command", "command": "echo"}]
+        }]
+    }))
+    .expect("valid PostToolUse hook");
+    (session, turn)
+}
+
 // todo: use online model info
 pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
     let (tx_event, _rx_event) = async_channel::unbounded();

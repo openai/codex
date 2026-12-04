@@ -1,5 +1,4 @@
 use crate::function_tool::FunctionCallError;
-use crate::hook_environment_executor::with_tool_environment_hooks;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::tools::context::FunctionToolOutput;
@@ -9,11 +8,8 @@ use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
 use crate::tools::handlers::parse_arguments;
 use crate::tools::registry::CoreToolRuntime;
-use crate::tools::registry::PostToolUsePayload;
 use crate::tools::registry::ToolExecutor;
 use crate::tools::registry::ToolExposure;
-use crate::tools::registry::function_hook_tool_name;
-use crate::tools::registry::function_post_tool_use_payload;
 use codex_async_utils::OrCancelExt;
 use codex_code_mode::CodeModeToolResult;
 use codex_protocol::dynamic_tools::DynamicToolCallOutputContentItem;
@@ -286,28 +282,6 @@ impl ToolOutput for DynamicToolOutput {
 }
 
 impl CoreToolRuntime for DynamicToolHandler {
-    fn post_tool_use_payload(
-        &self,
-        invocation: &ToolInvocation,
-        result: &dyn ToolOutput,
-    ) -> Option<PostToolUsePayload> {
-        if !result.success_for_logging() {
-            return None;
-        }
-        let tool_name = function_hook_tool_name(invocation);
-        let hooks = with_tool_environment_hooks(
-            &invocation.session,
-            &invocation.turn,
-            &invocation.step_context.environments,
-            &invocation.environments.hook_ids(),
-            /*tool_cwd*/ None,
-        );
-        if !hooks.has_post_tool_use_match(tool_name.name(), tool_name.matcher_aliases()) {
-            return None;
-        }
-        function_post_tool_use_payload(invocation, result, tool_name)
-    }
-
     fn finishes_on_cancellation(&self) -> bool {
         true
     }

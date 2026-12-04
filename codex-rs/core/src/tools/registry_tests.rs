@@ -490,9 +490,32 @@ async fn readiness_selects_exact_tool_with_registry_owned_exposure() {
     );
 }
 
+struct UnmatchedToolOutput;
+
+impl ToolOutput for UnmatchedToolOutput {
+    fn log_output(&self) -> String {
+        String::new()
+    }
+
+    fn success_for_logging(&self) -> bool {
+        true
+    }
+
+    fn post_tool_use_response(&self, _call_id: &str, _payload: &ToolPayload) -> Option<Value> {
+        panic!("an unmatched hook must not build the tool response")
+    }
+
+    fn to_response_item(&self, _call_id: &str, _payload: &ToolPayload) -> ResponseInputItem {
+        panic!("an unmatched hook must not convert the model response")
+    }
+}
+
 #[tokio::test]
 async fn function_tools_expose_default_hook_payloads_and_rewrites() -> anyhow::Result<()> {
-    let (session, turn) = crate::session::tests::make_session_and_context().await;
+    let (session, turn) = crate::session::tests::make_session_and_context_with_post_tool_use_hook(
+        r"^functions\.echo$",
+    )
+    .await;
     let tool_name = codex_tools::ToolName::namespaced("functions.", "echo");
     let handler = TestHandler {
         tool_name: tool_name.clone(),
@@ -533,6 +556,15 @@ async fn function_tools_expose_default_hook_payloads_and_rewrites() -> anyhow::R
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&arguments)?,
         serde_json::json!({ "message": "rewritten" })
+    );
+
+    let unmatched = ToolInvocation {
+        tool_name: codex_tools::ToolName::plain("other"),
+        ..invocation
+    };
+    assert_eq!(
+        handler.post_tool_use_payload(&unmatched, &UnmatchedToolOutput),
+        None
     );
 
     Ok(())
@@ -862,7 +894,8 @@ async fn spawn_agent_function_tools_use_agent_matcher_alias() {
 
 #[tokio::test]
 async fn code_mode_wait_does_not_expose_default_hook_payloads() {
-    let (session, turn) = crate::session::tests::make_session_and_context().await;
+    let (session, turn) =
+        crate::session::tests::make_session_and_context_with_post_tool_use_hook(".*").await;
     let output = crate::tools::context::FunctionToolOutput::from_text("ok".to_string(), Some(true));
 
     let wait = crate::tools::handlers::CodeModeWaitHandler::new(
