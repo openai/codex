@@ -3,8 +3,8 @@
 //! Runtime defaults and overrides for session settings, tools and the user interface.
 
 use super::*;
+use crate::config::config_fixture::ConfigFixture;
 use crate::config::config_fixture::load_base_config;
-use crate::config::config_fixture::load_base_config_in_cwd;
 use crate::config::config_fixture::load_base_toml;
 use codex_config::CONFIG_TOML_FILE;
 use codex_config::LoaderOverrides;
@@ -22,21 +22,17 @@ use codex_config::types::HistoryPersistence;
 use codex_config::types::MemoriesConfig;
 use codex_config::types::MemoriesToml;
 use codex_config::types::ModelAvailabilityNuxConfig;
-use codex_config::types::Notice;
-use codex_config::types::OtelConfigToml;
 use codex_config::types::OtelExporterKind;
 use codex_config::types::ResumeCwdMode;
 use codex_config::types::SessionPickerViewMode;
 use codex_config::types::ToolSuggestDisabledTool;
 use codex_config::types::ToolSuggestDiscoverableType;
 use codex_config::types::Tui;
-use codex_exec_server::LOCAL_FS;
 use codex_features::Feature;
 use codex_features::FeaturesToml;
 use codex_model_provider::ProviderCapabilities;
 use codex_model_provider_info::WireApi;
 use codex_protocol::models::PermissionProfile;
-use codex_utils_absolute_path::AbsolutePathBuf;
 use core_test_support::PathBufExt;
 use core_test_support::TempDirExt;
 use pretty_assertions::assert_eq;
@@ -1197,96 +1193,16 @@ async fn responses_websocket_features_do_not_change_wire_api() -> std::io::Resul
     Ok(())
 }
 
-struct PrecedenceTestFixture {
-    cwd: TempDir,
-    codex_home: TempDir,
-    cfg: ConfigToml,
-}
-
-impl PrecedenceTestFixture {
-    fn cwd_path(&self) -> PathBuf {
-        self.cwd.path().to_path_buf()
-    }
-
-    fn codex_home(&self) -> AbsolutePathBuf {
-        self.codex_home.abs()
-    }
-}
-
-fn create_test_fixture() -> std::io::Result<PrecedenceTestFixture> {
-    let toml = r#"
-model = "o3"
-approval_policy = "on-request"
-
-[analytics]
-enabled = true
-
-[model_providers.openai-custom]
-name = "OpenAI custom"
-base_url = "https://api.openai.com/v1"
-env_key = "OPENAI_API_KEY"
-wire_api = "responses"
-request_max_retries = 4            # retry failed HTTP requests
-stream_max_retries = 10            # retry dropped SSE streams
-stream_idle_timeout_ms = 300000    # 5m idle timeout
-websocket_connect_timeout_ms = 15000
-
-[profiles.o3]
-model = "o3"
-model_provider = "openai"
-approval_policy = "never"
-model_reasoning_effort = "high"
-model_reasoning_summary = "detailed"
+#[tokio::test]
+async fn legacy_profile_selection_is_rejected() -> std::io::Result<()> {
+    let err = load_base_toml(
+        tempdir()?.abs(),
+        r#"
+profile = "gpt3"
 
 [profiles.gpt3]
 model = "gpt-3.5-turbo"
-model_provider = "openai-custom"
-
-[profiles.zdr]
-model = "o3"
-model_provider = "openai"
-approval_policy = "on-request"
-
-[profiles.zdr.analytics]
-enabled = false
-
-[profiles.gpt5]
-model = "gpt-5.4"
-model_provider = "openai"
-approval_policy = "on-request"
-model_reasoning_effort = "high"
-model_reasoning_summary = "detailed"
-model_verbosity = "high"
-"#;
-
-    let cfg: ConfigToml = toml::from_str(toml).expect("TOML deserialization should succeed");
-
-    // Use a temporary directory for the cwd so it does not contain an
-    // AGENTS.md file.
-    let cwd_temp_dir = TempDir::new().unwrap();
-    let cwd = cwd_temp_dir.path().to_path_buf();
-    // Make it look like a Git repo so it does not search for AGENTS.md in
-    // a parent folder, either.
-    std::fs::write(cwd.join(".git"), "gitdir: nowhere")?;
-
-    let codex_home_temp_dir = TempDir::new().unwrap();
-
-    Ok(PrecedenceTestFixture {
-        cwd: cwd_temp_dir,
-        codex_home: codex_home_temp_dir,
-        cfg,
-    })
-}
-
-#[tokio::test]
-async fn legacy_profile_selection_is_rejected() -> std::io::Result<()> {
-    let mut fixture = create_test_fixture()?;
-    fixture.cfg.profile = Some("gpt3".to_string());
-
-    let err = load_base_config_in_cwd(
-        fixture.codex_home(),
-        fixture.cwd_path(),
-        fixture.cfg.clone(),
+"#,
     )
     .await
     .expect_err("legacy profile selection should be rejected");
@@ -1302,14 +1218,7 @@ async fn legacy_profile_selection_is_rejected() -> std::io::Result<()> {
 
 #[tokio::test]
 async fn metrics_exporter_defaults_to_statsig_when_missing() -> std::io::Result<()> {
-    let fixture = create_test_fixture()?;
-
-    let config = load_base_config_in_cwd(
-        fixture.codex_home(),
-        fixture.cwd_path(),
-        fixture.cfg.clone(),
-    )
-    .await?;
+    let config = load_base_config(tempdir()?.abs(), ConfigToml::default()).await?;
 
     assert_eq!(config.otel.metrics_exporter, OtelExporterKind::Statsig);
     assert!(config.otel.log_sse_deltas);
@@ -1320,24 +1229,22 @@ async fn metrics_exporter_defaults_to_statsig_when_missing() -> std::io::Result<
 
 #[tokio::test]
 async fn trace_exporter_defaults_to_none_when_log_exporter_is_set() -> std::io::Result<()> {
-    let fixture = create_test_fixture()?;
-    let mut cfg = fixture.cfg.clone();
-    cfg.otel = Some(OtelConfigToml {
-        tool_result: Some(toml::from_str("max_bytes = 8192").expect("tool-result logging config")),
-        log_sse_deltas: Some(false),
-        log_agent_responses: Some(true),
-        log_guardian_assessments: Some(true),
-        exporter: Some(OtelExporterKind::OtlpHttp {
-            endpoint: "http://localhost:14318/v1/logs".to_string(),
-            headers: HashMap::new(),
-            protocol: codex_config::types::OtelHttpProtocol::Binary,
-            tls: None,
-        }),
-        metrics_exporter: Some(OtelExporterKind::None),
-        ..Default::default()
-    });
+    let mut config = load_base_toml(
+        tempdir()?.abs(),
+        r#"
+[otel]
+tool_result.max_bytes = 8192
+log_sse_deltas = false
+log_agent_responses = true
+log_guardian_assessments = true
+metrics_exporter = "none"
 
-    let mut config = load_base_config_in_cwd(fixture.codex_home(), fixture.cwd_path(), cfg).await?;
+[otel.exporter.otlp-http]
+endpoint = "http://localhost:14318/v1/logs"
+protocol = "binary"
+"#,
+    )
+    .await?;
 
     assert_eq!(config.otel.tool_result.max_bytes, 8192);
     assert!(!config.otel.log_sse_deltas);
@@ -1355,8 +1262,8 @@ async fn trace_exporter_defaults_to_none_when_log_exporter_is_set() -> std::io::
 
 #[tokio::test]
 async fn load_config_applies_otel_trace_metadata() -> std::io::Result<()> {
-    let mut fixture = create_test_fixture()?;
-    fixture.cfg = toml::from_str(
+    let config = load_base_toml(
+        tempdir()?.abs(),
         r#"
 [otel]
 headers_helper = "company-auth telemetry-headers"
@@ -1369,13 +1276,6 @@ headers_helper_refresh_interval_ms = 900000
 alpha = "one"
 beta = "two"
 "#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    let config = load_base_config_in_cwd(
-        fixture.codex_home(),
-        fixture.cwd_path(),
-        fixture.cfg.clone(),
     )
     .await?;
 
@@ -1410,8 +1310,8 @@ beta = "two"
 
 #[tokio::test]
 async fn load_config_drops_invalid_otel_trace_metadata_entries() -> std::io::Result<()> {
-    let mut fixture = create_test_fixture()?;
-    fixture.cfg = toml::from_str(
+    let config = load_base_toml(
+        tempdir()?.abs(),
         r#"
 [otel]
 environment = "test"
@@ -1427,13 +1327,6 @@ beta = "two\ntoo"
 [otel.tracestate.bad]
 alpha = "one\ntwo"
 "#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    let config = load_base_config_in_cwd(
-        fixture.codex_home(),
-        fixture.cwd_path(),
-        fixture.cfg.clone(),
     )
     .await?;
 
@@ -1476,20 +1369,25 @@ alpha = "one\ntwo"
     Ok(())
 }
 
-#[test_case::test_case(None, "default"; "explicit_null")]
-#[test_case::test_case(Some("default"), "default"; "default")]
-#[test_case::test_case(Some("fast"), "priority"; "legacy_fast")]
+#[test_case::test_case(Some("priority"), None, "default"; "explicit_null_clears_priority")]
+#[test_case::test_case(None, Some("default"), "default"; "explicit_default")]
+#[test_case::test_case(Some("default"), Some("fast"), "priority"; "legacy_fast_overrides_default")]
 #[tokio::test]
-async fn service_tier_override(requested: Option<&str>, expected: &str) -> std::io::Result<()> {
-    let fixture = create_test_fixture()?;
+async fn service_tier_override(
+    configured: Option<&str>,
+    requested: Option<&str>,
+    expected: &str,
+) -> std::io::Result<()> {
+    let cfg = ConfigToml {
+        service_tier: configured.map(str::to_owned),
+        ..Default::default()
+    };
     let overrides = ConfigOverrides {
-        cwd: Some(fixture.cwd_path()),
         service_tier: Some(requested.map(str::to_owned)),
         ..Default::default()
     };
-    let codex_home = fixture.codex_home();
     let config =
-        Config::load_from_base_config_with_overrides(fixture.cfg, overrides, codex_home).await?;
+        Config::load_from_base_config_with_overrides(cfg, overrides, tempdir()?.abs()).await?;
 
     assert_eq!(config.service_tier.as_deref(), Some(expected));
     assert_eq!(config.notices.fast_default_opt_out, None);
@@ -1501,12 +1399,7 @@ async fn service_tier_override(requested: Option<&str>, expected: &str) -> std::
 #[test_case::test_case("fast", "priority"; "legacy_fast")]
 #[tokio::test]
 async fn configured_service_tier(requested: &str, expected: &str) -> std::io::Result<()> {
-    let mut fixture = create_test_fixture()?;
-    fixture.cfg.service_tier = Some(requested.to_string());
-    let cwd = fixture.cwd_path();
-    let codex_home = fixture.codex_home();
-
-    let config = load_base_config_in_cwd(codex_home, cwd, fixture.cfg).await?;
+    let config = load_base_toml(tempdir()?.abs(), &format!("service_tier = '{requested}'")).await?;
 
     assert_eq!(config.service_tier.as_deref(), Some(expected));
     Ok(())
@@ -1514,14 +1407,7 @@ async fn configured_service_tier(requested: &str, expected: &str) -> std::io::Re
 
 #[tokio::test]
 async fn fast_default_opt_out_notice_config_is_respected() -> std::io::Result<()> {
-    let fixture = create_test_fixture()?;
-    let mut cfg = fixture.cfg.clone();
-    cfg.notice = Some(Notice {
-        fast_default_opt_out: Some(true),
-        ..Default::default()
-    });
-
-    let config = load_base_config_in_cwd(fixture.codex_home(), fixture.cwd_path(), cfg).await?;
+    let config = load_base_toml(tempdir()?.abs(), "notice.fast_default_opt_out = true").await?;
 
     assert_eq!(config.service_tier, None);
     assert_eq!(config.notices.fast_default_opt_out, Some(true));
@@ -1529,43 +1415,18 @@ async fn fast_default_opt_out_notice_config_is_respected() -> std::io::Result<()
 }
 
 #[tokio::test]
-async fn test_requirements_web_search_mode_allowlist_does_not_warn_when_unset() -> anyhow::Result<()>
-{
-    let fixture = create_test_fixture()?;
+async fn unset_web_search_uses_managed_default_without_warning() -> std::io::Result<()> {
+    let fixture = ConfigFixture::new()?;
+    fixture.write_requirements(r#"allowed_web_search_modes = ["cached"]"#)?;
+    let config = fixture.load().await?;
 
-    let requirements_toml = codex_config::ConfigRequirementsToml {
-        allowed_web_search_modes: Some(vec![codex_config::WebSearchModeRequirement::Cached]),
-        ..Default::default()
-    };
-
-    let constrained = constrained_web_search_mode(
-        WebSearchMode::Cached,
-        &[WebSearchMode::Disabled, WebSearchMode::Cached],
-    )?;
-
-    let requirements = codex_config::ConfigRequirements {
-        web_search_mode: codex_config::ConstrainedWithSource::new(
-            constrained,
-            Some(RequirementSource::Unknown),
-        ),
-        ..Default::default()
-    };
-    let config_layer_stack =
-        codex_config::ConfigLayerStack::new(Vec::new(), requirements, requirements_toml)
-            .expect("config layer stack");
-
-    let config = Config::load_config_with_layer_stack(
-        LOCAL_FS.as_ref(),
-        fixture.cfg.clone(),
-        ConfigOverrides {
-            cwd: Some(fixture.cwd_path()),
-            ..Default::default()
-        },
-        fixture.codex_home(),
-        config_layer_stack,
-    )
-    .await?;
-
+    assert_eq!(config.web_search_mode.value(), WebSearchMode::Cached);
+    assert!(
+        config
+            .web_search_mode
+            .can_set(&WebSearchMode::Live)
+            .is_err()
+    );
     assert!(
         !config
             .startup_warnings
@@ -1822,49 +1683,24 @@ disabled_tools = [
 }
 
 #[tokio::test]
-async fn experimental_realtime_start_instructions_load_from_config_toml() -> std::io::Result<()> {
-    let cfg: ConfigToml = toml::from_str(
+async fn experimental_realtime_settings_load_from_config_toml() -> std::io::Result<()> {
+    let config = load_base_toml(
+        tempdir()?.abs(),
         r#"
-experimental_realtime_start_instructions = "start instructions from config"
+experimental_realtime_start_instructions = "start instructions"
+experimental_realtime_ws_base_url = "http://127.0.0.1:8011"
+experimental_realtime_webrtc_call_base_url = "http://127.0.0.1:8082/v1"
+experimental_realtime_ws_backend_prompt = "backend prompt"
+experimental_realtime_ws_startup_context = "startup context"
+experimental_realtime_ws_model = "realtime-test-model"
 "#,
     )
-    .expect("TOML deserialization should succeed");
-
-    assert_eq!(
-        cfg.experimental_realtime_start_instructions.as_deref(),
-        Some("start instructions from config")
-    );
-
-    let codex_home = TempDir::new()?;
-    let config = load_base_config(codex_home.abs(), cfg).await?;
+    .await?;
 
     assert_eq!(
         config.experimental_realtime_start_instructions.as_deref(),
-        Some("start instructions from config")
+        Some("start instructions")
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn experimental_realtime_ws_base_url_loads_from_config_toml() -> std::io::Result<()> {
-    let cfg: ConfigToml = toml::from_str(
-        r#"experimental_realtime_ws_base_url = "http://127.0.0.1:8011"
-experimental_realtime_webrtc_call_base_url = "http://127.0.0.1:8082/v1"
-"#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    assert_eq!(
-        cfg.experimental_realtime_ws_base_url.as_deref(),
-        Some("http://127.0.0.1:8011")
-    );
-    assert_eq!(
-        cfg.experimental_realtime_webrtc_call_base_url.as_deref(),
-        Some("http://127.0.0.1:8082/v1")
-    );
-    let codex_home = TempDir::new()?;
-    let config = load_base_config(codex_home.abs(), cfg).await?;
-
     assert_eq!(
         config.experimental_realtime_ws_base_url.as_deref(),
         Some("http://127.0.0.1:8011")
@@ -1873,74 +1709,14 @@ experimental_realtime_webrtc_call_base_url = "http://127.0.0.1:8082/v1"
         config.experimental_realtime_webrtc_call_base_url.as_deref(),
         Some("http://127.0.0.1:8082/v1")
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn experimental_realtime_ws_backend_prompt_loads_from_config_toml() -> std::io::Result<()> {
-    let cfg: ConfigToml = toml::from_str(
-        r#"
-experimental_realtime_ws_backend_prompt = "prompt from config"
-"#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    assert_eq!(
-        cfg.experimental_realtime_ws_backend_prompt.as_deref(),
-        Some("prompt from config")
-    );
-
-    let codex_home = TempDir::new()?;
-    let config = load_base_config(codex_home.abs(), cfg).await?;
-
     assert_eq!(
         config.experimental_realtime_ws_backend_prompt.as_deref(),
-        Some("prompt from config")
+        Some("backend prompt")
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn experimental_realtime_ws_startup_context_loads_from_config_toml() -> std::io::Result<()> {
-    let cfg: ConfigToml = toml::from_str(
-        r#"
-experimental_realtime_ws_startup_context = "startup context from config"
-"#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    assert_eq!(
-        cfg.experimental_realtime_ws_startup_context.as_deref(),
-        Some("startup context from config")
-    );
-
-    let codex_home = TempDir::new()?;
-    let config = load_base_config(codex_home.abs(), cfg).await?;
-
     assert_eq!(
         config.experimental_realtime_ws_startup_context.as_deref(),
-        Some("startup context from config")
+        Some("startup context")
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn experimental_realtime_ws_model_loads_from_config_toml() -> std::io::Result<()> {
-    let cfg: ConfigToml = toml::from_str(
-        r#"
-experimental_realtime_ws_model = "realtime-test-model"
-"#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    assert_eq!(
-        cfg.experimental_realtime_ws_model.as_deref(),
-        Some("realtime-test-model")
-    );
-
-    let codex_home = TempDir::new()?;
-    let config = load_base_config(codex_home.abs(), cfg).await?;
-
     assert_eq!(
         config.experimental_realtime_ws_model.as_deref(),
         Some("realtime-test-model")
