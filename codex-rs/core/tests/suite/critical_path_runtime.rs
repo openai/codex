@@ -219,6 +219,19 @@ async fn critical_path_follows_runtime_admission(
         ]),
     )
     .await;
+    // A handler can enter while sampling is still on the critical path. Keep
+    // the gate closed until the path includes a wait on the unfinished tool
+    // (attributed to unknown until its dependency resolves).
+    tokio::time::timeout(Duration::from_secs(/* secs */ 20), async {
+        while let Some([_, _, _, _, unknown]) = observe(first_start, Instant::now()) {
+            if !unknown.is_zero() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("captured turn should block on the gated tool");
     let (second_start, held_start, held_end) = if matches!(admission, Admission::Parallel) {
         let (second_id, second_start) =
             tokio::time::timeout(Duration::from_secs(/* secs */ 20), entries.recv())
