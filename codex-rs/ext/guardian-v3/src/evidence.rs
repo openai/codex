@@ -23,9 +23,10 @@ use codex_thread_store::OriginalHistoryRead;
 use codex_thread_store::OriginalHistoryRequest;
 use codex_thread_store::ThreadStore;
 use codex_thread_store::ThreadStoreResult;
-use codex_utils_string::to_json_string_bounded;
 use serde::Deserialize;
 use serde::Serialize;
+use sha2::Digest;
+use sha2::Sha256;
 
 /// Position in the containing snapshot's root history, independent of channel routing.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -35,12 +36,10 @@ pub struct EvidenceId {
 }
 
 impl EvidenceId {
-    /// Stable board idempotency key shared by the housekeeper and delivery.
-    pub(crate) fn request_id(self, channel: &str) -> anyhow::Result<String> {
-        Ok(to_json_string_bounded(
-            &(self.ordinal, channel),
-            /*max_bytes*/ 512,
-        )?)
+    /// Stable retry key per source and destination, at most 89 bytes for any channel name.
+    pub(crate) fn request_id(self, channel: &str) -> String {
+        let digest = Sha256::digest(channel.as_bytes());
+        format!("gv3:{}:{digest:x}", self.ordinal)
     }
 }
 

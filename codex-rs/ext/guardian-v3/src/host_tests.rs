@@ -362,7 +362,9 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
     )
     .await?;
     let reader = writer.read_only_handle();
-    for channel in ["release", "audit"] {
+    // A 512-byte destination whose JSON encoding would overflow the board's retry key.
+    let release = "release\\".repeat(64);
+    for channel in [release.as_str(), "audit"] {
         writer
             .upsert_channel(
                 root,
@@ -377,7 +379,7 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
     let inbox = delivery.register(subscriber);
     let subscribe = async |inbox: &Arc<ActorInbox>| {
         inbox
-            .set_subscription("release".into(), SubscriptionChange::Subscribe)
+            .set_subscription(release.clone(), SubscriptionChange::Subscribe)
             .await
     };
     let cancellation = CancellationToken::new();
@@ -387,7 +389,7 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
             .append(
                 &writer,
                 AppendRequest {
-                    request_id: id.request_id(channel)?,
+                    request_id: id.request_id(channel),
                     destination: PostDestination::Channel(channel.into()),
                     text: serde_json::to_string(
                         &json!({"id":{"ordinal":ordinal}, "original":text}),
@@ -400,10 +402,10 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
             .await
     };
 
-    append(/*ordinal*/ 1, "release", "before subscription").await?;
+    append(/*ordinal*/ 1, &release, "before subscription").await?;
     subscribe(&inbox).await?;
     let large = "é".repeat(20_010);
-    append(/*ordinal*/ 2, "release", &large).await?;
+    append(/*ordinal*/ 2, &release, &large).await?;
     let through = inbox.len();
     assert_eq!(through, 1);
     let audit_only = delivery.register(ThreadId::new());
@@ -416,7 +418,7 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
     let root_inbox = delivery.register(root);
     subscribe(&root_inbox).await?;
     let revoke = async |channel: &str| append(/*ordinal*/ 3, channel, "stop the release").await;
-    revoke("release").await?;
+    revoke(&release).await?;
     host.fail_clock.store(true, Ordering::SeqCst);
     assert!(revoke("audit").await.is_err());
     assert!(audit_only.queued_posts().is_empty());
@@ -435,7 +437,7 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
             .is_empty()
     );
     subscribe(&reloaded_inbox).await?;
-    revoke("release").await?;
+    revoke(&release).await?;
     assert!(audit_only.queued_posts().is_empty());
     revoke("audit").await?;
     assert!(matches!(audit_only.queued_posts().as_slice(), [(3, _)]));
@@ -443,9 +445,9 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
     assert_eq!(root_inbox.len(), 0);
     assert_eq!(reloaded_inbox.len(), 0);
     inbox
-        .set_subscription("release".into(), SubscriptionChange::Unsubscribe)
+        .set_subscription(release.clone(), SubscriptionChange::Unsubscribe)
         .await?;
-    append(/*ordinal*/ 4, "release", "after reload").await?;
+    append(/*ordinal*/ 4, &release, "after reload").await?;
     assert_eq!(reloaded_inbox.len(), 1);
     assert!(host.notifications.lock().unwrap().is_empty());
 

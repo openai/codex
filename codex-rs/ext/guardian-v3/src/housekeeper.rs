@@ -320,7 +320,7 @@ impl Housekeeper {
                         continue;
                     }
                     let request = AppendRequest {
-                        request_id: source.id.request_id(channel)?,
+                        request_id: source.id.request_id(channel),
                         destination: PostDestination::Channel(channel.clone()),
                         // Multiple destinations need copies; the last one can take ownership.
                         text: if remaining.is_empty() {
