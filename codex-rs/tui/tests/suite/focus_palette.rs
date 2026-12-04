@@ -339,13 +339,8 @@ fn quit_drains_mouse_reports_when_startup_da1_is_late() -> Result<()> {
 }
 
 fn check_exit_reports(terminal: &mut PtyCodex, query: &[u8], reply: &[u8]) -> Result<()> {
-    let exit_start = terminal.output.len();
     let deadline = Instant::now() + STARTUP_TIMEOUT;
-    while !contains_bytes(&terminal.output[exit_start..], query) {
-        terminal.ensure_running()?;
-        ensure!(Instant::now() < deadline, "missing exit query {query:?}");
-        terminal.read_output(Duration::from_millis(/*millis*/ 50))?;
-    }
+    terminal.wait_for_exit_query(query, deadline)?;
     assert_eq!(
         terminal.parser.screen().mouse_protocol_mode(),
         vt100::MouseProtocolMode::None
@@ -667,6 +662,20 @@ impl PtyCodex {
 
     pub(super) fn screen_contents(&self) -> String {
         self.parser.screen().contents()
+    }
+
+    fn wait_for_exit_query(&mut self, query: &[u8], deadline: Instant) -> Result<()> {
+        let exit_start = self.output.len();
+        while !contains_bytes(&self.output[exit_start..], query) {
+            self.ensure_running()?;
+            ensure!(
+                Instant::now() < deadline,
+                "missing exit query {query:?}\n{}",
+                self.screen_contents()
+            );
+            self.read_output(Duration::from_millis(/*millis*/ 50))?;
+        }
+        Ok(())
     }
 
     pub(super) fn wait_for_screen(&mut self, text: &str) -> Result<()> {

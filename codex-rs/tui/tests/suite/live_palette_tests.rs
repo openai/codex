@@ -272,9 +272,12 @@ fn verify_timeout_and_exit(shortcut: &[u8], message: &str) -> Result<()> {
         insta::assert_snapshot!(line.trim(), @"■ Press Ctrl+Z to retry. Timed out waiting for terminal color reports.");
     }
 
+    // Clear the draft with Ctrl+U so Ctrl+D quits even while MCP servers are starting.
+    terminal.write_input(b"\x15")?;
+    terminal.wait_for_screen("Ask Codex to do anything")?;
     terminal.output.clear();
-    terminal.write_input(b"\x15\x1b[99;5u")?;
-    terminal.wait_for_palette(|t| contains_bytes(&t.output, b"\x1b[?30000$p"))?;
+    terminal.write_input(b"\x04")?;
+    terminal.wait_for_exit_query(b"\x1b[?30000$p", Instant::now() + STARTUP_TIMEOUT)?;
     assert!(!contains_bytes(&terminal.output, b"\x1b[c"));
     // Exit must consume the matching reply before its two-second fallback.
     let deadline = Instant::now() + Duration::from_millis(/*millis*/ 1500);
