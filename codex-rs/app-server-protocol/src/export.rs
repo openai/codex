@@ -2447,7 +2447,7 @@ mod tests {
                     || (path == Path::new("v2/McpServerStatusUpdatedNotification.ts")
                         && field_prefix.trim() == "durationMs?")
                     || (path == Path::new("v2/McpServerStatus.ts")
-                        && field_prefix.trim() == "environmentId?")
+                        && matches!(field_prefix.trim(), "environmentId?" | "httpUrl?"))
                     || (path == Path::new("v2/ProcessExitedNotification.ts")
                         && field_prefix.trim() == "outputDrainTimedOut?")
                     || (path == Path::new("v2/MisalignmentErrorDetails.ts")

@@ -31,6 +31,7 @@ fn mcp_inventory_connection_states() {
         runtime_status,
         plugin_id: None,
         http_origin: None,
+        http_url: None,
         server_info: None,
         tools: HashMap::new(),
         tools_error: None,

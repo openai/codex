@@ -83,6 +83,13 @@
             "null"
           ]
         },
+        "httpUrl": {
+          "description": "Full configured HTTP endpoint URL, including any path and query. Null for stdio. Older servers omit this field.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "name": {
           "type": "string"
         },

@@ -679,7 +679,11 @@ server's startup attempt, even when notifications arrive together. It is null
 when there is no new measurement, including for reused connections, `starting`
 and `cancelled`. Older servers omit the field.
 
-# MCP server capabilities
+# MCP server status
+
+For HTTP servers, `mcpServerStatus/list` returns the full configured endpoint in
+`httpUrl` and its origin in `httpOrigin`. Both are null for stdio servers.
+Older servers may omit `httpUrl`.
 
 `mcpServerStatus/list` returns `serverCapabilities` for each initialized MCP server
 in both `full` and `toolsAndAuthOnly` detail modes, including thread-scoped reads.

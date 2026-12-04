@@ -9746,6 +9746,13 @@ class McpServerStatus(BaseModel):
             description="HTTP origin of the effective configured endpoint, including plugin servers. Excludes credentials, path, query, and fragment; null for non-HTTP transports.",
         ),
     ] = None
+    http_url: Annotated[
+        str | None,
+        Field(
+            alias="httpUrl",
+            description="Full configured HTTP endpoint URL, including any path and query. Null for stdio. Older servers omit this field.",
+        ),
+    ] = None
     name: str
     plugin_id: Annotated[str | None, Field(alias="pluginId")] = None
     resource_templates: Annotated[list[ResourceTemplate], Field(alias="resourceTemplates")]

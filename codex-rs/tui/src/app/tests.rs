@@ -539,6 +539,7 @@ async fn handle_mcp_inventory_result_respects_origin_thread() {
             runtime_status: None,
             plugin_id: None,
             http_origin: None,
+            http_url: None,
             server_info: None,
             tools: HashMap::new(),
             resources: Vec::new(),

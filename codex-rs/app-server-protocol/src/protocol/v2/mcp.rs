@@ -10,6 +10,7 @@ use codex_protocol::mcp::Resource as McpResource;
 pub use codex_protocol::mcp::ResourceContent as McpResourceContent;
 use codex_protocol::mcp::ResourceTemplate as McpResourceTemplate;
 use codex_protocol::mcp::Tool as McpTool;
+use codex_utils_redacted_string::RedactedString;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value as JsonValue;
@@ -96,6 +97,10 @@ pub struct McpServerStatus {
     /// HTTP origin of the effective configured endpoint, including plugin servers.
     /// Excludes credentials, path, query, and fragment; null for non-HTTP transports.
     pub http_origin: Option<String>,
+    /// Full configured HTTP endpoint URL, including any path and query. Null for stdio.
+    /// Older servers omit this field.
+    #[ts(optional, as = "Option<Option<String>>")]
+    pub http_url: Option<RedactedString>,
     pub server_info: Option<McpServerInfo>,
     /// Capabilities advertised by the initialized MCP server; null when unavailable.
     pub server_capabilities: Option<serde_json::Value>,

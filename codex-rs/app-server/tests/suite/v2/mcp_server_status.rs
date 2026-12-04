@@ -1076,7 +1076,7 @@ async fn mcp_server_status_list_returns_raw_server_and_tool_names(plugin: bool) 
     let (mcp_server_url, mcp_server_handle) =
         start_mcp_server("look-up.raw", /*tools_error*/ None).await?;
     let codex_home = TempDir::new()?;
-    let endpoint = format!("{mcp_server_url}/mcp?secret=not-for-clients");
+    let endpoint = format!("{mcp_server_url}/mcp?mode=view");
     let http_config = if plugin {
         "[features]\nplugins = true\n".to_string()
     } else {
@@ -1158,6 +1158,7 @@ async fn mcp_server_status_list_returns_raw_server_and_tool_names(plugin: bool) 
     assert!(failed.tools.is_empty());
     assert_eq!(failed.server_capabilities, None);
     assert_eq!(failed.http_origin, None);
+    assert_eq!(failed.http_url, None);
     assert!(
         failed
             .tools_error
@@ -1186,6 +1187,8 @@ async fn mcp_server_status_list_returns_raw_server_and_tool_names(plugin: bool) 
         plugin.then_some("sample@debug")
     );
     assert_eq!(status.http_origin.as_deref(), Some(mcp_server_url.as_str()));
+    assert_eq!(status.http_url.as_deref(), Some(&endpoint));
+    assert!(!format!("{status:?}").contains(&endpoint));
     assert_eq!(
         status.tools.keys().cloned().collect::<BTreeSet<_>>(),
         BTreeSet::from(["look-up.raw".to_string()])

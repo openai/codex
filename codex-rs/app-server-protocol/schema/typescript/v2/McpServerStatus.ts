@@ -23,7 +23,12 @@ runtimeStatus: McpServerConnectionStatus | null, pluginId: string | null,
  * HTTP origin of the effective configured endpoint, including plugin servers.
  * Excludes credentials, path, query, and fragment; null for non-HTTP transports.
  */
-httpOrigin: string | null, serverInfo: McpServerInfo | null,
+httpOrigin: string | null,
+/**
+ * Full configured HTTP endpoint URL, including any path and query. Null for stdio.
+ * Older servers omit this field.
+ */
+httpUrl?: string | null, serverInfo: McpServerInfo | null,
 /**
  * Capabilities advertised by the initialized MCP server; null when unavailable.
  */
