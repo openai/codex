@@ -14,7 +14,8 @@ async fn stale_apps_refresh_does_not_publish() -> anyhow::Result<()> {
     )?;
     let auth_manager =
         AuthManager::from_auth_for_testing_with_home(auth.clone(), home.path().to_path_buf());
-    let cache = ConnectorRuntimeManager::<ToolInfo>::default().context(
+    let cache = crate::connection_manager::tests::shared_apps_context(
+        &ConnectorRuntimeManager::default(),
         home.path().to_path_buf(),
         ConnectorRuntimeContextKey::personal(
             /*account_id*/ None, /*chatgpt_user_id*/ None,

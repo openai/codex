@@ -27,7 +27,7 @@ impl McpConnectionSet {
                     continue;
                 };
                 if view.allows_cached_startup()
-                    && view.cached_startup_tools(/*fallback*/ None).is_some()
+                    && view.cached_startup_tools(/*fallback*/ None).await.is_some()
                 {
                     continue;
                 }

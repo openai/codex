@@ -160,7 +160,7 @@ impl ManagedClient {
                 if catalog.revision == 0
                     && let Some(cache_context) = &self.codex_apps_tools_cache_context
                 {
-                    let tools = cache_context.current_catalog_snapshot();
+                    let tools = cache_context.published_catalog_snapshot();
                     emit_duration(
                         MCP_TOOLS_LIST_DURATION_METRIC,
                         total_start.elapsed(),

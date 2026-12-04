@@ -1465,7 +1465,8 @@ mod tests {
     #[tokio::test]
     async fn cached_bindings_follow_the_clients_catalog_revision() -> anyhow::Result<()> {
         let codex_home = tempfile::tempdir()?;
-        let cache_context = ConnectorRuntimeManager::<ToolInfo>::default().context(
+        let cache_context = crate::connection_manager::tests::shared_apps_context(
+            &ConnectorRuntimeManager::default(),
             codex_home.path().to_path_buf(),
             ConnectorRuntimeContextKey::personal(
                 /*account_id*/ None, /*chatgpt_user_id*/ None,

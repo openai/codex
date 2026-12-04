@@ -43,6 +43,7 @@ use codex_config::types::OAuthCredentialsStoreMode;
 use codex_connectors::ConnectorRuntimeContext;
 use codex_connectors::ConnectorRuntimeContextKey;
 use codex_connectors::ConnectorRuntimeFetchSource;
+use codex_connectors::ConnectorRuntimeIdentity;
 use codex_connectors::ConnectorRuntimeManager;
 use codex_exec_server::ExecServerError;
 use codex_exec_server::HttpClient;
@@ -214,12 +215,26 @@ pub(crate) fn create_test_tool(server_name: &str, tool_name: &str) -> ToolInfo {
     }
 }
 
+pub(crate) fn shared_apps_context(
+    manager: &ConnectorRuntimeManager<ToolInfo>,
+    codex_home: PathBuf,
+    key: ConnectorRuntimeContextKey,
+) -> ConnectorRuntimeContext<ToolInfo> {
+    manager
+        .context(
+            ConnectorRuntimeIdentity { codex_home, key },
+            /*mcp*/ None,
+        )
+        .expect("shared account context")
+}
+
 fn create_codex_apps_tools_cache_context(
     codex_home: PathBuf,
     account_id: Option<&str>,
     chatgpt_user_id: Option<&str>,
 ) -> ConnectorRuntimeContext<ToolInfo> {
-    ConnectorRuntimeManager::<ToolInfo>::default().context(
+    shared_apps_context(
+        &ConnectorRuntimeManager::default(),
         codex_home,
         ConnectorRuntimeContextKey::personal(
             account_id.map(ToOwned::to_owned),
@@ -2272,11 +2287,20 @@ async fn shared_apps_snapshot_requires_writable_discovery_and_a_shared_cache() -
         } else {
             ConnectorRuntimeManager::without_shared_snapshot()
         };
-        let cache_context = cache.context(codex_home.path().to_path_buf(), cache_key.clone());
-        store_current_tools(
-            &cache_context,
-            vec![create_test_tool(CODEX_APPS_MCP_SERVER_NAME, "write")],
+        let cache_context = cache.context(
+            ConnectorRuntimeIdentity {
+                codex_home: codex_home.path().to_path_buf(),
+                key: cache_key.clone(),
+            },
+            /*mcp*/ None,
         );
+        assert_eq!(cache_context.is_some(), shared);
+        if let Some(context) = cache_context {
+            store_current_tools(
+                &context,
+                vec![create_test_tool(CODEX_APPS_MCP_SERVER_NAME, "write")],
+            );
+        }
 
         let mut config = crate::mcp::tests::test_mcp_config(codex_home.path().to_path_buf());
         config.client.requires_read_only_mcp_tools = read_only;
@@ -2507,8 +2531,11 @@ async fn codex_apps_extension_does_not_share_host_owned_tools_cache() -> anyhow:
         /*account_id*/ None, /*chatgpt_user_id*/ None,
     );
     let codex_apps_tools_cache = ConnectorRuntimeManager::<ToolInfo>::default();
-    let cache_context =
-        codex_apps_tools_cache.context(codex_home.path().to_path_buf(), cache_key.clone());
+    let cache_context = shared_apps_context(
+        &codex_apps_tools_cache,
+        codex_home.path().to_path_buf(),
+        cache_key.clone(),
+    );
     store_current_tools(
         &cache_context,
         vec![create_test_tool(
@@ -2846,8 +2873,13 @@ async fn hard_refresh_keeps_client_catalog_local_when_shared_cache_loses_race() 
         Some("shared-account".to_string()),
         Some("shared-user".to_string()),
     );
-    let cache_context_a = shared_cache.context(codex_home.path().to_path_buf(), cache_key.clone());
-    let cache_context_b = shared_cache.context(codex_home.path().to_path_buf(), cache_key);
+    let cache_context_a = shared_apps_context(
+        &shared_cache,
+        codex_home.path().to_path_buf(),
+        cache_key.clone(),
+    );
+    let cache_context_b =
+        shared_apps_context(&shared_cache, codex_home.path().to_path_buf(), cache_key);
     let list_started = Arc::new(Notify::new());
     let release_list = Arc::new(Notify::new());
     let manager_a = create_test_manager_with_ready_apps_client(
@@ -2892,8 +2924,10 @@ async fn hard_refresh_keeps_client_catalog_local_when_shared_cache_loses_race() 
     );
     assert_eq!(
         cache_context_a
-            .current_tools()
+            .load_snapshot()
+            .await
             .expect("shared cache tools")
+            .tools()
             .iter()
             .map(|tool| tool.callable_name.as_str())
             .collect::<Vec<_>>(),
@@ -2948,8 +2982,10 @@ async fn hard_refresh_keeps_client_catalog_local_when_shared_cache_loses_race() 
     );
     assert_eq!(
         cache_context_a
-            .current_tools()
+            .load_snapshot()
+            .await
             .expect("shared cache tools")
+            .tools()
             .iter()
             .map(|tool| tool.callable_name.as_str())
             .collect::<Vec<_>>(),
@@ -4391,7 +4427,7 @@ async fn catalog_listing_preserves_legacy_apps_tools_during_failed_startup() {
             .take()
             .expect("Apps cache")
             .with_live_scope("endpoint".to_string());
-        assert!(context.current_catalog_snapshot().is_none());
+        assert!(context.published_catalog_snapshot().is_none());
         connection.client.codex_apps_tools_cache_context = Some(context);
         connection.client.startup_reconnect = None;
         connection
@@ -6184,14 +6220,14 @@ async fn apps_catalog_broadcast_restores_equivalent_calls() -> anyhow::Result<()
 
 #[test]
 fn idle_apps_clients_do_not_retain_replaced_tools() {
-    let context = ConnectorRuntimeManager::<ToolInfo>::new_without_cache()
-        .context(
-            PathBuf::from("unused"),
-            ConnectorRuntimeContextKey::personal(
-                /*account_id*/ None, /*chatgpt_user_id*/ None,
-            ),
-        )
-        .with_live_scope("apps".into());
+    let context = shared_apps_context(
+        &ConnectorRuntimeManager::new_without_cache(),
+        PathBuf::from("unused"),
+        ConnectorRuntimeContextKey::personal(
+            /*account_id*/ None, /*chatgpt_user_id*/ None,
+        ),
+    )
+    .with_live_scope("apps".into());
     let tool = create_test_tool(CODEX_APPS_MCP_SERVER_NAME, "original");
     let schema = Arc::downgrade(&tool.tool.input_schema);
     store_current_tools(&context, vec![tool]);

@@ -1,4 +1,4 @@
-//! Bounded, atomic persistence for connector runtime snapshots.
+//! Bounded, atomic disk storage for local Apps catalogs.
 
 use std::fs::File;
 use std::io::Read;
@@ -15,16 +15,20 @@ use anyhow::anyhow;
 use codex_protocol::mcp::McpServerInfo;
 use serde::Deserialize;
 use serde::Serialize;
-use sha1::Digest;
-use sha1::Sha1;
 use tempfile::NamedTempFile;
 use tracing::instrument;
 
+use super::AppsCatalogLoad;
+use super::AppsCatalogPersistence;
+use super::AppsDiscoveryRevision;
+use super::AppsMcpConfig;
+#[cfg(test)]
 use super::ConnectorRuntimeContext;
 use super::ConnectorRuntimeIdentity;
 use super::ConnectorRuntimePayload;
 use super::ConnectorRuntimeSnapshot;
 use super::emit_duration;
+use super::sha1_hex;
 
 const MCP_TOOLS_CACHE_WRITE_DURATION_METRIC: &str = "codex.mcp.tools.cache_write.duration_ms";
 const CODEX_APPS_TOOLS_CACHE_DIR: &str = "cache/codex_apps_tools";
@@ -33,11 +37,47 @@ const CODEX_APPS_SERVER_INFO_CACHE_DIR: &str = "cache/codex_apps_server_info";
 const CODEX_APPS_SERVER_INFO_CACHE_SCHEMA_VERSION: u8 = 1;
 pub(crate) const CODEX_APPS_TOOLS_CACHE_MAX_BYTES: u64 = 32 * 1024 * 1024;
 
+pub(super) struct DiskPersistence;
+
+impl<T: ConnectorRuntimePayload> AppsCatalogPersistence<T> for DiskPersistence {
+    fn load<'a>(
+        &'a self,
+        identity: &'a ConnectorRuntimeIdentity,
+        _mcp: Option<&'a AppsMcpConfig>,
+        _revision: AppsDiscoveryRevision,
+    ) -> AppsCatalogLoad<'a, T> {
+        Box::pin(async move { load_cached_connector_runtime_for_identity(identity) })
+    }
+
+    #[instrument(name = "load_cached_codex_apps_server_info", level = "trace", skip_all)]
+    fn load_server_info(
+        &self,
+        identity: &ConnectorRuntimeIdentity,
+        _mcp: Option<&AppsMcpConfig>,
+    ) -> Option<McpServerInfo> {
+        let (bytes, _) = read_bounded_cache_file(&server_info_cache_path(identity)).ok()?;
+        let cache: CodexAppsServerInfoDiskCache = serde_json::from_slice(&bytes).ok()?;
+        (cache.schema_version == CODEX_APPS_SERVER_INFO_CACHE_SCHEMA_VERSION)
+            .then_some(cache.server_info)
+    }
+
+    fn store(
+        &self,
+        identity: &ConnectorRuntimeIdentity,
+        _mcp: Option<&AppsMcpConfig>,
+        _revision: AppsDiscoveryRevision,
+        server_info: &McpServerInfo,
+        snapshot: Arc<ConnectorRuntimeSnapshot<T>>,
+    ) {
+        persist_codex_apps_cache(identity, server_info, &snapshot);
+    }
+}
+
 pub(crate) fn tools_cache_path(identity: &ConnectorRuntimeIdentity) -> PathBuf {
     cache_path_in(identity, CODEX_APPS_TOOLS_CACHE_DIR)
 }
 
-pub(crate) fn server_info_cache_path(identity: &ConnectorRuntimeIdentity) -> PathBuf {
+fn server_info_cache_path(identity: &ConnectorRuntimeIdentity) -> PathBuf {
     cache_path_in(identity, CODEX_APPS_SERVER_INFO_CACHE_DIR)
 }
 
@@ -72,13 +112,13 @@ pub(crate) fn load_cached_connector_runtime_for_identity<T: ConnectorRuntimePayl
 }
 
 pub(crate) fn write_cached_connector_runtime<T>(
-    cache_context: &ConnectorRuntimeContext<T>,
+    identity: &ConnectorRuntimeIdentity,
     snapshot: &ConnectorRuntimeSnapshot<T>,
 ) -> anyhow::Result<()>
 where
     T: ConnectorRuntimePayload,
 {
-    let cache_path = cache_context.tools_cache_path();
+    let cache_path = tools_cache_path(identity);
     let bytes = serde_json::to_vec_pretty(&CodexAppsToolsDiskCache {
         schema_version: CODEX_APPS_TOOLS_CACHE_SCHEMA_VERSION,
         tools: snapshot.tools.clone(),
@@ -89,21 +129,11 @@ where
     write_codex_apps_cache_file(&cache_path, "runtime", bytes)
 }
 
-#[instrument(level = "trace", skip_all)]
-pub(crate) fn load_cached_codex_apps_server_info<T: ConnectorRuntimePayload>(
-    cache_context: &ConnectorRuntimeContext<T>,
-) -> Option<McpServerInfo> {
-    let (bytes, _) = read_bounded_cache_file(&cache_context.server_info_cache_path()).ok()?;
-    let cache: CodexAppsServerInfoDiskCache = serde_json::from_slice(&bytes).ok()?;
-    (cache.schema_version == CODEX_APPS_SERVER_INFO_CACHE_SCHEMA_VERSION)
-        .then_some(cache.server_info)
-}
-
-fn write_cached_codex_apps_server_info<T: ConnectorRuntimePayload>(
-    cache_context: &ConnectorRuntimeContext<T>,
+fn write_cached_codex_apps_server_info(
+    identity: &ConnectorRuntimeIdentity,
     server_info: &McpServerInfo,
 ) -> anyhow::Result<()> {
-    let cache_path = cache_context.server_info_cache_path();
+    let cache_path = server_info_cache_path(identity);
     let bytes = serde_json::to_vec_pretty(&CodexAppsServerInfoDiskCache {
         schema_version: CODEX_APPS_SERVER_INFO_CACHE_SCHEMA_VERSION,
         server_info: server_info.clone(),
@@ -113,18 +143,18 @@ fn write_cached_codex_apps_server_info<T: ConnectorRuntimePayload>(
 }
 
 pub(crate) fn persist_codex_apps_cache<T>(
-    cache_context: &ConnectorRuntimeContext<T>,
+    identity: &ConnectorRuntimeIdentity,
     server_info: &McpServerInfo,
     snapshot: &ConnectorRuntimeSnapshot<T>,
 ) where
     T: ConnectorRuntimePayload,
 {
     let cache_write_start = Instant::now();
-    let tools_result = write_cached_connector_runtime(cache_context, snapshot);
+    let tools_result = write_cached_connector_runtime(identity, snapshot);
     if let Err(err) = &tools_result {
         tracing::warn!("failed to write connector runtime cache: {err:#}");
     }
-    let server_info_result = write_cached_codex_apps_server_info(cache_context, server_info);
+    let server_info_result = write_cached_codex_apps_server_info(identity, server_info);
     if let Err(err) = &server_info_result {
         tracing::warn!("failed to write Codex Apps server info cache: {err:#}");
     }
@@ -224,13 +254,6 @@ struct CodexAppsServerInfoDiskCache {
     server_info: McpServerInfo,
 }
 
-pub(super) fn sha1_hex(s: &str) -> String {
-    let mut hasher = Sha1::new();
-    hasher.update(s.as_bytes());
-    let sha1 = hasher.finalize();
-    format!("{sha1:x}")
-}
-
 #[cfg(test)]
 pub(crate) fn write_cached_codex_apps_tools_for_test<T>(
     cache_context: &ConnectorRuntimeContext<T>,
@@ -247,11 +270,7 @@ pub(crate) fn write_cached_codex_apps_tools_for_test<T>(
         generation: 0,
         tools_version: 0,
     };
-    cache_context
-        .entry
-        .current_snapshot
-        .store(Some(Arc::new(snapshot.clone())));
-    persist_codex_apps_cache(cache_context, server_info, &snapshot);
+    persist_codex_apps_cache(&cache_context.entry.identity, server_info, &snapshot);
 }
 
 #[cfg(test)]
@@ -281,5 +300,5 @@ where
         generation: 0,
         tools_version: 0,
     };
-    write_cached_connector_runtime(cache_context, &snapshot)
+    write_cached_connector_runtime(&cache_context.entry.identity, &snapshot)
 }

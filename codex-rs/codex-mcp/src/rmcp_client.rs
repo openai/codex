@@ -73,6 +73,7 @@ use codex_config::McpServerTransportConfig;
 use codex_config::types::AuthKeyringBackendKind;
 use codex_config::types::OAuthCredentialsStoreMode;
 use codex_connectors::ConnectorRuntimeContext;
+use codex_connectors::ConnectorRuntimeSnapshot;
 use codex_exec_server::Environment;
 use codex_login::AuthChangeState;
 use codex_otel::auth_storage::AuthStorageOriginator;
@@ -582,13 +583,9 @@ impl AsyncManagedClient {
         let is_codex_apps_mcp_server = server_name == CODEX_APPS_MCP_SERVER_NAME;
         let reconnect_server_key = server_key.clone();
         let reconnect_tx_event = tx_event.clone();
-        let cached_server_info = if is_codex_apps_mcp_server {
-            codex_apps_tools_cache_context
-                .as_ref()
-                .and_then(ConnectorRuntimeContext::cached_server_info)
-        } else {
-            None
-        };
+        let cached_server_info = codex_apps_tools_cache_context
+            .as_ref()
+            .and_then(ConnectorRuntimeContext::cached_server_info);
         let startup_complete = Arc::new(AtomicBool::new(false));
         let startup_warning_emitted = matches!(
             server.config().transport,
@@ -829,10 +826,25 @@ impl AsyncManagedClient {
                 .is_some_and(McpToolCatalogCacheContext::has_tools)
     }
 
-    pub(crate) fn cached_tools_or(&self, fallback: Option<Vec<ToolInfo>>) -> Option<Vec<ToolInfo>> {
-        self.codex_apps_tools_cache_context
-            .as_ref()
-            .and_then(ConnectorRuntimeContext::current_tools)
+    async fn apps_startup_snapshot(&self) -> Option<Arc<ConnectorRuntimeSnapshot<ToolInfo>>> {
+        let context = self.codex_apps_tools_cache_context.as_ref()?;
+        tokio::select! {
+            biased;
+            snapshot = context.load_snapshot() => snapshot,
+            // A failed startup can still advertise the pending persisted catalog.
+            // Publication by a successful reconnect wakes this reader as well.
+            Ok(_) | Err(StartupOutcomeError::Cancelled) = self.client() => None,
+            _ = self.cancel_token.cancelled() => None,
+        }
+    }
+
+    pub(crate) async fn cached_tools_or(
+        &self,
+        fallback: Option<Vec<ToolInfo>>,
+    ) -> Option<Vec<ToolInfo>> {
+        self.apps_startup_snapshot()
+            .await
+            .map(|snapshot| snapshot.tools().to_vec())
             .or_else(|| {
                 self.tool_catalog_cache_context
                     .as_ref()
@@ -840,16 +852,10 @@ impl AsyncManagedClient {
             })
     }
 
-    pub(crate) fn cached_catalog(&self) -> Option<(Vec<ToolInfo>, Option<Arc<serde_json::Value>>)> {
-        self.codex_apps_tools_cache_context
-            .as_ref()
-            .and_then(|context| {
-                context
-                    .current_catalog_snapshot()
-                    .map(|snapshot| (snapshot.tools().to_vec(), snapshot.shared_tool_list_meta()))
-                    // Older caches still supply tools without discovery-scoped metadata.
-                    .or_else(|| context.current_tools().map(|tools| (tools, None)))
-            })
+    async fn cached_catalog(&self) -> Option<(Vec<ToolInfo>, Option<Arc<serde_json::Value>>)> {
+        self.apps_startup_snapshot()
+            .await
+            .map(|snapshot| (snapshot.tools().to_vec(), snapshot.shared_tool_list_meta()))
             .or_else(|| {
                 self.tool_catalog_cache_context
                     .as_ref()
@@ -861,13 +867,15 @@ impl AsyncManagedClient {
         &self,
     ) -> Result<(Vec<ToolInfo>, Option<Arc<serde_json::Value>>), StartupOutcomeError> {
         if !self.startup_complete.load(Ordering::Acquire)
-            && let Some(catalog) = self.cached_catalog()
+            && let Some(catalog) = self.cached_catalog().await
         {
             Ok(catalog)
         } else {
             match self.client().await {
                 Ok(client) => Ok(client.listed_catalog().await),
-                Err(error) if self.is_codex_apps_mcp_server => self.cached_catalog().ok_or(error),
+                Err(error) if self.is_codex_apps_mcp_server => {
+                    self.cached_catalog().await.ok_or(error)
+                }
                 Err(error) => Err(error),
             }
         }
