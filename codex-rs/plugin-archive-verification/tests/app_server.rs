@@ -45,13 +45,14 @@ const REMOTE_PLUGIN_ID: &str = "plugins~Plugin_00000000000000000000000000000000"
 const CACHE_DIR: &str = "plugins/cache/openai-curated-remote/linear";
 const MANIFEST: &str = ".codex-plugin/plugin.json";
 
-fn app_server(server: &MockServer, codex_home: &Path) -> Result<TestAppServerBuilder> {
+async fn app_server(server: &MockServer, codex_home: &Path) -> Result<TestAppServerBuilder> {
     let base_url = format!("{}/backend-api/", server.uri());
     std::fs::write(
         codex_home.join("config.toml"),
         format!(
             r#"
 chatgpt_base_url = "{base_url}"
+openai_base_url = "{base_url}codex"
 
 [features]
 plugins = true
@@ -66,6 +67,11 @@ plugins = true
             .chatgpt_account_id("account-123"),
         AuthCredentialsStoreMode::File,
     )?;
+    Mock::given(method("GET"))
+        .and(path("/backend-api/codex/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models": []})))
+        .mount(server)
+        .await;
     Ok(TestAppServer::builder()
         .with_codex_home(codex_home)
         .without_managed_config()
@@ -195,7 +201,8 @@ async fn unsigned_install_skips_signing_keys() -> Result<()> {
         .mount(&server)
         .await;
 
-    let mut app = app_server(&server, codex_home.path())?
+    let mut app = app_server(&server, codex_home.path())
+        .await?
         .build_initialized()
         .await?;
     let id = app
@@ -231,7 +238,8 @@ async fn reconcile_materializes_remote_releases_and_preserves_the_cache() -> Res
     let fixture = PluginArchiveSigningFixture::load()?;
     let server = MockServer::start().await;
     let codex_home = TempDir::new()?;
-    let mut app = app_server(&server, codex_home.path())?
+    let mut app = app_server(&server, codex_home.path())
+        .await?
         .with_args(&[
             "-c",
             "features.remote_plugin=false",
@@ -400,7 +408,8 @@ async fn share_checkout_verifies_before_writing_local_files() -> Result<()> {
             .mount(&server)
             .await;
         let home_env = home.path().to_string_lossy();
-        let mut app = app_server(&server, codex_home.path())?
+        let mut app = app_server(&server, codex_home.path())
+            .await?
             .without_auto_env()
             .with_env_overrides(&[("HOME", Some(&home_env)), ("USERPROFILE", Some(&home_env))])
             .build_initialized()
@@ -482,7 +491,8 @@ async fn install_verifies_eval_archives_before_cloud_mutation() -> Result<()> {
             .mount(&server)
             .await;
         mount_backend_analytics_events(&server).await;
-        let mut app = app_server(&server, codex_home.path())?
+        let mut app = app_server(&server, codex_home.path())
+            .await?
             .build_initialized()
             .await?;
         app.start_thread(Default::default()).await?;
