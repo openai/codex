@@ -1,10 +1,14 @@
+use codex_app_server_protocol::JSONRPCErrorError;
 use codex_app_server_protocol::ModelProviderError;
+use codex_app_server_protocol::SandboxPolicy;
 use codex_arg0::Arg0DispatchPaths;
 use codex_cloud_config::managed_config_bundle_loader;
 use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigLayerStack;
+use codex_config::ConfigRequirementsToml;
 use codex_config::ConfigServerResolution;
 use codex_config::LoaderOverrides;
+use codex_config::SandboxModeRequirement;
 use codex_config::ThreadConfigLoader;
 use codex_config::apply_default_gcp_auth;
 use codex_config::loader::load_config_layers_state;
@@ -24,6 +28,9 @@ use codex_model_provider_info::GCP_PROVIDER_ID;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::built_in_model_providers;
 use codex_model_provider_info::merge_configured_model_providers;
+use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS;
+use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_READ_ONLY;
+use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_json_to_toml::json_to_toml;
 use futures::future::BoxFuture;
@@ -385,14 +392,10 @@ impl ConfigManager {
         Ok(config)
     }
 
-    /// Checks the retained session route against current managed provider requirements.
-    pub(crate) async fn check_thread_model_provider(
+    pub(crate) async fn load_managed_requirements(
         &self,
-        current: &Config,
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<ConfigRequirementsToml> {
         let policy_load = self.refresh_application_network_policy().await?;
-        // Existing threads retain their session route; only managed
-        // requirements can invalidate it.
         let requirements = load_managed_requirements_state(
             LOCAL_FS.as_ref(),
             &self.codex_home,
@@ -404,6 +407,17 @@ impl ConfigManager {
         )
         .await?;
         self.check_application_policy_load(&policy_load)?;
+        Ok(requirements)
+    }
+
+    /// Checks the retained session route against current managed provider requirements.
+    pub(crate) async fn check_thread_model_provider(
+        &self,
+        current: &Config,
+    ) -> std::io::Result<ConfigRequirementsToml> {
+        // Existing threads retain their session route; only managed
+        // requirements can invalidate it.
+        let requirements = self.load_managed_requirements().await?;
         let selection_changed = requirements
             .model_provider
             .as_ref()
@@ -455,7 +469,7 @@ impl ConfigManager {
                 },
             ));
         }
-        Ok(())
+        Ok(requirements)
     }
 
     /// Load local policy before auth, then fetch the account's cloud configuration.
@@ -633,6 +647,61 @@ impl ConfigManager {
             config.validate_windows_mxc_requirement()?;
             Ok(config)
         })
+    }
+
+    /// Match a legacy selector against the same requirements used to admit the request.
+    /// The caller validates writable roots against its selected workspace.
+    pub(crate) fn legacy_profile_id(
+        requirements: &ConfigRequirementsToml,
+        policy: &SandboxPolicy,
+    ) -> Result<Option<&'static str>, JSONRPCErrorError> {
+        let Some(allowed) = &requirements.allowed_permission_profiles else {
+            return Ok(None);
+        };
+        let (id, mode) = match policy {
+            SandboxPolicy::ReadOnly {
+                network_access: false,
+            } => (
+                BUILT_IN_PERMISSION_PROFILE_READ_ONLY,
+                SandboxModeRequirement::ReadOnly,
+            ),
+            SandboxPolicy::WorkspaceWrite {
+                network_access: false,
+                ..
+            } => (
+                BUILT_IN_PERMISSION_PROFILE_WORKSPACE,
+                SandboxModeRequirement::WorkspaceWrite,
+            ),
+            SandboxPolicy::DangerFullAccess => (
+                BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS,
+                SandboxModeRequirement::DangerFullAccess,
+            ),
+            SandboxPolicy::ReadOnly { .. }
+            | SandboxPolicy::WorkspaceWrite { .. }
+            | SandboxPolicy::ExternalSandbox { .. } => {
+                return Err(crate::error_code::invalid_request(
+                    "sandboxPolicy exceeds the built-in permissions. Select an allowed permission profile.",
+                ));
+            }
+        };
+        if allowed.get(id) != Some(&true)
+            || requirements
+                .allowed_sandbox_modes
+                .as_ref()
+                .is_some_and(|modes| !modes.contains(&mode))
+            || (mode == SandboxModeRequirement::DangerFullAccess
+                && requirements
+                    .permissions
+                    .as_ref()
+                    .and_then(|permissions| permissions.filesystem.as_ref())
+                    .and_then(|filesystem| filesystem.deny_read.as_ref())
+                    .is_some_and(|denials| !denials.is_empty()))
+        {
+            return Err(crate::error_code::invalid_request(format!(
+                "managed requirements do not allow `{id}`"
+            )));
+        }
+        Ok(Some(id))
     }
 
     /// Reload sources using the task's session flags before materializing config.

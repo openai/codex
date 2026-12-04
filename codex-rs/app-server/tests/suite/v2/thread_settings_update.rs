@@ -49,6 +49,7 @@ use test_case::test_case;
 use tokio::time::timeout;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+const INVALID_REQUEST_ERROR_CODE: i64 = -32600;
 
 /// Selection-only changes are observable after acknowledgment, including attaching and clearing.
 #[tokio::test]
@@ -107,7 +108,7 @@ url = "ws://127.0.0.1:2"
     let rejected = mcp
         .read_stream_until_error_message(RequestId::Integer(rejected_id))
         .await?;
-    assert_eq!(rejected.error.code, -32600);
+    assert_eq!(rejected.error.code, INVALID_REQUEST_ERROR_CODE);
     assert!(rejected.error.message.contains("approval_policy"));
     let read_id = mcp
         .send_thread_read_request(ThreadReadParams {
@@ -698,6 +699,158 @@ async fn thread_settings_update_rejects_sandbox_policy_with_permissions() -> Res
         error.error.message,
         "`permissions` cannot be combined with `sandboxPolicy`"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn permission_updates_respect_the_current_managed_catalog() -> Result<()> {
+    let server = create_mock_responses_server_sequence_unchecked(vec![
+        create_final_assistant_message_sse_response("done")?,
+    ])
+    .await;
+    let home = TempDir::new()?;
+    create_config_toml(home.path(), &server.uri())?;
+    let requirements = home.path().join("requirements.toml");
+    let reader =
+        "default_permissions = ':read-only'\n[allowed_permission_profiles]\n':read-only' = true";
+    std::fs::write(
+        &requirements,
+        format!("{reader}\n':danger-full-access' = true"),
+    )?;
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .build_initialized()
+        .await?;
+    let started = app
+        .start_thread(ThreadStartParams {
+            permissions: Some(":read-only".into()),
+            ..Default::default()
+        })
+        .await?;
+    let thread_id = started.thread.id;
+    assert_eq!(
+        started.sandbox,
+        SandboxPolicy::ReadOnly {
+            network_access: false
+        }
+    );
+
+    // Revoke full access and allow workspace while the thread is open.
+    std::fs::write(&requirements, format!("{reader}\n':workspace' = true"))?;
+    for policy in [
+        json!({"type": "dangerFullAccess"}),
+        json!({"type": "readOnly", "networkAccess": true}),
+        json!({"type": "workspaceWrite", "networkAccess": true}),
+        json!({"type": "workspaceWrite", "writableRoots": [home.path().join("extra")]}),
+    ] {
+        let request = json!({
+            "threadId": thread_id,
+            "input": [{"type": "text", "text": "hello"}],
+            "sandboxPolicy": policy
+        });
+        let id = app.send_request("turn/start", Some(request)).await?;
+        let error = app
+            .read_stream_until_error_message(RequestId::Integer(id))
+            .await?;
+        assert_eq!(error.error.code, INVALID_REQUEST_ERROR_CODE);
+    }
+
+    // Request a settings notification without selecting permissions again.
+    let approval_update = ThreadSettingsUpdateParams {
+        thread_id: thread_id.clone(),
+        approval_policy: Some(AskForApproval::OnRequest),
+        ..Default::default()
+    };
+    send_thread_settings_update(&mut app, approval_update).await?;
+    let retained = read_thread_settings_updated(&mut app)
+        .await?
+        .thread_settings;
+    assert_eq!(
+        retained.active_permission_profile,
+        started.active_permission_profile
+    );
+    assert_eq!(retained.sandbox_policy, started.sandbox);
+
+    // A legacy client may echo the new environment's folders when it moves the chat.
+    let mut environment = app.auto_env_params()?;
+    let folder = app.auto_env()?.selection().cwd.join("new-workspace")?;
+    environment.runtime_workspace_roots = Some(vec![folder.into()]);
+    let request = json!({
+        "threadId": thread_id,
+        "input": [{"type": "text", "text": "hello"}],
+        "environments": [environment],
+        "sandboxPolicy": {"type": "workspaceWrite", "writableRoots": environment.runtime_workspace_roots}
+    });
+    let id = app.send_request("turn/start", Some(request)).await?;
+    let _: TurnStartResponse = app.read_response(id).await?;
+    let updated = read_thread_settings_updated(&mut app).await?;
+    assert!(matches!(
+        updated.thread_settings.sandbox_policy,
+        SandboxPolicy::WorkspaceWrite {
+            network_access: false,
+            ..
+        }
+    ));
+    app.read_stream_until_notification_message("turn/completed")
+        .await?;
+
+    let named_update = ThreadSettingsUpdateParams {
+        thread_id: thread_id.clone(),
+        permissions: Some(":workspace".into()),
+        ..Default::default()
+    };
+    send_thread_settings_update(&mut app, named_update).await?;
+    let named = read_thread_settings_updated(&mut app).await?;
+    let active = named
+        .thread_settings
+        .active_permission_profile
+        .context("expected named workspace")?;
+    assert_eq!(active.id, ":workspace");
+    // Replaying the response must not turn an implicit temp grant into an extra root.
+    send_thread_settings_update(
+        &mut app,
+        ThreadSettingsUpdateParams {
+            thread_id: thread_id.clone(),
+            sandbox_policy: Some(updated.thread_settings.sandbox_policy),
+            ..Default::default()
+        },
+    )
+    .await?;
+    // A remote Linux root must keep its spelling even on a macOS controller.
+    if cfg!(unix) {
+        let id = app
+            .send_raw_request(
+                "environment/add",
+                Some(json!({
+                    "environmentId":"remote-test", "execServerUrl":"ws://127.0.0.1:1",
+                })),
+            )
+            .await?;
+        let _: codex_app_server_protocol::EnvironmentAddResponse = app.read_response(id).await?;
+        let remote = json!({"environmentId":"remote-test","cwd":"/repo","runtimeWorkspaceRoots":["/tmp/project"]});
+        let mut params = ThreadSettingsUpdateParams {
+            thread_id,
+            environments: Some(vec![serde_json::from_value(remote)?]),
+            ..Default::default()
+        };
+        send_thread_settings_update(&mut app, params.clone()).await?;
+        let returned = loop {
+            let settings = read_thread_settings_updated(&mut app)
+                .await?
+                .thread_settings;
+            if settings
+                .environments
+                .as_ref()
+                .is_some_and(|envs| envs.iter().any(|env| env.environment_id == "remote-test"))
+            {
+                break settings.sandbox_policy;
+            }
+        };
+        assert_eq!(json!(returned)["writableRoots"], json!(["/tmp/project"]));
+        params.environments = None;
+        params.sandbox_policy = Some(returned);
+        send_thread_settings_update(&mut app, params).await?;
+    }
     Ok(())
 }
 

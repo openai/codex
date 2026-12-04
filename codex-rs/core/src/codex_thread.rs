@@ -186,6 +186,14 @@ impl ThreadConfigSnapshot {
     }
 
     pub fn sandbox_policy(&self) -> SandboxPolicy {
+        if let [environment] = self.environment_selections()
+            && environment.environment_id != codex_exec_server::LOCAL_ENVIRONMENT_ID
+        {
+            return codex_protocol::permissions::remote_compatibility_sandbox_policy(
+                &self.permission_profile,
+                self.cwd().as_path(),
+            );
+        }
         codex_sandboxing::compatibility_sandbox_policy_for_permission_profile(
             &self.permission_profile,
             self.cwd().as_path(),

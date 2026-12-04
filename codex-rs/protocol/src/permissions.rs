@@ -43,10 +43,11 @@ pub use local_aliases::LocalFileSystemPolicyMatcher;
 pub use windows_glob::WindowsDenyReadGlobScan;
 pub use windows_glob::windows_deny_read_glob_scan;
 
-/// Selects native execution projection or an unresolved, lossless transport template.
+/// Selects local enforcement, a remote response, or a lossless transport template.
 #[derive(Clone, Copy)]
 pub(crate) enum LegacySandboxPolicyProjection<'a> {
     Cwd(&'a Path),
+    RemoteResponse(&'a Path),
     Template,
 }
 
@@ -1877,7 +1878,8 @@ impl FileSystemSandboxPolicy {
             }
             FileSystemSandboxKind::Restricted => {
                 let cwd = match projection {
-                    LegacySandboxPolicyProjection::Cwd(cwd) => Some(cwd),
+                    LegacySandboxPolicyProjection::Cwd(cwd)
+                    | LegacySandboxPolicyProjection::RemoteResponse(cwd) => Some(cwd),
                     LegacySandboxPolicyProjection::Template => None,
                 };
                 let cwd_absolute =
@@ -1937,13 +1939,21 @@ impl FileSystemSandboxPolicy {
                     });
                 }
 
-                if workspace_root_writable {
+                // A compatibility response for a remote workspace must not use
+                // the local fallback, which resolves aliases on the wrong host.
+                if workspace_root_writable
+                    || (matches!(projection, LegacySandboxPolicyProjection::RemoteResponse(_))
+                        && !writable_roots.is_empty())
+                {
                     SandboxPolicy::WorkspaceWrite {
                         writable_roots: match projection {
-                            LegacySandboxPolicyProjection::Cwd(_) => dedup_absolute_paths(
-                                writable_roots,
-                                /*normalize_effective_paths*/ false,
-                            ),
+                            LegacySandboxPolicyProjection::Cwd(_)
+                            | LegacySandboxPolicyProjection::RemoteResponse(_) => {
+                                dedup_absolute_paths(
+                                    writable_roots,
+                                    /*normalize_effective_paths*/ false,
+                                )
+                            }
                             LegacySandboxPolicyProjection::Template => writable_roots,
                         },
                         network_access: network_policy.is_enabled(),
@@ -2401,6 +2411,20 @@ pub fn compatibility_writable_roots_for_permission_profile(
         .get_writable_roots_with_cwd(cwd)
 }
 
+/// Project a remote thread for legacy clients without canonicalizing its fixed
+/// workspace roots on the controller. Execution still uses the effective profile.
+pub fn remote_compatibility_sandbox_policy(
+    permissions: &PermissionProfile,
+    cwd: &Path,
+) -> SandboxPolicy {
+    let (fs, network) = permissions.to_runtime_permissions();
+    fs.to_legacy_sandbox_policy_with_projection(
+        network,
+        LegacySandboxPolicyProjection::RemoteResponse(cwd),
+    )
+    .unwrap_or_else(|_| compatibility_sandbox_policy_for_permission_profile(permissions, cwd))
+}
+
 /// Builds a legacy sandbox policy, using the workspace-write fallback for
 /// profiles that cannot be expressed directly.
 pub fn compatibility_sandbox_policy_for_permission_profile(
@@ -2411,14 +2435,7 @@ pub fn compatibility_sandbox_policy_for_permission_profile(
         return policy;
     }
 
-    let (file_system_policy, network_policy) = permissions.to_runtime_permissions();
-    let cwd_abs = AbsolutePathBuf::from_absolute_path(cwd).ok();
-    let writable_roots = file_system_policy
-        .get_writable_roots_with_cwd(cwd)
-        .into_iter()
-        .map(|root| root.root)
-        .filter(|root| cwd_abs.as_ref() != Some(root))
-        .collect();
+    let (mut file_system_policy, network_policy) = permissions.to_runtime_permissions();
     let tmpdir_writable = std::env::var_os("TMPDIR")
         .filter(|tmpdir| !tmpdir.is_empty())
         .and_then(|tmpdir| AbsolutePathBuf::from_absolute_path(PathBuf::from(tmpdir)).ok())
@@ -2430,6 +2447,24 @@ pub fn compatibility_sandbox_policy_for_permission_profile(
         && slash_tmp.is_dir()
         && file_system_policy.can_write_local_path_with_cwd(slash_tmp, cwd);
 
+    // Represent implicit temp grants with the flags. Keep explicit path grants,
+    // even when a selected workspace happens to be the temp directory.
+    file_system_policy.entries.retain(|entry| {
+        !entry.access.can_write()
+            || !matches!(
+                entry.path,
+                FileSystemPath::Special {
+                    value: FileSystemSpecialPath::Tmpdir | FileSystemSpecialPath::SlashTmp
+                }
+            )
+    });
+    let cwd_abs = AbsolutePathBuf::from_absolute_path(cwd).ok();
+    let writable_roots = file_system_policy
+        .get_writable_roots_with_cwd(cwd)
+        .into_iter()
+        .map(|root| root.root)
+        .filter(|root| cwd_abs.as_ref() != Some(root))
+        .collect();
     SandboxPolicy::WorkspaceWrite {
         writable_roots,
         network_access: network_policy.is_enabled(),
