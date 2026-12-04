@@ -514,6 +514,8 @@ pub enum Feature {
     GuardianExt,
     /// Enable persisted thread goals and automatic goal continuation.
     Goals,
+    /// Load native goal tool definitions on demand when tool search is available.
+    DeferGoalTools,
     /// Add current context-window metadata to model-visible context.
     TokenBudget,
     /// Enables experimental context management.
@@ -2463,6 +2465,12 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::Goals,
         key: "goals",
+        stage: Stage::Stable,
+        default_enabled: true,
+    },
+    FeatureSpec {
+        id: Feature::DeferGoalTools,
+        key: "defer_goal_tools",
         stage: Stage::Stable,
         default_enabled: true,
     },

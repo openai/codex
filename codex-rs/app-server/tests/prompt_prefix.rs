@@ -276,6 +276,20 @@ fn accept_default_tool_description_rollouts(released: &mut Value, current: &Valu
     if old.matches(OLD_LOGIN).count() == 1 {
         updated = updated.replace(OLD_LOGIN, new_login);
     }
+    // Default goal deferral removes all three fenced declarations from exec.
+    let goals = [
+        "### `create_goal`\n",
+        "### `get_goal`\n",
+        "### `update_goal`\n",
+    ];
+    if goals.iter().all(|heading| {
+        updated.matches(*heading).count() == 1 && !current_description.contains(*heading)
+    }) {
+        updated = updated
+            .split_inclusive("\n```\n\n")
+            .filter(|section| !goals.iter().any(|heading| section.starts_with(*heading)))
+            .collect();
+    }
     if current
         .pointer(TOOL)
         .and_then(|tool| tool["description"].as_str())

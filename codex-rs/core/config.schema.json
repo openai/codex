@@ -1024,6 +1024,9 @@
             "default_mode_request_user_input": {
               "type": "boolean"
             },
+            "defer_goal_tools": {
+              "type": "boolean"
+            },
             "defer_image_generation": {
               "type": "boolean"
             },
@@ -8534,6 +8537,9 @@
           "type": "boolean"
         },
         "default_mode_request_user_input": {
+          "type": "boolean"
+        },
+        "defer_goal_tools": {
           "type": "boolean"
         },
         "defer_image_generation": {

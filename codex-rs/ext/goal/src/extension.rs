@@ -21,6 +21,7 @@ use codex_extension_api::ToolExecutor;
 use codex_extension_api::ToolFinishInput;
 use codex_extension_api::ToolLifecycleContributor;
 use codex_extension_api::ToolLifecycleFuture;
+use codex_extension_api::ToolPolicy;
 use codex_extension_api::TurnAbortInput;
 use codex_extension_api::TurnErrorInput;
 use codex_extension_api::TurnLifecycleContributor;
@@ -28,11 +29,16 @@ use codex_extension_api::TurnStartInput;
 use codex_extension_api::TurnStopInput;
 use codex_otel::MetricsClient;
 use codex_protocol::ThreadId;
+use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::items::TurnItem;
+use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::ThreadGoalStatus;
 use codex_protocol::protocol::TokenUsageInfo;
+use codex_tools::TOOL_SEARCH_TOOL_NAME;
+use codex_tools::ToolExposure;
+use codex_tools::ToolName;
 
 use crate::accounting::BudgetLimitedGoalDisposition;
 use crate::accounting::GoalAccountingState;
@@ -51,6 +57,7 @@ use crate::tool::GoalToolExecutor;
 #[derive(Clone, Debug)]
 pub struct GoalExtensionConfig {
     pub enabled: bool,
+    pub deferred: bool,
     pub max_goal_token_budget: Option<i64>,
 }
 
@@ -555,10 +562,11 @@ impl<C> ToolContributor for GoalExtension<C>
 where
     C: Send + Sync + 'static,
 {
-    fn tools(
+    fn tools_for_step(
         &self,
         _session_store: &ExtensionData,
         thread_store: &ExtensionData,
+        step_store: &ExtensionData,
     ) -> Vec<Arc<dyn ToolExecutor>> {
         let Some(runtime) = goal_runtime_handle(thread_store) else {
             return Vec::new();
@@ -566,9 +574,26 @@ where
         if !runtime.tools_visible() {
             return Vec::new();
         }
-        let max_goal_token_budget = thread_store
-            .get::<GoalExtensionConfig>()
-            .and_then(|config| config.max_goal_token_budget);
+        let config = thread_store.get::<GoalExtensionConfig>();
+        let exposure = if config.as_ref().is_some_and(|config| config.deferred)
+            && step_store
+                .get::<ModelInfo>()
+                .is_some_and(|model| model.supports_search_tool)
+            && thread_store
+                .get::<ToolPolicy>()
+                .is_none_or(|policy| policy.allows(&ToolName::plain(TOOL_SEARCH_TOOL_NAME)))
+            // Goal deferral must not activate native search over a client's own tool.
+            && step_store.get::<Arc<[DynamicToolSpec]>>().is_none_or(|tools| {
+                tools.iter().all(|tool| match tool {
+                    DynamicToolSpec::Function(tool) => tool.name != TOOL_SEARCH_TOOL_NAME,
+                    DynamicToolSpec::Namespace(namespace) => namespace.name != TOOL_SEARCH_TOOL_NAME,
+                })
+            }) {
+            ToolExposure::Deferred
+        } else {
+            ToolExposure::Direct
+        };
+        let max_goal_token_budget = config.and_then(|config| config.max_goal_token_budget);
 
         let tools = [
             GoalToolExecutor::get(
@@ -600,6 +625,7 @@ where
             .into_iter()
             .map(|mut tool| {
                 tool.execution_allowed = runtime.tools_available();
+                tool.exposure = exposure;
                 Arc::new(tool) as Arc<dyn ToolExecutor>
             })
             .collect()

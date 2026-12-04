@@ -1741,6 +1741,51 @@ async fn code_mode_exec_emits_correlated_production_analytics() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn deferred_goal_tools_are_discovered_by_search() -> Result<()> {
+    let server = responses::start_mock_server().await;
+    let search = responses::sse(vec![
+        responses::ev_tool_search_call("search", &json!({"query": "goal"})),
+        responses::ev_completed("resp-1"),
+    ]);
+    let mock =
+        responses::mount_sse_sequence(&server, vec![search, responses::sse_completed("resp-2")])
+            .await;
+    let home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri())
+        .with_model("gpt-5.5")
+        // Excluding functions from Code Mode must not affect native discovery.
+        .with_extra_config(
+            "[features.code_mode]\nenabled = false\nexcluded_tool_namespaces = ['functions']",
+        )
+        .write(home.path())?;
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .without_managed_config()
+        .build_initialized()
+        .await?;
+    let thread = app.start_thread(ThreadStartParams::default()).await?.thread;
+    app.start_turn_and_wait_for_completion(TurnStartParams {
+        thread_id: thread.id,
+        input: vec![V2UserInput::Text {
+            text: "Find the goal tools.".into(),
+            text_elements: vec![],
+        }],
+        ..Default::default()
+    })
+    .await?;
+    let requests = mock.requests();
+    let initial = requests[0].body_json();
+    let eager = initial["tools"].as_array().expect("initial tools");
+    assert!(eager.iter().any(|tool| tool["type"] == "tool_search"));
+    let search = requests[1].tool_search_output("search");
+    for name in ["create_goal", "get_goal", "update_goal"] {
+        assert!(!eager.iter().any(|tool| tool["name"] == name));
+        assert!(responses::namespace_child_tool(&search, "functions", name).is_some());
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn turn_profile_tracks_blocking_tool_and_follow_up_sampling() -> Result<()> {
     let control_tools = [
