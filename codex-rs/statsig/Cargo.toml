@@ -20,6 +20,7 @@ codex-http-client = { workspace = true }
 codex-login = { workspace = true }
 codex-model-provider = { workspace = true }
 codex-otel = { workspace = true }
+codex-runtime-agent-instance = { workspace = true }
 http = { workspace = true }
 oai-statsig-rust-client = { version = "0.1.1", default-features = false }
 serde = { workspace = true }

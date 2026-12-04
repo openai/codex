@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 use http::Method;
@@ -48,11 +49,12 @@ impl Client {
             .await
             .map_err(codex_http_client::RouteAwareRequestError::without_url)?;
         let status = response.status();
-        anyhow::ensure!(status.is_success(), "Statsig bootstrap returned {status}");
+        anyhow::ensure!(status.is_success(), status);
         let response: StatsigBootstrapResponse = response
             .json()
             .await
-            .map_err(|_| anyhow!("Could not read the Statsig bootstrap response"))?;
+            .map_err(|_| anyhow!(status))
+            .context("Could not read the Statsig bootstrap response")?;
         Ok(response.statsig_payload)
     }
 }

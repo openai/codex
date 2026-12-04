@@ -183,7 +183,7 @@ impl StatsigRuntime {
                                 let _ = publish.send_replace(Ok(Arc::new(values)));
                             })
                         };
-                        let failure = update.as_ref().err().map(telemetry::failure_category);
+                        let (failure, status) = update.as_ref().err().map(telemetry::classify_failure).unzip();
                         if !refresh && let Some(failure) = failure {
                             let _ = publish.send_replace(Err(failure));
                         }
@@ -193,6 +193,7 @@ impl StatsigRuntime {
                                 if refresh { "refresh" } else { "bootstrap" },
                                 started.elapsed(),
                                 failure,
+                                status.flatten(),
                                 values.as_ref().map(|values| &values.sdk),
                             );
                         }

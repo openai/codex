@@ -5256,6 +5256,7 @@ dependencies = [
  "codex-login",
  "codex-model-provider",
  "codex-otel",
+ "codex-runtime-agent-instance",
  "http 1.4.0",
  "oai-statsig-rust-client",
  "opentelemetry_sdk",
