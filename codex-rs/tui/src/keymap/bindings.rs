@@ -146,9 +146,9 @@ impl KeymapActionId {
             return false;
         }
         match (self.context, other.context) {
-            // Presets cannot open while a list owns input.
-            (Chat, List) => self.action != "open_presets",
-            (List, Chat) => other.action != "open_presets",
+            // Main chat navigation and presets yield to lists.
+            (Chat, List) => !self.is_main_chat_only(),
+            (List, Chat) => !other.is_main_chat_only(),
 
             // Activity focus, Find, and selection remain available during list navigation.
             (Global, List) => matches!(
@@ -162,6 +162,15 @@ impl KeymapActionId {
 
             _ => self.context.overlaps(other.context),
         }
+    }
+
+    pub(super) fn is_chat_scroll(self) -> bool {
+        self.context == KeymapContext::Chat && matches!(self.action, "scroll_up" | "scroll_down")
+    }
+
+    pub(super) fn is_main_chat_only(self) -> bool {
+        self.is_chat_scroll()
+            || (self.context == KeymapContext::Chat && self.action == "open_presets")
     }
 
     pub(crate) fn config_path(self) -> String {
@@ -353,6 +362,8 @@ define_runtime_action_bindings! {
         toggle_side_conversation,
     ],
     "chat" => Chat, chat, chat [
+        scroll_up,
+        scroll_down,
         open_presets,
         toggle_voice,
         interrupt_turn,

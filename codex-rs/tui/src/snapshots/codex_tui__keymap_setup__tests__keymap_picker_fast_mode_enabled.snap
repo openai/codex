@@ -5,9 +5,9 @@ expression: "render_picker(params, 120)"
 
   Keymap
   All configurable shortcuts.
-  159 actions, 0 customized, 6 unbound.
+  161 actions, 0 customized, 8 unbound.
 
-   All   Common   Customized (0)   Unbound (6)   App   Composer   Editor   Vim   Navigation   Agents   Approval      ›
+   All   Common   Customized (0)   Unbound (8)   App   Composer   Editor   Vim   Navigation   Agents   Approval      ›
 
   Type to search shortcuts
 
@@ -34,6 +34,6 @@ expression: "render_picker(params, 120)"
   Chat           Toggle Voice               f8
   Chat           Open Presets               leader p (ctrl-x p)
   Chat           Toggle Voice Mute          f9
-  Composer       Submit                     enter
+  Chat         - Scroll Up                  unbound
 ↓
   left/right group · enter edit shortcut · * custom · - unbound · esc close

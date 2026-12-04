@@ -777,11 +777,7 @@ impl App {
 
     pub(super) fn sidebar_parent(&self) -> Option<ThreadId> {
         self.active_side_parent_thread_id()
-            .or_else(|| {
-                self.docked_agent()
-                    .filter(|(_, agent)| Some(*agent) == self.current_displayed_thread_id())
-                    .map(|(parent, _)| parent)
-            })
+            .or_else(|| self.displayed_docked_agent().map(|(parent, _)| parent))
             .or_else(|| self.current_displayed_thread_id())
     }
 

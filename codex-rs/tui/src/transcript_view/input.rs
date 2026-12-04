@@ -7,6 +7,7 @@
 //! Wheel input accumulates fractional rows and discards the remainder when direction reverses.
 
 use crate::key_hint::KeyBindingListExt;
+use crate::keymap::START_TRANSCRIPT_SELECTION;
 use codex_protocol::ThreadId;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
@@ -249,9 +250,7 @@ impl TranscriptView {
             return false;
         }
         let (code, modifiers) = crate::key_hint::normalize_key_parts(key.code, key.modifiers);
-        if (code == KeyCode::Char(' ') && modifiers == KeyModifiers::CONTROL)
-            || JumpTarget::from_key(key).is_some()
-        {
+        if START_TRANSCRIPT_SELECTION.is_press(key) || JumpTarget::from_key(key).is_some() {
             return true;
         }
         if self.copy_mode.is_some() {
@@ -322,11 +321,10 @@ impl TranscriptView {
             }
             self.end_selection(cells);
         }
-        let (code, modifiers) = crate::key_hint::normalize_key_parts(key.code, key.modifiers);
-        if modifiers == KeyModifiers::CONTROL && code == KeyCode::Char(' ') {
+        if START_TRANSCRIPT_SELECTION.is_press(key) {
             self.begin_selection(cells, self.area.x, self.area.y, /*clicks*/ 1);
             if let Some(selection) = &mut self.selection {
-                // Ctrl+Space extends a half-open source range with the arrow keys.
+                // The arrow keys extend a half-open source range.
                 // Start at the logical boundary even if the leftmost glyph is RTL.
                 if let Some(first) = self.visible.first()
                     && first.layout.visual_hit(first.row, /*column*/ 0).is_some()

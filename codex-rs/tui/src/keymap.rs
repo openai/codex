@@ -166,6 +166,10 @@ pub(crate) struct AppKeymap {
 /// handler code, not here.
 #[derive(Clone, Debug)]
 pub(crate) struct ChatKeymap {
+    /// Scroll the fullscreen chat up by one row.
+    pub(crate) scroll_up: Vec<KeyBinding>,
+    /// Scroll the fullscreen chat down by one row.
+    pub(crate) scroll_down: Vec<KeyBinding>,
     /// Open the preset submenu.
     pub(crate) open_presets: Vec<KeyBinding>,
     /// Start or stop a voice conversation.
@@ -1007,6 +1011,8 @@ impl RuntimeKeymap {
                 }));
 
         let mut chat = ChatKeymap {
+            scroll_up: resolve_local!(keymap, defaults, chat, scroll_up),
+            scroll_down: resolve_local!(keymap, defaults, chat, scroll_down),
             open_presets: resolve_local!(keymap, defaults, chat, open_presets),
             toggle_voice: if voice_toggle_default_is_shadowed {
                 Vec::new()
@@ -2011,6 +2017,8 @@ impl RuntimeKeymap {
             },
             chords: Arc::default(),
             chat: ChatKeymap {
+                scroll_up: default_bindings![],
+                scroll_down: default_bindings![],
                 open_presets: Vec::new(),
                 toggle_voice: default_bindings![plain(KeyCode::F(8))],
                 toggle_voice_mute: default_bindings![plain(KeyCode::F(9))],
@@ -2315,6 +2323,19 @@ impl RuntimeKeymap {
         }
     }
 
+    fn action_strokes<'a>(
+        &'a self,
+        action: bindings::RuntimeActionBinding<'a>,
+    ) -> impl Iterator<Item = KeyBinding> + 'a {
+        action.bindings.iter().copied().chain(
+            self.chords
+                .bindings
+                .iter()
+                .filter(move |binding| binding.action == action.id)
+                .flat_map(|binding| [binding.chord.prefix, binding.chord.completion]),
+        )
+    }
+
     /// Reject ambiguous bindings in scopes that are evaluated together.
     ///
     /// We validate in multiple passes because runtime handling has mixed
@@ -2345,14 +2366,7 @@ impl RuntimeKeymap {
                     )
             )
         }) {
-            let mut strokes = action.bindings.iter().copied().chain(
-                self.chords
-                    .bindings
-                    .iter()
-                    .filter(|binding| binding.action == action.id)
-                    .flat_map(|binding| [binding.chord.prefix, binding.chord.completion]),
-            );
-            if strokes.any(|binding| {
+            if self.action_strokes(action).any(|binding| {
                 let (code, _) = binding.parts();
                 matches!(code, KeyCode::Char(ch) if !ch.is_ascii())
             }) {
@@ -2363,8 +2377,22 @@ on another keyboard layout. Choose an ASCII key for consent actions."
                 ));
             }
         }
+        for action in runtime_action_bindings(self).filter(|action| action.id.is_chat_scroll()) {
+            if self.action_strokes(action).any(|binding| {
+                let (code, modifiers) = binding.parts();
+                START_TRANSCRIPT_SELECTION.is_press(KeyEvent::new(code, modifiers))
+            }) {
+                let path = action.id.config_path();
+                let key = START_TRANSCRIPT_SELECTION.display_label();
+                return Err(format!(
+                    "{path}: {key} is reserved for transcript selection"
+                ));
+            }
+        }
         for (action, bindings) in [
             ("global.change_host", &self.app.change_host),
+            ("chat.scroll_up", &self.chat.scroll_up),
+            ("chat.scroll_down", &self.chat.scroll_down),
             (
                 "global.choose_cloud_environment",
                 &self.app.choose_cloud_environment,
@@ -2403,6 +2431,8 @@ on another keyboard layout. Choose an ASCII key for consent actions."
                 &self.app.choose_cloud_environment,
             ),
             ("global.open_agents", &self.app.open_agents),
+            ("chat.scroll_up", &self.chat.scroll_up),
+            ("chat.scroll_down", &self.chat.scroll_down),
             ("global.focus_main_composer", &self.app.focus_main_composer),
             (
                 "global.focus_sidebar_content",
@@ -2453,6 +2483,8 @@ on another keyboard layout. Choose an ASCII key for consent actions."
 
         let divider_left = self.app.move_divider_left.as_slice();
         let divider_right = self.app.move_divider_right.as_slice();
+        let scroll_up = ("chat.scroll_up", self.chat.scroll_up.as_slice());
+        let scroll_down = ("chat.scroll_down", self.chat.scroll_down.as_slice());
         let main_bindings = [
             ("change_host", self.app.change_host.as_slice()),
             (
@@ -2498,6 +2530,8 @@ on another keyboard layout. Choose an ASCII key for consent actions."
             ("toggle_raw_output", self.app.toggle_raw_output.as_slice()),
             ("toggle_side_conversation", side_toggle_bindings.as_slice()),
             ("chat.open_presets", self.chat.open_presets.as_slice()),
+            scroll_up,
+            scroll_down,
             ("chat.toggle_voice", self.chat.toggle_voice.as_slice()),
             (
                 "chat.toggle_voice_mute",
@@ -2686,6 +2720,8 @@ on another keyboard layout. Choose an ASCII key for consent actions."
                 ("copy", self.app.copy.as_slice()),
                 ("clear_terminal", self.app.clear_terminal.as_slice()),
                 ("chat.open_presets", self.chat.open_presets.as_slice()),
+                scroll_up,
+                scroll_down,
                 ("chat.toggle_voice", self.chat.toggle_voice.as_slice()),
                 (
                     "chat.toggle_voice_mute",
@@ -2790,9 +2826,13 @@ on another keyboard layout. Choose an ASCII key for consent actions."
             KeymapContext::Editor,
             KeymapContext::VimNormal,
             KeymapContext::VimOperator,
+            KeymapContext::VimSearch,
             KeymapContext::VimTextObject,
         ] {
-            validate_unique(context.config_name(), context_bindings(context))?;
+            validate_unique(
+                context.config_name(),
+                context_bindings(context).chain([scroll_up, scroll_down]),
+            )?;
         }
 
         validate_unique("pager", context_bindings(KeymapContext::Pager))?;
@@ -3071,6 +3111,8 @@ See the Codex keymap documentation for supported actions and examples."
     }
     Ok(())
 }
+
+pub(crate) const START_TRANSCRIPT_SELECTION: KeyBinding = key_hint::ctrl(KeyCode::Char(' '));
 
 const MAIN_RESERVED_BINDINGS: &[(&str, KeyBinding)] = &[
     (

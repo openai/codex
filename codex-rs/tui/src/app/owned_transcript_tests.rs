@@ -1959,6 +1959,64 @@ fn row_containing(tui: &tui::Tui, text: &str) -> u16 {
 }
 
 #[tokio::test]
+async fn chat_scroll_keys_move_one_wrapped_row_and_preserve_the_draft() -> Result<()> {
+    use crossterm::event::KeyEventKind::Press;
+    use crossterm::event::KeyEventKind::Release;
+    use crossterm::event::KeyEventKind::Repeat;
+
+    let mut app = crate::app::test_support::make_test_app().await;
+    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    let size = Size::new(/*width*/ 80, /*height*/ 24);
+    let mut tui = crate::tui::test_support::make_test_tui_with_size(size)?;
+    tui.set_owned_screen(/*owned*/ true)?;
+    app.local_settings.transcript_mode = tui.transcript_mode();
+    attach_thread(&mut app, ThreadId::new());
+    let config = serde_json::from_value(serde_json::json!({
+        "chat": { "scroll_up": "ctrl-y", "scroll_down": "ctrl-e" },
+        "editor": { "yank": "f12", "move_line_end": "end" }
+    }))?;
+    app.keymap = RuntimeKeymap::from_config(&config).expect("valid chat scroll shortcuts");
+    app.local_settings.tui.keymap = config.clone();
+    app.chat_widget.apply_keymap_update(config, &app.keymap);
+    app.chat_widget.apply_external_edit("draft".to_string());
+    // One logical line. Two words cannot fit together in the 80-column viewport.
+    let paragraph = (1..=40)
+        .map(|word| format!("word{word:02}-{word:040}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    app.transcript_cells = vec![Arc::new(crate::history_cell::PlainHistoryCell::new(vec![
+        paragraph.into(),
+    ]))];
+    app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Left.into()))
+        .await?;
+    app.render_owned_transcript(&mut tui, size)?;
+    let cursor = tui.terminal.last_known_cursor_pos;
+    let initial_row = row_containing(&tui, "word35");
+    for (key, kind, offset) in [
+        ('y', Press, 1),
+        ('y', Repeat, 2),
+        ('y', Release, 2),
+        ('e', Press, 1),
+        ('e', Repeat, 0),
+        ('e', Repeat, 0),
+    ] {
+        let event = KeyEvent::new_with_kind(KeyCode::Char(key), KeyModifiers::CONTROL, kind);
+        app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(event))
+            .await?;
+        app.render_owned_transcript(&mut tui, size)?;
+        assert_eq!(
+            row_containing(&tui, "word35"),
+            initial_row + offset,
+            "{event:?}"
+        );
+        assert_eq!(app.transcript_view.is_following(), offset == 0);
+        assert_eq!(app.chat_widget.composer_text_with_pending(), "draft");
+        assert_eq!(tui.terminal.last_known_cursor_pos, cursor);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn fullscreen_composer_mouse_copy_and_input_ownership() -> Result<()> {
     let mut app = crate::app::test_support::make_test_app().await;
     app.local_settings.tui.copy_on_select = CopyOnSelect::Never;

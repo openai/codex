@@ -7,6 +7,74 @@ use serde_json::Value;
 use serde_json::json;
 
 #[test]
+fn chat_scroll_reserves_ctrl_space_for_transcript_selection() {
+    let key = super::START_TRANSCRIPT_SELECTION.display_label();
+    for action in ["scroll_up", "scroll_down"] {
+        for shortcut in ["ctrl-space", "ctrl-space x", "ctrl-x ctrl-space"] {
+            let config = serde_json::from_value(json!({"chat": {action: shortcut}})).unwrap();
+            let error = RuntimeKeymap::from_config(&config).unwrap_err();
+            assert_eq!(
+                error,
+                format!("tui.keymap.chat.{action}: {key} is reserved for transcript selection"),
+                "{shortcut}"
+            );
+        }
+    }
+}
+
+#[test]
+fn chat_scroll_bindings_respect_editor_shortcuts() {
+    for (action, letter, editor_action) in [
+        ("scroll_up", 'y', "yank"),
+        ("scroll_down", 'e', "move_line_end"),
+    ] {
+        let mut config = json!({"chat": {action: format!("ctrl-{letter}")}});
+        let keymap = serde_json::from_value(config.clone()).unwrap();
+        let error = RuntimeKeymap::from_config(&keymap).unwrap_err();
+        assert!(error.contains(&format!("chat.{action}")), "{error}");
+        assert!(
+            error.contains(&format!("editor.{editor_action}")),
+            "{error}"
+        );
+
+        config["editor"] = json!({editor_action: "f12"});
+        let runtime = RuntimeKeymap::from_config(&serde_json::from_value(config).unwrap()).unwrap();
+        let bindings = super::bindings_for_action(&runtime, "chat", action).unwrap();
+        assert_eq!(
+            bindings,
+            &[crate::key_hint::ctrl(super::KeyCode::Char(letter))]
+        );
+    }
+}
+
+#[test]
+fn chat_scroll_bindings_respect_vim_search_shortcuts() {
+    for (scroll, search) in [("scroll_up", "forward"), ("scroll_down", "backward")] {
+        let config = serde_json::from_value(json!({
+            "chat": {scroll: "f12"},
+            "vim_search": {search: "f12"},
+        }))
+        .unwrap();
+        let error = RuntimeKeymap::from_config(&config).unwrap_err();
+        assert!(error.contains("tui.keymap.vim_search"), "{error}");
+        assert!(error.contains(search), "{error}");
+        assert!(error.contains(&format!("chat.{scroll}")), "{error}");
+    }
+}
+
+#[test]
+fn chat_scroll_shortcuts_are_independent_of_pager_shortcuts() {
+    let keymap = serde_json::from_value(json!({
+        "chat": {"scroll_up": "f12"},
+        "pager": {"scroll_down": "f12"},
+    }))
+    .unwrap();
+    let runtime = RuntimeKeymap::from_config(&keymap).unwrap();
+    assert_eq!(runtime.chat.scroll_up, runtime.pager.scroll_down);
+    assert!(runtime.chat.scroll_down.is_empty());
+}
+
+#[test]
 fn conflicting_contexts_report_the_first_conflict_in_validation_order() {
     let contexts = [
         ("editor", "insert_newline", "yank"),

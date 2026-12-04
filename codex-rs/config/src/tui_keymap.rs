@@ -217,6 +217,10 @@ pub struct TuiGlobalKeymap {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct TuiChatKeymap {
+    /// Scroll the fullscreen chat up by one row.
+    pub scroll_up: Option<KeybindingsSpec>,
+    /// Scroll the fullscreen chat down by one row.
+    pub scroll_down: Option<KeybindingsSpec>,
     /// Open saved prompts and slash commands.
     pub open_presets: Option<KeybindingsSpec>,
     /// Start or stop a voice conversation.

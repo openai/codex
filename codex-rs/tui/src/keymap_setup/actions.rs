@@ -161,6 +161,8 @@ define_keymap_actions! {
         toggle_voice => "Start or stop a voice conversation.",
         open_presets => "Run or save reusable inputs.",
         toggle_voice_mute => "Mute or unmute the voice microphone.",
+        scroll_up => "Scroll up by one row.",
+        scroll_down => "Scroll down by one row.",
     }
     composer "Composer" {
         submit => "Submit the current composer draft.",

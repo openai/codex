@@ -102,14 +102,13 @@ impl App {
         server: &mut AppServerSession,
         event: &TuiEvent,
     ) -> bool {
-        let Some((root, agent)) = self.docked_agent() else {
+        let Some((root, agent)) = self.displayed_docked_agent() else {
             return false;
         };
         let TuiEvent::Key(key) = event else {
             return false;
         };
-        if self.current_displayed_thread_id() != Some(agent)
-            || !self.chat_widget.no_modal_or_popup_active()
+        if !self.chat_widget.no_modal_or_popup_active()
             || self.transcript_view.has_active_interaction()
         {
             return false;
@@ -142,6 +141,11 @@ impl App {
         }
         tui.frame_requester().schedule_frame();
         true
+    }
+
+    pub(super) fn displayed_docked_agent(&self) -> Option<(ThreadId, ThreadId)> {
+        self.docked_agent()
+            .filter(|(_, agent)| Some(*agent) == self.current_displayed_thread_id())
     }
 
     pub(super) fn docked_agent(&self) -> Option<(ThreadId, ThreadId)> {

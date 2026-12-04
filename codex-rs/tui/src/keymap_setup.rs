@@ -1160,6 +1160,8 @@ mod tests {
                 ("Toggle Vim Mode", Some("unbound"), false),
                 ("Previous Permission Mode", Some("unbound"), false),
                 ("Next Permission Mode", Some("unbound"), false),
+                ("Scroll Up", Some("unbound"), false),
+                ("Scroll Down", Some("unbound"), false),
                 ("Kill Whole Line", Some("unbound"), false),
             ]
         );
@@ -1334,9 +1336,8 @@ mod tests {
 
     #[test]
     fn picker_custom_render_snapshot() {
-        let keymap =
-            keymap_with_replacement(&TuiKeymap::default(), "composer", "submit", "ctrl-enter")
-                .expect("replace binding");
+        let keymap = keymap_with_replacement(&TuiKeymap::default(), "chat", "scroll_up", "f12")
+            .expect("replace binding");
         let runtime = RuntimeKeymap::from_config(&keymap).expect("runtime keymap");
         let params = build_keymap_picker_params(&runtime, &keymap);
 

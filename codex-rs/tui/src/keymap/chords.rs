@@ -67,6 +67,7 @@ const TRANSCRIPT_SELECT: u64 = 1 << 30;
 const COMPOSER_EDIT_ONLY: u64 = 1 << 31;
 const CLOUD_ENVIRONMENT_SELECTION: u64 = 1 << 32;
 const COMPOSER_SUBMIT: u64 = 1 << 33;
+const CHAT_SCROLL: u64 = 1 << 34;
 
 const TRANSCRIPT_BROWSING: u64 = 1 << 14;
 
@@ -106,6 +107,14 @@ impl KeymapContextSet {
     /// Add only the detail-close action to an owned composer path.
     pub(crate) const fn with_transcript_close(self) -> Self {
         Self(self.0 | context_bit(KeymapContext::Pager) | TRANSCRIPT_CLOSE)
+    }
+
+    pub(crate) const fn with_chat_scroll(self) -> Self {
+        Self(self.0 | CHAT_SCROLL)
+    }
+
+    pub(crate) const fn allows_chat_scroll(self) -> bool {
+        self.0 & CHAT_SCROLL != 0
     }
 
     /// Native browsing keeps pager actions and the configured detail toggle active.
@@ -275,7 +284,10 @@ impl KeymapContextSet {
             };
             return self.0 & required != 0;
         }
-        if action.context == KeymapContext::Chat && action.action == "open_presets" {
+        if action.is_chat_scroll() {
+            return self.allows_chat_scroll();
+        }
+        if action.is_main_chat_only() {
             return self.contains(KeymapContext::Chat)
                 && self.contains(KeymapContext::Global)
                 && !self.contains(KeymapContext::List);

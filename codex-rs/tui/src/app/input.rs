@@ -375,6 +375,14 @@ impl App {
                 .with(KeymapContext::Chat);
             let contexts = if self.transcript_view.is_detailed() {
                 contexts.with_transcript_close()
+            } else if self.local_settings.transcript_mode.is_owned()
+                && !self.transcript_view.has_active_interaction()
+                && !contexts.contains(KeymapContext::List)
+                && !self
+                    .displayed_docked_agent()
+                    .is_some_and(|(_, agent)| self.threads.agent_navigation.is_parent_owned(agent))
+            {
+                contexts.with_chat_scroll()
             } else {
                 contexts
             };

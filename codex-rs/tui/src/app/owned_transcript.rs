@@ -1549,6 +1549,12 @@ impl App {
             self.close_transcript_overlay(tui);
             return Ok(true);
         }
+        let chat_scroll = match event {
+            TuiEvent::Key(key) if self.keymap.chat.scroll_up.is_pressed(*key) => Some(-1),
+            TuiEvent::Key(key) if self.keymap.chat.scroll_down.is_pressed(*key) => Some(1),
+            _ => None,
+        }
+        .filter(|_| self.active_keymap_contexts().allows_chat_scroll());
         let empty_enter_returns_to_latest = matches!(
             event,
             TuiEvent::Key(KeyEvent {
@@ -1561,6 +1567,7 @@ impl App {
             && self.transcript_view.can_return_to_latest();
         if let TuiEvent::Key(key) = event
             && !self.transcript_view.has_active_interaction()
+            && chat_scroll.is_none()
             && keymap_action_ids().any(|action| {
                 action.context != KeymapContext::Pager
                     && !matches!(action.action, "find_transcript" | "focus_activity")
@@ -1586,6 +1593,10 @@ impl App {
         let was_select_mode = self.transcript_view.is_select_mode();
         let select_exit_key = Self::transcript_select_exit_key(event);
         let action = match event {
+            TuiEvent::Key(_) if let Some(rows) = chat_scroll => {
+                self.transcript_view.scroll(&self.transcript_cells, rows);
+                Some(ViewAction::Changed)
+            }
             TuiEvent::Key(key) if was_select_mode && !self.transcript_view.is_search_editing() => {
                 if let Some(action) = self
                     .transcript_view

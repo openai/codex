@@ -162,7 +162,7 @@ impl TranscriptOverlay {
                     .status_line_with_navigation(
                         &format!(
                             "{} select",
-                            crate::key_hint::ctrl(KeyCode::Char(' ')).display_label()
+                            crate::keymap::START_TRANSCRIPT_SELECTION.display_label()
                         ),
                         self.motion,
                     )
