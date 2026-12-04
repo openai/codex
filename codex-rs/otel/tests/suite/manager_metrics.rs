@@ -250,7 +250,7 @@ fn manager_attaches_metadata_tags_to_metrics() -> Result<()> {
     let (metrics, exporter) = build_metrics_with_defaults(&[("service", "codex-cli")])?;
     let manager = SessionTelemetry::new(
         ThreadId::new(),
-        "gpt-5.1",
+        "provider:model:rev",
         "gpt-5.1",
         Some("account-id".to_string()),
         /*account_email*/ None,
@@ -262,11 +262,14 @@ fn manager_attaches_metadata_tags_to_metrics() -> Result<()> {
     )
     .with_metrics(metrics);
 
-    manager.counter(
-        "codex.session_started",
-        /*inc*/ 1,
-        &[("source", "tui")],
-    );
+    let other = manager.clone().with_model("provider_model_rev", "gpt-5.1");
+    for session in [&manager, &other] {
+        session.counter(
+            "codex.session_started",
+            /*inc*/ 1,
+            &[("source", "tui")],
+        );
+    }
     for tokens in [32_000, 256_000] {
         manager.histogram_with_boundaries(
             "codex.request_tokens",
@@ -289,18 +292,13 @@ fn manager_attaches_metadata_tags_to_metrics() -> Result<()> {
     );
     let metric =
         find_metric(&resource_metrics, "codex.session_started").expect("counter metric missing");
-    let attrs = match metric.data() {
-        AggregatedMetrics::U64(data) => match data {
-            MetricData::Sum(sum) => {
-                let points: Vec<_> = sum.data_points().collect();
-                assert_eq!(points.len(), 1);
-                attributes_to_map(points[0].attributes())
-            }
-            _ => panic!("unexpected counter aggregation"),
-        },
-        _ => panic!("unexpected counter data type"),
+    let AggregatedMetrics::U64(MetricData::Sum(sum)) = metric.data() else {
+        panic!("expected counter");
     };
-
+    let counts = sum
+        .data_points()
+        .map(|point| (attributes_to_map(point.attributes()), point.value()))
+        .collect::<BTreeMap<_, _>>();
     let expected = BTreeMap::from([
         (
             "app.version".to_string(),
@@ -310,13 +308,15 @@ fn manager_attaches_metadata_tags_to_metrics() -> Result<()> {
             "auth_mode".to_string(),
             TelemetryAuthMode::ApiKey.to_string(),
         ),
-        ("model".to_string(), "gpt-5.1".to_string()),
+        ("model".to_string(), "provider:model:rev".to_string()),
         ("originator".to_string(), "test_originator".to_string()),
         ("service".to_string(), "codex-cli".to_string()),
         ("session_source".to_string(), "cli".to_string()),
         ("source".to_string(), "tui".to_string()),
     ]);
-    assert_eq!(attrs, expected);
+    let mut other_expected = expected.clone();
+    other_expected.insert("model".to_string(), "provider_model_rev".to_string());
+    assert_eq!(counts, BTreeMap::from([(expected, 1), (other_expected, 1)]));
 
     Ok(())
 }

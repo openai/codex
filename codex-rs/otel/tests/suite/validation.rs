@@ -33,14 +33,16 @@ fn invalid_tag_component_is_rejected() -> Result<()> {
 #[test]
 fn counter_rejects_invalid_tag_key() -> Result<()> {
     let metrics = build_in_memory_client()?;
-    let err = metrics
-        .counter("codex.turns", /*inc*/ 1, &[("bad key", "value")])
-        .unwrap_err();
-    assert!(matches!(
-        err,
-        MetricsError::InvalidTagComponent { label, value }
-            if label == "tag key" && value == "bad key"
-    ));
+    for key in ["bad key", "bad:key"] {
+        let err = metrics
+            .counter("codex.turns", /*inc*/ 1, &[(key, "value")])
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            MetricsError::InvalidTagComponent { label, value }
+                if label == "tag key" && value == key
+        ));
+    }
     metrics.shutdown()?;
     Ok(())
 }
@@ -69,11 +71,13 @@ fn histogram_rejects_invalid_tag_value() -> Result<()> {
 #[test]
 fn counter_rejects_invalid_metric_name() -> Result<()> {
     let metrics = build_in_memory_client()?;
-    let err = metrics.counter("bad name", /*inc*/ 1, &[]).unwrap_err();
-    assert!(matches!(
-        err,
-        MetricsError::InvalidMetricName { name } if name == "bad name"
-    ));
+    for invalid_name in ["bad name", "bad:name"] {
+        let err = metrics.counter(invalid_name, /*inc*/ 1, &[]).unwrap_err();
+        assert!(matches!(
+            err,
+            MetricsError::InvalidMetricName { name } if name == invalid_name
+        ));
+    }
     metrics.shutdown()?;
     Ok(())
 }
