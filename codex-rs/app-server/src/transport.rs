@@ -39,13 +39,47 @@ pub use codex_app_server_transport::verified_local_daemon_socket;
 
 pub(crate) struct ConnectionState {
     pub(crate) origin: ConnectionOrigin,
-    pub(crate) outbound_initialized: Arc<AtomicBool>,
-    pub(crate) outbound_experimental_api_enabled: Arc<AtomicBool>,
-    pub(crate) outbound_opted_out_notification_methods: Arc<RwLock<HashSet<String>>>,
+    outbound_initialized: Arc<AtomicBool>,
+    outbound_experimental_api_enabled: Arc<AtomicBool>,
+    outbound_opted_out_notification_methods: Arc<RwLock<HashSet<String>>>,
     pub(crate) session: Arc<ConnectionSessionState>,
 }
 
 impl ConnectionState {
+    pub(crate) fn publish_filters(&self) {
+        *self
+            .outbound_opted_out_notification_methods
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            self.session.opted_out_notification_methods();
+        self.outbound_experimental_api_enabled
+            .store(self.session.experimental_api_enabled(), Ordering::Release);
+    }
+
+    pub(crate) fn open_broadcasts(&self) {
+        self.outbound_initialized.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn in_process(
+        writer: mpsc::Sender<QueuedOutgoingMessage>,
+    ) -> (Self, OutboundConnectionState) {
+        let connection = Self::new(
+            ConnectionOrigin::InProcess,
+            /*auth*/ None,
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+        );
+        let outbound = OutboundConnectionState::new(
+            writer,
+            Arc::clone(&connection.outbound_initialized),
+            Arc::clone(&connection.outbound_experimental_api_enabled),
+            Arc::clone(&connection.outbound_opted_out_notification_methods),
+            /*disconnect_sender*/ None,
+        );
+        (connection, outbound)
+    }
+
     pub(crate) fn new(
         origin: ConnectionOrigin,
         auth: Option<codex_app_server_transport::ConnectionAuth>,

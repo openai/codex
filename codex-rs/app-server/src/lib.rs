@@ -1271,40 +1271,16 @@ pub async fn run_main_with_transport_options(
                                 }
                                 match message {
                                     JSONRPCMessage::Request(request) => {
-                                        let was_initialized =
-                                            connection_state.session.initialized();
-                                        processor
+                                        if let Some(activation) = processor
                                             .process_request(
                                                 connection_id,
                                                 request,
                                                 &transport,
                                                 Arc::clone(&connection_state.session),
                                             )
-                                            .await;
-                                        let opted_out_notification_methods_snapshot = connection_state
-                                            .session
-                                            .opted_out_notification_methods();
-                                        let experimental_api_enabled =
-                                            connection_state.session.experimental_api_enabled();
-                                        let is_initialized = connection_state.session.initialized();
-                                        if let Ok(mut opted_out_notification_methods) = connection_state
-                                            .outbound_opted_out_notification_methods
-                                            .write()
+                                            .await
                                         {
-                                            *opted_out_notification_methods =
-                                                opted_out_notification_methods_snapshot;
-                                        } else {
-                                            warn!(
-                                                "failed to update outbound opted-out notifications"
-                                            );
-                                        }
-                                        connection_state
-                                            .outbound_experimental_api_enabled
-                                            .store(
-                                                experimental_api_enabled,
-                                                std::sync::atomic::Ordering::Release,
-                                            );
-                                        if !was_initialized && is_initialized {
+                                            connection_state.publish_filters();
                                             processor
                                                 .send_initialize_notifications_to_connection(
                                                     connection_id,
@@ -1320,15 +1296,11 @@ pub async fn run_main_with_transport_options(
                                                 .await;
                                             processor
                                                 .connection_initialized(
-                                                    connection_id,
-                                                    connection_state
-                                                        .session
-                                                        .request_attestation(),
+                                                    activation.id,
+                                                    activation.request_attestation,
                                                 )
                                                 .await;
-                                            connection_state
-                                                .outbound_initialized
-                                                .store(true, std::sync::atomic::Ordering::Release);
+                                            connection_state.open_broadcasts();
                                         }
                                     }
                                     JSONRPCMessage::Response(response) => {

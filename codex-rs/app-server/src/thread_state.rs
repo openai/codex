@@ -377,6 +377,12 @@ mod tests {
     use codex_utils_absolute_path::AbsolutePathBuf;
     use pretty_assertions::assert_eq;
 
+    impl ThreadStateManager {
+        pub(crate) async fn block_connection_registration(&self) -> impl Drop + '_ {
+            self.state.lock().await
+        }
+    }
+
     #[test]
     fn note_thread_settings_reports_only_effective_changes() {
         let mut state = ThreadState::default();

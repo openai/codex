@@ -1,6 +1,3 @@
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
-
 use axum::http::HeaderValue;
 use codex_analytics::AppServerRpcTransport;
 use codex_login::default_client::SetOriginatorError;
@@ -56,11 +53,7 @@ impl InitializeRequestProcessor {
         request_id: RequestId,
         params: InitializeParams,
         session: &ConnectionSessionState,
-        // `Some(...)` means the caller wants initialize to immediately mark the
-        // connection outbound-ready. Websocket JSON-RPC calls pass `None` so
-        // lib.rs can deliver connection-scoped initialize notifications first.
-        outbound_initialized: Option<&AtomicBool>,
-    ) -> Result<bool, JSONRPCErrorError> {
+    ) -> Result<(), JSONRPCErrorError> {
         let connection_request_id = ConnectionRequestId {
             connection_id,
             request_id,
@@ -223,12 +216,7 @@ impl InitializeRequestProcessor {
             .send_response(connection_request_id, response)
             .await;
 
-        if let Some(outbound_initialized) = outbound_initialized {
-            outbound_initialized.store(true, Ordering::Release);
-            return Ok(true);
-        }
-
-        Ok(false)
+        Ok(())
     }
 
     pub(crate) fn track_initialized_request(

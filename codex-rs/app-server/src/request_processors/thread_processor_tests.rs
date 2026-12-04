@@ -2,6 +2,14 @@ use codex_app_server_protocol::JSONRPCErrorError;
 use codex_thread_store::ThreadStoreError;
 use pretty_assertions::assert_eq;
 
+impl super::ThreadRequestProcessor {
+    pub(crate) async fn block_connection_registration(&self) -> impl Drop + '_ {
+        self.thread_state_manager
+            .block_connection_registration()
+            .await
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn thread_cwd_rejects_invalid_utf8() {
