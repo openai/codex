@@ -1545,6 +1545,11 @@ async fn lineage_reads_page_across_parent_and_child_segments() {
     );
     assert!(second_backward_updated_page.next_cursor.is_none());
 
+    // An older writer omitted the item type when it saved this inherited answer.
+    sqlx::query("UPDATE thread_items SET item_type = '' WHERE item_id = 'root-agent'")
+        .execute(db)
+        .await
+        .expect("set legacy item type");
     let first_occurrences = store
         .search_thread_occurrences(SearchThreadOccurrencesParams {
             thread_id: child_id,
