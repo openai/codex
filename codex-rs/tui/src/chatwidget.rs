@@ -694,12 +694,12 @@ pub(crate) struct ChatWidget {
     pub(crate) pet_http_client: codex_http_client::RouteAwareClientPool,
     // Ambient companion rendered over the transcript area, never inside the footer rows.
     ambient_pet: Option<crate::pets::AmbientPet>,
-    configured_pet_load_generation: ConfiguredPetLoadGeneration,
+    configured_pet_load_generation: Option<ConfiguredPetLoadGeneration>,
     pet_picker_preview_state: crate::pets::PetPickerPreviewState,
     pet_picker_preview_pet: Option<crate::pets::AmbientPet>,
-    pet_picker_preview_request_id: u64,
+    pet_picker_preview_request_id: Option<u64>,
     pet_picker_preview_image_visible: std::cell::Cell<bool>,
-    pet_selection_load_request_id: u64,
+    pet_selection_load_request_id: Option<u64>,
     #[cfg(test)]
     pet_image_support_override: Option<crate::pets::PetImageSupport>,
     thread_id: Option<ThreadId>,
@@ -1992,7 +1992,11 @@ impl ChatWidget {
     }
 
     pub(crate) fn sync_plugin_mentions_config(&mut self, config: &Config) {
+        let pets_were_enabled = self.pets_enabled();
         self.config.features = config.features.clone();
+        if self.pets_enabled() != pets_were_enabled {
+            self.sync_pets_enabled();
+        }
         self.config.config_layer_stack = config.config_layer_stack.clone();
         self.config.memories = config.memories.clone();
         self.sync_mentions_v2_enabled();

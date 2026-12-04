@@ -98,6 +98,7 @@
 //! Slash-command dismissal is tracked separately. Pressing `Esc` while the command popup is active
 //! records the first-line `/name` token and keeps the popup closed while that token is unchanged.
 //! Editing the command token clears the dismissal and allows the popup to reopen.
+//! Changes to pet availability refresh an open command popup without selecting a different command.
 //! Slash argument completion revalidates the live token before Tab replaces it; restricted
 //! command dispatch dismisses completion immediately when it clears the draft.
 //!
@@ -706,6 +707,7 @@ pub(crate) struct ChatComposer {
     model_speeds: crate::slash_command_settings::ModelSpeeds,
     mentions_v2_enabled: bool,
     goal_command_enabled: bool,
+    pets_command_enabled: bool,
     voice_command_enabled: bool,
     worktrees_enabled: bool,
     windows_degraded_sandbox_active: bool,
@@ -883,6 +885,7 @@ impl ChatComposer {
             model_speeds: HashMap::new(),
             mentions_v2_enabled: false,
             goal_command_enabled: false,
+            pets_command_enabled: false,
             voice_command_enabled: false,
             worktrees_enabled: false,
             windows_degraded_sandbox_active: false,
@@ -9586,6 +9589,7 @@ mod tests {
                 "Ask Codex to do anything".to_string(),
                 /*disable_paste_burst*/ false,
             );
+            composer.set_pets_command_enabled(/*enabled*/ true);
             type_chars_humanlike(&mut composer, &input.chars().collect::<Vec<_>>());
 
             match &composer.popups.active {

@@ -797,12 +797,14 @@ async fn completed_plan_table_tail_skips_provisional_history_insert() {
     );
 }
 
-#[tokio::test]
-#[cfg_attr(target_os = "windows", ignore = "disabled on windows")]
-async fn configured_pet_load_is_deferred_until_after_construction() {
-    let (tx_raw, mut rx) = unbounded_channel::<AppEvent>();
+async fn configured_pet_init() -> (
+    tempfile::TempDir,
+    ChatWidgetInit,
+    tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
+) {
+    let (tx_raw, rx) = unbounded_channel::<AppEvent>();
     let tx = AppEventSender::new(tx_raw);
-    let (_codex_home, cfg) = test_config().await;
+    let (codex_home, cfg) = test_config().await;
     let mut local_settings = crate::test_support::client_settings(&cfg);
     local_settings.tui.pet = Some(crate::pets::DEFAULT_PET_ID.to_string());
     crate::pets::write_test_pack(&cfg.codex_home);
@@ -831,9 +833,39 @@ async fn configured_pet_load_is_deferred_until_after_construction() {
         session_telemetry,
     };
 
+    (codex_home, init, rx)
+}
+
+#[tokio::test]
+async fn managed_pets_requirement_prevents_loading_a_saved_pet() {
+    let (_codex_home, mut init, _rx) = configured_pet_init().await;
+    init.config.features =
+        crate::legacy_core::config::ManagedFeatures::from_configured_with_warnings(
+            init.config.features.get().clone(),
+            Some(codex_config::Sourced::new(
+                toml::from_str("pets = false").unwrap(),
+                codex_config::RequirementSource::Unknown,
+            )),
+            &mut Vec::new(),
+        )
+        .unwrap();
+    let mut chat = ChatWidget::new_with_app_event(init);
+    assert!(!chat.set_feature_enabled(Feature::Pets, /*enabled*/ true));
+    assert!(chat.configured_pet_load_generation.is_none());
+    assert!(chat.ambient_pet.is_none());
+    assert_eq!(
+        chat.local_settings.tui.pet.as_deref(),
+        Some(crate::pets::DEFAULT_PET_ID)
+    );
+}
+
+#[tokio::test]
+#[cfg_attr(target_os = "windows", ignore = "disabled on windows")]
+async fn configured_pet_load_is_deferred_until_after_construction() {
+    let (_codex_home, init, mut rx) = configured_pet_init().await;
     let chat = ChatWidget::new_with_app_event(init);
 
-    assert!(!chat.ambient_pet_image_enabled());
+    assert!(chat.ambient_pet.is_none());
     let event = tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 30), rx.recv())
         .await
         .unwrap()

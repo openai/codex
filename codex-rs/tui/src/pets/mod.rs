@@ -159,7 +159,7 @@ pub(crate) fn render_pet_picker_preview_image(
     )
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct PetImageRenderState {
     last_sixel_clear_area: Option<SixelClearArea>,
     last_kitty_id: Option<u32>,

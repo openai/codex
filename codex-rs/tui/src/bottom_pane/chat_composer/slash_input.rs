@@ -188,6 +188,7 @@ impl<'a> SlashInput<'a> {
                 service_tier_commands_enabled: self.command_flags.service_tier_commands_enabled,
                 daybreak_command_description: self.command_flags.daybreak_command_description,
                 goal_command_enabled: self.command_flags.goal_command_enabled,
+                pets_command_enabled: self.command_flags.pets_command_enabled,
                 voice_command_enabled: self.command_flags.voice_command_enabled,
                 worktrees_enabled: self.command_flags.worktrees_enabled,
                 windows_degraded_sandbox_active: self.command_flags.allow_elevate_sandbox,
@@ -228,6 +229,7 @@ impl ChatComposer {
             service_tier_commands_enabled: self.service_tier_commands_enabled,
             daybreak_command_description: self.popups.daybreak_command_description,
             goal_command_enabled: self.goal_command_enabled,
+            pets_command_enabled: self.pets_command_enabled,
             voice_command_enabled: self.voice_command_enabled,
             worktrees_enabled: self.worktrees_enabled,
             allow_elevate_sandbox: self.windows_degraded_sandbox_active,
@@ -239,6 +241,24 @@ impl ChatComposer {
         self.update_slash_command_catalog(|composer| {
             composer.popups.daybreak_command_description = description
         });
+    }
+
+    pub(crate) fn set_pets_command_enabled(&mut self, enabled: bool) {
+        if self.pets_command_enabled == enabled {
+            return;
+        }
+        // An open command popup caches the catalog. Rebuild it without retargeting Enter.
+        let mut previous_selection = None;
+        if let ActivePopup::Command(popup) = &self.popups.active {
+            previous_selection = Some(popup.current_item());
+            self.popups.active = ActivePopup::None;
+        }
+        self.update_slash_command_catalog(|composer| composer.pets_command_enabled = enabled);
+        if let (Some(selected), ActivePopup::Command(popup)) =
+            (previous_selection, &mut self.popups.active)
+        {
+            popup.restore_selection(selected);
+        }
     }
 
     pub fn set_worktrees_enabled(&mut self, enabled: bool) {
