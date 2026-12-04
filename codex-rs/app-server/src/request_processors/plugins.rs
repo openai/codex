@@ -9,6 +9,7 @@ use codex_app_server_protocol::PluginAvailability;
 use codex_app_server_protocol::PluginSharePrincipalRole;
 use codex_app_server_protocol::PluginShareTargetRole;
 use codex_config::types::McpServerConfig;
+use codex_config::types::OAuthCredentialsStoreMode;
 use codex_config::types::PluginsConfigToml;
 use codex_core::McpRefreshReason;
 use codex_core_plugins::OPENAI_CURATED_MARKETPLACE_NAME;
@@ -1978,6 +1979,9 @@ impl PluginRequestProcessor {
         mut plugin_mcp_servers: HashMap<String, McpServerConfig>,
         redirect_mode: StreamableHttpRedirectMode,
     ) {
+        if config.mcp_oauth_credentials_store_mode == OAuthCredentialsStoreMode::Disabled {
+            return;
+        }
         let plugin_id = plugin_id.as_key();
         config.apply_plugin_mcp_server_requirements(&plugin_id, &mut plugin_mcp_servers);
         let runtime_context = McpRuntimeContext::new(

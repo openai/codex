@@ -534,7 +534,7 @@ impl ManagedClientStartup {
 
 #[derive(Clone)]
 pub(crate) struct AsyncManagedClient {
-    pub(crate) ema_authority: Option<codex_rmcp_client::EmaRequestAuthority>,
+    pub(crate) ema_auth: Option<crate::ema_auth::EmaConnectionAuth>,
     pub(crate) client: ManagedClientFuture,
     pub(crate) is_codex_apps_mcp_server: bool,
     pub(crate) cached_server_info: Option<McpServerInfo>,
@@ -555,7 +555,7 @@ impl AsyncManagedClient {
     #[instrument(level = "trace", skip_all, fields(server_name = %server_key.name()))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
-        ema_auth: Option<crate::ema_auth::EmaAuthContext>,
+        ema_auth: Option<Result<crate::ema_auth::EmaConnectionAuth, StartupOutcomeError>>,
         server_key: McpServerKey,
         startup_submit_id: String,
         initial_measurement: Arc<OnceLock<StartupMeasurement>>,
@@ -598,18 +598,6 @@ impl AsyncManagedClient {
         )
         .then(|| Arc::new(AtomicBool::new(false)));
         let server_capabilities = Arc::new(StdMutex::new(None));
-        let ema_auth = ema_auth
-            .filter(|_| matches!(server.config().auth, McpServerAuth::EmaAuth))
-            .map(|auth| {
-                auth.map(|owner| crate::ema_auth::EmaConnectionAuth {
-                    authority: owner.authority.child(),
-                    owner,
-                })
-            });
-        let ema_authority = ema_auth
-            .as_ref()
-            .and_then(|auth| auth.as_ref().ok())
-            .map(|auth| auth.authority.clone());
         // Startup may publish a legacy catalog after negotiation. Only a dormant chat can
         // advertise it beforehand, and the pool must never put modern tools in that catalog.
         let pool_catalog = tool_catalog_cache_context
@@ -622,7 +610,7 @@ impl AsyncManagedClient {
             pool_catalog.clone()
         };
         let startup = Arc::new(ManagedClientStartup {
-            ema_auth,
+            ema_auth: ema_auth.clone(),
             originator: AuthStorageOriginator::current(),
             server_key,
             server,
@@ -723,7 +711,7 @@ impl AsyncManagedClient {
         });
         Self {
             client,
-            ema_authority,
+            ema_auth: ema_auth.and_then(Result::ok),
             is_codex_apps_mcp_server,
             cached_server_info,
             server_capabilities,
@@ -1622,9 +1610,7 @@ pub(crate) async fn make_rmcp_client(
             ))
         })??;
         return auth
-            .owner
             .connect(
-                auth.authority,
                 server_key,
                 &server,
                 runtime_context.local_http_client(),

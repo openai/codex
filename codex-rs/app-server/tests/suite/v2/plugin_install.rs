@@ -1448,20 +1448,25 @@ async fn plugin_install_skips_mcp_oauth_for_chatgpt_dual_surface_plugin() -> Res
     Ok(())
 }
 
+#[test_case(false; "plugin requirements")]
+#[test_case(true; "disabled oauth store")]
 #[tokio::test]
-async fn plugin_install_skips_mcp_oauth_disabled_by_plugin_requirements() -> Result<()> {
+async fn plugin_install_skips_mcp_oauth_discovery(storage_disabled: bool) -> Result<()> {
     let oauth_server = MockServer::start().await;
     let codex_home = TempDir::new()?;
-    std::fs::write(
-        codex_home.path().join("config.toml"),
-        "[features]\nplugins = true\n",
-    )?;
-    std::fs::write(
-        codex_home.path().join("requirements.toml"),
-        r#"[plugins."sample-plugin@debug".mcp_servers.allowed.identity]
+    let mut config = String::new();
+    if storage_disabled {
+        config.push_str("mcp_oauth_credentials_store = 'disabled'\n");
+    } else {
+        std::fs::write(
+            codex_home.path().join("requirements.toml"),
+            r#"[plugins."sample-plugin@debug".mcp_servers.allowed.identity]
 url = "https://example.com/allowed-mcp"
 "#,
-    )?;
+        )?;
+    }
+    config.push_str("[features]\nplugins = true\n");
+    std::fs::write(codex_home.path().join("config.toml"), config)?;
 
     let repo_root = TempDir::new()?;
     write_plugin_marketplace(
@@ -1493,6 +1498,20 @@ url = "https://example.com/allowed-mcp"
     let _: PluginInstallResponse =
         timeout(DEFAULT_TIMEOUT, mcp.read_response(request_id)).await??;
 
+    if storage_disabled {
+        let id = mcp
+            .send_raw_request("mcpServer/oauth/login", Some(json!({"name":"sample-mcp"})))
+            .await?;
+        let error = timeout(
+            DEFAULT_TIMEOUT,
+            mcp.read_stream_until_error_message(RequestId::Integer(id)),
+        )
+        .await??;
+        assert_eq!(
+            error.error.message,
+            "local MCP OAuth credential storage is disabled by `mcp_oauth_credentials_store`"
+        );
+    }
     assert!(
         oauth_server
             .received_requests()

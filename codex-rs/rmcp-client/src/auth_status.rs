@@ -163,6 +163,10 @@ fn auth_status_before_discovery(
         return Ok(AuthStatusCheck::Complete(McpAuthState::BearerToken));
     }
 
+    if store_mode == OAuthCredentialsStoreMode::Disabled {
+        return Ok(AuthStatusCheck::Complete(McpAuthState::Unsupported));
+    }
+
     match oauth_token_status(server_name, url, store_mode, keyring_backend_kind)? {
         StoredOAuthTokenStatus::Usable => {
             return Ok(AuthStatusCheck::Complete(McpAuthState::OAuth));
@@ -479,6 +483,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn disabled_oauth_store_reports_host_credentials_without_discovery() -> Result<()> {
+        let headers = HashMap::from([("Authorization".to_string(), "Bearer host".to_string())]);
+        for (env_var, headers, expected) in [
+            (None, None, McpAuthState::Unsupported),
+            (Some("HOST_TOKEN"), None, McpAuthState::BearerToken),
+            (None, Some(headers), McpAuthState::BearerToken),
+        ] {
+            let status = determine_streamable_http_auth_status_from_credentials(
+                "server",
+                "https://example.invalid/mcp",
+                env_var,
+                headers,
+                /*env_http_headers*/ None,
+                OAuthCredentialsStoreMode::Disabled,
+                AuthKeyringBackendKind::default(),
+            )?;
+            assert_eq!(status, Some(expected));
+        }
+        Ok(())
     }
 
     #[tokio::test]

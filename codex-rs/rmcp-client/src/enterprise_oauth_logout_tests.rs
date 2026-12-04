@@ -113,6 +113,7 @@ async fn logout_invalidates_pending_login_across_processes() -> Result<()> {
             delete_enterprise_oauth_tokens(
                 CREDENTIAL_NAME,
                 &issuer,
+                OAuthCredentialsStoreMode::Keyring,
                 AuthKeyringBackendKind::Direct,
             )
             .await?;
@@ -156,6 +157,7 @@ async fn logout_invalidates_pending_login_across_processes() -> Result<()> {
             credential_name: CREDENTIAL_NAME,
             issuer: &starting_issuer,
             client_id: "enterprise-client",
+            store_mode: OAuthCredentialsStoreMode::Keyring,
             keyring_backend_kind: AuthKeyringBackendKind::Direct,
             callback_port: None,
             callback_url: None,
@@ -170,8 +172,13 @@ async fn logout_invalidates_pending_login_across_processes() -> Result<()> {
         paused_client.entered.notified(),
     )
     .await?;
-    delete_enterprise_oauth_tokens(CREDENTIAL_NAME, &issuer, AuthKeyringBackendKind::Direct)
-        .await?;
+    delete_enterprise_oauth_tokens(
+        CREDENTIAL_NAME,
+        &issuer,
+        OAuthCredentialsStoreMode::Keyring,
+        AuthKeyringBackendKind::Direct,
+    )
+    .await?;
     paused_client.release.notify_one();
     let error = tokio::time::timeout(std::time::Duration::from_secs(5), starting)
         .await??
@@ -316,9 +323,14 @@ async fn logout_invalidates_pending_login_across_processes() -> Result<()> {
     fs::remove_file(&generation_path)?;
     fs::create_dir(&generation_path)?;
     assert!(
-        delete_enterprise_oauth_tokens(CREDENTIAL_NAME, &issuer, AuthKeyringBackendKind::Direct)
-            .await
-            .is_err()
+        delete_enterprise_oauth_tokens(
+            CREDENTIAL_NAME,
+            &issuer,
+            OAuthCredentialsStoreMode::Keyring,
+            AuthKeyringBackendKind::Direct
+        )
+        .await
+        .is_err()
     );
     assert_eq!(stored(&issuer)?, before);
     assert!(!home.join(".credentials.json").exists());

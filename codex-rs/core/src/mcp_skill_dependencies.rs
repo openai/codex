@@ -6,6 +6,7 @@ use codex_config::McpServerConfig;
 use codex_config::McpServerOAuthConfig;
 use codex_config::McpServerTransportConfig;
 use codex_config::load_global_mcp_servers;
+use codex_config::types::OAuthCredentialsStoreMode;
 use codex_login::default_client::is_first_party_originator;
 use codex_login::default_client::originator;
 use codex_protocol::protocol::AskForApproval;
@@ -154,8 +155,20 @@ async fn maybe_install_mcp_dependencies(
         return;
     }
 
+    if config.mcp_oauth_credentials_store_mode != OAuthCredentialsStoreMode::Disabled {
+        login_to_mcp_dependencies(sess, config, &added).await;
+    }
+    sess.refresh_mcp_servers_now(added.into_iter().collect(), elicitation_reviewer)
+        .await;
+}
+
+async fn login_to_mcp_dependencies(
+    sess: &Session,
+    config: &crate::config::Config,
+    added: &[(String, McpServerConfig)],
+) {
     let runtime_context = sess.current_mcp_runtime_context().await;
-    for (name, server_config) in &added {
+    for (name, server_config) in added {
         let http_client = match runtime_context.resolve_http_client(name, server_config) {
             Ok(http_client) => http_client,
             Err(err) => {
@@ -237,9 +250,6 @@ async fn maybe_install_mcp_dependencies(
             }
         }
     }
-
-    sess.refresh_mcp_servers_now(added.into_iter().collect(), elicitation_reviewer)
-        .await;
 }
 
 async fn should_install_mcp_dependencies(

@@ -1,4 +1,5 @@
 //! Account API regressions for enterprise policy, persisted authority, and login attempts.
+#![cfg(test)]
 
 use super::*;
 use std::any::Any;
@@ -165,8 +166,10 @@ client_id = "enterprise-client""#
     Ok(())
 }
 
+#[test_case(false; "login")]
+#[test_case(true; "storage_refresh")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn enterprise_login_attempt_lifecycle() -> Result<()> {
+async fn enterprise_login_attempt_lifecycle(storage_refresh: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
     const CHILD: &str = "CODEX_ENTERPRISE_ATTEMPT_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
@@ -182,7 +185,11 @@ async fn enterprise_login_attempt_lifecycle() -> Result<()> {
         let output = Command::new(std::env::current_exe()?)
             .args([
                 "--exact",
-                "suite::v2::account::enterprise_tests::enterprise_login_attempt_lifecycle",
+                if storage_refresh {
+                    "suite::v2::account::enterprise_tests::enterprise_login_attempt_lifecycle::storage_refresh"
+                } else {
+                    "suite::v2::account::enterprise_tests::enterprise_login_attempt_lifecycle::login"
+                },
                 "--nocapture",
             ])
             .env(CHILD, "1")
@@ -208,6 +215,7 @@ async fn enterprise_login_attempt_lifecycle() -> Result<()> {
 
     let keyring = TestKeyring::default();
     let account_read = Arc::clone(&keyring.account_read);
+    let mcp_entries_built = Arc::clone(&keyring.mcp_entries_built);
     keyring::set_default_credential_builder(Box::new(keyring));
     let server = MockServer::builder().start().await;
     let idp_server = MockServer::start().await;
@@ -633,6 +641,7 @@ oauth = {{ client_id = "mcp-client", client_secret = "resource-secret", token_en
     let replacement_scope =
         McpEmaAuthScope::new("enterprise-user".into(), WORKSPACE_ID_REFRESHED.into())
             .expect("replacement scope");
+    let credential_name = idp.credential_name(&replacement_scope);
     for (scope, present) in [(initial_scope, false), (replacement_scope, true)] {
         assert_eq!(
             stored_oauth_credentials(
@@ -644,6 +653,21 @@ oauth = {{ client_id = "mcp-client", client_secret = "resource-secret", token_en
             .is_some(),
             present
         );
+    }
+
+    if storage_refresh {
+        assert_enterprise_storage_refresh(
+            &client,
+            home.path(),
+            &mcp_entries_built,
+            &resource_exchanges,
+            &credential_name,
+            &issuer,
+        )
+        .await?;
+        enterprise_rpc(&client, "account/logout", json!({})).await?;
+        client.shutdown().await?;
+        return Ok(());
     }
 
     // A fresh thread uses the saved enterprise grant and renews it for MCP requests.
@@ -1478,6 +1502,67 @@ fn enterprise_callback(start: &Value, issuer: &str, callback_port: u16) -> Resul
     Ok(callback)
 }
 
+async fn assert_enterprise_storage_refresh(
+    client: &InProcessClientHandle,
+    home: &std::path::Path,
+    mcp_entries_built: &std::sync::atomic::AtomicUsize,
+    resource_exchanges: &std::sync::atomic::AtomicUsize,
+    credential_name: &str,
+    issuer: &str,
+) -> Result<()> {
+    use std::sync::atomic::Ordering;
+    let config_path = home.join("config.toml");
+    let config = std::fs::read_to_string(&config_path)?;
+    let reload = async |mode: &str| -> Result<()> {
+        std::fs::write(
+            &config_path,
+            format!("mcp_oauth_credentials_store = '{mode}'\n{config}"),
+        )?;
+        enterprise_rpc(client, "config/mcpServer/reload", json!({})).await?;
+        Ok(())
+    };
+    reload("disabled").await?;
+    let thread = enterprise_rpc(client, "thread/start", json!({})).await?;
+    let params = json!({
+        "threadId": thread["thread"]["id"], "server": "enterprise",
+        "tool": "calendar_list_events", "arguments": {"query":"hello"},
+    });
+    let call = || enterprise_rpc(client, "mcpServer/tool/call", params.clone());
+
+    // First admit the server with storage disabled, then disable it again
+    // after it has a cached resource bearer. Both transitions must recover.
+    for initial in [true, false] {
+        let entries_before = mcp_entries_built.load(Ordering::SeqCst);
+        let exchanges_before = resource_exchanges.load(Ordering::SeqCst);
+        for _ in 0..2 {
+            reload("disabled").await?;
+            assert!(call().await.is_err());
+        }
+        assert_eq!(mcp_entries_built.load(Ordering::SeqCst), entries_before);
+        assert_eq!(resource_exchanges.load(Ordering::SeqCst), exchanges_before);
+        reload("auto").await?;
+        if initial {
+            // The fixture rejects the first resource bearer once.
+            assert_eq!(call().await?["isError"], true);
+        }
+        assert_eq!(call().await?["isError"], false);
+    }
+
+    // Replacing a grant while disabled cannot give this thread a new identity.
+    reload("disabled").await?;
+    assert!(call().await.is_err());
+    let mode = OAuthCredentialsStoreMode::Keyring;
+    let backend = AuthKeyringBackendKind::Direct;
+    let grant = stored_oauth_credentials(credential_name, issuer, mode, backend)?
+        .context("preserved grant")?;
+    codex_rmcp_client::save_oauth_tokens(credential_name, &grant, mode, backend).await?;
+    let exchanges_before = resource_exchanges.load(Ordering::SeqCst);
+    reload("auto").await?;
+    assert!(call().await.is_err());
+    assert_eq!(resource_exchanges.load(Ordering::SeqCst), exchanges_before);
+    Ok(())
+}
+
 async fn enterprise_rpc(
     client: &InProcessClientHandle,
     method: &str,
@@ -1527,6 +1612,7 @@ type AccountReadGate = Arc<
 #[derive(Default)]
 struct TestKeyring {
     credentials: Mutex<HashMap<(String, String), Arc<MockCredential>>>,
+    mcp_entries_built: Arc<std::sync::atomic::AtomicUsize>,
     account_read: AccountReadGate,
 }
 
@@ -1562,6 +1648,10 @@ impl CredentialBuilderApi for TestKeyring {
         service: &str,
         user: &str,
     ) -> keyring::Result<Box<Credential>> {
+        if service == "Codex MCP Credentials" {
+            self.mcp_entries_built
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         let credential = self
             .credentials
             .lock()
@@ -1583,7 +1673,7 @@ impl CredentialBuilderApi for TestKeyring {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn enterprise_login_setup_is_cancelled_by_account_changes() -> Result<()> {
+async fn enterprise_login_setup_respects_storage_policy_and_account_changes() -> Result<()> {
     skip_if_no_network!(Ok(()));
     const CHILD: &str = "CODEX_ENTERPRISE_SETUP_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
@@ -1593,13 +1683,13 @@ async fn enterprise_login_setup_is_cancelled_by_account_changes() -> Result<()> 
         Mock::given(method("POST"))
             .and(path("/oauth/revoke"))
             .respond_with(ResponseTemplate::new(200))
-            .expect(0..=1)
+            .expect(0..=2)
             .mount(&oauth_server)
             .await;
         let output = Command::new(std::env::current_exe()?)
             .args([
                 "--exact",
-                "suite::v2::account::enterprise_tests::enterprise_login_setup_is_cancelled_by_account_changes",
+                "suite::v2::account::enterprise_tests::enterprise_login_setup_respects_storage_policy_and_account_changes",
                 "--nocapture",
             ])
             .env(CHILD, "1")
@@ -1623,10 +1713,14 @@ async fn enterprise_login_setup_is_cancelled_by_account_changes() -> Result<()> 
         return Ok(());
     }
 
-    keyring::set_default_credential_builder(Box::<TestKeyring>::default());
-    for (account_method, account_params) in [
-        ("account/logout", json!({})),
+    let keyring = TestKeyring::default();
+    let mcp_entries_built = Arc::clone(&keyring.mcp_entries_built);
+    keyring::set_default_credential_builder(Box::new(keyring));
+    for (store, account_method, account_params) in [
+        ("disabled", "account/logout", json!({})),
+        ("auto", "account/logout", json!({})),
         (
+            "auto",
             "account/login/start",
             json!({"type":"apiKey","apiKey":"replacement-api-key"}),
         ),
@@ -1678,6 +1772,7 @@ async fn enterprise_login_setup_is_cancelled_by_account_changes() -> Result<()> 
             .disable_feature(Feature::Apps)
             .with_root_config(&format!(
                 r#"cli_auth_credentials_store = "file"
+mcp_oauth_credentials_store = "{store}"
 chatgpt_base_url = "{origin}/backend-api"
 mcp_oauth_callback_port = {callback_port}
 analytics = {{ enabled = false }}"#
@@ -1752,6 +1847,38 @@ oauth = {{ client_id = "mcp-client", authorization_server_issuer = "{origin}/as"
         drop(listener);
         let thread = enterprise_rpc(&client, "thread/start", json!({})).await?;
         let thread_id = thread["thread"]["id"].as_str().context("thread ID")?;
+        if store == "disabled" {
+            let status = enterprise_rpc(
+                &client,
+                "mcpServerStatus/list",
+                json!({"threadId":thread_id,"serverName":"enterprise"}),
+            )
+            .await?;
+            assert_eq!(status["data"][0]["authStatus"], "notLoggedIn");
+            let login = enterprise_rpc(
+                &client,
+                "mcpServer/oauth/login",
+                json!({"name":"enterprise","threadId":thread_id}),
+            )
+            .await;
+            assert_eq!(
+                login.unwrap_err().to_string(),
+                "mcpServer/oauth/login: local MCP OAuth credential storage is disabled by `mcp_oauth_credentials_store`"
+            );
+            enterprise_rpc(&client, account_method, account_params).await?;
+            client.shutdown().await?;
+            assert!(!home.path().join("auth.json").exists());
+            assert_eq!(
+                mcp_entries_built.load(std::sync::atomic::Ordering::SeqCst),
+                0
+            );
+            assert!(
+                !std::env::current_dir()?
+                    .join("mcp-oauth-locks")
+                    .try_exists()?
+            );
+            continue;
+        }
         let (setup_result, account_result) = tokio::join!(
             enterprise_rpc(
                 &client,

@@ -4,6 +4,7 @@
 
 use crate::McpServerKey;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -22,6 +23,7 @@ use codex_login::AuthManager;
 use codex_login::CodexAuth;
 use codex_rmcp_client::EmaAuthFailure;
 use codex_rmcp_client::EmaAuthenticatedHttpClient;
+use codex_rmcp_client::EmaCredentialSnapshot;
 use codex_rmcp_client::EmaErrorDetail;
 use codex_rmcp_client::EmaRequestAuthority;
 use codex_rmcp_client::McpOAuthRefreshMode;
@@ -47,6 +49,10 @@ pub(crate) type EmaAuthContext = Result<Arc<EmaAuth>, StartupOutcomeError>;
 pub(crate) struct EmaConnectionAuth {
     pub(crate) owner: Arc<EmaAuth>,
     pub(crate) authority: EmaRequestAuthority,
+    pub(crate) store_mode: OAuthCredentialsStoreMode,
+    // Keep the original credential generation across storage policy changes.
+    // A resumed connection must not adopt a replacement login.
+    local_grant: Arc<OnceLock<Arc<EmaCredentialSnapshot>>>,
 }
 
 pub fn ema_auth_scope(auth: Option<&CodexAuth>) -> Option<McpEmaAuthScope> {
@@ -143,10 +149,67 @@ impl EmaAuth {
         self.authority.check()?;
         Ok(())
     }
+}
+
+impl EmaConnectionAuth {
+    pub(crate) fn new(owner: Arc<EmaAuth>, store_mode: OAuthCredentialsStoreMode) -> Self {
+        Self {
+            authority: owner.authority.child(),
+            owner,
+            store_mode,
+            local_grant: Arc::default(),
+        }
+    }
+
+    pub(crate) fn for_storage_change(
+        &self,
+        store_mode: OAuthCredentialsStoreMode,
+        ready: bool,
+    ) -> Option<Self> {
+        let was_disabled = self.store_mode == OAuthCredentialsStoreMode::Disabled;
+        let now_disabled = store_mode == OAuthCredentialsStoreMode::Disabled;
+        // A ready connection that authenticated without the keyring stays
+        // pinned to the account, including when local storage is enabled.
+        let using_account = ready && (was_disabled || self.local_grant.get().is_none());
+        if was_disabled == now_disabled || using_account {
+            return None;
+        }
+        Some(Self {
+            authority: self.owner.authority.child(),
+            store_mode,
+            ..self.clone()
+        })
+    }
+
+    pub(crate) async fn local_credentials(
+        &self,
+        idp: &McpServerIdpOAuthConfig,
+    ) -> Result<Option<StoredOAuthCredentialSnapshot>> {
+        self.authority.check_new_request()?;
+        stored_ema_credentials(
+            idp,
+            &self.owner.scope,
+            self.store_mode,
+            self.owner.config.auth_keyring_backend_kind,
+        )
+        .await
+    }
+
+    pub(crate) async fn pin_local_grant(
+        &self,
+        snapshot: StoredOAuthCredentialSnapshot,
+    ) -> Result<Arc<EmaCredentialSnapshot>> {
+        self.authority.check_new_request()?;
+        if let Some(grant) = self.local_grant.get() {
+            return Ok(Arc::clone(grant));
+        }
+        let grant = snapshot.pin_ema_credentials().await?;
+        self.authority.check_new_request()?;
+        Ok(Arc::clone(self.local_grant.get_or_init(|| Arc::new(grant))))
+    }
 
     pub(crate) async fn connect(
-        self: &Arc<Self>,
-        authority: EmaRequestAuthority,
+        &self,
         server_key: &McpServerKey,
         server: &EffectiveMcpServer,
         http_client: Arc<dyn HttpClient>,
@@ -157,12 +220,16 @@ impl EmaAuth {
         config
             .validate_ema_auth_transport()
             .map_err(anyhow::Error::msg)?;
-        if !self.config.xaa_enabled
+        if !self.owner.config.xaa_enabled
             || !self
+                .owner
                 .config
                 .mcp_server_catalog
                 .server(server_key)
-                .is_some_and(|server| matches!(server.source(), McpServerSource::Config))
+                .is_some_and(|server| {
+                    matches!(server.source(), McpServerSource::Config)
+                        && server.config().ema_registration() == config.ema_registration()
+                })
         {
             bail!("enterprise MCP requires an enabled, directly configured server");
         }
@@ -172,18 +239,17 @@ impl EmaAuth {
             .clone();
         let exchange_client: Arc<dyn HttpClient> = Arc::new(EnterpriseExchangeHttpClient {
             inner: Arc::clone(&http_client),
-            authority: authority.clone(),
-            cancellation: self.config.mcp_ema_cancellation.token(),
+            authority: self.authority.clone(),
+            cancellation: self.owner.config.mcp_ema_cancellation.token(),
         });
         let url = registration.server_url().to_owned();
-        let mut source =
-            EnterpriseTokenSource::new(registration, Arc::clone(self), exchange_client).await?;
-        let token = source.initial_access_token().await?;
+        let mut source = EnterpriseTokenSource::new(registration, self, exchange_client).await?;
+        let token = source.initial_access_token(self).await?;
         let http_client = Arc::new(EmaAuthenticatedHttpClient::new(
             http_client,
             source,
             token,
-            authority,
+            self.authority.clone(),
         ));
         RmcpClient::new_streamable_http_client_with_protocol_mode_and_redirect_mode(
             server_key.name(),
@@ -192,8 +258,8 @@ impl EmaAuth {
             /*http_headers*/ None,
             /*env_http_headers*/ None,
             /*oauth_config*/ None,
-            OAuthCredentialsStoreMode::Keyring,
-            self.config.auth_keyring_backend_kind,
+            self.store_mode,
+            self.owner.config.auth_keyring_backend_kind,
             http_client,
             /*auth_provider*/ None,
             protocol_mode,
@@ -208,8 +274,12 @@ impl EmaAuth {
 pub(crate) async fn stored_ema_credentials(
     idp: &McpServerIdpOAuthConfig,
     scope: &McpEmaAuthScope,
+    store_mode: OAuthCredentialsStoreMode,
     keyring_backend: AuthKeyringBackendKind,
 ) -> Result<Option<StoredOAuthCredentialSnapshot>> {
+    if store_mode == OAuthCredentialsStoreMode::Disabled {
+        return Ok(None);
+    }
     let name = idp.credential_name(scope);
     let idp = idp.clone();
     let originator = codex_otel::auth_storage::AuthStorageOriginator::current();

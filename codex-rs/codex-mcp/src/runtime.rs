@@ -521,6 +521,12 @@ impl McpRuntime {
             .catalog_publication
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.ema_auth.get().is_some() {
+            self.current
+                .load()
+                .connections
+                .revoke_retired_ema(&connections);
+        }
         self.current.store(Arc::new(PublishedMcpRuntime {
             connections,
             config: Some(config),

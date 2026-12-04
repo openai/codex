@@ -13,6 +13,7 @@ use codex_config::types::McpServerAuth;
 use codex_config::types::McpServerConfig;
 use codex_config::types::McpServerOAuthConfig;
 use codex_config::types::McpServerTransportConfig;
+use codex_config::types::OAuthCredentialsStoreMode;
 use codex_core::McpManager;
 use codex_core::config::Config;
 use codex_core::config::ConfigBuilder;
@@ -383,13 +384,19 @@ async fn run_add(config: &Config, add_args: AddArgs) -> Result<()> {
     let http_client: Arc<dyn HttpClient> = Arc::new(
         RouteAwareHttpClient::new(config.http_client_factory()).with_tls_backend_fallback(),
     );
-    let login_support = oauth_login_support(
-        &transport,
-        Arc::clone(&http_client),
-        OAuthDiscoveryTimeout::LOCAL,
-        StreamableHttpRedirectMode::Legacy,
-    )
-    .await;
+    let local_login_enabled =
+        config.mcp_oauth_credentials_store_mode != OAuthCredentialsStoreMode::Disabled;
+    let login_support = if local_login_enabled || oauth_client_id.is_some() {
+        oauth_login_support(
+            &transport,
+            Arc::clone(&http_client),
+            OAuthDiscoveryTimeout::LOCAL,
+            StreamableHttpRedirectMode::Legacy,
+        )
+        .await
+    } else {
+        McpOAuthLoginSupport::Unsupported
+    };
     // A stable callback requires confirmed issuer support. Discovery failures
     // and servers without support both retain the callback-ID mix-up defense.
     let callback_mode = match &login_support {
@@ -455,6 +462,9 @@ async fn run_add(config: &Config, add_args: AddArgs) -> Result<()> {
     println!("Added global MCP server '{name}'.");
     if let Some(callback_url) = &callback_url {
         println!("OAuth callback URL: {callback_url}");
+    }
+    if !local_login_enabled {
+        return Ok(());
     }
     match login_support {
         McpOAuthLoginSupport::Supported(oauth_config) => {
@@ -529,6 +539,7 @@ async fn load_mcp_manager(config: &Config) -> Result<McpManager> {
 }
 
 async fn run_login(config: &Config, login_args: LoginArgs) -> Result<()> {
+    codex_rmcp_client::ensure_oauth_storage_enabled(config.mcp_oauth_credentials_store_mode)?;
     let mcp_manager = load_mcp_manager(config).await?;
     let mcp_servers = mcp_manager.configured_servers(config).await;
 
@@ -623,6 +634,13 @@ async fn run_logout(config: &Config, logout_args: LogoutArgs) -> Result<()> {
         .get(&name)
         .ok_or_else(|| anyhow!("No MCP server named '{name}' found in configuration."))?;
 
+    if config.mcp_oauth_credentials_store_mode == OAuthCredentialsStoreMode::Disabled {
+        println!(
+            "Skipped deleting OAuth credentials for '{name}' because local MCP OAuth storage is disabled."
+        );
+        return Ok(());
+    }
+
     if matches!(server.auth, McpServerAuth::EmaAuth) {
         let auth_manager =
             AuthManager::shared_from_config(config, /*enable_codex_api_key_env*/ true).await?;
@@ -640,6 +658,7 @@ async fn run_logout(config: &Config, logout_args: LogoutArgs) -> Result<()> {
         match delete_enterprise_oauth_tokens(
             &credential_name,
             &idp.issuer,
+            config.mcp_oauth_credentials_store_mode,
             config.auth_keyring_backend_kind(),
         )
         .await

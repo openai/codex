@@ -6,6 +6,7 @@ use super::*;
 use anyhow::Context;
 use codex_config::McpEmaRegistration;
 use codex_config::types::AuthKeyringBackendKind;
+use codex_config::types::OAuthCredentialsStoreMode;
 use codex_mcp::ema_auth_scope;
 use codex_rmcp_client::EmaErrorDetail;
 use codex_rmcp_client::EnterpriseOAuthLoginRequest;
@@ -147,6 +148,7 @@ impl EnterpriseLoginState {
         let auth = self.auth_manager.auth_cached();
         let servers = codex_mcp::effective_mcp_servers(&config, auth.as_ref());
         config.xaa_enabled
+            && config.mcp_oauth_credentials_store_mode != OAuthCredentialsStoreMode::Disabled
             && config.auth_keyring_backend_kind == keyring_backend
             && servers.get(&target.server_key).is_some_and(|server| {
                 server.config().enabled

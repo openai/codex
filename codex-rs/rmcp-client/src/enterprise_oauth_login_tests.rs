@@ -72,6 +72,7 @@ async fn login(
         credential_name: CREDENTIAL_NAME,
         issuer,
         client_id: "enterprise-client",
+        store_mode: OAuthCredentialsStoreMode::Keyring,
         keyring_backend_kind: AuthKeyringBackendKind::Direct,
         callback_port: None,
         callback_url,
@@ -540,6 +541,7 @@ async fn enterprise_public_api_storage_and_privacy() -> Result<()> {
                 delete_enterprise_oauth_tokens(
                     &lease_tokens.server_name,
                     &issuer,
+                    OAuthCredentialsStoreMode::Keyring,
                     AuthKeyringBackendKind::Direct,
                 ),
             )
@@ -552,6 +554,7 @@ async fn enterprise_public_api_storage_and_privacy() -> Result<()> {
             delete_enterprise_oauth_tokens(
                 CREDENTIAL_NAME,
                 &issuer,
+                OAuthCredentialsStoreMode::Keyring,
                 AuthKeyringBackendKind::Direct
             )
             .await?
@@ -617,10 +620,14 @@ async fn enterprise_public_api_storage_and_privacy() -> Result<()> {
         .commit_if(|| async { Some(()) })
         .await
         .unwrap_err();
-    let delete_error =
-        delete_enterprise_oauth_tokens(CREDENTIAL_NAME, &issuer, AuthKeyringBackendKind::Direct)
-            .await
-            .unwrap_err();
+    let delete_error = delete_enterprise_oauth_tokens(
+        CREDENTIAL_NAME,
+        &issuer,
+        OAuthCredentialsStoreMode::Keyring,
+        AuthKeyringBackendKind::Direct,
+    )
+    .await
+    .unwrap_err();
     let save_error = save_error.context(EmaErrorDetail::new(
         "enterprise sign-in credential commit failed",
     ));
@@ -640,10 +647,14 @@ async fn enterprise_public_api_storage_and_privacy() -> Result<()> {
     let locks = home.join("mcp-oauth-locks");
     std::fs::rename(&locks, home.join("held-locks"))?;
     std::fs::write(&locks, b"not a directory")?;
-    let lock_error =
-        delete_enterprise_oauth_tokens(CREDENTIAL_NAME, &issuer, AuthKeyringBackendKind::Direct)
-            .await
-            .unwrap_err();
+    let lock_error = delete_enterprise_oauth_tokens(
+        CREDENTIAL_NAME,
+        &issuer,
+        OAuthCredentialsStoreMode::Keyring,
+        AuthKeyringBackendKind::Direct,
+    )
+    .await
+    .unwrap_err();
     assert!(!format!("{lock_error} {lock_error:?} {lock_error:#}").contains(SECRET));
     assert!(!logs_contain(SECRET));
     Ok(())

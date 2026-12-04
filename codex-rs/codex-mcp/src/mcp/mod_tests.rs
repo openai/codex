@@ -103,7 +103,7 @@ async fn ema_auth_statuses_do_not_wait_for_account_refresh() -> anyhow::Result<(
         Duration::from_secs(5),
         compute_auth_statuses(
             servers.iter(),
-            OAuthCredentialsStoreMode::File,
+            OAuthCredentialsStoreMode::Disabled,
             AuthKeyringBackendKind::default(),
             Some(&auth),
             Some(&manager),

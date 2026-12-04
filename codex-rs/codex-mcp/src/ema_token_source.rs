@@ -30,11 +30,11 @@ use url::Url;
 use crate::ema_account::account_configuration_issue;
 use crate::ema_account::account_grant_is_usable;
 use crate::ema_auth::EmaAuth;
-use crate::ema_auth::stored_ema_credentials;
+use crate::ema_auth::EmaConnectionAuth;
 
 enum CredentialSource {
     Account { client_id: String },
-    Keyring(Box<EmaCredentialSnapshot>),
+    Keyring(Arc<EmaCredentialSnapshot>),
 }
 
 enum IdpLease {
@@ -58,9 +58,10 @@ pub(crate) struct EnterpriseTokenSource {
 impl EnterpriseTokenSource {
     pub(crate) async fn new(
         registration: McpEmaRegistration,
-        auth: Arc<EmaAuth>,
+        connection: &EmaConnectionAuth,
         http_client: Arc<dyn HttpClient>,
     ) -> Result<Self> {
+        let auth = Arc::clone(&connection.owner);
         auth.check_account().await?;
         let account = auth
             .manager
@@ -82,19 +83,16 @@ impl EnterpriseTokenSource {
         let credentials = match client_id {
             Some(client_id) => CredentialSource::Account { client_id },
             None => {
-                let snapshot = stored_ema_credentials(
-                    registration.idp(),
-                    &auth.scope,
-                    auth.config.auth_keyring_backend_kind,
-                )
-                .await?
-                .ok_or_else(|| {
-                    anyhow::Error::new(EmaAuthFailure::ReauthenticationRequired).context(
-                        account_configuration_issue(&auth.account, registration.idp())
-                            .unwrap_or("Complete enterprise sign-in to use this MCP server"),
-                    )
-                })?;
-                CredentialSource::Keyring(Box::new(snapshot.pin_ema_credentials().await?))
+                let snapshot = connection
+                    .local_credentials(registration.idp())
+                    .await?
+                    .ok_or_else(|| {
+                        anyhow::Error::new(EmaAuthFailure::ReauthenticationRequired).context(
+                            account_configuration_issue(&auth.account, registration.idp())
+                                .unwrap_or("Complete enterprise sign-in to use this MCP server"),
+                        )
+                    })?;
+                CredentialSource::Keyring(connection.pin_local_grant(snapshot).await?)
             }
         };
         Ok(Self {
@@ -106,7 +104,10 @@ impl EnterpriseTokenSource {
         })
     }
 
-    pub(crate) async fn initial_access_token(&mut self) -> Result<EmaAccessToken> {
+    pub(crate) async fn initial_access_token(
+        &mut self,
+        connection: &EmaConnectionAuth,
+    ) -> Result<EmaAccessToken> {
         let error = match self.access_token().await {
             Ok(token) => return Ok(token),
             Err(error) => error,
@@ -131,16 +132,12 @@ impl EnterpriseTokenSource {
                 .requires_sign_in(&self.registration, lease.tokens());
             drop(lease);
             if rejected
-                && let Ok(Some(snapshot)) = stored_ema_credentials(
-                    self.registration.idp(),
-                    &self.auth.scope,
-                    self.auth.config.auth_keyring_backend_kind,
-                )
-                .await
+                && let Ok(Some(snapshot)) =
+                    connection.local_credentials(self.registration.idp()).await
             {
                 self.auth.check_account().await?;
                 self.credentials =
-                    CredentialSource::Keyring(Box::new(snapshot.pin_ema_credentials().await?));
+                    CredentialSource::Keyring(connection.pin_local_grant(snapshot).await?);
                 return self.access_token().await;
             }
         }

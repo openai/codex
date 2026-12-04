@@ -93,6 +93,25 @@ Expects the binary containing `codex-core` to simulate the virtual
 `apply_patch` CLI when `arg1` is `--codex-run-as-apply-patch`. See the
 `codex-arg0` crate for details.
 
+## Local MCP OAuth credentials
+
+When the host supplies authentication for MCP servers, set the following
+top-level option in `config.toml`.
+
+```toml
+mcp_oauth_credentials_store = "disabled"
+```
+
+This skips local MCP OAuth credential lookup on connection and reconnection.
+Codex uses the headers or bearer token supplied for the server. Explicit local
+OAuth login and token saves return a storage-disabled error. Deleting a token
+skips the local stores, preserving existing credentials. Skill dependency
+installation skips the automatic login step. The default policy is `"auto"`.
+
+Enterprise MCP servers can use the signed-in account's grant with `"disabled"`.
+Codex skips the fallback to a saved enterprise grant and preserves that grant
+on logout.
+
 ## Runtime authentication (experimental)
 
 Runtime authentication is off by default. To enable it in `config.toml`:

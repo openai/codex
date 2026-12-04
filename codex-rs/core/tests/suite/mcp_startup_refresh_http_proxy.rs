@@ -11,6 +11,7 @@ use codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID;
 use codex_config::McpServerConfig;
 use codex_config::McpServerOAuthConfig;
 use codex_config::McpServerTransportConfig;
+use codex_config::types::OAuthCredentialsStoreMode;
 use codex_exec_server::CreateDirectoryOptions;
 use codex_features::Feature;
 use codex_protocol::config_types::WindowsSandboxLevel;
@@ -202,6 +203,22 @@ async fn local_mcp_startup_and_refresh_use_configured_http_client() -> Result<()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn skill_mcp_dependency_oauth_uses_configured_http_client() -> Result<()> {
+    check_skill_dependency_install(SKILL_TEST_NAME, OAuthCredentialsStoreMode::File).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disabled_oauth_store_installs_skill_mcp_dependency_without_login() -> Result<()> {
+    check_skill_dependency_install(
+        "suite::mcp_startup_refresh_http_proxy::disabled_oauth_store_installs_skill_mcp_dependency_without_login",
+        OAuthCredentialsStoreMode::Disabled,
+    )
+    .await
+}
+
+async fn check_skill_dependency_install(
+    test_name: &str,
+    store_mode: OAuthCredentialsStoreMode,
+) -> Result<()> {
     skip_if_target_windows!(Ok(()), "requires native cross-OS skill paths");
     skip_if_no_network!(Ok(()));
 
@@ -246,7 +263,7 @@ async fn skill_mcp_dependency_oauth_uses_configured_http_client() -> Result<()> 
         drop(skill_callback_listener);
 
         let mut command = Command::new(std::env::current_exe()?);
-        command.arg("--exact").arg(SKILL_TEST_NAME);
+        command.arg("--exact").arg(test_name);
         for &key in codex_network_proxy::PROXY_ENV_KEYS {
             command.env_remove(key);
         }
@@ -269,10 +286,22 @@ async fn skill_mcp_dependency_oauth_uses_configured_http_client() -> Result<()> 
             .expect("mock proxy should record MCP OAuth requests");
         assert!(
             output.status.success(),
-            "subprocess test `{SKILL_TEST_NAME}` failed\nstdout:\n{}\nstderr:\n{}\nproxy requests:\n{requests:#?}",
+            "subprocess test `{test_name}` failed\nstdout:\n{}\nstderr:\n{}\nproxy requests:\n{requests:#?}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr),
         );
+        if store_mode == OAuthCredentialsStoreMode::Disabled {
+            assert!(
+                requests.iter().all(|request| !matches!(
+                    request.url.path(),
+                    "/oauth-resource"
+                        | "/.well-known/oauth-authorization-server"
+                        | "/oauth/register"
+                )),
+                "unexpected OAuth during installation: {requests:#?}"
+            );
+            return Ok(());
+        }
         let registration_request = requests
             .iter()
             .find(|request| {
@@ -308,6 +337,7 @@ async fn skill_mcp_dependency_oauth_uses_configured_http_client() -> Result<()> 
                 .features
                 .enable(Feature::SkillMcpDependencyInstall)
                 .expect("test config should allow skill MCP dependency installation");
+            config.mcp_oauth_credentials_store_mode = store_mode;
             config.mcp_oauth_callback_port = Some(global_callback_port);
             if cfg!(target_os = "linux") {
                 config

@@ -319,6 +319,7 @@ async fn compute_auth_status(
             match crate::ema_auth::stored_ema_credentials(
                 registration.idp(),
                 &scope,
+                store_mode,
                 keyring_backend_kind,
             )
             .await?

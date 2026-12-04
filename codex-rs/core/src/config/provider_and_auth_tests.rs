@@ -658,6 +658,23 @@ fn local_dev_builds_force_file_mcp_oauth_store_modes() {
 }
 
 #[tokio::test]
+async fn config_honors_disabled_mcp_oauth_storage() -> anyhow::Result<()> {
+    let codex_home = TempDir::new()?;
+    let cfg = toml::from_str(r#"mcp_oauth_credentials_store = "disabled""#)?;
+    let config = load_base_config(codex_home.abs(), cfg).await?;
+
+    assert_eq!(
+        config.mcp_oauth_credentials_store_mode,
+        OAuthCredentialsStoreMode::Disabled,
+    );
+    assert_eq!(
+        resolve_mcp_oauth_credentials_store_mode(OAuthCredentialsStoreMode::Disabled, "0.0.0"),
+        OAuthCredentialsStoreMode::Disabled,
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn config_honors_explicit_file_oauth_store_mode() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
     let cfg = ConfigToml {

@@ -1,11 +1,11 @@
 //! Maps MCP storage policy, pinned stores, and typed failures to credential-free metric dimensions.
 
+use super::EnabledStoreMode;
 use super::OAuthKeyringLoadError;
 use super::OAuthStoreLockFailure;
 use super::ResolvedOAuthCredentialStore;
 use super::resolved_store::Backend;
 use codex_config::types::AuthKeyringBackendKind;
-use codex_config::types::OAuthCredentialsStoreMode;
 use codex_otel::auth_storage::AuthStorageOriginator;
 use codex_otel::auth_storage::CredentialKind;
 use codex_otel::auth_storage::Operation;
@@ -61,7 +61,7 @@ pub(super) fn store(store: ResolvedOAuthCredentialStore) -> Store {
 }
 
 pub(super) fn policy(
-    mode: OAuthCredentialsStoreMode,
+    mode: EnabledStoreMode,
     kind: AuthKeyringBackendKind,
     operation: Operation,
 ) -> StorageTelemetry {
@@ -88,10 +88,10 @@ pub(super) fn resolved(
     .with_phase(StoragePhase::Pinned)
 }
 
-fn store_mode(mode: OAuthCredentialsStoreMode) -> StoreMode {
+fn store_mode(mode: EnabledStoreMode) -> StoreMode {
     match mode {
-        OAuthCredentialsStoreMode::File => StoreMode::File,
-        OAuthCredentialsStoreMode::Auto => StoreMode::Auto,
-        OAuthCredentialsStoreMode::Keyring => StoreMode::Keyring,
+        EnabledStoreMode::File => StoreMode::File,
+        EnabledStoreMode::Auto => StoreMode::Auto,
+        EnabledStoreMode::Keyring => StoreMode::Keyring,
     }
 }

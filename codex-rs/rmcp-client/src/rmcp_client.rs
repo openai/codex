@@ -1676,7 +1676,8 @@ impl RmcpClient {
                         auth_provider.clone()
                     };
 
-                let resolved_oauth_tokens = if bearer_token.is_none()
+                let resolved_oauth_tokens = if *store_mode != OAuthCredentialsStoreMode::Disabled
+                    && bearer_token.is_none()
                     && auth_provider.is_none()
                     && !default_headers.contains_key(AUTHORIZATION)
                 {

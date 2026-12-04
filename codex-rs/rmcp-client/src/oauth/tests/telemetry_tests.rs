@@ -213,8 +213,8 @@ fn cleanup_failure_retains_policy_and_remains_best_effort() -> Result<()> {
     let mut expected = Vec::new();
     AuthStorageOriginator::from_client_name("codex_vscode").sync_scope(|| -> Result<()> {
         for (mode, mode_tag) in [
-            (OAuthCredentialsStoreMode::Auto, "auto"),
-            (OAuthCredentialsStoreMode::Keyring, "keyring"),
+            (EnabledStoreMode::Auto, "auto"),
+            (EnabledStoreMode::Keyring, "keyring"),
         ] {
             let store = MockKeyringStore::default();
             save_oauth_tokens_with_keyring_and_cleanup_file(
@@ -272,7 +272,7 @@ fn lock_errors_retain_typed_categories_through_wrappers() -> Result<()> {
                 };
                 let result: Result<Option<()>> = Err(error);
                 let mut observation = telemetry::policy(
-                    OAuthCredentialsStoreMode::Auto,
+                    EnabledStoreMode::Auto,
                     AuthKeyringBackendKind::Secrets,
                     Operation::Load,
                 );

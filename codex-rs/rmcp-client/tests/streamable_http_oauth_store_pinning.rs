@@ -5,8 +5,10 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+use anyhow::Context;
 use codex_config::types::AuthKeyringBackendKind;
 use codex_config::types::OAuthCredentialsStoreMode;
 use codex_exec_server::Environment;
@@ -18,10 +20,13 @@ use codex_exec_server::HttpRequestResponse;
 use codex_exec_server::HttpResponseBodyStream;
 use codex_rmcp_client::McpProtocolMode;
 use codex_rmcp_client::RmcpClient;
+use codex_rmcp_client::StoredOAuthCredentialSnapshot;
 use codex_rmcp_client::StoredOAuthTokens;
 use codex_rmcp_client::StreamableHttpBearerToken;
 use codex_rmcp_client::StreamableHttpRedirectMode;
 use codex_rmcp_client::WrappedOAuthTokenResponse;
+use codex_rmcp_client::delete_enterprise_oauth_tokens;
+use codex_rmcp_client::delete_oauth_tokens;
 use codex_rmcp_client::save_oauth_tokens;
 use codex_rmcp_client::stored_oauth_credential_snapshot;
 use futures::future::BoxFuture;
@@ -112,6 +117,7 @@ impl HttpClient for RecordingHttpClient {
 struct TestKeyringState {
     secret: Mutex<Option<Vec<u8>>>,
     fail_reads: AtomicBool,
+    entries_built: AtomicUsize,
 }
 
 #[derive(Clone, Debug)]
@@ -172,6 +178,7 @@ impl CredentialBuilderApi for TestCredentialBuilder {
         _service: &str,
         _user: &str,
     ) -> keyring::Result<Box<Credential>> {
+        self.state.entries_built.fetch_add(1, Ordering::SeqCst);
         Ok(Box::new(TestCredential {
             state: Arc::clone(&self.state),
         }))
@@ -358,6 +365,116 @@ async fn auto_store_remains_pinned_across_session_recovery_child() -> anyhow::Re
             .all(|token| token != &format!("Bearer {FILE_ACCESS_TOKEN}")),
         "stale File token must never be sent during recovery: {bearer_tokens:?}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn disabled_oauth_store_bypasses_local_credentials() -> anyhow::Result<()> {
+    const CHILD: &str = "MCP_TEST_DISABLED_STORE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let home = TempDir::new()?;
+        let status = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "disabled_oauth_store_bypasses_local_credentials",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("CODEX_HOME", home.path())
+            .status()
+            .await?;
+        assert!(
+            status.success(),
+            "disabled OAuth store child failed: {status}"
+        );
+        assert!(home.path().join(".credentials.json").is_file());
+        return Ok(());
+    }
+
+    let state = Arc::new(TestKeyringState::default());
+    keyring::set_default_credential_builder(Box::new(TestCredentialBuilder {
+        state: Arc::clone(&state),
+    }));
+    let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").context("isolated home")?);
+    let url = "https://example.invalid/mcp";
+    let backend = AuthKeyringBackendKind::Direct;
+
+    assert_disabled_operations(url, /*previous*/ None).await?;
+    assert_eq!(std::fs::read_dir(&home)?.count(), 0);
+    assert_eq!(state.entries_built.load(Ordering::SeqCst), 0);
+
+    let mut snapshots = Vec::new();
+    for (mode, token) in [
+        (OAuthCredentialsStoreMode::Keyring, KEYRING_ACCESS_TOKEN),
+        (OAuthCredentialsStoreMode::File, FILE_ACCESS_TOKEN),
+    ] {
+        let tokens = stored_tokens(url, token);
+        save_oauth_tokens(SERVER_NAME, &tokens, mode, backend).await?;
+        let snapshot = stored_oauth_credential_snapshot(SERVER_NAME, url, mode, backend)?
+            .context("expected the seeded credential")?;
+        assert_eq!(snapshot.credentials(), &tokens);
+        snapshots.push((mode, snapshot));
+    }
+    let locks = home.join("mcp-oauth-locks");
+    std::fs::remove_dir_all(&locks)?;
+    let calls_after_seed = state.entries_built.load(Ordering::SeqCst);
+    for (_, snapshot) in &snapshots {
+        assert_disabled_operations(url, Some(snapshot)).await?;
+    }
+    assert_eq!(state.entries_built.load(Ordering::SeqCst), calls_after_seed);
+    assert!(!locks.try_exists()?);
+    for (mode, snapshot) in snapshots {
+        assert_eq!(
+            stored_oauth_credential_snapshot(SERVER_NAME, url, mode, backend)?,
+            Some(snapshot),
+        );
+    }
+    Ok(())
+}
+
+async fn assert_disabled_operations(
+    url: &str,
+    previous: Option<&StoredOAuthCredentialSnapshot>,
+) -> anyhow::Result<()> {
+    let mode = OAuthCredentialsStoreMode::Disabled;
+    for backend in [
+        AuthKeyringBackendKind::Direct,
+        AuthKeyringBackendKind::Secrets,
+    ] {
+        assert_eq!(
+            stored_oauth_credential_snapshot(SERVER_NAME, url, mode, backend)?,
+            None,
+        );
+        assert_eq!(
+            StoredOAuthCredentialSnapshot::for_runtime_refresh(
+                previous,
+                SERVER_NAME,
+                url,
+                mode,
+                backend,
+            )?,
+            None,
+        );
+        if let Some(snapshot) = previous {
+            assert_eq!(snapshot.reload(SERVER_NAME, url, mode, backend)?, None);
+        }
+        assert!(!delete_oauth_tokens(SERVER_NAME, url, mode, backend).await?);
+        assert!(!delete_enterprise_oauth_tokens(SERVER_NAME, url, mode, backend).await?);
+        let result = save_oauth_tokens(
+            SERVER_NAME,
+            &stored_tokens(url, "replacement"),
+            mode,
+            backend,
+        )
+        .await;
+        assert_eq!(
+            result.map_err(|error| error.to_string()),
+            Err(
+                "local MCP OAuth credential storage is disabled by `mcp_oauth_credentials_store`"
+                    .to_string()
+            ),
+        );
+    }
     Ok(())
 }
 

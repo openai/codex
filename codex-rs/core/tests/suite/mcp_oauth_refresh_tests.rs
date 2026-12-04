@@ -10,6 +10,7 @@ use codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID;
 use codex_config::McpServerConfig;
 use codex_config::types::AuthKeyringBackendKind;
 use codex_config::types::OAuthCredentialsStoreMode;
+use codex_core::ConfigRefreshOutcome;
 use codex_features::Feature;
 use codex_protocol::items::McpToolCallStatus;
 use codex_protocol::items::TurnItem;
@@ -363,5 +364,114 @@ async fn oauth_mode_refresh_replaces_the_live_connection(
     }
 
     fixture.codex.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disabled_oauth_store_uses_host_headers_on_connect_and_reconnect() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    // The credential store resolves CODEX_HOME from the process, independently of the fixture.
+    const CHILD: &str = "CODEX_TEST_DISABLED_MCP_OAUTH_STORE";
+    if std::env::var_os(CHILD).is_none() {
+        let home = tempfile::tempdir()?;
+        let status = tokio::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "suite::rmcp_client::oauth_refresh_tests::disabled_oauth_store_uses_host_headers_on_connect_and_reconnect",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("CODEX_HOME", home.path())
+            .status()
+            .await?;
+        assert!(
+            status.success(),
+            "disabled OAuth store child failed: {status}"
+        );
+        assert!(home.path().join(".credentials.json").is_file());
+        return Ok(());
+    }
+
+    let responses_server = responses::start_mock_server().await;
+    let mcp_server = responses::start_mock_server().await;
+    let http_server = AppsTestServer::mount(&mcp_server).await?;
+    let server_url = format!("{}/api/codex/ps/mcp", http_server.chatgpt_base_url);
+    let server_name = "host_authenticated";
+    // A standard Authorization header already bypasses the stored-token lookup.
+    let server_with_header = |value: &str| -> serde_json::Result<McpServerConfig> {
+        serde_json::from_value(json!({
+            "url": server_url,
+            "environment_id": DEFAULT_MCP_SERVER_ENVIRONMENT_ID,
+            "http_headers": { "X-Test-Host-Auth": value },
+        }))
+    };
+    let initial = server_with_header("initial")?;
+    let refreshed = server_with_header("refreshed")?;
+    let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+    assert!(!home.join(".credentials.json").try_exists()?);
+    let locks = home.join("mcp-oauth-locks");
+    assert!(!locks.try_exists()?);
+    let credential_name = initial.oauth_credential_name(server_name);
+    assert_eq!(
+        credential_name,
+        refreshed.oauth_credential_name(server_name)
+    );
+    write_fallback_oauth_tokens(
+        credential_name.as_ref(),
+        &server_url,
+        "test-client-id",
+        "shared-access-token",
+        "shared-refresh-token",
+        OAuthCredentialExpiry::Valid,
+    )
+    .await?;
+    // Remove locks created by the seed write so even a subsequent lookup miss is observable.
+    std::fs::remove_dir_all(&locks)?;
+
+    let fixture = test_codex()
+        .with_config(move |config| {
+            config.mcp_oauth_credentials_store_mode = OAuthCredentialsStoreMode::Disabled;
+            config
+                .mcp_servers
+                .set([(server_name.to_string(), initial)].into())
+                .expect("test config should allow the MCP server");
+        })
+        .build_with_remote_and_local_env(&responses_server)
+        .await?;
+    wait_for_mcp_server(&fixture.codex, server_name).await?;
+
+    let current = fixture.codex.config().await;
+    let mut config = fixture.config.clone();
+    config
+        .mcp_servers
+        .set([(server_name.to_string(), refreshed)].into())?;
+    assert_eq!(
+        fixture.codex.refresh_mcp_config(current, config).await,
+        ConfigRefreshOutcome::Published
+    );
+    fixture
+        .codex
+        .call_mcp_tool(
+            server_name,
+            /*environment_id*/ None,
+            "calendar_list_events",
+            /*arguments*/ None,
+            /*meta*/ None,
+        )
+        .await?;
+    fixture.codex.shutdown_and_wait().await?;
+
+    let requests = mcp_server.received_requests().await.unwrap();
+    let mut handshakes = Vec::new();
+    for request in &requests {
+        assert!(!request.headers.contains_key("authorization"));
+        if let Ok(body) = serde_json::from_slice::<serde_json::Value>(&request.body)
+            && body["method"] == "initialize"
+        {
+            handshakes.push(request.headers["x-test-host-auth"].to_str()?);
+        }
+    }
+    assert_eq!(handshakes, ["initial", "refreshed"]);
+    assert!(!locks.try_exists()?);
     Ok(())
 }

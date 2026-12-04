@@ -145,7 +145,6 @@ impl McpRequestProcessor {
             scopes,
             timeout_secs,
         } = params;
-        let auth = self.auth_manager.auth().await;
         let (mcp_config, runtime_context) = match thread_id.as_deref() {
             Some(thread_id) => {
                 let (_, thread) = self.load_thread(thread_id).await?;
@@ -167,6 +166,11 @@ impl McpRequestProcessor {
                 (mcp_config, runtime_context)
             }
         };
+        codex_rmcp_client::ensure_oauth_storage_enabled(
+            mcp_config.mcp_oauth_credentials_store_mode,
+        )
+        .map_err(|error| invalid_request(error.to_string()))?;
+        let auth = self.auth_manager.auth().await;
         let effective_servers = codex_mcp::effective_mcp_servers(&mcp_config, auth.as_ref());
         let key = mcp_config
             .mcp_server_catalog
@@ -240,6 +244,7 @@ impl McpRequestProcessor {
                         client_id: &idp.client_id,
                         client_secret: idp.client_secret.as_ref().map(|secret| secret.as_str()),
                         token_endpoint_auth_method: idp.token_endpoint_auth_method,
+                        store_mode: mcp_config.mcp_oauth_credentials_store_mode,
                         keyring_backend_kind: mcp_config.auth_keyring_backend_kind,
                         callback_port: mcp_config.mcp_oauth_callback_port,
                         callback_url: mcp_config.mcp_oauth_callback_url.as_deref(),

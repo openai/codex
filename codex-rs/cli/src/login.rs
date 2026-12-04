@@ -724,13 +724,13 @@ pub async fn run_logout(cli_config_overrides: CliConfigOverrides) -> ! {
         let Some(scope) = ema_auth_scope(auth.as_ref()) else {
             return Ok(None);
         };
-        EnterpriseOAuthCredentialGuard::acquire(
+        EnterpriseOAuthCredentialGuard::acquire_for_logout(
             &profile.idp.credential_name(&scope),
             &profile.idp.issuer,
+            config.mcp_oauth_credentials_store_mode,
             config.auth_keyring_backend_kind(),
         )
         .await
-        .map(Some)
     }
     .await;
     let cleanup_failed = match &enterprise_guard {

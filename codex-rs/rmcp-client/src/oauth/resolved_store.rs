@@ -12,6 +12,7 @@ use codex_otel::auth_storage::Operation;
 use codex_otel::auth_storage::Store;
 use rmcp::transport::auth::AuthError;
 
+use super::EnabledStoreMode;
 use super::FallbackTokenEntry;
 use super::OAuthKeyringLoadError;
 use super::OAuthStore;
@@ -45,7 +46,7 @@ use super::write_fallback_file;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ResolvedOAuthCredentialStore {
     pub(super) backend: Backend,
-    pub(super) mode: OAuthCredentialsStoreMode,
+    pub(super) mode: EnabledStoreMode,
     pub(super) kind: AuthKeyringBackendKind,
     pub(super) originator: AuthStorageOriginator,
 }
@@ -68,7 +69,7 @@ impl ResolvedOAuthCredentialStore {
     pub(crate) fn file() -> Self {
         Self {
             backend: Backend::File,
-            mode: OAuthCredentialsStoreMode::File,
+            mode: EnabledStoreMode::File,
             kind: AuthKeyringBackendKind::Direct,
             originator: AuthStorageOriginator::current(),
         }
@@ -77,17 +78,13 @@ impl ResolvedOAuthCredentialStore {
     pub(crate) fn keyring(kind: AuthKeyringBackendKind) -> Self {
         Self {
             backend: Backend::Keyring(kind),
-            mode: OAuthCredentialsStoreMode::Keyring,
+            mode: EnabledStoreMode::Keyring,
             kind,
             originator: AuthStorageOriginator::current(),
         }
     }
 
-    fn with_policy(
-        mut self,
-        mode: OAuthCredentialsStoreMode,
-        kind: AuthKeyringBackendKind,
-    ) -> Self {
+    fn with_policy(mut self, mode: EnabledStoreMode, kind: AuthKeyringBackendKind) -> Self {
         self.mode = mode;
         self.kind = kind;
         self
@@ -381,9 +378,12 @@ pub(crate) fn resolve_oauth_tokens_from_store_policy<K: KeyringStore + Clone + '
     store_mode: OAuthCredentialsStoreMode,
     keyring_backend_kind: AuthKeyringBackendKind,
 ) -> Result<Option<ResolvedOAuthTokens>> {
+    let Some(store_mode) = EnabledStoreMode::from_config(store_mode) else {
+        return Ok(None);
+    };
     let mut observation = telemetry::policy(store_mode, keyring_backend_kind, Operation::Load);
     match store_mode {
-        OAuthCredentialsStoreMode::Auto => {
+        EnabledStoreMode::Auto => {
             // Auto remains keyring-first at lifecycle startup. The returned source is then pinned
             // by the client transport recipe and OAuth persistor so retries, recovery, and
             // refresh work cannot hot-switch stores.
@@ -436,7 +436,7 @@ pub(crate) fn resolve_oauth_tokens_from_store_policy<K: KeyringStore + Clone + '
                 }
             }
         }
-        OAuthCredentialsStoreMode::File => {
+        EnabledStoreMode::File => {
             let result = load_oauth_tokens_from_file(server_name, url);
             observation.record_load_attempt(Store::File, &result);
             Ok(result?.map(|tokens| ResolvedOAuthTokens {
@@ -445,7 +445,7 @@ pub(crate) fn resolve_oauth_tokens_from_store_policy<K: KeyringStore + Clone + '
                     .with_policy(store_mode, keyring_backend_kind),
             }))
         }
-        OAuthCredentialsStoreMode::Keyring => {
+        EnabledStoreMode::Keyring => {
             let result = load_oauth_tokens_from_keyring(
                 keyring_store,
                 keyring_backend_kind,
@@ -475,6 +475,9 @@ pub(crate) fn try_resolve_oauth_tokens_from_store_policy<K: KeyringStore + Clone
     store_mode: OAuthCredentialsStoreMode,
     keyring_backend_kind: AuthKeyringBackendKind,
 ) -> Result<Option<ResolvedOAuthTokens>> {
+    let Some(store_mode) = EnabledStoreMode::from_config(store_mode) else {
+        return Ok(None);
+    };
     let mut observation = telemetry::policy(store_mode, keyring_backend_kind, Operation::Load);
     let mut load = |store: ResolvedOAuthCredentialStore| {
         let result = store.try_load(keyring_store, server_name, url);
@@ -489,11 +492,11 @@ pub(crate) fn try_resolve_oauth_tokens_from_store_policy<K: KeyringStore + Clone
     let keyring = ResolvedOAuthCredentialStore::keyring(keyring_backend_kind)
         .with_policy(store_mode, keyring_backend_kind);
     match store_mode {
-        OAuthCredentialsStoreMode::File => {
+        EnabledStoreMode::File => {
             load(ResolvedOAuthCredentialStore::file().with_policy(store_mode, keyring_backend_kind))
         }
-        OAuthCredentialsStoreMode::Keyring => load(keyring),
-        OAuthCredentialsStoreMode::Auto => match load(keyring) {
+        EnabledStoreMode::Keyring => load(keyring),
+        EnabledStoreMode::Auto => match load(keyring) {
             Ok(Some(tokens)) => Ok(Some(tokens)),
             Ok(None) => load(
                 ResolvedOAuthCredentialStore::file().with_policy(store_mode, keyring_backend_kind),

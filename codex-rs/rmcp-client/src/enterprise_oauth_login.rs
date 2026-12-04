@@ -31,6 +31,7 @@ use crate::ema_auth_policy::validate_ema_oauth_endpoint;
 use crate::ema_claims::validate_oidc_identity_assertion;
 use crate::ema_identity::resolve_ema_idp_authorization_manager;
 use crate::http_client_adapter::StreamableHttpRedirectMode;
+use crate::oauth::EnabledStoreMode;
 use crate::oauth::EnterpriseOAuthGeneration;
 use crate::oauth::EnterpriseOAuthGenerationFile;
 use crate::oauth::EnterpriseOAuthGenerationKind;
@@ -55,7 +56,21 @@ pub struct EnterpriseOAuthCredentialGuard {
 }
 
 impl EnterpriseOAuthCredentialGuard {
-    pub async fn acquire(
+    pub async fn acquire_for_logout(
+        credential_name: &str,
+        issuer: &str,
+        store_mode: OAuthCredentialsStoreMode,
+        keyring_backend: AuthKeyringBackendKind,
+    ) -> Result<Option<Self>> {
+        if store_mode == OAuthCredentialsStoreMode::Disabled {
+            return Ok(None);
+        }
+        Self::acquire(credential_name, issuer, keyring_backend)
+            .await
+            .map(Some)
+    }
+
+    async fn acquire(
         credential_name: &str,
         issuer: &str,
         keyring_backend: AuthKeyringBackendKind,
@@ -95,7 +110,7 @@ impl EnterpriseOAuthCredentialGuard {
                 &self._lock,
                 &self.credential_name,
                 &self.issuer,
-                OAuthCredentialsStoreMode::Keyring,
+                EnabledStoreMode::Keyring,
                 self.keyring_backend,
             )
         })
@@ -107,11 +122,20 @@ impl EnterpriseOAuthCredentialGuard {
 pub async fn delete_enterprise_oauth_tokens(
     credential_name: &str,
     issuer: &str,
+    store_mode: OAuthCredentialsStoreMode,
     keyring_backend_kind: AuthKeyringBackendKind,
 ) -> Result<bool> {
-    EnterpriseOAuthCredentialGuard::acquire(credential_name, issuer, keyring_backend_kind)
-        .await?
-        .delete_tokens()
+    match EnterpriseOAuthCredentialGuard::acquire_for_logout(
+        credential_name,
+        issuer,
+        store_mode,
+        keyring_backend_kind,
+    )
+    .await?
+    {
+        Some(guard) => guard.delete_tokens(),
+        None => Ok(false),
+    }
 }
 
 /// A browser login with no detached persistence worker. Dropping this handle or
@@ -192,7 +216,7 @@ impl EnterpriseOAuthCredentials {
                 &guard._lock,
                 &self.stored.server_name,
                 &self.stored,
-                OAuthCredentialsStoreMode::Keyring,
+                EnabledStoreMode::Keyring,
                 self.keyring_backend,
             )
         })
@@ -210,6 +234,7 @@ impl EnterpriseOAuthCredentials {
 pub async fn perform_enterprise_oauth_login_return_url(
     request: EnterpriseOAuthLoginRequest<'_>,
 ) -> Result<EnterpriseOAuthLoginHandle> {
+    crate::ensure_oauth_storage_enabled(request.store_mode)?;
     let observed_generation = {
         let guard = EnterpriseOAuthCredentialGuard::acquire(
             request.credential_name,
@@ -430,6 +455,7 @@ pub struct EnterpriseOAuthLoginRequest<'a> {
     pub client_id: &'a str,
     pub client_secret: Option<&'a str>,
     pub token_endpoint_auth_method: Option<McpEmaTokenEndpointAuthMethod>,
+    pub store_mode: OAuthCredentialsStoreMode,
     pub keyring_backend_kind: AuthKeyringBackendKind,
     pub callback_port: Option<u16>,
     pub callback_url: Option<&'a str>,
