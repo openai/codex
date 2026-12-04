@@ -1688,7 +1688,7 @@ impl Session {
                 otel.name = "session_init.plugin_skill_warmup",
             ));
             let thread_name_lookup = async {
-                if config.ephemeral && matches!(&initial_history, InitialHistory::Forked(_)) {
+                if config.ephemeral && !matches!(&initial_history, InitialHistory::Resumed(_)) {
                     None
                 } else {
                     thread_title_from_thread_store(live_thread.as_ref(), &thread_store, thread_id)
