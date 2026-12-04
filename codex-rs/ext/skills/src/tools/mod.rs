@@ -50,6 +50,8 @@ mod list;
 mod read;
 mod schema;
 
+pub(crate) use list::listed_name;
+
 const SKILLS_NAMESPACE: &str = "skills";
 const MAX_HANDLE_BYTES: usize = 2_048;
 const MAX_SKILL_RESPONSE_BYTES: usize = 512 * 1024;
@@ -257,7 +259,7 @@ impl SkillToolContext {
             .entries
             .iter()
             .filter(|entry| entry.is_model_visible())
-            .filter(|entry| entry.name == locator || list::listed_name(&entry.name) == locator)
+            .filter(|entry| entry.name == locator || listed_name(&entry.name) == locator)
             .filter_map(|entry| {
                 entry.source_locations().find_map(|source| {
                     SkillToolAuthority::from_authority(&source.authority)?;

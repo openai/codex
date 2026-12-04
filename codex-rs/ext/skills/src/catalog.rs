@@ -183,6 +183,8 @@ pub struct SkillCatalogEntry {
     pub id: SkillPackageId,
     pub authority: SkillAuthority,
     pub name: String,
+    /// Display only. Lookup, merging and the cloud inventory fingerprint use `name`.
+    pub(crate) prompt_name: Option<String>,
     pub description: String,
     pub short_description: Option<String>,
     pub main_prompt: SkillResourceId,
@@ -214,6 +216,7 @@ impl SkillCatalogEntry {
             id,
             authority,
             name: name.into(),
+            prompt_name: None,
             description: description.into(),
             short_description: None,
             main_prompt,

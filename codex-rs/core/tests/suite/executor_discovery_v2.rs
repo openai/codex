@@ -110,8 +110,11 @@ impl McpServerContributor<Config> for DiscoveryRecorder {
         })
     }
 
-    fn hosted_plugin_ids(&self, _context: McpServerContributionContext<'_, Config>) -> Vec<String> {
-        vec!["plugin_sentinel".to_string()]
+    fn hosted_plugins(
+        &self,
+        _context: McpServerContributionContext<'_, Config>,
+    ) -> Vec<(String, String)> {
+        vec![("plugin_sentinel".to_string(), "Inert sentinel".to_string())]
     }
 
     fn selected_plugins<'a>(
@@ -2096,13 +2099,14 @@ impl ToolLifecycleContributor for Cloud {
 async fn auth_rotation_refreshes_plugin_acceptance_before_merged_skills() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
+    const SKILL_NAME: &str = "dev-0123456789abcdef0123456789abcdef:inert-sentinel";
     let executor = Executor::start(/*supports_v2*/ true, DiscoveryFailure::None).await?;
     *executor.inventory.lock().await = Some(json!({
         "plugins":[{"id":"inert-sentinel@market","displayName":"inert-sentinel","remotePluginId":"plugin_demo",
             "version":"1","root":"file:///inert-sentinel",
             "files":{"manifest":{"path":"file:///inert-sentinel/.codex-plugin/plugin.json",
                 "contents":"{\"name\":\"inert-sentinel\"}"},"mcpConfig":null,"appsConfig":null},
-            "skills":[{"name":"inert-sentinel","description":"Executor skill used by the acquisition test",
+            "skills":[{"name":SKILL_NAME,"description":"Executor skill used by the acquisition test",
                 "shortDescription":null,"path":"file:///inert-sentinel/SKILL.md",
                 "discoveryRoot":{"id":"codex-home-skills","path":"file:///"},"metadata":null}]}],
         "skills":[],"warnings":[]
@@ -2140,7 +2144,7 @@ async fn auth_rotation_refreshes_plugin_acceptance_before_merged_skills() -> Res
                         SkillCatalogEntry::new(
                             SkillPackageId("skill://plugin_demo/demo".into()),
                             SkillAuthority::new(SkillSourceKind::Cloud, CODEX_APPS_MCP_SERVER_NAME),
-                            "inert-sentinel",
+                            SKILL_NAME,
                             "Accepted plugin skill",
                             SkillResourceId::new("skill://plugin_demo/demo/SKILL.md"),
                         )
@@ -2283,7 +2287,11 @@ async fn auth_rotation_refreshes_plugin_acceptance_before_merged_skills() -> Res
             .iter()
             .rfind(|text| text.starts_with(SKILLS_INSTRUCTIONS_OPEN_TAG))
             .expect("latest skill instructions");
-        assert_eq!(skills.contains("Accepted plugin skill"), available);
+        assert_eq!(
+            skills.contains("- demo:inert-sentinel: Accepted plugin skill"),
+            available
+        );
+        assert!(!skills.contains(SKILL_NAME));
         for (_, namespace, _) in installations {
             assert_eq!(request.tool_by_name(namespace, "echo").is_some(), available);
         }

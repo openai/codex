@@ -4,6 +4,7 @@
 use crate::HostSkillsSnapshot;
 use crate::SkillsExtensionConfig;
 use crate::catalog::SkillCatalog;
+use crate::catalog::SkillSourceKind;
 use crate::catalog::apply_plugin_denials;
 use crate::provider::SkillListQuery;
 use crate::provider::attribute_executor_plugins;
@@ -12,7 +13,11 @@ use crate::state::SkillsSessionState;
 use crate::state::SkillsThreadState;
 use crate::step_state::CatalogStatus;
 use crate::step_state::SkillsStepState;
+use crate::tools::listed_name;
 use codex_extension_api::StepPreparationInput;
+use codex_utils_plugins::mcp_connector::sanitize_slug;
+use std::collections::HashMap;
+use std::collections::HashSet;
 
 pub(crate) async fn prepare_catalogs(
     thread_state: &SkillsThreadState,
@@ -44,15 +49,70 @@ pub(crate) async fn prepare_catalogs(
     } else {
         CatalogStatus::Disabled
     };
+    let mut catalog = thread_state.prepare_step_catalog(cloud, executor, discovery_v2);
+    set_cloud_prompt_names(
+        &mut catalog.merged,
+        &input.selected_plugins.hosted_plugin_display_names,
+    );
     SkillsStepState {
         discovery_v2,
         tools_enabled: cloud_enabled
             || !input.ready_selected_capability_roots.is_empty()
             || discovery_v2,
-        catalog: thread_state.prepare_step_catalog(cloud, executor, discovery_v2),
+        catalog,
         host_catalog,
         cloud_status,
         config,
+    }
+}
+
+/// Keep readable cloud labels distinct from each other and from every visible
+/// name accepted by the skill tools, including shortened names from `skills.list`.
+fn set_cloud_prompt_names(catalog: &mut SkillCatalog, display_names: &HashMap<String, String>) {
+    if display_names.is_empty() {
+        return;
+    }
+    let mut candidates = HashMap::new();
+    let mut names = HashSet::new();
+    for (index, entry) in catalog.entries.iter().enumerate() {
+        if !entry.is_model_visible() {
+            continue;
+        }
+        names.insert(entry.name.as_str());
+        names.insert(listed_name(&entry.name));
+        if entry.authority.kind != SkillSourceKind::Cloud {
+            continue;
+        }
+        let Some((prefix, skill)) = entry.name.split_once(':') else {
+            continue;
+        };
+        let Some(("dev" | "app", suffix)) = prefix.split_once('-') else {
+            continue;
+        };
+        if suffix.len() != 32 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let Some(title) = entry
+            .remote_plugin_id
+            .as_ref()
+            .and_then(|id| display_names.get(id))
+        else {
+            continue;
+        };
+        if !title.contains(|c: char| c.is_ascii_alphanumeric()) {
+            continue;
+        }
+        let name = format!("{}:{skill}", sanitize_slug(title));
+        candidates
+            .entry(name)
+            .and_modify(|index| *index = None)
+            .or_insert(Some(index));
+    }
+    candidates.retain(|name, _| !names.contains(name.as_str()));
+    for (name, index) in candidates {
+        if let Some(index) = index {
+            catalog.entries[index].prompt_name = Some(name);
+        }
     }
 }
 

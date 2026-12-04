@@ -215,7 +215,7 @@ fn single_entry_response_is_bounded(
     .is_ok_and(|size| size <= response_byte_budget)
 }
 
-pub(super) fn listed_name(name: &str) -> &str {
+pub(crate) fn listed_name(name: &str) -> &str {
     take_bytes_at_char_boundary(name, MAX_SKILL_NAME_BYTES)
 }
 

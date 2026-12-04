@@ -99,8 +99,11 @@ pub trait McpServerContributor<C: Sync>: Send + Sync {
         context: McpServerContributionContext<'a, C>,
     ) -> ExtensionFuture<'a, Vec<McpServerContribution>>;
 
-    /// Reads canonical hosted-plugin IDs from published state without discovery or MCP I/O.
-    fn hosted_plugin_ids(&self, _context: McpServerContributionContext<'_, C>) -> Vec<String> {
+    /// Reads (remote ID, display name) pairs from published state without discovery or MCP I/O.
+    fn hosted_plugins(
+        &self,
+        _context: McpServerContributionContext<'_, C>,
+    ) -> Vec<(String, String)> {
         Vec::new()
     }
 

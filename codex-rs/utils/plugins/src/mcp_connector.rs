@@ -2,7 +2,8 @@ pub fn sanitize_name(name: &str) -> String {
     sanitize_slug(name).replace("-", "_")
 }
 
-fn sanitize_slug(name: &str) -> String {
+/// Returns a lowercase, hyphen-separated slug, falling back to "app" for empty slugs.
+pub fn sanitize_slug(name: &str) -> String {
     let mut normalized = String::with_capacity(name.len());
     for character in name.chars() {
         if character.is_ascii_alphanumeric() {

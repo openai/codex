@@ -5,6 +5,7 @@ use codex_exec_server_protocol::ExecutorCapabilityDiscoveryV2Snapshot;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::TurnEnvironmentSelection;
+use std::collections::HashMap;
 
 use crate::ExtensionData;
 use crate::ExtensionDataInit;
@@ -198,6 +199,8 @@ impl<'a, C> McpServerContributionContext<'a, C> {
 #[derive(Clone, Debug, Default)]
 pub struct SelectedPluginSnapshot {
     pub plugins: Vec<SelectedPluginIdentity>,
+    /// Presentation metadata keyed by the remote ID of each selected hosted plugin.
+    pub hosted_plugin_display_names: HashMap<String, String>,
     /// Selected plugin roots suppressed by the effective plugin feature policy.
     pub disabled_plugin_roots: Vec<String>,
     pub disabled_plugin_ids: Vec<String>,

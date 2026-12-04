@@ -106,7 +106,7 @@ impl<'a> PreparedSkillCatalog<'a> {
                 let entry = line.entry;
                 let fingerprint = blake3::hash(
                     serde_json::json!([
-                        entry.name,
+                        line.name,
                         line.description,
                         entry.main_prompt.as_str(),
                         line.locator,

@@ -216,7 +216,10 @@ impl McpServerContributor<Config> for PluginContributor {
         })
     }
 
-    fn hosted_plugin_ids(&self, context: McpServerContributionContext<'_, Config>) -> Vec<String> {
+    fn hosted_plugins(
+        &self,
+        context: McpServerContributionContext<'_, Config>,
+    ) -> Vec<(String, String)> {
         if self.providers.cloud.is_none() || !context.config().features.enabled(Feature::Plugins) {
             return Vec::new();
         }
@@ -233,10 +236,13 @@ impl McpServerContributor<Config> for PluginContributor {
                 hosted_plugin_connectors(catalog)
                     .into_iter()
                     .filter_map(|contribution| {
-                        if let McpServerContribution::HostedPluginConnectors { plugin_id, .. } =
-                            contribution
+                        if let McpServerContribution::HostedPluginConnectors {
+                            plugin_id,
+                            plugin_display_name,
+                            ..
+                        } = contribution
                         {
-                            Some(plugin_id)
+                            Some((plugin_id, plugin_display_name))
                         } else {
                             None
                         }

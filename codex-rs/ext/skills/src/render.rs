@@ -256,7 +256,7 @@ impl<'a> SkillLine<'a> {
         let description = policy.description(entry);
         Self {
             entry,
-            name: entry.name.as_str(),
+            name: entry.prompt_name.as_deref().unwrap_or(&entry.name),
             description: truncate_catalog_skill_description(description),
             locator,
             locator_kind: match &entry.authority.kind {
