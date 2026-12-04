@@ -12,6 +12,7 @@ use super::*;
 use crate::message_processor::ConnectionSessionState;
 use crate::message_processor::InitializedConnectionSessionState;
 use crate::transport::ConnectionOrigin;
+use crate::transport::DeliveryPolicy;
 
 const NON_ORIGINATING_CLIENT_NAMES: &[&str] = &["codex_app_server_daemon", "codex-backend"];
 
@@ -121,10 +122,13 @@ impl InitializeRequestProcessor {
         let user_agent_suffix = format!("{name}; {version}");
         let mutates_global_identity = !NON_ORIGINATING_CLIENT_NAMES.contains(&name.as_str());
         let codex_home = self.config.codex_home.clone();
+        let policy = Arc::new(DeliveryPolicy::new(
+            experimental_api_enabled,
+            opt_out_notification_methods.into_iter().collect(),
+        ));
         if session
             .initialize(InitializedConnectionSessionState {
-                experimental_api_enabled,
-                opted_out_notification_methods: opt_out_notification_methods.into_iter().collect(),
+                policy,
                 app_server_client_name: name.clone(),
                 client_version: version,
                 request_attestation,

@@ -13,6 +13,17 @@ use serde_json::json;
 use tokio::time::Duration;
 use tokio::time::timeout;
 
+impl ConnectionRouting {
+    pub(crate) fn ready(experimental_api: bool, opted_out: HashSet<String>) -> Arc<Self> {
+        let routing = Arc::new(Self::default());
+        routing
+            .publish(Arc::new(DeliveryPolicy::new(experimental_api, opted_out)))
+            .expect("fresh connection")
+            .open();
+        routing
+    }
+}
+
 fn absolute_path(path: &str) -> AbsolutePathBuf {
     AbsolutePathBuf::from_absolute_path(path).expect("absolute path")
 }
@@ -41,9 +52,7 @@ async fn optional_search_progress_does_not_disconnect_a_slow_connection() {
         connection_id,
         OutboundConnectionState::new(
             writer_tx.clone(),
-            Arc::new(AtomicBool::new(true)),
-            Arc::new(AtomicBool::new(true)),
-            Arc::new(RwLock::new(HashSet::new())),
+            ConnectionRouting::ready(/*experimental_api*/ true, HashSet::new()),
             Some(disconnect.clone()),
         ),
     )]);
@@ -80,18 +89,15 @@ async fn optional_search_progress_does_not_disconnect_a_slow_connection() {
 async fn to_connection_notification_respects_opt_out_filters() {
     let connection_id = ConnectionId(7);
     let (writer_tx, mut writer_rx) = mpsc::channel(1);
-    let initialized = Arc::new(AtomicBool::new(true));
-    let opted_out_notification_methods =
-        Arc::new(RwLock::new(HashSet::from(["configWarning".to_string()])));
-
     let mut connections = HashMap::new();
     connections.insert(
         connection_id,
         OutboundConnectionState::new(
             writer_tx,
-            initialized,
-            Arc::new(AtomicBool::new(true)),
-            opted_out_notification_methods,
+            ConnectionRouting::ready(
+                /*experimental_api*/ true,
+                HashSet::from(["configWarning".to_string()]),
+            ),
             /*disconnect_sender*/ None,
         ),
     );
@@ -129,9 +135,10 @@ async fn to_connection_notifications_are_dropped_for_opted_out_clients() {
         connection_id,
         OutboundConnectionState::new(
             writer_tx,
-            Arc::new(AtomicBool::new(true)),
-            Arc::new(AtomicBool::new(true)),
-            Arc::new(RwLock::new(HashSet::from(["configWarning".to_string()]))),
+            ConnectionRouting::ready(
+                /*experimental_api*/ true,
+                HashSet::from(["configWarning".to_string()]),
+            ),
             /*disconnect_sender*/ None,
         ),
     );
@@ -169,9 +176,7 @@ async fn to_connection_notifications_are_preserved_for_non_opted_out_clients() {
         connection_id,
         OutboundConnectionState::new(
             writer_tx,
-            Arc::new(AtomicBool::new(true)),
-            Arc::new(AtomicBool::new(true)),
-            Arc::new(RwLock::new(HashSet::new())),
+            ConnectionRouting::ready(/*experimental_api*/ true, HashSet::new()),
             /*disconnect_sender*/ None,
         ),
     );
@@ -216,9 +221,7 @@ async fn experimental_notifications_are_dropped_without_capability() {
         connection_id,
         OutboundConnectionState::new(
             writer_tx,
-            Arc::new(AtomicBool::new(true)),
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(RwLock::new(HashSet::new())),
+            ConnectionRouting::ready(/*experimental_api*/ false, HashSet::new()),
             /*disconnect_sender*/ None,
         ),
     );
@@ -286,9 +289,7 @@ async fn experimental_notifications_are_preserved_with_capability() {
         connection_id,
         OutboundConnectionState::new(
             writer_tx,
-            Arc::new(AtomicBool::new(true)),
-            Arc::new(AtomicBool::new(true)),
-            Arc::new(RwLock::new(HashSet::new())),
+            ConnectionRouting::ready(/*experimental_api*/ true, HashSet::new()),
             /*disconnect_sender*/ None,
         ),
     );
@@ -326,9 +327,7 @@ async fn command_execution_request_approval_strips_additional_permissions_withou
         connection_id,
         OutboundConnectionState::new(
             writer_tx,
-            Arc::new(AtomicBool::new(true)),
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(RwLock::new(HashSet::new())),
+            ConnectionRouting::ready(/*experimental_api*/ false, HashSet::new()),
             /*disconnect_sender*/ None,
         ),
     );
@@ -393,9 +392,7 @@ async fn command_execution_request_approval_keeps_additional_permissions_with_ca
         connection_id,
         OutboundConnectionState::new(
             writer_tx,
-            Arc::new(AtomicBool::new(true)),
-            Arc::new(AtomicBool::new(true)),
-            Arc::new(RwLock::new(HashSet::new())),
+            ConnectionRouting::ready(/*experimental_api*/ true, HashSet::new()),
             /*disconnect_sender*/ None,
         ),
     );
@@ -471,24 +468,21 @@ async fn broadcast_only_reaches_eligible_connections() {
         let expected = serde_json::to_value(&message).expect("serialize notification");
         let mut connections = HashMap::new();
         let mut receivers = Vec::new();
-        let configs = [
-            (false, true, HashSet::new()),
-            (true, false, HashSet::new()),
-            (true, true, HashSet::from([method])),
+        let routes = [
+            Arc::default(),
+            ConnectionRouting::ready(/*experimental_api*/ false, HashSet::new()),
+            ConnectionRouting::ready(/*experimental_api*/ true, HashSet::from([method])),
         ]
         .into_iter()
-        .chain((0..eligible_count).map(|_| (true, true, HashSet::new())));
-        for (index, (initialized, experimental_api, opted_out_methods)) in configs.enumerate() {
+        .chain(
+            (0..eligible_count)
+                .map(|_| ConnectionRouting::ready(/*experimental_api*/ true, HashSet::new())),
+        );
+        for (index, routing) in routes.enumerate() {
             let (writer_tx, writer_rx) = mpsc::channel(1);
             connections.insert(
                 ConnectionId(index as u64),
-                OutboundConnectionState::new(
-                    writer_tx,
-                    Arc::new(AtomicBool::new(initialized)),
-                    Arc::new(AtomicBool::new(experimental_api)),
-                    Arc::new(RwLock::new(opted_out_methods)),
-                    /*disconnect_sender*/ None,
-                ),
+                OutboundConnectionState::new(writer_tx, routing, /*disconnect_sender*/ None),
             );
             receivers.push(writer_rx);
         }
@@ -525,9 +519,7 @@ async fn broadcast_does_not_block_on_slow_connection() {
         fast_connection_id,
         OutboundConnectionState::new(
             fast_writer_tx,
-            Arc::new(AtomicBool::new(true)),
-            Arc::new(AtomicBool::new(true)),
-            Arc::new(RwLock::new(HashSet::new())),
+            ConnectionRouting::ready(/*experimental_api*/ true, HashSet::new()),
             Some(fast_disconnect_token.clone()),
         ),
     );
@@ -535,9 +527,7 @@ async fn broadcast_does_not_block_on_slow_connection() {
         slow_connection_id,
         OutboundConnectionState::new(
             slow_writer_tx.clone(),
-            Arc::new(AtomicBool::new(true)),
-            Arc::new(AtomicBool::new(true)),
-            Arc::new(RwLock::new(HashSet::new())),
+            ConnectionRouting::ready(/*experimental_api*/ true, HashSet::new()),
             Some(slow_disconnect_token.clone()),
         ),
     );
@@ -620,9 +610,7 @@ async fn to_connection_stdio_waits_instead_of_disconnecting_when_writer_queue_is
         connection_id,
         OutboundConnectionState::new(
             writer_tx,
-            Arc::new(AtomicBool::new(true)),
-            Arc::new(AtomicBool::new(true)),
-            Arc::new(RwLock::new(HashSet::new())),
+            ConnectionRouting::ready(/*experimental_api*/ true, HashSet::new()),
             /*disconnect_sender*/ None,
         ),
     );

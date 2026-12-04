@@ -1,4 +1,3 @@
-use crate::message_processor::ConnectionSessionState;
 use crate::outgoing_message::OutgoingEnvelope;
 use codex_app_server_protocol::ExperimentalApi;
 use codex_app_server_protocol::ServerNotification;
@@ -6,7 +5,7 @@ use codex_app_server_protocol::ServerRequest;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::RwLock;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
@@ -37,90 +36,67 @@ pub(crate) use codex_app_server_transport::start_websocket_acceptor;
 pub use codex_app_server_transport::take_remote_control_disabled_env;
 pub use codex_app_server_transport::verified_local_daemon_socket;
 
-pub(crate) struct ConnectionState {
-    pub(crate) origin: ConnectionOrigin,
-    outbound_initialized: Arc<AtomicBool>,
-    outbound_experimental_api_enabled: Arc<AtomicBool>,
-    outbound_opted_out_notification_methods: Arc<RwLock<HashSet<String>>>,
-    pub(crate) session: Arc<ConnectionSessionState>,
+/// The writer can outlive the session. Retain only its delivery policy, published
+/// after the initialize reply send returns and before registration starts.
+#[derive(Debug, Default)]
+pub(crate) struct ConnectionRouting(OnceLock<Arc<DeliveryPolicy>>);
+
+impl ConnectionRouting {
+    pub(crate) fn publish(&self, policy: Arc<DeliveryPolicy>) -> Option<OpenBroadcasts> {
+        self.0.set(Arc::clone(&policy)).ok()?;
+        Some(OpenBroadcasts(policy))
+    }
+
+    fn policy(&self) -> Option<&DeliveryPolicy> {
+        self.0.get().map(Arc::as_ref)
+    }
 }
 
-impl ConnectionState {
-    pub(crate) fn publish_filters(&self) {
-        *self
-            .outbound_opted_out_notification_methods
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            self.session.opted_out_notification_methods();
-        self.outbound_experimental_api_enabled
-            .store(self.session.experimental_api_enabled(), Ordering::Release);
-    }
+#[derive(Debug)]
+pub(crate) struct DeliveryPolicy {
+    pub(crate) experimental_api: bool,
+    opted_out: HashSet<String>,
+    broadcasts_open: AtomicBool,
+}
 
-    pub(crate) fn open_broadcasts(&self) {
-        self.outbound_initialized.store(true, Ordering::Release);
-    }
-
-    pub(crate) fn in_process(
-        writer: mpsc::Sender<QueuedOutgoingMessage>,
-    ) -> (Self, OutboundConnectionState) {
-        let connection = Self::new(
-            ConnectionOrigin::InProcess,
-            /*auth*/ None,
-            Arc::default(),
-            Arc::default(),
-            Arc::default(),
-        );
-        let outbound = OutboundConnectionState::new(
-            writer,
-            Arc::clone(&connection.outbound_initialized),
-            Arc::clone(&connection.outbound_experimental_api_enabled),
-            Arc::clone(&connection.outbound_opted_out_notification_methods),
-            /*disconnect_sender*/ None,
-        );
-        (connection, outbound)
-    }
-
-    pub(crate) fn new(
-        origin: ConnectionOrigin,
-        auth: Option<codex_app_server_transport::ConnectionAuth>,
-        outbound_initialized: Arc<AtomicBool>,
-        outbound_experimental_api_enabled: Arc<AtomicBool>,
-        outbound_opted_out_notification_methods: Arc<RwLock<HashSet<String>>>,
-    ) -> Self {
-        let mut session = ConnectionSessionState::new(origin);
-        let mut rpc_gate = crate::connection_rpc_gate::ConnectionRpcGate::new();
-        rpc_gate.auth = auth;
-        session.rpc_gate = Arc::new(rpc_gate);
+impl DeliveryPolicy {
+    pub(crate) fn new(experimental_api: bool, opted_out: HashSet<String>) -> Self {
         Self {
-            origin,
-            outbound_initialized,
-            outbound_experimental_api_enabled,
-            outbound_opted_out_notification_methods,
-            session: Arc::new(session),
+            experimental_api,
+            opted_out,
+            broadcasts_open: AtomicBool::new(/*v*/ false),
         }
+    }
+
+    pub(crate) fn opts_out(&self, method: &str) -> bool {
+        self.opted_out.contains(method)
+    }
+}
+
+/// Only the host that published the filters can open broadcasts.
+#[must_use]
+pub(crate) struct OpenBroadcasts(Arc<DeliveryPolicy>);
+
+impl OpenBroadcasts {
+    pub(crate) fn open(self) {
+        self.0.broadcasts_open.store(true, Ordering::Release);
     }
 }
 
 pub(crate) struct OutboundConnectionState {
-    pub(crate) initialized: Arc<AtomicBool>,
-    pub(crate) experimental_api_enabled: Arc<AtomicBool>,
-    pub(crate) opted_out_notification_methods: Arc<RwLock<HashSet<String>>>,
-    pub(crate) writer: mpsc::Sender<QueuedOutgoingMessage>,
+    routing: Arc<ConnectionRouting>,
+    writer: mpsc::Sender<QueuedOutgoingMessage>,
     disconnect_sender: Option<CancellationToken>,
 }
 
 impl OutboundConnectionState {
     pub(crate) fn new(
         writer: mpsc::Sender<QueuedOutgoingMessage>,
-        initialized: Arc<AtomicBool>,
-        experimental_api_enabled: Arc<AtomicBool>,
-        opted_out_notification_methods: Arc<RwLock<HashSet<String>>>,
+        routing: Arc<ConnectionRouting>,
         disconnect_sender: Option<CancellationToken>,
     ) -> Self {
         Self {
-            initialized,
-            experimental_api_enabled,
-            opted_out_notification_methods,
+            routing,
             writer,
             disconnect_sender,
         }
@@ -138,28 +114,16 @@ impl OutboundConnectionState {
 }
 
 fn should_skip_notification_for_connection(
-    connection_state: &OutboundConnectionState,
+    policy: Option<&DeliveryPolicy>,
     message: &OutgoingMessage,
 ) -> bool {
-    let Ok(opted_out_notification_methods) = connection_state.opted_out_notification_methods.read()
-    else {
-        warn!("failed to read outbound opted-out notifications");
+    let OutgoingMessage::AppServerNotification(envelope) = message else {
         return false;
     };
-    match message {
-        OutgoingMessage::AppServerNotification(envelope) => {
-            if envelope.notification.experimental_reason().is_some()
-                && !connection_state
-                    .experimental_api_enabled
-                    .load(Ordering::Acquire)
-            {
-                return true;
-            }
-            let method = envelope.notification.to_string();
-            opted_out_notification_methods.contains(method.as_str())
-        }
-        _ => false,
-    }
+    let notification = &envelope.notification;
+    (!policy.is_some_and(|policy| policy.experimental_api)
+        && notification.experimental_reason().is_some())
+        || policy.is_some_and(|policy| policy.opts_out(&notification.to_string()))
 }
 
 fn disconnect_connection(
@@ -183,8 +147,9 @@ async fn send_message_to_connection(
         warn!("dropping message for disconnected connection: {connection_id:?}");
         return false;
     };
-    let message = filter_outgoing_message_for_connection(connection_state, message);
-    if should_skip_notification_for_connection(connection_state, &message) {
+    let policy = connection_state.routing.policy();
+    let message = filter_outgoing_message_for_connection(policy, message);
+    if should_skip_notification_for_connection(policy, &message) {
         return false;
     }
 
@@ -228,12 +193,10 @@ async fn send_message_to_connection(
 }
 
 fn filter_outgoing_message_for_connection(
-    connection_state: &OutboundConnectionState,
+    policy: Option<&DeliveryPolicy>,
     message: OutgoingMessage,
 ) -> OutgoingMessage {
-    let experimental_api_enabled = connection_state
-        .experimental_api_enabled
-        .load(Ordering::Acquire);
+    let experimental_api_enabled = policy.is_some_and(|policy| policy.experimental_api);
     match message {
         OutgoingMessage::Request(ServerRequest::CommandExecutionRequestApproval {
             request_id,
@@ -269,8 +232,9 @@ pub(crate) async fn route_outgoing_envelope(
             let target_connections: Vec<ConnectionId> = connections
                 .iter()
                 .filter_map(|(connection_id, connection_state)| {
-                    if connection_state.initialized.load(Ordering::Acquire)
-                        && !should_skip_notification_for_connection(connection_state, &message)
+                    let policy = connection_state.routing.policy()?;
+                    if policy.broadcasts_open.load(Ordering::Acquire)
+                        && !should_skip_notification_for_connection(Some(policy), &message)
                     {
                         Some(*connection_id)
                     } else {

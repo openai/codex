@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -61,7 +60,9 @@ use crate::startup_warnings::StartupWarnings;
 use crate::thread_state::ConnectionCapabilities;
 use crate::thread_state::ThreadStateManager;
 use crate::transport::AppServerTransport;
-use crate::transport::ConnectionState;
+use crate::transport::ConnectionRouting;
+use crate::transport::DeliveryPolicy;
+use crate::transport::OpenBroadcasts;
 use crate::transport::RemoteControlHandle;
 use crate::turn_cost_worker::TurnCostWorker;
 use codex_analytics::AnalyticsEventsClient;
@@ -76,6 +77,8 @@ use codex_app_server_protocol::JSONRPCErrorError;
 use codex_app_server_protocol::JSONRPCNotification;
 use codex_app_server_protocol::JSONRPCRequest;
 use codex_app_server_protocol::JSONRPCResponse;
+use codex_app_server_protocol::RemoteControlStatusChangedNotification;
+use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ThreadSampleCancelResponse;
 use codex_app_server_protocol::ThreadSearchCancelResponse;
 use codex_app_server_protocol::ThreadSearchParams;
@@ -194,12 +197,12 @@ pub(crate) struct ConnectionSessionState {
     pub(crate) origin: crate::transport::ConnectionOrigin,
     pub(crate) mcp_event_streams: McpEventStreams,
     initialized: OnceLock<InitializedConnectionSessionState>,
+    pub(crate) routing: Arc<ConnectionRouting>,
 }
 
 #[derive(Debug)]
 pub(crate) struct InitializedConnectionSessionState {
-    pub(crate) experimental_api_enabled: bool,
-    pub(crate) opted_out_notification_methods: HashSet<String>,
+    pub(crate) policy: Arc<DeliveryPolicy>,
     pub(crate) app_server_client_name: String,
     pub(crate) client_version: String,
     pub(crate) request_attestation: bool,
@@ -208,12 +211,22 @@ pub(crate) struct InitializedConnectionSessionState {
 
 impl ConnectionSessionState {
     pub(crate) fn new(origin: crate::transport::ConnectionOrigin) -> Self {
+        Self::with_auth(origin, /*auth*/ None)
+    }
+
+    pub(crate) fn with_auth(
+        origin: crate::transport::ConnectionOrigin,
+        auth: Option<codex_app_server_transport::ConnectionAuth>,
+    ) -> Self {
+        let mut rpc_gate = ConnectionRpcGate::new();
+        rpc_gate.auth = auth;
         Self {
             origin,
             disconnect: CancellationToken::new(),
-            rpc_gate: Arc::new(ConnectionRpcGate::new()),
+            rpc_gate: Arc::new(rpc_gate),
             mcp_event_streams: McpEventStreams::default(),
             initialized: OnceLock::new(),
+            routing: Arc::default(),
         }
     }
 
@@ -224,14 +237,13 @@ impl ConnectionSessionState {
     pub(crate) fn experimental_api_enabled(&self) -> bool {
         self.initialized
             .get()
-            .is_some_and(|session| session.experimental_api_enabled)
+            .is_some_and(|session| session.policy.experimental_api)
     }
 
-    pub(crate) fn opted_out_notification_methods(&self) -> HashSet<String> {
+    fn opts_out(&self, method: &str) -> bool {
         self.initialized
             .get()
-            .map(|session| session.opted_out_notification_methods.clone())
-            .unwrap_or_default()
+            .is_some_and(|session| session.policy.opts_out(method))
     }
 
     pub(crate) fn app_server_client_name(&self) -> Option<&str> {
@@ -258,15 +270,28 @@ impl ConnectionSessionState {
             .map(|session| session.client_mcp_extensions.clone())
             .unwrap_or_default()
     }
+
     pub(crate) fn initialize(&self, session: InitializedConnectionSessionState) -> Result<(), ()> {
         self.initialized.set(session).map_err(|_| ())
+    }
+
+    fn activate(&self, id: ConnectionId) -> Option<ConnectionActivation> {
+        // Setup commits the session before it attempts to enqueue the reply.
+        // Keep the router on its defaults until that attempt returns.
+        let policy = Arc::clone(&self.initialized.get()?.policy);
+        Some(ConnectionActivation {
+            id,
+            request_attestation: self.request_attestation(),
+            broadcasts: self.routing.publish(policy)?,
+        })
     }
 }
 
 /// Only a successful initialize starts connection registration.
 pub(crate) struct ConnectionActivation {
-    pub(crate) id: ConnectionId,
-    pub(crate) request_attestation: bool,
+    id: ConnectionId,
+    request_attestation: bool,
+    broadcasts: OpenBroadcasts,
 }
 
 pub(crate) struct MessageProcessorArgs {
@@ -748,18 +773,15 @@ impl MessageProcessor {
         self: &Arc<Self>,
         connection_id: ConnectionId,
         request: ClientRequest,
-        connection: &ConnectionState,
+        session: Arc<ConnectionSessionState>,
         cancellation: tokio_util::sync::CancellationToken,
     ) {
         let request_id = ConnectionRequestId {
             connection_id,
             request_id: request.id().clone(),
         };
-        let request_span = crate::app_server_tracing::typed_request_span(
-            &request,
-            connection_id,
-            &connection.session,
-        );
+        let request_span =
+            crate::app_server_tracing::typed_request_span(&request, connection_id, &session);
         let mut request_context = RequestContext::new(
             request_id.clone(),
             request.method_name(),
@@ -775,20 +797,13 @@ impl MessageProcessor {
         let initialized = self
             .run_request_with_context(request_context.clone(), async {
                 let Some(activation) = self
-                    .handle_client_request(
-                        request_id,
-                        Ok(request),
-                        Arc::clone(&connection.session),
-                        request_context,
-                    )
+                    .handle_client_request(request_id, Ok(request), session, request_context)
                     .await
                 else {
                     return false;
                 };
-                // Registration can send a targeted account update. Install the filters
-                // before opening broadcasts or starting registration.
-                connection.publish_filters();
-                connection.open_broadcasts();
+                // Embedded startup may broadcast during registration.
+                activation.broadcasts.open();
                 self.connection_initialized(activation.id, activation.request_attestation)
                     .await;
                 true
@@ -868,20 +883,28 @@ impl MessageProcessor {
         }
     }
 
-    pub(crate) async fn send_initialize_notifications_to_connection(
+    pub(crate) async fn finish_json_initialize(
         &self,
-        connection_id: ConnectionId,
+        activation: ConnectionActivation,
+        status: RemoteControlStatusChangedNotification,
     ) {
+        // Queue startup messages for the joining client before it can receive broadcasts.
+        let target = &[activation.id];
         self.startup_warnings
-            .send_config_to_connections(&self.outgoing, &[connection_id])
+            .send_config_to_connections(&self.outgoing, target)
             .await;
+        self.outgoing
+            .send_server_notification_to_connections(
+                target,
+                ServerNotification::RemoteControlStatusChanged(status),
+            )
+            .await;
+        self.connection_initialized(activation.id, activation.request_attestation)
+            .await;
+        activation.broadcasts.open();
     }
 
-    pub(crate) async fn connection_initialized(
-        &self,
-        connection_id: ConnectionId,
-        request_attestation: bool,
-    ) {
+    async fn connection_initialized(&self, connection_id: ConnectionId, request_attestation: bool) {
         self.outgoing.connection_initialized(connection_id).await;
         self.account_processor
             .notify_workspace_routing_to_connection(connection_id);
@@ -1008,12 +1031,7 @@ impl MessageProcessor {
                 .initialize_processor
                 .initialize(id.connection_id, request_id, params, &session)
                 .await
-                .map(|()| {
-                    Some(ConnectionActivation {
-                        id: id.connection_id,
-                        request_attestation: session.request_attestation(),
-                    })
-                }),
+                .map(|()| session.activate(id.connection_id)),
             Ok(request) => self
                 .dispatch_initialized_client_request(id.clone(), request, session, context)
                 .await
@@ -2000,10 +2018,7 @@ impl MessageProcessor {
             .await
             .map(|response| Some(response.into())),
             ClientRequest::GatewayOAuthLogin { params, .. } => {
-                if session
-                    .opted_out_notification_methods()
-                    .contains("account/gatewayOAuth/changed")
-                {
+                if session.opts_out("account/gatewayOAuth/changed") {
                     Err(invalid_request(
                         "Gateway login requires account/gatewayOAuth/changed notifications",
                     ))

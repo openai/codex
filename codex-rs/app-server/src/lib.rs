@@ -20,22 +20,19 @@ use std::io::Result as IoResult;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::RwLock;
-use std::sync::atomic::AtomicBool;
 
 use crate::analytics_utils::analytics_events_client_from_config;
 use crate::config_manager::ConfigManager;
 use crate::connection_cleanup::ConnectionCleanupTasks;
+use crate::message_processor::ConnectionSessionState;
 use crate::message_processor::MessageProcessor;
 use crate::message_processor::MessageProcessorArgs;
 use crate::outgoing_message::ConnectionId;
 use crate::outgoing_message::OutgoingEnvelope;
 use crate::outgoing_message::OutgoingMessageSender;
-use crate::outgoing_message::QueuedOutgoingMessage;
 use crate::plugin_config_reload::PluginStartupConfig;
 use crate::transport::CHANNEL_CAPACITY;
 use crate::transport::ConnectionOrigin;
-use crate::transport::ConnectionState;
 use crate::transport::DaemonShutdownAccess;
 use crate::transport::OutboundConnectionState;
 use crate::transport::RemoteControlPolicy;
@@ -203,11 +200,7 @@ enum OutboundControlEvent {
     /// Register a new writer for an opened connection.
     Opened {
         connection_id: ConnectionId,
-        writer: mpsc::Sender<QueuedOutgoingMessage>,
-        disconnect_sender: Option<CancellationToken>,
-        initialized: Arc<AtomicBool>,
-        experimental_api_enabled: Arc<AtomicBool>,
-        opted_out_notification_methods: Arc<RwLock<HashSet<String>>>,
+        outbound: OutboundConnectionState,
     },
     /// Remove state for a closed/disconnected connection.
     Closed { connection_id: ConnectionId },
@@ -991,24 +984,8 @@ pub async fn run_main_with_transport_options(
                             break;
                         };
                         match event {
-                            OutboundControlEvent::Opened {
-                                connection_id,
-                                writer,
-                                disconnect_sender,
-                                initialized,
-                                experimental_api_enabled,
-                                opted_out_notification_methods,
-                            } => {
-                                outbound_connections.insert(
-                                    connection_id,
-                                    OutboundConnectionState::new(
-                                        writer,
-                                        initialized,
-                                        experimental_api_enabled,
-                                        opted_out_notification_methods,
-                                        disconnect_sender,
-                                    ),
-                                );
+                            OutboundControlEvent::Opened { connection_id, outbound } => {
+                                outbound_connections.insert(connection_id, outbound);
                             }
                             OutboundControlEvent::Closed { connection_id } => {
                                 outbound_connections.remove(&connection_id);
@@ -1083,7 +1060,7 @@ pub async fn run_main_with_transport_options(
         let mut thread_created_rx = processor.thread_created_receiver();
         let mut running_turn_count_rx = processor.subscribe_running_assistant_turn_count();
         let mut active_admissions_rx = processor.turn_admission.subscribe_active();
-        let mut connections = HashMap::<ConnectionId, ConnectionState>::new();
+        let mut connections = HashMap::<ConnectionId, Arc<ConnectionSessionState>>::new();
         let mut connection_cleanup_tasks = ConnectionCleanupTasks::new();
         let mut thread_listener_tasks = tokio::task::JoinSet::new();
         let mut remote_control_status_rx = remote_control_handle.status_receiver();
@@ -1202,46 +1179,30 @@ pub async fn run_main_with_transport_options(
                                 writer,
                                 disconnect_sender,
                             } => {
-                                let outbound_initialized = Arc::new(AtomicBool::new(false));
-                                let outbound_experimental_api_enabled =
-                                    Arc::new(AtomicBool::new(false));
-                                let outbound_opted_out_notification_methods =
-                                    Arc::new(RwLock::new(HashSet::new()));
+                                let session = Arc::new(ConnectionSessionState::with_auth(origin, auth));
+                                let outbound = OutboundConnectionState::new(
+                                    writer,
+                                    Arc::clone(&session.routing),
+                                    disconnect_sender,
+                                );
                                 if outbound_control_tx
                                     .send(OutboundControlEvent::Opened {
                                         connection_id,
-                                        writer,
-                                        disconnect_sender,
-                                        initialized: Arc::clone(&outbound_initialized),
-                                        experimental_api_enabled: Arc::clone(
-                                            &outbound_experimental_api_enabled,
-                                        ),
-                                        opted_out_notification_methods: Arc::clone(
-                                            &outbound_opted_out_notification_methods,
-                                        ),
+                                        outbound,
                                     })
                                     .await
                                     .is_err()
                                 {
                                     break "outbound_router_closed";
                                 }
-                                connections.insert(
-                                    connection_id,
-                                    ConnectionState::new(
-                                        origin,
-                                        auth,
-                                        outbound_initialized,
-                                        outbound_experimental_api_enabled,
-                                        outbound_opted_out_notification_methods,
-                                    ),
-                                );
+                                connections.insert(connection_id, session);
                             }
                             TransportEvent::ConnectionClosed { connection_id } => {
-                                let Some(connection_state) = connections.remove(&connection_id) else {
+                                let Some(session) = connections.remove(&connection_id) else {
                                     continue;
                                 };
-                                let stdio_closed = connection_state.origin == ConnectionOrigin::Stdio;
-                                connection_state.session.rpc_gate.close().await;
+                                let stdio_closed = session.origin == ConnectionOrigin::Stdio;
+                                session.rpc_gate.close().await;
                                 let outbound_closed = outbound_control_tx
                                     .send(OutboundControlEvent::Closed { connection_id })
                                     .await
@@ -1249,7 +1210,7 @@ pub async fn run_main_with_transport_options(
                                 let processor = Arc::clone(&processor);
                                 connection_cleanup_tasks.spawn(async move {
                                     processor
-                                        .connection_closed(connection_id, &connection_state.session)
+                                        .connection_closed(connection_id, &session)
                                         .await;
                                 });
                                 if !outbound_closed {
@@ -1262,11 +1223,11 @@ pub async fn run_main_with_transport_options(
                                 }
                             }
                             TransportEvent::IncomingMessage { connection_id, message } => {
-                                let Some(connection_state) = connections.get_mut(&connection_id) else {
+                                let Some(session) = connections.get(&connection_id) else {
                                     warn!("dropping message from unknown connection: {connection_id:?}");
                                     continue;
                                 };
-                                if connection_state.session.rpc_gate.is_closed() {
+                                if session.rpc_gate.is_closed() {
                                     continue;
                                 }
                                 match message {
@@ -1276,31 +1237,13 @@ pub async fn run_main_with_transport_options(
                                                 connection_id,
                                                 request,
                                                 &transport,
-                                                Arc::clone(&connection_state.session),
+                                                Arc::clone(session),
                                             )
                                             .await
                                         {
-                                            connection_state.publish_filters();
                                             processor
-                                                .send_initialize_notifications_to_connection(
-                                                    connection_id,
-                                                )
+                                                .finish_json_initialize(activation, remote_control_status.clone())
                                                 .await;
-                                            initialize_notification_sender
-                                                .send_server_notification_to_connections(
-                                                    &[connection_id],
-                                                    ServerNotification::RemoteControlStatusChanged(
-                                                        remote_control_status.clone(),
-                                                    ),
-                                                )
-                                                .await;
-                                            processor
-                                                .connection_initialized(
-                                                    activation.id,
-                                                    activation.request_attestation,
-                                                )
-                                                .await;
-                                            connection_state.open_broadcasts();
                                         }
                                     }
                                     JSONRPCMessage::Response(response) => {
@@ -1316,7 +1259,7 @@ pub async fn run_main_with_transport_options(
                             }
                         }
                     }
-                    Some(message) = startup_warnings_rx.recv(), if connections.values().any(|state| state.session.initialized()) => {
+                    Some(message) = startup_warnings_rx.recv(), if connections.values().any(|session| session.initialized()) => {
                         startup_warnings::send_warning(&initialize_notification_sender, message).await;
                     }
                     _ = connection_cleanup_tasks.reap_next() => {}
@@ -1343,10 +1286,9 @@ pub async fn run_main_with_transport_options(
                         match created {
                             Ok(thread_id) => {
                                 let mut subscriber_ids = Vec::new();
-                                for (connection_id, connection_state) in &connections {
+                                for (connection_id, session) in &connections {
                                     // The board only injects mail. Subscribing it keeps idle children loaded.
-                                    if connection_state
-                                        .session
+                                    if session
                                         .app_server_client_name()
                                         .is_some_and(|name| name != MESSAGE_BOARD_CLIENT_NAME)
                                     {
@@ -1382,11 +1324,9 @@ pub async fn run_main_with_transport_options(
             drop(snapshot);
             drop(thread_listener_tasks);
             if !shutdown_state.forced() {
-                futures::future::join_all(connections.iter().map(
-                    |(&connection_id, connection_state)| {
-                        processor.connection_closed(connection_id, &connection_state.session)
-                    },
-                ))
+                futures::future::join_all(connections.iter().map(|(&connection_id, session)| {
+                    processor.connection_closed(connection_id, session)
+                }))
                 .await;
                 connection_cleanup_tasks.drain().await;
                 processor.drain_background_tasks().await;

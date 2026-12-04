@@ -7,6 +7,7 @@ use super::*;
 use crate::outgoing_message::OutgoingMessage;
 use crate::thread_state::ConnectionCapabilities;
 use crate::transport::CHANNEL_CAPACITY;
+use crate::transport::ConnectionRouting;
 use crate::transport::OutboundConnectionState;
 use crate::transport::QueuedOutgoingMessage;
 use crate::transport::route_outgoing_envelope;
@@ -20,8 +21,6 @@ use core_test_support::test_codex::test_codex;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::collections::HashSet;
-use std::sync::RwLock;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -84,9 +83,7 @@ async fn stalled_replay_can_be_replaced_or_unsubscribed() -> Result<()> {
                 connection_id,
                 OutboundConnectionState::new(
                     writer_tx,
-                    Arc::new(AtomicBool::new(true)),
-                    Arc::new(AtomicBool::new(true)),
-                    Arc::new(RwLock::new(HashSet::new())),
+                    ConnectionRouting::ready(/*experimental_api*/ true, HashSet::new()),
                     Some(disconnect),
                 ),
             )]);

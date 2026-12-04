@@ -54,6 +54,7 @@ use crate::config_manager::ConfigManager;
 use crate::error_code::OVERLOADED_ERROR_CODE;
 use crate::error_code::internal_error;
 use crate::error_code::invalid_request;
+use crate::message_processor::ConnectionSessionState;
 use crate::message_processor::MessageProcessor;
 use crate::message_processor::MessageProcessorArgs;
 use crate::outgoing_message::ConnectionId;
@@ -63,7 +64,6 @@ use crate::outgoing_message::OutgoingMessageSender;
 use crate::outgoing_message::QueuedOutgoingMessage;
 use crate::plugin_config_reload::PluginStartupConfig;
 use crate::transport::CHANNEL_CAPACITY;
-use crate::transport::ConnectionState;
 use crate::transport::OutboundConnectionState;
 use crate::transport::route_outgoing_envelope;
 pub use bootstrap::EmbeddedNetworkPolicy;
@@ -580,7 +580,15 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
         }
 
         let (writer_tx, mut writer_rx) = mpsc::channel::<QueuedOutgoingMessage>(channel_capacity);
-        let (connection, outbound) = ConnectionState::in_process(writer_tx);
+        let session = Arc::new(ConnectionSessionState::new(
+            crate::transport::ConnectionOrigin::InProcess,
+        ));
+
+        let outbound = OutboundConnectionState::new(
+            writer_tx,
+            Arc::clone(&session.routing),
+            /*disconnect_sender*/ None,
+        );
         let outbound_connections = HashMap::from([(IN_PROCESS_CONNECTION_ID, outbound)]);
         let (outbound_shutdown_tx, outbound_shutdown_rx) = oneshot::channel();
         let mut outbound_handle = tokio::spawn(run_outbound_router(
@@ -632,7 +640,7 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
                                     .process_client_request(
                                         IN_PROCESS_CONNECTION_ID,
                                         *request,
-                                        &connection,
+                                        Arc::clone(&session),
                                         cancellation,
                                     )
                                     .await;
@@ -648,13 +656,13 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
                             }
                         }
                     }
-                    Some(message) = startup_warnings_rx.recv(), if connection.session.initialized() => {
+                    Some(message) = startup_warnings_rx.recv(), if session.initialized() => {
                         crate::startup_warnings::send_warning(&processor_outgoing, message).await;
                     }
                     created = thread_created_rx.recv(), if listen_for_threads => {
                         match created {
                             Ok(thread_id) => {
-                                let connection_ids = if connection.session.initialized() {
+                                let connection_ids = if session.initialized() {
                                     vec![IN_PROCESS_CONNECTION_ID]
                                 } else {
                                     Vec::<ConnectionId>::new()
@@ -677,7 +685,7 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
             processor.clear_runtime_references();
             processor.cancel_active_login().await;
             processor
-                .connection_closed(IN_PROCESS_CONNECTION_ID, &connection.session)
+                .connection_closed(IN_PROCESS_CONNECTION_ID, &session)
                 .await;
             processor.clear_all_thread_listeners().await;
             processor.drain_background_tasks().await;
