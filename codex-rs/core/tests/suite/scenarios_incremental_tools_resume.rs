@@ -412,21 +412,25 @@ async fn exec_tools_follow_current_settings_across_history() -> Result<()> {
         vec![
             1, // Initial catalog.
             1, // Disabling before any delta keeps the existing declaration.
-            2, // Enabling initializes a full catalog and its comparison state.
-            2, // Added and removed entries use developer messages.
-            2, // Disabling keeps those messages without a forced declaration.
-            3, // Hybrid mode uses ordinary declarations even with the flag enabled.
-            4, // Returning with the flag disabled uses a whole declaration.
-            5, // Fork adds planning through a whole declaration.
-            5, // Resume adds planning through the same whole declaration.
-            5, // Compaction samples the retained history.
+            1, // Enabling reuses the unchanged exec declaration.
+            1, // Added and removed entries use developer messages.
+            1, // Disabling keeps those messages without a forced declaration.
+            2, // Hybrid mode uses ordinary declarations even with the flag enabled.
+            3, // Returning with the flag disabled uses a whole declaration.
+            4, // Fork adds planning through a whole declaration.
+            4, // Resume adds planning through the same whole declaration.
+            4, // Compaction samples the retained history.
             1, // Full replacement uses the current disabled flag.
-            2, // Enabling initializes a full catalog before further deltas.
+            2, // Enabling with a changed catalog replaces the full declaration.
             2, // Resume adds planning in a developer message.
         ]
     );
-    for (before, after) in [(0, 1), (3, 4)] {
+    for (before, after) in [(0, 1), (1, 2), (3, 4)] {
         assert_eq!(declarations[before], declarations[after]);
+        assert_eq!(
+            requests[before].message_input_texts("developer"),
+            requests[after].message_input_texts("developer")
+        );
         assert!(
             requests[after]
                 .input()

@@ -441,8 +441,13 @@ impl TopLevelToolsState {
                     }
                     updates.push(WorldStateUpdate::fragment(update).standalone());
                 }
-            } else if previous.is_some() {
-                // Refresh exec when enabling granular updates, restoring it, or changing helper signatures.
+            } else if let Some(previous_tools) = previous {
+                // When granular updates start, reuse the full declaration if it is already current.
+                if previous_exec.is_none()
+                    && previous_tools.get("functions.exec") == self.hashes.get("functions.exec")
+                {
+                    return exec;
+                }
                 if previous_exec.is_some() {
                     record_changed_tool_metrics(
                         "functions.exec",
