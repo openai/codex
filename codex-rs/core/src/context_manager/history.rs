@@ -483,6 +483,7 @@ impl ContextManager {
         // a partial model window into a legacy fallback. Migrating checkpoints keep a backup
         // and can expose retained facts independently of which transcript review uses.
         let requires_parent_context = checkpoint.is_none()
+            && self.guardian_review_mode != GuardianContextMode::Independent
             && retained_context.is_some_and(|context| {
                 !context.verified_answers_complete()
                     || context.ordered_entries().any(|(_, entry)| match entry {
