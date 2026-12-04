@@ -18,6 +18,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::aliases::AliasRoot;
+use crate::catalog_prompt::COMPACT_HOST_PATHS;
 use crate::catalog_prompt::SkillPrompt;
 use crate::catalog_prompt::SkillPromptKind;
 use crate::fragments::AvailableSkillsInstructions;
@@ -88,6 +89,8 @@ struct CatalogSnapshot {
     roots: BTreeMap<String, String>,
     usage: CatalogUsage,
     instructions_sent: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    compact_paths_explained: bool,
     #[serde(default)]
     omit_descriptions: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -162,6 +165,7 @@ fn build_initial_catalog(source: &str, catalog: CatalogDelta) -> CatalogResult {
             CatalogUsage::measure(|budget| rendered.metadata_cost(budget, catalog.include_usage));
         let entries = std::mem::take(&mut rendered.entries);
         snapshot.omit_descriptions = rendered.prompt.omit_descriptions;
+        let compact_paths = rendered.prompt.kind == SkillPromptKind::CompactHostAliases;
         let fragment = rendered.into_fragment(catalog.include_usage);
         for (id, skill) in entries {
             if fragment.is_some()
@@ -173,6 +177,7 @@ fn build_initial_catalog(source: &str, catalog: CatalogDelta) -> CatalogResult {
         }
         let fragment = fragment?;
         snapshot.instructions_sent = true;
+        snapshot.compact_paths_explained = compact_paths;
         snapshot.usage = usage;
         Some(listing_body(source, fragment))
     });
@@ -194,10 +199,19 @@ fn build_catalog_update(
             && catalog.include_usage
             && previous.omit_descriptions != rendered.prompt.omit_descriptions
     });
+    let compact_paths = catalog
+        .rendered
+        .as_ref()
+        .is_some_and(|rendered| rendered.prompt.kind == SkillPromptKind::CompactHostAliases);
     let message = if previous.instructions_sent {
-        CatalogMessage::Update {
-            heading: format!("\n## {source} skills update\n"),
+        let mut heading = format!("\n## {source} skills update\n");
+        // A later discovery can introduce the first abbreviated path in this window.
+        // Include the rule in the heading so it shares the first accepted row's budget.
+        if compact_paths && !previous.compact_paths_explained {
+            heading.push_str(COMPACT_HOST_PATHS);
+            heading.push('\n');
         }
+        CatalogMessage::Update { heading }
     } else {
         CatalogMessage::FirstListing {
             prompt: catalog.rendered.as_ref().map_or(
@@ -245,6 +259,12 @@ fn build_catalog_update(
                 grant,
             },
         );
+    }
+    if compact_paths
+        && !draft.skill_lines.is_empty()
+        && (previous.instructions_sent || !draft.root_lines.is_empty())
+    {
+        previous.compact_paths_explained = true;
     }
     let mut body = draft.into_body(source);
     let mut withdrew = false;

@@ -53,6 +53,9 @@ pub use sources::SkillProviders;
 pub use state::SkillsThreadState;
 pub use telemetry::record_plugin_turn_usage;
 
+/// Allows the step's host catalog to abbreviate exactly reconstructible file paths.
+pub struct CompressSkillPaths;
+
 /// Selected environments whose discovery can use a turn-scoped filesystem grant.
 pub struct TurnSkillFilesystemGrants {
     pub environment_ids: std::collections::HashSet<String>,

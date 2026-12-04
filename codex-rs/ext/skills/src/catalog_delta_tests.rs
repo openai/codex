@@ -1,5 +1,82 @@
 use super::*;
+use crate::catalog::SkillAuthority;
+use crate::catalog::SkillCatalog;
+use crate::catalog::SkillCatalogEntry;
+use crate::catalog::SkillPackageId;
+use crate::catalog::SkillResourceId;
+use crate::catalog::SkillSourceKind;
+use crate::render::PreparedSkillCatalog;
+use crate::render::SkillCatalogRenderPolicy;
 use pretty_assertions::assert_eq;
+
+#[test]
+fn first_compact_path_in_an_update_explains_the_shorthand_once() {
+    let delta = |names: &[&str]| {
+        let root = "/work/project/.agents/skills";
+        let catalog = SkillCatalog {
+            entries: names
+                .iter()
+                .map(|&name| {
+                    let folder = if name == "legacy" { "other" } else { name };
+                    let path = format!("{root}/{folder}/SKILL.md");
+                    SkillCatalogEntry::new(
+                        SkillPackageId(path.clone()),
+                        SkillAuthority::new(SkillSourceKind::Host, "host"),
+                        name,
+                        "Instructions",
+                        SkillResourceId::new(path),
+                    )
+                    .with_alias_root(root)
+                })
+                .collect(),
+            ..SkillCatalog::default()
+        };
+        let policy = SkillCatalogRenderPolicy::CORE_COMPATIBLE
+            .with_omitted_descriptions(/*omit_descriptions*/ true)
+            .with_host_path_compression(/*compress_host_paths*/ true);
+        let prepared = PreparedSkillCatalog::new(&catalog, policy);
+        let mut rendered = prepared
+            .render(
+                SkillMetadataBudget::Characters(8_000),
+                /*include_skills_usage_instructions*/ false,
+            )
+            .unwrap();
+        rendered.entries = prepared.entries_for_render(
+            &rendered, /*grants*/ None, /*repository_environment*/ None,
+        );
+        CatalogDelta {
+            rendered: Some(rendered),
+            include_usage: false,
+            tracks_grants: true,
+            allocation: None,
+        }
+    };
+    let initial = build_initial_catalog("Host", delta(&["legacy"]));
+    assert!(!initial.body.unwrap().contains(COMPACT_HOST_PATHS));
+    let expected = format!(
+        "\n## Host skills update\n{COMPACT_HOST_PATHS}\n### Added or updated skills:\n- notes [r0]\n"
+    );
+    let mut remaining = SkillMetadataBudget::Characters(expected.chars().count());
+    let update = build_catalog_update(
+        "Host",
+        &delta(&["legacy", "notes"]),
+        initial.snapshot,
+        &mut remaining,
+    );
+    assert_eq!(update.body, Some(expected));
+    assert_eq!(remaining, SkillMetadataBudget::Characters(0));
+
+    let next = build_catalog_update(
+        "Host",
+        &delta(&["legacy", "notes", "docs"]),
+        update.snapshot,
+        &mut SkillMetadataBudget::Characters(8_000),
+    );
+    assert_eq!(
+        next.body.as_deref(),
+        Some("\n## Host skills update\n### Added or updated skills:\n- docs [r0]\n")
+    );
+}
 
 #[test]
 fn update_spends_budget_only_on_accepted_rows_and_their_new_roots() {

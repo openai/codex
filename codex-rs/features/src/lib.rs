@@ -459,6 +459,8 @@ pub enum Feature {
     SkillMcpDependencyInstall,
     /// Omit descriptions from the model-visible available-skills catalog.
     OmitSkillDescriptions,
+    /// Show only the root alias for host skills with a predictable relative path.
+    CompressSkillPaths,
     /// Removed compatibility flag for shadow skill ranking.
     SkillSearch,
     /// Append skill additions and edits within a cumulative context budget.
@@ -2291,6 +2293,12 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::OmitSkillDescriptions,
         key: "omit_skill_descriptions",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::CompressSkillPaths,
+        key: "compress_skill_paths",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
     },

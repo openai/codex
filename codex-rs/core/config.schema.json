@@ -982,6 +982,9 @@
             "compaction_image_budget": {
               "type": "boolean"
             },
+            "compress_skill_paths": {
+              "type": "boolean"
+            },
             "computer_use": {
               "type": "boolean"
             },
@@ -8514,6 +8517,9 @@
           "type": "boolean"
         },
         "compaction_image_budget": {
+          "type": "boolean"
+        },
+        "compress_skill_paths": {
           "type": "boolean"
         },
         "computer_use": {

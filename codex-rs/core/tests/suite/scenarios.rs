@@ -1670,10 +1670,14 @@ async fn astra_kickoff_with_skills_plugins_and_remote_compaction() -> Result<()>
     Ok(())
 }
 
-#[test_case::test_case(false; "descriptions")]
-#[test_case::test_case(true; "omit_descriptions")]
+#[test_case::test_case(false, false; "descriptions")]
+#[test_case::test_case(true, false; "omit_descriptions")]
+#[test_case::test_case(true, true; "compress_paths")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn astra_plugin_policy_limits_visible_skills(omit_descriptions: bool) -> Result<()> {
+async fn astra_plugin_policy_limits_visible_skills(
+    omit_descriptions: bool,
+    compress_paths: bool,
+) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
@@ -1735,6 +1739,10 @@ enabled = true
                 .features
                 .set_enabled(Feature::OmitSkillDescriptions, omit_descriptions)
                 .expect("set omit_skill_descriptions feature");
+            config
+                .features
+                .set_enabled(Feature::CompressSkillPaths, compress_paths)
+                .expect("set compress_skill_paths feature");
             config.chatgpt_base_url = chatgpt_base_url;
             config.workspace_roots = vec![config.cwd.clone()];
         })
@@ -1750,7 +1758,9 @@ enabled = true
 
     let requests = mock.requests();
     insta::assert_snapshot!(
-        if omit_descriptions {
+        if compress_paths {
+            "astra_plugin_policy_with_compressed_skill_paths"
+        } else if omit_descriptions {
             "astra_plugin_policy_without_skill_descriptions"
         } else {
             "astra_plugin_policy_limits_visible_skills"

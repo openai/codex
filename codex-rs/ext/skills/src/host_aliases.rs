@@ -5,6 +5,19 @@ use std::path::PathBuf;
 
 use crate::catalog::SkillCatalogEntry;
 
+/// Only shorten paths the model can reconstruct from the displayed name and root.
+pub(super) fn compact_root<'a>(name: &str, alias: &'a str) -> Option<&'a str> {
+    let (root, relative) = alias.split_once('/')?;
+    let folder = relative.strip_suffix("/SKILL.md")?;
+    let leaf = match name.split_once(':') {
+        None => name,
+        Some((plugin, leaf)) if !plugin.is_empty() && !leaf.contains(':') => leaf,
+        Some(_) => return None,
+    };
+    (folder == leaf && !matches!(leaf, "" | "." | "..") && !leaf.contains(['/', '\\']))
+        .then_some(root)
+}
+
 pub(crate) fn shared_host_alias_roots(entries: &[&SkillCatalogEntry]) -> Vec<String> {
     let mut plugin_version_skill_counts = HashMap::new();
     for root in entries.iter().filter_map(|entry| entry.alias_root()) {
