@@ -1698,6 +1698,74 @@ async fn channel_descriptions_migrate_legacy_storage_and_survive_reopen() {
 }
 
 #[tokio::test]
+async fn export_groups_complete_posts_across_pages_with_tied_timestamps() -> Result<()> {
+    let root = ThreadId::new();
+    let host = Arc::new(Host {
+        clock: AtomicI64::default(),
+        fail_clock: AtomicBool::new(false),
+        agent_path_calls: AtomicUsize::default(),
+        members: [(root, AgentPath::root())].into(),
+        fail_notifications: AtomicBool::new(false),
+        active: AtomicBool::new(true),
+        notifications: Mutex::default(),
+    });
+    let board = LocalAgentMessageBoard::open_in_memory(
+        &LocalBoardOptions::default(),
+        root.into(),
+        host.clone(),
+    )
+    .await?;
+    let mut expected = Vec::new();
+    for i in 0..21 {
+        let name = format!("release-{i:02}");
+        let description = format!("Policy for {name}");
+        board
+            .upsert_channel(
+                root,
+                UpsertChannelRequest {
+                    channel_name: name.clone(),
+                    description: description.clone().try_into().unwrap(),
+                },
+            )
+            .await?;
+        expected.push(ExportedChannel {
+            name,
+            description: Some(description),
+            posts: Vec::new(),
+        });
+    }
+
+    // Each timestamp spans pages. Write newer posts first to test timestamp ordering,
+    // but tie both posts in the first channel to test insertion ordering too.
+    for (timestamp, phase) in [(1, "update"), (0, "initial")] {
+        for (i, channel) in expected.iter_mut().enumerate() {
+            let post_timestamp = if i == 0 { 1 } else { timestamp };
+            host.clock.store(post_timestamp, Ordering::SeqCst);
+            let request_id = format!("{phase} for {}", channel.name);
+            let text = if timestamp == 0 && i == 0 {
+                "x".repeat(20_001) // Exceeds the entire preview budget.
+            } else {
+                request_id.clone()
+            };
+            let metadata = board
+                .append(
+                    root,
+                    AppendRequest {
+                        request_id,
+                        destination: PostDestination::Channel(channel.name.clone()),
+                        text: text.clone(),
+                    },
+                )
+                .await?;
+            channel.posts.push(StoredPost { metadata, text });
+        }
+    }
+    expected[0].posts.swap(0, 1);
+    assert_eq!(board.read_only_handle().export(root).await?, expected);
+    Ok(())
+}
+
+#[tokio::test]
 async fn silent_appends_preserve_evidence_and_explicit_subscriptions()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;

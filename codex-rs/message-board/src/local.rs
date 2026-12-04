@@ -45,6 +45,7 @@ use uuid::Uuid;
 
 mod catalog;
 pub(crate) mod connection;
+pub(crate) mod export;
 mod json_search;
 mod lifecycle;
 pub(crate) mod options;
@@ -71,10 +72,11 @@ pub struct LocalAgentMessageBoard {
     nested_json_pointer: Option<&'static str>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct StoredPost {
-    metadata: PostMetadata,
-    text: String,
+/// Complete stored post, including its original text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredPost {
+    pub metadata: PostMetadata,
+    pub text: String,
 }
 
 impl LocalAgentMessageBoard {
