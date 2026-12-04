@@ -41,6 +41,8 @@ use codex_app_server_protocol::ThreadDeleteResponse;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadListParams;
 use codex_app_server_protocol::ThreadListResponse;
+use codex_app_server_protocol::ThreadReadParams;
+use codex_app_server_protocol::ThreadReadResponse;
 use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadSectionCreateParams;
 use codex_app_server_protocol::ThreadSectionDeleteParams;
@@ -189,6 +191,47 @@ async fn thread_start_defaults_to_legacy_without_history_list_support() -> Resul
     let ThreadStartResponse { thread, .. } = mcp.start_thread(ThreadStartParams::default()).await?;
 
     assert_eq!(thread.history_mode, ThreadHistoryMode::Legacy);
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_read_skips_stored_lookup_for_ephemeral_threads() -> Result<()> {
+    let codex_home = TempDir::new()?;
+    let store_id = Uuid::new_v4().to_string();
+    create_config_toml_with_thread_store(codex_home.path(), "http://127.0.0.1:1", &store_id)?;
+    let store = InMemoryThreadStore::for_id(store_id.clone());
+    let _in_memory_store = InMemoryThreadStoreId { store_id };
+    let client = start_in_process_server(codex_home.path()).await?;
+
+    let started = client
+        .request(ClientRequest::ThreadStart {
+            request_id: RequestId::Integer(1),
+            params: ThreadStartParams {
+                ephemeral: Some(true),
+                ..Default::default()
+            },
+        })
+        .await?
+        .expect("thread/start should succeed");
+    let ThreadStartResponse { thread, .. } = serde_json::from_value(started)?;
+
+    let reads_before = store.calls().await.read_thread;
+    let response = client
+        .request(ClientRequest::ThreadRead {
+            request_id: RequestId::Integer(2),
+            params: ThreadReadParams {
+                thread_id: thread.id.clone(),
+                include_turns: false,
+            },
+        })
+        .await?
+        .expect("thread/read should return live metadata");
+    let ThreadReadResponse { thread: read, .. } = serde_json::from_value(response)?;
+    assert_eq!(read.id, thread.id);
+    assert!(read.ephemeral);
+    assert_eq!(store.calls().await.read_thread, reads_before);
+
+    client.shutdown().await?;
     Ok(())
 }
 
