@@ -40,6 +40,10 @@ impl PluginGitMode {
     pub(crate) fn command(self, git_binary: &Path) -> Command {
         let mut command = codex_utils_process::background_command(git_binary);
         command.args(["-c", codex_git_utils::SAFE_BARE_REPOSITORY_CONFIG]);
+        // Staging under CODEX_HOME can push plugin paths beyond Windows' MAX_PATH.
+        // Set this on every invocation, including the reset that writes the checkout.
+        #[cfg(windows)]
+        command.args(["-c", "core.longpaths=true"]);
         if matches!(self, Self::Automatic) {
             command.env("GIT_OPTIONAL_LOCKS", "0");
             for name in REPOSITORY_LOCAL_GIT_ENVIRONMENT_VARIABLES {

@@ -369,6 +369,10 @@ mod tests {
             [
                 OsStr::new("-c"),
                 OsStr::new(codex_git_utils::SAFE_BARE_REPOSITORY_CONFIG),
+                #[cfg(windows)]
+                OsStr::new("-c"),
+                #[cfg(windows)]
+                OsStr::new("core.longpaths=true"),
             ]
         );
         assert_eq!(
