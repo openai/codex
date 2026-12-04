@@ -402,7 +402,6 @@ pub(crate) fn validate_explicit_feature_settings_in_config_toml(
     cfg: &ConfigToml,
     feature_requirements: Option<&Sourced<FeatureRequirementsToml>>,
 ) -> std::io::Result<()> {
-    resolve_runtime_auth_mode(cfg, feature_requirements)?;
     let Some(Sourced {
         value: feature_requirements,
         source,

@@ -978,7 +978,7 @@ fn retired_feature_requirements_do_not_pin_configured_values(
                 name: "enterprise".to_string(),
             },
         );
-        validate_feature_requirements_for_config_toml(&cfg, Some(&requirement))?;
+        validate_feature_requirements_for_config_toml(&cfg, &cfg, Some(&requirement))?;
 
         let configured_features = Features::from_sources(
             FeatureConfigSource {

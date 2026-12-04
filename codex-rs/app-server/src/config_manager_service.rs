@@ -41,6 +41,7 @@ use codex_protocol::protocol::AskForApproval;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use serde_json::Value as JsonValue;
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 use thiserror::Error;
@@ -362,6 +363,7 @@ impl ConfigManager {
     ) -> Result<ConfigWriteResponse, ConfigManagerError> {
         let mut user_config = user_layer.config.clone();
         let mut credential_provider_edits = CredentialProviderEdits::new(&user_config);
+        let mut written_features = BTreeSet::new();
         let mut parsed_segments = Vec::new();
         let mut config_edits = Vec::new();
 
@@ -436,6 +438,18 @@ impl ConfigManager {
                 })
             });
 
+            match segments.as_slice() {
+                [root, feature, ..] if root == "features" => {
+                    written_features.insert(feature.clone());
+                }
+                [root] if root == "features" => {
+                    if let Some(table) = parsed_value.as_ref().and_then(TomlValue::as_table) {
+                        written_features.extend(table.keys().cloned());
+                    }
+                }
+                _ => {}
+            }
+
             if let Some(edit) = credential_provider_edits.apply(
                 &mut user_config,
                 &segments,
@@ -490,25 +504,46 @@ impl ConfigManager {
                 format!("Invalid configuration: {err}"),
             )
         })?;
-        let user_config_toml =
-            deserialize_config_toml_with_base(user_config.clone(), self.codex_home()).map_err(
-                |err| {
-                    ConfigManagerError::write(
-                        ConfigWriteErrorCode::ConfigValidationError,
-                        format!("Invalid configuration: {err}"),
-                    )
-                },
-            )?;
-        validate_feature_requirements_for_config_toml(
-            &user_config_toml,
-            layers.requirements().feature_requirements.as_ref(),
-        )
-        .map_err(|err| {
-            ConfigManagerError::write(
-                ConfigWriteErrorCode::ConfigValidationError,
-                format!("Invalid configuration: {err}"),
+        let parse_config = |value| {
+            deserialize_config_toml_with_base(value, self.codex_home()).map_err(|err| {
+                ConfigManagerError::write(
+                    ConfigWriteErrorCode::ConfigValidationError,
+                    format!("Invalid configuration: {err}"),
+                )
+            })
+        };
+        let candidate = parse_config(user_config.clone())?;
+        if let Some(requirements) = layers.requirements().feature_requirements.as_ref() {
+            // A table upsert can leave sibling features from an older config. Validate
+            // the final values of the supplied features, even for explicit no-op edits.
+            let mut explicit = toml::Table::new();
+            if let Some(features) = user_config.get("features").and_then(TomlValue::as_table) {
+                let written = written_features
+                    .into_iter()
+                    .filter_map(|key| features.get(&key).map(|value| (key, value.clone())))
+                    .collect();
+                explicit.insert("features".into(), TomlValue::Table(written));
+            }
+            // Core knows which top-level booleans are feature toggles.
+            for path in &parsed_segments {
+                let key = &path[0];
+                if let Some(value @ TomlValue::Boolean(_)) = user_config.get(key) {
+                    explicit.insert(key.clone(), value.clone());
+                }
+            }
+            let explicit = parse_config(TomlValue::Table(explicit))?;
+            validate_feature_requirements_for_config_toml(
+                &candidate,
+                &explicit,
+                Some(requirements),
             )
-        })?;
+            .map_err(|err| {
+                ConfigManagerError::write(
+                    ConfigWriteErrorCode::ConfigValidationError,
+                    format!("Invalid configuration: {err}"),
+                )
+            })?;
+        }
         let updated_layers = layers
             .with_user_config(&provided_path, user_config.clone())
             .map_err(|err| {

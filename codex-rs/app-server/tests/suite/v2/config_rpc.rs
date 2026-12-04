@@ -3002,3 +3002,91 @@ fn assert_config_layers(
     );
     assert!(matches!(system.name, ConfigLayerSource::System { .. }));
 }
+
+#[test_case::test_case(false, true; "stale local false")]
+#[test_case::test_case(true, true; "matching required true")]
+#[test_case::test_case(false, false; "matching required false")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_update_policy_model_write(local: bool, required: bool) -> Result<()> {
+    let home = TempDir::new()?;
+    write_config(&home, &format!("[features]\nin_app_updates = {local}\n"))?;
+    std::fs::write(
+        home.path().join("requirements.toml"),
+        format!("[features]\nin_app_updates = {required}\n"),
+    )?;
+    let mut server = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .without_auto_env()
+        .build_initialized_with_timeout(DEFAULT_READ_TIMEOUT)
+        .await?;
+
+    // Matches getModelConfigWriteParams without a legacy profile selector.
+    let id = server
+        .send_config_batch_write_request(ConfigBatchWriteParams {
+            edits: vec![
+                ConfigEdit {
+                    key_path: "model".to_string(),
+                    value: json!("gpt-new"),
+                    merge_strategy: MergeStrategy::Upsert,
+                },
+                ConfigEdit {
+                    key_path: "model_reasoning_effort".to_string(),
+                    value: json!("medium"),
+                    merge_strategy: MergeStrategy::Upsert,
+                },
+            ],
+            file_path: None,
+            expected_version: None,
+            reload_user_config: true,
+        })
+        .await?;
+    let written: ConfigWriteResponse =
+        timeout(DEFAULT_READ_TIMEOUT, server.read_response(id)).await??;
+    assert_eq!(written.status, WriteStatus::Ok);
+
+    let config_path = home.path().join("config.toml");
+    let persisted_before_control = std::fs::read(&config_path)?;
+    let persisted: toml::Value = toml::from_str(std::str::from_utf8(&persisted_before_control)?)?;
+    assert_eq!(persisted["model"].as_str(), Some("gpt-new"));
+    assert_eq!(persisted["model_reasoning_effort"].as_str(), Some("medium"));
+
+    // Explicitly requesting the conflicting value must still fail, including
+    // when that same value was already present in the stale fixture.
+    let id = server
+        .send_config_value_write_request(ConfigValueWriteParams {
+            key_path: "features.in_app_updates".to_string(),
+            value: json!(!required),
+            merge_strategy: MergeStrategy::Replace,
+            file_path: None,
+            expected_version: None,
+        })
+        .await?;
+    let denied: JSONRPCError = timeout(
+        DEFAULT_READ_TIMEOUT,
+        server.read_stream_until_error_message(RequestId::Integer(id)),
+    )
+    .await??;
+    let code = denied
+        .error
+        .data
+        .as_ref()
+        .and_then(|data| data.get("config_write_error_code"))
+        .and_then(|value| value.as_str());
+    assert!(matches!(
+        code,
+        Some("configRequirementReadonly" | "configValidationError")
+    ));
+    assert_eq!(std::fs::read(&config_path)?, persisted_before_control);
+
+    let id = server.send_config_requirements_read_request().await?;
+    let policy: ConfigRequirementsReadResponse =
+        timeout(DEFAULT_READ_TIMEOUT, server.read_response(id)).await??;
+    assert_eq!(
+        policy
+            .requirements
+            .and_then(|requirements| requirements.feature_requirements)
+            .and_then(|features| features.get("in_app_updates").copied()),
+        Some(required),
+    );
+    Ok(())
+}

@@ -1848,6 +1848,100 @@ fast_mode = true
 }
 
 #[tokio::test]
+async fn batch_write_with_stale_feature_requirement() -> Result<()> {
+    let tmp = tempdir()?;
+    let path = tmp.path().join(CONFIG_TOML_FILE);
+    std::fs::write(
+        &path,
+        "experimental_use_unified_exec_tool = false\n[features]\nin_app_updates = false\n",
+    )?;
+    let service = ConfigManager::new_for_tests(
+        tmp.path().to_path_buf(),
+        vec![],
+        LoaderOverrides::without_managed_config_for_tests(),
+        CloudConfigBundleFixture::loader_with_enterprise_requirement(
+            "[features]\nin_app_updates = true\nunified_exec = true\n",
+        ),
+    );
+    let edit = |key: &str, value| ApiConfigEdit {
+        key_path: key.into(),
+        value,
+        merge_strategy: MergeStrategy::Upsert,
+    };
+    let batch = |edits| ConfigBatchWriteParams {
+        edits,
+        file_path: None,
+        expected_version: None,
+        reload_user_config: false,
+    };
+
+    service
+        .batch_write(batch(vec![
+            edit("model", "test-model".into()),
+            edit("model_reasoning_effort", "high".into()),
+            edit("hide_agent_reasoning", true.into()),
+            edit("desktop.appearanceTheme", "dark".into()),
+            edit("desktop.selected-avatar-id", "codex".into()),
+            edit("plugins.sample@catalog.enabled", true.into()),
+            edit("projects.\"/tmp/sample\".trust_level", "trusted".into()),
+            edit("features", serde_json::json!({ "view_image": true })),
+        ]))
+        .await?;
+    let saved = std::fs::read_to_string(&path)?;
+    assert_eq!(
+        toml::from_str::<TomlValue>(&saved)?,
+        toml::from_str::<TomlValue>(
+            r#"
+model = "test-model"
+model_reasoning_effort = "high"
+hide_agent_reasoning = true
+experimental_use_unified_exec_tool = false
+[desktop]
+appearanceTheme = "dark"
+selected-avatar-id = "codex"
+[plugins."sample@catalog"]
+enabled = true
+[projects."/tmp/sample"]
+trust_level = "trusted"
+[features]
+in_app_updates = false
+view_image = true
+"#
+        )?,
+    );
+    assert!(
+        service
+            .load_latest_config(/*fallback_cwd*/ None)
+            .await?
+            .features
+            .enabled(codex_features::Feature::InAppUpdates)
+    );
+
+    // Even a no-op rewrite of the stale value must reject the entire batch.
+    for forbidden in [
+        edit("features.in_app_updates", false.into()),
+        edit("experimental_use_unified_exec_tool", false.into()),
+        edit("features.unified_exec", false.into()),
+        ApiConfigEdit {
+            merge_strategy: MergeStrategy::Replace,
+            ..edit("features", serde_json::json!({ "in_app_updates": false }))
+        },
+        edit("features", serde_json::json!({ "in_app_updates": false })),
+    ] {
+        let err = service
+            .batch_write(batch(vec![edit("model", "rejected".into()), forbidden]))
+            .await
+            .expect_err("explicit conflict");
+        assert_eq!(
+            err.write_error_code(),
+            Some(ConfigWriteErrorCode::ConfigValidationError)
+        );
+        assert_eq!(std::fs::read_to_string(&path)?, saved);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn write_value_rejects_exact_managed_requirement() {
     let tmp = tempdir().expect("tempdir");
     let path = tmp.path().join(CONFIG_TOML_FILE);
