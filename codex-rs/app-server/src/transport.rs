@@ -46,10 +46,6 @@ impl ConnectionRouting {
         self.0.set(Arc::clone(&policy)).ok()?;
         Some(OpenBroadcasts(policy))
     }
-
-    fn policy(&self) -> Option<&DeliveryPolicy> {
-        self.0.get().map(Arc::as_ref)
-    }
 }
 
 #[derive(Debug)]
@@ -89,6 +85,18 @@ pub(crate) struct OutboundConnectionState {
     disconnect_sender: Option<CancellationToken>,
 }
 
+enum Audience {
+    Targeted,
+    Broadcast,
+}
+
+struct Recipient {
+    connection_id: ConnectionId,
+    writer: mpsc::Sender<QueuedOutgoingMessage>,
+    disconnect_on_full: bool,
+    experimental_api: bool,
+}
+
 impl OutboundConnectionState {
     pub(crate) fn new(
         writer: mpsc::Sender<QueuedOutgoingMessage>,
@@ -102,8 +110,38 @@ impl OutboundConnectionState {
         }
     }
 
-    fn can_disconnect(&self) -> bool {
-        self.disconnect_sender.is_some()
+    fn select(
+        &self,
+        connection_id: ConnectionId,
+        audience: Audience,
+        message: &OutgoingMessage,
+    ) -> Option<Recipient> {
+        // Before publication only targeted messages can pass, with stable defaults.
+        let policy = self.routing.0.get();
+        if matches!(audience, Audience::Broadcast)
+            && !policy.is_some_and(|policy| policy.broadcasts_open.load(Ordering::Acquire))
+        {
+            return None;
+        }
+        let experimental_api = policy.is_some_and(|policy| policy.experimental_api);
+        if let OutgoingMessage::AppServerNotification(event) = message {
+            let notification = &event.notification;
+            if !experimental_api && notification.experimental_reason().is_some() {
+                return None;
+            }
+            if let Some(policy) = policy
+                && !policy.opted_out.is_empty()
+                && policy.opts_out(&notification.to_string())
+            {
+                return None;
+            }
+        }
+        Some(Recipient {
+            connection_id,
+            writer: self.writer.clone(),
+            disconnect_on_full: self.disconnect_sender.is_some(),
+            experimental_api,
+        })
     }
 
     pub(crate) fn request_disconnect(&self) {
@@ -113,47 +151,36 @@ impl OutboundConnectionState {
     }
 }
 
-fn should_skip_notification_for_connection(
-    policy: Option<&DeliveryPolicy>,
-    message: &OutgoingMessage,
-) -> bool {
-    let OutgoingMessage::AppServerNotification(envelope) = message else {
-        return false;
-    };
-    let notification = &envelope.notification;
-    (!policy.is_some_and(|policy| policy.experimental_api)
-        && notification.experimental_reason().is_some())
-        || policy.is_some_and(|policy| policy.opts_out(&notification.to_string()))
-}
-
 fn disconnect_connection(
     connections: &mut HashMap<ConnectionId, OutboundConnectionState>,
     connection_id: ConnectionId,
-) -> bool {
+) {
     if let Some(connection_state) = connections.remove(&connection_id) {
         connection_state.request_disconnect();
-        return true;
     }
-    false
 }
 
 async fn send_message_to_connection(
     connections: &mut HashMap<ConnectionId, OutboundConnectionState>,
-    connection_id: ConnectionId,
-    message: OutgoingMessage,
+    recipient: Recipient,
+    mut message: OutgoingMessage,
     write_complete_tx: Option<tokio::sync::oneshot::Sender<()>>,
-) -> bool {
-    let Some(connection_state) = connections.get(&connection_id) else {
-        warn!("dropping message for disconnected connection: {connection_id:?}");
-        return false;
-    };
-    let policy = connection_state.routing.policy();
-    let message = filter_outgoing_message_for_connection(policy, message);
-    if should_skip_notification_for_connection(policy, &message) {
-        return false;
+) {
+    let Recipient {
+        connection_id,
+        writer,
+        disconnect_on_full,
+        experimental_api,
+    } = recipient;
+    if !experimental_api
+        && let OutgoingMessage::Request(ServerRequest::CommandExecutionRequestApproval {
+            params,
+            ..
+        }) = &mut message
+    {
+        params.strip_experimental_fields();
     }
 
-    let writer = connection_state.writer.clone();
     let optional_progress = matches!(
         &message,
         OutgoingMessage::AppServerNotification(envelope)
@@ -166,51 +193,26 @@ async fn send_message_to_connection(
     if optional_progress {
         // Keep room for the required response that follows optional progress.
         if writer.capacity() <= 1 {
-            return false;
+            return;
         }
         if let Err(mpsc::error::TrySendError::Closed(_)) = writer.try_send(queued_message) {
-            return disconnect_connection(connections, connection_id);
+            disconnect_connection(connections, connection_id);
         }
-        false
-    } else if connection_state.can_disconnect() {
+    } else if disconnect_on_full {
         match writer.try_send(queued_message) {
-            Ok(()) => false,
+            Ok(()) => {}
             Err(mpsc::error::TrySendError::Full(_)) => {
                 warn!(
                     "disconnecting slow connection after outbound queue filled: {connection_id:?}"
                 );
-                disconnect_connection(connections, connection_id)
+                disconnect_connection(connections, connection_id);
             }
             Err(mpsc::error::TrySendError::Closed(_)) => {
-                disconnect_connection(connections, connection_id)
+                disconnect_connection(connections, connection_id);
             }
         }
     } else if writer.send(queued_message).await.is_err() {
-        disconnect_connection(connections, connection_id)
-    } else {
-        false
-    }
-}
-
-fn filter_outgoing_message_for_connection(
-    policy: Option<&DeliveryPolicy>,
-    message: OutgoingMessage,
-) -> OutgoingMessage {
-    let experimental_api_enabled = policy.is_some_and(|policy| policy.experimental_api);
-    match message {
-        OutgoingMessage::Request(ServerRequest::CommandExecutionRequestApproval {
-            request_id,
-            mut params,
-        }) => {
-            if !experimental_api_enabled {
-                params.strip_experimental_fields();
-            }
-            OutgoingMessage::Request(ServerRequest::CommandExecutionRequestApproval {
-                request_id,
-                params,
-            })
-        }
-        _ => message,
+        disconnect_connection(connections, connection_id);
     }
 }
 
@@ -224,30 +226,29 @@ pub(crate) async fn route_outgoing_envelope(
             message,
             write_complete_tx,
         } => {
-            let _ =
-                send_message_to_connection(connections, connection_id, message, write_complete_tx)
+            let Some(connection) = connections.get(&connection_id) else {
+                warn!("dropping message for disconnected connection: {connection_id:?}");
+                return;
+            };
+            if let Some(recipient) = connection.select(connection_id, Audience::Targeted, &message)
+            {
+                send_message_to_connection(connections, recipient, message, write_complete_tx)
                     .await;
+            }
         }
         OutgoingEnvelope::Broadcast { message } => {
-            let target_connections: Vec<ConnectionId> = connections
+            // A client that joins during a writer wait starts with the next broadcast.
+            let recipients: Vec<_> = connections
                 .iter()
-                .filter_map(|(connection_id, connection_state)| {
-                    let policy = connection_state.routing.policy()?;
-                    if policy.broadcasts_open.load(Ordering::Acquire)
-                        && !should_skip_notification_for_connection(Some(policy), &message)
-                    {
-                        Some(*connection_id)
-                    } else {
-                        None
-                    }
+                .filter_map(|(&id, connection)| {
+                    connection.select(id, Audience::Broadcast, &message)
                 })
                 .collect();
-
-            let messages = std::iter::repeat_n(message, target_connections.len());
-            for (connection_id, message) in target_connections.into_iter().zip(messages) {
-                let _ = send_message_to_connection(
+            let messages = std::iter::repeat_n(message, recipients.len());
+            for (recipient, message) in recipients.into_iter().zip(messages) {
+                send_message_to_connection(
                     connections,
-                    connection_id,
+                    recipient,
                     message,
                     /*write_complete_tx*/ None,
                 )
