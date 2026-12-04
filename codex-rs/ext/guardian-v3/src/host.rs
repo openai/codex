@@ -14,7 +14,6 @@ use codex_core::config::Config;
 use codex_core::guardian_review::PreserveReviewWrites;
 use codex_core::guardian_review::ReviewPreparationError;
 use codex_core::guardian_review::ReviewRetrieval;
-use codex_core::guardian_review::ShadowIntake;
 use codex_core::guardian_review::ShadowReviewer;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionFuture;
@@ -563,7 +562,6 @@ impl ThreadLifecycleContributor<Config> for Host {
                 enrollment.drain().await;
             }
             input.thread_store.remove::<ShadowReviewer>();
-            input.thread_store.remove::<ShadowIntake>();
             if let Some(actor) = input.thread_store.remove::<ActorReviewer>() {
                 actor.shutdown(crate::actor::Shutdown::ThreadStop).await;
             }

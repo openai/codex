@@ -3,7 +3,6 @@
 
 use crate::guardian::routes_approval_policy_to_guardian;
 use crate::guardian::runtime::ReviewRuntime;
-use crate::guardian_review::ShadowIntake;
 use crate::guardian_review::ShadowReviewer;
 use codex_extension_api::ExtensionData;
 use codex_features::Feature;
@@ -47,7 +46,7 @@ pub(in crate::guardian) fn start(
         return None;
     }
     let store = &live.session.services.thread_extension_data;
-    let intake = store.get::<ShadowIntake>()?;
+    let observer = store.get::<ShadowReviewer>()?;
     let turn = live.context.turn();
     let config = &turn.config;
     if live.attached_reviewer.is_some()
@@ -69,20 +68,12 @@ pub(in crate::guardian) fn start(
     if live.history_reset.is_cancelled()
         || runtime.cancellation.is_cancelled()
         || shadow_turn.aborted.is_cancelled()
+        || observer.cancellation.is_cancelled()
     {
         return None;
     }
     let telemetry = &live.context.turn().session_telemetry;
     let category = live.request.category;
-    if intake.is_stopped() {
-        tracing::debug!("Guardian shadow review skipped after intake stopped");
-        CohortSample::skipped(telemetry, category, "intake_stopped");
-        return None;
-    }
-    let observer = store.get::<ShadowReviewer>()?;
-    if observer.cancellation.is_cancelled() {
-        return None;
-    }
     let slot = store.get_or_init(ShadowSlot::default);
     let Ok(permit) = Arc::clone(&slot.0).try_lock_owned() else {
         tracing::debug!("Guardian shadow reviewer busy");

@@ -9,7 +9,6 @@ use std::sync::Weak;
 use anyhow::Context;
 use codex_core::CodexThread;
 use codex_core::config::Config;
-use codex_core::guardian_review::ShadowIntake;
 use codex_core::guardian_review::ShadowReviewer;
 use codex_extension_api::ConfigContributor;
 use codex_extension_api::ExtensionData;
@@ -44,7 +43,6 @@ enum State {
 
 pub(super) struct Enrollment {
     state: Mutex<State>,
-    intake: Arc<ShadowIntake>,
     tasks: TaskTracker,
 }
 
@@ -55,7 +53,6 @@ impl Default for Enrollment {
                 codex_protocol::protocol::ThreadHistoryMode::Paginated,
                 codex_history::HistoryInitialization::New,
             ))),
-            intake: Arc::default(),
             tasks: TaskTracker::new(),
         }
     }
@@ -84,7 +81,6 @@ impl Drop for IntakeGuard {
             return;
         }
         *state = State::IntakeStopped;
-        enrollment.intake.set_stopped(/*stopped*/ true);
         enrollment.retire(thread, &self.tree);
     }
 }
@@ -95,7 +91,6 @@ impl Enrollment {
         if let State::Running(tree) = std::mem::replace(&mut *state, State::Off) {
             self.retire(thread, &tree);
         }
-        self.intake.set_stopped(/*stopped*/ false);
     }
 
     fn retire(&self, thread: &ExtensionData, tree: &TreeDelivery) {
@@ -201,7 +196,6 @@ impl Host {
             else {
                 return;
             };
-            thread.insert_arc(Arc::clone(&enrollment.intake));
             let state = enrollment
                 .state
                 .lock()
@@ -223,7 +217,6 @@ impl Host {
         };
         let tree = Arc::new(TreeDelivery::default());
         *state = State::Running(Arc::clone(&tree));
-        thread.insert_arc(Arc::clone(&enrollment.intake));
         {
             let mut roots = roots.lock().unwrap_or_else(PoisonError::into_inner);
             roots.retain(|_, enrollment| enrollment.strong_count() > 0);

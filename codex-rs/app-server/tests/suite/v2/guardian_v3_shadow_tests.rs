@@ -299,13 +299,8 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
     .await?;
     drop(hold);
     check(&mut app, "next", "Check again.").await?;
-    app.wait_for_stderr_line(
-        "Guardian shadow review skipped after intake stopped",
-        TIMEOUT,
-    )
-    .await?;
-    assert_eq!(stream.requests().await.len(), 6);
     app.shutdown_gracefully().await?;
+    assert_eq!(stream.requests().await.len(), 6);
     assert!(
         codex_core::find_thread_path_by_id_str(home.path(), shadow_id, /*state_db_ctx*/ None)
             .await?

@@ -561,7 +561,6 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
     use codex_core::config::Config;
     use codex_core::config::LoaderOverrides;
     use codex_core::guardian_review::AttachedReviewer;
-    use codex_core::guardian_review::ShadowIntake;
     use codex_core::guardian_review::ShadowReviewer;
     use codex_extension_api::ExtensionData;
     use codex_extension_api::ExtensionRegistryBuilder;
@@ -820,13 +819,11 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
             ]),
         ).await;
         append(/*order*/ 2, message_kib).await?;
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            old_reviewer.cancellation.cancelled(),
-        )
+        tokio::time::timeout(Duration::from_secs(10), async {
+            old_reviewer.cancellation.cancelled().await;
+            child_reviewer.cancellation.cancelled().await;
+        })
         .await?;
-        let intake = child_store.get::<ShadowIntake>().context("child intake")?;
-        assert!(intake.is_stopped());
         assert_eq!(route.requests().len(), expected_calls);
         // Channel summaries include post counts and the last message ID.
         assert_eq!(board.list_channels(root, query).await?, before);
@@ -956,7 +953,7 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
     assert!(reader.upgrade().is_none());
     assert!(inbox.upgrade().is_none());
 
-    // Both a surviving actor and one that never had a reviewer report the root's failure.
+    // Surviving and newly created children stay detached after the root's failure.
     turns
         .on_turn_start(codex_extension_api::TurnStartInput {
             thread_store: child_store,
@@ -974,20 +971,13 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
             thread_store: &late_child,
         })
         .await;
-    let actors = [thread, child_store, &late_child];
-    for actor in actors {
+    for actor in [thread, child_store, &late_child] {
         assert!(actor.get::<ShadowReviewer>().is_none());
         assert!(actor.get::<crate::ActorReviewer>().is_none());
-        let intake = actor.get::<ShadowIntake>().context("intake status")?;
-        assert!(intake.is_stopped());
     }
 
     // Re-enroll after failure so thread shutdown still exercises a running board.
     settings.on_config_changed(&session, thread, &config, &disabled);
-    for actor in actors {
-        let intake = actor.get::<ShadowIntake>().context("intake status")?;
-        assert!(!intake.is_stopped());
-    }
     settings.on_config_changed(&session, thread, &disabled, &config);
     turns.on_turn_start(start()).await;
     enrollment.drain().await;
