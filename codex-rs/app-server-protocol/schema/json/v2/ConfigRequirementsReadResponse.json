@@ -489,6 +489,16 @@
             "null"
           ]
         },
+        "allowedModelProviders": {
+          "description": "Permitted inference provider IDs. An empty list permits no inference.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "allowedPermissionProfiles": {
           "additionalProperties": {
             "type": "boolean"

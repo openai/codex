@@ -281,6 +281,7 @@ fn populate_merged_regular_fields_with_sources(
         log_dir,
         model_catalog_json,
         model_provider,
+        allowed_model_providers,
         model_providers,
         check_for_update_on_startup,
         allow_login_shell,
@@ -333,6 +334,7 @@ fn populate_merged_regular_fields_with_sources(
     set_sourced!(log_dir, &["log_dir"]);
     set_sourced!(model_catalog_json, &["model_catalog_json"]);
     set_sourced!(model_provider, &["model_provider"]);
+    set_sourced!(allowed_model_providers, &["allowed_model_providers"]);
     set_sourced!(model_providers, &["model_providers"]);
     set_sourced!(
         check_for_update_on_startup,

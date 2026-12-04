@@ -13297,6 +13297,13 @@ class ConfigRequirements(BaseModel):
             description="Effective login methods after managed, forced-login, and workspace restrictions. An empty list permits no login method. Older servers may omit this field.",
         ),
     ] = None
+    allowed_model_providers: Annotated[
+        list[str] | None,
+        Field(
+            alias="allowedModelProviders",
+            description="Permitted inference provider IDs. An empty list permits no inference.",
+        ),
+    ] = None
     allowed_permission_profiles: Annotated[
         dict[str, Any] | None, Field(alias="allowedPermissionProfiles")
     ] = None

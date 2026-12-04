@@ -187,3 +187,91 @@ async fn dotted_managed_provider_id_hides_exact_origins() -> Result<()> {
     assert!(response.origins.contains_key("model_providers.corp.name"));
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn allowlist_controls_provider_list_writes_and_thread_selection() -> Result<()> {
+    let home = TempDir::new()?;
+    std::fs::write(
+        home.path().join("requirements.toml"),
+        r#"
+allowed_model_providers = ["company", "openai"]
+[model_providers.company]
+name = "Company"
+base_url = "https://managed.example.test/v1"
+"#,
+    )?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        r#"
+openai_base_url = "https://local.example.test"
+chatgpt_base_url = "https://local.example.test"
+[model_providers.company]
+name = "Local override"
+base_url = "https://local.example.test"
+[model_providers.local]
+name = "Local"
+"#,
+    )?;
+    let mut server = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .build_initialized()
+        .await?;
+    let id = server.send_config_requirements_read_request().await?;
+    let requirements: ConfigRequirementsReadResponse = server.read_response(id).await?;
+    assert_eq!(
+        requirements
+            .requirements
+            .expect("managed policy")
+            .allowed_model_providers,
+        Some(vec!["company".into(), "openai".into()])
+    );
+
+    let id = server
+        .send_config_read_request(ConfigReadParams {
+            include_layers: false,
+            cwd: None,
+        })
+        .await?;
+    let read: ConfigReadResponse = server.read_response(id).await?;
+    assert_eq!(read.config.model_provider.as_deref(), Some("company"));
+    assert_ne!(
+        json!(read.config)["chatgpt_base_url"],
+        "https://local.example.test"
+    );
+    let id = server
+        .send_request("modelProvider/list", Some(json!({})))
+        .await?;
+    let list: serde_json::Value = server.read_response(id).await?;
+    assert_eq!(list["defaultProviderId"], "company");
+    assert_eq!(list["canChangeDefault"], true);
+    let providers = list["data"].as_array().expect("provider list");
+    assert_eq!(providers.len(), 2);
+    assert_eq!(providers[0]["id"], "company");
+    assert_eq!(providers[0]["baseUrl"], "https://managed.example.test/v1");
+    assert_eq!(providers[1]["id"], "openai");
+    assert!(providers[1]["baseUrl"].is_null());
+
+    for (method, params) in [
+        ("modelProvider/default/set", json!({"providerId": "local"})),
+        (
+            "thread/start",
+            json!({"modelProvider": "local", "ephemeral": true}),
+        ),
+    ] {
+        let id = server.send_request(method, Some(params)).await?;
+        let error = server
+            .read_stream_until_error_message(RequestId::Integer(id))
+            .await?;
+        assert!(error.error.message.contains("not permitted"), "{error:?}");
+    }
+    let id = server
+        .send_request(
+            "modelProvider/default/set",
+            Some(json!({"providerId": "openai"})),
+        )
+        .await?;
+    let _: ConfigWriteResponse = server.read_response(id).await?;
+    let started = server.start_thread(ThreadStartParams::default()).await?;
+    assert_eq!(started.model_provider, "openai");
+    Ok(())
+}

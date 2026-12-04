@@ -374,15 +374,24 @@ async fn device_login_sends_the_code_and_can_refresh_without_another_sign_in() -
         .await;
     let home = TempDir::new()?;
     let config = gateway_config(&oauth).replace("model_provider = \"gateway\"\n", "");
+    let path = home.path().join("requirements.toml");
+    let config = format!(
+        "{config}\ndevice_authorization_url = '{}/devicecode'\ncredentials_store = 'file'\n",
+        oauth.uri()
+    );
+    std::fs::write(home.path().join("config.toml"), "model_provider = 'openai'")?;
     std::fs::write(
-        home.path().join("requirements.toml"),
-        format!(
-            "{config}\ndevice_authorization_url = '{}/devicecode'\ncredentials_store = 'file'\n",
-            oauth.uri()
-        ),
+        &path,
+        format!("allowed_model_providers = ['openai']\n{config}"),
     )?;
     let mut server = gateway_server(home.path()).await?;
     assert!(!read_gateway(&mut server).await?.required);
+
+    // Revoke the saved default and approve the gateway while the server is running.
+    std::fs::write(
+        path,
+        format!("allowed_model_providers = ['gateway']\n{config}"),
+    )?;
 
     let params = serde_json::json!({"modelProvider": "gateway", "deviceAuth": true});
     let login = server

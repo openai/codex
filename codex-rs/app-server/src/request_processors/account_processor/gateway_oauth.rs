@@ -33,23 +33,13 @@ impl AccountRequestProcessor {
         &self,
         model_provider: Option<String>,
     ) -> Result<(Arc<Config>, Option<Arc<OAuthSessionManager>>), JSONRPCErrorError> {
-        let config = match model_provider.as_deref() {
-            Some(provider_id) => {
-                let config = config_for_provider(&self.config, provider_id)?;
-                // Explicit selectors use startup definitions, so validate against current policy.
-                self.config_manager
-                    .check_thread_model_provider(&config)
-                    .await
-                    .map_err(|err| config_load_error(&err))?;
-                config
-            }
-            None => Arc::new(
-                self.config_manager
-                    .load_latest_config(/*fallback_cwd*/ None)
-                    .await
-                    .map_err(|err| config_load_error(&err))?,
-            ),
-        };
+        let config = config_for_provider(&self.config_manager, model_provider.as_deref()).await?;
+        if model_provider.is_some() {
+            self.config_manager
+                .check_thread_model_provider(&config)
+                .await
+                .map_err(|err| config_load_error(&err))?;
+        }
         let manager = codex_model_provider::create_model_provider(
             config.model_provider.clone(),
             Some(Arc::clone(&self.auth_manager)),

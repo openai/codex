@@ -11,6 +11,7 @@ use codex_config::LoaderOverrides;
 use codex_config::SandboxModeRequirement;
 use codex_config::ThreadConfigLoader;
 use codex_config::apply_default_gcp_auth;
+use codex_config::config_toml::ConfigToml;
 use codex_config::loader::load_config_layers_state;
 use codex_config::loader::load_managed_requirements_state;
 use codex_core::GuardianPolicyLoader;
@@ -25,6 +26,7 @@ use codex_login::default_client::set_default_client_residency_requirement;
 use codex_model_provider_info::AMAZON_BEDROCK_PROVIDER_ID;
 use codex_model_provider_info::AMAZON_BEDROCK_RUNTIME_PROVIDER_ID;
 use codex_model_provider_info::GCP_PROVIDER_ID;
+use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::built_in_model_providers;
 use codex_model_provider_info::merge_configured_model_providers;
@@ -314,6 +316,15 @@ impl ConfigManager {
     /// Loads system, user, and runtime settings without discovering a project
     /// from the app-server process's working directory.
     pub(crate) async fn load_non_project_config(&self) -> std::io::Result<Config> {
+        self.load_non_project_config_with_provider(/*provider_id*/ None)
+            .await
+    }
+
+    /// Resolves an explicit provider before validating the selected configuration.
+    pub(crate) async fn load_non_project_config_with_provider(
+        &self,
+        provider_id: Option<&str>,
+    ) -> std::io::Result<Config> {
         let mcp_ema_cancellation = self.capture_mcp_ema_cancellation();
         let policy_load = self.refresh_application_network_policy().await?;
         let mut config = ConfigBuilder::default()
@@ -325,7 +336,16 @@ impl ConfigManager {
             .cloud_config_bundle(policy_load.cloud_config.clone())
             .thread_config_loader(Arc::clone(&self.thread_config_loader))
             .without_project_context()
-            .build()
+            .harness_overrides(ConfigOverrides {
+                model_provider: provider_id.map(str::to_owned),
+                ..Default::default()
+            })
+            .build_with_validation(|config, _, layers| {
+                if let Some(id) = provider_id {
+                    validate_provider_selection(config, layers, id)?;
+                }
+                Ok(())
+            })
             .await?;
         self.check_application_policy_load(&policy_load)?;
         self.apply_network_policy(&mut config);
@@ -418,6 +438,9 @@ impl ConfigManager {
         // Existing threads retain their session route; only managed
         // requirements can invalidate it.
         let requirements = self.load_managed_requirements().await?;
+        requirements.check_model_provider(&current.model_provider_id)?;
+        let managed_openai = requirements.allowed_model_providers.is_some()
+            && current.model_provider_id == OPENAI_PROVIDER_ID;
         let selection_changed = requirements
             .model_provider
             .as_ref()
@@ -438,9 +461,13 @@ impl ConfigManager {
                 ) =>
             {
                 // Managed overrides must receive the same built-in defaults as startup config.
-                // OpenAI's inference URL belongs to the retained session, not the catalog override.
+                let openai_base_url = if managed_openai {
+                    None
+                } else {
+                    current.model_provider.base_url.clone()
+                };
                 let mut provider = merge_configured_model_providers(
-                    built_in_model_providers(current.model_provider.base_url.clone()),
+                    built_in_model_providers(openai_base_url),
                     HashMap::from([(current.model_provider_id.clone(), provider)]),
                 )
                 .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))?
@@ -453,12 +480,24 @@ impl ConfigManager {
                 provider
             }
             Some(provider) => Some(provider),
+            None if managed_openai => {
+                Some(ModelProviderInfo::create_openai_provider(
+                    /*base_url*/ None,
+                ))
+            }
             None => None,
         };
         let definition_changed = required_provider
             .as_ref()
             .is_some_and(|provider| provider != &current.model_provider);
-        if selection_changed || definition_changed {
+        let routing_changed = requirements.manages_chatgpt_route()
+            && current.model_provider.supports_codex_backend_routes()
+            && current.chatgpt_base_url
+                != requirements
+                    .chatgpt_base_url
+                    .as_deref()
+                    .unwrap_or(codex_model_provider::DEFAULT_CHATGPT_BASE_URL);
+        if selection_changed || definition_changed || routing_changed {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 ModelProviderError::ModelProviderPolicyConflict {
@@ -608,28 +647,7 @@ impl ConfigManager {
                     saved_provider.unwrap_or(requested_provider),
                     requested_provider,
                 ] {
-                    if let Some(required) = layers.required_model_provider()
-                        && required != provider
-                    {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::PermissionDenied,
-                            ModelProviderError::ModelProviderPolicyConflict {
-                                model_provider: provider.to_owned(),
-                                required_model_provider: required.to_owned(),
-                            },
-                        ));
-                    }
-                    if !config.model_providers.contains_key(provider)
-                        && !built_in_model_providers(config.openai_base_url.clone())
-                            .contains_key(provider)
-                    {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::NotFound,
-                            ModelProviderError::ModelProviderNotConfigured {
-                                model_provider: provider.to_owned(),
-                            },
-                        ));
-                    }
+                    validate_provider_selection(config, layers, provider)?;
                 }
                 if let Some(saved) = saved_provider
                     && saved != requested_provider
@@ -929,6 +947,36 @@ impl GuardianPolicyLoader for ConfigManager {
             Ok(snapshot)
         })
     }
+}
+
+fn validate_provider_selection(
+    config: &ConfigToml,
+    layers: &ConfigLayerStack,
+    provider: &str,
+) -> std::io::Result<()> {
+    if let Some(required) = layers.required_model_provider()
+        && required != provider
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            ModelProviderError::ModelProviderPolicyConflict {
+                model_provider: provider.to_owned(),
+                required_model_provider: required.to_owned(),
+            },
+        ));
+    }
+    layers.requirements_toml().check_model_provider(provider)?;
+    if !config.model_providers.contains_key(provider)
+        && !built_in_model_providers(config.openai_base_url.clone()).contains_key(provider)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            ModelProviderError::ModelProviderNotConfigured {
+                model_provider: provider.to_owned(),
+            },
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

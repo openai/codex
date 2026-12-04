@@ -177,6 +177,7 @@ pub struct ConfigRequirements {
     pub log_dir: Option<Sourced<AbsolutePathBuf>>,
     pub model_catalog_json: Option<Sourced<AbsolutePathBuf>>,
     pub model_provider: Option<Sourced<String>>,
+    pub allowed_model_providers: Option<Sourced<Vec<String>>>,
     pub model_providers: Option<Sourced<HashMap<String, ModelProviderInfo>>>,
     pub check_for_update_on_startup: Option<Sourced<bool>>,
     pub allow_login_shell: Option<Sourced<bool>>,
@@ -226,6 +227,7 @@ impl Default for ConfigRequirements {
             log_dir: None,
             model_catalog_json: None,
             model_provider: None,
+            allowed_model_providers: None,
             model_providers: None,
             check_for_update_on_startup: None,
             allow_login_shell: None,
@@ -1254,6 +1256,9 @@ pub struct ConfigRequirementsToml {
     pub model_catalog_json: Option<AbsolutePathBuf>,
     /// Exact provider selection, overriding local and session configuration.
     pub model_provider: Option<String>,
+    /// Permitted inference providers. The first is the fallback when no provider is selected.
+    /// Custom IDs must have a managed definition. An empty list permits no inference.
+    pub allowed_model_providers: Option<Vec<String>>,
     /// Complete provider definitions; each entry replaces the configured provider.
     pub model_providers: Option<HashMap<String, ModelProviderInfo>>,
     pub check_for_update_on_startup: Option<bool>,
@@ -1460,6 +1465,7 @@ pub struct ConfigRequirementsWithSources {
     pub log_dir: Option<Sourced<AbsolutePathBuf>>,
     pub model_catalog_json: Option<Sourced<AbsolutePathBuf>>,
     pub model_provider: Option<Sourced<String>>,
+    pub allowed_model_providers: Option<Sourced<Vec<String>>>,
     pub model_providers: Option<Sourced<HashMap<String, ModelProviderInfo>>>,
     pub check_for_update_on_startup: Option<Sourced<bool>>,
     pub allow_login_shell: Option<Sourced<bool>>,
@@ -1548,6 +1554,7 @@ impl ConfigRequirementsWithSources {
             log_dir: _,
             model_catalog_json: _,
             model_provider: _,
+            allowed_model_providers: _,
             model_providers: _,
             check_for_update_on_startup: _,
             allow_login_shell: _,
@@ -1622,6 +1629,7 @@ impl ConfigRequirementsWithSources {
                 log_dir,
                 model_catalog_json,
                 model_provider,
+                allowed_model_providers,
                 model_providers,
                 check_for_update_on_startup,
                 allow_login_shell,
@@ -1719,6 +1727,7 @@ impl ConfigRequirementsWithSources {
             log_dir,
             model_catalog_json,
             model_provider,
+            allowed_model_providers,
             model_providers,
             check_for_update_on_startup,
             allow_login_shell,
@@ -1781,6 +1790,7 @@ impl ConfigRequirementsWithSources {
             log_dir: log_dir.map(|sourced| sourced.value),
             model_catalog_json: model_catalog_json.map(|sourced| sourced.value),
             model_provider: model_provider.map(|sourced| sourced.value),
+            allowed_model_providers: allowed_model_providers.map(|sourced| sourced.value),
             model_providers: model_providers.map(|sourced| sourced.value),
             check_for_update_on_startup: check_for_update_on_startup.map(|sourced| sourced.value),
             allow_login_shell: allow_login_shell.map(|sourced| sourced.value),
@@ -1903,6 +1913,7 @@ impl ConfigRequirementsToml {
             && self.log_dir.is_none()
             && self.model_catalog_json.is_none()
             && self.model_provider.is_none()
+            && self.allowed_model_providers.is_none()
             && self.model_providers.as_ref().is_none_or(HashMap::is_empty)
             && self.check_for_update_on_startup.is_none()
             && self.allow_login_shell.is_none()
@@ -2021,9 +2032,6 @@ impl ConfigRequirementsToml {
         }
         apply_exact!(model_catalog_json);
         apply_exact!(model_provider);
-        if let Some(providers) = &self.model_providers {
-            config.model_providers.extend(providers.clone());
-        }
         apply_exact!(check_for_update_on_startup);
         apply_exact!(allow_login_shell);
 
@@ -2054,6 +2062,14 @@ impl ConfigRequirementsToml {
             .and_then(|storage| storage.exact_requirement_for_config_path(segments))
         {
             return Some(field);
+        }
+        if self.allowed_model_providers.is_some()
+            && (config_paths_overlap(segments, &["model_providers"])
+                || config_paths_overlap(segments, &["openai_base_url"])
+                || (self.manages_chatgpt_route()
+                    && config_paths_overlap(segments, &["chatgpt_base_url"])))
+        {
+            return Some("allowed_model_providers");
         }
         if self.model_providers.as_ref().is_some_and(|providers| {
             providers
@@ -2345,6 +2361,7 @@ impl TryFrom<ConfigRequirementsWithSources> for ConfigRequirements {
             log_dir,
             model_catalog_json,
             model_provider,
+            allowed_model_providers,
             model_providers,
             check_for_update_on_startup,
             allow_login_shell,
@@ -2743,6 +2760,7 @@ impl TryFrom<ConfigRequirementsWithSources> for ConfigRequirements {
             log_dir,
             model_catalog_json,
             model_provider,
+            allowed_model_providers,
             model_providers,
             check_for_update_on_startup,
             allow_login_shell,

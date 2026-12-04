@@ -75,6 +75,23 @@ impl ModelCatalog {
         }
     }
 
+    /// Reuses the active catalog when it can serve the named provider.
+    pub(crate) async fn current_for_provider(
+        &self,
+        provider_id: &str,
+    ) -> Option<(Arc<Config>, SharedModelsManager)> {
+        {
+            let state = self.state.lock().await;
+            if !state.needs_reload {
+                return (state.config.model_provider_id == provider_id)
+                    .then(|| (Arc::clone(&state.config), Arc::clone(&state.models_manager)));
+            }
+        }
+        // A failed reload must not prevent the caller from resolving its explicit provider.
+        let (config, manager) = self.current().await.ok()?;
+        (config.model_provider_id == provider_id).then_some((config, manager))
+    }
+
     #[expect(
         clippy::await_holding_invalid_type,
         reason = "catalog reloads are serialized with account invalidation; model fetching holds no lock"

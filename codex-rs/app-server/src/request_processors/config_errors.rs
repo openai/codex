@@ -1,4 +1,5 @@
 use super::*;
+use codex_app_server_protocol::ModelProviderError;
 
 pub(crate) fn cloud_config_bundle_load_error(
     err: &std::io::Error,
@@ -15,7 +16,7 @@ pub(crate) fn cloud_config_bundle_load_error(
     None
 }
 
-pub(super) fn model_provider_error(provider: &ModelProviderError) -> JSONRPCErrorError {
+fn model_provider_error(provider: &ModelProviderError) -> JSONRPCErrorError {
     let mut error = invalid_request(provider.to_string());
     error.data = serde_json::to_value(provider).ok();
     error

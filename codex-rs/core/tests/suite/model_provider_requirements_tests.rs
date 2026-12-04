@@ -72,6 +72,7 @@ cwd = {cwd}
 #[test_case("model_provider = 'gateway'", "other"; "selection_and_definition")]
 #[test_case("", "gateway"; "definition_only")]
 #[test_case("model_provider = 'gateway'", "matching"; "matching_configuration")]
+#[test_case("model_provider = 'gateway'\nallowed_model_providers = ['openai', 'gateway']", "unset"; "pin_narrows_allowlist")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn required_provider_routes_models_and_inference_with_chatgpt_auth(
     required_selection: &str,
@@ -107,10 +108,10 @@ requires_openai_auth = true
 X-Managed = "required"
 "#
     );
-    let local_config = if local_selection == "matching" {
-        requirements.clone()
-    } else {
-        local_config
+    let local_config = match local_selection {
+        "matching" => requirements.clone(),
+        "unset" => String::new(),
+        _ => local_config,
     };
     let managed = CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements);
     let models = mount_models_once(&gateway, bundled_models_response()?).await;
@@ -149,6 +150,11 @@ X-Managed = "required"
         insta::assert_debug_snapshot!("provider_selection_override_warning", warnings);
     } else {
         assert_eq!(warnings, Vec::<String>::new());
+    }
+    if required_selection.contains("allowed_model_providers") {
+        // Saved child agents also select from this map.
+        assert_eq!(test.config.model_providers.len(), 1);
+        assert!(test.config.model_providers.contains_key("gateway"));
     }
     if !required_selection.is_empty() {
         for cli_provider in ["openai", "gateway"] {
@@ -220,5 +226,33 @@ X-Managed = "required"
             .expect("recorded local requests")
             .is_empty()
     );
+    Ok(())
+}
+
+#[test_case("allowed_model_providers = []", "openai", "empty"; "empty_does_not_fall_back_to_openai")]
+#[test_case("allowed_model_providers = ['local']", "local", "[model_providers.local]"; "user_definition_cannot_supply_allowed_id")]
+#[test_case("allowed_model_providers = ['openai']\nmodel_provider = 'local'", "openai", "not permitted"; "pin_cannot_bypass_allowlist")]
+#[tokio::test]
+async fn rejects_unapproved_provider(
+    requirements: &str,
+    selection: &str,
+    message: &str,
+) -> Result<()> {
+    let home = tempdir()?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!("model_provider = '{selection}'\n[model_providers.local]\nname = 'Local'"),
+    )?;
+    let result = ConfigBuilder::default()
+        .codex_home(home.path().to_path_buf())
+        .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
+        .cloud_config_bundle(
+            CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements.to_owned()),
+        )
+        .build()
+        .await;
+    let error = result.expect_err("unapproved provider");
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(error.to_string().contains(message), "{error}");
     Ok(())
 }

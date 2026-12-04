@@ -416,6 +416,8 @@ pub struct ConfigReadResponse {
 pub struct ConfigRequirements {
     /// Exact provider selection required by managed policy.
     pub model_provider: Option<String>,
+    /// Permitted inference provider IDs. An empty list permits no inference.
+    pub allowed_model_providers: Option<Vec<String>>,
     /// Complete required provider definitions, using config.toml field names.
     pub model_providers: Option<HashMap<String, JsonValue>>,
     /// Effective login methods after managed, forced-login, and workspace restrictions.

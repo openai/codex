@@ -798,8 +798,12 @@ impl ConfigLayerStack {
         for layer in self.layers_low_to_high() {
             merge_toml_values(&mut merged, &layer.name.effective_values(&layer.config));
         }
-        if let Some(requirements) = &self.model_provider_requirements {
-            crate::model_provider_requirements::apply(&mut merged, requirements);
+        if let Some(definitions) = &self.model_provider_requirements {
+            crate::model_provider_requirements::apply(
+                &mut merged,
+                &self.requirements_toml,
+                definitions,
+            );
         }
         merged
     }

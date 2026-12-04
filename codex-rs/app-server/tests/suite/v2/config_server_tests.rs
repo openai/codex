@@ -116,6 +116,11 @@ async fn config_server_settings_are_cached_across_restart_and_resume() -> Result
         .await?;
     app.shutdown_gracefully().await?;
 
+    // The selected provider is defined only in the bundle. Strict startup must
+    // fetch that bundle before resolving a selection saved by Settings.
+    let path = setup.home.path().join("config.toml");
+    let config = std::fs::read_to_string(&path)?;
+    std::fs::write(path, format!("model_provider = 'company'\n{config}"))?;
     let mut app = setup.start_app().await?;
     let resumed = app
         .send_thread_resume_request(ThreadResumeParams {

@@ -86,6 +86,7 @@ impl ConfigManager {
                 .and_then(|providers| providers.get(&provider_id))
                 .is_none()
         {
+            super::check_provider_selection(&layers, &provider_id)?;
             return Err(ConfigManagerError::write(
                 ConfigWriteErrorCode::ConfigValidationError,
                 format!("Model provider `{provider_id}` is not configured."),
@@ -139,6 +140,7 @@ impl ConfigManager {
             // Local OSS built-ins cannot have configured provider tables.
             .filter(|id| !matches!(*id, OLLAMA_OSS_PROVIDER_ID | LMSTUDIO_OSS_PROVIDER_ID))
             .chain([OPENAI_PROVIDER_ID])
+            .filter(|id| layers.requirements_toml().allows_model_provider(id))
             .collect();
         let data = ids
             .into_iter()
@@ -265,7 +267,8 @@ pub(super) fn field_is_writable(
     let Some(user) = writable_user_layer else {
         return false;
     };
-    if id.is_empty()
+    if layers.requirements_toml().allowed_model_providers.is_some()
+        || id.is_empty()
         || layers
             .requirements_toml()
             .model_providers

@@ -215,6 +215,22 @@ pub(super) async fn load_requirements_from_sources(
         applied.and_then(crate::BundleConfigServer::resolution),
     )?
     .unwrap_or_default();
+    // An old server's allowlist must not authorize routes after local enrollment
+    // changes. This also guards live chats, which reload requirements without
+    // constructing a full session configuration.
+    if requirements.allowed_model_providers.is_some()
+        && let Some(applied) = applied
+        && requirements
+            .config_server
+            .as_ref()
+            .map(|server| &server.value)
+            != Some(applied.configured())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "The configuration server changed. Reload managed configuration before using its model providers.",
+        ));
+    }
     if overrides.ignore_login_requirements {
         requirements.allowed_login_methods = None;
         requirements.allowed_chatgpt_workspaces = None;

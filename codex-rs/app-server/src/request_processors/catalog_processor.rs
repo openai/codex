@@ -179,19 +179,19 @@ impl CatalogRequestProcessor {
         &self,
         params: ModelListParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        let (active_config, active_models_manager) = self
-            .model_catalog
-            .current()
-            .await
-            .map_err(|err| config_load_error(&err))?;
         let (config, models_manager) = match params.model_provider.as_deref() {
-            None => (active_config, active_models_manager),
+            None => self
+                .model_catalog
+                .current()
+                .await
+                .map_err(|err| config_load_error(&err))?,
             Some(provider_id) => {
-                if provider_id == active_config.model_provider_id {
-                    (active_config, active_models_manager)
+                if let Some(active) = self.model_catalog.current_for_provider(provider_id).await {
+                    active
                 } else {
-                    let config = config_for_provider(&active_config, provider_id)?;
-                    // Temporary catalogs must not replace the active provider's disk cache.
+                    let config =
+                        config_for_provider(&self.config_manager, Some(provider_id)).await?;
+                    // A named catalog must not replace the default provider's disk cache.
                     let manager = self.thread_manager.temporary_models_manager_for_config(
                         &config,
                         &codex_models_manager::manager::ModelCatalogSettings::default(),
@@ -217,7 +217,7 @@ impl CatalogRequestProcessor {
             if let Err(error) = gateway.resolve_access_token().await {
                 let current = self
                     .config_manager
-                    .load_latest_config(/*fallback_cwd*/ None)
+                    .load_non_project_config_with_provider(params.model_provider.as_deref())
                     .await
                     .map_err(|err| config_load_error(&err))?;
                 // An explicit selection need not match the current default.
