@@ -141,6 +141,24 @@ impl HousekeeperSampler {
         }
     }
 
+    pub(super) fn record_description_bytes(&self, sizes: impl Iterator<Item = usize>) {
+        let Some(parent) = self.parent.upgrade() else {
+            return;
+        };
+        let telemetry = parent.session_telemetry();
+        for bytes in sizes {
+            telemetry.histogram_with_boundaries(
+                "codex.guardian_v3.housekeeper.description_bytes",
+                bytes as i64,
+                &[
+                    0., 64., 128., 250., 384., 512., 768., 1024., 1280., 1536., 1792., 2048.,
+                    3072., 4096., 8192.,
+                ],
+                &[],
+            );
+        }
+    }
+
     pub(super) fn record_output_violation(&self, reason: &'static str) {
         if let Some(parent) = self.parent.upgrade() {
             parent.session_telemetry().counter(

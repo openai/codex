@@ -238,6 +238,13 @@ impl Housekeeper {
             )
             .await
             .map_err(|reason| anyhow::anyhow!("housekeeper sampling: {reason:?}"))??;
+            // Measure each generated description before filtering, deduplication or truncation.
+            self.sampler.record_description_bytes(
+                output
+                    .descriptions
+                    .iter()
+                    .map(|update| update.description.len()),
+            );
             let sources = &pending[..source_count];
             let mut missing: BTreeSet<_> = sources.iter().map(|source| source.id.ordinal).collect();
             let mut assignments = BTreeMap::new();
