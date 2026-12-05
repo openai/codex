@@ -11,6 +11,7 @@ use crate::goal_display::goal_status_label;
 use crate::goal_display::goal_usage_summary;
 use crate::goal_files;
 use crate::text_formatting::truncate_text;
+use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ThreadGoal;
 use codex_app_server_protocol::ThreadGoalStatus;
 use codex_protocol::ThreadId;
@@ -244,6 +245,12 @@ impl App {
                 /*token_budget*/ None,
             )
             .await;
+        // A conditional update can also miss if another client replaced the goal.
+        let confirmed_missing = result.as_ref().is_err_and(is_missing_goal_error)
+            && app_server
+                .thread_goal_get(thread_id)
+                .await
+                .is_ok_and(|response| response.goal.is_none());
         if self.current_displayed_thread_id() != Some(thread_id) {
             return;
         }
@@ -252,6 +259,9 @@ impl App {
             Ok(response) => self.chat_widget.add_info_message(
                 format!("Goal {}", goal_status_label(response.goal.status)),
                 Some(goal_usage_summary(&response.goal)),
+            ),
+            Err(_) if confirmed_missing => self.chat_widget.add_error_message(
+                "No goal is set. Use `/goal <objective>` to create one.".to_string(),
             ),
             Err(err) => self
                 .chat_widget
@@ -352,9 +362,16 @@ async fn cleanup_materialized_goal_files(
 fn thread_goal_error_message(action: &str, err: &color_eyre::Report) -> String {
     if is_ephemeral_thread_goal_error(err) {
         EPHEMERAL_THREAD_GOAL_ERROR_MESSAGE.to_string()
+    } else if is_missing_goal_error(err) {
+        "Couldn't update the goal. Check `/goal` and try again.".to_string()
     } else {
         format!("Failed to {action} thread goal: {err}")
     }
+}
+
+fn is_missing_goal_error(err: &color_eyre::Report) -> bool {
+    matches!(err.downcast_ref(), Some(TypedRequestError::Server { method, source })
+        if method == "thread/goal/set" && source.message.ends_with(": no goal exists"))
 }
 
 fn is_ephemeral_thread_goal_error(err: &color_eyre::Report) -> bool {
@@ -385,6 +402,51 @@ mod tests {
     use ratatui::layout::Rect;
 
     use super::*;
+
+    #[tokio::test]
+    async fn thread_goal_pause_after_replacement_suggests_retry() {
+        use crate::app::tests::make_test_app_with_channels;
+        use crate::app::tests::next_history_message;
+        use codex_app_server_client::AppServerClient;
+        use codex_app_server_client::CloudClient;
+        use codex_app_server_client::CloudOperation;
+        use codex_app_server_protocol::JSONRPCErrorError;
+
+        let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+        let replacement = test_goal(ThreadGoalStatus::Active);
+        let thread_id = ThreadId::from_string(&replacement.thread_id).unwrap();
+        app.activate_thread_channel(thread_id).await;
+        let (client, mut commands, _events) = CloudClient::channel(/*capacity*/ 1);
+        let mut server = AppServerSession::new(
+            crate::backend_id::BackendId::new(),
+            AppServerClient::Cloud(client),
+            crate::ThreadParamsMode::Remote,
+        );
+        let replies = tokio::spawn(async move {
+            let error = JSONRPCErrorError {
+                code: -32600,
+                message: format!("cannot update goal for thread {thread_id}: no goal exists"),
+                data: None,
+            };
+            let current = serde_json::json!({ "goal": replacement });
+            for (method, reply) in [
+                ("thread/goal/set", Err(error)),
+                ("thread/goal/get", Ok(current)),
+            ] {
+                let command = commands.recv().await.unwrap();
+                let CloudOperation::Request(request) = command.operation else {
+                    panic!("expected {method}");
+                };
+                assert_eq!(request.method_name(), method);
+                command.response.send(Ok(reply)).unwrap();
+            }
+        });
+        app.set_thread_goal_status(&mut server, thread_id, ThreadGoalStatus::Paused)
+            .await;
+        drop(server);
+        replies.await.unwrap();
+        insta::assert_snapshot!(next_history_message(&mut events), @"■ Couldn't update the goal. Check `/goal` and try again.");
+    }
 
     #[test]
     fn thread_goal_error_message_explains_temporary_session() {

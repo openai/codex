@@ -9323,6 +9323,26 @@ pub(super) async fn make_test_app_with_channels() -> (
 }
 
 #[tokio::test]
+async fn thread_goal_pause_and_resume_without_a_goal_explain_how_to_create_one() -> Result<()> {
+    use codex_app_server_protocol::ThreadGoalStatus;
+
+    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+    let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    let thread_id = server.start_thread(&app.config).await?.session.thread_id;
+    app.activate_thread_channel(thread_id).await;
+
+    for status in [ThreadGoalStatus::Paused, ThreadGoalStatus::Active] {
+        app.set_thread_goal_status(&mut server, thread_id, status)
+            .await;
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(next_history_message(&mut events), @"■ No goal is set. Use `/goal <objective>` to create one.");
+        }
+    }
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn set_thread_goal_draft_materializes_long_objective_and_confirms_before_paste() -> Result<()>
 {
     let mut app = make_test_app().await;
@@ -10665,7 +10685,9 @@ async fn feedback_submission_for_inactive_thread_replays_into_origin_thread() {
     }));
 }
 
-fn next_history_message(events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>) -> String {
+pub(super) fn next_history_message(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
+) -> String {
     let cell = std::iter::from_fn(|| events.try_recv().ok())
         .find_map(|event| match event {
             AppEvent::InsertHistoryCell(cell) => Some(cell),
