@@ -5132,6 +5132,7 @@ pub(crate) async fn make_session_configuration_for_tests() -> SessionConfigurati
         step_settings: Arc::new(StepSettings {
             request_country: RequestCountry::default(),
             collaboration_mode,
+            effort_before_override: None,
             reasoning_summary: config.model_reasoning_summary,
             service_tier: None,
             spawn_service_tier_override: None,
@@ -6767,6 +6768,7 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         step_settings: Arc::new(StepSettings {
             request_country: RequestCountry::default(),
             collaboration_mode,
+            effort_before_override: None,
             reasoning_summary: config.model_reasoning_summary,
             service_tier: None,
             spawn_service_tier_override: None,
@@ -7125,6 +7127,7 @@ async fn make_session_with_config_and_rx(
         step_settings: Arc::new(StepSettings {
             request_country: RequestCountry::default(),
             collaboration_mode,
+            effort_before_override: None,
             reasoning_summary: config.model_reasoning_summary,
             service_tier: None,
             spawn_service_tier_override: None,
@@ -7269,6 +7272,7 @@ async fn make_session_with_history_source_and_agent_control_and_rx(
         step_settings: Arc::new(StepSettings {
             request_country: RequestCountry::default(),
             collaboration_mode,
+            effort_before_override: None,
             reasoning_summary: config.model_reasoning_summary,
             service_tier: None,
             spawn_service_tier_override: None,
@@ -9096,6 +9100,7 @@ where
         step_settings: Arc::new(StepSettings {
             request_country: RequestCountry::default(),
             collaboration_mode,
+            effort_before_override: None,
             reasoning_summary: config.model_reasoning_summary,
             service_tier: None,
             spawn_service_tier_override: None,

@@ -1,7 +1,7 @@
 use crate::notification_media::without_notification_media;
 use crate::outgoing_message::ClientRequestResult;
 use crate::outgoing_message::ThreadScopedOutgoingMessageSender;
-use crate::request_processors::thread_settings_from_config_snapshot;
+use crate::request_processors::thread_settings_updated_notification;
 use crate::server_request_error::is_turn_transition_server_request_error;
 use crate::thread_state::PendingNetworkApproval;
 use crate::thread_state::ThreadState;
@@ -64,7 +64,6 @@ use codex_app_server_protocol::ThreadRealtimeSdpNotification;
 use codex_app_server_protocol::ThreadRealtimeStartedNotification;
 use codex_app_server_protocol::ThreadRealtimeTranscriptDeltaNotification;
 use codex_app_server_protocol::ThreadRealtimeTranscriptDoneNotification;
-use codex_app_server_protocol::ThreadSettingsUpdatedNotification;
 use codex_app_server_protocol::ThreadTokenUsage;
 use codex_app_server_protocol::ThreadTokenUsageUpdatedNotification;
 use codex_app_server_protocol::ToolRequestUserInputOption;
@@ -1265,27 +1264,19 @@ pub(crate) async fn apply_bespoke_event_handling(
         }
         EventMsg::ThreadRolledBack(_) | EventMsg::ThreadQueueChanged(_) => {}
         EventMsg::ThreadSettingsApplied(_) => {
-            let (mut config_snapshot, selected_service_tier) =
-                conversation.resume_config_snapshot().await;
-            config_snapshot.service_tier = selected_service_tier;
-            let thread_settings = match thread_settings_from_config_snapshot(&config_snapshot) {
-                Ok(settings) => settings,
-                Err(error) => {
-                    tracing::warn!(%conversation_id, message = %error.message, "cannot publish thread settings");
-                    return;
-                }
+            let Some(notification) =
+                thread_settings_updated_notification(conversation_id, &conversation).await
+            else {
+                return;
             };
-            let changed = {
-                let mut state = thread_state.lock().await;
-                state.note_thread_settings(thread_settings.clone())
-            };
+            let changed = thread_state
+                .lock()
+                .await
+                .note_thread_settings(notification.thread_settings.clone());
             if changed {
                 outgoing
                     .send_server_notification(ServerNotification::ThreadSettingsUpdated(
-                        ThreadSettingsUpdatedNotification {
-                            thread_id: conversation_id.to_string(),
-                            thread_settings,
-                        },
+                        notification,
                     ))
                     .await;
             }

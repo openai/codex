@@ -4,6 +4,7 @@ expression: "format!(\"{message}\\n\\n{choices}\")"
 ---
 Update my settings?
 
+Reasoning effort · medium → high
 Maximum concurrent subagents · 3 → 8
 
 Keep current settings

@@ -82,6 +82,8 @@ pub(super) async fn update(
     reply_requested: bool,
 ) -> ConstraintResult<SessionSettingsCommit> {
     let mut updates = prepare_update(overrides, &session.services.selected_capability_roots);
+    updates.persist_effort = updates.step_settings.effort.is_some()
+        || updates.step_settings.collaboration_mode.is_some();
     updates.host_acceptance_in_reply = reply_requested;
     let commit = session.update_settings(updates).await?;
     let active_turn = session.active_turn.lock().await;

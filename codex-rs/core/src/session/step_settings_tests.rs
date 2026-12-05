@@ -330,6 +330,7 @@ async fn full_disk_write_follows_the_selected_executor_path_convention() {
 fn configured_settings() -> StepSettings {
     StepSettings {
         request_country: RequestCountry::from_iso_code("DE").unwrap(),
+        effort_before_override: None,
         collaboration_mode: CollaborationMode {
             mode: ModeKind::Default,
             settings: Settings {

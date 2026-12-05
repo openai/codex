@@ -17,8 +17,11 @@ use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
+use codex_features::Feature;
 use codex_mcp::McpServerKey;
 use codex_protocol::approvals::ElicitationRequest;
+use codex_protocol::openai_models::ReasoningEffort;
+use codex_protocol::openai_models::ensure_reasoning_effort_supported;
 use codex_rmcp_client::ElicitationAction;
 use codex_tools::JsonSchema;
 use codex_tools::JsonToolOutput;
@@ -35,7 +38,9 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::sync::Arc;
+use toml_edit::value;
 
+const EFFORT: &str = "reasoning_effort";
 const LIMIT: &str = "max_concurrent_subagents";
 
 pub(crate) enum ConfigTool {
@@ -57,29 +62,63 @@ impl Proposal {
         runtime: &LocalAgentRuntime,
     ) -> Result<Self, FunctionCallError> {
         let mut proposal = Self::default();
-        let next = change.max_concurrent_subagents;
-        let previous = target
-            .subagent_limit
-            .filter(|_| updatable.contains(&LIMIT))
-            .ok_or_else(|| {
-                RespondToModel(
-                    "Live subagent limit changes are unavailable in this session.".into(),
-                )
-            })?;
-        runtime
-            .check_subagent_limit(next.get())
+        if let Some(next) = &change.reasoning_effort {
+            let model = &target.current.model_info;
+            if !updatable.contains(&EFFORT) {
+                return Err(RespondToModel(
+                    "Live effort changes are unavailable in this session.".into(),
+                ));
+            }
+            ensure_reasoning_effort_supported(
+                &model.slug,
+                model
+                    .supported_reasoning_levels
+                    .iter()
+                    .map(|level| &level.effort),
+                next,
+            )
             .map_err(RespondToModel)?;
-        // The total, including the lead, must fit both the runtime and TOML.
-        next.get()
-            .checked_add(1)
-            .and_then(|total| i64::try_from(total).ok())
-            .ok_or_else(|| RespondToModel("The limit must leave room for the lead.".into()))?;
-        proposal.add(
-            "Maximum concurrent subagents",
-            previous,
-            next,
-            ConfigEdit::SetSubagentLimit(next),
-        );
+            proposal.add(
+                "Reasoning effort",
+                target
+                    .current
+                    .effective_reasoning_effort()
+                    .as_ref()
+                    .map_or("default", ReasoningEffort::as_str),
+                next,
+                ConfigEdit::SetPath {
+                    segments: vec!["model_reasoning_effort".into()],
+                    value: value(next.as_str()),
+                },
+            );
+        }
+        if let Some(next) = change.max_concurrent_subagents {
+            let previous = target
+                .subagent_limit
+                .filter(|_| updatable.contains(&LIMIT))
+                .ok_or_else(|| {
+                    RespondToModel(
+                        "Live subagent limit changes are unavailable in this session.".into(),
+                    )
+                })?;
+            runtime
+                .check_subagent_limit(next.get())
+                .map_err(RespondToModel)?;
+            // The total, including the lead, must fit both the runtime and TOML.
+            next.get()
+                .checked_add(1)
+                .and_then(|total| i64::try_from(total).ok())
+                .ok_or_else(|| RespondToModel("The limit must leave room for the lead.".into()))?;
+            proposal.add(
+                "Maximum concurrent subagents",
+                previous,
+                next,
+                ConfigEdit::SetSubagentLimit(next),
+            );
+        }
+        if proposal.rows.is_empty() {
+            return Err(RespondToModel("Propose at least one setting.".into()));
+        }
         Ok(proposal)
     }
 
@@ -138,13 +177,21 @@ impl ToolExecutor<ToolInvocation> for ConfigTool {
                 BTreeMap::new(),
             ),
             Self::Update => (
-                "Propose a settings change. The user chooses whether to keep current settings, apply for this session, or also save as defaults. Yield the cell to keep working. Check the result before relying on the changes.",
-                BTreeMap::from([(
-                    LIMIT.into(),
-                    JsonSchema::integer(Some(
-                        "Positive limit on concurrent subagents, excluding you. Shared with your workers.".into(),
-                    )),
-                )]),
+                "Propose one or more settings together. The user chooses whether to keep current settings, apply for this session, or also save as defaults. Yield the cell to keep working. Check the result before relying on the changes.",
+                BTreeMap::from([
+                    (
+                        EFFORT.into(),
+                        JsonSchema::string(Some(
+                            "A supported reasoning level, starting with the next model request.".into(),
+                        )),
+                    ),
+                    (
+                        LIMIT.into(),
+                        JsonSchema::integer(Some(
+                            "Positive limit on concurrent subagents, excluding you. Shared with your workers.".into(),
+                        )),
+                    ),
+                ]),
             ),
         };
         ToolSpec::Namespace(ResponsesApiNamespace {
@@ -191,6 +238,13 @@ impl ToolExecutor<ToolInvocation> for ConfigTool {
                 .exposes_tool(&Self::Update.tool_name())
                 && allows_mcp_elicitation(target.current.approval_policy());
             let mut updatable = Vec::new();
+            if can_confirm
+                && session.enabled(Feature::StepModelSwitching)
+                && !model.supported_reasoning_levels.is_empty()
+                && target.matches_chat_effort(&session.collaboration_mode().await)
+            {
+                updatable.push(EFFORT);
+            }
             if can_confirm
                 && turn.multi_agent_version.uses_v2_runtime()
                 && runtime.supports_subagent_limit_update()

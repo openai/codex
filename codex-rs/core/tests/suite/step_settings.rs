@@ -261,7 +261,7 @@ async fn submit_turn_settings(
     Ok(tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 10), outcome).await??)
 }
 
-async fn apply_turn_settings(
+pub(super) async fn apply_turn_settings(
     thread: &CodexThread,
     turn_id: &str,
     update: TurnSettingsUpdate,

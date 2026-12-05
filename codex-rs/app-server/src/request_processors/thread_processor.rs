@@ -2611,6 +2611,23 @@ impl ThreadRequestProcessor {
                 "rollout path missing after reloading thread {thread_id}"
             ))
         })?;
+        // Revert can drop a session-only override. Refresh subscribers before they
+        // see thread/reverted and send their cached settings back on the next turn.
+        if let Some(notification) =
+            thread_settings_updated_notification(thread_id, &codex_thread).await
+        {
+            let subscribers = self
+                .thread_state_manager
+                .subscribed_connection_ids(thread_id)
+                .await;
+            ThreadScopedOutgoingMessageSender::new(
+                Arc::clone(&self.outgoing),
+                subscribers,
+                thread_id,
+            )
+            .send_server_notification(ServerNotification::ThreadSettingsUpdated(notification))
+            .await;
+        }
         // Revert keeps the existing thread state and subscriptions across the internal reload.
         // Start the replacement listener from that state instead of depending on the requesting
         // connection still being open.

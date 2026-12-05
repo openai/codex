@@ -60,7 +60,7 @@ fn effort_updates(request: &ResponsesRequest) -> Vec<Value> {
         .collect()
 }
 
-fn effort_update(effort: ReasoningEffort) -> Value {
+pub(super) fn effort_update(effort: ReasoningEffort) -> Value {
     serde_json::json!({
         "type": "configuration_update",
         "reasoning": {"effort": effort},

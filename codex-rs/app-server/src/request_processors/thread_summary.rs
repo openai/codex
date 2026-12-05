@@ -1,4 +1,5 @@
 use super::*;
+use codex_app_server_protocol::ThreadSettingsUpdatedNotification;
 use codex_protocol::config_types::MultiAgentMode;
 use codex_utils_path_uri::LegacyAppPathString;
 
@@ -47,7 +48,24 @@ pub(super) fn thread_cwd_for_api(
         .ok_or_else(|| internal_error("cannot encode thread cwd: path contains invalid UTF-8"))
 }
 
-pub(crate) fn thread_settings_from_config_snapshot(
+pub(crate) async fn thread_settings_updated_notification(
+    thread_id: ThreadId,
+    thread: &CodexThread,
+) -> Option<ThreadSettingsUpdatedNotification> {
+    let (mut snapshot, selected_service_tier) = thread.resume_config_snapshot().await;
+    snapshot.service_tier = selected_service_tier;
+    let thread_settings = thread_settings_from_config_snapshot(&snapshot)
+        .inspect_err(|error| {
+            tracing::warn!(%thread_id, message = %error.message, "cannot publish thread settings");
+        })
+        .ok()?;
+    Some(ThreadSettingsUpdatedNotification {
+        thread_id: thread_id.to_string(),
+        thread_settings,
+    })
+}
+
+pub(super) fn thread_settings_from_config_snapshot(
     config_snapshot: &ThreadConfigSnapshot,
 ) -> Result<ThreadSettings, JSONRPCErrorError> {
     Ok(ThreadSettings {

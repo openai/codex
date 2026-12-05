@@ -1113,6 +1113,7 @@ impl Session {
             step_settings: Arc::new(StepSettings {
                 request_country,
                 collaboration_mode,
+                effort_before_override: None,
                 reasoning_summary: config.model_reasoning_summary,
                 service_tier,
                 spawn_service_tier_override,
@@ -6108,18 +6109,22 @@ impl Session {
         if only_world_state_changed {
             return;
         }
-        // Persist one `TurnContextItem` per real user turn so resume/lazy replay can recover the
-        // latest durable baseline even when this turn emitted no model-visible context diffs.
-        // Checkpoint current thread-owned settings after the first turn's context:
-        // the step may predate an acknowledged update or use executor-owned permissions.
-        // Serialize with settings updates so an older checkpoint cannot supersede a newer one.
-        let _settings_guard = if should_inject_full_context {
+        // TurnContext records what ran and also seeds resume metadata. Checkpoint
+        // the durable settings on the first turn (which may use executor-owned
+        // permissions) and while a temporary effort differs from what should resume.
+        let checkpoint = should_inject_full_context
+            || turn_context
+                .initial_settings
+                .selected()
+                .effort_before_override
+                .is_some();
+        let _settings_guard = if checkpoint {
             Some(thread_settings::acquire_persistence_lock(self).await)
         } else {
             None
         };
         let mut rollout_items = vec![RolloutItem::TurnContext(turn_context_item.clone())];
-        if should_inject_full_context {
+        if checkpoint {
             rollout_items.push(RolloutItem::EventMsg(
                 thread_settings::applied_event(self).await,
             ));

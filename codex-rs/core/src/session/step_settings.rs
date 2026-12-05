@@ -30,6 +30,10 @@ pub(crate) struct StepSettings {
     /// Trusted host country captured for requests issued with these settings.
     pub(crate) request_country: RequestCountry,
     pub(crate) collaboration_mode: CollaborationMode,
+    /// Only thread updates and resume checkpoints use this value. A turn-only
+    /// model switch inherits the active effort like any other turn update.
+    /// The inner `None` means the thread was using the model default.
+    pub(super) effort_before_override: Option<Option<ReasoningEffort>>,
     /// `None` follows the pinned model's default.
     pub(crate) reasoning_summary: Option<ReasoningSummary>,
     /// Normalized requested tier; resolution filters it against the pinned model.
@@ -101,6 +105,14 @@ impl ResolvedStepSettings {
         self.reasoning_effort()
             .or(self.model_info.default_reasoning_level.as_ref())
             .cloned()
+    }
+
+    /// Effort alone changes no derived settings or pinned model metadata.
+    pub(super) fn with_effort(&self, effort: &ReasoningEffort) -> Self {
+        let mut next = self.clone();
+        let selected = Arc::make_mut(&mut next.selected);
+        selected.collaboration_mode.settings.reasoning_effort = Some(effort.clone());
+        next
     }
 
     pub(super) fn active_collaboration_mode(
@@ -264,6 +276,14 @@ pub(crate) struct StepSettingsConstraints<'a> {
 }
 
 impl StepSettings {
+    pub(super) fn mode_on_resume(&self) -> CollaborationMode {
+        self.collaboration_mode.with_updates(
+            /*model*/ None,
+            self.effort_before_override.clone(),
+            /*developer_instructions*/ None,
+        )
+    }
+
     /// Resolves the selected model using the session's explicit startup overrides.
     pub(super) async fn resolve_model_info(
         &self,

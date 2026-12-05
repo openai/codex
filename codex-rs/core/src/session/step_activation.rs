@@ -16,6 +16,7 @@ use crate::exec_policy::AllowPrefixRules;
 use crate::state::RunningTask;
 use codex_features::Feature;
 use codex_prompts::ResolvedModelMessages;
+use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::openai_models::CatalogModel;
 use codex_protocol::openai_models::GuardianV2ModelConfig;
 use codex_protocol::openai_models::GuardianV2TranscriptModelConfig;
@@ -237,6 +238,13 @@ pub(crate) struct LiveTurn {
 }
 
 impl LiveTurn {
+    // A single before value must describe both this turn and later turns.
+    pub(crate) fn matches_chat_effort(&self, chat: &CollaborationMode) -> bool {
+        let current = self.current.selected_collaboration_mode();
+        current.model() == chat.model()
+            && current.settings.reasoning_effort == chat.settings.reasoning_effort
+    }
+
     pub(super) fn matches(&self, task: &RunningTask) -> bool {
         Arc::ptr_eq(&self.task_done, &task.done)
             && Arc::ptr_eq(&self.turn, &task.turn_context)
@@ -252,6 +260,7 @@ impl Session {
         if turn.sub_id != turn_id || task.cancellation_token.is_cancelled() {
             return None;
         }
+        // Read both values under the same lock used to apply a proposal.
         Some(LiveTurn {
             turn: Arc::clone(turn),
             task_done: Arc::clone(&task.done),
@@ -366,6 +375,13 @@ impl Session {
         };
         if !target.matches(task) {
             return TurnSettingsUpdateOutcome::TargetUnavailable;
+        }
+        // Client submissions are serialized, but a confirmed tool call can
+        // publish while another update is resolving its model outside the lock.
+        if !Arc::ptr_eq(current, &task.turn_context.next_step_settings.load()) {
+            return TurnSettingsUpdateOutcome::Rejected {
+                reason: "Turn settings changed concurrently. Retry the update.".into(),
+            };
         }
         let updated_settings = match prepared {
             Ok(settings) => settings,
