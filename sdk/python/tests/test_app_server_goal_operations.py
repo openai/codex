@@ -30,6 +30,7 @@ def test_private_goal_operation_coalesces_runtime_continuations(tmp_path) -> Non
                         "call-goal-complete",
                         "update_goal",
                         '{"status":"complete"}',
+                        namespace="goals",
                     ),
                     ev_completed("goal-complete-tool"),
                 ]

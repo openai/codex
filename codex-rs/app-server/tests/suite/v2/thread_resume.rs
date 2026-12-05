@@ -3586,8 +3586,9 @@ async fn thread_resume_keeps_tool_paused_goal_paused() -> Result<()> {
         create_request_user_input_sse_response("confirm-goal")?,
         responses::sse(vec![
             responses::ev_response_created("create-goal"),
-            responses::ev_function_call(
+            responses::ev_function_call_with_namespace(
                 "create-goal-call",
+                "goals",
                 "create_goal",
                 r#"{"objective":"keep polishing"}"#,
             ),
@@ -3595,7 +3596,12 @@ async fn thread_resume_keeps_tool_paused_goal_paused() -> Result<()> {
         ]),
         responses::sse(vec![
             responses::ev_response_created("pause-goal"),
-            responses::ev_function_call("pause-goal-call", "update_goal", r#"{"status":"paused"}"#),
+            responses::ev_function_call_with_namespace(
+                "pause-goal-call",
+                "goals",
+                "update_goal",
+                r#"{"status":"paused"}"#,
+            ),
             responses::ev_completed("pause-goal"),
         ]),
         create_final_assistant_message_sse_response("The goal is paused.")?,
@@ -4136,8 +4142,9 @@ async fn check_thread_goal_continuation_program(enrolled: bool) -> Result<()> {
     let (server, _response_completions) = start_streaming_sse_server(vec![
         ungated_goal_response(responses::sse(vec![
             responses::ev_response_created("create-original-goal"),
-            responses::ev_function_call(
+            responses::ev_function_call_with_namespace(
                 "create-original-goal-call",
+                "goals",
                 "create_goal",
                 r#"{"objective":"keep its original owner","token_budget":100}"#,
             ),

@@ -17,16 +17,13 @@ Settings:
   stream_options: {"reasoning_summary_delivery":"sequential_cutoff"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=4e23094fee3e5ae1):
-        - namespace/functions; hash=5fbfd3cadf9e76ac
+00:additional_tools/developer (4; hash=d2f9cb5595cf8b60):
+        - namespace/functions; hash=f6ac4fcd5d90b527
           - function/exec_command
           - function/write_stdin
           - function/request_user_input
           - function/request_permissions
           - function/view_image
-          - function/get_goal
-          - function/create_goal
-          - function/update_goal
           - function/parent_tool
         - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=c826e5b07fd2820f
           - function/close_agent
@@ -34,6 +31,10 @@ Settings:
           - function/send_input
           - function/spawn_agent
           - function/wait_agent
+        - namespace/goals: Tools in the goals namespace.; hash=7b2c92c8c9f6e12d
+          - function/create_goal
+          - function/get_goal
+          - function/update_goal
         - namespace/web: Tools in the web namespace.; hash=1a408a0ca9ed6bd8
           - function/run
 01:message/developer:
@@ -78,16 +79,13 @@ Settings:
 ## Window 2 (after request 2: input repeated)
 Settings: same as window 1
 -- request 3 (turn) --
-00:additional_tools/developer (3; hash=4e23094fee3e5ae1):
-        - namespace/functions; hash=5fbfd3cadf9e76ac
+00:additional_tools/developer (4; hash=d2f9cb5595cf8b60):
+        - namespace/functions; hash=f6ac4fcd5d90b527
           - function/exec_command
           - function/write_stdin
           - function/request_user_input
           - function/request_permissions
           - function/view_image
-          - function/get_goal
-          - function/create_goal
-          - function/update_goal
           - function/parent_tool
         - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=c826e5b07fd2820f
           - function/close_agent
@@ -95,6 +93,10 @@ Settings: same as window 1
           - function/send_input
           - function/spawn_agent
           - function/wait_agent
+        - namespace/goals: Tools in the goals namespace.; hash=7b2c92c8c9f6e12d
+          - function/create_goal
+          - function/get_goal
+          - function/update_goal
         - namespace/web: Tools in the web namespace.; hash=1a408a0ca9ed6bd8
           - function/run
 01:message/developer:
@@ -138,16 +140,13 @@ Settings: same as window 1
 ## Window 3 (after request 3: input repeated)
 Settings: same as window 1
 -- request 4 (turn) --
-00:additional_tools/developer (3; hash=4e23094fee3e5ae1):
-        - namespace/functions; hash=5fbfd3cadf9e76ac
+00:additional_tools/developer (4; hash=d2f9cb5595cf8b60):
+        - namespace/functions; hash=f6ac4fcd5d90b527
           - function/exec_command
           - function/write_stdin
           - function/request_user_input
           - function/request_permissions
           - function/view_image
-          - function/get_goal
-          - function/create_goal
-          - function/update_goal
           - function/parent_tool
         - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=c826e5b07fd2820f
           - function/close_agent
@@ -155,6 +154,10 @@ Settings: same as window 1
           - function/send_input
           - function/spawn_agent
           - function/wait_agent
+        - namespace/goals: Tools in the goals namespace.; hash=7b2c92c8c9f6e12d
+          - function/create_goal
+          - function/get_goal
+          - function/update_goal
         - namespace/web: Tools in the web namespace.; hash=1a408a0ca9ed6bd8
           - function/run
 01:message/developer:

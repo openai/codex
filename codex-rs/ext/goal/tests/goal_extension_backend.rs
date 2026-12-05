@@ -1959,7 +1959,7 @@ impl GoalExtensionHarness {
 fn tool_by_name<'a>(tools: &'a [Arc<dyn ToolExecutor>], name: &str) -> &'a Arc<dyn ToolExecutor> {
     tools
         .iter()
-        .find(|tool| tool.tool_name().namespace.is_none() && tool.tool_name().name == name)
+        .find(|tool| tool.tool_name() == codex_extension_api::ToolName::namespaced("goals", name))
         .expect("requested goal tool should exist")
 }
 
@@ -1967,7 +1967,7 @@ fn tool_call(tool_name: &str, call_id: &str, arguments: serde_json::Value) -> To
     ToolCall {
         turn_id: "turn-1".to_string(),
         call_id: call_id.to_string(),
-        tool_name: codex_extension_api::ToolName::plain(tool_name),
+        tool_name: codex_extension_api::ToolName::namespaced("goals", tool_name),
         model: "gpt-test".to_string(),
         codex_turn_metadata: None,
         truncation_policy: TruncationPolicy::Bytes(1024),

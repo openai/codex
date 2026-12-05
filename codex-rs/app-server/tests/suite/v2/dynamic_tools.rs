@@ -95,11 +95,14 @@ async fn goal_deferral_preserves_client_tool_search() -> Result<()> {
     .await?;
     let request = mock.single_request().body_json();
     let tools = request["tools"].as_array().expect("initial tools");
-    for name in ["tool_search", "create_goal", "get_goal", "update_goal"] {
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["type"] == "function" && tool["name"] == "tool_search")
+    );
+    for name in ["create_goal", "get_goal", "update_goal"] {
         assert!(
-            tools
-                .iter()
-                .any(|tool| tool["type"] == "function" && tool["name"] == name),
+            responses::namespace_child_tool(&request, "goals", name).is_some(),
             "missing {name}"
         );
     }

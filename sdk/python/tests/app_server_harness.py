@@ -438,7 +438,9 @@ def ev_output_text_delta(delta: str) -> Json:
     }
 
 
-def ev_function_call(call_id: str, name: str, arguments: str) -> Json:
+def ev_function_call(
+    call_id: str, name: str, arguments: str, *, namespace: str | None = None
+) -> Json:
     """Return a completed function-call output item."""
     return {
         "type": "response.output_item.done",
@@ -446,6 +448,7 @@ def ev_function_call(call_id: str, name: str, arguments: str) -> Json:
             "type": "function_call",
             "call_id": call_id,
             "name": name,
+            **({"namespace": namespace} if namespace is not None else {}),
             "arguments": arguments,
         },
     }
