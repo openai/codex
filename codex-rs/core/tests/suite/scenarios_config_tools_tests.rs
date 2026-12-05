@@ -20,12 +20,17 @@ max_concurrent_threads_per_session = 3
 "#;
 
 async fn settings_session() -> Result<(wiremock::MockServer, TestCodex)> {
+    settings_session_with_config(ORIGINAL).await
+}
+
+async fn settings_session_with_config(config: &str) -> Result<(wiremock::MockServer, TestCodex)> {
     let server = start_mock_server().await;
     let home = Arc::new(TempDir::new()?);
-    fs::write(home.path().join("config.toml"), ORIGINAL)?;
+    fs::write(home.path().join("config.toml"), config)?;
     let test = test_codex()
         .with_home(home)
         .with_model("gpt-6-astra")
+        .with_extensions(skills_extensions())
         .with_config(configure_scenario_catalog)
         .build_with_auto_env(&server)
         .await?;
@@ -51,6 +56,30 @@ async fn confirmation(test: &TestCodex) -> ElicitationRequestEvent {
         _ => None,
     })
     .await
+}
+
+#[test_case::test_case(""; "tools off")]
+#[test_case::test_case(
+    r#"
+[features]
+config_tools = true
+[[skills.config]]
+name = "match-settings-to-the-task"
+enabled = false
+"#; "skill disabled"
+)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settings_skill_respects_disabled_tools_and_skills(config: &str) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let (server, test) = settings_session_with_config(config).await?;
+    let mock = core_test_support::responses::mount_sse_once(&server, sse_completed("done")).await;
+    test.submit_text_turn("Plan the review.").await?;
+    assert!(
+        !mock
+            .single_request()
+            .body_contains_text("match-settings-to-the-task")
+    );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -106,6 +135,7 @@ text({reasoning_effort, max_concurrent_subagents});"#),
 
     assert_eq!(fs::read_to_string(path)?, ORIGINAL);
     let requests = mock.requests();
+    assert!(requests[0].body_contains_text("match-settings-to-the-task"));
     // The snapshot normalizes role instructions. Check the new count includes the lead.
     assert!(requests[1].body_contains_text("9 available concurrency slots"));
     insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(

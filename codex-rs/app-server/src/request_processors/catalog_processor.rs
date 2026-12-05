@@ -610,7 +610,14 @@ impl CatalogRequestProcessor {
                         .await;
                     let outcome = snapshot.outcome();
                     let errors = errors_to_info(&outcome.errors);
-                    let skills = skills_to_info(&outcome.skills, &outcome.disabled_paths);
+                    let mut skills = skills_to_info(&outcome.skills, &outcome.disabled_paths);
+                    // The bundled directory is shared by projects with different features.
+                    if !config.features.enabled(Feature::ConfigTools) {
+                        skills.retain(|skill| {
+                            skill.scope != codex_app_server_protocol::SkillScope::System
+                                || skill.name != codex_skills::SETTINGS_SKILL_NAME
+                        });
+                    }
                     (
                         index,
                         codex_app_server_protocol::SkillsListEntry {

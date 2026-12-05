@@ -198,13 +198,27 @@ pub(crate) fn build_tool_router(
         standalone_web_search_tool.as_slice(),
     );
 
-    finalize_tool_router(
+    let router = finalize_tool_router(
         turn_context,
         model_info,
         registry,
         hosted_specs,
         &session.services.tool_search_handler_cache,
-    )
+    )?;
+    // The skill calls both tools by their Code Mode names. Check what those
+    // names resolve to after exclusions and collisions.
+    let exposes = |tool: ConfigTool| {
+        let name = tool.tool_name();
+        let key = codex_tools::code_mode_name_for_tool_name(&name);
+        router.code_mode_tool_names().get(&key) == Some(&name)
+    };
+    if turn_context.config.features.enabled(Feature::ConfigTools)
+        && exposes(ConfigTool::List)
+        && exposes(ConfigTool::Update)
+    {
+        step_store.insert(codex_skills_extension::ShowSettingsSkill);
+    }
+    Ok(router)
 }
 
 /// Use the effective mode because the model can override the thread's configured mode.

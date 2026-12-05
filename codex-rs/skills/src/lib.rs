@@ -55,6 +55,9 @@ use std::hash::Hasher;
 
 use thiserror::Error;
 
+/// The bundled settings skill is offered only when its tools are enabled.
+pub const SETTINGS_SKILL_NAME: &str = "match-settings-to-the-task";
+
 const SYSTEM_SKILLS_DIR: Dir = include_dir::include_dir!("$CARGO_MANIFEST_DIR/src/assets/samples");
 
 const SYSTEM_SKILLS_DIR_NAME: &str = ".system";
