@@ -17,14 +17,15 @@ Settings:
   stream_options: {"reasoning_summary_delivery":"sequential_cutoff"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (4; hash=d2f9cb5595cf8b60):
-        - namespace/functions; hash=f6ac4fcd5d90b527
+00:additional_tools/developer (5; hash=04d667dc2d8632ba):
+        - namespace/functions; hash=d23a960e9f3f6582
           - function/exec_command
           - function/write_stdin
-          - function/request_user_input
           - function/request_permissions
           - function/view_image
           - function/parent_tool
+        - namespace/message_user: Ask the user questions.; hash=153f54647537e468
+          - function/request_user_input
         - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=c826e5b07fd2820f
           - function/close_agent
           - function/resume_agent
@@ -79,14 +80,15 @@ Settings:
 ## Window 2 (after request 2: input repeated)
 Settings: same as window 1
 -- request 3 (turn) --
-00:additional_tools/developer (4; hash=d2f9cb5595cf8b60):
-        - namespace/functions; hash=f6ac4fcd5d90b527
+00:additional_tools/developer (5; hash=04d667dc2d8632ba):
+        - namespace/functions; hash=d23a960e9f3f6582
           - function/exec_command
           - function/write_stdin
-          - function/request_user_input
           - function/request_permissions
           - function/view_image
           - function/parent_tool
+        - namespace/message_user: Ask the user questions.; hash=153f54647537e468
+          - function/request_user_input
         - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=c826e5b07fd2820f
           - function/close_agent
           - function/resume_agent
@@ -140,14 +142,15 @@ Settings: same as window 1
 ## Window 3 (after request 3: input repeated)
 Settings: same as window 1
 -- request 4 (turn) --
-00:additional_tools/developer (4; hash=d2f9cb5595cf8b60):
-        - namespace/functions; hash=f6ac4fcd5d90b527
+00:additional_tools/developer (5; hash=04d667dc2d8632ba):
+        - namespace/functions; hash=d23a960e9f3f6582
           - function/exec_command
           - function/write_stdin
-          - function/request_user_input
           - function/request_permissions
           - function/view_image
           - function/parent_tool
+        - namespace/message_user: Ask the user questions.; hash=153f54647537e468
+          - function/request_user_input
         - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=c826e5b07fd2820f
           - function/close_agent
           - function/resume_agent

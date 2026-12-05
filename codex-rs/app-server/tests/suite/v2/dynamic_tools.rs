@@ -100,6 +100,9 @@ async fn goal_deferral_preserves_client_tool_search() -> Result<()> {
             .iter()
             .any(|tool| tool["type"] == "function" && tool["name"] == "tool_search")
     );
+    assert!(
+        responses::namespace_child_tool(&request, "message_user", "request_user_input").is_some()
+    );
     for name in ["create_goal", "get_goal", "update_goal"] {
         assert!(
             responses::namespace_child_tool(&request, "goals", name).is_some(),

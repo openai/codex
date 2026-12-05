@@ -16,11 +16,10 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=a7c46a0959d54866):
-        - namespace/functions; hash=81846de5bc4e7474
+00:additional_tools/developer (3; hash=70b97075c82326c5):
+        - namespace/functions; hash=261d473e36580e83
           - custom/exec
           - function/wait
-          - function/request_user_input
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
@@ -49,7 +48,7 @@ Settings:
 
     A user can also tag a plugin using `[@plugin-name](plugin://{{plugin_id}})` or an app using `[$app-name]... app, prefer its relevant capabilities for that turn. [hash=8730f69f41534f8f]
 
-02:message/developer[2]:
+02:message/developer[3]:
     [01] <skills_instructions>
         ## Skills
         For `name [r0]` or `plugin:name [r0]`, read `r0/name/SKILL.md`. For `file` entries, use the listed path. Expand each root alias using the skill roots table.
@@ -65,6 +64,10 @@ Settings:
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`...ll commands are permitted. Network access is enabled. [hash=c134061cebb94a1b]
         Approval policy is currently never. Do not provide the `sandbox_permissions` for any reason, commands will be rejected.
         </permissions instructions>
+    [03] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 03:message/developer:
     <multi_agent_role>You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
 

@@ -6,11 +6,10 @@ Scenario: One approval changes both settings for this turn and later turns in th
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=a7c46a0959d54866):
-        - namespace/functions; hash=81846de5bc4e7474
+00:additional_tools/developer (3; hash=70b97075c82326c5):
+        - namespace/functions; hash=261d473e36580e83
           - custom/exec
           - function/wait
-          - function/request_user_input
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
@@ -29,6 +28,7 @@ Scenario: One approval changes both settings for this turn and later turns in th
     [03] <tools>
         Deferred tool namespaces:
         - codex_settings: Inspect your Codex settings, including reasoning effort and subagent concurrency. Propose changes for the user to approve.
+        - message_user: Ask the user questions.
         </tools>
 03:message/developer:
     <MULTI_AGENT_ROLE>

@@ -13,6 +13,7 @@ Scenario: A required PostToolUse check fails; onFailure:block withholds the comp
     [02] <tools>
         Deferred tool namespaces:
         - mcp__rmcp: Use these tools to exercise the rmcp test server.
+        - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:

@@ -16,11 +16,10 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=a7c46a0959d54866):
-        - namespace/functions; hash=81846de5bc4e7474
+00:additional_tools/developer (3; hash=70b97075c82326c5):
+        - namespace/functions; hash=261d473e36580e83
           - custom/exec
           - function/wait
-          - function/request_user_input
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
@@ -49,7 +48,7 @@ Settings:
 
     A user can also tag a plugin using `[@plugin-name](plugin://{{plugin_id}})` or an app using `[$app-name]... app, prefer its relevant capabilities for that turn. [hash=8730f69f41534f8f]
 
-02:message/developer[2]:
+02:message/developer[3]:
     [01] <skills_instructions>
         ## Host skills
 
@@ -71,6 +70,10 @@ Settings:
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`...ll commands are permitted. Network access is enabled. [hash=c134061cebb94a1b]
         Approval policy is currently never. Do not provide the `sandbox_permissions` for any reason, commands will be rejected.
         </permissions instructions>
+    [03] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 03:message/developer:
     <multi_agent_role>You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
 
@@ -144,11 +147,10 @@ Settings:
 ## Window 2 (after request 7: input diverged at item 02)
 Settings: same as window 1
 -- request 8 (turn) --
-00:additional_tools/developer (3; hash=a7c46a0959d54866):
-        - namespace/functions; hash=81846de5bc4e7474
+00:additional_tools/developer (3; hash=70b97075c82326c5):
+        - namespace/functions; hash=261d473e36580e83
           - custom/exec
           - function/wait
-          - function/request_user_input
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
@@ -187,7 +189,7 @@ Settings: same as window 1
     List the available skills after removing browser-testing.
 06:message/user:
     Continue with the same skills.
-07:message/developer[2]:
+07:message/developer[3]:
     [01] <skills_instructions>
         ## Host skills
 
@@ -209,6 +211,10 @@ Settings: same as window 1
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`...ll commands are permitted. Network access is enabled. [hash=c134061cebb94a1b]
         Approval policy is currently never. Do not provide the `sandbox_permissions` for any reason, commands will be rejected.
         </permissions instructions>
+    [03] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 08:message/developer:
     <multi_agent_role>You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
 
@@ -263,11 +269,10 @@ Settings: same as window 1
 ## Window 3 (after request 11: input diverged at item 07)
 Settings: same as window 1
 -- request 12 (turn) --
-00:additional_tools/developer (3; hash=a7c46a0959d54866):
-        - namespace/functions; hash=81846de5bc4e7474
+00:additional_tools/developer (3; hash=70b97075c82326c5):
+        - namespace/functions; hash=261d473e36580e83
           - custom/exec
           - function/wait
-          - function/request_user_input
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
@@ -312,7 +317,7 @@ Settings: same as window 1
     Continue after compaction.
 09:message/user:
     Continue with a smaller skills list budget.
-10:message/developer[2]:
+10:message/developer[3]:
     [01] <skills_instructions>
         ## Host skills
 
@@ -334,6 +339,10 @@ Settings: same as window 1
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`...ll commands are permitted. Network access is enabled. [hash=c134061cebb94a1b]
         Approval policy is currently never. Do not provide the `sandbox_permissions` for any reason, commands will be rejected.
         </permissions instructions>
+    [03] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 11:message/developer:
     <multi_agent_role>You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
 
@@ -388,11 +397,10 @@ Settings: same as window 1
 ## Window 4 (after request 18: input diverged at item 10)
 Settings: same as window 1
 -- request 19 (turn) --
-00:additional_tools/developer (3; hash=a7c46a0959d54866):
-        - namespace/functions; hash=81846de5bc4e7474
+00:additional_tools/developer (3; hash=70b97075c82326c5):
+        - namespace/functions; hash=261d473e36580e83
           - custom/exec
           - function/wait
-          - function/request_user_input
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
@@ -449,7 +457,7 @@ Settings: same as window 1
     Check the updated code-review skill.
 15:message/user:
     Continue after removing more skills.
-16:message/developer[2]:
+16:message/developer[3]:
     [01] <skills_instructions>
         ## Host skills
 
@@ -469,6 +477,10 @@ Settings: same as window 1
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`...ll commands are permitted. Network access is enabled. [hash=c134061cebb94a1b]
         Approval policy is currently never. Do not provide the `sandbox_permissions` for any reason, commands will be rejected.
         </permissions instructions>
+    [03] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 17:message/developer:
     <multi_agent_role>You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
 

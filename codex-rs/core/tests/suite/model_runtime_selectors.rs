@@ -200,7 +200,6 @@ async fn remote_tool_mode_selector_overrides_feature_flags() -> Result<()> {
             // Code-mode entrypoints.
             codex_code_mode::PUBLIC_TOOL_NAME.to_string(),
             codex_code_mode::WAIT_TOOL_NAME.to_string(),
-            "request_user_input".to_string(),
             // Hosted Responses tool.
             "web_search".to_string(),
         ]
@@ -246,6 +245,7 @@ async fn remote_code_mode_only_selector_fails_closed_when_host_is_disabled() -> 
     .await?;
 
     let tools = tool_names(&response.body);
+    assert!(!tools.iter().any(|name| name == "message_user"));
     assert!(
         tools
             .iter()

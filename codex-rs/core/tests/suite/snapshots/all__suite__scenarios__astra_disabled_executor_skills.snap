@@ -16,11 +16,10 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (request) --
-00:additional_tools/developer (3; hash=39cb3ee73f2e1987):
-        - namespace/functions; hash=c4874773c24012ab
+00:additional_tools/developer (3; hash=a797c14010b313d8):
+        - namespace/functions; hash=cb30b1a4ea7d8d18
           - custom/exec
           - function/wait
-          - function/request_user_input
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
@@ -49,7 +48,7 @@ Settings:
 
     A user can also tag a plugin using `[@plugin-name](plugin://{{plugin_id}})` or an app using `[$app-name]... app, prefer its relevant capabilities for that turn. [hash=8730f69f41534f8f]
 
-02:message/developer[2]:
+02:message/developer[3]:
     [01] <permissions instructions>
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
         # Escalation Requests
@@ -67,7 +66,11 @@ Settings:
         - ["gh", "pr", "check"]
         - ["cargo", "test"]
         </permissions instructions>
-    [02] <skills_instructions>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
+    [03] <skills_instructions>
         ## Skills
         A skill is a set of instructions provided through a `SKILL.md` source. Below is the list of skills that ...locators can be expanded using the skill roots table. [hash=18b83353757fba24]
         ### Skill roots

@@ -16,11 +16,10 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=97553b6375920580):
-        - namespace/functions; hash=aca887ef399aebba
+00:additional_tools/developer (3; hash=d3237aa851df409b):
+        - namespace/functions; hash=0c67f1c1582ac0d3
           - function/exec_command
           - function/write_stdin
-          - function/request_user_input
           - custom/apply_patch
           - function/view_image
         - namespace/image_gen: Tools in the image_gen namespace.; hash=7f9a214246396279
@@ -32,6 +31,7 @@ Settings:
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 03:message/user:

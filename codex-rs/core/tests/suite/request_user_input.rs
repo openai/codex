@@ -78,7 +78,13 @@ async fn request_user_input_round_trip_for_mode(mode: ModeKind) -> anyhow::Resul
 
     let server = start_mock_server().await;
 
-    let builder = test_codex();
+    let builder = test_codex()
+        .with_model("user-input-model")
+        .with_model_info_override("user-input-model", |model| {
+            model.supports_search_tool = true;
+            model.use_responses_lite = false;
+            model.tool_mode = Some(codex_protocol::openai_models::ToolMode::Direct);
+        });
     let TestCodex {
         codex,
         cwd,
@@ -114,13 +120,29 @@ async fn request_user_input_round_trip_for_mode(mode: ModeKind) -> anyhow::Resul
     });
     let request_args = request_args.to_string();
 
+    let search = responses::mount_sse_once(
+        &server,
+        sse(vec![
+            responses::ev_tool_search_call(
+                "find",
+                &json!({"query": "request_user_input", "limit": 1}),
+            ),
+            ev_completed("search"),
+        ]),
+    )
+    .await;
     let first_response = sse(vec![
         ev_response_created("resp-1"),
-        ev_function_call(call_id, "request_user_input", &request_args),
+        responses::ev_function_call_with_namespace(
+            call_id,
+            "message_user",
+            "request_user_input",
+            &request_args,
+        ),
         ev_rate_limits(),
         ev_completed("resp-1"),
     ]);
-    responses::mount_sse_once(&server, first_response).await;
+    let loaded = responses::mount_sse_once(&server, first_response).await;
 
     let second_response = sse(vec![
         ev_assistant_message("msg-1", "thanks"),
@@ -200,6 +222,12 @@ async fn request_user_input_round_trip_for_mode(mode: ModeKind) -> anyhow::Resul
     wait_for_event(&codex, |event| matches!(event, EventMsg::TokenCount(_))).await;
     wait_for_event(&codex, |event| matches!(event, EventMsg::TurnComplete(_))).await;
 
+    let initial = search.single_request().body_json();
+    assert!(!initial["tools"].to_string().contains("request_user_input"));
+    let result = loaded.single_request().tool_search_output("find");
+    assert!(
+        responses::namespace_child_tool(&result, "message_user", "request_user_input").is_some()
+    );
     let req = second_mock.single_request();
     let output_text = call_output(&req, call_id);
     let output_json: Value = serde_json::from_str(&output_text)?;
@@ -427,4 +455,83 @@ async fn request_user_input_rejected_in_default_mode_by_default() -> anyhow::Res
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn request_user_input_round_trip_in_default_mode_with_feature() -> anyhow::Result<()> {
     request_user_input_round_trip_for_mode(ModeKind::Default).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn request_user_input_is_discoverable_and_callable_from_exec() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                responses::ev_custom_tool_call(
+                    "ask",
+                    "exec",
+                    r#"
+const tool = ALL_TOOLS.find(({name}) => name === "message_user__request_user_input");
+text(await tools[tool.name]({questions: [{
+    id: "path", header: "Path", question: "Which path?", options: [
+        {label: "Left", description: "Go left."},
+        {label: "Right", description: "Go right."}
+    ]
+}]}));
+"#,
+                ),
+                ev_completed("ask"),
+            ]),
+            sse(vec![
+                ev_assistant_message("done", "Going left."),
+                ev_completed("done"),
+            ]),
+        ],
+    )
+    .await;
+    let test = test_codex()
+        .with_model("user-input-model")
+        .with_model_info_override("user-input-model", |model| {
+            model.tool_mode = Some(codex_protocol::openai_models::ToolMode::CodeMode);
+            model.supports_search_tool = false;
+            model.use_responses_lite = false;
+        })
+        .with_config(|config| {
+            config
+                .features
+                .enable(Feature::DefaultModeRequestUserInput)
+                .unwrap();
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "Ask me which path to take.".into(),
+            text_elements: vec![],
+        }]))
+        .await?;
+    let request = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::RequestUserInput(request) => Some(request.clone()),
+        _ => None,
+    })
+    .await;
+    let answer = json!({"answers": {"path": {"answers": ["Left"]}}});
+    test.codex
+        .submit(Op::UserInputAnswer {
+            id: request.turn_id,
+            response: serde_json::from_value(answer.clone())?,
+        })
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    let requests = mock.requests();
+    assert!(
+        !requests[0].body_json()["tools"]
+            .to_string()
+            .contains("request_user_input")
+    );
+    let output = super::code_mode::custom_tool_output_last_non_empty_text(&requests[1], "ask")
+        .expect("answer");
+    assert_eq!(serde_json::from_str::<Value>(&output)?, answer);
+    Ok(())
 }

@@ -13,6 +13,7 @@ Scenario: Second turn changes cwd to a directory with different AGENTS.md and re
     [02] <PERMISSIONS_INSTRUCTIONS>
     [03] <tools>
         Deferred tool namespaces:
+        - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user[2]:

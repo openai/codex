@@ -6,11 +6,10 @@ Scenario: Astra compacts a completed launch-notes turn in the background. The us
 
 ## Window 1
 -- request 1 (request) --
-00:additional_tools/developer (3; hash=a7c46a0959d54866):
-        - namespace/functions; hash=81846de5bc4e7474
+00:additional_tools/developer (3; hash=70b97075c82326c5):
+        - namespace/functions; hash=261d473e36580e83
           - custom/exec
           - function/wait
-          - function/request_user_input
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
@@ -23,9 +22,13 @@ Scenario: Astra compacts a completed launch-notes turn in the background. The us
           - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
-02:message/developer[2]:
+02:message/developer[3]:
     [01] <PERMISSIONS_INSTRUCTIONS>
-    [02] install_budget: 400 tokens remain.
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
+    [03] install_budget: 400 tokens remain.
 03:message/developer:
     <MULTI_AGENT_ROLE>
 04:message/developer:
@@ -44,11 +47,10 @@ Scenario: Astra compacts a completed launch-notes turn in the background. The us
 
 ## Window 2 (after request 2: input diverged at item 10)
 -- request 3 (request) --
-00:additional_tools/developer (3; hash=a7c46a0959d54866):
-        - namespace/functions; hash=81846de5bc4e7474
+00:additional_tools/developer (3; hash=70b97075c82326c5):
+        - namespace/functions; hash=261d473e36580e83
           - custom/exec
           - function/wait
-          - function/request_user_input
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
@@ -61,9 +63,13 @@ Scenario: Astra compacts a completed launch-notes turn in the background. The us
           - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
-02:message/developer[2]:
+02:message/developer[3]:
     [01] <PERMISSIONS_INSTRUCTIONS>
-    [02] install_budget: 400 tokens remain.
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
+    [03] install_budget: 400 tokens remain.
 03:message/developer:
     <MULTI_AGENT_ROLE>
 04:message/developer:
@@ -86,11 +92,10 @@ Scenario: Astra compacts a completed launch-notes turn in the background. The us
 
 ## Window 3 (after request 3: input diverged at item 02)
 -- request 4 (request) --
-00:additional_tools/developer (3; hash=a7c46a0959d54866):
-        - namespace/functions; hash=81846de5bc4e7474
+00:additional_tools/developer (3; hash=70b97075c82326c5):
+        - namespace/functions; hash=261d473e36580e83
           - custom/exec
           - function/wait
-          - function/request_user_input
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
@@ -106,9 +111,13 @@ Scenario: Astra compacts a completed launch-notes turn in the background. The us
 02:message/user:
     Draft the launch notes.
 03:compaction:encrypted=true; chars=23; hash=159cfcb231cc70f0
-04:message/developer[2]:
+04:message/developer[3]:
     [01] <PERMISSIONS_INSTRUCTIONS>
-    [02] install_budget: 400 tokens remain.
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
+    [03] install_budget: 400 tokens remain.
 05:message/developer:
     <MULTI_AGENT_ROLE>
 06:message/developer:

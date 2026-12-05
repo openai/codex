@@ -6,11 +6,10 @@ Scenario: A parent with no configured environment delegates an API migration, qu
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=1efa2dc9d797cace):
-        - namespace/functions; hash=f33f647fee88e25e
+00:additional_tools/developer (2; hash=4d04c69e1cd1dd11):
+        - namespace/functions; hash=f0a225819133ae09
           - custom/exec
           - function/wait
-          - function/request_user_input
         - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=a097b9364047b8bb
           - function/followup_task
           - function/interrupt_agent
@@ -20,8 +19,12 @@ Scenario: A parent with no configured environment delegates an API migration, qu
           - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
-02:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
+02:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 03:message/developer:
     <MULTI_AGENT_ROLE>
 04:message/developer:
@@ -49,11 +52,10 @@ Scenario: A parent with no configured environment delegates an API migration, qu
 
 ## Window 2 (after request 6: input diverged at item 03)
 -- request 7 (turn) --
-00:additional_tools/developer (2; hash=1efa2dc9d797cace):
-        - namespace/functions; hash=f33f647fee88e25e
+00:additional_tools/developer (2; hash=4d04c69e1cd1dd11):
+        - namespace/functions; hash=f0a225819133ae09
           - custom/exec
           - function/wait
-          - function/request_user_input
         - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=a097b9364047b8bb
           - function/followup_task
           - function/interrupt_agent
@@ -63,8 +65,12 @@ Scenario: A parent with no configured environment delegates an API migration, qu
           - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
-02:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
+02:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 03:message/developer:
     <MULTI_AGENT_ROLE>
 04:message/developer:

@@ -14,6 +14,7 @@ Scenario: A root uses Code Mode to send a confirmation and receives a real user 
     [03] <tools>
         Deferred tool namespaces:
         - mcp__codex_apps__user_message: Tools for working with user_message.
+        - message_user: Ask the user questions.
         </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>
@@ -46,6 +47,7 @@ Scenario: A root uses Code Mode to send a confirmation and receives a real user 
     [03] <tools>
         Deferred tool namespaces:
         - mcp__codex_apps__user_message: Tools for working with user_message.
+        - message_user: Ask the user questions.
         </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>

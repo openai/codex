@@ -8,8 +8,12 @@ Scenario: A historical MAv2 send_message call and an encrypted parent reply reac
 -- request 1 (turn) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
+01:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>
 03:message/developer:
@@ -26,8 +30,12 @@ Scenario: A historical MAv2 send_message call and an encrypted parent reply reac
 -- request 3 (turn) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
+01:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>
 03:message/developer:
@@ -128,8 +136,12 @@ Scenario: A historical MAv2 send_message call and an encrypted parent reply reac
 -- request 5 (turn) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
+01:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>
 03:message/developer:
@@ -277,8 +289,12 @@ Scenario: A historical MAv2 send_message call and an encrypted parent reply reac
 -- request 7 (turn) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
+01:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>
 03:message/developer:

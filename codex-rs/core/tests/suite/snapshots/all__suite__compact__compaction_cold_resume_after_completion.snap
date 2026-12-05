@@ -8,9 +8,13 @@ Scenario: Real paginated mid-turn compaction and cold resume from the bounded su
 -- request 1 (turn) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer[2]:
+01:message/developer[3]:
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <COLLABORATION_MODE>
+    [03] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>
 03:message/developer:
@@ -22,9 +26,13 @@ Scenario: Real paginated mid-turn compaction and cold resume from the bounded su
 -- request 2 (compaction) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer[2]:
+01:message/developer[3]:
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <COLLABORATION_MODE>
+    [03] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>
 03:message/developer:
@@ -40,9 +48,13 @@ Scenario: Real paginated mid-turn compaction and cold resume from the bounded su
 -- request 3 (turn) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer[2]:
+01:message/developer[3]:
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <COLLABORATION_MODE>
+    [03] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>
 03:message/developer:

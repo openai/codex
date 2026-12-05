@@ -9,8 +9,12 @@ Scenario: The root sets a restriction. A hosted worker requests an inspection. G
 -- request 1 (turn) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
+01:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>
 03:message/developer:
@@ -24,8 +28,12 @@ Scenario: The root sets a restriction. A hosted worker requests an inspection. G
 -- request 2 (turn) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
+01:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>
 03:message/developer:
@@ -112,8 +120,12 @@ Scenario: The root sets a restriction. A hosted worker requests an inspection. G
 -- request 4 (turn) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
+01:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>
 03:message/developer:

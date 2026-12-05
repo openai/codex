@@ -6,11 +6,10 @@ Scenario: A V3 worker finishes without sending an automatic result. After evicti
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=9d31d4d6c0422f40):
-        - namespace/functions; hash=f33f647fee88e25e
+00:additional_tools/developer (2; hash=f6cda1df82377a17):
+        - namespace/functions; hash=f0a225819133ae09
           - custom/exec
           - function/wait
-          - function/request_user_input
         - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=5a8e688fb27f3fd9
           - function/list_agents
           - function/send_message
@@ -19,8 +18,12 @@ Scenario: A V3 worker finishes without sending an automatic result. After evicti
           - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
-02:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
+02:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 03:message/developer:
     <MULTI_AGENT_ROLE>
 04:message/developer:
@@ -47,11 +50,10 @@ Scenario: A V3 worker finishes without sending an automatic result. After evicti
 
 ## Window 2 (after request 6: input diverged at item 03)
 -- request 7 (turn) --
-00:additional_tools/developer (2; hash=9d31d4d6c0422f40):
-        - namespace/functions; hash=f33f647fee88e25e
+00:additional_tools/developer (2; hash=f6cda1df82377a17):
+        - namespace/functions; hash=f0a225819133ae09
           - custom/exec
           - function/wait
-          - function/request_user_input
         - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=5a8e688fb27f3fd9
           - function/list_agents
           - function/send_message
@@ -60,8 +62,12 @@ Scenario: A V3 worker finishes without sending an automatic result. After evicti
           - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
-02:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
+02:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 03:message/developer:
     <MULTI_AGENT_ROLE>
 04:message/developer:

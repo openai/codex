@@ -19,13 +19,12 @@ Settings:
   tools (1; hash=16d317804b13dd3d):
     - web_search; hash=e214d4db1bc49e89
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=b3f9de88bb863770):
-        - namespace/functions; hash=ee349513b63bdca2
+00:additional_tools/developer (2; hash=6c0a12723c8d571d):
+        - namespace/functions; hash=5fb898be48fd57d5
           - custom/exec
           - function/wait
           - function/exec_command
           - function/write_stdin
-          - function/request_user_input
           - custom/apply_patch
           - function/view_image
         - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
@@ -35,6 +34,7 @@ Settings:
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 03:message/user:
@@ -49,13 +49,12 @@ Settings:
 Settings: relative to window 1
   model: "updated-tools-model"
 -- request 3 (turn) --
-00:additional_tools/developer (2; hash=b3f9de88bb863770):
-        - namespace/functions; hash=ee349513b63bdca2
+00:additional_tools/developer (2; hash=6c0a12723c8d571d):
+        - namespace/functions; hash=5fb898be48fd57d5
           - custom/exec
           - function/wait
           - function/exec_command
           - function/write_stdin
-          - function/request_user_input
           - custom/apply_patch
           - function/view_image
         - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
@@ -65,6 +64,7 @@ Settings: relative to window 1
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 03:message/user:
@@ -96,13 +96,12 @@ Settings: relative to window 1
 ## Window 3 (after request 5: input diverged at item 00)
 Settings: same as window 2
 -- request 6 (turn) --
-00:additional_tools/developer (2; hash=2bfff69f5a101a44):
-        - namespace/functions; hash=427bc355d0340fb0
+00:additional_tools/developer (2; hash=8a1b654eb64ceb41):
+        - namespace/functions; hash=7af8a1efaf3f4b77
           - custom/exec
           - function/wait
           - function/exec_command
           - function/write_stdin
-          - function/request_user_input
           - custom/apply_patch
           - function/view_image
         - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
@@ -118,6 +117,7 @@ Settings: same as window 2
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 06:message/user:

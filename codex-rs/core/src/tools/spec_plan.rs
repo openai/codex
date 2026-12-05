@@ -111,6 +111,7 @@ const IMAGEGEN_TOOL_NAME: &str = "imagegen";
 
 #[derive(Clone, Copy)]
 struct CoreToolPlanContext<'a> {
+    dynamic_tools: &'a [DynamicToolSpec],
     tool_policy: &'a codex_extension_api::ToolPolicy,
     turn_context: &'a TurnContext,
     model_info: &'a ModelInfo,
@@ -157,6 +158,7 @@ pub(crate) fn build_tool_router(
         .thread_extension_data
         .get::<crate::WaitForEnvironmentToolConfig>();
     let context = CoreToolPlanContext {
+        dynamic_tools,
         tool_policy: &session.tool_policy,
         turn_context,
         model_info,
@@ -349,6 +351,7 @@ pub(crate) fn build_core_tool_registry(
     let default_agent_type_description =
         crate::agent::role::spawn_tool_spec::build(&std::collections::BTreeMap::new());
     let context = CoreToolPlanContext {
+        dynamic_tools: &[],
         tool_policy: &Default::default(),
         turn_context,
         model_info,
@@ -439,8 +442,7 @@ pub(crate) fn finalize_tool_router(
         }
     }
     let tool_search_name = ToolName::plain(TOOL_SEARCH_TOOL_NAME);
-    let search_exposure = if model_info.supports_search_tool
-        && registry.tool_policy.allows(&tool_search_name)
+    let search_exposure = if tool_search_enabled(model_info, &registry)
         && registry.entries().any(|tool| {
             tool.runtime.tool_name() != tool_search_name
                 && tool.exposure.is_deferred()
@@ -647,7 +649,7 @@ fn tool_exposure_with_namespace_override(
     tool_name: ToolName,
     exposure: ToolExposure,
 ) -> ToolExposure {
-    if exposure.is_available_in_code_mode()
+    if (exposure.is_available_in_code_mode() || exposure.is_deferred())
         && tool_name
             .with_default_namespace()
             .namespace
@@ -985,16 +987,27 @@ fn is_excluded_from_code_mode(turn_context: &TurnContext, tool_name: &ToolName) 
     })
 }
 
+fn exec_enabled(mode: ToolMode, registry: &ToolRegistry) -> bool {
+    matches!(mode, ToolMode::CodeMode | ToolMode::CodeModeOnly)
+        && registry
+            .tool_policy
+            .allows(&ToolName::plain(codex_code_mode::PUBLIC_TOOL_NAME))
+}
+
+fn tool_search_enabled(model: &ModelInfo, registry: &ToolRegistry) -> bool {
+    model.supports_search_tool
+        && registry
+            .tool_policy
+            .allows(&ToolName::plain(TOOL_SEARCH_TOOL_NAME))
+}
+
 fn code_mode_tools<'a>(
     turn_context: &'a TurnContext,
     model_info: &'a ModelInfo,
     registry: &'a ToolRegistry,
 ) -> impl Iterator<Item = (String, Arc<ToolSpec>, &'a RegisteredTool)> {
     let tool_mode = effective_tool_mode(turn_context, model_info);
-    let enabled = matches!(tool_mode, ToolMode::CodeMode | ToolMode::CodeModeOnly)
-        && registry
-            .tool_policy
-            .allows(&ToolName::plain(codex_code_mode::PUBLIC_TOOL_NAME));
+    let enabled = exec_enabled(tool_mode, registry);
     let mut seen = HashSet::new();
     registry.entries().filter_map(move |tool| {
         if !enabled || !tool.exposure.is_available_in_code_mode() {
@@ -1388,12 +1401,30 @@ fn add_core_utility_tools(
     }
 
     if turn_context.config.experimental_request_user_input_enabled {
-        registry.add_with_exposure(
-            RequestUserInputHandler {
-                available_modes: request_user_input_available_modes(features),
-            },
-            ToolExposure::DirectModelOnly,
-        );
+        let handler = RequestUserInputHandler {
+            available_modes: request_user_input_available_modes(features),
+        };
+        let tool_mode = effective_tool_mode(turn_context, context.model_info);
+        let via_exec = exec_enabled(tool_mode, registry)
+            && !is_excluded_from_code_mode(turn_context, &handler.tool_name());
+        let via_search = tool_mode != ToolMode::CodeModeOnly
+            && tool_search_enabled(context.model_info, registry);
+        // Deferring a searchable tool activates native search. Preserve client-owned search.
+        let client_search = context.model_info.supports_search_tool
+            && context.dynamic_tools.iter().any(|tool| match tool {
+                DynamicToolSpec::Function(tool) => tool.name == TOOL_SEARCH_TOOL_NAME,
+                DynamicToolSpec::Namespace(namespace) => namespace.name == TOOL_SEARCH_TOOL_NAME,
+            });
+        let exposure = if client_search {
+            ToolExposure::DirectModelOnly
+        } else if via_exec {
+            ToolExposure::Deferred
+        } else if via_search {
+            ToolExposure::DeferredModelOnly
+        } else {
+            ToolExposure::DirectModelOnly
+        };
+        registry.add_with_exposure(handler, exposure);
     }
 
     if turn_context.config.experimental_request_user_input_enabled

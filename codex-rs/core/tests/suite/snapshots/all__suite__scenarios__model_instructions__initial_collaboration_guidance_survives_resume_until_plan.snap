@@ -12,6 +12,7 @@ Scenario: A catalog supplies initial guidance. After a restart, the client selec
     [01] <collaboration_mode>Work directly on the user's request.</collaboration_mode>
     [02] <tools>
         Deferred tool namespaces:
+        - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:

@@ -137,13 +137,8 @@ async fn sampling_records_tool_registrations_once_across_stream_retry() -> Resul
     );
     let tools = body["tools"].as_array().expect("request tools");
     assert!(tools.iter().any(|tool| tool["type"] == "web_search"));
-    assert!(
-        tools
-            .iter()
-            .any(|tool| tool["name"] == "request_user_input")
-    );
-    // The direct-mode request exposes every direct registration, plus the one
-    // model-only registration and hosted web search. Namespace children count separately.
+    assert!(namespace_child_tool(&body, "message_user", "request_user_input").is_none());
+    // Count direct registrations, including each namespace child separately.
     let direct_count = tools
         .iter()
         .filter(|tool| tool["type"] != "web_search")
@@ -152,8 +147,7 @@ async fn sampling_records_tool_registrations_once_across_stream_retry() -> Resul
                 .and_then(Value::as_array)
                 .map_or(1, Vec::len)
         })
-        .sum::<usize>()
-        - 1;
+        .sum::<usize>();
 
     let snapshot = metrics.snapshot()?;
     let mut samples = BTreeMap::new();
@@ -197,9 +191,9 @@ async fn sampling_records_tool_registrations_once_across_stream_retry() -> Resul
         samples,
         BTreeMap::from([
             ("direct".to_string(), (1, direct_count as f64)),
-            ("direct_model_only".to_string(), (1, 1.0)),
+            ("direct_model_only".to_string(), (1, 0.0)),
             ("deferred".to_string(), (1, 1.0)),
-            ("deferred_model_only".to_string(), (1, 0.0)),
+            ("deferred_model_only".to_string(), (1, 1.0)),
             ("code_mode_only".to_string(), (1, 0.0)),
             ("hidden".to_string(), (1, 0.0)),
         ])

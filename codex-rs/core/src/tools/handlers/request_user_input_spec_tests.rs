@@ -21,9 +21,14 @@ fn default_available_modes() -> Vec<ModeKind> {
 
 #[test]
 fn request_user_input_tool_includes_questions_schema() {
+    let ToolSpec::Namespace(namespace) =
+        create_request_user_input_tool("Ask the user to choose.".to_string())
+    else {
+        panic!("expected a namespace");
+    };
     assert_eq!(
-        create_request_user_input_tool("Ask the user to choose.".to_string()),
-        ToolSpec::Function(ResponsesApiTool {
+        namespace.tools[0],
+        ResponsesApiNamespaceTool::Function(ResponsesApiTool {
             name: "request_user_input".to_string(),
             description: "Ask the user to choose.".to_string(),
             strict: false,

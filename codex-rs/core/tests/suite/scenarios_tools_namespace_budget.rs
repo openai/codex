@@ -56,6 +56,7 @@ async fn crowded_hints_keep_late_namespaces_discoverable(
             super::configure_scenario_catalog(config);
             configure_search_capable_model(config);
             config.agents_enabled = false;
+            config.experimental_request_user_input_enabled = false;
             config
                 .features
                 .enable(Feature::DeferredToolWorldState)

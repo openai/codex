@@ -4,6 +4,7 @@ use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
 use crate::tools::handlers::parse_arguments;
+use crate::tools::handlers::request_user_input_spec::MESSAGE_USER_NAMESPACE;
 use crate::tools::handlers::request_user_input_spec::REQUEST_USER_INPUT_TOOL_NAME;
 use crate::tools::handlers::request_user_input_spec::RequestUserInputToolArgs;
 use crate::tools::handlers::request_user_input_spec::create_request_user_input_tool;
@@ -24,7 +25,7 @@ pub struct RequestUserInputHandler {
 
 impl ToolExecutor<ToolInvocation> for RequestUserInputHandler {
     fn tool_name(&self) -> ToolName {
-        ToolName::plain(REQUEST_USER_INPUT_TOOL_NAME)
+        ToolName::namespaced(MESSAGE_USER_NAMESPACE, REQUEST_USER_INPUT_TOOL_NAME)
     }
 
     fn spec(&self) -> ToolSpec {

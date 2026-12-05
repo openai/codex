@@ -6,11 +6,10 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=08fdf601acba9636):
-        - namespace/functions; hash=81846de5bc4e7474
+00:additional_tools/developer (3; hash=f814e03c6810ca5b):
+        - namespace/functions; hash=261d473e36580e83
           - custom/exec
           - function/wait
-          - function/request_user_input
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
@@ -23,8 +22,12 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
           - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
-02:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
+02:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 03:message/developer:
     <MULTI_AGENT_ROLE>
 04:message/developer:
@@ -53,11 +56,10 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 2 (after request 3: settings changed (model))
 -- request 4 (turn) --
-00:additional_tools/developer (3; hash=08fdf601acba9636):
-        - namespace/functions; hash=81846de5bc4e7474
+00:additional_tools/developer (3; hash=f814e03c6810ca5b):
+        - namespace/functions; hash=261d473e36580e83
           - custom/exec
           - function/wait
-          - function/request_user_input
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
@@ -70,8 +72,12 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
           - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
-02:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
+02:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 03:message/developer:
     <MULTI_AGENT_ROLE>
 04:message/developer:
@@ -118,11 +124,10 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 3 (after request 5: input diverged at item 00, settings changed (model))
 -- request 6 (turn) --
-00:additional_tools/developer (3; hash=d5796ee97b1e1527):
-        - namespace/functions; hash=f6f779209c4af0f3
+00:additional_tools/developer (3; hash=4abf3c606b845f96):
+        - namespace/functions; hash=48938c16e1891a20
           - custom/exec
           - function/wait
-          - function/request_user_input
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
@@ -139,13 +144,17 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     Start the command and print only its output.
 03:message/user:
     Keep the command running.
-04:message/developer[2]:
+04:message/developer[3]:
     [01] <command_sessions>
         Current command sessions for this thread (supersedes earlier snapshots). Exited sessions retain results ... busy with a tool interaction or result finalization. [hash=e247ea1c0c96e976]
         write_stdin is unavailable with the current tool set.
         1000: running
         </command_sessions>
     [02] <PERMISSIONS_INSTRUCTIONS>
+    [03] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 05:message/developer:
     <MULTI_AGENT_ROLE>
 06:message/developer:

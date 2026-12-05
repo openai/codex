@@ -15,13 +15,12 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
-  tools (10; hash=426307b07a5861e3):
+  tools (9; hash=0d5762f115924ee6):
     - function/exec_command: Runs a command in a PTY, returning output or a session ID for ongoing interaction.; args=[cmd, justification, login, max_output_tokens, prefix_rule, sandbox_permissions, shell, tty, workdir, yield_time_ms]; hash=24f4b6739dd5d940
     - function/write_stdin: Writes characters to an existing unified exec session and returns recent output.; args=[chars, max_output_tokens, session_id, yield_time_ms]; hash=7fb62d8a3e2df4e2
     - function/list_mcp_resources: Lists resources provided by MCP servers. Resources allow servers to share data that provides cont...; args=[cursor, server]; hash=6792edaff13561bd
     - function/list_mcp_resource_templates: Lists resource templates provided by MCP servers. Parameterized resource templates allow servers ...; args=[cursor, server]; hash=60f17c90ef7a4ebb
     - function/read_mcp_resource: Read a specific resource from an MCP server given the server name and resource URI.; args=[server, uri]; hash=24246896b39008ae
-    - function/request_user_input: Request user input for one to three short questions and wait for the response. This tool is only ...; args=[questions]; hash=64a729b25c424fc6
     - custom/apply_patch: The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the pat...; hash=dea9f12b0111a4ba
     - function/view_image: View a local image file from the filesystem when visual inspection is needed. Use this for images...; args=[path]; hash=1908de9c0be7118a
     - namespace/mcp__codex_apps__search: Tools for working with Search.; hash=d24fe70b2053bef5
@@ -36,6 +35,7 @@ Settings:
     [03] <tools>
         Deferred tool namespaces:
         - mcp__codex_apps__search: Tools for working with Search.
+        - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
@@ -49,7 +49,7 @@ Settings:
 ## Window 2 (after request 2: input diverged at item 02)
 Settings: relative to window 1
   prompt_cache_key: "<PROMPT_CACHE_KEY 2>"
-  tools (10; hash=5b82b61d736dc759):
+  tools (9; hash=d4bdca2a925216d6):
     - removed namespace/mcp__codex_apps__search
     + web_search; hash=e214d4db1bc49e89
 -- request 3 (turn) --
@@ -61,6 +61,7 @@ Settings: relative to window 1
     [03] <tools>
         Deferred tool namespaces:
         - mcp__codex_apps__search: Tools for working with Search.
+        - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
@@ -74,7 +75,7 @@ Settings: relative to window 1
 ## Window 3 (after request 4: input diverged at item 02)
 Settings: relative to window 2
   prompt_cache_key: "<PROMPT_CACHE_KEY 3>"
-  tools (9; hash=47fc21674da7fb11):
+  tools (8; hash=809db23db0baf174):
     - removed web_search
 -- request 5 (turn) --
 00:message/developer:
@@ -85,6 +86,7 @@ Settings: relative to window 2
     [03] <tools>
         Deferred tool namespaces:
         - mcp__codex_apps__search: Tools for working with Search.
+        - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
@@ -107,6 +109,7 @@ Settings: relative to window 3
     [03] <tools>
         Deferred tool namespaces:
         - mcp__codex_apps__search: Tools for working with Search.
+        - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
@@ -129,6 +132,7 @@ Settings: relative to window 4
     [03] <tools>
         Deferred tool namespaces:
         - mcp__codex_apps__search: Tools for working with Search.
+        - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:

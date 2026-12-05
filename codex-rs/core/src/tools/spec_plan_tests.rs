@@ -938,13 +938,16 @@ async fn wait_for_environment_falls_back_for_oversized_host_configuration() {
 
 #[tokio::test]
 async fn request_user_input_tool_respects_experimental_config_gate() {
-    let enabled = probe(|_| {}).await;
-    enabled.assert_visible_contains(&["request_user_input"]);
-    enabled.assert_registered_contains(&["request_user_input"]);
-    assert_eq!(
-        enabled.exposure("request_user_input"),
-        ToolExposure::DirectModelOnly
-    );
+    let question = ToolName::namespaced("message_user", "request_user_input").to_string();
+    let enabled = probe(|turn| {
+        update_turn_settings_for_test(turn, |settings| {
+            Arc::make_mut(&mut settings.model_info).supports_search_tool = false;
+        });
+    })
+    .await;
+    enabled.assert_visible_contains(&["message_user"]);
+    enabled.assert_registered_contains(&[&question]);
+    assert_eq!(enabled.exposure(&question), ToolExposure::DirectModelOnly);
 
     let disabled = probe(|turn| {
         update_config(turn, |config| {
@@ -952,8 +955,8 @@ async fn request_user_input_tool_respects_experimental_config_gate() {
         });
     })
     .await;
-    disabled.assert_visible_lacks(&["request_user_input"]);
-    disabled.assert_registered_lacks(&["request_user_input"]);
+    disabled.assert_visible_lacks(&["message_user"]);
+    disabled.assert_registered_lacks(&[&question]);
 }
 
 #[tokio::test]
@@ -973,22 +976,40 @@ async fn update_plan_tool_respects_config_gate() {
 }
 
 #[tokio::test]
-async fn request_user_input_stays_direct_in_code_mode_only() {
+async fn request_user_input_respects_direct_only_namespace_with_search() {
+    let question = ToolName::namespaced("message_user", "request_user_input").to_string();
+    let plan = probe(|turn| {
+        update_turn_settings_for_test(turn, |settings| {
+            let model = Arc::make_mut(&mut settings.model_info);
+            model.tool_mode = Some(ToolMode::Direct);
+            model.supports_search_tool = true;
+        });
+        update_config(turn, |config| {
+            config.code_mode.direct_only_tool_namespaces = vec!["message_user".to_string()];
+        });
+    })
+    .await;
+    plan.assert_visible_contains(&["message_user"]);
+    assert_eq!(plan.exposure(&question), ToolExposure::DirectModelOnly);
+}
+
+#[tokio::test]
+async fn request_user_input_is_deferred_in_code_mode_only() {
+    let question = ToolName::namespaced("message_user", "request_user_input").to_string();
     let plan = probe(|turn| {
         set_features(turn, &[Feature::CodeMode, Feature::CodeModeOnly]);
+        update_turn_settings_for_test(turn, |settings| {
+            Arc::make_mut(&mut settings.model_info).supports_search_tool = true;
+        });
     })
     .await;
 
     plan.assert_visible_contains(&[
-        "request_user_input",
         codex_code_mode::PUBLIC_TOOL_NAME,
         codex_code_mode::WAIT_TOOL_NAME,
     ]);
-    plan.assert_registered_contains(&["request_user_input"]);
-    assert_eq!(
-        plan.exposure("request_user_input"),
-        ToolExposure::DirectModelOnly
-    );
+    plan.assert_registered_contains(&[&question]);
+    assert_eq!(plan.exposure(&question), ToolExposure::Deferred);
 
     let ToolSpec::Freeform(exec) = plan.visible_spec(codex_code_mode::PUBLIC_TOOL_NAME) else {
         panic!("expected code mode exec tool");
@@ -1331,6 +1352,9 @@ async fn mcp_and_tool_search_follow_direct_and_deferred_tool_exposure() {
     missing_model_capability.assert_visible_lacks(&["tool_search"]);
 
     let missing_deferred_tools = probe(|turn| {
+        update_config(turn, |config| {
+            config.experimental_request_user_input_enabled = false;
+        });
         set_feature(turn, Feature::Collab, /*enabled*/ false);
         update_turn_settings_for_test(turn, |settings| {
             Arc::make_mut(&mut settings.model_info).supports_search_tool = true;
@@ -1544,6 +1568,9 @@ async fn dynamic_tool_search_does_not_enable_ranked_search_guidance() {
     ] {
         let plan = probe_with(
             |turn| {
+                update_config(turn, |config| {
+                    config.experimental_request_user_input_enabled = false;
+                });
                 set_features(turn, &[Feature::CodeMode, Feature::CodeModeOnly]);
                 set_feature(turn, Feature::Collab, /*enabled*/ false);
                 set_feature(turn, Feature::CodeModeToolSearch, experiment_enabled);
@@ -1590,6 +1617,9 @@ async fn code_mode_tool_search_respects_exclusions_and_requires_deferred_tools()
     for (exclude_functions, has_deferred_tools) in [(true, true), (false, false)] {
         let plan = probe_with(
             |turn| {
+                update_config(turn, |config| {
+                    config.experimental_request_user_input_enabled = false;
+                });
                 set_features(
                     turn,
                     &[
@@ -2613,6 +2643,9 @@ async fn settings_tools_require_root_code_mode_and_an_interactive_client_to_writ
     let root = probe(|turn| {
         set_features(turn, &features);
         set_feature(turn, Feature::Collab, /*enabled*/ false);
+        update_config(turn, |config| {
+            config.experimental_request_user_input_enabled = false;
+        });
         update_turn_settings_for_test(turn, |settings| {
             Arc::make_mut(&mut settings.model_info).supports_search_tool = true;
         });
@@ -3343,7 +3376,6 @@ async fn code_mode_only_can_expose_namespaced_multi_agent_v2_as_normal_tools() {
         vec![
             "exec",
             "wait",
-            "request_user_input",
             "agents",
             // Hosted Responses tool.
             "web_search",
@@ -3750,7 +3782,6 @@ async fn hosted_web_search_and_standalone_image_generation_follow_runtime_gates(
             // Code-mode entrypoints.
             codex_code_mode::PUBLIC_TOOL_NAME,
             codex_code_mode::WAIT_TOOL_NAME,
-            "request_user_input",
             // Multi-agent v2 tools.
             MULTI_AGENT_V2_NAMESPACE,
             // Hosted Responses tools.

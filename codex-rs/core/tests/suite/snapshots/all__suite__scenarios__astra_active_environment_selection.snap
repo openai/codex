@@ -6,11 +6,10 @@ Scenario: Astra sees two environments with different permissions. One workspace 
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=2109e8b807099cd2):
-        - namespace/functions; hash=2fe558858648756e
+00:additional_tools/developer (3; hash=2b6bcbe107bb2a61):
+        - namespace/functions; hash=b1c1f864a6a5a5df
           - custom/exec
           - function/wait
-          - function/request_user_input
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
@@ -39,7 +38,7 @@ Scenario: Astra sees two environments with different permissions. One workspace 
 
     A user can also tag a plugin using `[@plugin-name](plugin://{{plugin_id}})` or an app using `[$app-name]... app, prefer its relevant capabilities for that turn. [hash=8730f69f41534f8f]
 
-02:message/developer[2]:
+02:message/developer[3]:
     [01] <permissions instructions><environment id="environment-a">
 
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
@@ -74,6 +73,10 @@ Scenario: Astra sees two environments with different permissions. One workspace 
         - ["cargo", "test"]
          The writable root is `<CWD 2>`.
         </environment></permissions instructions>
+    [03] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 03:message/developer:
     <multi_agent_role>You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
 

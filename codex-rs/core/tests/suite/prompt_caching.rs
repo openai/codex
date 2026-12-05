@@ -271,13 +271,7 @@ async fn prompt_tools_are_consistent_across_requests(
     if expected_update_plan_enabled {
         expected_tools_names.push("update_plan");
     }
-    expected_tools_names.extend([
-        "request_user_input",
-        "apply_patch",
-        "view_image",
-        "tool_search",
-        "web_search",
-    ]);
+    expected_tools_names.extend(["apply_patch", "view_image", "tool_search", "web_search"]);
     let body0 = req1.single_request().body_json();
 
     assert_eq!(req1.single_request().instructions_text(), base_instructions);
@@ -869,7 +863,7 @@ async fn per_turn_overrides_keep_cached_prefix_and_key_constant() -> anyhow::Res
         "role": "developer",
         "content": [{
             "type": "input_text",
-            "text": "<tools>\nRemoved deferred tool namespaces:\n- multi_agent_v1: Tools for spawning and managing sub-agents.\nNo deferred tool namespaces remain.\n</tools>"
+            "text": "<tools>\nRemoved deferred tool namespaces:\n- message_user: Ask the user questions.\n- multi_agent_v1: Tools for spawning and managing sub-agents.\nNo deferred tool namespaces remain.\n</tools>"
         }]
     }));
     expected_body2.push(expected_user_message_2);
@@ -1188,7 +1182,7 @@ async fn send_user_turn_with_changes_sends_environment_context() -> anyhow::Resu
             "role": "developer",
             "content": [{
                 "type": "input_text",
-                "text": "<tools>\nRemoved deferred tool namespaces:\n- multi_agent_v1: Tools for spawning and managing sub-agents.\nNo deferred tool namespaces remain.\n</tools>"
+                "text": "<tools>\nRemoved deferred tool namespaces:\n- message_user: Ask the user questions.\n- multi_agent_v1: Tools for spawning and managing sub-agents.\nNo deferred tool namespaces remain.\n</tools>"
             }]
         }),
         expected_user_message_2,

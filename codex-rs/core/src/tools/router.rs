@@ -10,6 +10,8 @@ use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
 #[cfg(test)]
 use crate::tools::handlers::ToolSearchHandlerCache;
+use crate::tools::handlers::request_user_input_spec::MESSAGE_USER_NAMESPACE;
+use crate::tools::handlers::request_user_input_spec::REQUEST_USER_INPUT_TOOL_NAME;
 use crate::tools::registry::AnyToolResult;
 use crate::tools::registry::NativeReview;
 use crate::tools::registry::RegisteredTool;
@@ -297,8 +299,22 @@ impl ToolRouter {
                 ref mut encrypted_function_args,
                 ..
             } => {
-                let tool_name =
+                let mut tool_name =
                     ToolName::new(namespace.clone(), name.clone()).with_default_namespace();
+                // Older conversations can still reference the default namespace.
+                if tool_name.is_default_namespace()
+                    && name == REQUEST_USER_INPUT_TOOL_NAME
+                    && self.registry.registered_tool(&tool_name).is_none()
+                {
+                    let current = ToolName::namespaced(MESSAGE_USER_NAMESPACE, name);
+                    if self
+                        .registry
+                        .registered_tool(&current)
+                        .is_some_and(|tool| tool.is_trusted)
+                    {
+                        tool_name = current;
+                    }
+                }
                 let retain_native_call = self
                     .registry
                     .registered_tool(&tool_name)

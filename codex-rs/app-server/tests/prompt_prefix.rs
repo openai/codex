@@ -17,6 +17,8 @@ use core_test_support::responses;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
+use sha2::Digest;
+use sha2::Sha256;
 use std::time::Duration;
 use tempfile::TempDir;
 
@@ -132,6 +134,7 @@ async fn prompt_prefix_matches_release() -> Result<()> {
             "type": "input_text",
             "text": "<tools>\nDeferred tool namespaces:\n- goals: Tools in the goals namespace.\n</tools>",
         });
+        accept_deferred_question_rollout(&mut released, &mut current, &goals_hint);
         if released.pointer("/input/2/content/1") != Some(&goals_hint)
             && current["input"][2]["role"] == "developer"
             && let Some(content) = current["input"][2]["content"].as_array_mut()
@@ -139,8 +142,8 @@ async fn prompt_prefix_matches_release() -> Result<()> {
             && content[1] == goals_hint
         {
             content.pop();
-            prefixes[1] = serde_json::to_string_pretty(&current)?;
         }
+        prefixes[1] = serde_json::to_string_pretty(&current)?;
         accept_spawn_agent_shortlist_rollout(&mut released, &current);
         accept_default_tool_description_rollouts(&mut released, &current);
         // Releases before #19024 append the catalog's Default block after permissions.
@@ -171,6 +174,40 @@ async fn prompt_prefix_matches_release() -> Result<()> {
         "the inference prefix differs from the released version for identical catalog and inputs; gate the harness change behind a default-off feature key"
     );
     Ok(())
+}
+
+// #21097 replaces the eager question after exec and wait with one namespace hint.
+// Match the entire released schema (compact JSON with sorted object keys) and
+// the exact replacement together. Leave all other prefix bytes under comparison.
+fn accept_deferred_question_rollout(released: &mut Value, current: &mut Value, goals_hint: &Value) {
+    let hint = json!({
+        "type": "input_text",
+        "text": "<tools>\nDeferred tool namespaces:\n- goals: Tools in the goals namespace.\n- message_user: Ask the user questions.\n</tools>",
+    });
+    if current.pointer("/input/2/content/1") != Some(&hint)
+        || current["input"][2]["role"] != "developer"
+        || released["input"][0]["role"] != "developer"
+        || released["input"][0]["tools"][0]["name"] != "functions"
+    {
+        return;
+    }
+    let Some(tools) = released
+        .pointer_mut("/input/0/tools/0/tools")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    let Some(mut question) = tools.get(2).cloned() else {
+        return;
+    };
+    question.sort_all_objects();
+    if format!("{:x}", Sha256::digest(question.to_string().as_bytes()))
+        != "d966b55e964da3155fb6956528a375b7cea02b3fc189086b7d9225f4d025fa6c"
+    {
+        return;
+    }
+    tools.remove(2);
+    current["input"][2]["content"][1] = goals_hint.clone();
 }
 
 // Accept the exact default-on shortlist expansion from #18296 while comparing with

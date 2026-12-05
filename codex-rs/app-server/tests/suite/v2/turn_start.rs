@@ -1809,7 +1809,7 @@ async fn deferred_goal_tools_are_discovered_by_search() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn turn_profile_tracks_blocking_tool_and_follow_up_sampling() -> Result<()> {
     let control_tools = [
-        ("call1", "request_user_input", json!({})),
+        ("call1", "message_user.request_user_input", json!({})),
         (
             "plan-call",
             "update_plan",

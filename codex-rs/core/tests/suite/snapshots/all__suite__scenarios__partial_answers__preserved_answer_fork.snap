@@ -6,11 +6,10 @@ Scenario: A worker inherits the parent prefix, then receives its own window hint
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=2c5684dede3a1a9c):
-        - namespace/functions; hash=c0e72eb3b93fb0da
+00:additional_tools/developer (2; hash=aa1f90ff5a79a7cb):
+        - namespace/functions; hash=7f7ba7a4659fdb2d
           - custom/exec
           - function/wait
-          - function/request_user_input
           - function/new_context
         - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=a097b9364047b8bb
           - function/followup_task
@@ -21,7 +20,7 @@ Scenario: A worker inherits the parent prefix, then receives its own window hint
           - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
-02:message/developer[3]:
+02:message/developer[4]:
     [01] Coordinate the investigation.
     [02] <context_window_guidance>
         For tasks that may span context windows, use `notes` to maintain a concise checkpoint of the goal, decis... notes, but writes are limited to the current thread. [hash=3eea124e6983e23d]
@@ -34,6 +33,10 @@ Scenario: A worker inherits the parent prefix, then receives its own window hint
 
         </context_window_guidance>
     [03] <PERMISSIONS_INSTRUCTIONS>
+    [04] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 03:function_call_output/agent.thread_hint:Agent name: /root
     First context window id: <UUID 1>
     Current context window id: <UUID 1>
@@ -60,11 +63,10 @@ Scenario: A worker inherits the parent prefix, then receives its own window hint
 
 ## Window 2 (after request 3: input diverged at item 13)
 -- request 4 (turn) --
-00:additional_tools/developer (2; hash=2c5684dede3a1a9c):
-        - namespace/functions; hash=c0e72eb3b93fb0da
+00:additional_tools/developer (2; hash=aa1f90ff5a79a7cb):
+        - namespace/functions; hash=7f7ba7a4659fdb2d
           - custom/exec
           - function/wait
-          - function/request_user_input
           - function/new_context
         - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=a097b9364047b8bb
           - function/followup_task
@@ -75,7 +77,7 @@ Scenario: A worker inherits the parent prefix, then receives its own window hint
           - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
-02:message/developer[3]:
+02:message/developer[4]:
     [01] Coordinate the investigation.
     [02] <context_window_guidance>
         For tasks that may span context windows, use `notes` to maintain a concise checkpoint of the goal, decis... notes, but writes are limited to the current thread. [hash=3eea124e6983e23d]
@@ -88,6 +90,10 @@ Scenario: A worker inherits the parent prefix, then receives its own window hint
 
         </context_window_guidance>
     [03] <PERMISSIONS_INSTRUCTIONS>
+    [04] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 03:function_call_output/agent.thread_hint:Agent name: /root
     First context window id: <UUID 1>
     Current context window id: <UUID 1>

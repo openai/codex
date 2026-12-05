@@ -16,11 +16,10 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=c40c1ebd54ded71a):
-        - namespace/functions; hash=aca887ef399aebba
+00:additional_tools/developer (2; hash=bf604f2645a8cbf9):
+        - namespace/functions; hash=0c67f1c1582ac0d3
           - function/exec_command
           - function/write_stdin
-          - function/request_user_input
           - custom/apply_patch
           - function/view_image
         - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
@@ -62,6 +61,7 @@ Settings:
         </permissions instructions>
     [02] <tools>
         Deferred tool namespaces:
+        - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 03:message/user:
@@ -93,11 +93,10 @@ Settings:
 ## Window 2 (after request 3: input repeated)
 Settings: same as window 1
 -- request 4 (turn) --
-00:additional_tools/developer (2; hash=c40c1ebd54ded71a):
-        - namespace/functions; hash=aca887ef399aebba
+00:additional_tools/developer (2; hash=bf604f2645a8cbf9):
+        - namespace/functions; hash=0c67f1c1582ac0d3
           - function/exec_command
           - function/write_stdin
-          - function/request_user_input
           - custom/apply_patch
           - function/view_image
         - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
@@ -139,6 +138,7 @@ Settings: same as window 1
         </permissions instructions>
     [02] <tools>
         Deferred tool namespaces:
+        - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 03:message/user:

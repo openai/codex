@@ -16,13 +16,12 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=36bb11f3e89983b1):
-        - namespace/functions; hash=bd4dc4ec1fe48c4d
+00:additional_tools/developer (2; hash=116d8954ecc61ee4):
+        - namespace/functions; hash=cf9f0a7b4f0bd232
           - custom/exec
           - function/wait
           - function/exec_command
           - function/write_stdin
-          - function/request_user_input
           - function/new_context
           - function/get_context_remaining
           - custom/apply_patch
@@ -34,6 +33,7 @@ Settings:
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 03:message/developer[3]:
@@ -57,13 +57,12 @@ Settings:
 ## Window 2 (after request 2: input diverged at item 03)
 Settings: same as window 1
 -- request 3 (turn) --
-00:additional_tools/developer (2; hash=36bb11f3e89983b1):
-        - namespace/functions; hash=bd4dc4ec1fe48c4d
+00:additional_tools/developer (2; hash=116d8954ecc61ee4):
+        - namespace/functions; hash=cf9f0a7b4f0bd232
           - custom/exec
           - function/wait
           - function/exec_command
           - function/write_stdin
-          - function/request_user_input
           - function/new_context
           - function/get_context_remaining
           - custom/apply_patch
@@ -75,6 +74,7 @@ Settings: same as window 1
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 03:message/developer[3]:

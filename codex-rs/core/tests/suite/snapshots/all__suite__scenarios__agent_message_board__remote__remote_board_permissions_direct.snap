@@ -6,11 +6,10 @@ Scenario: Permission discovery preserves legacy output, exposes reply-only acces
 
 ## Window 1
 -- request 1 (request) --
-00:additional_tools/developer (3; hash=eaee9e815ca33f8f):
-        - namespace/functions; hash=c39a9fd756ad9f5b
+00:additional_tools/developer (4; hash=435b3197b09f2662):
+        - namespace/functions; hash=78afb80302c36d16
           - function/exec_command
           - function/write_stdin
-          - function/request_user_input
           - function/request_user_input_async
           - custom/apply_patch
           - function/view_image
@@ -33,10 +32,15 @@ Scenario: Permission discovery preserves legacy output, exposes reply-only acces
           - function/subscribe
           - function/unsubscribe
           - function/wait_agent
+        - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
 01:message/developer:
     <MODEL_INSTRUCTIONS>
-02:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
+02:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 03:message/developer:
     <MULTI_AGENT_ROLE>
 04:message/developer:

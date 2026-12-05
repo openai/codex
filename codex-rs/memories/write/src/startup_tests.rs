@@ -905,6 +905,11 @@ async fn run_memory_phase_one_model_request_test(
         for (namespace, call_id, answer) in [
             (None, "plain-question", "Use SQLite only."),
             (
+                Some("message_user"),
+                "current-question",
+                "Keep local backups.",
+            ),
+            (
                 Some("functions"),
                 "namespaced-question",
                 "Do not delete existing memories.",
@@ -1592,6 +1597,7 @@ async fn memories_startup_phase1_v2_preserves_human_evidence_and_redacts_storage
         "human correction in the middle",
         "Confirm plain-question",
         "Use SQLite only.",
+        "Keep local backups.",
         "Confirm namespaced-question",
         "Do not delete existing memories.",
         "worker evidence",

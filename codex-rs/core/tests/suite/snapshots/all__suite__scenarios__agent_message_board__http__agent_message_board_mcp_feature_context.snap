@@ -13,6 +13,7 @@ Scenario: The config flag starts an in-memory MCP board shared by a parent and c
     [02] <tools>
         Deferred tool namespaces:
         - mcp__codex_message_board
+        - message_user: Ask the user questions.
         </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>
@@ -43,6 +44,7 @@ Scenario: The config flag starts an in-memory MCP board shared by a parent and c
     [02] <tools>
         Deferred tool namespaces:
         - mcp__codex_message_board
+        - message_user: Ask the user questions.
         </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>

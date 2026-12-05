@@ -274,7 +274,8 @@ fn format_labeled_requests_snapshot(
     )
 }
 
-fn configure_deferred_tool_world_state_without_agents(config: &mut Config) {
+fn configure_mcp_only_deferred_tools(config: &mut Config) {
+    config.experimental_request_user_input_enabled = false;
     config.update_plan_enabled = true;
     config.agents_enabled = false;
 }
@@ -1460,7 +1461,7 @@ async fn apps_tool_pages_expose_shared_connector_namespaces_to_the_model() -> Re
         .await;
     let response = mount_sse_sequence(&server, completed_response_sequence(/*count*/ 1)).await;
     let mut builder = search_capable_apps_builder(apps_server.chatgpt_base_url)
-        .with_config(configure_deferred_tool_world_state_without_agents);
+        .with_config(configure_mcp_only_deferred_tools);
     let test = builder.build_with_auto_env(&server).await?;
     wait_for_mcp_server(&test.codex, CODEX_APPS_MCP_SERVER_NAME).await?;
     test.submit_turn("Which apps are available?").await?;
@@ -1760,7 +1761,7 @@ async fn deferred_tool_world_state_tracks_initial_unchanged_and_removed_namespac
     let apps_server = AppsTestServer::mount_searchable(&server).await?;
     let response = mount_sse_sequence(&server, completed_response_sequence(/*count*/ 3)).await;
     let mut builder = search_capable_apps_builder(apps_server.chatgpt_base_url.clone())
-        .with_config(configure_deferred_tool_world_state_without_agents);
+        .with_config(configure_mcp_only_deferred_tools);
     let test = builder.build_with_auto_env(&server).await?;
     wait_for_mcp_server(&test.codex, CODEX_APPS_MCP_SERVER_NAME).await?;
 
@@ -1849,8 +1850,8 @@ async fn initially_empty_deferred_tool_world_state_is_not_rendered_or_persisted(
 
     let server = responses::start_mock_server().await;
     let response = mount_sse_sequence(&server, completed_response_sequence(/*count*/ 1)).await;
-    let mut builder = core_test_support::test_codex::test_codex()
-        .with_config(configure_deferred_tool_world_state_without_agents);
+    let mut builder =
+        core_test_support::test_codex::test_codex().with_config(configure_mcp_only_deferred_tools);
     let test = builder.build_with_auto_env(&server).await?;
     test.submit_turn("inspect empty deferred tools").await?;
 
@@ -1888,7 +1889,7 @@ async fn deferred_tool_world_state_survives_resume_without_duplicate_updates() -
     let apps_server = AppsTestServer::mount_searchable(&server).await?;
     let response = mount_sse_sequence(&server, completed_response_sequence(/*count*/ 2)).await;
     let mut builder = search_capable_apps_builder(apps_server.chatgpt_base_url.clone())
-        .with_config(configure_deferred_tool_world_state_without_agents);
+        .with_config(configure_mcp_only_deferred_tools);
     let initial = builder.build_with_auto_env(&server).await?;
     wait_for_mcp_server(&initial.codex, CODEX_APPS_MCP_SERVER_NAME).await?;
     initial
@@ -1921,7 +1922,7 @@ async fn deferred_tool_world_state_survives_resume_without_duplicate_updates() -
         })
     );
     let mut resume_builder = search_capable_apps_builder(apps_server.chatgpt_base_url)
-        .with_config(configure_deferred_tool_world_state_without_agents);
+        .with_config(configure_mcp_only_deferred_tools);
     let resumed = resume_builder.restart(&server, &initial).await?;
     drop(initial);
     wait_for_mcp_server(&resumed.codex, CODEX_APPS_MCP_SERVER_NAME).await?;
