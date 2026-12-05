@@ -56,6 +56,7 @@ const PLUGIN_ID: &str = "executor-demo@1";
 const PLUGIN_DISPLAY_NAME: &str = "Executor Demo";
 const SKILL_NAME: &str = "executor-demo:deploy";
 const SKILL_DESCRIPTION: &str = "Deploy through the selected executor.";
+const EXECUTOR_SKILL_CATALOG_ROW_PREFIX: &str = "- executor-demo:deploy: (executor package: ";
 const SKILL_BODY_MARKER: &str = "SELECTED_EXECUTOR_SKILL_BODY";
 const LOCAL_SKILL_BODY_MARKER: &str = "COLLIDING_LOCAL_SKILL_BODY";
 const NO_SELECTED_SKILLS_MESSAGE: &str = "No selected-environment skills are currently available.";
@@ -483,7 +484,7 @@ async fn selected_capability_stack_tracks_environment_selection_and_resume() -> 
         requests[5]
             .message_input_texts("developer")
             .into_iter()
-            .filter(|text| text.contains(SKILL_DESCRIPTION))
+            .filter(|text| text.contains(EXECUTOR_SKILL_CATALOG_ROW_PREFIX))
             .count(),
         "reattaching should retain the original catalog without repeating it"
     );
@@ -636,7 +637,7 @@ fn assert_selected_capabilities_absent(request: &ResponsesRequest) {
         request
             .message_input_texts("developer")
             .into_iter()
-            .all(|text| !text.contains(SKILL_DESCRIPTION))
+            .all(|text| !text.contains(EXECUTOR_SKILL_CATALOG_ROW_PREFIX))
     );
     assert_selected_plugin_tools_absent(request);
     assert_plugin_guidance_count(request, /*expected_count*/ 0);
@@ -689,12 +690,13 @@ fn assert_selected_skill_catalog_available(request: &ResponsesRequest) {
     let latest_update = latest_selected_skill_update(request)
         .expect("selected skill availability should be model-visible");
     assert!(!latest_update.contains(NO_SELECTED_SKILLS_MESSAGE));
-    let catalog_fragment = request
-        .message_input_texts("developer")
-        .into_iter()
-        .rfind(|text| text.contains(SKILL_DESCRIPTION))
-        .expect("the full selected skill catalog should remain in history");
-    assert!(catalog_fragment.contains("executor package:"));
+    assert!(
+        request
+            .message_input_texts("developer")
+            .into_iter()
+            .any(|text| text.contains(EXECUTOR_SKILL_CATALOG_ROW_PREFIX)),
+        "the full selected skill catalog should remain in history"
+    );
 }
 
 fn latest_selected_skill_update(request: &ResponsesRequest) -> Option<String> {
@@ -702,7 +704,7 @@ fn latest_selected_skill_update(request: &ResponsesRequest) -> Option<String> {
         .message_input_texts("developer")
         .into_iter()
         .rfind(|text| {
-            text.contains(SKILL_DESCRIPTION)
+            text.contains(EXECUTOR_SKILL_CATALOG_ROW_PREFIX)
                 || text.contains(NO_SELECTED_SKILLS_MESSAGE)
                 || text.contains(RESTORED_SELECTED_SKILLS_MESSAGE)
         })

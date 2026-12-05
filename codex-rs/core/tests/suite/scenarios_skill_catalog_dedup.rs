@@ -232,6 +232,11 @@ async fn skill_catalog_deltas_survive_resume_and_rebuild_after_compaction() -> R
             .with_config(|config| {
                 super::configure_scenario_catalog(config);
                 config.workspace_roots = vec![config.cwd.clone()];
+                // This scenario tracks description edits and the budget they consume.
+                config
+                    .features
+                    .disable(Feature::OmitSkillDescriptions)
+                    .expect("include skill descriptions");
                 config
                     .features
                     .enable(Feature::SkillCatalogDeltas)

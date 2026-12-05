@@ -50,13 +50,13 @@ Settings:
 00:message/developer[3]:
     [01] <skills_instructions>
         ## Skills
-        A skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list ...ed into an absolute path using the skill roots table. [hash=ca27c3957f42502b]
+        A skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list ...ed into an absolute path using the skill roots table. [hash=d516c00c9246c269]
         ### Skill roots
         - `r0` = `<SKILLS_ROOT>`
         - `r1` = `<PLUGINS_CACHE>/test`
         ### Available skills
-        - final-check: Review a final brief (file: r0/final-check/SKILL.md)
-        <OMITTED 14 LINES; ~497 TOKENS; hash=1553c68bf4173825>
+        - final-check: (file: r0/final-check/SKILL.md)
+        <OMITTED 14 LINES; ~476 TOKENS; hash=bb3bd37d69ec24c4>
           - If multiple skills apply, choose the minimal set that covers the request and state the order you'll use them.
           - Announce which skill(s) you're using and why (one short line). If you skip an obvious skill, say why.
         - Context hygiene:
@@ -120,13 +120,13 @@ Settings: relative to window 1
 00:message/developer[3]:
     [01] <skills_instructions>
         ## Skills
-        A skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list ...ed into an absolute path using the skill roots table. [hash=ca27c3957f42502b]
+        A skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list ...ed into an absolute path using the skill roots table. [hash=d516c00c9246c269]
         ### Skill roots
         - `r0` = `<SKILLS_ROOT>`
         - `r1` = `<PLUGINS_CACHE>/test`
         ### Available skills
-        - final-check: Review a final brief (file: r0/final-check/SKILL.md)
-        <OMITTED 14 LINES; ~497 TOKENS; hash=1553c68bf4173825>
+        - final-check: (file: r0/final-check/SKILL.md)
+        <OMITTED 14 LINES; ~476 TOKENS; hash=bb3bd37d69ec24c4>
           - If multiple skills apply, choose the minimal set that covers the request and state the order you'll use them.
           - Announce which skill(s) you're using and why (one short line). If you skip an obvious skill, say why.
         - Context hygiene:
