@@ -479,7 +479,7 @@ pub async fn set_thread_memory_mode(sess: &Arc<Session>, sub_id: String, mode: T
 }
 
 pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
-    sess.command_approval_publications.close();
+    sess.approval_publications.close();
     if let Some(reporting) = &sess.outcome_reporting {
         reporting.handoffs.close();
     }
@@ -599,8 +599,8 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
     sess.services.mcp_runtime.shutdown().await;
 
     sess.drain_code_mode_messages().await;
-    // Cancelled prompts can still be appending their terminal items.
-    sess.command_approval_publications.wait().await;
+    // Interrupted turns can still be recording approval results or saving approved settings.
+    sess.approval_publications.wait().await;
 
     let writes = &sess.services.unified_exec_manager.startup_publications;
     writes.close();

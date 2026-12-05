@@ -2333,20 +2333,13 @@ impl ThreadRequestProcessor {
                 "thread/revert only supports paginated threads",
             ));
         }
-        let mut config = thread.config().await.as_ref().clone();
         // Give the replacement its own pending lifetime before removal revokes the old runtime.
-        let ema_cancellation = config
+        let ema_cancellation = thread
+            .config()
+            .await
             .config_layer_stack
             .mcp_ema_cancellation()
             .for_startup();
-        config.config_layer_stack = config
-            .config_layer_stack
-            .with_mcp_ema_cancellation(ema_cancellation);
-        let runtime_snapshot = ThreadRevertRuntimeSnapshot {
-            config,
-            settings: thread.restorable_thread_settings().await,
-            client_mcp_extensions: thread.client_mcp_extensions(),
-        };
 
         // Subscribe before shutdown so a pending idle unload either rejects this request or can
         // no longer race the replacement runtime. The same listener then drains Core's shutdown
@@ -2404,6 +2397,18 @@ impl ThreadRequestProcessor {
                 "thread {thread_id} listener stopped before draining shutdown events"
             ))
         })?;
+        // Shutdown drains accepted settings changes. Capture their final values
+        // before replacing the runtime, even if the user reverted during a save.
+        let mut config = thread.config().await.as_ref().clone();
+        config.config_layer_stack = config
+            .config_layer_stack
+            .with_mcp_ema_cancellation(ema_cancellation);
+        let runtime_snapshot = ThreadRevertRuntimeSnapshot {
+            config,
+            settings: thread.restorable_thread_settings().await,
+            client_mcp_extensions: thread.client_mcp_extensions(),
+        };
+
         // The listener is drained: even an interrupted turn is durable now. Inspect only the
         // suffix being reverted and remember the revision, not a collection of turn IDs.
         let receipt_to_retire = async {

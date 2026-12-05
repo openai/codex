@@ -218,3 +218,131 @@ text({replies, unchanged: JSON.stringify(before) === JSON.stringify(after)});"#,
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saving_defaults_allows_work_while_the_user_decides() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let (server, test) = settings_session().await?;
+    let path = test.home.path().join("config.toml");
+    let mock = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_custom_tool_call(
+                    "propose",
+                    "exec",
+                    r#"const answer = tools.codex_settings__update({max_concurrent_subagents: 8});
+await yield_control();
+text(await answer);"#,
+                ),
+                ev_completed("propose"),
+            ]),
+            sse(vec![
+                ev_custom_tool_call(
+                    "work",
+                    "exec",
+                    "text((await tools.codex_settings__list({})).max_concurrent_subagents);",
+                ),
+                ev_completed("work"),
+            ]),
+            sse(vec![
+                ev_function_call_with_namespace(
+                    "collect",
+                    "functions",
+                    "wait",
+                    r#"{"cell_id":"1","yield_time_ms":60000}"#,
+                ),
+                ev_completed("collect"),
+            ]),
+            sse_completed("done"),
+        ],
+    )
+    .await;
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![text(
+            "Allow eight workers. Check the current limit while I decide.",
+        )]))
+        .await?;
+
+    // Withhold the answer until another cell has run and the model asks
+    // for the pending result. Either event can arrive first.
+    let mut question = None;
+    let mut collecting = false;
+    wait_for_event(&test.codex, |event| {
+        if let EventMsg::ElicitationRequest(request) = event {
+            question = Some(request.clone());
+        }
+        collecting |= matches!(event, EventMsg::RawResponseItem(raw)
+            if matches!(&raw.item, ResponseItem::FunctionCall { call_id, .. } if call_id == "collect"));
+        collecting && question.is_some()
+    }).await;
+    assert_eq!(fs::read_to_string(&path)?, ORIGINAL);
+    // A more specific limit added during confirmation counts the lead too.
+    fs::write(
+        &path,
+        format!(
+            "{ORIGINAL}\n[features.multi_agent_v2]\nmax_concurrent_threads_per_session = 4 # total\n"
+        ),
+    )?;
+    respond(&test, question.unwrap(), "save").await?;
+    wait_for_successful_turn(&test.codex).await;
+
+    let requests = mock.requests();
+    assert_eq!(
+        custom_tool_output_last_non_empty_text(&requests[2], "work").as_deref(),
+        Some("3")
+    );
+    assert!(requests[3].body_contains_text(r#""saved_as_default":true"#));
+    assert!(requests[3].body_contains_text("9 available concurrency slots"));
+    // A thread revert rebuilds the session from this config.
+    assert_eq!(
+        test.codex
+            .config()
+            .await
+            .multi_agent_v2
+            .max_concurrent_threads_per_session,
+        9
+    );
+    assert_eq!(
+        fs::read_to_string(path)?,
+        format!(
+            "{ORIGINAL}\n[features.multi_agent_v2]\nmax_concurrent_threads_per_session = 9 # total\n"
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_save_reports_the_live_change_and_preserves_the_file() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let (server, test) = settings_session().await?;
+    let mock = mount_sse_sequence(&server, vec![
+        sse(vec![
+            ev_custom_tool_call("save", "exec", r#"const result = await tools.codex_settings__update({max_concurrent_subagents: 8});
+const live = await tools.codex_settings__list({});
+text({limit: live.max_concurrent_subagents, saved: result.saved_as_default, warned: !!result.warning});"#),
+            ev_completed("save"),
+        ]),
+        sse_completed("done"),
+    ]).await;
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![text(
+            "Save eight helpers as my default.",
+        )]))
+        .await?;
+    let request = confirmation(&test).await;
+    let path = test.home.path().join("config.toml");
+    fs::write(&path, "[unfinished edit")?;
+    respond(&test, request, "save").await?;
+    wait_for_successful_turn(&test.codex).await;
+
+    assert_eq!(fs::read_to_string(path)?, "[unfinished edit");
+    let output = custom_tool_output_last_non_empty_text(&mock.requests()[1], "save").unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&output)?,
+        json!({
+            "limit": 8, "saved": false, "warned": true
+        })
+    );
+    Ok(())
+}

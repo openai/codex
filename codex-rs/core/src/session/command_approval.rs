@@ -47,8 +47,8 @@ impl CommandApproval {
         }
         // Register before checking shutdown so it waits for every admitted proposal,
         // including the completion task spawned when the caller is dropped.
-        let publication = session.command_approval_publications.token();
-        if session.command_approval_publications.is_closed() {
+        let publication = session.approval_publications.token();
+        if session.approval_publications.is_closed() {
             return Err(ApprovalRequestFailed);
         }
         let item = CommandExecutionItem {

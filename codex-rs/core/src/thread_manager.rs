@@ -137,6 +137,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use tokio::sync::Semaphore;
 use tokio::sync::broadcast;
 use tokio::sync::watch;
 use tracing::instrument;
@@ -667,6 +668,8 @@ pub(crate) struct ResumeThreadWithHistoryOptions {
 /// `Arc` reference that can be downgraded to by `LocalAgentControl` while preventing every single
 /// function to require an `Arc<&Self>`.
 pub(crate) struct ThreadManagerState {
+    /// Keep approved changes in order through the optional write to the shared config.
+    pub(crate) settings_update: Semaphore,
     // Eviction updates this registry and residency together, locking the registry first.
     pub(crate) threads: ThreadRegistry,
     guardian_policy_loader: Option<Arc<dyn GuardianPolicyLoader>>,
@@ -774,6 +777,7 @@ impl ThreadManager {
             };
         Self {
             state: Arc::new(ThreadManagerState {
+                settings_update: Semaphore::new(/*permits*/ 1),
                 threads: ThreadRegistry::default(),
                 guardian_policy_loader: None,
                 shared_thread_instructions: Default::default(),
@@ -1011,6 +1015,7 @@ impl ThreadManager {
         let agent_graph_store = local_agent_graph_store_from_state_db(state_db.as_ref());
         Self {
             state: Arc::new(ThreadManagerState {
+                settings_update: Semaphore::new(/*permits*/ 1),
                 runtime_auth,
                 threads: ThreadRegistry::default(),
                 guardian_policy_loader: None,

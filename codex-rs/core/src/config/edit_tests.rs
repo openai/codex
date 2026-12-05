@@ -14,6 +14,7 @@ use codex_model_provider_info::OLLAMA_OSS_PROVIDER_ID;
 use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::openai_models::ReasoningEffort;
+use codex_protocol::protocol::MultiAgentVersion;
 use core_test_support::PathBufExt;
 use pretty_assertions::assert_eq;
 use std::collections::HashMap;
@@ -834,6 +835,39 @@ fn blocking_clear_path_noop_when_missing() {
         !codex_home.join(CONFIG_TOML_FILE).exists(),
         "config.toml should not be created on noop"
     );
+}
+
+#[test_case::test_case(""; "new limit")]
+#[test_case::test_case("\n[agents]\nmax_threads = 3\n"; "replace legacy max_threads")]
+#[tokio::test]
+async fn saved_subagent_limit_respects_cli_overrides(agents: &str) -> anyhow::Result<()> {
+    let home = tempdir()?;
+    let path = home.path().join(CONFIG_TOML_FILE);
+    let features = "[features]\nconfig_tools = true\n\n# Workers\nmulti_agent_v2 = true\n";
+    std::fs::write(&path, format!("{features}{agents}"))?;
+
+    apply_blocking(
+        home.path(),
+        &[ConfigEdit::SetSubagentLimit(NonZeroUsize::new(8).unwrap())],
+    )?;
+    assert_eq!(
+        std::fs::read_to_string(path)?,
+        format!("{features}\n[agents]\nmax_concurrent_threads_per_session = 8\n")
+    );
+
+    let config = ConfigBuilder::without_managed_config_for_tests()
+        .codex_home(home.path().to_path_buf())
+        .cli_overrides(vec![(
+            "agents.max_concurrent_threads_per_session".into(),
+            TomlValue::Integer(2),
+        )])
+        .build()
+        .await?;
+    assert_eq!(
+        config.effective_agent_max_threads(MultiAgentVersion::V2),
+        Some(2)
+    );
+    Ok(())
 }
 
 #[test]

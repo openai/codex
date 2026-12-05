@@ -16,6 +16,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::path::PathBuf;
 use tokio::task;
@@ -38,6 +39,8 @@ pub enum ConfigEdit {
         model: Option<String>,
         effort: Option<ReasoningEffort>,
     },
+    /// Set the number of concurrent subagents, excluding the lead.
+    SetSubagentLimit(NonZeroUsize),
     /// Update the service tier preference for future turns.
     SetServiceTier { service_tier: Option<String> },
     /// Toggle the acknowledgement flag under `[notice]`.
@@ -238,6 +241,32 @@ impl ConfigDocument {
                 );
                 mutated
             }),
+            ConfigEdit::SetSubagentLimit(limit) => {
+                const KEY: &str = "max_concurrent_threads_per_session";
+                // Only an existing v2 override counts the lead. Creating one would
+                // shadow [agents] limits from projects and the command line.
+                let v2 = self
+                    .doc
+                    .get_mut("features")
+                    .and_then(|features| features.as_table_like_mut()?.get_mut("multi_agent_v2"))
+                    .and_then(|feature| feature.as_table_like_mut()?.get_mut(KEY));
+                let (slot, count) = if let Some(slot) = v2 {
+                    (slot, limit.get().saturating_add(1))
+                } else {
+                    let agents = self
+                        .doc
+                        .entry("agents")
+                        .or_insert_with(toml_edit::table)
+                        .as_table_like_mut()
+                        .context("agents must be a table")?;
+                    agents.remove("max_threads");
+                    (agents.entry(KEY).or_insert(TomlItem::None), limit.get())
+                };
+                let mut replacement = value(i64::try_from(count)?);
+                Self::preserve_decor(slot, &mut replacement);
+                *slot = replacement;
+                Ok(true)
+            }
             ConfigEdit::SetServiceTier { service_tier } => Ok(self.write_optional_value(
                 &["service_tier"],
                 service_tier.as_ref().map(|service_tier| {

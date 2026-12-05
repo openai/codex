@@ -31,6 +31,7 @@ use tokio::sync::Notify;
 
 mod confirmed;
 pub(crate) use confirmed::ProposedSettings;
+pub(crate) use confirmed::SettingsOutcome;
 
 /// Temporary restrictions while approvals and Guardian still read the admitted
 /// `TurnContext`. Ordinary live authorization is validated separately. Remove
