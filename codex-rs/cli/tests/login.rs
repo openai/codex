@@ -15,6 +15,9 @@ use codex_login::REVOKE_TOKEN_URL_OVERRIDE_ENV_VAR;
 use codex_login::login_with_bedrock_access_keys;
 use codex_protocol::shell_environment::OPENAI_FEDERATION_RULE_ID_ENV_VAR;
 use codex_protocol::shell_environment::OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR;
+use codex_protocol::shell_environment::OPENAI_IDENTITY_TOKEN_SOURCE_ENV_VAR;
+use codex_protocol::shell_environment::OPENAI_SPIFFE_AUDIENCE_ENV_VAR;
+use codex_protocol::shell_environment::OPENAI_SPIFFE_ID_ENV_VAR;
 use predicates::str::contains;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
@@ -31,6 +34,18 @@ fn codex_command(codex_home: &Path) -> Result<assert_cmd::Command> {
     let mut cmd = assert_cmd::Command::new(codex_utils_cargo_bin::cargo_bin("codex")?);
     cmd.env("CODEX_HOME", codex_home);
     Ok(cmd)
+}
+
+fn workload_identity_command(codex_home: &Path, token_file: &Path) -> Result<assert_cmd::Command> {
+    let mut command = codex_command(codex_home)?;
+    command
+        .env_remove(CODEX_ACCESS_TOKEN_ENV_VAR)
+        .env_remove(OPENAI_SPIFFE_AUDIENCE_ENV_VAR)
+        .env_remove(OPENAI_SPIFFE_ID_ENV_VAR)
+        .env(OPENAI_IDENTITY_TOKEN_SOURCE_ENV_VAR, "file")
+        .env(OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR, token_file)
+        .env(OPENAI_FEDERATION_RULE_ID_ENV_VAR, "rule-test");
+    Ok(command)
 }
 
 fn write_file_auth_config(codex_home: &Path) -> Result<()> {
@@ -202,22 +217,43 @@ fn login_status_validates_configured_workload_identity() -> Result<()> {
     let missing_assertion = codex_home.path().join("missing-identity-token");
 
     for login_method in ["chatgpt", "api"] {
-        let mut command = codex_command(codex_home.path())?;
-        command
-            .env_remove(CODEX_ACCESS_TOKEN_ENV_VAR)
-            .env(OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR, &missing_assertion)
-            .env(OPENAI_FEDERATION_RULE_ID_ENV_VAR, "rule-test")
+        let status = workload_identity_command(codex_home.path(), &missing_assertion)?
             .args([
                 "-c",
                 &format!("forced_login_method=\"{login_method}\""),
                 "login",
                 "status",
-            ]);
-        command
+            ])
             .assert()
-            .failure()
-            .stderr(contains("could not read workload identity assertion file"));
+            .failure();
+        let stderr = String::from_utf8_lossy(&status.get_output().stderr)
+            .replace(missing_assertion.to_string_lossy().as_ref(), "[token file]");
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(stderr, @"Error checking login status: Workload identity token file not found. Check that OPENAI_IDENTITY_TOKEN_FILE points to a file visible to the Codex process. Path: [token file]");
+        }
     }
+
+    Ok(())
+}
+
+#[test]
+fn login_status_explains_unsupported_workload_identity_routing() -> Result<()> {
+    let codex_home = TempDir::new()?;
+    write_file_auth_config(codex_home.path())?;
+    let token_file = codex_home.path().join("identity-token");
+    let status = workload_identity_command(codex_home.path(), &token_file)?
+        .args([
+            "-c",
+            "chatgpt_base_url=\"https://example.invalid/backend-api\"",
+            "login",
+            "status",
+        ])
+        .assert()
+        .failure();
+
+    insta::assert_snapshot!(String::from_utf8_lossy(&status.get_output().stderr), @r"
+    Error checking login status: Workload identity requires a supported production or staging ChatGPT URL. Check `chatgpt_base_url` in your Codex configuration.
+    ");
 
     Ok(())
 }

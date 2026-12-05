@@ -2498,6 +2498,7 @@ dependencies = [
  "codex-utils-pty",
  "codex-windows-sandbox",
  "dotenvy",
+ "insta",
  "pathdiff",
  "pretty_assertions",
  "tempfile",

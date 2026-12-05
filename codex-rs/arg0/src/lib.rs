@@ -321,20 +321,22 @@ fn prepare_path_entry_for_codex_aliases(
 ) -> std::io::Result<(Arg0PathEntryGuard, OsString)> {
     let codex_home = find_codex_home()?;
     #[cfg(not(debug_assertions))]
-    {
-        // Guard against placing helpers in system temp directories outside debug builds.
-        let temp_root = std::env::temp_dir();
-        if codex_home.starts_with(&temp_root) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!(
-                    "Refusing to create helper binaries under temporary dir {temp_root:?} (codex_home: {codex_home:?})"
-                ),
-            ));
-        }
-    }
+    validate_codex_home_for_aliases(&codex_home, &std::env::temp_dir())?;
 
     prepare_aliases_in_home(&codex_home, existing_path)
+}
+
+#[cfg(any(not(debug_assertions), test))]
+fn validate_codex_home_for_aliases(codex_home: &Path, temp_root: &Path) -> std::io::Result<()> {
+    if codex_home.starts_with(temp_root) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "Cannot create Codex helper binaries because CODEX_HOME resolves to {codex_home:?} under the system temporary directory {temp_root:?}. Set CODEX_HOME to an existing writable directory outside the system temporary directory."
+            ),
+        ));
+    }
+    Ok(())
 }
 
 // The production entry point validates the home before reaching this filesystem seam.
@@ -685,6 +687,17 @@ mod tests {
             ],
         );
         Ok(())
+    }
+
+    #[test]
+    fn temporary_codex_home_warning_explains_how_to_fix_path() {
+        let error = super::validate_codex_home_for_aliases(
+            Path::new("/system-temp/codex"),
+            Path::new("/system-temp"),
+        )
+        .expect_err("temporary Codex home should be rejected");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        insta::assert_snapshot!(error.to_string(), @r#"Cannot create Codex helper binaries because CODEX_HOME resolves to "/system-temp/codex" under the system temporary directory "/system-temp". Set CODEX_HOME to an existing writable directory outside the system temporary directory."#);
     }
 
     #[test]

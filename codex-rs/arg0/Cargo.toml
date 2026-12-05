@@ -33,4 +33,5 @@ pathdiff = { workspace = true }
 
 [dev-dependencies]
 codex-utils-cargo-bin = { workspace = true }
+insta = { workspace = true }
 pretty_assertions = { workspace = true }

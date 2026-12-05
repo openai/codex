@@ -266,7 +266,7 @@ fn classify_auth_environment(
             Ok(WorkloadIdentityEnvironment::Staging)
         }
         _ => Err(invalid_config(
-            "workload identity auth supports only trusted production and staging app routing",
+            "Workload identity requires a supported production or staging ChatGPT URL. Check `chatgpt_base_url` in your Codex configuration.",
         )),
     }
 }

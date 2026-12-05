@@ -449,7 +449,10 @@ fn app_environment_is_enforced() {
         "https://example.invalid/backend-api",
     )
     .expect_err("untrusted auth environment");
-    assert!(error.to_string().contains("app routing"));
+    assert!(matches!(
+        error,
+        WorkloadIdentitySessionError::InvalidConfiguration(_)
+    ));
 }
 
 #[test]

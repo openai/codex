@@ -1,3 +1,4 @@
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -426,6 +427,20 @@ async fn transient_proactive_refresh_failure_uses_still_valid_token() {
     assert_eq!(fallback.version(), initial.version());
     assert_eq!(exchange.resolve().await.expect("delayed retry"), fallback);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn assertion_file_permission_error_explains_read_access() {
+    let error = WorkloadIdentityError::AssertionFile {
+        path: PathBuf::from("identity.jwt"),
+        source: io::Error::from(io::ErrorKind::PermissionDenied).into(),
+    };
+
+    assert_eq!(
+        error.to_string(),
+        "Permission denied reading the workload identity token file. Check that the Codex process can read the file configured by OPENAI_IDENTITY_TOKEN_FILE. Path: identity.jwt"
+    );
+    assert!(!error.is_transient());
 }
 
 #[test]
