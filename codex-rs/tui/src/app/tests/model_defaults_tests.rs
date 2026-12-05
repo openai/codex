@@ -652,10 +652,7 @@ async fn cloud_model_selection_is_displayed_before_native_admission() -> Result<
             assert!(app.chat_widget.cloud_picker_selection.is_none());
             assert_eq!(app.chat_widget.status_line_text(), restaged);
         }
-        app.chat_widget.handle_thread_session(test_thread_session(
-            ThreadId::new(),
-            app.config.cwd.to_path_buf(),
-        ));
+        app.configure_test_thread(ThreadId::new());
         assert_eq!(app.chat_widget.status_line_text(), original_status_line);
     }
     Ok(())
