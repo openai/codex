@@ -215,11 +215,24 @@ async fn external_writer_view_respects_remapped_left() -> Result<()> {
 }
 
 #[tokio::test]
-async fn daemon_disconnect_exit_summary_includes_reconnect_and_stop_instructions() -> Result<()> {
-    let (mut app, _, _) = make_test_app_with_channels().await;
-    let thread_id = prepare_running_local_daemon(&mut app)?;
+async fn daemon_disconnect_exit_summary_before_and_after_turn_completion() -> Result<()> {
+    let (mut app, _events, _ops) = make_test_app_with_channels().await;
+    let thread_id = prepare_local_daemon_thread(&mut app)?;
     app.keymap.agents.stop = vec![crate::key_hint::plain(KeyCode::F(10))];
+    app.chat_widget.insert_str("Hello");
+    app.chat_widget.handle_key_event(KeyCode::Enter.into());
+    let pending = app.exit_info(ExitReason::UserRequested);
+    app.chat_widget.handle_server_notification(
+        turn_started_notification(thread_id, "turn-1"),
+        /*replay_kind*/ None,
+    );
     let mut exit_info = app.exit_info(ExitReason::UserRequested);
+    assert_eq!(
+        pending.format_exit_messages(/*color_enabled*/ false),
+        exit_info
+            .clone()
+            .format_exit_messages(/*color_enabled*/ false)
+    );
     let (rejected, outcome) = tokio::sync::oneshot::channel();
     app.threads
         .overview
@@ -247,6 +260,40 @@ async fn daemon_disconnect_exit_summary_includes_reconnect_and_stop_instructions
         .replace(&thread_id.to_string(), "THREAD_ID")
         .replace(&pending_id.to_string(), "PENDING_ID");
     assert_snapshot!("daemon_disconnect_exit", output);
+
+    app.chat_widget.handle_server_notification(
+        token_usage_notification(thread_id, "turn-1", /*model_context_window*/ None),
+        /*replay_kind*/ None,
+    );
+    app.chat_widget.handle_server_notification(
+        turn_completed_notification(thread_id, "turn-1", TurnStatus::Completed),
+        /*replay_kind*/ None,
+    );
+    let output = app
+        .exit_info(ExitReason::UserRequested)
+        .format_exit_messages(/*color_enabled*/ false)
+        .join("\n")
+        .replace(&thread_id.to_string(), "THREAD_ID");
+    assert_snapshot!(output, @"
+    Disconnected. No turn is running.
+    To reconnect, run:
+      codex resume THREAD_ID
+    Token usage: total=8 input=3 (+ 1 cached) output=5
+    ");
+
+    // Quit before the widget consumes a server-initiated follow-up.
+    app.ensure_thread_channel(thread_id);
+    app.set_thread_active(thread_id, /*active*/ true).await;
+    app.enqueue_thread_notification(thread_id, turn_started_notification(thread_id, "turn-2"))
+        .await?;
+    let lines = app
+        .exit_info(ExitReason::UserRequested)
+        .format_exit_messages(/*color_enabled*/ false);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("Stop the current turn:"))
+    );
     Ok(())
 }
 

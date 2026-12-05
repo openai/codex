@@ -3863,7 +3863,7 @@ enabled = true
                         "--remote".to_string(),
                         "wss://example.com:443/".to_string(),
                     ],
-                    stop_hint: "press ctrl + x".to_string(),
+                    stop_hint: Some("press ctrl + x".to_string()),
                 });
                 Ok(exit_info)
             },
