@@ -20,10 +20,14 @@ pub(crate) fn commands_schema(supports_literature_search: bool) -> Value {
     let Value::Object(mut schema) = schema else {
         unreachable!("search commands schema must be an object");
     };
-    if !supports_literature_search
-        && let Some(Value::Object(properties)) = schema.get_mut("properties")
-    {
-        properties.remove(LITERATURE_SEARCH_QUERY);
+    if let Some(Value::Object(properties)) = schema.get_mut("properties") {
+        // Keep accepting these commands in existing calls without advertising them to the model.
+        for command in ["finance", "weather", "sports", "time"] {
+            properties.remove(command);
+        }
+        if !supports_literature_search {
+            properties.remove(LITERATURE_SEARCH_QUERY);
+        }
     }
 
     let mut tool_schema = Map::new();

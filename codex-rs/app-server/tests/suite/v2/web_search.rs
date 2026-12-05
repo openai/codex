@@ -422,8 +422,8 @@ async fn assert_standalone_web_search_round_trips_output(
         .tool_by_name("web", "run")
         .context("web.run should be sent to the model")?;
     assert_eq!(
-        web_run.pointer("/parameters/properties/time/description"),
-        Some(&json!("Get time for the given UTC offsets."))
+        web_run.pointer("/parameters/properties/click/description"),
+        Some(&json!("Open links from previously opened pages."))
     );
     assert_eq!(
         web_run

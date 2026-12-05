@@ -26,6 +26,7 @@ use codex_protocol::config_types::WebSearchContextSize;
 use codex_protocol::config_types::WebSearchMode;
 use codex_protocol::openai_models::ModelInfo;
 
+use crate::description::web_run_description;
 use crate::schema::LITERATURE_SEARCH_QUERY;
 use crate::tool::WebSearchTool;
 
@@ -144,6 +145,14 @@ impl ToolContributor for WebSearchExtension {
                 })
             });
 
+        let model = step_store.get::<ModelInfo>();
+        let model_slug = model.as_ref().map(|model| model.slug.as_str());
+        let supports_literature_search = model.as_ref().is_some_and(|model| {
+            model
+                .experimental_supported_tools
+                .iter()
+                .any(|tool| tool == LITERATURE_SEARCH_QUERY)
+        });
         vec![Arc::new(WebSearchTool {
             session_id: session_store.level_id().to_string(),
             http_client_factory: config.http_client_factory.clone(),
@@ -153,12 +162,8 @@ impl ToolContributor for WebSearchExtension {
                 external_web_access: Some(external_web_access_for_mode(*mode)),
                 ..config.settings.clone()
             },
-            supports_literature_search: step_store.get::<ModelInfo>().is_some_and(|model| {
-                model
-                    .experimental_supported_tools
-                    .iter()
-                    .any(|tool| tool == LITERATURE_SEARCH_QUERY)
-            }),
+            description: web_run_description(model_slug, supports_literature_search),
+            supports_literature_search,
             originator: thread_store
                 .get::<ThreadOriginator>()
                 .map(|originator| originator.0.clone()),

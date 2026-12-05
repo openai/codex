@@ -1,3 +1,4 @@
+mod description;
 mod extension;
 mod history;
 mod output;
