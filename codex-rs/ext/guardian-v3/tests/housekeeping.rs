@@ -1059,6 +1059,14 @@ async fn reviewer_fixture(
     kind: ChildKind,
     prewarm: Option<&WebSocketTestServer>,
 ) -> anyhow::Result<ReviewerFixture> {
+    reviewer_fixture_with_features(kind, prewarm, &[]).await
+}
+
+async fn reviewer_fixture_with_features(
+    kind: ChildKind,
+    prewarm: Option<&WebSocketTestServer>,
+    features: &'static [Feature],
+) -> anyhow::Result<ReviewerFixture> {
     let named = matches!(kind, ChildKind::Named);
     let url = prewarm.map(|server| format!("{}/v1", server.uri()));
     let builder = test_codex()
@@ -1087,6 +1095,12 @@ retrieval_instructions = "{RETRIEVAL}"
             }
         })
         .with_config(move |config| {
+            for &feature in features {
+                config
+                    .features
+                    .enable(feature)
+                    .expect("enable test feature");
+            }
             // Enable auto-review only for the manually installed GV3 lifecycle below.
             // The fixture manager installs GV2 before it knows about GV3.
             config.approvals_reviewer = ApprovalsReviewer::User;
@@ -1456,6 +1470,59 @@ text(await tools.guardian_board__subscribe({ channel_name: "release" }));"#,
             .is_err()
     );
     Ok(())
+}
+
+/// The reviewer gets the selected environment's cwd inline or through the advertised tool.
+#[test_case::test_case(&[]; "inline")]
+#[test_case::test_case(&[Feature::DeferEnvironmentContext]; "deferred")]
+#[tokio::test]
+async fn reviewer_environment_context(features: &'static [Feature]) -> anyhow::Result<()> {
+    core_test_support::skip_if_no_network!(Ok(()));
+    let fixture =
+        reviewer_fixture_with_features(ChildKind::Named, /*prewarm*/ None, features).await?;
+    let review = reserve(&fixture.root).await?;
+    let (reviewer, _) = fixture.load_reviewer(review.thread_id()).await?;
+    let selection = fixture.harness.test().executor_environment().selection();
+    let id = &selection.environment_id;
+    let cwd = selection.cwd.inferred_native_path_string();
+    let deferred = features.contains(&Feature::DeferEnvironmentContext);
+    let mut replies = Vec::new();
+    if deferred {
+        let args = json!({ "environment_id": id }).to_string();
+        replies.push(sse(vec![
+            ev_function_call_with_namespace("info", "functions", "environment_info", &args),
+            ev_completed("lookup"),
+        ]));
+    }
+    replies.push(reply("answer", "Checked."));
+    let model = mount_sse_sequence(fixture.harness.server(), replies).await;
+    run_turn(&reviewer, "Check the working directory.").await?;
+
+    let requests = model.requests();
+    let advertised = requests[0]
+        .inputs_of_type("additional_tools")
+        .iter()
+        .any(|item| namespace_child_tool(item, "functions", "environment_info").is_some());
+    assert_eq!(advertised, deferred);
+    let context = requests[0]
+        .message_input_texts("user")
+        .into_iter()
+        .find(|text| text.starts_with("<environment_context>"))
+        .expect("reviewer environment context");
+    if deferred {
+        assert!(context.contains(&format!("<environment id=\"{id}\"/>")));
+        assert!(!context.contains("<cwd>"));
+        let output = requests[1]
+            .function_call_output_text("info")
+            .expect("lookup output");
+        let info: Value = serde_json::from_str(&output)?;
+        assert_eq!(info["id"], *id);
+        assert_eq!(info["cwd"], cwd);
+    } else {
+        assert!(context.contains(&format!("<cwd>{cwd}</cwd>")));
+    }
+    review.finish(SessionDisposition::Discard);
+    fixture.shutdown().await
 }
 
 #[tokio::test]

@@ -13,6 +13,7 @@ pub struct ToolPolicy {
     /// Generated tools such as Code Mode's `exec` and `wait` must also be listed.
     pub allowed_tools: Option<Vec<ToolName>>,
     /// Omit core tools unless the thread and every ready environment use a managed sandbox.
+    /// The metadata-only `environment_info` lookup is exempt and still subject to `allowed_tools`.
     pub require_managed_sandbox: bool,
     /// Omit shell tools when unified exec is disabled, instead of using one-shot exec.
     pub require_unified_exec: bool,

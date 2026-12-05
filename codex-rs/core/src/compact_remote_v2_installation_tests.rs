@@ -4,6 +4,7 @@ use super::*;
 use crate::AgentRef;
 use crate::AgentSessionReader;
 use crate::compact_remote_v2::RemoteCompactV2Attempt;
+use crate::context::world_state::EnvironmentContextMode;
 use crate::context::world_state::EnvironmentsState;
 use crate::context::world_state::WorldState;
 use crate::session::CompactionPrefix;
@@ -120,6 +121,7 @@ async fn prepared_prefix_rejection_respects_caller_intent(
                 &step.environments,
                 /*current_date*/ Some("2026-01-01".into()),
                 /*mapping*/ None,
+                EnvironmentContextMode::Inline,
             )
             .await
             .unwrap(),

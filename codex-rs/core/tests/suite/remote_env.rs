@@ -3041,22 +3041,37 @@ async fn deferred_executor_stays_pending_after_materialization() -> Result<()> {
     let wait_call_id = "wait-for-startup";
     let response_mock = mount_sse_sequence(
         &server,
-        vec![sse(vec![
-            ev_response_created("resp-1"),
-            ev_function_call(
-                wait_call_id,
-                "wait_for_environment",
-                &json!({
-                    "environment_id": REMOTE_ENVIRONMENT_ID,
-                })
-                .to_string(),
-            ),
-            ev_completed("resp-1"),
-        ])],
+        vec![
+            sse(vec![
+                ev_response_created("lookup"),
+                ev_function_call(
+                    "status",
+                    "environment_info",
+                    &json!({ "environment_id": REMOTE_ENVIRONMENT_ID }).to_string(),
+                ),
+                ev_completed("lookup"),
+            ]),
+            sse(vec![
+                ev_response_created("resp-1"),
+                ev_function_call(
+                    wait_call_id,
+                    "wait_for_environment",
+                    &json!({
+                        "environment_id": REMOTE_ENVIRONMENT_ID,
+                    })
+                    .to_string(),
+                ),
+                ev_completed("resp-1"),
+            ]),
+        ],
     )
     .await;
     let mut builder = test_codex_with_wait_for_environment().with_config(|config| {
-        assert!(config.features.enable(Feature::DeferredExecutor).is_ok());
+        config.features.enable(Feature::DeferredExecutor).unwrap();
+        config
+            .features
+            .enable(Feature::DeferEnvironmentContext)
+            .unwrap();
     });
     let test = expect_startup(builder.build(&server)).await;
     let environment_manager = test.thread_manager.environment_manager();
@@ -3086,7 +3101,7 @@ async fn deferred_executor_stays_pending_after_materialization() -> Result<()> {
             }),
         )
         .await?;
-    wait_for_response_request_count(&response_mock, /*expected_count*/ 1).await;
+    wait_for_response_request_count(&response_mock, /*expected_count*/ 2).await;
     provider.called.notified().await;
     assert_eq!(
         environment.status().await,
@@ -3094,7 +3109,19 @@ async fn deferred_executor_stays_pending_after_materialization() -> Result<()> {
     );
 
     let requests = response_mock.requests();
-    assert_eq!(requests.len(), 1);
+    assert_eq!(requests.len(), 2);
+    let (output, success) = requests[1]
+        .function_call_output_content_and_success("status")
+        .context("info must be callable before the executor connects")?;
+    assert_ne!(success, Some(false));
+    assert_eq!(
+        serde_json::from_str::<Value>(&output.context("expected status JSON")?)?,
+        json!({
+            "id": REMOTE_ENVIRONMENT_ID,
+            "cwd": PathUri::from_abs_path(&test.config.cwd).inferred_native_path_string(),
+            "status": "starting",
+        })
+    );
     let starting_request_body = requests[0].body_json();
     let starting_tools = tool_names(&starting_request_body);
     assert!(starting_tools.contains(&"wait_for_environment".to_string()));
@@ -3112,7 +3139,7 @@ async fn deferred_executor_stays_pending_after_materialization() -> Result<()> {
     );
     assert_eq!(
         wait_tool["parameters"]["properties"]["environment_id"]["description"].as_str(),
-        Some(WAIT_FOR_ENVIRONMENT_TEST_ENVIRONMENT_ID_DESCRIPTION)
+        Some("The ID of an environment whose status is `starting`.")
     );
 
     test.codex.submit(Op::Interrupt).await?;

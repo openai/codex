@@ -44,10 +44,17 @@ pub fn guardian_cyber_access_program(
 pub fn reviewer_tool_policy() -> ToolPolicy {
     ToolPolicy {
         allowed_tools: Some(
-            ["exec_command", "write_stdin", "view_image", "exec", "wait"]
-                .into_iter()
-                .map(ToolName::plain)
-                .collect(),
+            [
+                "exec_command",
+                "write_stdin",
+                "environment_info",
+                "view_image",
+                "exec",
+                "wait",
+            ]
+            .into_iter()
+            .map(ToolName::plain)
+            .collect(),
         ),
         require_managed_sandbox: true,
         require_unified_exec: true,

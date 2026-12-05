@@ -14,6 +14,7 @@ use crate::tools::handlers::ConfigTool;
 use crate::tools::handlers::CurrentTimeHandler;
 use crate::tools::handlers::DynamicToolHandler;
 use crate::tools::handlers::ENVIRONMENT_ID_DESCRIPTION;
+use crate::tools::handlers::EnvironmentInfoHandler;
 use crate::tools::handlers::ExecCommandHandler;
 use crate::tools::handlers::ExecCommandHandlerOptions;
 use crate::tools::handlers::GetContextRemainingHandler;
@@ -1237,6 +1238,16 @@ fn code_mode_namespace_descriptions(
 
 #[instrument(level = "trace", skip_all)]
 fn add_core_tool_sources(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistry) {
+    // This lookup reads session metadata without using the sandbox. The tool
+    // allowlist still applies, even when all other core tools are blocked.
+    let config = &context.turn_context.config;
+    let id_only_context = tool_environment_mode(context.environments).has_environment()
+        && config.include_environment_context
+        && config.features.enabled(Feature::DeferEnvironmentContext);
+    if id_only_context {
+        registry.add(EnvironmentInfoHandler);
+    }
+
     // The startup ceiling applies to the thread and every selected environment.
     if context.tool_policy.require_managed_sandbox
         && (!matches!(
@@ -1254,7 +1265,7 @@ fn add_core_tool_sources(context: &CoreToolPlanContext<'_>, registry: &mut ToolR
 
     add_shell_tools(context, registry);
     add_mcp_resource_tools(context, registry);
-    add_core_utility_tools(context, registry);
+    add_core_utility_tools(context, registry, id_only_context);
     add_collaboration_tools(context, registry);
 }
 
@@ -1355,7 +1366,11 @@ fn add_mcp_resource_tools(context: &CoreToolPlanContext<'_>, registry: &mut Tool
 }
 
 #[instrument(level = "trace", skip_all)]
-fn add_core_utility_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistry) {
+fn add_core_utility_tools(
+    context: &CoreToolPlanContext<'_>,
+    registry: &mut ToolRegistry,
+    id_only_context: bool,
+) {
     let turn_context = context.turn_context;
     let features = turn_context.config.features.get();
     let environment_mode = tool_environment_mode(context.environments);
@@ -1366,15 +1381,10 @@ fn add_core_utility_tools(context: &CoreToolPlanContext<'_>, registry: &mut Tool
     }
 
     if features.enabled(Feature::DeferredExecutor) {
-        registry.add(
-            context
-                .wait_for_environment_tool_config
-                .map(Arc::as_ref)
-                .map_or_else(
-                    WaitForEnvironmentHandler::default,
-                    WaitForEnvironmentHandler::new,
-                ),
-        );
+        registry.add(WaitForEnvironmentHandler::new(
+            context.wait_for_environment_tool_config.map(Arc::as_ref),
+            id_only_context,
+        ));
     }
 
     if turn_context.config.experimental_request_user_input_enabled {

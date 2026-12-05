@@ -31,20 +31,32 @@ use entries::Environments;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
 mod entries;
+mod info;
+
+pub(crate) use info::EnvironmentInfo;
 
 static POWERSHELL_VERSIONS: LazyLock<Mutex<BTreeMap<PathBuf, Option<String>>>> =
     LazyLock::new(Mutex::default);
 
 const ENVIRONMENT_CONTEXT_KIND: &str = "environments.environment_context";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum EnvironmentContextMode {
+    #[default]
+    Inline,
+    Roster,
+}
 
 /// Environment values visible to the model.
 #[derive(Clone, Debug, Default)]
@@ -52,6 +64,7 @@ pub(crate) struct EnvironmentsState {
     environments: Environments,
     // Keep each environment named and its rules grouped together, even when there is only one.
     per_environment: bool,
+    mode: EnvironmentContextMode,
     // TODO(anp): Report shell versions alongside the environments that run those shells.
     shell_version: Option<String>,
     current_date: Option<String>,
@@ -79,6 +92,7 @@ impl EnvironmentsState {
         environments: &TurnEnvironmentSnapshot,
         current_date: Option<String>,
         mapping: Option<&SessionModelIdMapping>,
+        mode: EnvironmentContextMode,
     ) -> CodexResult<Self> {
         let per_environment = turn_context
             .config
@@ -98,10 +112,11 @@ impl EnvironmentsState {
         } else {
             FileSystemFormat::Full
         };
-        let shell_version = if turn_context
-            .config
-            .features
-            .enabled(Feature::PowerShellShellVersion)
+        let shell_version = if mode == EnvironmentContextMode::Inline
+            && turn_context
+                .config
+                .features
+                .enabled(Feature::PowerShellShellVersion)
             && let Some(environment) = environments.single_local_environment()
             && let Some(shell) = environment.shell.as_ref()
             && shell.shell_type == ShellType::PowerShell
@@ -126,6 +141,7 @@ impl EnvironmentsState {
         Ok(Self {
             environments: states,
             per_environment,
+            mode,
             shell_version,
             current_date_is_utc: current_date.is_some()
                 && turn_context
@@ -168,7 +184,7 @@ impl EnvironmentsState {
         })
     }
 
-    fn snapshot(&self) -> EnvironmentsSnapshot {
+    fn inline_snapshot(&self) -> EnvironmentsSnapshot {
         let multiple_environments = self.environments.len() > 1;
         let environments = self
             .environments
@@ -181,7 +197,10 @@ impl EnvironmentsState {
                     error: environment.error.clone(),
                     shell: environment.shell.clone(),
                     legacy_designation: multiple_environments && environment.legacy_designation,
-                    filesystem: environment.filesystem.clone(),
+                    filesystem: environment
+                        .filesystem
+                        .as_deref()
+                        .map(FileSystemContext::render),
                     network_access: environment.network_access,
                 };
                 (registered.clone(), snapshot)
@@ -189,6 +208,7 @@ impl EnvironmentsState {
             .collect();
         EnvironmentsSnapshot {
             uses_model_ids: matches!(self.environments, Environments::Assigned(_)),
+            roster: None,
             per_environment: self.per_environment,
             environments,
             shell_version: self.shell_version.clone(),
@@ -201,8 +221,18 @@ impl EnvironmentsState {
         }
     }
 
-    fn rendered_full(&self) -> RenderedEnvironments {
-        RenderedEnvironments {
+    fn rendered_roster(&self) -> EnvironmentRoster {
+        EnvironmentRoster {
+            ids: self
+                .environments
+                .iter()
+                .map(|(registered, model_id, _)| display_name(registered, model_id))
+                .collect(),
+        }
+    }
+
+    fn rendered_full(&self) -> InlineEnvironments {
+        InlineEnvironments {
             updates: self
                 .environments
                 .iter()
@@ -223,7 +253,6 @@ impl EnvironmentsState {
             timezone: self.timezone.clone(),
             network: self.rendered_network(),
             filesystem: self.filesystem.clone(),
-            subagents: self.subagents.clone(),
         }
     }
 }
@@ -255,7 +284,32 @@ impl WorldStateSection for EnvironmentsState {
             }
             PreviousSectionState::Absent | PreviousSectionState::Unknown => &empty,
         };
-        let current = self.snapshot();
+        let update = |body| WorldStateUpdate {
+            placement: Placement::Mergeable,
+            content: WorldStateUpdateContent::Environment(Box::new(RenderedEnvironments {
+                body,
+                subagents: self.subagents.clone(),
+            })),
+        };
+        if self.mode == EnvironmentContextMode::Roster {
+            let roster = self.rendered_roster();
+            let changed = previous.roster.as_ref() != Some(&roster.ids);
+            // Older readers ignore the roster and see an empty inline baseline. They
+            // will publish the environment facts on their first turn after a downgrade.
+            let snapshot = EnvironmentsSnapshot {
+                roster: Some(roster.ids.clone()),
+                ..Default::default()
+            };
+            let fragment = changed.then(|| update(EnvironmentBody::Roster(roster)));
+            return (Some(snapshot), fragment.into_iter().collect());
+        }
+        let current = self.inline_snapshot();
+        if previous.roster.is_some() {
+            return (
+                Some(current),
+                vec![update(EnvironmentBody::Inline(self.rendered_full()))],
+            );
+        }
         let shell_version_added =
             current.shell_version.is_some() && previous.shell_version.is_none();
         let format_changed = current.per_environment != previous.per_environment
@@ -308,7 +362,7 @@ impl WorldStateSection for EnvironmentsState {
                 .values()
                 .all(|update| matches!(update, EnvironmentUpdate::Current(_)));
         let fragment = (initial || !updates.is_empty() || turn_context_values_changed).then(|| {
-            let environment = Box::new(RenderedEnvironments {
+            update(EnvironmentBody::Inline(InlineEnvironments {
                 updates,
                 legacy_single,
                 legacy_labels: !self.per_environment
@@ -327,12 +381,7 @@ impl WorldStateSection for EnvironmentsState {
                 timezone: self.timezone.clone(),
                 network: current.network.clone(),
                 filesystem: self.filesystem.clone(),
-                subagents: self.subagents.clone(),
-            });
-            WorldStateUpdate {
-                placement: Placement::Mergeable,
-                content: WorldStateUpdateContent::Environment(environment),
-            }
+            }))
         });
         (Some(current), fragment.into_iter().collect())
     }
@@ -356,11 +405,33 @@ impl ContextualUserFragment for EnvironmentsState {
     }
 
     fn body(&self) -> ContentItem {
-        self.rendered_full().body()
+        let body = match self.mode {
+            EnvironmentContextMode::Inline => EnvironmentBody::Inline(self.rendered_full()),
+            EnvironmentContextMode::Roster => EnvironmentBody::Roster(self.rendered_roster()),
+        };
+        RenderedEnvironments {
+            body,
+            subagents: self.subagents.clone(),
+        }
+        .body()
     }
 }
 
 pub(crate) struct RenderedEnvironments {
+    body: EnvironmentBody,
+    pub(super) subagents: Option<String>,
+}
+
+enum EnvironmentBody {
+    Inline(InlineEnvironments),
+    Roster(EnvironmentRoster),
+}
+
+struct EnvironmentRoster {
+    ids: BTreeSet<String>,
+}
+
+struct InlineEnvironments {
     updates: BTreeMap<String, EnvironmentUpdate>,
     legacy_single: bool,
     legacy_labels: bool,
@@ -372,11 +443,19 @@ pub(crate) struct RenderedEnvironments {
     timezone: Option<String>,
     network: Option<String>,
     filesystem: Option<FileSystemContext>,
-    pub(crate) subagents: Option<String>,
 }
 
 impl RenderedEnvironments {
     pub(super) fn is_empty(&self) -> bool {
+        match &self.body {
+            EnvironmentBody::Roster(_) => false,
+            EnvironmentBody::Inline(inline) => inline.is_empty() && self.subagents.is_none(),
+        }
+    }
+}
+
+impl InlineEnvironments {
+    fn is_empty(&self) -> bool {
         self.updates.is_empty()
             && self.shell_version.is_none()
             && !self.shell_version_removed
@@ -385,7 +464,6 @@ impl RenderedEnvironments {
             && self.timezone.is_none()
             && self.network.is_none()
             && self.filesystem.is_none()
-            && self.subagents.is_none()
     }
 }
 
@@ -412,7 +490,41 @@ impl ContextualUserFragment for RenderedEnvironments {
     }
 
     fn body(&self) -> ContentItem {
-        let mut rendered = "\n".to_string();
+        let mut rendered = match &self.body {
+            EnvironmentBody::Inline(inline) => inline.render(),
+            EnvironmentBody::Roster(roster) => roster.render(),
+        };
+        if let Some(subagents) = &self.subagents {
+            if !rendered.ends_with('\n') {
+                rendered.push('\n');
+            }
+            rendered.push_str("  <subagents>\n");
+            for line in subagents.lines() {
+                rendered.push_str("    ");
+                rendered.push_str(line);
+                rendered.push('\n');
+            }
+            rendered.push_str("  </subagents>\n");
+        }
+        input_text(rendered)
+    }
+}
+
+impl EnvironmentRoster {
+    fn render(&self) -> String {
+        let mut rendered = String::new();
+        for id in &self.ids {
+            rendered.push_str("<environment id=\"");
+            push_xml_escaped_text(&mut rendered, id);
+            rendered.push_str("\"/>");
+        }
+        rendered
+    }
+}
+
+impl InlineEnvironments {
+    fn render(&self) -> String {
+        let mut rendered = String::from("\n");
         if self.legacy_single {
             if let Some(EnvironmentUpdate::Current(environment)) = self.updates.values().next() {
                 push_environment_values(&mut rendered, environment, "  ");
@@ -472,16 +584,7 @@ impl ContextualUserFragment for RenderedEnvironments {
             rendered.push_str(&filesystem.render());
             rendered.push('\n');
         }
-        if let Some(subagents) = &self.subagents {
-            rendered.push_str("  <subagents>\n");
-            for line in subagents.lines() {
-                rendered.push_str("    ");
-                rendered.push_str(line);
-                rendered.push('\n');
-            }
-            rendered.push_str("  </subagents>\n");
-        }
-        input_text(rendered)
+        rendered
     }
 }
 
@@ -514,7 +617,7 @@ fn push_environment_values(rendered: &mut String, environment: &EnvironmentState
     }
     if let Some(filesystem) = &environment.filesystem {
         rendered.push_str(indent);
-        rendered.push_str(filesystem);
+        rendered.push_str(&filesystem.render());
         rendered.push('\n');
     }
 }
@@ -533,14 +636,27 @@ fn push_optional_element(rendered: &mut String, name: &str, value: Option<&str>)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct EnvironmentState {
+pub(crate) struct EnvironmentState {
     cwd: PathUri,
     status: EnvironmentStatus,
     shell: Option<String>,
     error: Option<String>,
     legacy_designation: bool,
-    filesystem: Option<String>,
+    filesystem: Option<Arc<FileSystemContext>>,
     network_access: Option<NetworkAccess>,
+}
+
+impl EnvironmentState {
+    pub(crate) fn for_lookup(selection: &TurnEnvironmentState) -> Self {
+        // Failures in other environments must not consume this lookup's error budget.
+        project_environment(
+            selection,
+            /*per_environment*/ true,
+            /*legacy_environment*/ None,
+            FileSystemFormat::Full,
+            &mut ErrorContextBudget::default(),
+        )
+    }
 }
 
 fn display_name(
@@ -556,6 +672,8 @@ pub(crate) struct EnvironmentsSnapshot {
     // TODO(anp): Once registered-only windows are retired, require model_id and drop this flag.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     uses_model_ids: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    roster: Option<BTreeSet<String>>,
     // Keep the registered keys stable for legacy rollouts and their merge patches.
     environments: BTreeMap<RegisteredEnvironmentId, EnvironmentSnapshot>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -660,7 +778,25 @@ fn environment_states<'a>(
     filesystem_format: FileSystemFormat,
 ) -> impl Iterator<Item = EnvironmentState> + 'a {
     let mut error_budget = ErrorContextBudget::default();
-    snapshot.environments.iter().map(move |state| match state {
+    snapshot.environments.iter().map(move |state| {
+        project_environment(
+            state,
+            per_environment,
+            legacy_environment,
+            filesystem_format,
+            &mut error_budget,
+        )
+    })
+}
+
+fn project_environment(
+    state: &TurnEnvironmentState,
+    per_environment: bool,
+    legacy_environment: Option<&TurnEnvironment>,
+    filesystem_format: FileSystemFormat,
+    error_budget: &mut ErrorContextBudget,
+) -> EnvironmentState {
+    match state {
         TurnEnvironmentState::Ready(environment) => {
             let permissions = environment.permission_profile();
             EnvironmentState {
@@ -675,12 +811,11 @@ fn environment_states<'a>(
                     legacy.selection.environment_id == environment.selection.environment_id
                 }),
                 filesystem: per_environment.then(|| {
-                    FileSystemContext::from_permission_profile(
+                    Arc::new(FileSystemContext::from_permission_profile(
                         permissions,
                         environment.workspace_roots(),
                         filesystem_format,
-                    )
-                    .render()
+                    ))
                 }),
                 network_access: per_environment.then(|| {
                     if permissions.network_sandbox_policy().is_enabled() {
@@ -714,7 +849,7 @@ fn environment_states<'a>(
                 network_access: None,
             }
         }
-    })
+    }
 }
 
 fn is_legacy_single(environments: &Environments) -> bool {
@@ -731,7 +866,7 @@ fn environment_context_markers() -> (&'static str, &'static str) {
     )
 }
 
-fn network_from_turn_context(turn_context: &TurnContext) -> Option<NetworkContext> {
+pub(crate) fn network_from_turn_context(turn_context: &TurnContext) -> Option<NetworkContext> {
     let network = turn_context
         .config
         .config_layer_stack

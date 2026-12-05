@@ -1,4 +1,5 @@
 use super::super::PreviousSectionState;
+use super::super::WorldState;
 use super::super::test_support::render_section_cases;
 use super::*;
 use crate::context::world_state::test_support::FragmentSectionTestExt as _;
@@ -267,6 +268,197 @@ fn legacy_single_environment_snapshot_preserves_environment_and_refreshes_date(
             .is_none()
     );
 
+    Ok(())
+}
+
+/// The two prompt modes project permissions with the configured grouping.
+#[tokio::test]
+async fn environment_info_preserves_the_configured_permission_layout() -> Result<()> {
+    let (_session, mut turn) = crate::session::tests::make_session_and_context().await;
+    for per_environment in [false, true] {
+        Arc::make_mut(&mut turn.config)
+            .features
+            .set_enabled(Feature::PerEnvironmentContext, per_environment)
+            .unwrap();
+        for mode in [
+            EnvironmentContextMode::Inline,
+            EnvironmentContextMode::Roster,
+        ] {
+            let state = EnvironmentsState::from_turn_context_with_environments(
+                &turn,
+                &turn.initial_environments,
+                /*current_date*/ None,
+                /*mapping*/ None,
+                mode,
+            )
+            .await?;
+            let (_, _, environment) = state.environments.iter().next().unwrap();
+            assert_eq!(state.filesystem.is_some(), !per_environment);
+            assert_eq!(environment.filesystem.is_some(), per_environment);
+            assert_eq!(environment.network_access.is_some(), per_environment);
+        }
+    }
+    Ok(())
+}
+
+/// Roster updates depend on displayed IDs. Lookup details can change between turns
+/// while the same roster stays in history, including after resume.
+#[test]
+fn environment_info_roster_after_resume() -> Result<()> {
+    let state = EnvironmentsState {
+        mode: EnvironmentContextMode::Roster,
+        per_environment: true,
+        environments: [(
+            RegisteredEnvironmentId::new("devbox"),
+            EnvironmentState {
+                network_access: Some(NetworkAccess::Enabled),
+                ..available("file:///repo", "bash")?
+            },
+        )]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    };
+    let current = serde_json::from_value(json!({"environments": {}, "roster": ["devbox"]}))?;
+    let (_, update) = state.render_fragment_diff(PreviousSectionState::Known(&current));
+    assert!(update.is_none());
+
+    // The same registered executor used to appear under its alias.
+    let aliased = serde_json::from_value(json!({"environments": {}, "roster": ["env731"]}))?;
+    let (_, update) = state.render_fragment_diff(PreviousSectionState::Known(&aliased));
+    assert_eq!(
+        update.unwrap().render().expect_text(),
+        r#"<environment_context><environment id="devbox"/></environment_context>"#
+    );
+
+    let with_children = state
+        .clone()
+        .with_subagents(r#"<agent name="/root/worker" />"#.to_string());
+    assert_eq!(
+        with_children.render().expect_text(),
+        r#"<environment_context><environment id="devbox"/>
+  <subagents>
+    <agent name="/root/worker" />
+  </subagents>
+</environment_context>"#
+    );
+
+    let fallback = EnvironmentsState {
+        mode: EnvironmentContextMode::Inline,
+        current_date: Some("2026-06-19".to_string()),
+        current_date_is_utc: true,
+        timezone: Some("UTC".to_string()),
+        shell_version: Some("7.5".to_string()),
+        ..state.clone()
+    };
+    let (inline_snapshot, inline) =
+        fallback.render_fragment_diff(PreviousSectionState::Known(&current));
+    assert_eq!(inline.unwrap().render(), fallback.render());
+
+    let (_, restored) =
+        state.render_fragment_diff(PreviousSectionState::Known(&inline_snapshot.unwrap()));
+    assert_eq!(restored.unwrap().render(), state.render());
+
+    let detached = EnvironmentsState {
+        environments: Environments::default(),
+        ..state
+    };
+    let (saved, empty) = detached.render_fragment_diff(PreviousSectionState::Known(&current));
+    assert_eq!(empty.unwrap().render(), detached.render());
+    assert_eq!(
+        detached.render().expect_text(),
+        "<environment_context></environment_context>"
+    );
+    assert!(
+        detached
+            .render_fragment_diff(PreviousSectionState::Known(&saved.unwrap()))
+            .1
+            .is_none()
+    );
+    Ok(())
+}
+
+/// A mid-window merge patch must remove the inline facts from disk so a downgraded
+/// reader will send them again. The new reader can still recognize the retained roster.
+#[test]
+fn roster_checkpoint_restores_inline_facts_after_downgrade() -> Result<()> {
+    let inline = EnvironmentsState {
+        environments: [(
+            RegisteredEnvironmentId::new("devbox"),
+            available("file:///repo", "bash")?,
+        )]
+        .into_iter()
+        .collect(),
+        current_date: Some("2026-06-19".to_string()),
+        timezone: Some("UTC".to_string()),
+        ..Default::default()
+    };
+    let roster = EnvironmentsState {
+        mode: EnvironmentContextMode::Roster,
+        ..inline.clone()
+    };
+    let (mut persisted, _) = WorldState::render_section(inline.clone(), /*previous*/ None, []);
+    let (checkpoint, _) = WorldState::render_section(roster.clone(), Some(&persisted), []);
+    persisted.apply_merge_patch(&checkpoint.merge_patch_from(&persisted).unwrap());
+    assert_eq!(
+        serde_json::to_value(&persisted)?,
+        json!({"environments": {"environments": {}, "roster": ["devbox"]}})
+    );
+
+    let mut changed = roster;
+    changed.environments = [(
+        RegisteredEnvironmentId::new("devbox"),
+        starting("file:///another-repo")?,
+    )]
+    .into_iter()
+    .collect();
+    let (same_checkpoint, updates) = WorldState::render_section(changed, Some(&persisted), []);
+    assert!(updates.is_empty());
+    assert_eq!(same_checkpoint, persisted);
+
+    // Older clients deserialize the known fields and ignore the new roster key.
+    let mut section = persisted
+        .into_object()
+        .remove(EnvironmentsState::ID)
+        .unwrap();
+    section.as_object_mut().unwrap().remove("roster");
+    let old_view = serde_json::from_value(section)?;
+    let (restored, update) = inline.render_fragment_diff(PreviousSectionState::Known(&old_view));
+    assert_eq!(update.unwrap().render(), inline.render());
+    let (_, repeat) = inline.render_fragment_diff(PreviousSectionState::Known(&restored.unwrap()));
+    assert!(repeat.is_none());
+    Ok(())
+}
+
+/// Each ID stays in its own attribute even when a name contains whitespace, a quote,
+/// or text that would otherwise close the environment context.
+#[test]
+fn environment_info_keeps_registered_ids_distinct() -> Result<()> {
+    let state = EnvironmentsState {
+        mode: EnvironmentContextMode::Roster,
+        per_environment: true,
+        environments: [
+            (
+                RegisteredEnvironmentId::new("local"),
+                available("file:///repo", "bash")?,
+            ),
+            (
+                RegisteredEnvironmentId::new("dev box"),
+                starting("file:///remote")?,
+            ),
+            (
+                RegisteredEnvironmentId::new(r#"x"</environment_context>"#),
+                starting("file:///other")?,
+            ),
+        ]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    };
+    assert_eq!(
+        state.render().expect_text(),
+        r#"<environment_context><environment id="dev box"/><environment id="local"/><environment id="x&quot;&lt;/environment_context&gt;"/></environment_context>"#
+    );
     Ok(())
 }
 
@@ -540,5 +732,19 @@ fn failure_context_limits_total_detail_bytes_at_utf8_boundaries() {
             Some("ab"),
             None
         ]
+    );
+
+    // The same failure that didn't fit inline is still available on demand.
+    let state = EnvironmentState::for_lookup(&snapshot.environments[2]);
+    let id = RegisteredEnvironmentId::new("remote-2");
+    let info = state.into_info(&id, /*domains*/ None);
+    assert_eq!(
+        serde_json::to_value(info).unwrap(),
+        json!({
+            "id": "remote-2",
+            "cwd": "/workspace",
+            "status": "failed",
+            "error": truncated,
+        })
     );
 }

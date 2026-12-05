@@ -1030,6 +1030,9 @@
             "default_mode_request_user_input": {
               "type": "boolean"
             },
+            "defer_environment_context": {
+              "type": "boolean"
+            },
             "defer_goal_tools": {
               "type": "boolean"
             },
@@ -8568,6 +8571,9 @@
           "type": "boolean"
         },
         "default_mode_request_user_input": {
+          "type": "boolean"
+        },
+        "defer_environment_context": {
           "type": "boolean"
         },
         "defer_goal_tools": {

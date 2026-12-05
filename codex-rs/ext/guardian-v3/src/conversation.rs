@@ -83,9 +83,9 @@ impl Conversation {
         options
             .thread_extension_init
             .insert(IsolatedSessionExtensions(Arc::new(registry.build())));
-        // Code Mode dispatches nested calls through this same board-only registry.
+        // Code Mode dispatches nested calls through the same reviewer tool policy.
         let allowed = LiveRetrievalBinding::tool_names()
-            .chain(["exec", "wait"].map(ToolName::plain))
+            .chain(["exec", "wait", "environment_info"].map(ToolName::plain))
             .collect();
         options.thread_source = Some(codex_protocol::protocol::ThreadSource::GuardianReview);
         options.client_mcp_extensions = Default::default();

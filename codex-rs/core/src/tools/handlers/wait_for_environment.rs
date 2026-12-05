@@ -50,36 +50,47 @@ pub(crate) struct WaitForEnvironmentHandler {
 }
 
 impl WaitForEnvironmentHandler {
-    pub(crate) fn new(config: &WaitForEnvironmentToolConfig) -> Self {
-        let combined_description_bytes = config
-            .tool_description
-            .len()
-            .saturating_add(config.environment_id_description.len());
-        if combined_description_bytes <= MAX_COMBINED_DESCRIPTION_BYTES {
-            let handler = Self {
-                tool_description: config.tool_description.clone(),
-                environment_id_description: config.environment_id_description.clone(),
-            };
-            if serde_json::to_vec(&handler.spec())
-                .is_ok_and(|serialized| serialized.len() <= MAX_SERIALIZED_TOOL_SPEC_BYTES)
-            {
-                return handler;
+    pub(crate) fn new(
+        config: Option<&WaitForEnvironmentToolConfig>,
+        id_only_context: bool,
+    ) -> Self {
+        // Host wording can point to a status marker that the ID-only context omits.
+        let id_override =
+            id_only_context.then_some("The ID of an environment whose status is `starting`.");
+        if let Some(config) = config {
+            let id_description = id_override.unwrap_or(&config.environment_id_description);
+            let combined_description_bytes = config
+                .tool_description
+                .len()
+                .saturating_add(id_description.len());
+            if combined_description_bytes <= MAX_COMBINED_DESCRIPTION_BYTES {
+                let handler = Self {
+                    tool_description: config.tool_description.clone(),
+                    environment_id_description: id_description.to_string(),
+                };
+                if serde_json::to_vec(&handler.spec())
+                    .is_ok_and(|serialized| serialized.len() <= MAX_SERIALIZED_TOOL_SPEC_BYTES)
+                {
+                    return handler;
+                }
             }
-        }
 
-        tracing::warn!(
-            "oversized wait_for_environment tool configuration; falling back to Core defaults"
-        );
-        Self::default()
+            tracing::warn!(
+                "oversized wait_for_environment tool configuration; falling back to Core defaults"
+            );
+        }
+        Self {
+            tool_description: DEFAULT_TOOL_DESCRIPTION.to_string(),
+            environment_id_description: id_override
+                .unwrap_or(DEFAULT_ENVIRONMENT_ID_DESCRIPTION)
+                .to_string(),
+        }
     }
 }
 
 impl Default for WaitForEnvironmentHandler {
     fn default() -> Self {
-        Self {
-            tool_description: DEFAULT_TOOL_DESCRIPTION.to_string(),
-            environment_id_description: DEFAULT_ENVIRONMENT_ID_DESCRIPTION.to_string(),
-        }
+        Self::new(/*config*/ None, /*id_only_context*/ false)
     }
 }
 

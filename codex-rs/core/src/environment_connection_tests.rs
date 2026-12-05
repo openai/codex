@@ -29,6 +29,7 @@ use super::EnvironmentAttachment;
 use super::TurnEnvironment;
 use super::TurnEnvironmentState;
 use super::tests::read_websocket_json;
+use crate::context::world_state::EnvironmentContextMode;
 use crate::context::world_state::EnvironmentsState;
 use crate::context::world_state::PreviousSectionState;
 use crate::context::world_state::test_support::FragmentSectionTestExt;
@@ -136,6 +137,7 @@ async fn lifecycle_waits_for_recovery(retries: usize, recovery: Recovery) {
             &wait.step_context.environments,
             /*current_date*/ None,
             /*mapping*/ None,
+            EnvironmentContextMode::Inline,
         )
         .await
         .unwrap();

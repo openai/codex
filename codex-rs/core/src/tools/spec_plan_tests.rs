@@ -676,7 +676,10 @@ async fn reviewer_tool_policy_respect_managed_shell_restrictions() {
 async fn reviewer_tool_policy_preserve_code_mode() {
     let (mut session, mut turn) = make_session_and_context().await;
     session.tool_policy = Arc::new(codex_guardian_reviewer::reviewer_tool_policy());
-    set_feature(&mut turn, Feature::CodeMode, /*enabled*/ true);
+    set_features(
+        &mut turn,
+        &[Feature::CodeMode, Feature::DeferEnvironmentContext],
+    );
     let turn = Arc::new(turn);
     let step_context = StepContext::for_test(Arc::clone(&turn));
 
@@ -705,23 +708,58 @@ async fn reviewer_tool_policy_preserve_code_mode() {
             .iter()
             .any(|tool| tool.name() == codex_code_mode::WAIT_TOOL_NAME)
     );
+    assert_eq!(
+        router.code_mode_tool_names().get("environment_info"),
+        Some(&ToolName::plain("environment_info"))
+    );
 }
 
+/// Regular agents advertise the lookup first, just like Guardian reviewers.
+#[tokio::test]
+async fn environment_info_precedes_other_core_tools() {
+    let plan = probe(|turn| {
+        set_feature(
+            turn,
+            Feature::DeferEnvironmentContext,
+            /*enabled*/ true,
+        )
+    })
+    .await;
+    assert_eq!(
+        plan.visible_names.first().map(String::as_str),
+        Some("environment_info")
+    );
+}
+
+/// A single external sandbox blocks Guardian v2's execution tools but not the deferred lookup.
 #[tokio::test]
 async fn reviewer_tool_policy_require_managed_secondary_environments() {
-    for (secondary_profile, expected_tools) in [
+    let external = codex_protocol::models::PermissionProfile::External {
+        network: codex_protocol::permissions::NetworkSandboxPolicy::Restricted,
+    };
+    for (secondary_profile, defer, expected_tools) in [
         (
             codex_protocol::models::PermissionProfile::workspace_write(),
-            vec!["exec_command", "write_stdin", "view_image"],
+            true,
+            vec![
+                "environment_info",
+                "exec_command",
+                "write_stdin",
+                "view_image",
+            ],
         ),
+        (external.clone(), true, vec!["environment_info"]),
+        (external, false, Vec::new()),
         (
             codex_protocol::models::PermissionProfile::Disabled,
+            false,
             Vec::new(),
         ),
     ] {
         let (mut session, mut turn) = make_session_and_context().await;
         session.tool_policy = Arc::new(codex_guardian_reviewer::reviewer_tool_policy());
         set_feature(&mut turn, Feature::ViewImage, /*enabled*/ true);
+        set_feature(&mut turn, Feature::DeferEnvironmentContext, defer);
         let TurnEnvironmentState::Ready(primary) = turn
             .initial_environments
             .environments

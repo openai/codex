@@ -1,0 +1,125 @@
+---
+source: core/tests/suite/scenarios.rs
+expression: "snapshots.join(\"\\n\\n\")"
+---
+Scenario: Code Mode on
+
+## Window 1
+-- request 1 (request) --
+00:message/developer:
+    <MODEL_INSTRUCTIONS>
+01:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        </tools>
+02:message/user:
+    <environment_context><environment id="<ENVIRONMENT>"/></environment_context>
+03:message/user:
+    Is the workspace ready?
+-- request 2 (request) --
+04:custom_tool_call/exec:text((await tools.environment_info({"environment_id":"<ENVIRONMENT>"})).status);
+05:custom_tool_call_output:Script completed
+    Wall time <DURATION> seconds
+    Output:
+     | ready
+
+## Tool declaration
+### `environment_info`
+Returns the environment's status, cwd, shell and permissions.
+
+exec tool declaration:
+```ts
+declare const tools: { environment_info(args: { environment_id: string; }): Promise<{ cwd: string; error?: string; filesystem?: { [key: string]: unknown; }; id: string; network?: { [key: string]: unknown; }; shell?: string; status: string; }>; };
+```
+
+Scenario: Code Mode off
+
+## Window 1
+-- request 1 (request) --
+00:message/developer:
+    <MODEL_INSTRUCTIONS>
+01:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        </tools>
+02:message/user:
+    <environment_context><environment id="<ENVIRONMENT>"/></environment_context>
+03:message/user:
+    Is the workspace ready?
+-- request 2 (request) --
+04:function_call/environment_info:{"environment_id":"<ENVIRONMENT>"}
+05:function_call_output:
+{
+  "cwd": "<CWD>",
+  "filesystem": {
+    "access": "restricted",
+    "entries": [
+      {
+        "access": "read",
+        "special": ":root"
+      },
+      {
+        "access": "write",
+        "path": "<CWD>"
+      },
+      {
+        "access": "write",
+        "special": ":slash_tmp"
+      },
+      {
+        "access": "write",
+        "special": ":tmpdir"
+      },
+      {
+        "access": "read",
+        "path": "<CWD>/.git"
+      },
+      {
+        "access": "read",
+        "path": "<CWD>/.agents"
+      },
+      {
+        "access": "read",
+        "path": "<CWD>/.codex"
+      },
+      {
+        "access": "read",
+        "path": "<CWD>/.aws"
+      }
+    ],
+    "type": "managed",
+    "workspace_roots": [
+      "<CWD>"
+    ]
+  },
+  "id": "<ENVIRONMENT>",
+  "network": {
+    "access": "restricted"
+  },
+  "shell": "<HOST_SHELL>",
+  "status": "ready"
+}
+
+## Tool declaration
+{
+  "description": "Returns the environment's status, cwd, shell and permissions.",
+  "name": "environment_info",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {
+      "environment_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "environment_id"
+    ],
+    "type": "object"
+  },
+  "strict": false,
+  "type": "function"
+}
