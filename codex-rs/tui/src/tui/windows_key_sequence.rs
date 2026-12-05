@@ -56,6 +56,11 @@ impl<S> WindowsKeySequence<S> {
         }
     }
 
+    #[cfg(windows)]
+    pub(super) fn has_buffered_input(&self) -> bool {
+        !self.pending.is_empty() || !self.ready.is_empty()
+    }
+
     fn flush(&mut self) {
         self.ready
             .extend(self.pending.drain(..).map(|key| Ok(Event::Key(key))));

@@ -215,6 +215,20 @@ impl<S: EventSource + Default> EventBroker<S> {
     }
 }
 
+#[cfg(windows)]
+impl EventBroker {
+    /// Dropping the source would lose keys held by the TUI decoder or in lookahead.
+    pub(super) fn has_pending_windows_input(&self) -> bool {
+        let input = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        input.lookahead.is_ready()
+            || !input.pending_focus.is_empty()
+            || matches!(&input.source, EventBrokerState::Running(source) if source.events.has_buffered_input())
+    }
+}
+
 #[cfg(unix)]
 impl EventBroker {
     pub(crate) const SUSPEND_TIMEOUT_MESSAGE: &'static str =

@@ -177,12 +177,31 @@ pub(super) fn restore_input_mode() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Keep the persistent parser's partial paste on the Codex side of an editor handoff.
+/// A startup picker must leave pending edits with the draft. An editor can discard stale keys.
 #[cfg(windows)]
 pub(super) fn prepare_input_handoff(handoff: super::TerminalHandoff) -> std::io::Result<()> {
-    if !crossterm::event::prepare_windows_input_handoff(std::time::Duration::from_secs(
-        /*secs*/ 1,
-    ))? {
+    use std::time::Duration;
+
+    if matches!(handoff, super::TerminalHandoff::Picker) {
+        // Let the paused worker release the reader. Finishing a frame may
+        // queue a paste or an expired Escape. Poll leaves it for the draft.
+        let budget = Duration::from_millis(/*millis*/ 10);
+        if !crossterm::event::prepare_windows_input_handoff(budget)? {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        // Poll can start a new frame. Recheck without reading ahead, and
+        // retry if descheduled: a fresh Escape could otherwise expire in the
+        // final check and queue a cancellation after the poll (20 ms timeout).
+        let start = std::time::Instant::now();
+        if crossterm::event::poll(Duration::ZERO)?
+            || !crossterm::event::prepare_windows_input_handoff(Duration::ZERO)?
+            || start.elapsed() >= budget
+        {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        return Ok(());
+    }
+    if !crossterm::event::prepare_windows_input_handoff(Duration::from_secs(/*secs*/ 1))? {
         return Err(std::io::Error::new(
             std::io::ErrorKind::TimedOut,
             "terminal input is incomplete; finish the paste before opening the editor",

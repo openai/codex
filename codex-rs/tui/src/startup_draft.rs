@@ -49,6 +49,9 @@ const STARTUP_PASTE_NEWLINE_TIMEOUT: Duration = Duration::from_millis(120);
 #[path = "startup_draft_layout.rs"]
 mod layout;
 
+#[path = "startup_draft_handoff.rs"]
+mod handoff;
+
 #[path = "startup_draft_input.rs"]
 mod input;
 #[cfg(test)]

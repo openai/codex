@@ -1,23 +1,38 @@
 #![cfg(test)]
 //! Exercise native input handling in a separate process with its own Windows console.
 
+use super::TuiEvent;
 use super::alternate_screen::AlternateScreen;
+use crate::app_event_sender::AppEventSender;
+use crate::bottom_pane::ChatComposer;
+use crate::bottom_pane::InputResult;
 use crate::terminal_capabilities::terminal_probe::release_may_be_queued;
+use crossterm::event::Event;
+use crossterm::event::KeyCode;
+use crossterm::event::KeyEvent;
+use crossterm::event::KeyModifiers;
+use futures::StreamExt;
 use pretty_assertions::assert_eq;
 use std::fs::File;
 use std::fs::OpenOptions;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
+use std::time::Duration;
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::System::Console::ENABLE_MOUSE_INPUT;
+use windows_sys::Win32::System::Console::ENABLE_VIRTUAL_TERMINAL_INPUT;
 use windows_sys::Win32::System::Console::FOCUS_EVENT;
 use windows_sys::Win32::System::Console::FlushConsoleInputBuffer;
 use windows_sys::Win32::System::Console::GetConsoleMode;
 use windows_sys::Win32::System::Console::GetNumberOfConsoleInputEvents;
+use windows_sys::Win32::System::Console::GetStdHandle;
 use windows_sys::Win32::System::Console::INPUT_RECORD;
 use windows_sys::Win32::System::Console::KEY_EVENT;
+use windows_sys::Win32::System::Console::STD_INPUT_HANDLE;
 use windows_sys::Win32::System::Console::SetConsoleMode;
+use windows_sys::Win32::System::Console::SetStdHandle;
 use windows_sys::Win32::System::Console::WriteConsoleInputW;
 use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
 
@@ -140,47 +155,34 @@ fn mouse_capture_restores_console_mode_and_encoding() {
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn editor_handoff_preserves_partial_paste_and_discards_queued_enter() {
-    use super::TuiEvent;
-    use crate::app_event_sender::AppEventSender;
-    use crate::bottom_pane::ChatComposer;
-    use crate::bottom_pane::InputResult;
-    use crossterm::event::Event;
-    use crossterm::event::KeyCode;
-    use crossterm::event::KeyEvent;
-    use crossterm::event::KeyModifiers;
-    use futures::StreamExt;
-    use std::time::Duration;
-    use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::System::Console::ENABLE_VIRTUAL_TERMINAL_INPUT;
-    use windows_sys::Win32::System::Console::GetStdHandle;
-    use windows_sys::Win32::System::Console::STD_INPUT_HANDLE;
-    use windows_sys::Win32::System::Console::SetStdHandle;
+struct InputConsole {
+    input: File,
+    original: HANDLE,
+}
 
-    let Some(input) =
-        private_console("editor_handoff_preserves_partial_paste_and_discards_queued_enter")
-    else {
-        return;
-    };
-    struct RestoreInput(HANDLE);
-    impl Drop for RestoreInput {
-        fn drop(&mut self) {
-            let _ = super::windows_console::restore_input_mode();
-            // SAFETY: restore the original standard handle before the console file closes.
-            unsafe { SetStdHandle(STD_INPUT_HANDLE, self.0) };
-        }
+impl InputConsole {
+    fn new(test: &str) -> Option<Self> {
+        let input = private_console(test)?;
+        // SAFETY: this isolated process owns the console until the handle is restored.
+        let original = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        assert_ne!(
+            unsafe { SetStdHandle(STD_INPUT_HANDLE, input.as_raw_handle()) },
+            0
+        );
+        let console = Self { input, original };
+        super::windows_console::set_input_record_mode().unwrap();
+        Some(console)
     }
-    // SAFETY: the child owns this console and input outlives the replacement handle.
-    let _restore = RestoreInput(unsafe { GetStdHandle(STD_INPUT_HANDLE) });
-    assert_ne!(
-        unsafe { SetStdHandle(STD_INPUT_HANDLE, input.as_raw_handle()) },
-        0
-    );
-    let mut tui = super::test_support::make_test_tui().unwrap();
-    super::windows_console::set_input_record_mode().unwrap();
 
-    let inject = |text: &str| {
+    fn framed(test: &str) -> Option<Self> {
+        let console = Self::new(test)?;
+        console.inject("\x1b[?2004;1$y\x1b[?9001;2$y");
+        super::windows_console::negotiate_framed_paste();
+        assert!(super::windows_console::framed_paste_enabled());
+        Some(console)
+    }
+
+    fn inject(&self, text: &str) {
         let records: Vec<_> = text
             .encode_utf16()
             .map(|unit| {
@@ -202,7 +204,7 @@ async fn editor_handoff_preserves_partial_paste_and_discards_queued_enter() {
         assert_ne!(
             unsafe {
                 WriteConsoleInputW(
-                    input.as_raw_handle(),
+                    self.input.as_raw_handle(),
                     records.as_ptr(),
                     records.len() as u32,
                     &mut written,
@@ -211,51 +213,66 @@ async fn editor_handoff_preserves_partial_paste_and_discards_queued_enter() {
             0
         );
         assert_eq!(written as usize, records.len());
-    };
-    inject("\x1b[?2004;1$y\x1b[?9001;2$y");
-    super::windows_console::negotiate_framed_paste();
-    assert!(super::windows_console::framed_paste_enabled());
-    let framed_mode = console_mode(&input);
-    assert_ne!(framed_mode & ENABLE_VIRTUAL_TERMINAL_INPUT, 0);
-
-    async fn next_input(events: &mut super::TuiEventStream) -> Event {
-        tokio::time::timeout(Duration::from_secs(/*secs*/ 2), async {
-            loop {
-                match events.next().await.expect("TUI input stream ended") {
-                    TuiEvent::Key(key) => break Event::Key(key),
-                    TuiEvent::Paste(text) => break Event::Paste(text),
-                    _ => {}
-                }
-            }
-        })
-        .await
-        .expect("timed out waiting for console input")
     }
 
-    let assert_batch_decoded = || {
+    fn assert_batch_decoded(&self) {
         let mut pending = 0;
         // SAFETY: the console handle is valid and pending is writable.
         assert_ne!(
-            unsafe { GetNumberOfConsoleInputEvents(input.as_raw_handle(), &mut pending) },
+            unsafe { GetNumberOfConsoleInputEvents(self.input.as_raw_handle(), &mut pending) },
             0
         );
         assert_eq!(pending, 0, "Crossterm must own the rest of the input batch");
+    }
+}
+
+impl Drop for InputConsole {
+    fn drop(&mut self) {
+        let _ = super::windows_console::restore_input_mode();
+        // SAFETY: restore the original standard handle before the console file closes.
+        unsafe { SetStdHandle(STD_INPUT_HANDLE, self.original) };
+    }
+}
+
+async fn next_input(events: &mut super::TuiEventStream) -> Event {
+    tokio::time::timeout(Duration::from_secs(/*secs*/ 2), async {
+        loop {
+            match events.next().await.expect("TUI input stream ended") {
+                TuiEvent::Key(key) => break Event::Key(key),
+                TuiEvent::Paste(text) => break Event::Paste(text),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for console input")
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn editor_handoff_preserves_partial_paste_and_discards_queued_enter() {
+    let Some(console) =
+        InputConsole::framed("editor_handoff_preserves_partial_paste_and_discards_queued_enter")
+    else {
+        return;
     };
+    let mut tui = super::test_support::make_test_tui().unwrap();
+    let framed_mode = console_mode(&console.input);
+    assert_ne!(framed_mode & ENABLE_VIRTUAL_TERMINAL_INPUT, 0);
     let mut events = tui.input_stream();
     let open_editor = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
-    inject("\x07\x1b[200~first\n");
+    console.inject("\x07\x1b[200~first\n");
     assert_eq!(next_input(&mut events).await, Event::Key(open_editor));
-    assert_batch_decoded();
+    console.assert_batch_decoded();
     let result: std::io::Result<()> = tui
         .with_restored(super::TerminalHandoff::KeepScreen, || async {
             panic!("an editor must not receive an incomplete input frame")
         })
         .await;
     assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
-    assert_eq!(console_mode(&input), framed_mode);
+    assert_eq!(console_mode(&console.input), framed_mode);
     assert!(super::windows_console::framed_paste_enabled());
 
-    inject("last\x1b[201~x");
+    console.inject("last\x1b[201~x");
     assert_eq!(
         next_input(&mut events).await,
         Event::Paste("first\nlast".to_string())
@@ -267,9 +284,9 @@ async fn editor_handoff_preserves_partial_paste_and_discards_queued_enter() {
 
     // Retry with Enter already decoded behind Ctrl+G. A console flush alone
     // cannot remove this Enter, so it would submit the edited draft.
-    inject("\x07\r");
+    console.inject("\x07\r");
     assert_eq!(next_input(&mut events).await, Event::Key(open_editor));
-    assert_batch_decoded();
+    console.assert_batch_decoded();
     // Both the redraw that schedules the launch and the wait for its dispatch
     // must leave the next key with Crossterm.
     for _ in 0..2 {
@@ -300,12 +317,12 @@ async fn editor_handoff_preserves_partial_paste_and_discards_queued_enter() {
         /*disable_paste_burst*/ true,
     );
     composer.apply_external_edit(edited);
-    inject("!");
+    console.inject("!");
     let key = next_input(&mut events).await.as_key_event().unwrap();
     let (result, _) = composer.handle_key_event(key);
     assert_eq!(result, InputResult::None, "stale Enter submitted the draft");
     assert_eq!(composer.current_text(), "edited!");
-    inject("\r");
+    console.inject("\r");
     let key = next_input(&mut events).await.as_key_event().unwrap();
     let (result, _) = composer.handle_key_event(key);
     let InputResult::Submitted { text, .. } = result else {
@@ -313,3 +330,6 @@ async fn editor_handoff_preserves_partial_paste_and_discards_queued_enter() {
     };
     assert_eq!(text, "edited!");
 }
+
+#[path = "windows_startup_handoff_tests.rs"]
+mod startup_handoff_tests;
