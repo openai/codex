@@ -16,6 +16,7 @@ macro_rules! select {
     );
     (@rows($rows:expr)) => (crate::app::cloud_rows::CloudRows::next($rows));
     (@terminal($stream:expr, $draw:expr)) => (crate::tui::TuiEventStream::next_event($stream, $draw));
+    (@ctrl_c($listener:expr)) => (async { $listener.as_mut()?.recv().await });
     (@backend($($arg:expr),*)) => (crate::app::backend_sessions::BackendSessions::next_update($($arg),*));
     (@ready()) => (std::future::ready(()));
     (@drain($pending:expr)) => (std::future::ready::<Option<crate::app::ThreadTransition>>($pending));

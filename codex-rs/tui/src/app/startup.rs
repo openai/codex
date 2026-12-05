@@ -1712,6 +1712,17 @@ See the Codex keymap documentation for supported actions and examples."
         let exit_reason_result = if let Some(exit_reason) = pre_loop_exit_reason {
             Ok(exit_reason)
         } else {
+            // Keep the listener across select iterations so signals can arrive between waits.
+            let mut ctrl_c = {
+                #[cfg(unix)]
+                let listener =
+                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());
+                #[cfg(windows)]
+                let listener = tokio::signal::windows::ctrl_c();
+                listener
+                    .inspect_err(|err| tracing::warn!("failed to handle Ctrl+C: {err}"))
+                    .ok()
+            };
             // Only poll completions here. Drop these tasks before shutting down the backends.
             let fetch_notice = |session: &AppServerSession| {
                 Task::spawn(crate::gateway_organization_notice::read(
@@ -2289,6 +2300,19 @@ See the Codex keymap documentation for supported actions and examples."
                             tui.terminal_resume = None;
                             tracing::warn!("terminal input stream closed; shutting down active thread");
                             app.handle_exit_mode(backends.session_at_mut(displayed_session), ExitMode::ShutdownFirst).await
+                        }
+                    }
+                    // Some terminals deliver Ctrl+C as a signal instead of a key event.
+                    Some(()) = ctrl_c(&mut ctrl_c) => {
+                        let event = TuiEvent::Key(KeyEvent::new_with_kind(
+                            KeyCode::Char('c'),
+                            KeyModifiers::CONTROL,
+                            KeyEventKind::Press,
+                        ));
+                        match Box::pin(app.handle_tui_event(tui, backends.session_at_mut(displayed_session), event)).await {
+                            Ok(control) => control,
+                            Err(err) if app.recover_transport_error(&err) => AppRunControl::Continue,
+                            Err(err) => break Err(err),
                         }
                     }
                     update = backend(&mut backends, displayed_owner, paused_backend) => {
