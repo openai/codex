@@ -1,4 +1,4 @@
-//! Exercises network approval cleanup and interruption while command history is pending.
+//! Exercises remote command hooks, network approval cleanup, and interruption.
 
 use super::accept_initialized_exec_server;
 use super::read_exec_server_json;
@@ -10,6 +10,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core::TurnInputRequest;
 use codex_exec_server::ExecParams;
+use codex_exec_server::WriteParams;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
@@ -42,6 +43,7 @@ use core_test_support::responses::ev_exec_command_call_with_args;
 use core_test_support::responses::ev_function_call;
 use core_test_support::responses::mount_response_handler;
 use core_test_support::responses::mount_response_once_match;
+use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::mount_sse_once_match;
 use core_test_support::responses::sse;
 use core_test_support::responses::sse_response;
@@ -394,6 +396,66 @@ mode = "full"
     assert!(output.contains("build complete"), "{output}");
     assert_eq!(parent.requests().len(), 1);
     timeout(Duration::from_secs(/*secs*/ 10), exec_server).await??;
+    Ok(())
+}
+
+#[test_case(8, 1; "8 MiB takes one write")]
+#[test_case(11, 2; "11 MiB takes two writes")]
+#[tokio::test]
+async fn environment_hook_input_writes(prompt_mib: usize, expected_writes: usize) -> Result<()> {
+    let server = start_mock_server().await;
+    mount_sse_once(&server, sse(vec![ev_completed("done")])).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("ws://{}", listener.local_addr()?);
+    // A write boundary can fall in the middle of a UTF-8 character.
+    let text = "🦀";
+    let prompt = text.repeat(prompt_mib * 1024 * 1024 / text.len());
+    let turn = async {
+        let test = test_codex()
+            .with_exec_server_url(url)
+            .build(&server)
+            .await?;
+        let selection = test
+            .codex
+            .environment_selections()
+            .await
+            .pop()
+            .context("remote environment")?;
+        let mut config = environment_config_for_selection(&test.config, &selection);
+        config.environment_hooks = serde_json::from_value(json!({
+            "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "exit 0"}]}],
+        }))?;
+        test.codex.environment_ready(&selection, config).await?;
+        test.submit_text_turn(&prompt).await
+    };
+
+    let mut writes = Vec::new();
+    let executor = async {
+        let mut websocket = accept_initialized_exec_server(listener).await;
+        accept_process_start(&mut websocket).await;
+        loop {
+            let mut request = read_exec_server_json(&mut websocket, STARTUP_TIMEOUT).await;
+            respond_to_setup_or_hook_request(&mut websocket, &request).await;
+            if request["method"] == "process/write" {
+                let params: WriteParams = serde_json::from_value(request["params"].take())?;
+                writes.push(params.chunk.into_inner());
+            }
+        }
+    };
+    tokio::select! {
+        result = turn => result?,
+        result = executor => return result,
+    }
+
+    assert_eq!(writes.len(), expected_writes);
+    assert!(writes.iter().all(|chunk| chunk.len() <= 10 * 1024 * 1024));
+    let input = writes.concat();
+    assert!(input.ends_with(b"\n"));
+    let payload: Value = serde_json::from_slice(&input)?;
+    assert!(
+        payload["prompt"] == prompt,
+        "hook should receive the entire prompt"
+    );
     Ok(())
 }
 
