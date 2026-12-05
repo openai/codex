@@ -295,7 +295,17 @@ impl ChatWidget {
         }
         let id = self.thread_id?;
         let permissions = self.confirmed_permissions.as_deref();
-        let selected_model = self.current_model();
+        let (selected_model, reasoning_level) = self.selected_model_and_effort();
+        let service_tier = self.current_service_tier();
+        let tier_display_name = self.processing_tier_display_name();
+        let tier_confirmed = self.thread_settings_confirmed
+            && selected_model == self.accepted_model()
+            && (self.cloud_picker_selection.is_none()
+                || matches!(
+                    service_tier,
+                    None | Some(SERVICE_TIER_DEFAULT_REQUEST_VALUE)
+                )
+                || tier_display_name.is_some());
         let app = StatuslineStateApp {
             cli_version: CODEX_CLI_VERSION,
             display_mode: self.history_render_mode(),
@@ -311,27 +321,26 @@ impl ChatWidget {
         let model = StatuslineStateModel {
             access_program: crate::daybreak::program_for_turn(
                 self.model_catalog.models(),
-                selected_model,
+                &selected_model,
                 self.daybreak_account_eligible(),
                 self.daybreak_enabled && !self.side_conversation_active(),
             )
             .ok()
             .flatten(),
-            display_name: self.model_display_name().to_owned(),
-            id: (!selected_model.is_empty()).then(|| selected_model.to_owned()),
+            display_name: self.model_display_name_for(&selected_model).to_owned(),
+            id: (!selected_model.is_empty()).then_some(selected_model),
             provider: self.config.model_provider_id.clone(),
-            reasoning_level: self.effective_reasoning_effort(),
-            service_tier: self.thread_settings_confirmed.then(|| {
-                match self.current_service_tier() {
+            reasoning_level,
+            service_tier: tier_confirmed.then(|| {
+                match service_tier {
                     None | Some(SERVICE_TIER_DEFAULT_REQUEST_VALUE) => "normal",
                     Some("priority") => "fast",
                     Some(tier) => tier,
                 }
                 .to_owned()
             }),
-            service_tier_display_name: self
-                .processing_tier_display_name()
-                .filter(|_| self.thread_settings_confirmed)
+            service_tier_display_name: tier_display_name
+                .filter(|_| tier_confirmed)
                 .map(str::to_owned),
         };
         let approval = permissions.map(|permissions| StatuslineStateApproval {

@@ -302,6 +302,9 @@ async fn cloud_speed_tracks_the_model_staged_for_the_next_turn() -> Result<()> {
         let thread_id = ThreadId::new();
         let mut session = test_thread_session(thread_id, app.config.cwd.to_path_buf());
         session.model = initial.into();
+        if initial == "fast-model" {
+            session.service_tier = Some("fast".into());
+        }
         app.chat_widget.handle_thread_session(session);
         app.bind_thread_view(Some(thread_id));
         app.chat_widget
@@ -317,17 +320,22 @@ async fn cloud_speed_tracks_the_model_staged_for_the_next_turn() -> Result<()> {
         let mut standard = app.model_catalog.models()[0].clone();
         standard.id = "standard-model".into();
         standard.model = standard.id.clone();
+        standard.display_name = "Standard model".into();
         standard.model_specialty = None;
         standard.default_service_tier = None;
         standard.service_tiers.clear();
         let mut fast = standard.clone();
         fast.id = "fast-model".into();
         fast.model = fast.id.clone();
-        fast.service_tiers = vec![codex_protocol::openai_models::ModelServiceTier {
-            id: "ultrafast".into(),
-            name: "Ultrafast".into(),
-            description: String::new(),
-        }];
+        fast.service_tiers = [("priority", "Fast"), ("ultrafast", "Ultrafast")]
+            .map(
+                |(id, name)| codex_protocol::openai_models::ModelServiceTier {
+                    id: id.into(),
+                    name: name.into(),
+                    description: String::new(),
+                },
+            )
+            .into();
         let event = AppEvent::ModelsLoaded {
             request_id,
             result: Ok(vec![standard, fast]),
@@ -354,7 +362,20 @@ async fn cloud_speed_tracks_the_model_staged_for_the_next_turn() -> Result<()> {
             .expect("Cloud service tier toggle");
         Box::pin(app.handle_event(&mut tui, &mut server, event)).await?;
         if selected == "standard-model" {
+            app.chat_widget.setup_status_line(
+                vec![
+                    crate::bottom_pane::StatusLineItem::ModelWithReasoning,
+                    crate::bottom_pane::StatusLineItem::FastMode,
+                ],
+                /*use_theme_colors*/ false,
+            );
             Box::pin(app.handle_event(&mut tui, &mut server, select_model())).await?;
+            insta::assert_snapshot!(app.chat_widget.status_line_text().unwrap(), @"Standard model default · Fast");
+            let state = serde_json::to_value(app.chat_widget.statusline_state())?;
+            let model = &state["thread"]["model"];
+            assert_eq!(model["id"], selected);
+            assert!(model.get("service_tier").is_none());
+            assert!(model.get("service_tier_display_name").is_none());
             let warning = std::iter::from_fn(|| events.try_recv().ok())
                 .filter_map(|event| match event {
                     AppEvent::InsertHistoryCell(cell) => {
@@ -399,12 +420,42 @@ async fn cloud_speed_tracks_the_model_staged_for_the_next_turn() -> Result<()> {
         })
         .await?;
         assert!(result?);
+        let state = serde_json::to_value(app.chat_widget.statusline_state())?;
+        let model = &state["thread"]["model"];
+        assert_eq!(model["id"], selected);
+        if selected == "standard-model" {
+            assert!(model.get("service_tier").is_none());
+            assert!(model.get("service_tier_display_name").is_none());
+        } else {
+            assert_eq!(model["service_tier"], "ultrafast");
+            assert_eq!(model["service_tier_display_name"], "Ultrafast");
+        }
     }
     Ok(())
 }
 
+fn status_model_row(
+    app: &mut App,
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
+) -> String {
+    while events.try_recv().is_ok() {}
+    app.chat_widget
+        .dispatch_command(crate::slash_command::SlashCommand::Status);
+    let status = render_bottom_popup(&app.chat_widget, /*width*/ 120);
+    app.chat_widget.handle_key_event(KeyCode::Esc.into());
+    status
+        .lines()
+        .find_map(|line| line.split_once("Model:"))
+        .expect("model row in /status")
+        .1
+        .trim()
+        .trim_end_matches('│')
+        .trim_end()
+        .to_owned()
+}
+
 #[tokio::test]
-async fn cloud_model_selection_waits_for_native_admission() -> Result<()> {
+async fn cloud_model_selection_is_displayed_before_native_admission() -> Result<()> {
     let turn = test_turn("cloud-turn", TurnStatus::InProgress, Vec::new());
     for receipt in [
         Ok(CloudUserMessageReceipt::Started(turn.clone())),
@@ -470,6 +521,7 @@ async fn cloud_model_selection_waits_for_native_admission() -> Result<()> {
         app.chat_widget.handle_key_event(KeyCode::Esc.into());
         while events.try_recv().is_ok() {}
         let original_status_line = app.chat_widget.status_line_text();
+        let original_row = status_model_row(&mut app, &mut events);
 
         let event = AppEvent::ApplyModelSelection {
             model: "gpt-5.6-terra".into(),
@@ -478,7 +530,16 @@ async fn cloud_model_selection_waits_for_native_admission() -> Result<()> {
         Box::pin(app.handle_event(&mut tui, &mut server, event)).await?;
         assert!(commands.try_recv().is_err());
         assert!(app.chat_widget.cloud_picker_selection.is_none());
-        assert_eq!(app.chat_widget.status_line_text(), original_status_line);
+        let staged_status_line = app.chat_widget.status_line_text().expect("status line");
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(staged_status_line, @"Cloud Terra high");
+        }
+        let state = serde_json::to_value(app.chat_widget.statusline_state())?;
+        let model = &state["thread"]["model"];
+        assert_eq!(
+            ["id", "display_name", "reasoning_level"].map(|field| model[field].as_str().unwrap()),
+            ["gpt-5.6-terra", "Cloud Terra", "high"]
+        );
         let messages = std::iter::from_fn(|| events.try_recv().ok())
             .filter_map(|event| match event {
                 AppEvent::InsertHistoryCell(cell) => {
@@ -493,6 +554,7 @@ async fn cloud_model_selection_waits_for_native_admission() -> Result<()> {
                 @"• Model changed to gpt-5.6-terra high for this session only"
             );
         }
+        assert_eq!(status_model_row(&mut app, &mut events), original_row);
         app.chat_widget.apply_external_edit("continue".into());
         app.chat_widget.handle_key_event(KeyCode::Esc.into());
         app.chat_widget.handle_key_event(KeyCode::Enter.into());
@@ -542,25 +604,18 @@ async fn cloud_model_selection_waits_for_native_admission() -> Result<()> {
         let rejected = !admitted && !unconfirmed;
         let restored = if rejected { "continue" } else { "" };
         assert_eq!(app.chat_widget.composer_text_with_pending(), restored);
+        assert_eq!(app.chat_widget.status_line_text(), Some(staged_status_line));
         let accepted = app.chat_widget.cloud_picker_selection.as_ref();
         assert_eq!(
             accepted.map(|selection| (selection.model.as_str(), selection.effort.clone())),
             admitted.then_some(("gpt-5.6-terra", Some(ReasoningEffortConfig::High))),
         );
-        if accepted.is_some() {
+        let model = status_model_row(&mut app, &mut events);
+        if !admitted {
+            assert_eq!(model, original_row);
+        }
+        if admitted {
             let status_line = app.chat_widget.status_line_text().expect("status line");
-            while events.try_recv().is_ok() {}
-            app.chat_widget
-                .dispatch_command(crate::slash_command::SlashCommand::Status);
-            let status = render_bottom_popup(&app.chat_widget, /*width*/ 120);
-            let model = status
-                .lines()
-                .find_map(|line| line.split_once("Model:"))
-                .expect("model row in /status")
-                .1
-                .trim()
-                .trim_end_matches('│')
-                .trim_end();
             insta::allow_duplicates! {
                 insta::assert_snapshot!(format!("{status_line}\nModel: {model}"), @r"
                 Cloud Terra high
@@ -584,6 +639,9 @@ async fn cloud_model_selection_waits_for_native_admission() -> Result<()> {
                     @"• Model changed to gpt-5.6-terra medium for this session only"
                 );
             }
+            let restaged = app.chat_widget.status_line_text();
+            assert_eq!(restaged.as_deref(), Some("Cloud Terra medium"));
+            assert_eq!(status_model_row(&mut app, &mut events), model);
             app.chat_widget.open_model_popup();
             let popup = render_bottom_popup(&app.chat_widget, /*width*/ 80);
             let label = popup.lines().find(|line| line.contains("Accepted for"));
@@ -592,7 +650,12 @@ async fn cloud_model_selection_waits_for_native_admission() -> Result<()> {
             }
             app.configure_test_thread(thread_id);
             assert!(app.chat_widget.cloud_picker_selection.is_none());
+            assert_eq!(app.chat_widget.status_line_text(), restaged);
         }
+        app.chat_widget.handle_thread_session(test_thread_session(
+            ThreadId::new(),
+            app.config.cwd.to_path_buf(),
+        ));
         assert_eq!(app.chat_widget.status_line_text(), original_status_line);
     }
     Ok(())
@@ -850,6 +913,11 @@ async fn changing_cloud_environment_carries_staged_settings_to_first_turn() -> R
         .await?
         .expect("switch environment");
     let destination = app.chat_widget.thread_id().expect("new Cloud draft");
+    let footer = app.chat_widget.status_line_text().expect("draft footer");
+    assert!(
+        footer.contains("model-selected-before-switch high"),
+        "{footer}"
+    );
     assert_ne!(source, destination);
     assert!(!app.threads.overview.removed_threads.contains(&source));
     assert_eq!(

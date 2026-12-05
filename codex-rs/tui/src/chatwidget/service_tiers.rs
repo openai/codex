@@ -13,6 +13,7 @@ use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::ModelServiceTier;
+use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::openai_models::SPEED_TIER_FAST;
 
 impl ChatWidget {
@@ -103,12 +104,13 @@ impl ChatWidget {
         self.bottom_pane
             .set_service_tier_commands_enabled(!commands.is_empty());
         let mut speeds = crate::slash_command_settings::ModelSpeeds::new();
+        let (selected_model, _) = self.selected_model_and_effort();
         for model in self.model_catalog.models() {
             let tiers: Vec<_> = self
                 .model_speed_tiers(model)
                 .map(|tier| tier.id.clone())
                 .collect();
-            if model.model == self.selected_model() {
+            if model.model == selected_model {
                 speeds.insert(None, tiers.clone());
             }
             if model.show_in_picker {
@@ -119,12 +121,7 @@ impl ChatWidget {
     }
 
     pub(crate) fn current_model_service_tier_commands(&self) -> Vec<ServiceTierCommand> {
-        let pending_model = self
-            .thread_id
-            .and_then(|id| self.pending_cloud_turn_settings.as_ref()?.model(id));
-        let model = pending_model
-            .as_deref()
-            .unwrap_or_else(|| self.selected_model());
+        let (model, _) = self.selected_model_and_effort();
         self.model_catalog
             .models()
             .iter()
@@ -164,11 +161,25 @@ impl ChatWidget {
             .find(|tier| tier.name.eq_ignore_ascii_case(SPEED_TIER_FAST))
     }
 
-    pub(super) fn selected_model(&self) -> &str {
+    pub(super) fn accepted_model(&self) -> &str {
         self.cloud_picker_selection.as_ref().map_or_else(
             || self.current_model(),
             |selection| selection.model.as_str(),
         )
+    }
+
+    pub(super) fn selected_model_and_effort(&self) -> (String, Option<ReasoningEffort>) {
+        self.thread_id
+            .and_then(|id| self.pending_cloud_turn_settings.as_ref()?.model(id))
+            .map_or_else(
+                || {
+                    (
+                        self.accepted_model().to_owned(),
+                        self.accepted_reasoning_effort(),
+                    )
+                },
+                |selection| (selection.model, selection.effort),
+            )
     }
 
     pub(super) fn refresh_effective_service_tier(&mut self) {
@@ -181,7 +192,7 @@ impl ChatWidget {
             self.config.service_tier.as_deref(),
             self.local_settings.notices.fast_default_opt_out,
             self.config.features.get(),
-            self.selected_model(),
+            self.current_model(),
             &self.model_catalog.try_list_models().unwrap_or_default(),
         );
     }

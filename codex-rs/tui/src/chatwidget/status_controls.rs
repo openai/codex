@@ -225,7 +225,7 @@ impl ChatWidget {
             .map(|ti| &ti.total_token_usage)
             .unwrap_or(&default_usage);
         let collaboration_mode = self.collaboration_mode_label();
-        let model = self.selected_model().to_string();
+        let model = self.accepted_model();
         let model_default_reasoning_effort =
             self.model_catalog
                 .try_list_models()
@@ -242,7 +242,7 @@ impl ChatWidget {
             None
         };
         let reasoning_effort_override = Some(
-            self.status_reasoning_effort()
+            self.accepted_reasoning_effort()
                 .or(configured_reasoning_effort)
                 .or(model_default_reasoning_effort),
         );
@@ -255,7 +255,7 @@ impl ChatWidget {
             crate::status::compose_agents_summary(&self.config, &self.instruction_source_paths);
         let report = Arc::new(StatusReport::new(
             &self.config,
-            model,
+            model.to_owned(),
             self.confirmed_permissions.as_deref(),
             self.requires_openai_auth,
             self.thread_id
@@ -270,7 +270,7 @@ impl ChatWidget {
             rate_limit_snapshots.as_slice(),
             self.quota_plan,
             Local::now(),
-            self.status_model_display_name(),
+            self.model_display_name_for(model),
             collaboration_mode,
             reasoning_effort_override,
             agents_summary,

@@ -127,6 +127,7 @@ impl App {
             match app_server.stage_cloud_model_selection(thread_id, preset, effort) {
                 Ok(dropped_tier) => {
                     self.chat_widget.sync_service_tier_commands();
+                    self.chat_widget.refresh_status_surfaces();
                     self.chat_widget.add_info_message(message, /*hint*/ None);
                     if let Some(tier) = dropped_tier {
                         let tier = if tier == "priority" { "fast" } else { &tier };

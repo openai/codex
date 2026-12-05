@@ -4,6 +4,7 @@
 //! behavior easier to review without paging through the rest of `chatwidget.rs`.
 
 use super::*;
+use crate::app_server_session::user_message_submission::same_cloud_speed;
 use crate::bottom_pane::status_line_from_segments;
 use crate::branch_summary;
 use crate::branch_summary::PullRequestLookup;
@@ -783,7 +784,7 @@ impl ChatWidget {
     /// git metadata.
     pub(super) fn status_line_value_for_item(&mut self, item: StatusLineItem) -> Option<String> {
         match item {
-            StatusLineItem::ModelName => Some(self.status_model_display_name().to_string()),
+            StatusLineItem::ModelName => Some(self.status_model_display_name()),
             StatusLineItem::ModelWithReasoning => {
                 let service_tier = self.processing_tier_display_name().map(str::to_lowercase);
                 Some(self.model_with_reasoning_display_name(service_tier.as_deref()))
@@ -1021,7 +1022,7 @@ impl ChatWidget {
                 self.status_line_value_for_item(StatusLineItem::Daybreak)
             }
             TerminalTitleItem::Model => Some(Self::truncate_terminal_title_part(
-                self.status_model_display_name().to_string(),
+                self.status_model_display_name(),
                 /*max_chars*/ 32,
             )),
             TerminalTitleItem::ModelWithReasoning => Some(Self::truncate_terminal_title_part(
@@ -1036,14 +1037,12 @@ impl ChatWidget {
         }
     }
 
-    pub(super) fn status_model_display_name(&self) -> &str {
-        self.cloud_picker_selection.as_ref().map_or_else(
-            || self.model_display_name(),
-            |selection| self.model_catalog.display_name(&selection.model),
-        )
+    fn status_model_display_name(&self) -> String {
+        let (model, _) = self.selected_model_and_effort();
+        self.model_display_name_for(&model).to_owned()
     }
 
-    pub(super) fn status_reasoning_effort(&self) -> Option<ReasoningEffortConfig> {
+    pub(super) fn accepted_reasoning_effort(&self) -> Option<ReasoningEffortConfig> {
         self.cloud_picker_selection.as_ref().map_or_else(
             || self.effective_reasoning_effort(),
             |selection| selection.effort.clone(),
@@ -1051,14 +1050,16 @@ impl ChatWidget {
     }
 
     fn reasoning_display_name(&self) -> String {
-        let effort = self.status_reasoning_effort();
+        let (_, effort) = self.selected_model_and_effort();
         Self::status_line_reasoning_effort_label(effort.as_ref())
     }
 
     fn model_with_reasoning_display_name(&self, service_tier: Option<&str>) -> String {
-        let model = self.status_model_display_name();
-        let label = self.reasoning_display_name();
+        let (selected, effort) = self.selected_model_and_effort();
+        let model = self.model_display_name_for(&selected);
+        let label = Self::status_line_reasoning_effort_label(effort.as_ref());
         let service_tier_label = service_tier
+            .filter(|_| selected == self.accepted_model())
             .map(|tier| format!(" {tier}"))
             .unwrap_or_default();
         format!("{model} {label}{service_tier_label}")
@@ -1066,11 +1067,20 @@ impl ChatWidget {
 
     pub(super) fn processing_tier_display_name(&self) -> Option<&str> {
         let id = self.current_service_tier()?;
+        let model = self.accepted_model();
         self.model_catalog
             .models()
             .iter()
-            .find(|preset| preset.model == self.selected_model())
-            .and_then(|preset| preset.service_tiers.iter().find(|tier| tier.id == id))
+            .find(|preset| preset.model == model)
+            .and_then(|preset| {
+                preset.service_tiers.iter().find(|tier| {
+                    if self.thread_params_mode == crate::ThreadParamsMode::Cloud {
+                        same_cloud_speed(&tier.id, id)
+                    } else {
+                        tier.id == id
+                    }
+                })
+            })
             .map(|tier| tier.name.as_str())
             .or_else(|| {
                 (id == ServiceTier::Flex.request_value()

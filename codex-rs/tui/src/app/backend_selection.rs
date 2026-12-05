@@ -435,6 +435,7 @@ impl App {
         {
             destination.move_staged_cloud_settings(source.thread_id, destination_thread);
             self.chat_widget.sync_service_tier_commands();
+            self.chat_widget.refresh_status_surfaces();
         }
         if switching_backend {
             backends.switch_displayed(slot, &mut self.agents_overview.input_states);

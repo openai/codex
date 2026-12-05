@@ -114,16 +114,12 @@ impl PendingCloudTurnSettings {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn model(&self, thread_id: ThreadId) -> Option<String> {
-        self.lock()
-            .get(&thread_id)?
-            .model
-            .as_ref()
-            .map(|selection| selection.model.clone())
+    pub(crate) fn model(&self, thread_id: ThreadId) -> Option<CloudModelSelection> {
+        self.lock().get(&thread_id)?.model.clone()
     }
 }
 
-fn same_cloud_speed(first: &str, second: &str) -> bool {
+pub(crate) fn same_cloud_speed(first: &str, second: &str) -> bool {
     first == second || matches!((first, second), ("fast", "priority") | ("priority", "fast"))
 }
 

@@ -691,7 +691,10 @@ impl ChatWidget {
     }
 
     pub(crate) fn model_display_name(&self) -> &str {
-        let model = self.current_model();
+        self.model_display_name_for(self.current_model())
+    }
+
+    pub(super) fn model_display_name_for<'a>(&'a self, model: &'a str) -> &'a str {
         if model.is_empty() {
             DEFAULT_MODEL_DISPLAY_NAME
         } else {
