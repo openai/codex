@@ -707,7 +707,6 @@ impl LocalAgentControl {
         } else {
             self.runtime.generate_thread_id()
         };
-        let agent_max_threads = config.effective_agent_max_threads(multi_agent_version);
         let spawn_uses_v2_residency = multi_agent_version.uses_v2_runtime()
             && session_source
                 .as_ref()
@@ -727,7 +726,7 @@ impl LocalAgentControl {
         let reservation_max_threads = if spawn_uses_v2_residency {
             None
         } else {
-            agent_max_threads
+            self.runtime.subagent_limit(&config, multi_agent_version)
         };
         let mut reservation = self
             .runtime
@@ -1242,7 +1241,7 @@ impl LocalAgentControl {
                 &config,
             )
             .await;
-        let agent_max_threads = config.effective_agent_max_threads(multi_agent_version);
+        let agent_max_threads = self.runtime.subagent_limit(&config, multi_agent_version);
         let mut reservation = self
             .runtime
             .registry

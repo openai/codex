@@ -645,6 +645,11 @@ impl TurnContext {
         }
     }
 
+    /// The noninteractive exec client cancels all elicitations.
+    pub(crate) fn supports_elicitation(&self) -> bool {
+        self.app_server_client_name.as_deref() != Some("codex_exec")
+    }
+
     /// Captures current model metadata without preparing a step.
     pub(crate) fn capture_current_model_info(&self) -> Arc<CatalogModel> {
         Arc::clone(&self.next_step_settings.load().model_info)

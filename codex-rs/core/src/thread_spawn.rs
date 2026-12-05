@@ -207,6 +207,10 @@ pub(crate) async fn prepare(
             &config.multi_agent_v2,
             child_multi_agent_messages,
             !config.update_plan_enabled && config.model_catalog.is_none(),
+            session
+                .services
+                .local_agent_runtime
+                .subagent_limit_override(),
         ))
     } else {
         None

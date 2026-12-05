@@ -12,7 +12,10 @@ use codex_protocol::protocol::SubAgentSource;
 
 const HOSTED_MULTI_AGENT_SKILL_GUIDANCE: &str = "Before calling any multi-agent tool, read the full multi-agent skill using its listed package locator. Skip the read only if the full skill text is already in your current context. If the read fails, make note of the blocker.";
 
-pub(super) fn usage_hint_text(step_context: &StepContext) -> Option<MultiAgentRoleInstructions> {
+pub(super) fn usage_hint_text(
+    step_context: &StepContext,
+    subagent_limit: Option<usize>,
+) -> Option<MultiAgentRoleInstructions> {
     let turn_context = step_context.turn.as_ref();
     if !turn_context.multi_agent_version.uses_v2_runtime() {
         return None;
@@ -26,6 +29,7 @@ pub(super) fn usage_hint_text(step_context: &StepContext) -> Option<MultiAgentRo
         &turn_context.config.multi_agent_v2,
         multi_agent_messages,
         !turn_context.config.update_plan_enabled && turn_context.config.model_catalog.is_none(),
+        subagent_limit,
     );
     match &turn_context.session_source {
         SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. }) => snapshot.subagent,
@@ -43,7 +47,13 @@ pub(crate) fn resolve_usage_hints(
     config: &MultiAgentV2Config,
     multi_agent_messages: ResolvedMultiAgentMessages<'_>,
     omit_update_plan_instructions: bool,
+    subagent_limit: Option<usize>,
 ) -> ResolvedMultiAgentV2UsageHints {
+    // The role describes all slots, including the root.
+    let max_concurrency = subagent_limit
+        .map_or(config.max_concurrent_threads_per_session, |limit| {
+            limit.saturating_add(1)
+        });
     let resolve_role = |configured: Option<&str>, message: ResolvedMessage<'_>| {
         // Configured roles take precedence; empty configured or catalog roles suppress fallback.
         if let Some(configured) = configured {
@@ -57,14 +67,14 @@ pub(crate) fn resolve_usage_hints(
         }
         if config.disable_native_tools {
             return Some(MultiAgentRoleInstructions::concurrency_only(
-                config.max_concurrent_threads_per_session,
+                max_concurrency,
             ));
         }
         Some(MultiAgentRoleInstructions::Composed {
             version: multi_agent_messages.role_version,
             base: base.to_owned(),
             omit_update_plan_instructions,
-            max_concurrency: config.max_concurrent_threads_per_session,
+            max_concurrency,
             wait_agent_enabled: config.wait_agent_enabled,
             expose_model_overrides: config.expose_spawn_agent_model_overrides,
         })

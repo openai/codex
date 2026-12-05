@@ -1439,7 +1439,10 @@ fn add_core_utility_tools(context: &CoreToolPlanContext<'_>, registry: &mut Tool
             ToolMode::CodeMode | ToolMode::CodeModeOnly
         )
     {
-        registry.add_with_exposure(ConfigTool, ToolExposure::Deferred);
+        registry.add_with_exposure(ConfigTool::List, ToolExposure::Deferred);
+        if turn_context.supports_elicitation() {
+            registry.add_with_exposure(ConfigTool::Update, ToolExposure::Deferred);
+        }
     }
 
     if features.enabled(Feature::TokenBudget) {
@@ -1483,8 +1486,7 @@ fn add_core_utility_tools(context: &CoreToolPlanContext<'_>, registry: &mut Tool
         registry.add(SleepHandler);
     }
 
-    // Exec cancels every elicitation, so it cannot fulfill plugin or connector install requests.
-    if turn_context.app_server_client_name.as_deref() != Some("codex_exec")
+    if turn_context.supports_elicitation()
         && tool_suggest_enabled(turn_context)
         && let Some(candidates) = context
             .tool_suggest_candidates

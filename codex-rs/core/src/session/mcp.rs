@@ -782,16 +782,37 @@ impl Session {
             .clone()
     }
 
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "active turn checks and turn state updates must remain atomic"
-    )]
     pub async fn request_mcp_server_elicitation(
         &self,
         turn_context: &TurnContext,
         server_key: McpServerKey,
         request_id: RequestId,
         request: ElicitationRequest,
+    ) -> Option<ElicitationResponse> {
+        let _elicitation = self.services.elicitations.register();
+        self.request_elicitation(
+            turn_context,
+            server_key,
+            request_id,
+            request,
+            /*expected_task*/ None,
+        )
+        .await
+    }
+
+    /// Wait for this reply only. Ordinary MCP requests also pause other tool
+    /// results above. A settings proposal can yield its cell while the agent works.
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "active turn checks and turn state updates must remain atomic"
+    )]
+    pub(crate) async fn request_elicitation(
+        &self,
+        turn_context: &TurnContext,
+        server_key: McpServerKey,
+        request_id: RequestId,
+        request: ElicitationRequest,
+        expected_task: Option<&LiveTurn>,
     ) -> Option<ElicitationResponse> {
         let server_name = server_key.name().to_owned();
         // This callback carries a request ID, not a reliable tool invocation owner.
@@ -805,10 +826,16 @@ impl Session {
                 .turn_timing_state
                 .invalidate_critical_path(&[IncompleteReason::UnattributedUserWait]);
         }
-        let _elicitation = self.services.elicitations.register();
         let (tx_response, rx_response) = oneshot::channel();
         let prev_entry = {
             let mut active = self.active_turn.lock().await;
+            // A yielded cell can outlive its turn. A task-bound confirmation
+            // must never register its reply on a different task.
+            if let Some(expected) = expected_task
+                && !expected.matches(active.as_ref()?.task.as_ref()?)
+            {
+                return None;
+            }
             match active.as_mut() {
                 Some(at) => {
                     let mut ts = at.turn_state.lock().await;

@@ -8443,6 +8443,7 @@ async fn yielded_code_mode_tool_callbacks_keep_their_originating_step() -> Resul
         })
         .with_config(|config| {
             config.features.enable(Feature::CodeMode).unwrap();
+            config.features.enable(Feature::ConfigTools).unwrap();
         });
     let test = builder.build_with_auto_env(&server).await?;
     // A cannot invoke its editor until B is executing in the next turn.
@@ -8452,7 +8453,8 @@ async fn yielded_code_mode_tool_callbacks_keep_their_originating_step() -> Resul
     responses::mount_sse_once(&server, sse(vec![
         ev_response_created("resp-a"),
         ev_custom_tool_call("call-a", "exec", &format!(
-            "// @exec: {{\"yield_time_ms\": 1}}\n{barrier}\ntext('A_ORIGIN:' + (await tools.editor__apply_patch('A')).generation);"
+            "// @exec: {{\"yield_time_ms\": 1}}\n{barrier}\ntext('A_ORIGIN:' + (await tools.editor__apply_patch('A')).generation);\n\
+             await tools.codex_settings__update({{max_concurrent_subagents: 8}}).catch(e => text(String(e)));"
         )),
         ev_completed("resp-a"),
     ])).await;
@@ -8510,6 +8512,8 @@ async fn yielded_code_mode_tool_callbacks_keep_their_originating_step() -> Resul
     let a_output = function_tool_output_items(&live, "call-wait-a");
     assert!(text_item(&a_output, /*index*/ 0).starts_with("Script completed"));
     assert_eq!(text_item(&a_output, /*index*/ 1), "A_ORIGIN:1");
+    // A may finish its work but cannot open a settings confirmation in B.
+    assert!(text_item(&a_output, /*index*/ 2).contains("no longer active"));
     Ok(())
 }
 

@@ -429,6 +429,7 @@ pub(super) async fn prepare_forked_history(
                 &parent_config.multi_agent_v2,
                 ResolvedMultiAgentMessages::for_roles(multi_agent_version, /*model*/ None),
                 !parent_config.update_plan_enabled,
+                /*subagent_limit*/ None,
             );
             [parent_usage_hints.root, parent_usage_hints.subagent]
                 .into_iter()
@@ -575,6 +576,11 @@ pub(super) async fn prepare_forked_history(
                     &config.multi_agent_v2,
                     ResolvedMultiAgentMessages::for_roles(multi_agent_version, /*model*/ None),
                     !config.update_plan_enabled,
+                    parent_thread
+                        .session
+                        .services
+                        .local_agent_runtime
+                        .subagent_limit_override(),
                 )
                 .subagent
             })

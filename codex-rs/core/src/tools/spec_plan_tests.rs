@@ -2558,10 +2558,11 @@ async fn request_plugin_install_description_requires_exhausting_tool_search() {
 }
 
 #[tokio::test]
-async fn settings_list_is_deferred_and_only_available_in_root_code_mode() {
+async fn settings_tools_require_root_code_mode_and_an_interactive_client_to_write() {
     let list = ToolName::namespaced("codex_settings", "list").to_string();
+    let update = ToolName::namespaced("codex_settings", "update").to_string();
     let direct = probe(|turn| set_features(turn, &[Feature::ConfigTools])).await;
-    direct.assert_registered_lacks(&[&list]);
+    direct.assert_registered_lacks(&[&list, &update]);
 
     let features = [Feature::CodeMode, Feature::ConfigTools];
     let child = probe(|turn| {
@@ -2569,7 +2570,7 @@ async fn settings_list_is_deferred_and_only_available_in_root_code_mode() {
         turn.root_capabilities_restricted = true;
     })
     .await;
-    child.assert_registered_lacks(&[&list]);
+    child.assert_registered_lacks(&[&list, &update]);
 
     let root = probe(|turn| {
         set_features(turn, &features);
@@ -2580,7 +2581,16 @@ async fn settings_list_is_deferred_and_only_available_in_root_code_mode() {
     })
     .await;
     assert_eq!(root.exposure(&list), ToolExposure::Deferred);
+    assert_eq!(root.exposure(&update), ToolExposure::Deferred);
     root.assert_visible_lacks(&["tool_search"]);
+
+    let exec = probe(|turn| {
+        set_features(turn, &features);
+        turn.app_server_client_name = Some("codex_exec".into());
+    })
+    .await;
+    assert_eq!(exec.exposure(&list), ToolExposure::Deferred);
+    exec.assert_registered_lacks(&[&update]);
 
     let excluded = probe(|turn| {
         set_features(turn, &features);
@@ -2589,7 +2599,7 @@ async fn settings_list_is_deferred_and_only_available_in_root_code_mode() {
         });
     })
     .await;
-    excluded.assert_registered_lacks(&[&list]);
+    excluded.assert_registered_lacks(&[&list, &update]);
 }
 
 #[tokio::test]

@@ -1021,13 +1021,8 @@ async fn maybe_request_codex_apps_auth_elicitation(
         return result;
     }
 
-    match approval_policy {
-        AskForApproval::Never => return result,
-        AskForApproval::Granular(granular_config) if !granular_config.allows_mcp_elicitations() => {
-            return result;
-        }
-        AskForApproval::OnRequest | AskForApproval::UnlessTrusted | AskForApproval::Granular(_) => {
-        }
+    if !allows_mcp_elicitation(approval_policy) {
+        return result;
     }
 
     let connector_id = metadata.and_then(|metadata| metadata.connector_id.as_deref());
@@ -2307,6 +2302,14 @@ pub(crate) fn bundled_app_hook_connector(call: &PreparedMcpCall) -> Option<&str>
     info.connector_id.as_deref()
 }
 
+pub(crate) fn allows_mcp_elicitation(policy: AskForApproval) -> bool {
+    match policy {
+        AskForApproval::Never => false,
+        AskForApproval::Granular(policy) => policy.allows_mcp_elicitations(),
+        AskForApproval::OnRequest | AskForApproval::UnlessTrusted => true,
+    }
+}
+
 fn mcp_tool_approval_policy(
     sess: &Session,
     call: &PreparedMcpCall,
@@ -2323,11 +2326,7 @@ fn mcp_tool_approval_policy(
     };
 
     // Keep the approver's store pinned across hooks, the prompt and the MCP handoff.
-    let permits_prompt = match call.config().approval_policy.value() {
-        AskForApproval::Never => false,
-        AskForApproval::Granular(policy) => policy.allows_mcp_elicitations(),
-        AskForApproval::OnRequest | AskForApproval::UnlessTrusted => true,
-    };
+    let permits_prompt = allows_mcp_elicitation(call.config().approval_policy.value());
     let conversation_store = if call.is_host_owned_apps()
         && mode == AppToolApproval::Auto
         && permits_prompt

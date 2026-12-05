@@ -1,4 +1,5 @@
 //! Accounts for resident MAv2 children and unloads exact idle runtimes while preserving their state.
+//! A live limit belongs to this tree. Changes and reservations share the same lock.
 
 use super::LocalAgentControl;
 use super::LocalAgentRuntime;
@@ -132,11 +133,22 @@ struct V2ResidencyState {
     residents: VecDeque<ThreadId>,
     // One entry per reservation. Concurrent reloads may target the same worker.
     pending: Vec<ThreadId>,
+    limit_override: Option<usize>,
 }
 
 impl V2ResidencyState {
     fn occupied_slots(&self) -> usize {
         self.residents.len() + self.pending.len()
+    }
+
+    fn check_limit(&self, limit: usize) -> Result<(), String> {
+        let occupied = self.occupied_slots();
+        if limit < occupied {
+            return Err(format!(
+                "The limit must be at least {occupied} to cover loaded and pending subagents, including idle workers."
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -186,6 +198,41 @@ impl LocalAgentRuntime {
         self.residency.remove(thread_id);
     }
 
+    pub(crate) fn supports_subagent_limit_update(&self) -> bool {
+        // Only a local controller initializes the execution limit at startup.
+        self.agent_execution_limiter.configured_limit().is_some()
+    }
+
+    pub(crate) fn subagent_limit_override(&self) -> Option<usize> {
+        self.residency.state().limit_override
+    }
+
+    pub(crate) fn subagent_limit(
+        &self,
+        config: &Config,
+        version: MultiAgentVersion,
+    ) -> Option<usize> {
+        match version {
+            MultiAgentVersion::Disabled | MultiAgentVersion::V1 => {
+                config.effective_agent_max_threads(version)
+            }
+            MultiAgentVersion::V2 | MultiAgentVersion::V3 => self
+                .subagent_limit_override()
+                .or_else(|| config.effective_agent_max_threads(version)),
+        }
+    }
+
+    pub(crate) fn check_subagent_limit(&self, limit: usize) -> Result<(), String> {
+        self.residency.state().check_limit(limit)
+    }
+
+    pub(crate) fn set_subagent_limit(&self, limit: usize) -> Result<(), String> {
+        let mut state = self.residency.state();
+        state.check_limit(limit)?;
+        state.limit_override = Some(limit);
+        Ok(())
+    }
+
     /// Pins and touches the registered runtime without waiting for unrelated eviction.
     pub(super) fn touch_v2_recipient(&self, thread: &CodexThread) {
         if is_resident_candidate(thread) {
@@ -225,13 +272,15 @@ impl V2Residency {
     async fn reserve_slot(
         self: Arc<Self>,
         manager: &Arc<ThreadManagerState>,
-        max_threads: usize,
+        configured_capacity: usize,
         membership: &AgentTreeMembership,
         thread_id: ThreadId,
     ) -> CodexResult<V2ResidencySlot> {
+        let mut can_evict = true;
         loop {
             {
                 let mut state = self.state();
+                let max_threads = state.limit_override.unwrap_or(configured_capacity);
                 if state.occupied_slots() < max_threads {
                     state.pending.push(thread_id);
                     return Ok(V2ResidencySlot {
@@ -240,16 +289,18 @@ impl V2Residency {
                         committed: false,
                     });
                 }
+                if !can_evict {
+                    return Err(CodexErr::new(CodexErrorDetails::AgentLimitReached {
+                        max_threads,
+                    })
+                    .with_agent_context(AgentErrorContext::ResidencyCapacity));
+                }
             }
-            if !self
+            // Recheck even if no worker could be unloaded. The limit or
+            // occupancy may have changed while we waited.
+            can_evict = self
                 .try_unload_one_resident(manager, membership, thread_id)
-                .await
-            {
-                return Err(
-                    CodexErr::new(CodexErrorDetails::AgentLimitReached { max_threads })
-                        .with_agent_context(AgentErrorContext::ResidencyCapacity),
-                );
-            }
+                .await;
         }
     }
 

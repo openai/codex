@@ -39,8 +39,13 @@ impl LocalAgentControl {
         if !is_execution_limited(multi_agent_version, session_source) {
             return Ok(());
         }
-        let max_threads = self.runtime.agent_execution_limiter.max_threads();
-        if self.runtime.agent_execution_limiter.has_capacity() {
+        let limiter = &self.runtime.agent_execution_limiter;
+        let max_threads = self
+            .runtime
+            .subagent_limit_override()
+            .or_else(|| limiter.configured_limit())
+            .unwrap_or(usize::MAX);
+        if limiter.active.load(Ordering::Acquire) < max_threads {
             Ok(())
         } else {
             Err(
@@ -65,12 +70,8 @@ impl AgentExecutionLimiter {
         self.max_threads.get_or_init(|| max_threads);
     }
 
-    fn max_threads(&self) -> usize {
-        self.max_threads.get().copied().unwrap_or(usize::MAX)
-    }
-
-    fn has_capacity(&self) -> bool {
-        self.active.load(Ordering::Acquire) < self.max_threads()
+    pub(super) fn configured_limit(&self) -> Option<usize> {
+        self.max_threads.get().copied()
     }
 
     fn guard(self: Arc<Self>) -> AgentExecutionGuard {

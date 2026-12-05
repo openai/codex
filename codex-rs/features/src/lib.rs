@@ -208,7 +208,7 @@ pub enum Feature {
     WriteStdinApproval,
     /// Expose the built-in request_permissions tool.
     RequestPermissionsTool,
-    /// Let the root agent inspect live settings.
+    /// Let the root agent inspect and propose changes to live settings.
     ConfigTools,
     /// Allow the model to request web searches that fetch live content.
     WebSearchRequest,

@@ -29,6 +29,9 @@ use codex_protocol::protocol::TurnSettingsUpdateOutcome;
 use std::sync::Arc;
 use tokio::sync::Notify;
 
+mod confirmed;
+pub(crate) use confirmed::ProposedSettings;
+
 /// Temporary restrictions while approvals and Guardian still read the admitted
 /// `TurnContext`. Ordinary live authorization is validated separately. Remove
 /// these restrictions as their consumers migrate to captured step settings.
@@ -233,7 +236,7 @@ pub(crate) struct LiveTurn {
 }
 
 impl LiveTurn {
-    fn matches(&self, task: &RunningTask) -> bool {
+    pub(super) fn matches(&self, task: &RunningTask) -> bool {
         Arc::ptr_eq(&self.task_done, &task.done)
             && Arc::ptr_eq(&self.turn, &task.turn_context)
             && !task.cancellation_token.is_cancelled()
@@ -254,7 +257,10 @@ impl Session {
             current: turn.next_step_settings.load_full(),
             subagent_limit: match turn.multi_agent_version {
                 MultiAgentVersion::Disabled => None,
-                version => turn.config.effective_agent_max_threads(version),
+                version => self
+                    .services
+                    .local_agent_runtime
+                    .subagent_limit(&turn.config, version),
             },
         })
     }
