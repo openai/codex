@@ -132,6 +132,63 @@ async fn producer_bounded_audio_keeps_the_same_parts_as_inline_history() {
     }
 }
 
+/// Transcript capture preserves an admitted clip and caption even when a short
+/// sibling is missing its transcript and the Code Mode result is already bounded.
+#[tokio::test]
+async fn producer_bounded_audio_keeps_siblings_after_a_transcript_miss() {
+    use codex_history::CodexHarnessMetadata;
+    use serde_json::json;
+
+    use crate::context::AudioTranscriptProvider;
+    use crate::session::audio_transcript_capture::capture_tool_audio;
+
+    let first = json!({"type":"input_audio","audio_url":"data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQIAAAAAAA=="});
+    let healthy = json!({"type":"input_audio","file_id":"file_healthy_clip"});
+    let caption = json!({"type":"input_text","text":"Second clip."});
+    let mut envelope = ResponseItemEnvelope {
+        item: serde_json::from_value(json!({
+            "type": "custom_tool_call_output",
+            "call_id": "code-mode",
+            "output": [first, healthy, caption],
+        }))
+        .unwrap(),
+        metadata: Some(CodexHarnessMetadata {
+            producer_bounded_tool_audio: true,
+            ..Default::default()
+        }),
+    };
+    let provider = AudioTranscriptProvider::new(|file_id| {
+        (file_id == "file_healthy_clip").then(|| Arc::from("Healthy recording."))
+    });
+
+    prepare_new_items(
+        std::slice::from_mut(&mut envelope),
+        &codex_attachment_store::InlineAttachmentStore,
+        "thread",
+        /*ephemeral*/ false,
+        /*default_token_limit*/ 24_000,
+    )
+    .await;
+    assert_eq!(
+        serde_json::to_value(&envelope.item).unwrap()["output"],
+        json!([first, healthy, caption])
+    );
+    capture_tool_audio(&provider, &mut envelope);
+
+    assert_eq!(
+        serde_json::to_value(envelope.item).unwrap()["output"],
+        json!([
+            healthy,
+            caption,
+            {"type":"input_text","text":"audio content omitted because its transcript is unavailable"},
+        ])
+    );
+    assert_eq!(
+        envelope.metadata.unwrap().file_audio_transcripts,
+        BTreeMap::from([("file_healthy_clip".to_owned(), "Healthy recording.".into())])
+    );
+}
+
 #[tokio::test]
 async fn zero_cost_invalid_audio_cannot_expand_into_unbounded_error_text() {
     use codex_history::CodexHarnessMetadata;

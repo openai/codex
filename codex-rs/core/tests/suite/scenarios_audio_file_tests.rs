@@ -1,4 +1,4 @@
-//! Uploaded audio references remain intact across model requests and user-message history.
+//! File-backed audio and its transcript evidence across model requests and history.
 
 use super::super::audio_duration_store::TestAudioDurationStore;
 use super::*;
@@ -12,6 +12,8 @@ use codex_protocol::models::AudioReference;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::ThreadHistoryMode;
+use codex_protocol::protocol::ThreadSettingsOverrides;
+use codex_protocol::protocol::TurnEnvironmentRequests;
 use codex_protocol::turn_input::TurnInputSubmission;
 use core_test_support::responses;
 use core_test_support::responses::mount_response_sequence;
@@ -157,6 +159,143 @@ async fn recorded_audio_transcript_reaches_guardian() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recorded_tool_audio_transcript_reaches_guardian() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_wine_exec!(
+        Ok(()),
+        "Guardian approval actions require host-native paths"
+    );
+    let server = start_mock_server().await;
+    let call_id = "recording-call";
+    let transcript = "The recording says to review the draft first.";
+    let mock = mount_response_sequence(
+        &server,
+        vec![
+            responses::sse_response(sse(vec![
+                responses::ev_function_call(call_id, "recording", "{}"),
+                ev_completed("recording-request"),
+            ])),
+            responses::sse_response(sse(vec![
+                responses::ev_function_call(
+                    "review-draft",
+                    "exec_command",
+                    r#"{"cmd":"true","sandbox_permissions":"require_escalated","justification":"Check the draft."}"#,
+                ),
+                ev_completed("parent-action"),
+            ])),
+            responses::sse_response(sse(vec![
+                ev_assistant_message(
+                    "guardian-denial",
+                    r#"{"risk_level":"high","user_authorization":"low","outcome":"deny"}"#,
+                ),
+                ev_completed("guardian-review"),
+            ])),
+            responses::sse_response(sse(vec![
+                ev_assistant_message("parent-done", "The check was denied."),
+                ev_completed("parent-done"),
+            ])),
+        ],
+    )
+    .await;
+    let test = test_codex()
+        .with_image_store(Arc::new(TestAudioDurationStore::default()))
+        .with_thread_extension(AudioTranscriptProvider::new(move |file_id| {
+            (file_id == "file_tool_audio").then(|| Arc::<str>::from(transcript))
+        }))
+        .with_model_info_override("gpt-5.5", |model| {
+            model.input_modalities.push(InputModality::Audio);
+            model.tool_mode = Some(ToolMode::Direct);
+            model.auto_review_model_override = Some("gpt-5.6-luna".to_owned());
+        })
+        .with_config(|config| {
+            config.allow_persistent_dynamic_tool_updates = true;
+            assert!(config.features.enable(Feature::FileBackedToolAudio).is_ok());
+            config.approvals_reviewer = ApprovalsReviewer::AutoReview;
+            config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
+            config.model_provider.stream_max_retries = Some(0);
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    test.codex
+        .replace_dynamic_tools(vec![DynamicToolSpec::Function(DynamicToolFunctionSpec {
+            name: "recording".into(),
+            description: "Return an audio clip.".into(),
+            input_schema: json!({"type":"object", "properties":{}}),
+            defer_loading: false,
+        })])
+        .await?;
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![text(
+            "Check the recording.",
+        )]))
+        .await?;
+    let call = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::DynamicToolCallRequest(call) => Some(call.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(call.tool, "recording");
+    test.codex
+        .submit(Op::DynamicToolResponse {
+            id: call.call_id,
+            response: DynamicToolResponse {
+                content_items: vec![DynamicToolCallOutputContentItem::InputAudio {
+                    audio_url: super::super::audio_truncation::pcm_wav_data_url(
+                        /*sample_count*/ 4_000,
+                    ),
+                }],
+                success: true,
+            },
+        })
+        .await?;
+    let completed = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::TurnComplete(completed) => Some(completed.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(completed.error.is_none(), "{completed:?}");
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 4);
+    let output = requests[1].function_call_output(call_id);
+    assert_eq!(
+        output["output"],
+        json!([{"type":"input_audio", "file_id":"file_tool_audio"}]),
+    );
+    let guardian = &requests[2];
+    assert_eq!(
+        guardian.body_json()["client_metadata"]["x-openai-subagent"],
+        "guardian",
+    );
+    assert!(guardian.body_contains_text(&format!("tool audio transcript (call {call_id:?})")));
+    assert!(guardian.body_contains_text(transcript));
+    for request in [&requests[0], &requests[1], &requests[3]] {
+        assert!(!request.body_contains_text(transcript));
+    }
+
+    let mut snapshot = context_snapshot::format_request_history_snapshot(
+        "File-backed tool audio goes to the main model and its tool-attributed transcript goes to Guardian.",
+        &requests,
+        &ContextSnapshotOptions::default()
+            .rewrite_known_segments()
+            .normalize_environment_id(&test.executor_environment().selection().environment_id),
+    );
+    for (pattern, replacement) in [
+        (r#"(?m)^(\s*"cwd": )"[^"]*""#, "$1\"<CWD>\""),
+        (
+            r#""command": \[\s*(?:"[^"]*",\s*)*("true")\s*\]"#,
+            "\"command\": [\"<SHELL>\", $1]",
+        ),
+    ] {
+        snapshot = regex_lite::Regex::new(pattern)?
+            .replace_all(&snapshot, replacement)
+            .into_owned();
+    }
+    insta::assert_snapshot!("recorded_tool_audio_transcript_reaches_guardian", snapshot);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn uploaded_audio_survives_follow_up_and_resume() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
@@ -239,16 +378,21 @@ async fn tool_audio_store_id_survives_rollout_and_next_request(
     output: &str,
     history_mode: ThreadHistoryMode,
 ) -> Result<()> {
+    use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
 
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
     let call_id = "recording-call";
     let store = Arc::new(TestAudioDurationStore::default());
+    let transcript = "A recording from the tool.";
     let builder = || {
         test_codex()
             .with_history_mode(history_mode)
             .with_image_store(store.clone())
+            .with_thread_extension(AudioTranscriptProvider::new(move |file_id| {
+                (file_id == "file_tool_audio").then(|| Arc::<str>::from(transcript))
+            }))
             .with_config(move |config| {
                 config.allow_persistent_dynamic_tool_updates = true;
                 assert!(config.features.enable(Feature::FileBackedToolAudio).is_ok());
@@ -264,6 +408,7 @@ async fn tool_audio_store_id_survives_rollout_and_next_request(
                 // An unknown file reserves 12,000 tokens; this half-second clip must continue without compaction.
                 model.auto_compact_token_limit = Some(10_000);
                 model.tool_mode = Some(mode);
+                model.auto_review_model_override = Some("gpt-5.6-luna".to_owned());
                 model.use_responses_lite = mode == ToolMode::CodeMode;
                 model.truncation_policy =
                     codex_protocol::openai_models::TruncationPolicyConfig::tokens(
@@ -290,29 +435,46 @@ async fn tool_audio_store_id_survives_rollout_and_next_request(
     } else {
         responses::ev_function_call(call_id, "recording", "{}")
     };
-    let mock = mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![ev_response_created("r1"), call, ev_completed("r1")]),
+    let mut replies = vec![
+        sse(vec![ev_response_created("r1"), call, ev_completed("r1")]),
+        sse(vec![
+            ev_assistant_message("heard", "I received the clip."),
+            ev_completed("r2"),
+        ]),
+        sse(vec![
+            ev_assistant_message("expired", "The recording is unavailable."),
+            ev_completed("r3"),
+        ]),
+        sse(vec![
+            ev_assistant_message("resumed", "The recording is still unavailable."),
+            ev_completed("r4"),
+        ]),
+        sse(vec![
+            ev_assistant_message("restored", "The recording is available again."),
+            ev_completed("r5"),
+        ]),
+    ];
+    if mode == ToolMode::CodeMode {
+        replies.extend([
             sse(vec![
-                ev_assistant_message("heard", "I received the clip."),
-                ev_completed("r2"),
+                ev_custom_tool_call(
+                    "review-restored-recording",
+                    "exec",
+                    r#"await tools.exec_command({cmd: "true", sandbox_permissions: "require_escalated", justification: "Check the recording."});"#,
+                ),
+                ev_completed("review-action"),
             ]),
             sse(vec![
-                ev_assistant_message("expired", "The recording is unavailable."),
-                ev_completed("r3"),
+                ev_assistant_message(
+                    "guardian-denial",
+                    r#"{"risk_level":"high","user_authorization":"low","outcome":"deny"}"#,
+                ),
+                ev_completed("guardian-review"),
             ]),
-            sse(vec![
-                ev_assistant_message("resumed", "The recording is still unavailable."),
-                ev_completed("r4"),
-            ]),
-            sse(vec![
-                ev_assistant_message("restored", "The recording is available again."),
-                ev_completed("r5"),
-            ]),
-        ],
-    )
-    .await;
+            sse(vec![ev_completed("review-done")]),
+        ]);
+    }
+    let mock = mount_sse_sequence(&server, replies).await;
 
     test.codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![text(
@@ -378,10 +540,16 @@ async fn tool_audio_store_id_survives_rollout_and_next_request(
             include_archived: true,
         })
         .await?;
+    let mut resumed_config = restarted.config.clone();
+    if mode == ToolMode::CodeMode {
+        resumed_config.approvals_reviewer = ApprovalsReviewer::AutoReview;
+        resumed_config.permissions.approval_policy =
+            Constrained::allow_any(AskForApproval::OnRequest);
+    }
     let resumed = restarted
         .thread_manager
         .resume_thread_with_history(
-            restarted.config.clone(),
+            resumed_config,
             codex_history::InitialHistory::Resumed(codex_history::ResumedHistory {
                 history_revision: None,
                 conversation_id: stored.thread_id,
@@ -393,6 +561,15 @@ async fn tool_audio_store_id_survives_rollout_and_next_request(
             Default::default(),
         )
         .await?;
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let lookup_count = Arc::clone(&lookups);
+    resumed
+        .thread
+        .thread_extension_data()
+        .insert(AudioTranscriptProvider::new(move |_| {
+            lookup_count.fetch_add(1, Ordering::SeqCst);
+            None
+        }));
     assert_eq!(
         resumed.thread.config_snapshot().await.history_mode,
         history_mode
@@ -411,8 +588,42 @@ async fn tool_audio_store_id_survives_rollout_and_next_request(
         })
         .await;
     }
+    if mode == ToolMode::CodeMode {
+        resumed
+            .thread
+            .start_or_steer_turn(
+                TurnInputRequest::user_input(vec![text("Check the restored recording.")])
+                    .with_thread_settings(ThreadSettingsOverrides {
+                        environments: Some(TurnEnvironmentRequests::new(
+                            restarted.config.cwd.clone(),
+                            vec![restarted.executor_environment().request()],
+                        )),
+                        ..Default::default()
+                    }),
+            )
+            .await?;
+        wait_for_event(&resumed.thread, |event| {
+            matches!(event, EventMsg::TurnComplete(_))
+        })
+        .await;
+    }
     let requests = mock.requests();
-    assert_eq!(requests.len(), 5);
+    if mode == ToolMode::CodeMode {
+        assert_eq!(requests.len(), 8);
+        let guardian = &requests[6];
+        assert_eq!(
+            guardian.body_json()["client_metadata"]["x-openai-subagent"],
+            "guardian"
+        );
+        assert!(guardian.body_contains_text(&format!("tool audio transcript (call {call_id:?})")));
+        assert!(guardian.body_contains_text(transcript));
+        assert!(!requests[5].body_contains_text(transcript));
+        assert!(!requests[7].body_contains_text(transcript));
+    } else {
+        assert_eq!(requests.len(), 5);
+    }
+    assert_eq!(lookups.load(Ordering::SeqCst), 0);
+    let requests = &requests[..5];
     let expected = json!({"type":"input_audio","file_id":"file_tool_audio"});
     let persisted = std::fs::read_to_string(rollout)?;
     let items = persisted
@@ -421,11 +632,15 @@ async fn tool_audio_store_id_survives_rollout_and_next_request(
         .collect::<Result<Vec<_>, _>>()?;
     let audio_output =
         |item: &serde_json::Value| item["type"] == output && item["call_id"] == call_id;
-    let history = items
+    let line = items
         .iter()
-        .map(|line| &line["payload"])
-        .find(|item| audio_output(item))
+        .find(|line| audio_output(&line["payload"]))
         .expect("persisted tool output");
+    assert_eq!(
+        line["metadata"]["file_audio_transcripts"],
+        json!({"file_tool_audio": transcript}),
+    );
+    let history = &line["payload"];
     let output_parts = history["output"]
         .as_array()
         .context("persisted tool content")?;
@@ -466,6 +681,7 @@ async fn tool_audio_store_id_survives_rollout_and_next_request(
             .find(&audio_output)
             .expect("tool result after execution and resume");
         assert_eq!(&item["output"], expected_output);
+        assert!(!request.body_contains_text(transcript));
     }
     {
         let uploads = store
@@ -489,7 +705,7 @@ async fn tool_audio_store_id_survives_rollout_and_next_request(
         format!("file_backed_{output}_trace"),
         context_snapshot::format_request_history_snapshot(
             "The tool returns file-backed audio. Follow-up and cold resume omit the expired clip, then use the original file again when it is available.",
-            &requests,
+            requests,
             &ContextSnapshotOptions::default()
                 .rewrite_known_segments()
                 .include_request_settings(),

@@ -21,6 +21,7 @@ pub use initialization::HistoryInitialization;
 use std::borrow::Borrow;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::ops::Deref;
 use std::ops::DerefMut;
 use std::path::PathBuf;
@@ -107,6 +108,10 @@ pub struct CodexHarnessMetadata {
     /// Persisted with the item and never model-visible.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub file_audio_transcripts: BTreeMap<String, Arc<str>>,
+
+    /// Tool audio file IDs whose completed speech did not fit the transcript budget.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub omitted_tool_audio_transcripts: BTreeSet<String>,
 
     /// Complete retained records actually delivered by this Guardian message. Host-only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

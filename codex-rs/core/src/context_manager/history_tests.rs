@@ -85,6 +85,105 @@ fn sampling_checkpoint_excludes_input_appended_during_request() {
     );
 }
 
+#[test]
+fn standalone_tool_audio_transcripts_preserve_the_tool_namespace() {
+    let recordings = [
+        (Some("video"), "Speech from the video."),
+        (Some("meeting"), "Speech from the meeting."),
+        (None, "Speech from the recording."),
+    ];
+    let mut items = recordings.map(|(namespace, transcript)| ResponseItemEnvelope {
+        item: from_value(json!({
+            "type": "function_call_output",
+            "name": "recording",
+            "namespace": namespace,
+            "output": [{"type": "input_audio", "file_id": "recording-file"}],
+        }))
+        .unwrap(),
+        metadata: Some(CodexHarnessMetadata {
+            file_audio_transcripts: [("recording-file".to_owned(), Arc::from(transcript))].into(),
+            tool_audio_budget_applied: true,
+            ..Default::default()
+        }),
+    });
+    let mut history = ContextManager::default();
+    history.record_annotated_items(&mut items, TruncationPolicy::Tokens(50));
+
+    let snapshot = history.conversation_history_snapshot();
+    let tool_audio: Vec<_> = snapshot
+        .items_with_metadata()
+        .flat_map(|(item, metadata)| snapshot.audio_transcripts_for(item, metadata))
+        .map(|entry| match entry {
+            AudioTranscript::StandaloneToolOutput {
+                namespace,
+                tool_name,
+                text,
+            } => (namespace, tool_name, text),
+            _ => panic!("expected a standalone tool transcript"),
+        })
+        .collect();
+    assert_eq!(
+        tool_audio,
+        recordings.map(|(namespace, transcript)| (namespace, "recording", Some(transcript)))
+    );
+}
+
+#[test]
+fn tool_audio_evidence_deduplicates_files_and_reports_one_budget_omission() {
+    let item = from_value(json!({
+        "type": "function_call_output",
+        "call_id": "recordings",
+        "output": [
+            {"type": "input_audio", "file_id": "first"},
+            {"type": "input_audio", "file_id": "first"},
+            {"type": "input_audio", "file_id": "omitted"},
+            {"type": "input_audio", "file_id": "omitted"},
+            {"type": "input_audio", "file_id": "also-omitted"},
+            {"type": "input_audio", "file_id": "silent"},
+        ],
+    }))
+    .unwrap();
+    let metadata = CodexHarnessMetadata {
+        file_audio_transcripts: [
+            (
+                "first".to_owned(),
+                Arc::from("Speech from the first recording."),
+            ),
+            ("silent".to_owned(), Arc::from("")),
+        ]
+        .into(),
+        omitted_tool_audio_transcripts: ["omitted".to_owned(), "also-omitted".to_owned()].into(),
+        tool_audio_budget_applied: true,
+        ..Default::default()
+    };
+    let mut history = ContextManager::default();
+    history.record_annotated_items(
+        &mut [ResponseItemEnvelope {
+            item,
+            metadata: Some(metadata),
+        }],
+        TruncationPolicy::Tokens(50),
+    );
+
+    let snapshot = history.conversation_history_snapshot();
+    let tool_audio: Vec<_> = snapshot
+        .items_with_metadata()
+        .flat_map(|(item, metadata)| snapshot.audio_transcripts_for(item, metadata))
+        .map(|entry| match entry {
+            AudioTranscript::ToolOutput { call_id, text } => (call_id, text),
+            _ => panic!("expected call-attributed evidence"),
+        })
+        .collect();
+    assert_eq!(
+        tool_audio,
+        [
+            ("recordings", Some("Speech from the first recording.")),
+            ("recordings", None),
+            ("recordings", Some("")),
+        ]
+    );
+}
+
 fn unknown_content_metadata() -> InternalChatMessageMetadataPassthrough {
     InternalChatMessageMetadataPassthrough {
         content_item_kinds: Some(vec![ContentItemKind("unknown".to_string())]),

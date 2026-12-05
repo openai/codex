@@ -1,6 +1,6 @@
 ---
 source: core/tests/suite/scenarios_audio_file_tests.rs
-expression: "context_snapshot::format_request_history_snapshot(\"The tool returns file-backed audio. Follow-up and cold resume omit the expired clip, then use the original file again when it is available.\",\n&requests,\n&ContextSnapshotOptions::default().rewrite_known_segments().include_request_settings(),)"
+expression: "context_snapshot::format_request_history_snapshot(\"The tool returns file-backed audio. Follow-up and cold resume omit the expired clip, then use the original file again when it is available.\",\nrequests,\n&ContextSnapshotOptions::default().rewrite_known_segments().include_request_settings(),)"
 ---
 Scenario: The tool returns file-backed audio. Follow-up and cold resume omit the expired clip, then use the original file again when it is available.
 
@@ -84,9 +84,11 @@ Settings: same as window 1
 -- request 4 (turn) --
 09:message/assistant:
     The recording is unavailable.
-10:message/user:
-    <ENVIRONMENT_CONTEXT>
+10:message/developer:
+    <PERMISSIONS_INSTRUCTIONS>
 11:message/user:
+    <ENVIRONMENT_CONTEXT>
+12:message/user:
     Listen after restart.
 
 ## Window 3 (after request 4: input diverged at item 06)
@@ -126,11 +128,13 @@ Settings: same as window 1
     Check the recording again.
 09:message/assistant:
     The recording is unavailable.
-10:message/user:
-    <ENVIRONMENT_CONTEXT>
+10:message/developer:
+    <PERMISSIONS_INSTRUCTIONS>
 11:message/user:
+    <ENVIRONMENT_CONTEXT>
+12:message/user:
     Listen after restart.
-12:message/assistant:
+13:message/assistant:
     The recording is still unavailable.
-13:message/user:
+14:message/user:
     Listen after the file is restored.

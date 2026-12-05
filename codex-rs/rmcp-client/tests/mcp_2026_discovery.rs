@@ -1469,7 +1469,8 @@ async fn rejection_after_modern_version_offer_stops_discovery() -> anyhow::Resul
         (404, None),
         (422, None),
     ] {
-        let server = MockServer::start().await;
+        // A pooled listener can record late requests from another MCP session.
+        let server = MockServer::builder().start().await;
         Mock::given(method("POST"))
             .respond_with(move |request: &Request| {
                 let body: Value = request.body_json().unwrap();

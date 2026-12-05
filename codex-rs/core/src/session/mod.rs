@@ -4270,7 +4270,7 @@ impl Session {
             .config
             .features
             .enabled(Feature::FileBackedToolAudio);
-        if file_backed {
+        let transcript_provider = if file_backed {
             Box::pin(file_audio::prepare_new_items(
                 &mut items,
                 self.services.image_store.as_ref(),
@@ -4279,8 +4279,16 @@ impl Session {
                 with_serialization_allowance(model_info.truncation_policy.into()).token_budget(),
             ))
             .await;
-        }
+            self.services
+                .thread_extension_data
+                .get::<AudioTranscriptProvider>()
+        } else {
+            None
+        };
         for envelope in &mut items {
+            if let Some(provider) = &transcript_provider {
+                audio_transcript_capture::capture_tool_audio(provider, envelope);
+            }
             let item = &mut envelope.item;
             if !file_backed {
                 prepare_audio_response_items(std::slice::from_mut(item));

@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 type FileAudioTranscriptLookup = dyn Fn(&str) -> Option<Arc<str>> + Send + Sync;
 
-/// Reads host-owned user-audio transcripts for capture in Core history.
+/// Reads host-owned file-audio transcripts for capture in Core history.
 ///
-/// The host preloads required typed-user-input transcripts before submitting
-/// them and owns fetching, caching, authorization, and storage policy. Core
-/// only reads that cache synchronously while admitting the user input and
-/// persists the returned text without applying another size limit, so the
-/// host must bound transcript size before caching it.
+/// The host owns fetching, caching, authorization, and storage policy. It
+/// preloads typed user input before submission and file-backed tool audio
+/// before the attachment store returns its file ID. Core reads that cache
+/// synchronously while recording history. An empty transcript is a completed
+/// result. The host must bound transcript size before caching it.
 pub struct AudioTranscriptProvider {
     get: Box<FileAudioTranscriptLookup>,
 }

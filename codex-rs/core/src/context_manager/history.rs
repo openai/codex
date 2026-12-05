@@ -302,20 +302,60 @@ impl ConversationHistorySnapshot for SharedConversationHistory {
         item: &'a ResponseItem,
         metadata: Option<&'a CodexHarnessMetadata>,
     ) -> Box<dyn Iterator<Item = AudioTranscript<'a>> + Send + 'a> {
-        if let Some(metadata) = metadata
-            && !metadata.file_audio_transcripts.is_empty()
-            && matches!(item, ResponseItem::Message { role, .. } if role == "user")
-            && let Some(turn_id) = item.turn_id()
-        {
-            return Box::new(item.file_audio_ids().filter_map(move |file_id| {
-                if self.rejected_audio_file_ids.contains(file_id) {
-                    return None;
+        let Some(metadata) = metadata.filter(|meta| {
+            !meta.file_audio_transcripts.is_empty()
+                || !meta.omitted_tool_audio_transcripts.is_empty()
+        }) else {
+            return Box::new(std::iter::empty());
+        };
+        let is_tool_output = matches!(
+            item,
+            ResponseItem::FunctionCallOutput { .. } | ResponseItem::CustomToolCallOutput { .. }
+        );
+        let mut seen_tool_files = BTreeSet::new();
+        let mut reported_tool_omission = false;
+        Box::new(item.file_audio_ids().filter_map(move |file_id| {
+            if self.rejected_audio_file_ids.contains(file_id)
+                || (is_tool_output && !seen_tool_files.insert(file_id))
+            {
+                return None;
+            }
+            let text =
+                if is_tool_output && metadata.omitted_tool_audio_transcripts.contains(file_id) {
+                    if std::mem::replace(&mut reported_tool_omission, true) {
+                        return None;
+                    }
+                    None
+                } else {
+                    Some(metadata.file_audio_transcripts.get(file_id)?.as_ref())
+                };
+            match item {
+                ResponseItem::Message { role, .. } if role == "user" => {
+                    Some(AudioTranscript::UserInput {
+                        turn_id: item.turn_id()?,
+                        text: text?,
+                    })
                 }
-                let text = metadata.file_audio_transcripts.get(file_id)?.as_ref();
-                Some(AudioTranscript::UserInput { turn_id, text })
-            }));
-        }
-        Box::new(std::iter::empty())
+                ResponseItem::FunctionCallOutput {
+                    call_id: Some(call_id),
+                    ..
+                }
+                | ResponseItem::CustomToolCallOutput { call_id, .. } => {
+                    Some(AudioTranscript::ToolOutput { call_id, text })
+                }
+                ResponseItem::FunctionCallOutput {
+                    call_id: None,
+                    name: Some(tool_name),
+                    namespace,
+                    ..
+                } => Some(AudioTranscript::StandaloneToolOutput {
+                    namespace: namespace.as_deref(),
+                    tool_name,
+                    text,
+                }),
+                _ => None,
+            }
+        }))
     }
 
     fn items(&self) -> Box<dyn Iterator<Item = &ResponseItem> + Send + '_> {
