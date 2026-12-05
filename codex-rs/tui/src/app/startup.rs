@@ -1876,6 +1876,23 @@ See the Codex keymap documentation for supported actions and examples."
                             app.handle_exit_mode(backends.session_at_mut(displayed_session), ExitMode::ShutdownFirst).await
                         }
                     }
+                    // Handle SIGINT (Ctrl+C delivered as signal rather than key event).
+                    // On some platforms/terminals (notably WSL2), Ctrl+C may be delivered
+                    // as SIGINT instead of a key event. We synthesize a key event so the
+                    // existing double-press quit logic and session summary printing work.
+                    Ok(()) = tokio::signal::ctrl_c() => {
+                        tracing::debug!("Received SIGINT, synthesizing Ctrl+C key event");
+                        let ctrl_c_event = TuiEvent::Key(KeyEvent::new_with_kind(
+                            KeyCode::Char('c'),
+                            KeyModifiers::CONTROL,
+                            KeyEventKind::Press,
+                        ));
+                        match app.handle_tui_event(tui, backends.session_at_mut(displayed_session), ctrl_c_event).await {
+                            Ok(control) => control,
+                            Err(err) if app.recover_transport_error(&err) => AppRunControl::Continue,
+                            Err(err) => break Err(err),
+                        }
+                    }
                     (owner, app_server_event) = backends.next_event(paused_backend) => {
                         match app_server_event {
                             Some(event) if app.defer_side_startup_notification(&event, displayed_owner) => {
