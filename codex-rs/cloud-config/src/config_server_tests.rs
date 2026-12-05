@@ -114,14 +114,14 @@ client_id = "codex"
         "[gateway]\nbase_url = 'https://gateway.example/other'",
     )
     .unwrap();
-    let changed = config().cloud_config_bundle(frozen).build().await.unwrap();
-    assert!(changed.model_provider.gateway_oauth.is_none());
-    assert!(
-        changed
-            .config_layer_stack
-            .ensure_config_server_applied()
-            .is_err()
-    );
+    // The old server can also have authorized other inference providers.
+    // Reject its entire policy before any of those routes become available.
+    let err = config()
+        .cloud_config_bundle(frozen)
+        .build()
+        .await
+        .expect_err("policy from the previous enrollment");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
 }
 
 #[tokio::test]

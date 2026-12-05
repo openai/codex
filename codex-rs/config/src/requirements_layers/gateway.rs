@@ -3,9 +3,12 @@
 
 use super::layer::ComposableRequirementsLayer;
 use super::stack::RequirementsCompositionError;
+use crate::ConfigRequirementsWithSources;
 use crate::ConfigServer;
 use crate::ConfigServerOAuth;
 use crate::ConfigServerResolution;
+use crate::RequirementSource;
+use crate::Sourced;
 use codex_model_provider_info::GatewayOAuthConfig;
 use codex_model_provider_info::GatewayOAuthDelivery;
 use codex_model_provider_info::GatewayOAuthSettings;
@@ -95,7 +98,6 @@ impl GatewayRequirementsToml {
         let server = Value::try_from(server).map_err(|err| err.to_string())?;
         let provider = Value::try_from(provider).map_err(|err| err.to_string())?;
         Ok(toml::toml! {
-            model_provider = "gateway"
             config_server = (server)
             [model_providers]
             gateway = (provider)
@@ -106,7 +108,7 @@ impl GatewayRequirementsToml {
 pub(super) fn expand(
     layers: &mut [ComposableRequirementsLayer],
     resolution: Option<&ConfigServerResolution>,
-) -> Result<(), RequirementsCompositionError> {
+) -> Result<Option<RequirementSource>, RequirementsCompositionError> {
     let mut enrollment = None;
     for (index, layer) in layers.iter_mut().enumerate() {
         let Some(gateway) = layer.domain_fields.gateway.take() else {
@@ -122,17 +124,24 @@ pub(super) fn expand(
     }
 
     let Some((index, requirements)) = enrollment else {
-        return Ok(());
+        return Ok(None);
     };
-    for layer in layers.iter() {
+    let source = layers[index].source.clone();
+    for (position, layer) in layers.iter_mut().enumerate() {
+        // When MDM enrolls a gateway, only that enrollment and its server may
+        // supply extra routes. A lower local file must not extend the list or
+        // fill in the endpoint or credentials of an approved provider.
+        if position < index
+            && !matches!(layer.source, RequirementSource::EnterpriseManaged { .. })
+            && let Some(table) = layer.regular_toml.as_table_mut()
+        {
+            table.remove("allowed_model_providers");
+            table.remove("model_provider");
+            table.remove("model_providers");
+        }
         let config = &layer.regular_toml;
         let conflict = if config.get("config_server").is_some() {
             "config_server"
-        } else if config
-            .get("model_provider")
-            .is_some_and(|id| id.as_str() != Some("gateway"))
-        {
-            "model_provider"
         } else if config
             .get("model_providers")
             .and_then(|providers| providers.get("gateway"))
@@ -144,11 +153,45 @@ pub(super) fn expand(
         };
         return Err(RequirementsCompositionError::Conflict {
             field: conflict.to_string(),
-            existing_source: layers[index].source.clone(),
+            existing_source: source,
             incoming_source: layer.source.clone(),
             message: format!("[gateway] supplies {conflict}; remove the separate requirement"),
         });
     }
     crate::merge::merge_toml_values(&mut layers[index].regular_toml, &Value::Table(requirements));
+    Ok(Some(source))
+}
+
+/// Apply the implicit gateway permission after normal precedence has selected
+/// one admin allowlist. Its first entry is the default for an unset selection.
+pub(super) fn include_gateway(
+    requirements: &mut ConfigRequirementsWithSources,
+    source: RequirementSource,
+    bootstrap: bool,
+) -> Result<(), RequirementsCompositionError> {
+    let allowed = requirements
+        .allowed_model_providers
+        .get_or_insert_with(|| Sourced::new(Vec::new(), source.clone()));
+    allowed.value.retain(|id| id != "gateway");
+    allowed.value.insert(0, "gateway".to_owned());
+    // A saved choice or even an MDM pin can refer to a definition on the server.
+    // Use the enrollment until we have fetched its policy. Sessions require that policy.
+    if bootstrap {
+        allowed.value.truncate(1);
+        requirements.model_provider = Some(Sourced::new("gateway".to_owned(), source));
+    } else if let Some(pin) = &requirements.model_provider {
+        if !allowed.value.contains(&pin.value) {
+            return Err(RequirementsCompositionError::Conflict {
+                field: "model_provider".into(),
+                existing_source: source,
+                incoming_source: pin.source.clone(),
+                message: "model_provider must be gateway or listed in allowed_model_providers"
+                    .into(),
+            });
+        }
+    } else if allowed.value.len() == 1 {
+        // Preserve gateway-only enrollment even with an old local provider selection.
+        requirements.model_provider = Some(Sourced::new("gateway".to_owned(), source));
+    }
     Ok(())
 }

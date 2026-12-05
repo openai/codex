@@ -212,7 +212,7 @@ pub(super) async fn load_requirements_from_sources(
     .await?;
     let mut requirements = crate::requirements_layers::compose_requirements_with_config_server(
         requirements_layers.clone(),
-        applied.and_then(crate::BundleConfigServer::resolution),
+        applied,
     )?
     .unwrap_or_default();
     // An old server's allowlist must not authorize routes after local enrollment

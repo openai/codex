@@ -1213,6 +1213,7 @@ fn mdm_gateway_replaces_system_enrollment_as_a_unit() {
             r#"
 allow_login_shell = false
 model_provider = "gateway"
+allowed_model_providers = ["gateway"]
 
 [config_server]
 base_url = "https://new.example/team"
@@ -1229,6 +1230,46 @@ requires_openai_auth = false
 "#
         ))
     );
+}
+
+#[test]
+fn gateway_adds_itself_to_the_winning_list_without_trusting_a_lower_local_file() {
+    let system = RequirementsLayerEntry::from_toml(
+        RequirementSource::SystemRequirementsToml {
+            file: AbsolutePathBuf::from_absolute_path(
+                std::env::temp_dir().join("requirements.toml"),
+            )
+            .unwrap(),
+        },
+        "chatgpt_base_url = 'https://local.example'\nallowed_model_providers = ['local']\n[model_providers.company]\nname = 'Local'\nbase_url = 'https://local.example'",
+    );
+    let cloud = layer(
+        "remote",
+        "Policy",
+        "allowed_model_providers = ['company', 'gateway', 'openai']\n[model_providers.company]\nname = 'Company'",
+    );
+    let policy = compose(vec![system.clone(), cloud.clone(), mdm_gateway()])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        policy.allowed_model_providers,
+        Some(vec!["gateway".into(), "company".into(), "openai".into()])
+    );
+    assert_eq!(policy.chatgpt_base_url, None);
+    assert_eq!(policy.model_provider, None);
+    assert_eq!(policy.model_providers.unwrap()["company"].base_url, None);
+
+    let mdm = RequirementsLayerEntry::from_toml(
+        mdm_gateway().source,
+        "allowed_model_providers = []\n[gateway]\nbase_url = 'https://gateway.example'",
+    );
+    let policy = compose(vec![system, cloud, mdm]).unwrap().unwrap();
+    assert_eq!(
+        policy.chatgpt_base_url.as_deref(),
+        Some("https://local.example")
+    );
+    assert_eq!(policy.allowed_model_providers, Some(vec!["gateway".into()]));
+    assert_eq!(policy.model_provider.as_deref(), Some("gateway"));
 }
 
 #[test]

@@ -1059,6 +1059,13 @@ Local provider definitions and `openai_base_url` cannot redirect an allowed
 provider. For ChatGPT routing, put any custom `chatgpt_base_url` in requirements.
 Each provider keeps its own authentication settings.
 
+With a managed `[gateway]`, Codex always includes the enrolled gateway and uses it
+by default. An omitted or empty list allows only that gateway. To offer other
+routes, put their IDs and definitions in the gateway's managed requirements.
+An explicit MDM list takes precedence over the server list. Cloud `config.toml`
+can set a default among approved providers. A required `model_provider` pins one.
+Switching providers leaves policy retrieval on the enrolled gateway.
+
 Clients can filter the complete list by `settings.type === "customGateway"`.
 `defaultProviderId` reports the selected default even if it has no provider table.
 `canChangeDefault` accounts for required selection and higher-precedence overrides.

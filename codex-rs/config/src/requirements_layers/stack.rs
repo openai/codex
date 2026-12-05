@@ -87,7 +87,13 @@ impl From<RequirementsCompositionError> for io::Error {
 pub fn compose_requirements(
     layers: impl IntoIterator<Item = RequirementsLayerEntry>,
 ) -> Result<Option<ConfigRequirementsWithSources>, RequirementsCompositionError> {
-    compose_requirements_with_config_server(layers, /*resolution*/ None)
+    compose_requirements_with_hostname_resolver(
+        layers,
+        /*resolution*/ None,
+        /*bootstrap*/ false,
+        crate::host_name,
+        HookDirectoryField::current_platform(),
+    )
 }
 
 /// Composes requirements using an explicitly supplied execution-host hostname.
@@ -99,6 +105,7 @@ pub fn compose_requirements_for_hostname(
     compose_requirements_with_hostname_resolver(
         layers,
         /*resolution*/ None,
+        /*bootstrap*/ false,
         move || hostname.clone(),
         HookDirectoryField::current_platform(),
     )
@@ -114,6 +121,7 @@ pub(super) fn compose_requirements_for_hostname_and_hook_directory(
     compose_requirements_with_hostname_resolver(
         layers,
         /*resolution*/ None,
+        /*bootstrap*/ false,
         move || hostname.clone(),
         hook_directory_field,
     )
@@ -121,11 +129,12 @@ pub(super) fn compose_requirements_for_hostname_and_hook_directory(
 
 pub(crate) fn compose_requirements_with_config_server(
     layers: impl IntoIterator<Item = RequirementsLayerEntry>,
-    resolution: Option<&crate::ConfigServerResolution>,
+    applied: Option<&crate::BundleConfigServer>,
 ) -> Result<Option<ConfigRequirementsWithSources>, RequirementsCompositionError> {
     compose_requirements_with_hostname_resolver(
         layers,
-        resolution,
+        applied.and_then(crate::BundleConfigServer::resolution),
+        applied.is_none(),
         crate::host_name,
         HookDirectoryField::current_platform(),
     )
@@ -134,6 +143,7 @@ pub(crate) fn compose_requirements_with_config_server(
 fn compose_requirements_with_hostname_resolver(
     layers: impl IntoIterator<Item = RequirementsLayerEntry>,
     resolution: Option<&crate::ConfigServerResolution>,
+    bootstrap: bool,
     hostname_resolver: impl Fn() -> Option<String>,
     hook_directory_field: HookDirectoryField,
 ) -> Result<Option<ConfigRequirementsWithSources>, RequirementsCompositionError> {
@@ -145,7 +155,7 @@ fn compose_requirements_with_hostname_resolver(
     for layer in layers {
         stack.add_layer(layer, &cached_hostname_resolver)?;
     }
-    stack.compose(resolution)
+    stack.compose(resolution, bootstrap)
 }
 
 struct RequirementsLayerStack {
@@ -176,13 +186,14 @@ impl RequirementsLayerStack {
     fn compose(
         self,
         resolution: Option<&crate::ConfigServerResolution>,
+        bootstrap: bool,
     ) -> Result<Option<ConfigRequirementsWithSources>, RequirementsCompositionError> {
         let Self {
             mut layers,
             hook_directory_field,
         } = self;
 
-        super::gateway::expand(&mut layers, resolution)?;
+        let gateway = super::gateway::expand(&mut layers, resolution)?;
         let network = super::network::compose(&mut layers)?;
         let mut merged_toml = TomlValue::Table(toml::map::Map::new());
         for layer in &layers {
@@ -201,8 +212,24 @@ impl RequirementsLayerStack {
                     message: err.to_string(),
                 }
             })?;
+        let mdm_routes_chatgpt = matches!(
+            gateway,
+            Some(RequirementSource::MdmManagedPreferences { .. })
+        ) && requirements.manages_chatgpt_route();
         let mut output = ConfigRequirementsWithSources::default();
         populate_merged_regular_fields_with_sources(&mut output, requirements, &layers);
+        if let Some(source) = gateway {
+            // A lower local requirement cannot supply the endpoint for an approved ChatGPT route.
+            if mdm_routes_chatgpt
+                && output
+                    .chatgpt_base_url
+                    .as_ref()
+                    .is_some_and(|url| url.source != source)
+            {
+                output.chatgpt_base_url = None;
+            }
+            super::gateway::include_gateway(&mut output, source, bootstrap)?;
+        }
         output.permissions_network = network;
 
         // Merge OTEL requirements so higher-priority exact values replace

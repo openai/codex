@@ -474,6 +474,7 @@ allowed_sandbox_modes = ["read-only"]
 "#,
         )],
         /*resolution*/ None,
+        /*bootstrap*/ false,
         || {
             calls.set(calls.get() + 1);
             Some("build-01.example.com".to_string())
@@ -520,6 +521,7 @@ allowed_sandbox_modes = ["workspace-write"]
             ),
         ],
         /*resolution*/ None,
+        /*bootstrap*/ false,
         || {
             calls.set(calls.get() + 1);
             Some("build-01.example.com".to_string())
