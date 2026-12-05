@@ -42,9 +42,14 @@ Scenario: One approval changes both settings for this turn and later turns in th
 -- request 2 (turn) --
 08:custom_tool_call/exec:text(ALL_TOOLS.filter(t => t.name.startsWith("codex_settings__")).map(t => t.name));
     const {supported_reasoning_efforts, ...before} = await tools.codex_settings__list({});
-    text(before);
+    function sortKeys(value) {
+      if (Array.isArray(value)) return value.map(sortKeys);
+      if (value === null || typeof value !== "object") return value;
+      return Object.fromEntries(Object.keys(value).sort().map(key => [key, sortKeys(value[key])]));
+    }
+    text(sortKeys(before));
     text(supported_reasoning_efforts.map(level => level.effort));
-    text(await tools.codex_settings__update({reasoning_effort: "high", max_concurrent_subagents: 8}));
+    text(sortKeys(await tools.codex_settings__update({reasoning_effort: "high", max_concurrent_subagents: 8})));
     const {reasoning_effort, max_concurrent_subagents} = await tools.codex_settings__list({});
     text({reasoning_effort, max_concurrent_subagents});
 09:custom_tool_call_output:Script completed

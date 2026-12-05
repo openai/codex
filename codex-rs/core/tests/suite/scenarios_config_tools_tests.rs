@@ -91,11 +91,17 @@ async fn live_settings_from_code_mode() -> Result<()> {
     let (server, test) = settings_session().await?;
     let mock = mount_sse_sequence(&server, vec![
         sse(vec![
+            // Cargo and Bazel can order JSON keys differently. Sort before text() serializes the results.
             ev_custom_tool_call("change", "exec", r#"text(ALL_TOOLS.filter(t => t.name.startsWith("codex_settings__")).map(t => t.name));
 const {supported_reasoning_efforts, ...before} = await tools.codex_settings__list({});
-text(before);
+function sortKeys(value) {
+  if (Array.isArray(value)) return value.map(sortKeys);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, sortKeys(value[key])]));
+}
+text(sortKeys(before));
 text(supported_reasoning_efforts.map(level => level.effort));
-text(await tools.codex_settings__update({reasoning_effort: "high", max_concurrent_subagents: 8}));
+text(sortKeys(await tools.codex_settings__update({reasoning_effort: "high", max_concurrent_subagents: 8})));
 const {reasoning_effort, max_concurrent_subagents} = await tools.codex_settings__list({});
 text({reasoning_effort, max_concurrent_subagents});"#),
             ev_completed("change"),
