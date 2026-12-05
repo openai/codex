@@ -62,8 +62,6 @@ async fn idle_eviction_preserves_worker_context_for_followup(
                 .features
                 .enable(Feature::MultiAgentV2DynamicTools)
                 .expect("enable worker access to client_echo");
-            // Even when V2 direct messages are disabled, V3 needs an explicit report path.
-            config.multi_agent_v2.disable_direct_message = version == MultiAgentVersion::V3;
             config.multi_agent_v2.max_concurrent_threads_per_session = 2;
         })
         .with_model_info_override("gpt-5.6-sol", move |model| {

@@ -93,7 +93,7 @@ impl LocalAgentControl {
         }
 
         let message = match (&status, outcome.error_info) {
-            // V3 workers report successful results with send_message.
+            // V3 workers report successful results themselves.
             (AgentStatus::Completed(_), _) if version == MultiAgentVersion::V3 => return,
             (AgentStatus::Errored(error), Some(CodexErrorInfo::TooManyDenials)) => {
                 Some(format_guardian_interruption_message(

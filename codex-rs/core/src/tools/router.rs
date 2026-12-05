@@ -19,6 +19,7 @@ use crate::tools::registry::ToolRegistry;
 #[cfg(test)]
 use crate::tools::spec_plan::finalize_tool_router;
 use crate::tools::spec_plan::is_hidden_by_code_mode_only;
+use crate::tools::spec_plan::is_native_agent_tool;
 use codex_otel::SessionTelemetry;
 use codex_otel::TOOL_REGISTRATIONS_METRIC;
 use codex_otel::TOOL_REGISTRATIONS_METRIC_BUCKETS;
@@ -446,15 +447,15 @@ impl ToolRouter {
             )));
         }
 
-        // Observe native sends here so a denial before the handler runs also reaches the worker.
+        // Observe reports here so a denial before the handler runs also reaches the worker.
         let worker_stop = step_context
             .worker_self_stop
             .as_ref()
             .filter(|_| {
-                tool_name.name == "send_message"
+                matches!(tool_name.name.as_str(), "send_message" | "post")
                     && self
                         .registered_tool(&tool_name)
-                        .is_some_and(|tool| tool.is_trusted)
+                        .is_some_and(|tool| is_native_agent_tool(tool, &step_context.turn))
             })
             .cloned();
         // Keep the legacy ToolInvocation.turn field tied to the same request state until handlers migrate.
@@ -477,8 +478,10 @@ impl ToolRouter {
             .registry
             .dispatch_any_with_state(invocation, call_state)
             .await;
-        if result.is_err()
-            && let Some(stop) = worker_stop
+        if let Some(stop) = worker_stop
+            && !result
+                .as_ref()
+                .is_ok_and(|output| output.result.success_for_logging())
         {
             stop.send_failed.get_or_init(|| ());
         }

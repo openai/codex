@@ -587,15 +587,15 @@ pub(crate) fn finalize_tool_router(
         && turn_context.session_source.get_agent_path().is_some()
         && !agents.disable_native_tools
     {
-        for name in ["send_message", "stop_agent"] {
+        for name in [v3_report_tool(turn_context), "stop_agent"] {
             let tool = ToolName::new(agents.tool_namespace.clone(), name);
             if !router.exposes_tool(&tool)
                 || !router
                     .registered_tool(&tool)
-                    .is_some_and(|tool| tool.is_trusted)
+                    .is_some_and(|tool| is_native_agent_tool(tool, turn_context))
             {
                 return Err(CodexErrorDetails::InvalidRequest(format!(
-                    "V3 worker needs {tool}. Check the model and tool policy."
+                    "V3 worker needs `{name}`. Check the multi-agent configuration, model and tool policy."
                 ))
                 .into());
             }
@@ -809,6 +809,21 @@ fn collab_tools_enabled(turn_context: &TurnContext, model_info: &ModelInfo) -> b
     }
 }
 
+pub(super) fn is_native_agent_tool(tool: &RegisteredTool, turn: &TurnContext) -> bool {
+    let name = tool.runtime.tool_name();
+    // The board registers post as a built-in extension. Client and MCP tools can share its name.
+    name.namespace == turn.config.multi_agent_v2.tool_namespace
+        && (tool.is_trusted || (name.name == "post" && !tool.runtime.is_third_party_tool()))
+}
+
+fn v3_report_tool(turn_context: &TurnContext) -> &'static str {
+    if turn_context.config.multi_agent_v2.disable_direct_message {
+        "post"
+    } else {
+        "send_message"
+    }
+}
+
 fn required_child_management_tool_names(
     turn_context: &TurnContext,
     model_info: &ModelInfo,
@@ -825,7 +840,7 @@ fn required_child_management_tool_names(
         ),
         MultiAgentVersion::V3 => (
             turn_context.config.multi_agent_v2.tool_namespace.as_deref(),
-            &["send_message", "stop_agent", "list_agents"],
+            &[v3_report_tool(turn_context), "stop_agent", "list_agents"],
         ),
         MultiAgentVersion::V2 => (
             turn_context.config.multi_agent_v2.tool_namespace.as_deref(),
@@ -1508,6 +1523,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
         if multi_agent_v2_enabled(turn_context) {
             let model_messages = ResolvedModelMessages::from_model(context.model_info);
             let v3 = turn_context.multi_agent_version == MultiAgentVersion::V3;
+            let disable_direct_message = turn_context.config.multi_agent_v2.disable_direct_message;
             // The catalog's V2 descriptions promise automatic results and queue-only messages.
             // V3 shares argument schemas, but selects descriptions for its own delivery rules.
             let description = |tool_name| {
@@ -1519,6 +1535,15 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                     return catalog;
                 }
                 match tool_name {
+                    "spawn_agent" if disable_direct_message => Some(
+                        "Spawn a worker. Its canonical path is your path followed by its task name. Subscribe to a channel and tell the worker to post results there. Use fork_turns to choose how much history it inherits.",
+                    ),
+                    "wait_agent" if disable_direct_message => Some(
+                        "Wait for a notification, new user input or timeout. Read the agreed channel for worker results.",
+                    ),
+                    "stop_agent" if disable_direct_message && catalog.is_none() => Some(
+                        "Stop a worker's current turn and release its slot. Before stopping yourself, post your result and include your parent in agents_to_notify. A failed post in the same batch or pending input keeps your turn running. Posts do not resume stopped workers.",
+                    ),
                     "spawn_agent" => Some(
                         "Spawn a worker to handle the specified task. Its canonical path is your path followed by its task name. Workers report results using send_message. Use fork_turns to choose how much history they inherit.",
                     ),
@@ -1587,7 +1612,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                 );
                 registry.register_trusted_with_native_review(spawn, exposure, native_review);
             }
-            if v3 || !turn_context.config.multi_agent_v2.disable_direct_message {
+            if !disable_direct_message {
                 registry.register_trusted_with_native_review(
                     multi_agent_v2_handler(
                         SendMessageHandlerV2,
@@ -1631,7 +1656,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                 multi_agent_v2_handler(
                     stop,
                     tool_namespace,
-                    model_messages.multi_agent_tool_description_override(stop.name()),
+                    description(stop.name()),
                     model_messages.multi_agent_tool_parameters_override(stop.name()),
                 ),
                 exposure,
