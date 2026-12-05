@@ -26,6 +26,7 @@ use crate::tools::control_tool_analytics::ControlToolCallGuard;
 use crate::tools::flat_tool_name;
 use crate::tools::handlers::multi_agents_spec::MULTI_AGENT_V1_NAMESPACE;
 use crate::tools::hook_names::HookToolName;
+use crate::tools::is_goal_tool;
 use crate::tools::lifecycle::notify_tool_finish;
 use crate::tools::lifecycle::notify_tool_start;
 use crate::tools::router::tool_log_payload;
@@ -1347,6 +1348,11 @@ fn function_hook_tool_name(invocation: &ToolInvocation) -> HookToolName {
             || invocation.tool_name.namespace.as_deref() == Some(MULTI_AGENT_V1_NAMESPACE))
     {
         return HookToolName::spawn_agent();
+    }
+
+    // Goal hooks predate the goals namespace. Keep their matchers and payload names stable.
+    if is_goal_tool(&invocation.tool_name) {
+        return HookToolName::new(invocation.tool_name.name.as_str());
     }
 
     HookToolName::new(flat_tool_name(&invocation.tool_name).into_owned())

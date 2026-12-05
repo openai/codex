@@ -36,7 +36,11 @@ use codex_features::Feature;
 use codex_protocol::exec_output::ExecToolCallOutput;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ToolMode;
+use codex_tools::CREATE_GOAL_TOOL_NAME;
+use codex_tools::GET_GOAL_TOOL_NAME;
+use codex_tools::GOALS_NAMESPACE;
 use codex_tools::ToolName;
+use codex_tools::UPDATE_GOAL_TOOL_NAME;
 use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::formatted_truncate_text;
 use codex_utils_output_truncation::truncate_text;
@@ -46,6 +50,14 @@ pub(crate) use executed_tool_calls::is_matching_tool_output;
 pub(crate) use executed_tool_calls::output_call_id;
 pub use multi_agent_tool::MULTI_AGENT_V2_NAMESPACE_DESCRIPTION;
 pub use router::ToolRouter;
+
+fn is_goal_tool(tool_name: &ToolName) -> bool {
+    tool_name.namespace.as_deref() == Some(GOALS_NAMESPACE)
+        && matches!(
+            tool_name.name.as_str(),
+            GET_GOAL_TOOL_NAME | CREATE_GOAL_TOOL_NAME | UPDATE_GOAL_TOOL_NAME
+        )
+}
 
 /// Legacy boundaries such as hook payloads, telemetry tags, and Responses tool
 /// names still require a single flattened string. Keep comparisons and sorting

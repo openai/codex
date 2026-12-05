@@ -22,6 +22,7 @@ use crate::session::turn_context::TurnContext;
 use crate::tools::context::ToolEnvironments;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
+use crate::tools::is_goal_tool;
 use crate::tools::lifecycle::extension_tool_call_source;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
@@ -128,8 +129,8 @@ impl CoreToolRuntime for ExtensionToolAdapter {
             ) | (
                 Some("history"),
                 "list_windows" | "list_items" | "read_item" | "search_contents"
-            ) | (Some("goals"), "get_goal" | "create_goal" | "update_goal")
-        )
+            )
+        ) || is_goal_tool(&tool_name)
     }
 
     fn with_updated_hook_input(

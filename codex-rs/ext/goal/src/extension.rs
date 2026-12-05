@@ -36,9 +36,12 @@ use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::ThreadGoalStatus;
 use codex_protocol::protocol::TokenUsageInfo;
+use codex_tools::CREATE_GOAL_TOOL_NAME;
+use codex_tools::GOALS_NAMESPACE;
 use codex_tools::TOOL_SEARCH_TOOL_NAME;
 use codex_tools::ToolExposure;
 use codex_tools::ToolName;
+use codex_tools::UPDATE_GOAL_TOOL_NAME;
 
 use crate::accounting::BudgetLimitedGoalDisposition;
 use crate::accounting::GoalAccountingState;
@@ -49,9 +52,6 @@ use crate::metrics::GoalMetrics;
 use crate::runtime::ActiveGoalStopReason;
 use crate::runtime::GoalRuntimeConfig;
 use crate::runtime::GoalRuntimeHandle;
-use crate::spec::CREATE_GOAL_TOOL_NAME;
-use crate::spec::GOALS_NAMESPACE;
-use crate::spec::UPDATE_GOAL_TOOL_NAME;
 use crate::steering::budget_limit_steering_item;
 use crate::tool::GoalToolExecutor;
 

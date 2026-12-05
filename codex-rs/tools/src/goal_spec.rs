@@ -1,15 +1,15 @@
 //! Responses API tool definitions for persisted thread goals.
 
-use codex_tools::JsonSchema;
-use codex_tools::ResponsesApiNamespace;
-use codex_tools::ResponsesApiNamespaceTool;
-use codex_tools::ResponsesApiTool;
-use codex_tools::ToolSpec;
-use codex_tools::default_namespace_description;
+use crate::JsonSchema;
+use crate::ResponsesApiNamespace;
+use crate::ResponsesApiNamespaceTool;
+use crate::ResponsesApiTool;
+use crate::ToolSpec;
+use crate::default_namespace_description;
 use serde_json::json;
 use std::collections::BTreeMap;
 
-pub(crate) const GOALS_NAMESPACE: &str = "goals";
+pub const GOALS_NAMESPACE: &str = "goals";
 pub const GET_GOAL_TOOL_NAME: &str = "get_goal";
 pub const CREATE_GOAL_TOOL_NAME: &str = "create_goal";
 pub const UPDATE_GOAL_TOOL_NAME: &str = "update_goal";

@@ -510,13 +510,21 @@ impl ToolOutput for UnmatchedToolOutput {
     }
 }
 
+#[test_case::test_case("functions.", "echo", "functions.echo")]
+#[test_case::test_case("goals", "create_goal", "create_goal")]
+#[test_case::test_case("goals", "get_goal", "get_goal")]
+#[test_case::test_case("goals", "update_goal", "update_goal")]
 #[tokio::test]
-async fn function_tools_expose_default_hook_payloads_and_rewrites() -> anyhow::Result<()> {
+async fn function_tools_expose_default_hook_payloads_and_rewrites(
+    namespace: &str,
+    name: &str,
+    hook_name: &str,
+) -> anyhow::Result<()> {
     let (session, turn) = crate::session::tests::make_session_and_context_with_post_tool_use_hook(
-        r"^functions\.echo$",
+        &format!("^{}$", regex_lite::escape(hook_name)),
     )
     .await;
-    let tool_name = codex_tools::ToolName::namespaced("functions.", "echo");
+    let tool_name = codex_tools::ToolName::namespaced(namespace, name);
     let handler = TestHandler {
         tool_name: tool_name.clone(),
     };
@@ -532,7 +540,7 @@ async fn function_tools_expose_default_hook_payloads_and_rewrites() -> anyhow::R
     assert_eq!(
         handler.pre_tool_use_payload(&invocation),
         Some(PreToolUsePayload {
-            tool_name: HookToolName::new("functions.echo"),
+            tool_name: HookToolName::new(hook_name),
             tool_input: serde_json::json!({ "message": "hello" }),
         })
     );
@@ -540,7 +548,7 @@ async fn function_tools_expose_default_hook_payloads_and_rewrites() -> anyhow::R
         handler.post_tool_use_payload(&invocation, &output),
         Some(PostToolUsePayload {
             tool_cwd: None,
-            tool_name: HookToolName::new("functions.echo"),
+            tool_name: HookToolName::new(hook_name),
             tool_use_id: "call-1".to_string(),
             parent_tool_use_id: None,
             tool_input: serde_json::json!({ "message": "hello" }),
