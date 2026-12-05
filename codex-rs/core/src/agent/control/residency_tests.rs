@@ -1,4 +1,5 @@
 use super::ThreadEvictionOutcome;
+use super::V2ResidencySlot;
 use crate::StartThreadOptions;
 use crate::ThreadManager;
 use crate::agent::LocalAgentControl;
@@ -51,17 +52,11 @@ async fn residency_slot_reservation_unloads_oldest_idle_v2_agent() {
     let membership = control.runtime.admit_start().expect("admit residency work");
 
     let first_slot = control
-        .reserve_v2_residency_slot(
-            &state,
-            &config,
-            &membership,
-            /*protected_thread_id*/ None,
-        )
+        .reserve_v2_residency_slot(&state, &config, &membership, ThreadId::new())
         .await
         .expect("first resident slot");
     let first =
-        spawn_v2_subagent(&control, &state, config.clone(), root.thread_id, "worker-1").await;
-    first_slot.commit(first.thread_id);
+        spawn_v2_subagent(&control, &state, config.clone(), root.thread_id, first_slot).await;
     mark_thread_completed(first.thread.as_ref()).await;
 
     // Public message submission must honor the same eviction gate as MAv2 sends.
@@ -124,12 +119,7 @@ async fn residency_slot_reservation_unloads_oldest_idle_v2_agent() {
         .expect("dispatch queued notice before eviction");
 
     let second_slot = control
-        .reserve_v2_residency_slot(
-            &state,
-            &config,
-            &membership,
-            /*protected_thread_id*/ None,
-        )
+        .reserve_v2_residency_slot(&state, &config, &membership, ThreadId::new())
         .await
         .expect("second resident slot should evict the first idle agent");
     match manager.get_thread(first.thread_id).await {
@@ -151,8 +141,7 @@ async fn residency_slot_reservation_unloads_oldest_idle_v2_agent() {
         .map(Into::into)
         .collect::<Vec<_>>();
     assert_eq!(retained, expected);
-    let second = spawn_v2_subagent(&control, &state, config, root.thread_id, "worker-2").await;
-    second_slot.commit(second.thread_id);
+    let second = spawn_v2_subagent(&control, &state, config, root.thread_id, second_slot).await;
 
     assert!(manager.get_thread(root.thread_id).await.is_ok());
     assert!(manager.get_thread(second.thread_id).await.is_ok());
@@ -184,26 +173,15 @@ async fn interrupted_v2_agent_is_lost_after_residency_eviction() {
     let membership = control.runtime.admit_start().expect("admit residency work");
 
     let first_slot = control
-        .reserve_v2_residency_slot(
-            &state,
-            &config,
-            &membership,
-            /*protected_thread_id*/ None,
-        )
+        .reserve_v2_residency_slot(&state, &config, &membership, ThreadId::new())
         .await
         .expect("first resident slot");
     let first =
-        spawn_v2_subagent(&control, &state, config.clone(), root.thread_id, "worker-1").await;
-    first_slot.commit(first.thread_id);
+        spawn_v2_subagent(&control, &state, config.clone(), root.thread_id, first_slot).await;
     mark_thread_interrupted(first.thread.as_ref()).await;
 
     let second_slot = control
-        .reserve_v2_residency_slot(
-            &state,
-            &config,
-            &membership,
-            /*protected_thread_id*/ None,
-        )
+        .reserve_v2_residency_slot(&state, &config, &membership, ThreadId::new())
         .await
         .expect("second resident slot should evict the first interrupted idle agent");
     match manager.get_thread(first.thread_id).await {
@@ -213,9 +191,14 @@ async fn interrupted_v2_agent_is_lost_after_residency_eviction() {
         },
         Ok(_) => panic!("expected evicted thread to be missing"),
     }
-    let second =
-        spawn_v2_subagent(&control, &state, config.clone(), root.thread_id, "worker-2").await;
-    second_slot.commit(second.thread_id);
+    let second = spawn_v2_subagent(
+        &control,
+        &state,
+        config.clone(),
+        root.thread_id,
+        second_slot,
+    )
+    .await;
     mark_thread_completed(second.thread.as_ref()).await;
 
     let err = control
@@ -243,15 +226,16 @@ async fn spawn_v2_subagent(
     state: &Arc<ThreadManagerState>,
     config: Config,
     parent_thread_id: ThreadId,
-    label: &str,
+    slot: V2ResidencySlot,
 ) -> crate::thread_manager::NewThread {
-    state
+    let worker = state
         .spawn_child_thread(
             crate::thread_manager::StartThreadOptions {
                 session_source: Some(SessionSource::SubAgent(SubAgentSource::Other(
-                    label.to_string(),
+                    "worker".to_string(),
                 ))),
                 thread_source: Some(ThreadSource::Subagent),
+                reserved_thread_id: Some(slot.thread_id),
                 ..crate::thread_manager::StartThreadOptions::new(config)
             },
             control.clone(),
@@ -260,7 +244,9 @@ async fn spawn_v2_subagent(
             /*spawn_service_tier*/ None,
         )
         .await
-        .expect("spawn v2 subagent")
+        .expect("spawn v2 subagent");
+    slot.commit();
+    worker
 }
 
 async fn mark_thread_completed(thread: &CodexThread) {

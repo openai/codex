@@ -327,16 +327,14 @@ impl LocalAgentControl {
                 );
                 return Ok(submission_id);
             }
-            (
-                thread.cloned().ok_or(CodexErr::ThreadNotFound(agent_id))?,
-                guard,
-            )
+            let thread = thread.cloned().ok_or(CodexErr::ThreadNotFound(agent_id))?;
+            if guard.is_some() {
+                self.runtime.touch_v2_recipient(&thread);
+            }
+            (thread, guard)
         };
         let guard = match guard {
-            Some(guard) => {
-                self.runtime.touch_v2_recipient(&thread);
-                Some(guard)
-            }
+            Some(guard) => Some(guard),
             None => self.runtime.pin_v2_residency(&thread).await?,
         };
         let delivery = publish();
@@ -397,7 +395,6 @@ impl LocalAgentControl {
                     &thread.session.services.local_agent_runtime.registry,
                 )
             }) {
-                self.forget_v2_residency(agent_id);
                 self.runtime.registry.release_spawned_thread(agent_id);
             }
         }

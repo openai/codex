@@ -2,6 +2,7 @@
 //! Graph publication stays owned through cancellation and settles before cleanup closes its edge.
 
 use super::AgentTreeMembership;
+use super::residency::V2ResidencySlot;
 use crate::thread_manager::ThreadManagerState;
 use crate::thread_manager::thread_store_error_kind;
 use codex_agent_graph_store::AgentGraphStoreError;
@@ -15,16 +16,15 @@ use tokio::task::JoinHandle;
 use tracing::warn;
 
 pub(in crate::agent) enum SpawnOwner {
-    Local,
+    Local(Option<V2ResidencySlot>),
     Host,
 }
 
 pub(in crate::agent) struct PendingSpawn {
     state: Arc<ThreadManagerState>,
-    pending: Option<(ThreadId, AgentTreeMembership)>,
+    pending: Option<(ThreadId, AgentTreeMembership, SpawnOwner)>,
     edge_write: Option<JoinHandle<CodexResult<bool>>>,
     close_spawn_edge: bool,
-    owner: SpawnOwner,
 }
 
 impl PendingSpawn {
@@ -36,10 +36,9 @@ impl PendingSpawn {
     ) -> Self {
         Self {
             state,
-            pending: Some((child, membership)),
+            pending: Some((child, membership, owner)),
             edge_write: None,
             close_spawn_edge: false,
-            owner,
         }
     }
 
@@ -61,23 +60,25 @@ impl PendingSpawn {
     }
 
     pub(in crate::agent) fn disarm(mut self) -> AgentTreeMembership {
-        let Some((_child, membership)) = self.pending.take() else {
+        let Some((_child, membership, owner)) = self.pending.take() else {
             unreachable!("pending spawn must own agent-tree membership");
         };
+        if let SpawnOwner::Local(Some(slot)) = owner {
+            slot.commit();
+        }
         membership
     }
 }
 
 impl Drop for PendingSpawn {
     fn drop(&mut self) {
-        let Some((child, membership)) = self.pending.take() else {
+        let Some((child, membership, owner)) = self.pending.take() else {
             return;
         };
         let state = Arc::clone(&self.state);
         let teardown = membership.into_teardown_guard("child_spawn_cleanup", Some(child));
         let edge_write = self.edge_write.take();
         let close_spawn_edge = self.close_spawn_edge;
-        let local_owner = matches!(self.owner, SpawnOwner::Local);
         drop(tokio::spawn(async move {
             if let Some(thread) = state.remove_thread(&child).await {
                 if let Err(error) = thread.shutdown_and_wait().await {
@@ -103,7 +104,7 @@ impl Drop for PendingSpawn {
                 Some(edge_write) => !matches!(edge_write.await, Ok(Ok(false))),
                 None => close_spawn_edge,
             };
-            if local_owner
+            if matches!(owner, SpawnOwner::Local(_))
                 && close_spawn_edge
                 && let Some(store) = state.agent_graph_store()
                 && let Err(error) = store
@@ -119,6 +120,8 @@ impl Drop for PendingSpawn {
                 teardown.record_shutdown_failure("close_spawn_edge", error_kind);
                 warn!("failed to close cancelled child spawn edge: {error}");
             }
+            // A cancelled child still occupies its slot until cleanup finishes.
+            drop(owner);
             teardown.complete();
         }));
     }

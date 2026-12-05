@@ -13,6 +13,7 @@ use crate::config::Config;
 use crate::config::ConstraintResult;
 use crate::environment_selection::validate_environment_ids_and_cwds;
 use crate::exec_policy::AllowPrefixRules;
+use crate::state::RunningTask;
 use codex_features::Feature;
 use codex_prompts::ResolvedModelMessages;
 use codex_protocol::openai_models::CatalogModel;
@@ -21,10 +22,12 @@ use codex_protocol::openai_models::GuardianV2TranscriptModelConfig;
 use codex_protocol::openai_models::MODEL_SPECIALTY_CYBER;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelOrigin;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::protocol::TurnSettingsUpdate;
 use codex_protocol::protocol::TurnSettingsUpdateOutcome;
 use std::sync::Arc;
+use tokio::sync::Notify;
 
 /// Temporary restrictions while approvals and Guardian still read the admitted
 /// `TurnContext`. Ordinary live authorization is validated separately. Remove
@@ -220,13 +223,44 @@ fn check_legacy_model_safety(
     Ok(())
 }
 
+/// The running task and the settings its next model request will use.
+/// A later task may reuse the turn context, but has its own completion signal.
+pub(crate) struct LiveTurn {
+    pub(crate) turn: Arc<TurnContext>,
+    task_done: Arc<Notify>,
+    pub(crate) current: Arc<ResolvedStepSettings>,
+    pub(crate) subagent_limit: Option<usize>,
+}
+
+impl LiveTurn {
+    fn matches(&self, task: &RunningTask) -> bool {
+        Arc::ptr_eq(&self.task_done, &task.done)
+            && Arc::ptr_eq(&self.turn, &task.turn_context)
+            && !task.cancellation_token.is_cancelled()
+    }
+}
+
 impl Session {
-    /// Publishes settings to the named, originally captured live task, regardless
-    /// of task kind. Publication does not propagate to child sessions or require
-    /// the task to sample; consumers using initial settings remain unchanged.
-    ///
-    /// Callers must serialize updates through completion, including model
-    /// resolution, so each sparse patch sees the preceding publication.
+    pub(crate) async fn live_turn_settings(&self, turn_id: &str) -> Option<LiveTurn> {
+        let active = self.active_turn.lock().await;
+        let task = active.as_ref()?.task.as_ref()?;
+        let turn = &task.turn_context;
+        if turn.sub_id != turn_id || task.cancellation_token.is_cancelled() {
+            return None;
+        }
+        Some(LiveTurn {
+            turn: Arc::clone(turn),
+            task_done: Arc::clone(&task.done),
+            current: turn.next_step_settings.load_full(),
+            subagent_limit: match turn.multi_agent_version {
+                MultiAgentVersion::Disabled => None,
+                version => turn.config.effective_agent_max_threads(version),
+            },
+        })
+    }
+
+    /// Only the captured task receives this update. Later spawns can inherit
+    /// its new settings. Existing children and future root turns are unchanged.
     #[expect(
         clippy::await_holding_invalid_type,
         reason = "the final managed-policy check and active settings publication must remain atomic"
@@ -251,26 +285,11 @@ impl Session {
             };
         }
 
-        // Capture the running task named by this update and its settings, then release the lock.
-        // A task that starts during preparation is never a new target.
-        let target = {
-            let active = self.active_turn.lock().await;
-            active.as_ref().and_then(|active| {
-                active.task.as_ref().and_then(|task| {
-                    (task.turn_context.sub_id == turn_id && !task.cancellation_token.is_cancelled())
-                        .then(|| {
-                            (
-                                Arc::clone(&task.turn_context),
-                                Arc::clone(&task.done),
-                                task.turn_context.next_step_settings.load_full(),
-                            )
-                        })
-                })
-            })
-        };
-        let Some((turn_context, task_done, current)) = target else {
+        let Some(target) = self.live_turn_settings(turn_id).await else {
             return TurnSettingsUpdateOutcome::TargetUnavailable;
         };
+        let turn_context = &target.turn;
+        let current = &target.current;
         if update.service_tier.is_some()
             && let Some(reason) = crate::agent::host::service_tier_override_rejection(self)
         {
@@ -321,7 +340,7 @@ impl Session {
         let prepared = if updates_step_settings {
             let current_environments = self.services.turn_environments.selections();
             let proposed = environments.as_deref().unwrap_or(&current_environments);
-            self.prepare_step_settings_activation(&turn_context, &current, &update, proposed)
+            self.prepare_step_settings_activation(turn_context, current, &update, proposed)
                 .await
                 .map(Some)
         } else {
@@ -338,13 +357,7 @@ impl Session {
         let Some(task) = active.as_ref().and_then(|active| active.task.as_ref()) else {
             return TurnSettingsUpdateOutcome::TargetUnavailable;
         };
-        // A later task may reuse the same context and turn ID. `done` is a completion signal
-        // created for each task, so matching only the ID/context is insufficient. A mismatch
-        // abandons the update without retrying or applying it to the replacement.
-        if !Arc::ptr_eq(&task.done, &task_done)
-            || !Arc::ptr_eq(&task.turn_context, &turn_context)
-            || task.cancellation_token.is_cancelled()
-        {
+        if !target.matches(task) {
             return TurnSettingsUpdateOutcome::TargetUnavailable;
         }
         let updated_settings = match prepared {
@@ -376,7 +389,7 @@ impl Session {
                 configs.map_err(|error| error.to_string())?;
             }
             self.validate_active_step_settings(
-                &turn_context,
+                turn_context,
                 candidate_settings,
                 &state.session_configuration,
                 proposed,
@@ -385,8 +398,8 @@ impl Session {
             // Neither a reviewer nor an environment change changes model-owned authority.
             if requires_model_switching {
                 check_legacy_turn_safety(
-                    &turn_context,
-                    &current,
+                    turn_context,
+                    current,
                     candidate_settings,
                     &state.session_configuration.original_config_do_not_use,
                 )?;

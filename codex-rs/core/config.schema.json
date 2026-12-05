@@ -991,6 +991,9 @@
             "concurrent_reasoning_summaries": {
               "type": "boolean"
             },
+            "config_tools": {
+              "type": "boolean"
+            },
             "connector_tool_result_passthrough": {
               "type": "boolean"
             },
@@ -8526,6 +8529,9 @@
           "type": "boolean"
         },
         "concurrent_reasoning_summaries": {
+          "type": "boolean"
+        },
+        "config_tools": {
           "type": "boolean"
         },
         "connector_tool_result_passthrough": {

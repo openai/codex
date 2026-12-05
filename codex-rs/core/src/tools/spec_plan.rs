@@ -10,6 +10,7 @@ use crate::tools::effective_tool_mode;
 use crate::tools::handlers::ApplyPatchHandler;
 use crate::tools::handlers::CodeModeExecuteHandler;
 use crate::tools::handlers::CodeModeWaitHandler;
+use crate::tools::handlers::ConfigTool;
 use crate::tools::handlers::CurrentTimeHandler;
 use crate::tools::handlers::DynamicToolHandler;
 use crate::tools::handlers::ENVIRONMENT_ID_DESCRIPTION;
@@ -1423,6 +1424,22 @@ fn add_core_utility_tools(context: &CoreToolPlanContext<'_>, registry: &mut Tool
         registry.add(RequestPermissionsHandler {
             per_environment_context: features.enabled(Feature::PerEnvironmentContext),
         });
+    }
+
+    let code_mode = &turn_context.config.code_mode;
+    if features.enabled(Feature::ConfigTools)
+        && !turn_context.root_capabilities_restricted
+        && !code_mode
+            .excluded_tool_namespaces
+            .iter()
+            .chain(&code_mode.direct_only_tool_namespaces)
+            .any(|name| name == ConfigTool::NAMESPACE)
+        && matches!(
+            effective_tool_mode(turn_context, context.model_info),
+            ToolMode::CodeMode | ToolMode::CodeModeOnly
+        )
+    {
+        registry.add_with_exposure(ConfigTool, ToolExposure::Deferred);
     }
 
     if features.enabled(Feature::TokenBudget) {

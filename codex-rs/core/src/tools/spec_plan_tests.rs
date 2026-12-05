@@ -2558,6 +2558,41 @@ async fn request_plugin_install_description_requires_exhausting_tool_search() {
 }
 
 #[tokio::test]
+async fn settings_list_is_deferred_and_only_available_in_root_code_mode() {
+    let list = ToolName::namespaced("codex_settings", "list").to_string();
+    let direct = probe(|turn| set_features(turn, &[Feature::ConfigTools])).await;
+    direct.assert_registered_lacks(&[&list]);
+
+    let features = [Feature::CodeMode, Feature::ConfigTools];
+    let child = probe(|turn| {
+        set_features(turn, &features);
+        turn.root_capabilities_restricted = true;
+    })
+    .await;
+    child.assert_registered_lacks(&[&list]);
+
+    let root = probe(|turn| {
+        set_features(turn, &features);
+        set_feature(turn, Feature::Collab, /*enabled*/ false);
+        update_turn_settings_for_test(turn, |settings| {
+            Arc::make_mut(&mut settings.model_info).supports_search_tool = true;
+        });
+    })
+    .await;
+    assert_eq!(root.exposure(&list), ToolExposure::Deferred);
+    root.assert_visible_lacks(&["tool_search"]);
+
+    let excluded = probe(|turn| {
+        set_features(turn, &features);
+        update_config(turn, |config| {
+            config.code_mode.excluded_tool_namespaces = vec!["codex_settings".into()];
+        });
+    })
+    .await;
+    excluded.assert_registered_lacks(&[&list]);
+}
+
+#[tokio::test]
 async fn code_mode_only_exposes_code_executor_and_hides_nested_tools() {
     let input = ToolPlanInputs {
         dynamic_tools: vec![dynamic_tool(

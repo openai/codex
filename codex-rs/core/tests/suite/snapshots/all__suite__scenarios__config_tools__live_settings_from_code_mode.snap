@@ -1,0 +1,49 @@
+---
+source: core/tests/suite/scenarios_config_tools_tests.rs
+expression: "context_snapshot::format_request_history_snapshot(\"The root can read its effective effort, supported levels, and helper limit from Code Mode.\",\n&mock.requests(),\n&ContextSnapshotOptions::default().rewrite_known_segments(),)"
+---
+Scenario: The root can read its effective effort, supported levels, and helper limit from Code Mode.
+
+## Window 1
+-- request 1 (turn) --
+00:additional_tools/developer (3; hash=a7c46a0959d54866):
+        - namespace/functions; hash=81846de5bc4e7474
+          - custom/exec
+          - function/wait
+          - function/request_user_input
+          - function/request_user_input_async
+        - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
+          - function/sleep
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=a097b9364047b8bb
+          - function/followup_task
+          - function/interrupt_agent
+          - function/list_agents
+          - function/send_message
+          - function/spawn_agent
+          - function/wait_agent
+01:message/developer:
+    <MODEL_INSTRUCTIONS>
+02:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - codex_settings: Inspect your Codex settings.
+        </tools>
+03:message/developer:
+    <MULTI_AGENT_ROLE>
+04:message/developer:
+    <MULTI_AGENT_MODE>
+05:message/user:
+    <ENVIRONMENT_CONTEXT>
+06:message/user:
+    What reasoning levels can you use and how many helpers can you run?
+07:configuration_update:reasoning={"effort":"medium"}
+-- request 2 (turn) --
+08:custom_tool_call/exec:text(ALL_TOOLS.filter(t => t.name.startsWith("codex_settings__")).map(t => t.name));
+    const {supported_reasoning_efforts, ...current} = await tools.codex_settings__list({});
+    text(current);
+    text(supported_reasoning_efforts.map(level => level.effort));
+09:custom_tool_call_output:Script completed
+    Wall time <DURATION> seconds
+    Output:
+     | ["codex_settings__list"] | {"max_concurrent_subagents":3,"reasoning_effort":"medium","updatable":[]} | ["low","medium","high","xhigh","max","ultra"]
