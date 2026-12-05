@@ -10,6 +10,7 @@ use codex_connectors::AppToolPolicyInput;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
 use codex_mcp::McpBinding;
 use codex_mcp::McpServerExposure;
+use codex_mcp::ResolvedMcpCatalog;
 use codex_mcp::ToolInfo as McpToolInfo;
 use codex_mcp::tool_is_model_visible;
 use codex_tools::ToolExposure;
@@ -21,6 +22,8 @@ const MAX_AGENT_PLUGIN_MCP_SPEC_BYTES: usize = 8_000;
 const MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES: usize = 64_000;
 
 use crate::config::Config;
+use crate::search_mcp::check_web_run_policy;
+use crate::search_mcp::is_registered_web_run;
 use crate::tools::handlers::McpHandler;
 use crate::tools::handlers::McpHandlerDefinition;
 use crate::tools::registry::ToolRegistry;
@@ -149,7 +152,7 @@ fn append_mcp_tools(
     // Keep regular MCP tools first; Apps tools also require connector and policy checks.
     let non_app_tools = filter_non_codex_apps_mcp_tools_only(all_mcp_tools);
     let app_tools = apps_enabled
-        .then(|| filter_codex_apps_mcp_tools(all_mcp_tools, config))
+        .then(|| filter_codex_apps_mcp_tools(all_mcp_tools, config, mcp_server_catalog))
         .into_iter()
         .flatten();
     let exposure = if search_tool_enabled {
@@ -248,6 +251,7 @@ fn filter_non_codex_apps_mcp_tools_only(
 fn filter_codex_apps_mcp_tools<'a>(
     mcp_tools: &'a [McpToolInfo],
     config: &'a Config,
+    mcp_server_catalog: &'a ResolvedMcpCatalog,
 ) -> impl Iterator<Item = &'a McpToolInfo> + 'a {
     let app_tool_policy = AppToolPolicyEvaluator::new(&config.config_layer_stack);
 
@@ -261,6 +265,9 @@ fn filter_codex_apps_mcp_tools<'a>(
         let Some(connector_id) = tool.connector_id.as_deref() else {
             return false;
         };
+        if is_search_web_run(tool, mcp_server_catalog) && !should_expose_web_run(config) {
+            return false;
+        }
         let annotations = tool.tool.annotations.as_ref();
         app_tool_policy
             .policy(AppToolPolicyInput {
@@ -273,6 +280,19 @@ fn filter_codex_apps_mcp_tools<'a>(
             })
             .enabled
     })
+}
+
+pub(crate) fn is_search_web_run(tool: &McpToolInfo, catalog: &ResolvedMcpCatalog) -> bool {
+    is_registered_web_run(tool)
+        && catalog.server(tool.server_key()).is_some_and(|server| {
+            server
+                .source()
+                .is_host_owned_apps(server.name(), server.config())
+        })
+}
+
+fn should_expose_web_run(config: &Config) -> bool {
+    check_web_run_policy(config).is_ok()
 }
 
 #[cfg(test)]

@@ -390,6 +390,43 @@ async fn excludes_tools_hidden_from_model_exposure() {
 }
 
 #[tokio::test]
+async fn native_search_choice_only_hides_web_run_from_host_owned_apps() {
+    let mut config = test_config().await;
+    config.use_search_mcp = Some(false);
+    let tool = make_mcp_tool(
+        CODEX_APPS_MCP_SERVER_NAME,
+        "search_service.web_run",
+        "mcp__codex_apps__search",
+        "_service_web_run",
+        Some("connector_openai_search_service"),
+        Some("Search"),
+    );
+    let server_config = codex_mcp::hosted_plugin_runtime_mcp_server_config(
+        "https://chatgpt.com/backend-api",
+        /*apps_mcp_product_sku*/ None,
+        Some("test"),
+    );
+    let mut configured = ResolvedMcpCatalog::builder();
+    configured.register(McpServerRegistration::from_config(
+        CODEX_APPS_MCP_SERVER_NAME.to_string(),
+        server_config.clone(),
+    ));
+    let mut hosted = ResolvedMcpCatalog::builder();
+    hosted.register(McpServerRegistration::from_compatibility(
+        CODEX_APPS_MCP_SERVER_NAME.to_string(),
+        "test",
+        server_config,
+    ));
+
+    assert_eq!(
+        [configured.build(), hosted.build()].map(|catalog| {
+            filter_codex_apps_mcp_tools(std::slice::from_ref(&tool), &config, &catalog).count()
+        }),
+        [1, 0],
+    );
+}
+
+#[tokio::test]
 async fn app_tool_registration_uses_trusted_catalog_metadata_and_preserves_source_order() {
     let config = test_config().await;
     let app_tool = make_mcp_tool(

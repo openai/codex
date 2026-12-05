@@ -11,9 +11,13 @@ use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ItemCompletedNotification;
 use codex_app_server_protocol::ItemStartedNotification;
 use codex_app_server_protocol::ServerRequest;
+use codex_app_server_protocol::ThreadForkParams;
+use codex_app_server_protocol::ThreadForkResponse;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadReadResponse;
+use codex_app_server_protocol::ThreadResumeParams;
+use codex_app_server_protocol::ThreadResumeResponse;
 use codex_app_server_protocol::ThreadSettingsUpdateParams;
 use codex_app_server_protocol::ThreadSettingsUpdateResponse;
 use codex_app_server_protocol::ThreadStartParams;
@@ -51,6 +55,106 @@ mod routing;
 const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(60);
 #[cfg(not(any(target_os = "macos", windows)))]
 const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[tokio::test]
+async fn search_mcp_selection_applies_at_runtime_launch() -> Result<()> {
+    let server = responses::start_mock_server().await;
+    let mock = responses::mount_sse_sequence(
+        &server,
+        (0..5)
+            .map(|index| {
+                let id = format!("search-choice-{index}");
+                responses::sse(vec![
+                    responses::ev_assistant_message(&id, "Done"),
+                    responses::ev_completed(&id),
+                ])
+            })
+            .collect(),
+    )
+    .await;
+    let home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri())
+        .with_root_config(r#"web_search = "live""#)
+        .disable_feature(Feature::StandaloneWebSearch)
+        .write(home.path())?;
+    let build_server = || {
+        TestAppServer::builder()
+            .with_codex_home(home.path())
+            .build_initialized_with_timeout(DEFAULT_READ_TIMEOUT)
+    };
+    let mut app = build_server().await?;
+    let turn = |thread_id| TurnStartParams {
+        thread_id,
+        input: vec![V2UserInput::Text {
+            text: "Can you search?".into(),
+            text_elements: Vec::new(),
+        }],
+        ..Default::default()
+    };
+
+    let native = app
+        .start_thread(ThreadStartParams {
+            use_search_mcp: Some(false),
+            ..Default::default()
+        })
+        .await?;
+    let native_thread_id = native.thread.id;
+    app.start_turn_and_wait_for_completion(turn(native_thread_id.clone()))
+        .await?;
+
+    let mcp = app
+        .start_thread(ThreadStartParams {
+            use_search_mcp: Some(true),
+            ..Default::default()
+        })
+        .await?;
+    let thread_id = mcp.thread.id;
+    app.start_turn_and_wait_for_completion(turn(thread_id.clone()))
+        .await?;
+
+    let warm = app
+        .send_thread_resume_request(ThreadResumeParams {
+            thread_id: thread_id.clone(),
+            use_search_mcp: Some(false),
+            ..Default::default()
+        })
+        .await?;
+    let _: ThreadResumeResponse = app.read_response(warm).await?;
+    app.start_turn_and_wait_for_completion(turn(thread_id.clone()))
+        .await?;
+
+    let fork = app
+        .send_thread_fork_request(ThreadForkParams {
+            thread_id: native_thread_id.clone(),
+            use_search_mcp: Some(true),
+            ..Default::default()
+        })
+        .await?;
+    let fork: ThreadForkResponse = app.read_response(fork).await?;
+    app.start_turn_and_wait_for_completion(turn(fork.thread.id))
+        .await?;
+
+    drop(app);
+    let mut app = build_server().await?;
+    let cold = app
+        .send_thread_resume_request(ThreadResumeParams {
+            thread_id: native_thread_id.clone(),
+            use_search_mcp: Some(true),
+            ..Default::default()
+        })
+        .await?;
+    let _: ThreadResumeResponse = app.read_response(cold).await?;
+    app.start_turn_and_wait_for_completion(turn(native_thread_id))
+        .await?;
+
+    let hosted = mock
+        .requests()
+        .iter()
+        .map(|request| has_hosted_web_search(&request.body_json()))
+        .collect::<Vec<_>>();
+    assert_eq!(hosted, [true, false, false, false, false]);
+    Ok(())
+}
 
 #[tokio::test]
 async fn standalone_web_search_round_trips_output() -> Result<()> {
@@ -651,4 +755,102 @@ async fn search_request(server: &MockServer, search_path: &str) -> Result<wiremo
         .into_iter()
         .find(|request| request.url.path() == search_path)
         .context("expected standalone search request")
+}
+
+#[test_case(Some(true), "", "executing model step"; "managed_mcp")]
+#[test_case(Some(false), "", "selected native"; "native")]
+#[test_case(None, r#"allowed_web_search_modes = ["disabled"]"#, "disabled by admin"; "omitted_managed_off")]
+#[tokio::test]
+async fn search_mcp_direct_calls_obey_ordinary_search_policy(
+    choice: Option<bool>,
+    requirements: &str,
+    expected_error: &str,
+) -> Result<()> {
+    use codex_app_server_protocol::McpServerToolCallParams;
+    use codex_app_server_protocol::McpServerToolCallResponse;
+    use codex_app_server_protocol::RequestId;
+    use core_test_support::apps_test_server::AppsTestServer;
+    use core_test_support::apps_test_server::recorded_apps_tool_calls;
+
+    let server = responses::start_mock_server().await;
+    AppsTestServer::mount(&server).await?;
+    let home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri())
+        .with_root_config(&format!(
+            "chatgpt_base_url = \"{}\"\nweb_search = \"cached\"",
+            server.uri()
+        ))
+        .enable_feature(Feature::Apps)
+        .write(home.path())?;
+    if !requirements.is_empty() {
+        std::fs::write(home.path().join("requirements.toml"), requirements)?;
+    }
+    write_chatgpt_auth(
+        home.path(),
+        ChatGptAuthFixture::new("access-chatgpt"),
+        AuthCredentialsStoreMode::File,
+    )?;
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .build_initialized_with_timeout(DEFAULT_READ_TIMEOUT)
+        .await?;
+    let thread = app
+        .start_thread(ThreadStartParams {
+            use_search_mcp: choice,
+            ..Default::default()
+        })
+        .await?
+        .thread;
+    let connector = "connector_openai_search_service";
+    // Request metadata can route to an action even when the supplied tool name differs.
+    for (name, meta) in [
+        ("search_service__service2.web_run", None),
+        (
+            "search_service.legal_search",
+            Some(json!({
+                "_codex_apps": {"resource_uri": format!("/{connector}/link_search/web_run")},
+            })),
+        ),
+    ] {
+        let id = app
+            .send_mcp_server_tool_call_request(McpServerToolCallParams {
+                thread_id: thread.id.clone(),
+                server: "codex_apps".into(),
+                tool: name.into(),
+                meta,
+                environment_id: None,
+                arguments: Some(json!({})),
+            })
+            .await?;
+        let error = timeout(
+            DEFAULT_READ_TIMEOUT,
+            app.read_stream_until_error_message(RequestId::Integer(id)),
+        )
+        .await??;
+        assert!(error.error.message.contains(expected_error), "{error:?}");
+    }
+    assert!(recorded_apps_tool_calls(&server).await.is_empty());
+
+    let legal = app
+        .send_mcp_server_tool_call_request(McpServerToolCallParams {
+            thread_id: thread.id,
+            server: "codex_apps".into(),
+            tool: "search_service.legal_search".into(),
+            meta: Some(json!({
+                "_codex_apps": {"resource_uri": format!("/{connector}/link_search/legal_search")},
+                "legal_request_marker": "preserved",
+            })),
+            environment_id: None,
+            arguments: Some(json!({})),
+        })
+        .await?;
+    let _: McpServerToolCallResponse =
+        timeout(DEFAULT_READ_TIMEOUT, app.read_response(legal)).await??;
+    let calls = recorded_apps_tool_calls(&server).await;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0]["params"]["_meta"]["legal_request_marker"],
+        "preserved"
+    );
+    Ok(())
 }

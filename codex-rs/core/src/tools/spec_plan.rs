@@ -224,13 +224,15 @@ fn apply_mcp_tool_exposure_policy(
 ) {
     let mut omitted_exposures_by_tool = HashMap::new();
     let apps_config = apps_config_from_layer_stack(&turn_context.config.config_layer_stack);
+    let catalog = &mcp.config().mcp_server_catalog;
+    let strict = code_mode_only_strict_3p_tools(turn_context, model_info);
     for tool in mcp.tools() {
         let tool_name = tool.canonical_tool_name();
         // Disabled, denied, app-only and over-budget MCP tools are absent from this set.
         if !registered_mcp_tools.contains(&tool_name) {
             continue;
         }
-        let Some(server) = mcp.config().mcp_server_catalog.server(tool.server_key()) else {
+        let Some(server) = catalog.server(tool.server_key()) else {
             continue;
         };
         omitted_exposures_by_tool
@@ -242,7 +244,7 @@ fn apply_mcp_tool_exposure_policy(
                     .and_then(|id| apps_config.as_ref()?.apps.get(id))
                     .and_then(|app| app.omit_tools_from.as_deref())
                     .unwrap_or_default();
-                server
+                let mut omitted = server
                     .config()
                     .omit_tools_from
                     .as_deref()
@@ -250,7 +252,16 @@ fn apply_mcp_tool_exposure_policy(
                     .iter()
                     .chain(connector_omissions)
                     .copied()
-                    .collect::<ToolExposures>()
+                    .collect::<ToolExposures>();
+
+                if !strict
+                    && turn_context.config.use_search_mcp == Some(true)
+                    && crate::mcp_tool_exposure::is_search_web_run(tool, catalog)
+                    && !omitted.contains(ToolExposures::DIRECT)
+                {
+                    omitted.insert(ToolExposures::DEFERRED);
+                }
+                omitted
             });
     }
 
@@ -259,7 +270,7 @@ fn apply_mcp_tool_exposure_policy(
         let Some(omitted_exposures) = omitted_exposures_by_tool.get(&tool_name) else {
             continue;
         };
-        if code_mode_only_strict_3p_tools(turn_context, model_info) {
+        if strict {
             // Ignore MCP/app omit_tools_from; eligible tools must stay deferred in exec.
             // Log conflicts without adding a warning to the model's prompt.
             if omitted_exposures.intersects(ToolExposures::DEFERRED | ToolExposures::CODE_MODE) {
@@ -743,7 +754,8 @@ fn hosted_model_tool_specs(
         && registered_extension_tool_names.contains(&ToolName::namespaced("web", "run"));
     // `Some(Cached/Live/Disabled)` are the options for mode when standalone search is unavailable
     // and the provider supports hosted search. `None` prevents emitting a hosted search tool.
-    let web_search_mode = (!standalone_web_search_available
+    let web_search_mode = (turn_context.config.use_search_mcp != Some(true)
+        && !standalone_web_search_available
         && turn_context.provider.capabilities().web_search)
         .then_some(turn_context.config.web_search_mode.value());
     let web_search_config = web_search_mode
@@ -1727,7 +1739,8 @@ fn append_extension_tool_executors(
     executors: impl IntoIterator<Item = Arc<dyn ToolExecutor>>,
     registry: &mut ToolRegistry,
 ) -> Option<ToolName> {
-    let standalone_web_search_enabled = standalone_web_search_enabled(turn_context, model_info);
+    let standalone_web_search_enabled = turn_context.config.use_search_mcp != Some(true)
+        && standalone_web_search_enabled(turn_context, model_info);
     let web_search_mode_on = turn_context.config.web_search_mode.value() != WebSearchMode::Disabled;
     let mut standalone_web_search_tool = None;
 

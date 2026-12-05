@@ -62,6 +62,10 @@ pub enum ThreadStartSource {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadStartParams {
+    /// Select MCP with true or native web search with false. Omit to use existing routing.
+    #[experimental("thread/start.useSearchMcp")]
+    #[ts(optional = nullable)]
+    pub use_search_mcp: Option<bool>,
     #[ts(optional = nullable)]
     pub model: Option<String>,
     #[ts(optional = nullable)]
@@ -377,6 +381,10 @@ pub struct ThreadSettingsUpdatedNotification {
 ///
 /// Prefer using thread_id whenever possible.
 pub struct ThreadResumeParams {
+    /// Select MCP with true or native web search with false. Omit to use existing routing.
+    #[experimental("thread/resume.useSearchMcp")]
+    #[ts(optional = nullable)]
+    pub use_search_mcp: Option<bool>,
     pub thread_id: String,
 
     /// [UNSTABLE] FOR CODEX CLOUD - DO NOT USE.
@@ -573,6 +581,10 @@ impl From<ThreadTurnsListResponse> for TurnsPage {
 ///
 /// Prefer using thread_id whenever possible.
 pub struct ThreadForkParams {
+    /// Select MCP with true or native web search with false. Omit to use existing routing.
+    #[experimental("thread/fork.useSearchMcp")]
+    #[ts(optional = nullable)]
+    pub use_search_mcp: Option<bool>,
     pub thread_id: String,
 
     /// Start from the loaded parent's effective config, tools, environments, and

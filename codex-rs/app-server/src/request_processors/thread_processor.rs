@@ -1323,6 +1323,7 @@ impl ThreadRequestProcessor {
         request_context: RequestContext,
     ) -> Result<(), JSONRPCErrorError> {
         let ThreadStartParams {
+            use_search_mcp,
             model,
             model_provider,
             allow_provider_model_fallback,
@@ -1403,6 +1404,7 @@ impl ThreadRequestProcessor {
             developer_instructions,
             personality,
         );
+        typesafe_overrides.use_search_mcp = use_search_mcp;
         typesafe_overrides.ephemeral = ephemeral;
         let listener_task_context = self.listener_task_context();
         let request_trace = request_context.request_trace();
@@ -4141,6 +4143,7 @@ impl ThreadRequestProcessor {
         };
 
         let ThreadResumeParams {
+            use_search_mcp,
             thread_id,
             history,
             path,
@@ -4396,6 +4399,7 @@ impl ThreadRequestProcessor {
             developer_instructions,
             personality,
         );
+        typesafe_overrides.use_search_mcp = use_search_mcp;
         if typesafe_overrides.approval_policy.is_none()
             && let Some(value) = request_overrides
                 .as_mut()
@@ -5459,7 +5463,8 @@ impl ThreadRequestProcessor {
                 "`experimentalDisablePredictionMcp` requires `experimentalPredictionMode: true`",
             ));
         }
-        let has_config_overrides = params.model.is_some()
+        let has_config_overrides = params.use_search_mcp.is_some()
+            || params.model.is_some()
             || params.model_provider.is_some()
             || params.service_tier.is_some()
             || params.cwd.is_some()
@@ -5485,6 +5490,7 @@ impl ThreadRequestProcessor {
             ));
         }
         let ThreadForkParams {
+            use_search_mcp,
             thread_id,
             experimental_prediction_mode,
             experimental_disable_prediction_mcp,
@@ -5730,6 +5736,7 @@ impl ThreadRequestProcessor {
             developer_instructions,
             /*personality*/ None,
         );
+        typesafe_overrides.use_search_mcp = use_search_mcp;
         typesafe_overrides.ephemeral = ephemeral.then_some(true);
         let restore_approval_policy = typesafe_overrides.approval_policy.is_none();
         let restore_approvals_reviewer = typesafe_overrides.approvals_reviewer.is_none()

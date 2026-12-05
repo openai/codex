@@ -395,6 +395,7 @@ async fn new_config(
         web_search_mode: Constrained::allow_any(WebSearchMode::Disabled),
         web_search_mode_was_explicit: true,
         web_search_config: None,
+        use_search_mcp: None,
         experimental_request_user_input_enabled: true,
         update_plan_enabled: true,
         tool_registry: Default::default(),

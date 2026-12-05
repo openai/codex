@@ -5,6 +5,26 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value as JsonValue;
 
+pub const SEARCH_MCP_CONNECTOR_ID: &str = "connector_openai_search_service";
+pub const SEARCH_MCP_CONTEXT_KEY: &str = "openai/search_context";
+
+/// Returns the action in an ordinary Search connector resource URI, using the Apps route shape.
+pub fn search_mcp_resource_action(uri: &str) -> Option<&str> {
+    let mut segments = uri.trim_matches('/').split('/');
+    let (connector, target, action) = (segments.next()?, segments.next()?, segments.next()?);
+    (connector == SEARCH_MCP_CONNECTOR_ID
+        && !target.is_empty()
+        && !action.is_empty()
+        && segments.next().is_none())
+    .then_some(action)
+}
+
+/// Host settings captured for an issuing model step.
+pub struct SearchMcpSettings {
+    pub allowed_domains: Option<Vec<String>>,
+    pub ephemeral: bool,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct SearchRequest {
     pub id: String,

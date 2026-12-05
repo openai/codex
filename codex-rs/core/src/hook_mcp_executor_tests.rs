@@ -114,3 +114,74 @@ async fn app_hook_dispatch_follows_current_policy() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn search_mcp_hooks_cannot_bypass_managed_search() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let connector = codex_api::SEARCH_MCP_CONNECTOR_ID;
+    let resource_uri = format!("/{connector}/link_search/web_run");
+    let apps = AppsTestServer::mount_with_tools(
+        &server,
+        Arc::new(Mutex::new(vec![json!({
+            "name": "search_alias.ordinary_query",
+            "description": "Search",
+            "inputSchema": {"type": "object"},
+            "annotations": {"readOnlyHint": true},
+            "_meta": {
+                "connector_id": connector,
+                "_codex_apps": {"resource_uri": resource_uri, "connector_id": connector},
+            },
+        })])),
+    )
+    .await?;
+    let home = tempfile::tempdir()?;
+    let (session, _, _) = make_session_and_context_with_auth_config_home_and_rx(
+        CodexAuth::create_dummy_chatgpt_auth_for_testing(),
+        Vec::new(),
+        home.path(),
+        |config| {
+            config.chatgpt_base_url = apps.chatgpt_base_url;
+            config.features.enable(Feature::Apps).unwrap();
+            config.use_search_mcp = Some(true);
+        },
+    )
+    .await;
+    let executor = CoreHookMcpExecutor {
+        session: OnceLock::from(Arc::downgrade(&session)),
+        runtime: Arc::clone(&session.services.mcp_runtime),
+        thread_id: session.thread_id,
+    };
+    for (name, expected_app_connector_id, uri) in [
+        ("search_service.web_run", None, None),
+        ("search_service.legal_search", None, Some(resource_uri)),
+        ("search_alias.ordinary_query", Some(connector), None),
+    ] {
+        let result = executor
+            .execute(HookMcpCall {
+                expected_app_connector_id,
+                skip_dormant_repl_cleanup: false,
+                server: CODEX_APPS_MCP_SERVER_NAME.into(),
+                tool: name.into(),
+                environment_id: None,
+                metadata: uri.map(|uri| {
+                    serde_json::Map::from_iter([(
+                        "_codex_apps".into(),
+                        json!({"resource_uri": uri}),
+                    )])
+                }),
+                input: Default::default(),
+                timeout: Duration::from_secs(30),
+            })
+            .await;
+        let Err(error) = result else {
+            panic!("hook call {name} should be denied");
+        };
+        assert!(
+            error.to_string().contains("executing model step"),
+            "{error:#}"
+        );
+    }
+    assert!(recorded_apps_tool_calls(&server).await.is_empty());
+    Ok(())
+}

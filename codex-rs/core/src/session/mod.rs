@@ -4838,6 +4838,17 @@ impl Session {
             extension_data.insert(Arc::clone(&dynamic_tools));
             // Standalone and hosted search must use the same turn-scoped permission mode.
             extension_data.insert(turn_context.config.web_search_mode.value());
+            if turn_context.config.use_search_mcp == Some(true) {
+                extension_data.insert(codex_api::SearchMcpSettings {
+                    allowed_domains: turn_context
+                        .config
+                        .web_search_config
+                        .as_ref()
+                        .and_then(|search| search.filters.as_ref())
+                        .and_then(|filters| filters.allowed_domains.clone()),
+                    ephemeral: turn_context.config.ephemeral,
+                });
+            }
             extension_data.insert_arc(
                 self.host_skills_for_step(&turn_context, &environments)
                     .await,

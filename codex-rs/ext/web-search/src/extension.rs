@@ -5,19 +5,26 @@ use codex_api::ApproximateLocation;
 use codex_api::ExternalWebAccess;
 use codex_api::ExternalWebAccessMode;
 use codex_api::LocationType;
+use codex_api::SEARCH_MCP_CONNECTOR_ID;
+use codex_api::SEARCH_MCP_CONTEXT_KEY;
 use codex_api::SearchContextSize;
 use codex_api::SearchFilters;
+use codex_api::SearchMcpSettings;
 use codex_api::SearchSettings;
+use codex_api::search_mcp_resource_action;
 use codex_core::config::Config;
 use codex_extension_api::ConfigContributor;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
+use codex_extension_api::McpToolContext;
+use codex_extension_api::McpToolSource;
 use codex_extension_api::ThreadLifecycleContributor;
 use codex_extension_api::ThreadOriginator;
 use codex_extension_api::ThreadStartInput;
 use codex_extension_api::ToolContributor;
 use codex_extension_api::ToolExecutor;
+use codex_extension_api::ToolLifecycleContributor;
 use codex_http_client::HttpClientFactory;
 use codex_login::AuthManager;
 use codex_model_provider::WorkspaceRoutingContext;
@@ -25,6 +32,9 @@ use codex_model_provider_info::ModelProviderInfo;
 use codex_protocol::config_types::WebSearchContextSize;
 use codex_protocol::config_types::WebSearchMode;
 use codex_protocol::openai_models::ModelInfo;
+use serde_json::Map;
+use serde_json::Value;
+use serde_json::json;
 
 use crate::description::web_run_description;
 use crate::schema::LITERATURE_SEARCH_QUERY;
@@ -171,11 +181,110 @@ impl ToolContributor for WebSearchExtension {
     }
 }
 
+impl ToolLifecycleContributor for WebSearchExtension {
+    fn mcp_tool_request_meta_entry(
+        &self,
+        step_store: &ExtensionData,
+        mcp_tool: &McpToolContext,
+        key: &str,
+        incoming: &Map<String, Value>,
+    ) -> Result<Option<Map<String, Value>>, String> {
+        if key != SEARCH_MCP_CONTEXT_KEY {
+            return Ok(None);
+        }
+        let tool = mcp_tool.tool_info();
+        if !matches!(mcp_tool.source(), McpToolSource::Connector)
+            || !matches!(
+                mcp_tool.server_origin(),
+                Some("https://chatgpt.com" | "https://chatgpt-staging.com")
+            )
+            || tool.connector_id.as_deref() != Some(SEARCH_MCP_CONNECTOR_ID)
+            || tool.tool.name.rsplit('.').next() != Some("web_run")
+        {
+            return Err("Search MCP requires a trusted server and Search registration".into());
+        }
+        // Core forwards the registration's Apps resource URI unchanged.
+        if let Some(uri) = tool
+            .tool
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get("_codex_apps"))
+            .and_then(|apps| apps.get("resource_uri"))
+            && uri.as_str().and_then(search_mcp_resource_action) != Some("web_run")
+        {
+            return Err("Search resource URI does not match registered action".into());
+        }
+        let mode = step_store
+            .get::<WebSearchMode>()
+            .ok_or("Missing Search mode")?;
+        let settings = step_store
+            .get::<SearchMcpSettings>()
+            .ok_or("Missing Search settings")?;
+        search_mcp_context(*mode, &settings, incoming).map(Some)
+    }
+}
+
+fn search_mcp_context(
+    mode: WebSearchMode,
+    settings: &SearchMcpSettings,
+    incoming: &Map<String, Value>,
+) -> Result<Map<String, Value>, String> {
+    let persistent = incoming
+        .get("session_persistent")
+        .map(|value| value.as_bool().ok_or("Invalid Search persistence"))
+        .transpose()?
+        .unwrap_or(true);
+
+    // Search flattens this object. Forward only known policy fields to protect issuing identity.
+    let mut policy = Map::from_iter([
+        ("mode".into(), json!(mode)),
+        (
+            "is_web_access_restricted".into(),
+            json!(mode == WebSearchMode::Cached),
+        ),
+        (
+            "session_persistent".into(),
+            json!(!settings.ephemeral && persistent),
+        ),
+        ("require_durable_session".into(), json!(true)),
+    ]);
+    for key in [
+        "session_ttl_seconds",
+        "session_expires_at",
+        "blocked_domains",
+    ] {
+        if let Some(value) = incoming.get(key) {
+            policy.insert(key.into(), value.clone());
+        }
+    }
+
+    // Prefer Core's configured domains. An explicit empty incoming list still denies all.
+    let configured = settings
+        .allowed_domains
+        .as_deref()
+        .filter(|domains| !domains.is_empty());
+    let inherited = incoming
+        .get("allowed_domains")
+        .cloned()
+        .map(serde_json::from_value::<Vec<String>>)
+        .transpose()
+        .map_err(|_| "Invalid Search allowlist")?;
+    let domains = match inherited.as_deref() {
+        Some(domains) if domains.is_empty() => Some(domains),
+        inherited => configured.or(inherited),
+    };
+    if let Some(domains) = domains {
+        policy.insert("allowed_domains".into(), json!(domains));
+    }
+    Ok(policy)
+}
+
 pub fn install(registry: &mut ExtensionRegistryBuilder<Config>, auth_manager: Arc<AuthManager>) {
     let extension = Arc::new(WebSearchExtension { auth_manager });
     registry.thread_lifecycle_contributor(extension.clone());
     registry.config_contributor(extension.clone());
-    registry.tool_contributor(extension);
+    registry.tool_contributor(extension.clone());
+    registry.tool_lifecycle_contributor(extension);
 }
 
 #[cfg(test)]
@@ -193,17 +302,40 @@ mod tests {
     use codex_model_provider::WorkspaceRoutingContext;
     use codex_model_provider_info::ModelProviderInfo;
     use pretty_assertions::assert_eq;
+    use serde_json::json;
 
     use super::AuthManager;
     use super::Config;
     use super::WebSearchExtensionConfig;
     use super::external_web_access_for_mode;
     use super::install;
+    use super::search_mcp_context;
     use crate::tool::RUN_TOOL_NAME;
     use crate::tool::WEB_NAMESPACE;
     use codex_api::ExternalWebAccess;
     use codex_api::ExternalWebAccessMode;
+    use codex_api::SearchMcpSettings;
     use codex_protocol::config_types::WebSearchMode;
+
+    #[test]
+    fn search_mcp_context_preserves_empty_allowlist_behavior() {
+        let saved = json!(["docs.example.org"]);
+        for (configured, incoming, expected) in [
+            (None, saved.clone(), saved.clone()),
+            (Some(Vec::new()), saved.clone(), saved),
+            (Some(vec!["example.org".into()]), json!([]), json!([])),
+        ] {
+            let settings = SearchMcpSettings {
+                allowed_domains: configured,
+                ephemeral: false,
+            };
+            let incoming = serde_json::Map::from_iter([("allowed_domains".into(), incoming)]);
+            let policy = search_mcp_context(WebSearchMode::Cached, &settings, &incoming)
+                .expect("valid Search metadata");
+
+            assert_eq!(policy.get("allowed_domains"), Some(&expected));
+        }
+    }
 
     #[test]
     fn external_web_access_preserves_legacy_values_until_indexed() {

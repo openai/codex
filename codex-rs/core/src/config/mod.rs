@@ -1190,6 +1190,9 @@ pub struct Config {
     /// Additional parameters for the web search tool when it is enabled.
     pub web_search_config: Option<WebSearchConfig>,
 
+    /// Client-selected web search provider for this runtime and its children.
+    pub use_search_mcp: Option<bool>,
+
     /// Whether to register the experimental request_user_input tool.
     pub experimental_request_user_input_enabled: bool,
 
@@ -2864,6 +2867,7 @@ pub struct ConfigOverrides {
     pub show_raw_agent_reasoning: Option<bool>,
     pub tools_web_search_request: Option<bool>,
     pub ephemeral: Option<bool>,
+    pub use_search_mcp: Option<bool>,
     pub bypass_hook_trust: Option<bool>,
     /// Additional directories that should be treated as writable roots for this session.
     pub additional_writable_roots: Vec<PathBuf>,
@@ -3689,6 +3693,7 @@ impl Config {
             show_raw_agent_reasoning,
             tools_web_search_request: override_tools_web_search_request,
             ephemeral,
+            use_search_mcp,
             bypass_hook_trust,
             additional_writable_roots,
             workspace_roots: workspace_roots_override,
@@ -5053,6 +5058,7 @@ impl Config {
             web_search_mode: constrained_web_search_mode.value,
             web_search_mode_was_explicit,
             web_search_config,
+            use_search_mcp,
             experimental_request_user_input_enabled,
             update_plan_enabled,
             tool_registry,

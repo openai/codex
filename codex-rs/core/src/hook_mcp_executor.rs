@@ -18,6 +18,10 @@ use futures::future::BoxFuture;
 use serde_json::Value;
 
 use crate::mcp_tool_call::bundled_app_hook_connector;
+use crate::search_mcp::can_route_to_web_run;
+use crate::search_mcp::check_raw_web_run;
+use crate::search_mcp::registered_route_can_run_web_search;
+use crate::search_mcp::request_resource_uri;
 use crate::session::session::Session;
 
 #[cfg(test)]
@@ -40,6 +44,16 @@ impl HookMcpExecutor for CoreHookMcpExecutor {
                 Value::String(self.thread_id.to_string()),
             );
 
+            if can_route_to_web_run(&call.server, &call.tool, request_resource_uri(&metadata)) {
+                let session = self
+                    .session
+                    .get()
+                    .and_then(Weak::upgrade)
+                    .context("Search MCP session is unavailable")?;
+                check_raw_web_run(&session).await?;
+            }
+
+            let metadata = Value::Object(metadata);
             let call_result = tokio::time::timeout(
                 call.timeout,
                 async {
@@ -70,6 +84,9 @@ impl HookMcpExecutor for CoreHookMcpExecutor {
                                 continue;
                             }
                             let prepared = prepared?;
+                            if registered_route_can_run_web_search(prepared.tool_info()) {
+                                check_raw_web_run(&session).await?;
+                            }
                             let result = prepared.call_with_admission(
                                 Some(call.timeout),
                                 || {
@@ -81,7 +98,7 @@ impl HookMcpExecutor for CoreHookMcpExecutor {
                                     Ok(())
                                 },
                                 || async {
-                                    Ok((Some(Value::Object(call.input)), Some(Value::Object(metadata))))
+                                    Ok((Some(Value::Object(call.input)), Some(metadata)))
                                 },
                             ).await?;
                             // Never retry a dispatched call: it may already have had side effects.
@@ -96,7 +113,7 @@ impl HookMcpExecutor for CoreHookMcpExecutor {
                             &call.tool,
                             call.environment_id.as_deref(),
                             Some(Value::Object(call.input)),
-                            Some(Value::Object(metadata)),
+                            Some(metadata),
                             Some(call.timeout),
                             if call.skip_dormant_repl_cleanup {
                                 McpToolStartup::SkipDormantReplCleanup

@@ -133,6 +133,7 @@ pub use codex_mcp::CodexAppsToolsCache;
 pub use codex_mcp::SandboxState;
 mod mcp_openai_file;
 mod mcp_tool_call;
+mod search_mcp;
 pub use mcp_tool_call::McpToolApprovalKey;
 pub use mcp_tool_call::McpToolApprovalStore;
 pub use mcp_tool_call::mcp_tool_approval_decision_for_accept;

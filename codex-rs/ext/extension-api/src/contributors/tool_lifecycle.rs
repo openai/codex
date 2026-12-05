@@ -78,6 +78,7 @@ pub enum NativeRealtimeOrigin {
 pub struct McpToolContext {
     tool: crate::McpToolInfo,
     source: McpToolSource,
+    server_origin: Option<String>,
     native_realtime_origin: Option<(String, NativeRealtimeOrigin)>,
     /// Package ID of the plugin that registered this call's MCP server.
     pub plugin_id: Option<String>,
@@ -119,6 +120,7 @@ impl McpToolContext {
         Self {
             tool,
             source,
+            server_origin: call.server_origin().map(str::to_owned),
             native_realtime_origin: None,
             plugin_id: call.plugin_id().map(str::to_owned),
         }
@@ -144,6 +146,11 @@ impl McpToolContext {
     /// Returns frozen metadata for the exact model-visible MCP tool being executed.
     pub fn tool_info(&self) -> &crate::McpToolInfo {
         &self.tool
+    }
+
+    /// Returns the origin of the executable call's server connection.
+    pub fn server_origin(&self) -> Option<&str> {
+        self.server_origin.as_deref()
     }
 
     /// Returns the registration source captured with the executable call.

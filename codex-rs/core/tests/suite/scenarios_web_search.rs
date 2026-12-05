@@ -1,7 +1,12 @@
 //! Model-visible context for standalone web search.
 
 use super::*;
+use codex_api::SEARCH_MCP_CONTEXT_KEY;
 use codex_protocol::config_types::WebSearchMode;
+use core_test_support::apps_test_server::AppsTestServer;
+use core_test_support::apps_test_server::recorded_apps_tool_calls;
+use core_test_support::runtime_auth::PROBE_SERVER;
+use core_test_support::runtime_auth::run_harness_through_proxy;
 use pretty_assertions::assert_eq;
 use wiremock::Mock;
 use wiremock::ResponseTemplate;
@@ -96,5 +101,260 @@ async fn literature_search_and_open() -> Result<()> {
             .rewrite_known_segments()
             .include_request_settings(),
     ));
+    Ok(())
+}
+
+const SEARCH_NAMESPACE: &str = "mcp__codex_apps__search";
+const WEB_RUN: &str = "_service_web_run";
+
+fn search_mcp_builder() -> core_test_support::test_codex::TestCodexBuilder {
+    let auth = codex_core::test_support::auth_manager_from_auth(
+        CodexAuth::create_dummy_chatgpt_auth_for_testing(),
+    );
+    let mut extensions = ExtensionRegistryBuilder::new();
+    codex_web_search_extension::install(&mut extensions, Arc::clone(&auth));
+    core_test_support::apps_test_server::search_capable_apps_builder(
+        codex_model_provider::DEFAULT_CHATGPT_BASE_URL,
+    )
+    .with_auth_manager(auth)
+    .with_extensions(Arc::new(extensions.build()))
+    .with_config(|config| {
+        config.model_provider.base_url =
+            Some(codex_model_provider_info::CHATGPT_CODEX_BASE_URL.to_owned());
+        config.use_search_mcp = Some(true);
+        config
+            .web_search_mode
+            .set(WebSearchMode::Cached)
+            .expect("fixture allows Cached search");
+        config.web_search_mode_was_explicit = true;
+        config.web_search_config = Some(
+            serde_json::from_value(json!({"filters":{"allowed_domains":["example.org"]}}))
+                .expect("fixture Search filters"),
+        );
+        config
+            .features
+            .disable(Feature::StandaloneWebSearch)
+            .expect("fixture can disable standalone Search");
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn search_mcp_model_calls_use_issuing_step_policy() -> Result<()> {
+    use codex_protocol::models::PermissionProfile;
+    use codex_protocol::protocol::SessionSource;
+    use codex_protocol::protocol::SubAgentSource;
+
+    skip_if_no_network!(Ok(()));
+    if std::env::var_os(PROBE_SERVER).is_some() {
+        let fixture = start_mock_server().await;
+        let test = search_mcp_builder().build_with_auto_env(&fixture).await?;
+        core_test_support::wait_for_mcp_server(&test.codex, "codex_apps").await?;
+        let incoming = json!({
+            "mode": "live",
+            "is_web_access_restricted": false,
+            "allowed_domains": ["docs.example.org"],
+            "blocked_domains": ["private.example.org"],
+            "session_persistent": false,
+            "session_ttl_seconds": 432000,
+            "session_expires_at": "2027-01-01T00:00:00Z",
+            "thread_id": "forged",
+        });
+        submit_search_turn(&test.codex, incoming).await?;
+        let parent = test.session_configured.thread_id;
+        let mut options = test.start_thread_options().await;
+        options
+            .config
+            .permissions
+            .set_permission_profile(PermissionProfile::Disabled)?;
+        options.config.web_search_config = Some(serde_json::from_value(
+            json!({"filters":{"allowed_domains":["child.example.org"]}}),
+        )?);
+        options.config.ephemeral = true;
+        options.session_source = Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+            parent_thread_id: parent,
+            depth: 1,
+            agent_path: None,
+            agent_nickname: None,
+            agent_role: None,
+        }));
+        let child = test
+            .thread_manager
+            .spawn_legacy_subagent(parent, options)
+            .await?;
+        assert_ne!(child.thread_id, parent);
+        core_test_support::wait_for_mcp_server(&child.thread, "codex_apps").await?;
+        submit_search_turn(
+            &child.thread,
+            json!({"mode": "cached", "is_web_access_restricted": true}),
+        )
+        .await?;
+        child.thread.shutdown_and_wait().await?;
+        test.codex.shutdown_and_wait().await?;
+        return Ok(());
+    }
+
+    let server = start_mock_server().await;
+    AppsTestServer::mount_search_mcp(&server, "web_run").await?;
+    let responses = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_function_call_with_namespace("parent-search", SEARCH_NAMESPACE, WEB_RUN, "{}"),
+                ev_completed("parent-start"),
+            ]),
+            sse(vec![
+                ev_assistant_message("parent", "Ready."),
+                ev_completed("parent-done"),
+            ]),
+            sse(vec![
+                ev_function_call_with_namespace("child-search", SEARCH_NAMESPACE, WEB_RUN, "{}"),
+                ev_completed("child-start"),
+            ]),
+            sse(vec![ev_completed("child-done")]),
+        ],
+    )
+    .await;
+    run_harness_through_proxy(
+        &server,
+        "suite::scenarios::web_search::search_mcp_model_calls_use_issuing_step_policy",
+        /*realtime_target*/ None,
+    )
+    .await?;
+    let calls = recorded_apps_tool_calls(&server).await;
+    assert_eq!(calls.len(), 2, "{:?}", responses.requests());
+    assert_eq!(calls[0]["params"]["_meta"]["callId"], "parent-search");
+    let (request, policy) = search_mcp_wire_policy(&calls[0]["params"]["_meta"])?;
+    assert_eq!(request["unrelated"], "preserved");
+    assert_eq!(
+        policy,
+        json!({
+            "mode": "cached",
+            "is_web_access_restricted": true,
+            "allowed_domains": ["example.org"],
+            "blocked_domains": ["private.example.org"],
+            "session_persistent": false,
+            "require_durable_session": true,
+            "session_ttl_seconds": 432000,
+            "session_expires_at": "2027-01-01T00:00:00Z",
+        })
+    );
+    let meta = &calls[1]["params"]["_meta"];
+    assert_eq!(meta["callId"], "child-search");
+    let (_, policy) = search_mcp_wire_policy(meta)?;
+    assert_eq!(
+        policy,
+        json!({
+            "mode": "live",
+            "is_web_access_restricted": false,
+            "allowed_domains": ["child.example.org"],
+            "session_persistent": false,
+            "require_durable_session": true,
+        })
+    );
+    Ok(())
+}
+
+async fn submit_search_turn(
+    thread: &codex_core::CodexThread,
+    incoming: serde_json::Value,
+) -> Result<()> {
+    let request_meta = json!({
+        (SEARCH_MCP_CONTEXT_KEY): incoming.to_string(),
+        "unrelated": "preserved",
+    });
+    let request = codex_core::TurnInputRequest::user_input(vec![
+        codex_protocol::user_input::UserInput::Text {
+            text: "Find the source.".into(),
+            text_elements: Vec::new(),
+        },
+    ])
+    .with_responses_metadata(Some(
+        [("mcp_request_meta".into(), request_meta.to_string())].into(),
+    ));
+    thread.start_or_steer_turn(request).await?;
+    core_test_support::wait_for_event(thread, |event| {
+        matches!(event, codex_protocol::protocol::EventMsg::TurnComplete(_))
+    })
+    .await;
+    Ok(())
+}
+
+fn search_mcp_wire_policy(
+    meta: &serde_json::Value,
+) -> Result<(serde_json::Value, serde_json::Value)> {
+    let turn = &meta["x-codex-turn-metadata"];
+    let request: serde_json::Value = serde_json::from_str(
+        turn["mcp_request_meta"]
+            .as_str()
+            .expect("encoded MCP request metadata"),
+    )?;
+    let policy = serde_json::from_str(
+        request[SEARCH_MCP_CONTEXT_KEY]
+            .as_str()
+            .expect("encoded Search context"),
+    )?;
+    Ok((request, policy))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn search_mcp_model_rejects_a_mismatched_route_before_sending() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    if std::env::var_os(PROBE_SERVER).is_some() {
+        let metrics = codex_otel::MetricsClient::new(
+            codex_otel::MetricsConfig::in_memory(
+                "test",
+                "codex-core",
+                "test",
+                opentelemetry_sdk::metrics::InMemoryMetricExporter::default(),
+            )
+            .with_runtime_reader(),
+        )?;
+        let test = search_mcp_builder()
+            .with_thread_extension(metrics)
+            .build_with_auto_env(&server)
+            .await?;
+        core_test_support::wait_for_mcp_server(&test.codex, "codex_apps").await?;
+        test.submit_turn("Find the source.").await?;
+        super::super::client_websockets::assert_counter(
+            &test.codex.session_telemetry().snapshot_metrics()?,
+            "codex.search_mcp.execution_denied",
+            [],
+            &[([], 1)],
+        );
+        test.codex.shutdown_and_wait().await?;
+        return Ok(());
+    }
+    AppsTestServer::mount_search_mcp(&server, "legal_search").await?;
+    let responses = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_function_call_with_namespace(
+                    "mismatched-search",
+                    SEARCH_NAMESPACE,
+                    WEB_RUN,
+                    "{}",
+                ),
+                ev_completed("start"),
+            ]),
+            sse(vec![ev_completed("done")]),
+        ],
+    )
+    .await;
+    run_harness_through_proxy(
+        &server,
+        "suite::scenarios::web_search::search_mcp_model_rejects_a_mismatched_route_before_sending",
+        /*realtime_target*/ None,
+    )
+    .await?;
+    assert!(recorded_apps_tool_calls(&server).await.is_empty());
+    let requests = responses.requests();
+    assert!(
+        requests[1]
+            .function_call_output("mismatched-search")
+            .to_string()
+            .contains("Search resource URI does not match registered action")
+    );
     Ok(())
 }
