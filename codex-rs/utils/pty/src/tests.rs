@@ -1281,17 +1281,39 @@ fn pty_terminate_reaps_child_when_waiter_is_queued() -> anyhow::Result<()> {
     })
 }
 
+#[tokio::test]
+async fn pty_rejects_invalid_working_directory() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut env: HashMap<_, _> = std::env::vars().collect();
+    let home_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    env.insert(
+        home_key.to_owned(),
+        home.path().to_string_lossy().into_owned(),
+    );
+    let (program, args) = shell_command("exit 0");
+    for dir in ["missing", ".\0suffix"] {
+        let result = spawn_pty_process(
+            &program,
+            &args,
+            &home.path().join(dir),
+            &env,
+            &None,
+            TerminalSize::default(),
+            crate::ChildFds::Inherited(&[]),
+        )
+        .await;
+        assert!(result.is_err(), "PTY launched with invalid cwd {dir:?}");
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
-async fn pty_with_dispatch_name_uses_child_home_and_path() -> anyhow::Result<()> {
-    let home = tempfile::tempdir()?;
-    std::fs::create_dir_all(home.path().join("bin/tools"))?;
-    std::os::unix::fs::symlink("/bin/sh", home.path().join("bin/tools/sh"))?;
-    let missing_cwd = home.path().join("missing");
-    let env = HashMap::from([(
-        "HOME".to_owned(),
-        home.path().to_str().expect("temp path").to_owned(),
-    )]);
+async fn pty_with_dispatch_name_uses_child_cwd_and_path() -> anyhow::Result<()> {
+    let cwd = tempfile::tempdir()?;
+    std::fs::create_dir_all(cwd.path().join("bin/tools"))?;
+    std::os::unix::fs::symlink("/bin/sh", cwd.path().join("bin/tools/sh"))?;
+    let env = HashMap::new();
     let mut search_env = env.clone();
     search_env.insert("PATH".to_owned(), "bin".to_owned());
     let arg0 = Some("pty-dispatch".to_owned());
@@ -1303,7 +1325,7 @@ async fn pty_with_dispatch_name_uses_child_home_and_path() -> anyhow::Result<()>
         spawn_pty_process(
             program,
             &args,
-            &missing_cwd,
+            cwd.path(),
             env,
             &arg0,
             TerminalSize::default(),
@@ -1325,6 +1347,12 @@ async fn pty_with_dispatch_name_uses_child_home_and_path() -> anyhow::Result<()>
             (0, b"pty-dispatch".to_vec())
         );
     }
+
+    // A script can still find itself via $0 after changing directories.
+    let script = cwd.path().join("script");
+    codex_utils_cargo_bin::write_executable(&script, "#!/bin/sh\ncd / && test -f \"$0\"\n")?;
+    let child = spawn("./script", &env).await?;
+    assert_eq!(child.exit_rx.await?, 0);
     Ok(())
 }
 

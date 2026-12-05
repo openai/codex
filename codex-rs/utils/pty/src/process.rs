@@ -1,6 +1,8 @@
 use core::fmt;
 use std::io;
 #[cfg(unix)]
+use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::fd::RawFd;
 use std::process::ExitStatus;
 use std::sync::Arc;
@@ -8,8 +10,10 @@ use std::sync::Mutex as StdMutex;
 use std::sync::OnceLock;
 
 use anyhow::anyhow;
+#[cfg(not(unix))]
 use portable_pty::MasterPty;
 use portable_pty::PtySize;
+#[cfg(windows)]
 use portable_pty::SlavePty;
 use tokio::sync::broadcast;
 use tokio::sync::mpsc;
@@ -77,24 +81,13 @@ impl From<TerminalSize> for PtySize {
     }
 }
 
-#[cfg(unix)]
-pub(crate) trait PtyHandleKeepAlive: Send {}
-
-#[cfg(unix)]
-impl<T: Send + ?Sized> PtyHandleKeepAlive for T {}
-
-pub(crate) enum PtyMasterHandle {
-    Resizable(Box<dyn MasterPty + Send>),
-    #[cfg(unix)]
-    Opaque {
-        raw_fd: RawFd,
-        _handle: Box<dyn PtyHandleKeepAlive>,
-    },
-}
-
 pub struct PtyHandles {
-    pub _slave: Option<Box<dyn SlavePty + Send>>,
-    pub(crate) _master: PtyMasterHandle,
+    #[cfg(windows)]
+    pub _slave: Box<dyn SlavePty + Send>,
+    #[cfg(not(unix))]
+    pub master: Box<dyn MasterPty + Send>,
+    #[cfg(unix)]
+    pub master: std::fs::File,
 }
 
 impl fmt::Debug for PtyHandles {
@@ -195,11 +188,10 @@ impl ProcessHandle {
                 .lock()
                 .map_err(|_| anyhow!("failed to lock PTY handles"))?;
             if let Some(handles) = handles.as_ref() {
-                return match &handles._master {
-                    PtyMasterHandle::Resizable(master) => master.resize(size.into()),
-                    #[cfg(unix)]
-                    PtyMasterHandle::Opaque { raw_fd, .. } => resize_raw_pty(*raw_fd, size),
-                };
+                #[cfg(unix)]
+                return resize_raw_pty(handles.master.as_raw_fd(), size);
+                #[cfg(not(unix))]
+                return handles.master.resize(size.into());
             }
         }
 

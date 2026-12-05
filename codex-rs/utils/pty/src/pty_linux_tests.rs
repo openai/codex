@@ -1,4 +1,4 @@
-//! Portable PTY fallback must release the unsuccessful native launch's resources.
+//! PTY launches can fall back to direct spawn when helper setup runs out of descriptors.
 
 use std::collections::HashMap;
 use std::io;
@@ -10,12 +10,12 @@ use std::path::Path;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
-async fn portable_fallback_releases_native_pty_descriptors() -> anyhow::Result<()> {
+async fn pty_spawn_survives_helper_descriptor_exhaustion() -> anyhow::Result<()> {
     if std::env::var_os("CODEX_TEST_PTY_FALLBACK_PRESSURE").is_none() {
         let output = std::process::Command::new(std::env::current_exe()?)
             .args([
                 "--exact",
-                "pty::linux_tests::portable_fallback_releases_native_pty_descriptors",
+                "pty::linux_tests::pty_spawn_survives_helper_descriptor_exhaustion",
                 "--nocapture",
             ])
             .env("CODEX_TEST_PTY_FALLBACK_PRESSURE", "1")
@@ -45,8 +45,7 @@ async fn portable_fallback_releases_native_pty_descriptors() -> anyhow::Result<(
         }
         occupied.push(unsafe { OwnedFd::from_raw_fd(fd) });
     }
-    // The initial PTY fits, but helper setup cannot. The portable replacement
-    // fits only after the initial PTY and its stdio copies have been closed.
+    // Leave enough descriptors for a PTY and direct spawn, but too few for the helper.
     anyhow::ensure!(occupied.len() >= 10, "not enough descriptors to reserve");
     occupied.truncate(occupied.len() - 10);
     let mut child = crate::spawn_pty_process(
