@@ -2,8 +2,8 @@
 //!
 //! Local copying uses the native clipboard, or the Windows clipboard directly on WSL.
 //! WSL sessions over SSH with a forwarded X11 display use the native clipboard instead.
-//! In tmux, Herdr, and Rex, also forward to the attached terminal so clients attached after Codex
-//! started receive the copy. Over SSH, wrap OSC 52 for GNU screen when detected.
+//! In tmux, Herdr, hc, and Rex, also forward to the terminal so clients that attach after Codex
+//! starts can receive copies. Over SSH, wrap OSC 52 for GNU screen when detected.
 //!
 //! VS Code dev containers prefer the terminal. Oversized copies can use a shared
 //! Wayland clipboard, but host delivery remains unconfirmed. Other sessions also copy natively
@@ -91,7 +91,8 @@ impl CopyStatus {
 /// Copy text to the system clipboard.
 ///
 /// Outside VS Code dev containers, try native copying, then independently forward in tmux,
-/// Herdr, Rex, or SSH. A terminal send is best effort and does not confirm clipboard delivery.
+/// Herdr, hc, Rex, or SSH. A terminal send is best effort and does not confirm clipboard
+/// delivery.
 /// Terminal forwarding may replace native HTML with plain text.
 ///
 /// Store the outcome to retain native ownership even when host delivery is unconfirmed.

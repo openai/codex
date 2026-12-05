@@ -226,7 +226,11 @@ impl ClipboardCapabilities {
                 }
             } else if tmux {
                 ClipboardCopyMode::ClientBuffer
-            } else if ssh || std::env::var("HERDR_ENV").is_ok_and(|value| value == "1") {
+            } else if ssh
+                || std::env::var("HERDR_ENV").is_ok_and(|value| value == "1")
+                || std::env::var_os("HC_TERMINAL_ID").is_some_and(|value| !value.is_empty())
+            {
+                // An hc viewer can attach after local startup, so forward copies from the start.
                 ClipboardCopyMode::Osc52
             } else {
                 ClipboardCopyMode::for_terminal(terminal.name)
