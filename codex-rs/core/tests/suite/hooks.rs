@@ -39,6 +39,7 @@ use codex_protocol::protocol::AdditionalContextKind;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::HookEventName;
+use codex_protocol::protocol::HookOutputEntryKind;
 use codex_protocol::protocol::HookRunStatus;
 use codex_protocol::protocol::HookTrustStatus;
 use codex_protocol::protocol::InternalSessionSource;
@@ -349,6 +350,16 @@ if payload.get("prompt") == {blocked_prompt_json}:
     print(json.dumps({{
         "decision": "block",
         "reason": "blocked by hook",
+        "hookSpecificOutput": {{
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": {additional_context_json}
+        }}
+    }}))
+elif payload.get("prompt") == "allowed with feedback":
+    print(json.dumps({{
+        "continue": True,
+        "reason": "display-only lighthouse reason",
+        "systemMessage": "lighthouse warning",
         "hookSpecificOutput": {{
             "hookEventName": "UserPromptSubmit",
             "additionalContext": {additional_context_json}
@@ -2815,6 +2826,82 @@ async fn multiple_blocking_stop_hooks_persist_multiple_hook_prompt_fragments() -
     Ok(())
 }
 
+#[tokio::test]
+async fn allowed_user_prompt_submit_feedback_stays_out_of_model_history() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = start_mock_server().await;
+    let responses = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![ev_completed("resp-1")]),
+            sse(vec![ev_completed("resp-2")]),
+        ],
+    )
+    .await;
+    let test = test_codex()
+        .with_pre_build_hook(|home| {
+            write_user_prompt_submit_hook(home, "blocked prompt", "lighthouse context")
+                .expect("write user prompt submit hook");
+        })
+        .with_config(trust_discovered_hooks)
+        .build(&server)
+        .await?;
+
+    test.codex
+        .start_turn_if_idle(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "allowed with feedback".to_string(),
+            text_elements: Vec::new(),
+        }]))
+        .await?;
+    let run = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::HookCompleted(event)
+            if event.run.event_name == HookEventName::UserPromptSubmit =>
+        {
+            Some(event.run.clone())
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(run.status, HookRunStatus::Completed);
+    assert_eq!(
+        run.entries
+            .iter()
+            .map(|entry| (&entry.kind, entry.text.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (&HookOutputEntryKind::Warning, "lighthouse warning"),
+            (&HookOutputEntryKind::Context, "lighthouse context"),
+            (
+                &HookOutputEntryKind::Feedback,
+                "display-only lighthouse reason"
+            ),
+        ]
+    );
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    test.submit_turn("follow-up").await?;
+
+    let requests = responses.requests();
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        assert!(
+            request
+                .message_input_texts("developer")
+                .contains(&"lighthouse context".to_string())
+        );
+        assert!(
+            !request
+                .body_json()
+                .to_string()
+                .contains("display-only lighthouse reason")
+        );
+    }
+    Ok(())
+}
+
 /// A blocked prompt keeps hook context but never reaches prompt telemetry, the rollout, or the model.
 #[tokio::test]
 #[traced_test]
@@ -2873,6 +2960,7 @@ async fn blocked_user_prompt_submit_persists_additional_context_for_next_turn() 
     assert!(rollout.contains("second prompt"));
 
     let request = response.single_request();
+    assert!(!request.body_json().to_string().contains("blocked by hook"));
     assert!(
         request
             .message_input_texts("developer")

@@ -197,16 +197,16 @@ fn parse_completed(
                                 kind: HookOutputEntryKind::Error,
                                 text: invalid_block_reason,
                             });
-                        } else if parsed.should_block {
-                            status = HookRunStatus::Blocked;
-                            should_stop = true;
-                            stop_reason = parsed.reason.clone();
-                            if let Some(reason) = parsed.reason {
-                                entries.push(HookOutputEntry {
-                                    kind: HookOutputEntryKind::Feedback,
-                                    text: reason,
-                                });
+                        } else if let Some(reason) = parsed.reason {
+                            if parsed.should_block {
+                                status = HookRunStatus::Blocked;
+                                should_stop = true;
+                                stop_reason = Some(reason.clone());
                             }
+                            entries.push(HookOutputEntry {
+                                kind: HookOutputEntryKind::Feedback,
+                                text: reason,
+                            });
                         }
                     }
                 } else if output_parser::looks_like_json(&run_result.stdout) {
@@ -308,12 +308,48 @@ mod tests {
     use crate::output_spill::AdditionalContext;
 
     #[test]
+    fn allowed_feedback_requires_explicit_continue_and_nonblank_reason() {
+        for (stdout, feedback) in [
+            (
+                r#"{"continue":true,"reason":"display only"}"#,
+                Some("display only"),
+            ),
+            (r#"{"reason":"ignored"}"#, None),
+            (r#"{"continue":true,"reason":"  "}"#, None),
+            (r#"{"continue":true}"#, None),
+        ] {
+            let parsed = parse_completed(
+                &handler(),
+                run_result(Some(0), stdout, ""),
+                /*turn_id*/ None,
+            );
+            assert_eq!(
+                parsed.data,
+                UserPromptSubmitHandlerData {
+                    should_stop: false,
+                    stop_reason: None,
+                    additional_contexts_for_model: Vec::new(),
+                }
+            );
+            assert_eq!(parsed.completed.run.status, HookRunStatus::Completed);
+            let expected: Vec<_> = feedback
+                .into_iter()
+                .map(|text| HookOutputEntry {
+                    kind: HookOutputEntryKind::Feedback,
+                    text: text.to_string(),
+                })
+                .collect();
+            assert_eq!(parsed.completed.run.entries, expected, "{stdout}");
+        }
+    }
+
+    #[test]
     fn continue_false_preserves_context_for_later_turns() {
         let parsed = parse_completed(
             &handler(),
             run_result(
                 Some(0),
-                r#"{"continue":false,"stopReason":"pause","hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"do not inject"}}"#,
+                r#"{"continue":false,"stopReason":"pause","decision":"block","reason":"ignored","hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"do not inject"}}"#,
                 "",
             ),
             Some("turn-1".to_string()),
@@ -352,7 +388,7 @@ mod tests {
             &handler(),
             run_result(
                 Some(0),
-                r#"{"decision":"block","reason":"slow down","hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"do not inject"}}"#,
+                r#"{"continue":true,"decision":"block","reason":"slow down","hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"do not inject"}}"#,
                 "",
             ),
             Some("turn-1".to_string()),

@@ -264,24 +264,27 @@ pub(crate) fn parse_interrupt(stdout: &str) -> Option<InterruptOutput> {
 }
 
 pub(crate) fn parse_user_prompt_submit(stdout: &str) -> Option<UserPromptSubmitOutput> {
-    let wire: UserPromptSubmitCommandOutputWire = parse_json(stdout)?;
+    // Inspect the flag before the universal wire type defaults an omitted continue to true.
+    let value: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
+    let explicitly_allowed = value
+        .as_object()?
+        .get("continue")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    let wire: UserPromptSubmitCommandOutputWire = serde_json::from_value(value).ok()?;
     let should_block = matches!(wire.decision, Some(BlockDecisionWire::Block));
-    let invalid_block_reason = if should_block
-        && match wire.reason.as_deref() {
-            Some(reason) => reason.trim().is_empty(),
-            None => true,
-        } {
-        Some(invalid_block_message("UserPromptSubmit"))
-    } else {
-        None
-    };
+    let reason = wire
+        .reason
+        .filter(|reason| (should_block || explicitly_allowed) && !reason.trim().is_empty());
+    let invalid_block_reason =
+        (should_block && reason.is_none()).then(|| invalid_block_message("UserPromptSubmit"));
     let additional_context = wire
         .hook_specific_output
         .and_then(|output| output.additional_context);
     Some(UserPromptSubmitOutput {
         universal: UniversalOutput::from(wire.universal),
         should_block: should_block && invalid_block_reason.is_none(),
-        reason: wire.reason,
+        reason,
         invalid_block_reason,
         additional_context,
     })
