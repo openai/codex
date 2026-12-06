@@ -1,5 +1,5 @@
-//! The selected conversation's local presentation. Binding a pending view to a server
-//! thread preserves its draft and history.
+//! The selected conversation's identity and local presentation. The selection identifies
+//! the visible transcript even while its event channel is detached.
 
 use super::App;
 use super::InitialHistoryReplayBuffer;
@@ -114,37 +114,43 @@ impl ThreadView {
 }
 
 #[derive(Clone, Copy)]
-enum Address {
+enum Selection {
     Pending(BackendId),
-    Thread(ThreadKey),
-}
-
-impl Address {
-    fn backend_id(self) -> BackendId {
-        match self {
-            Self::Pending(backend_id) => backend_id,
-            Self::Thread(key) => key.backend_id,
-        }
-    }
+    Attached(ThreadKey),
+    Detached(ThreadKey),
 }
 
 pub(crate) struct ThreadViews {
-    selected: Address,
+    selected: Selection,
     view: Box<ThreadView>,
 }
 
 impl ThreadViews {
     pub(super) fn new(backend_id: BackendId, chat_widget: ChatWidget) -> Self {
         Self {
-            selected: Address::Pending(backend_id),
+            selected: Selection::Pending(backend_id),
             view: Box::new(ThreadView::new(chat_widget)),
         }
     }
 
     pub(super) fn current_key(&self) -> Option<ThreadKey> {
         match self.selected {
-            Address::Pending(_) => None,
-            Address::Thread(key) => Some(key),
+            Selection::Pending(_) => None,
+            Selection::Attached(key) | Selection::Detached(key) => Some(key),
+        }
+    }
+
+    pub(super) fn selected_backend_id(&self) -> BackendId {
+        match self.selected {
+            Selection::Pending(backend_id) => backend_id,
+            Selection::Attached(key) | Selection::Detached(key) => key.backend_id,
+        }
+    }
+
+    /// Stop routing events to the view while continuing to display its transcript.
+    pub(super) fn detach(&mut self) {
+        if let Selection::Attached(key) = self.selected {
+            self.selected = Selection::Detached(key);
         }
     }
 
@@ -159,20 +165,30 @@ impl ThreadViews {
 
 impl App {
     pub(super) fn active_thread_id(&self) -> Option<ThreadId> {
+        match self.thread_views.selected {
+            Selection::Attached(key) => Some(key.thread_id),
+            Selection::Detached(_) | Selection::Pending(_) => None,
+        }
+    }
+
+    pub(super) fn current_displayed_thread_id(&self) -> Option<ThreadId> {
         self.thread_views.current_key().map(|key| key.thread_id)
     }
 
     pub(super) fn thread_view_key(&self, thread_id: ThreadId) -> ThreadKey {
         self.conversation_backend_id(Some(thread_id))
-            .unwrap_or_else(|| self.thread_views.selected.backend_id())
+            .unwrap_or_else(|| self.thread_views.selected_backend_id())
             .thread(thread_id)
     }
 
-    /// Bind the displayed widget to its server thread, or detach it during a transition.
+    /// Attach a thread or install a pending selection on the current backend.
     pub(super) fn bind_thread_view(&mut self, thread_id: Option<ThreadId>) {
         self.thread_views.selected = match thread_id {
-            Some(id) => Address::Thread(self.thread_view_key(id)),
-            None => Address::Pending(self.thread_views.selected.backend_id()),
+            Some(id) => Selection::Attached(self.thread_view_key(id)),
+            None => Selection::Pending(
+                self.app_server_backend_id
+                    .unwrap_or_else(|| self.thread_views.selected_backend_id()),
+            ),
         };
     }
 }

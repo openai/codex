@@ -167,7 +167,7 @@ async fn cloud_ultrafast_toggle_updates_the_conversation_on_admission() -> Resul
         let thread_id = ThreadId::new();
         let mut session = test_thread_session(thread_id, app.config.cwd.to_path_buf());
         session.service_tier = current.map(str::to_owned);
-        app.chat_widget.handle_thread_session(session);
+        app.configure_test_session(session);
         app.bind_thread_view(Some(thread_id));
         app.config.service_tier = Some("flex".into());
         let (client, mut commands, _server_events) =
@@ -305,7 +305,7 @@ async fn cloud_speed_tracks_the_model_staged_for_the_next_turn() -> Result<()> {
         if initial == "fast-model" {
             session.service_tier = Some("fast".into());
         }
-        app.chat_widget.handle_thread_session(session);
+        app.configure_test_session(session);
         app.bind_thread_view(Some(thread_id));
         app.chat_widget
             .set_feature_enabled(Feature::UltrafastMode, /*enabled*/ true);
@@ -652,6 +652,7 @@ async fn cloud_model_selection_is_displayed_before_native_admission() -> Result<
             assert!(app.chat_widget.cloud_picker_selection.is_none());
             assert_eq!(app.chat_widget.status_line_text(), restaged);
         }
+        app.clear_active_thread().await;
         app.configure_test_thread(ThreadId::new());
         assert_eq!(app.chat_widget.status_line_text(), original_status_line);
     }

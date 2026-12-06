@@ -21,7 +21,7 @@ async fn docked_replay_finishes_while_skills_refresh_is_pending() -> Result<()> 
     tui.set_owned_screen(/*owned*/ true)?;
     let mut session = test_thread_session(parent, app.config.cwd.to_path_buf());
     session.cwd = codex_utils_path_uri::PathUri::parse("file:///D:/Workspace")?;
-    app.chat_widget.handle_thread_session(session);
+    app.configure_test_session(session);
     let cwd = codex_utils_path_uri::PathUri::parse("file:///D:/workspace")?;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

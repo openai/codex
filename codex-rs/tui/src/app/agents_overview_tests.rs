@@ -665,6 +665,7 @@ async fn overview_keeps_rows_and_routes_actions_to_the_owner() -> Result<()> {
     let (mut foreground, _foreground_commands, _foreground_events) =
         overview_session_stub(remote_owner, ThreadParamsMode::Embedded);
     app.app_server_backend_id = Some(remote_owner);
+    app.bind_thread_view(Some(remote_id));
     app.repaint_agents_overview();
     let selected = app
         .chat_widget

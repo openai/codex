@@ -325,7 +325,7 @@ async fn kitty_physical_ctrl_c_cannot_approve_guardian_denial_through_list_bindi
 async fn empty_thread_backend_chord_preserves_draft_until_first_submission() -> Result<()> {
     let (mut app, mut events, _operations) = make_test_app_with_channels().await;
     let session = test_thread_session(ThreadId::new(), app.config.cwd.to_path_buf());
-    app.chat_widget.handle_thread_session(session);
+    app.configure_test_session(session);
     let mut tui = crate::tui::test_support::make_test_tui()?;
     app.chat_widget
         .apply_external_edit("first draft".to_string());

@@ -30,7 +30,7 @@ async fn resumed_reasoning_without_start_accepts_deltas_and_completion() {
                     .collect();
                 let turns = vec![test_turn("turn", TurnStatus::InProgress, items)];
                 if initial_replay {
-                    app.chat_widget.handle_thread_session(session);
+                    app.configure_test_session(session);
                     app.chat_widget
                         .replay_thread_turns(turns, ReplayKind::ResumeInitialMessages);
                 } else {

@@ -57,13 +57,30 @@ impl super::thread_views::ThreadView {
 }
 
 impl App {
+    fn set_test_displayed_thread(&mut self, thread_id: ThreadId) {
+        if self.active_thread_id().is_none() {
+            self.bind_thread_view(Some(thread_id));
+            self.thread_views.detach();
+        }
+    }
+
     pub(super) fn configure_test_thread(&mut self, thread_id: ThreadId) {
         let session = super::tests::test_thread_session(thread_id, self.config.cwd.to_path_buf());
+        self.configure_test_session(session);
+    }
+
+    pub(super) fn configure_test_session(&mut self, session: ThreadSessionState) {
+        self.set_test_displayed_thread(session.thread_id);
         self.chat_widget.handle_thread_session(session);
     }
 
     pub(super) fn configure_test_thread_quiet(&mut self, thread_id: ThreadId) {
         let session = super::tests::test_thread_session(thread_id, self.config.cwd.to_path_buf());
+        self.configure_test_session_quiet(session);
+    }
+
+    pub(super) fn configure_test_session_quiet(&mut self, session: ThreadSessionState) {
+        self.set_test_displayed_thread(session.thread_id);
         self.chat_widget.handle_thread_session_quiet(session);
     }
 }

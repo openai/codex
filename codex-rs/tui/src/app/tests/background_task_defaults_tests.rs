@@ -297,11 +297,10 @@ async fn command_center_new_reads_server_defaults_for_actual_destination() -> Re
         if mode == "remote-null-fast" {
             app.config.features.enable(Feature::FastMode)?;
         }
-        app.chat_widget
-            .handle_thread_session_quiet(test_thread_session(
-                ThreadId::new(),
-                launch.path().to_path_buf(),
-            ));
+        app.configure_test_session_quiet(test_thread_session(
+            ThreadId::new(),
+            launch.path().to_path_buf(),
+        ));
         trust_launch_folder(&mut app);
         let mut server_config = app.config.clone();
         server_config.codex_home = server_home.path().to_path_buf().abs();

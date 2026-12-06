@@ -1118,7 +1118,7 @@ impl App {
                     self.primary_session_configured = Some(session.clone());
                 }
                 self.threads.thread_event_channels.remove(&thread_id);
-                self.bind_thread_view(/*thread_id*/ None);
+                self.thread_views.detach();
                 self.recap.reset_for_new_thread(Instant::now());
                 self.recap.seed_from_turns(&retained_turns, Instant::now());
                 self.retain_realtime_replay_state_before_replace();
@@ -1482,22 +1482,13 @@ impl App {
                 }
                 let is_user_turn = matches!(&op, AppCommand::UserTurn { .. });
                 let is_realtime_stop = matches!(&op, AppCommand::RealtimeConversationStop { .. });
-                let realtime_stop_thread_id = match &op {
-                    AppCommand::RealtimeConversationStop { thread_id } => Some(*thread_id),
-                    _ => None,
-                };
+                let voice_thread = op.realtime_thread_id();
                 let realtime_speech_delivery_id = match &op {
                     AppCommand::RealtimeConversationSpeech { delivery_id, .. } => {
                         Some(*delivery_id)
                     }
                     _ => None,
                 };
-                let is_realtime_conversation = matches!(
-                    &op,
-                    AppCommand::RealtimeConversationStart { .. }
-                        | AppCommand::RealtimeConversationStop { .. }
-                        | AppCommand::RealtimeConversationSpeech { .. }
-                );
                 if is_user_turn {
                     let screen_size = tui.prepare_draw_size()?;
                     self.handle_draw_pre_render(tui, screen_size)?;
@@ -1508,54 +1499,22 @@ impl App {
                     self.chat_widget.pre_draw_tick();
                     self.render_chat_widget_frame(tui, screen_size)?;
                 }
-                let parked_voice = match &op {
-                    AppCommand::RealtimeConversationStart { thread_id, .. }
-                    | AppCommand::RealtimeConversationStop { thread_id }
-                    | AppCommand::RealtimeConversationSpeech { thread_id, .. } => self
-                        .background_voice
-                        .as_ref()
-                        .is_some_and(|owner| owner.thread_id() == Some(*thread_id)),
-                    _ => false,
-                };
-                let visible_thread = self.active_thread_id();
-                if parked_voice
-                    && let Some(owner) = self.background_voice.as_mut()
-                {
-                    std::mem::swap(&mut self.thread_views.current_mut().chat_widget, owner);
-                    self.bind_thread_view(self.chat_widget.thread_id());
-                }
-                self.chat_widget.prepare_local_op_submission(&op);
+                self.submission_widget(voice_thread).prepare_local_op_submission(&op);
                 let result = self.submit_active_thread_op(app_server, op).await;
-                if result.is_err()
-                    && let Some(delivery_id) = realtime_speech_delivery_id
-                {
-                    self.chat_widget.restore_undelivered_realtime_speech(delivery_id);
-                }
-                if parked_voice
-                    && let Some(owner) = self.background_voice.as_mut()
-                {
-                    std::mem::swap(&mut self.thread_views.current_mut().chat_widget, owner);
-                    self.bind_thread_view(visible_thread);
-                }
                 if let Err(err) = result {
-                    if is_realtime_stop {
-                        let chat_widget = match self.background_voice.as_deref_mut() {
-                            Some(owner) if parked_voice => owner,
-                            _ => &mut self.chat_widget,
-                        };
-                        if chat_widget.thread_id() == realtime_stop_thread_id {
-                            chat_widget.record_realtime_failure(
-                                crate::chatwidget::RealtimeFailureCause::AppServerRequest,
-                            );
-                        }
+                    let chat_widget = self.submission_widget(voice_thread);
+                    if let Some(delivery_id) = realtime_speech_delivery_id {
+                        chat_widget.restore_undelivered_realtime_speech(delivery_id);
+                    }
+                    if is_realtime_stop && chat_widget.thread_id() == voice_thread {
+                        chat_widget.record_realtime_failure(
+                            crate::chatwidget::RealtimeFailureCause::AppServerRequest,
+                        );
                     }
                     if self.recover_transport_error(&err) {
                         return Ok(AppRunControl::Continue);
                     }
-                    let chat_widget = match self.background_voice.as_deref_mut() {
-                        Some(owner) if parked_voice => owner,
-                        _ => &mut self.chat_widget,
-                    };
+                    let chat_widget = self.submission_widget(voice_thread);
                     let unsupported_permissions = err
                         .downcast_ref::<UnsupportedLegacyPermissionProfile>()
                         .is_some();
@@ -1571,10 +1530,10 @@ impl App {
                         ) || unsupported_permissions)
                         && chat_widget
                             .handle_turn_start_rejection(format!("Failed to start turn: {err:#}"));
-                    if is_realtime_conversation {
+                    if voice_thread.is_some() {
                         let message = format!("Voice conversation failed: {err:#}");
                         if is_realtime_stop {
-                            if chat_widget.thread_id() == realtime_stop_thread_id {
+                            if chat_widget.thread_id() == voice_thread {
                                 chat_widget.reset_realtime_conversation();
                                 chat_widget.add_realtime_error(message);
                             }
@@ -4626,8 +4585,7 @@ impl App {
             ExitMode::ShutdownFirst | ExitMode::ShutdownAfterInterrupt => {
                 // Mark the thread we are explicitly shutting down for exit so
                 // its shutdown completion does not trigger agent failover.
-                self.pending_shutdown_exit_thread_id =
-                    self.active_thread_id().or(self.chat_widget.thread_id());
+                self.pending_shutdown_exit_thread_id = self.current_displayed_thread_id();
                 if !self.threads.side_threads.is_empty()
                     && tokio::time::timeout(
                         SHUTDOWN_FIRST_EXIT_TIMEOUT,
@@ -4689,7 +4647,7 @@ impl App {
         tui: &mut tui::Tui,
         app_server: &mut AppServerSession,
     ) -> Result<AppRunControl> {
-        let Some(thread_id) = self.active_thread_id().or(self.chat_widget.thread_id()) else {
+        let Some(thread_id) = self.current_displayed_thread_id() else {
             self.chat_widget
                 .add_error_message("A thread must start before it can be archived.".to_string());
             return Ok(AppRunControl::Continue);
@@ -4778,7 +4736,7 @@ impl App {
         tui: &mut tui::Tui,
         app_server: &mut AppServerSession,
     ) -> Result<AppRunControl> {
-        let Some(thread_id) = self.active_thread_id().or(self.chat_widget.thread_id()) else {
+        let Some(thread_id) = self.current_displayed_thread_id() else {
             self.chat_widget
                 .add_error_message("A thread must start before it can be deleted.".to_string());
             return Ok(AppRunControl::Continue);

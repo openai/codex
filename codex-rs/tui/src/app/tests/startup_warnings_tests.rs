@@ -274,7 +274,7 @@ async fn startup_skill_load_order_preserves_runtime_error_recurrence() -> Result
         let mut session = test_thread_session(ThreadId::new(), app.config.cwd.to_path_buf());
         session.cwd = cwd.clone();
         app.chat_widget.app_server_path_convention = Some(PathConvention::Posix);
-        app.chat_widget.handle_thread_session_quiet(session);
+        app.configure_test_session_quiet(session);
         let response = SkillsListResponse {
             data: vec![codex_app_server_protocol::SkillsListEntry {
                 cwd: PathBuf::from(server_cwd),

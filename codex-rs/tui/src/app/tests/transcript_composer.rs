@@ -303,7 +303,7 @@ async fn transcript_flag_off_preserves_viewer_and_backtracking() -> Result<()> {
     let mut app_server = start_config_write_test_app_server(&app).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let session = test_thread_session(ThreadId::new(), app.config.cwd.to_path_buf());
-    app.chat_widget.handle_thread_session(session);
+    app.configure_test_session(session);
     app.transcript_cells = ["first", "second"]
         .map(|message| {
             Arc::new(UserHistoryCell {

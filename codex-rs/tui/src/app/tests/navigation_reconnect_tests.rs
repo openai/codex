@@ -162,7 +162,7 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
                 .to_string()
         };
         let stale_request = Uuid::new_v4();
-        let refresh_owner = crate::backend_id::BackendId::new();
+        let refresh_owner = app.thread_views.selected_backend_id();
         app.agents_overview.active_refresh = Some((stale_request, refresh_owner));
         let (refresh_guard, refresh_dropped) = tokio::sync::oneshot::channel::<()>();
         app.agents_overview.refresh_task = Some(tokio::spawn(async move {

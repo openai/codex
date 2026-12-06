@@ -1131,7 +1131,7 @@ impl App {
                     // Selection normally skips the live thread. Replay the initialized snapshot
                     // even if the picker exposed this child before the boundary RPC completed.
                     self.save_active_thread_state().await;
-                    self.bind_thread_view(/*thread_id*/ None);
+                    self.thread_views.detach();
                 }
                 if let Err(err) = self
                     .select_agent_thread(tui, app_server, child_thread_id)

@@ -510,6 +510,7 @@ async fn live_center_columns() {
         "Child",
         ThreadStatus::Idle,
     ));
+    app.bind_thread_view(Some(child));
     crate::chatwidget::activate_voice_for_thread(&mut app.chat_widget, child);
     app.agents_overview.pins_by_backend = [(
         crate::backend_id::BackendId::new(),

@@ -69,7 +69,7 @@ async fn windows_sandbox_setup_uses_observed_thread_host() {
         let mut session = test_thread_session(ThreadId::new(), app.config.cwd.to_path_buf());
         session.windows_sandbox_host =
             crate::windows_sandbox::host_from_environments(environments.as_deref());
-        app.chat_widget.handle_thread_session(session);
+        app.configure_test_session(session);
         assert!(app.chat_widget.windows_sandbox_elevated_setup_complete);
         assert_eq!(app.windows_sandbox_host(), expected);
         assert_eq!(
@@ -1934,7 +1934,7 @@ async fn ignore_same_thread_resume_reports_noop_for_current_thread() {
     let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
     let thread_id = ThreadId::new();
     let session = test_thread_session(thread_id, test_path_buf("/tmp/project"));
-    app.chat_widget.handle_thread_session(session.clone());
+    app.configure_test_session(session.clone());
     app.threads.thread_event_channels.insert(
         thread_id,
         ThreadEventChannel::new_with_session(THREAD_EVENT_CHANNEL_CAPACITY, session, Vec::new()),
@@ -1967,7 +1967,7 @@ async fn ignore_same_thread_resume_allows_reattaching_displayed_inactive_thread(
     let mut app = make_test_app().await;
     let thread_id = ThreadId::new();
     let session = test_thread_session(thread_id, test_path_buf("/tmp/project"));
-    app.chat_widget.handle_thread_session(session);
+    app.configure_test_session(session);
 
     let ignored = app.ignore_same_thread_resume(&crate::resume_picker::SessionTarget {
         backend_id: crate::backend_id::BackendId::new(),
@@ -1986,7 +1986,7 @@ async fn ignore_same_thread_resume_allows_retrying_read_only_view() -> Result<()
     let mut app = make_test_app().await;
     let thread_id = ThreadId::new();
     let session = test_thread_session(thread_id, test_path_buf("/tmp/project"));
-    app.chat_widget.handle_thread_session(session.clone());
+    app.configure_test_session(session.clone());
     let mut channel = ThreadEventChannel::new_with_session(
         THREAD_EVENT_CHANNEL_CAPACITY,
         session.clone(),

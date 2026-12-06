@@ -6,7 +6,8 @@ async fn clearing_focus_keeps_unread_events_on_the_original_thread() -> Result<(
     let mut app = make_test_app().await;
     let first = ThreadId::new();
     let second = ThreadId::new();
-    app.ensure_thread_channel(first);
+    let owner = crate::backend_id::BackendId::new();
+    app.ensure_thread_channel(first).backend_id = Some(owner);
     app.ensure_thread_channel(second);
     app.activate_thread_channel(first).await;
     app.enqueue_thread_notification(first, thread_closed_notification(first))
@@ -14,8 +15,11 @@ async fn clearing_focus_keeps_unread_events_on_the_original_thread() -> Result<(
 
     app.clear_active_thread().await;
     assert!(app.active_thread_rx().is_none());
+    assert_eq!(app.current_displayed_thread_id(), Some(first));
+    assert_eq!(app.thread_views.current_key(), Some(owner.thread(first)));
     app.activate_thread_channel(second).await;
     assert!(app.active_thread_rx().unwrap().is_empty());
+    assert_eq!(app.current_displayed_thread_id(), Some(second));
 
     app.clear_active_thread().await;
     app.activate_thread_channel(first).await;

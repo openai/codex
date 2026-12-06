@@ -52,10 +52,7 @@ pub(super) fn configure_reserve_catalog(app: &mut App) {
     init.has_chatgpt_account = true;
     init.has_codex_backend_auth = true;
     app.replace_chat_widget(ChatWidget::new_with_app_event(init));
-    app.thread_views
-        .current_mut()
-        .chat_widget
-        .handle_thread_session(app.primary_session_configured.clone().unwrap());
+    app.configure_test_session(app.primary_session_configured.clone().unwrap());
     app.chat_widget.set_model("gpt-5.5");
 }
 
@@ -82,7 +79,7 @@ async fn luna_reserve_recovery_survives_task_reconstruction() -> Result<()> {
     init.has_codex_backend_auth = true;
     // No in-memory transition state is inherited: resume must recover the persisted target.
     app.replace_chat_widget(ChatWidget::new_with_app_event(init));
-    app.chat_widget.handle_thread_session(resumed);
+    app.configure_test_session(resumed);
     assert_eq!(app.chat_widget.current_model(), "gpt-reserve");
     let mut recovered = reserve_response();
     recovered.ordinary_usage_allowed = Some(true);

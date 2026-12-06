@@ -87,8 +87,7 @@ async fn permission_shortcut_confirms_without_persisting() -> Result<()> {
     let mut app_server = start_config_write_test_app_server(&app).await?;
     let started = app_server.start_thread(&app.config).await?;
     let thread_id = started.session.thread_id;
-    app.chat_widget
-        .handle_thread_session_quiet(started.session.clone());
+    app.configure_test_session_quiet(started.session.clone());
     app.enqueue_primary_thread_session(started.session, started.turns)
         .await?;
     let contents = std::fs::read_to_string(&config_path)?;

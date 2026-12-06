@@ -52,7 +52,7 @@ async fn loading_survives_initial_attachment_and_refreshes_under_an_overlay() ->
     );
     let loaded = next_provider_event(&mut events).await;
     let session = test_thread_session(ThreadId::new(), app.config.cwd.to_path_buf());
-    app.chat_widget.handle_thread_session_quiet(session);
+    app.configure_test_session_quiet(session);
     app.chat_widget.show_selection_view(SelectionViewParams {
         view_id: Some("test_overlay"),
         items: vec![back()],
@@ -166,7 +166,7 @@ async fn space_saves_once_retries_and_preserves_the_current_chat() -> Result<()>
     let mut session = test_thread_session(ThreadId::new(), app.config.cwd.to_path_buf());
     session.model_provider_id = "test-provider".into();
     let original = session.model_provider_id.clone();
-    app.chat_widget.handle_thread_session_quiet(session);
+    app.configure_test_session_quiet(session);
     let (view, load) = loading();
     app.chat_widget.show_selection_view(view);
     handle(&mut app, &mut tui, &server, load);
@@ -407,7 +407,7 @@ async fn list_opened_before_first_attachment_shows_the_attached_provider() -> Re
 
     let mut session = test_thread_session(ThreadId::new(), app.config.cwd.to_path_buf());
     session.model_provider_id = "ollama".into();
-    app.chat_widget.handle_thread_session_quiet(session);
+    app.configure_test_session_quiet(session);
     assert!(app.chat_widget.active_view_is(LOADING_VIEW));
     handle(
         &mut app,

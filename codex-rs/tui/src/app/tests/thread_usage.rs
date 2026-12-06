@@ -12,7 +12,7 @@ async fn app_with_pending_thread_usage()
 -> Result<(Box<App>, AppServerSession, tui::Tui, ThreadId, Uuid)> {
     let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
     let thread_id = ThreadId::new();
-    app.chat_widget.handle_thread_session(test_thread_session(
+    app.configure_test_session(test_thread_session(
         thread_id,
         test_path_buf("/tmp/project"),
     ));
@@ -59,7 +59,7 @@ fn successful_thread_usage(thread_id: ThreadId, request_id: Uuid) -> AppEvent {
 async fn account_updated_with_backend_only_auth_enables_thread_usage() -> Result<()> {
     let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
     let thread_id = ThreadId::new();
-    app.chat_widget.handle_thread_session(test_thread_session(
+    app.configure_test_session(test_thread_session(
         thread_id,
         test_path_buf("/tmp/project"),
     ));

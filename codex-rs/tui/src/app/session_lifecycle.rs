@@ -641,13 +641,18 @@ impl App {
     /// This helper copies every known nickname/role from `AgentNavigationState` into the
     /// replacement widget so that replayed collab items render agent names immediately.
     pub(super) fn replace_chat_widget(&mut self, chat_widget: ChatWidget) {
-        self.replace_chat_widget_for_provider(chat_widget, /*thread_provider*/ None);
+        self.replace_chat_widget_for_provider(
+            chat_widget,
+            /*thread_provider*/ None,
+            self.active_thread_id(),
+        );
     }
 
     fn replace_chat_widget_for_provider(
         &mut self,
         mut chat_widget: ChatWidget,
         thread_provider: Option<&str>,
+        thread_id: Option<ThreadId>,
     ) {
         self.conversation_frame = Default::default();
         self.statusline_picker = None;
@@ -722,6 +727,7 @@ impl App {
         chat_widget.restore_kill_buffer_snapshot(self.chat_widget.take_kill_buffer_snapshot());
         crate::markdown_render::preferences::init(chat_widget.local_settings.tui.rendering);
         let mut previous = std::mem::replace(&mut self.chat_widget, chat_widget);
+        self.bind_thread_view(thread_id);
         if previous.realtime_conversation_is_running() {
             previous.park_voice();
             self.background_voice = Some(Box::new(previous));
@@ -884,7 +890,7 @@ impl App {
             self.drain_outgoing_thread_events(/*reattached*/ None).await;
         }
         self.save_active_thread_state().await;
-        self.bind_thread_view(/*thread_id*/ None);
+        self.thread_views.detach();
         let Some(mut snapshot) = self.activate_thread_for_replay(thread_id).await else {
             self.add_agents_overview_error(format!(
                 "Agent thread {thread_id} is no longer available."
@@ -945,8 +951,6 @@ impl App {
         snapshot.input_state = snapshot
             .input_state
             .or(self.agents_overview.input_states.remove(&thread_id));
-
-        self.bind_thread_view(Some(thread_id));
 
         self.recap.note_focus_gained();
         self.recap = recap::RecapState::default();
@@ -1068,11 +1072,14 @@ impl App {
         let preserve_screen = retain_side_view
             && (docked_resume
                 || side_parent(thread_id).is_some_and(|parent| {
-                    self.chat_widget.thread_id().and_then(side_parent) == Some(parent)
+                    self.current_displayed_thread_id().and_then(side_parent) == Some(parent)
                 }));
         let scrollback_side_switch = self.scrollback_side_chats_enabled()
             && (side_parent(thread_id).is_some()
-                || self.chat_widget.thread_id().and_then(side_parent).is_some());
+                || self
+                    .current_displayed_thread_id()
+                    .and_then(side_parent)
+                    .is_some());
         self.startup_protected_input_boundary |= docked_resume;
         let mut init = self.chatwidget_init_for_forked_or_resumed_thread(
             tui,
@@ -1095,6 +1102,7 @@ impl App {
                 .session
                 .as_ref()
                 .map(|session| session.model_provider_id.as_str()),
+            Some(thread_id),
         );
         if let Some(frame) = presented {
             self.conversation_frame = frame;
@@ -1268,7 +1276,7 @@ impl App {
         self.threads.pending_server_profiles.clear();
         self.threads.overview.activity.clear();
         self.threads.agent_navigation.clear();
-        self.bind_thread_view(/*thread_id*/ None);
+        self.thread_views.detach();
         self.primary_thread_id = None;
         self.last_subagent_backfill_attempt = None;
         self.primary_session_configured = None;
@@ -1944,6 +1952,7 @@ impl App {
         self.replace_chat_widget_for_provider(
             ChatWidget::new_with_app_event(init),
             Some(&started.session.model_provider_id),
+            /*thread_id*/ None,
         );
         if matches!(
             presentation,

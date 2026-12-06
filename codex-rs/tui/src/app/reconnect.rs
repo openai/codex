@@ -325,44 +325,29 @@ impl App {
             self.overlay = None;
             self.commit_animation = None;
             self.clear_recap_request(crate::app_event::RecapTrigger::Manual);
-            let displayed_backend = self.displayed_conversation_backend_id();
-            if let Some(backend_id) = displayed_backend {
-                self.backend_registry.disconnect(backend_id);
-                self.cancel_agents_overview_refresh(backend_id);
-                self.reset_agents_overview_discovery(backend_id);
-                let registry = &self.backend_registry;
-                let other_backend =
-                    |id: &ThreadId| registry.owner(*id).is_some_and(|owner| owner != backend_id);
-                self.threads
-                    .overview
-                    .refresh_notifications
-                    .retain(|id, _| other_backend(id));
-                self.threads
-                    .overview
-                    .usage
-                    .retain(|id, _| other_backend(id));
-                self.threads
-                    .overview
-                    .activity
-                    .retain(|id, _| other_backend(id));
-                self.threads
-                    .overview
-                    .last_messages
-                    .retain(|id, _| other_backend(id));
-            } else {
-                if let Some(task) = self.agents_overview.refresh_task.take() {
-                    task.abort();
-                }
-                self.agents_overview.active_refresh = None;
-                self.agents_overview.refresh_show_more = false;
-                self.agents_overview.active_refresh_recent = false;
-                self.agents_overview.active_refresh_thread_ids.clear();
-                self.agents_overview.pending_refresh_backends.clear();
-                self.threads.overview.refresh_notifications.clear();
-                self.threads.overview.usage.clear();
-                self.threads.overview.activity.clear();
-                self.threads.overview.last_messages.clear();
-            }
+            let backend_id = self.thread_views.selected_backend_id();
+            self.backend_registry.disconnect(backend_id);
+            self.cancel_agents_overview_refresh(backend_id);
+            self.reset_agents_overview_discovery(backend_id);
+            let registry = &self.backend_registry;
+            let other_backend =
+                |id: &ThreadId| registry.owner(*id).is_some_and(|owner| owner != backend_id);
+            self.threads
+                .overview
+                .refresh_notifications
+                .retain(|id, _| other_backend(id));
+            self.threads
+                .overview
+                .usage
+                .retain(|id, _| other_backend(id));
+            self.threads
+                .overview
+                .activity
+                .retain(|id, _| other_backend(id));
+            self.threads
+                .overview
+                .last_messages
+                .retain(|id, _| other_backend(id));
             self.agents_overview.pending_pin_change = None;
             self.agents_overview.pending_usage = None;
             self.agents_overview.usage_disabled = false;
@@ -707,7 +692,6 @@ impl App {
         if let Some(id) = displayed
             && let Some(snapshot) = self.activate_thread_for_replay(id).await
         {
-            self.bind_thread_view(Some(id));
             self.recap.seed_from_turns(&snapshot.turns, Instant::now());
             if let Err(err) = self
                 .render_thread_snapshot(
@@ -731,7 +715,7 @@ impl App {
                 self.schedule_recap_check(id, Instant::now());
             }
         } else {
-            self.bind_thread_view(/*thread_id*/ None);
+            self.thread_views.detach();
             self.primary_thread_id = None;
             self.primary_session_configured = None;
             let init = self.chatwidget_init_for_forked_or_resumed_thread(

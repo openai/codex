@@ -11,8 +11,7 @@ async fn installed_connector_mentions_ignore_stale_thread_workspace_and_account(
         .set_feature_enabled(Feature::Apps, /*enabled*/ true);
     let thread_id = ThreadId::new();
     let cwd = app.chat_widget.config_ref().cwd.to_path_buf();
-    app.chat_widget
-        .handle_thread_session(test_thread_session(thread_id, cwd.clone()));
+    app.configure_test_session(test_thread_session(thread_id, cwd.clone()));
     let previous_generation = app.chat_widget.connector_scope_generation();
     app.chat_widget.update_account_state(
         /*status_account_display*/ None, /*plan_type*/ None,
@@ -66,8 +65,7 @@ async fn installed_connector_mentions_ignore_stale_thread_workspace_and_account(
 async fn queued_connector_fetches_are_bound_to_their_original_account() -> Result<()> {
     let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
     let cwd = app.chat_widget.config_ref().cwd.to_path_buf();
-    app.chat_widget
-        .handle_thread_session(test_thread_session(ThreadId::new(), cwd));
+    app.configure_test_session(test_thread_session(ThreadId::new(), cwd));
     while app_event_rx.try_recv().is_ok() {}
 
     app.chat_widget.update_account_state(
@@ -104,8 +102,7 @@ async fn app_list_notifications_revalidate_installed_mentions_and_the_current_di
     let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
     let thread_id = ThreadId::new();
     let cwd = app.chat_widget.config_ref().cwd.to_path_buf();
-    app.chat_widget
-        .handle_thread_session(test_thread_session(thread_id, cwd.clone()));
+    app.configure_test_session(test_thread_session(thread_id, cwd.clone()));
     app.chat_widget.update_account_state(
         /*status_account_display*/ None, /*plan_type*/ None,
         /*has_chatgpt_account*/ true, /*has_codex_backend_auth*/ true,

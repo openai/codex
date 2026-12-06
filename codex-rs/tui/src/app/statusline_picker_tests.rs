@@ -225,8 +225,7 @@ async fn discovery_only_starts_a_reader_on_explicit_selection() -> anyhow::Resul
     app.statusline_metrics = collector.metrics(&mut app.config);
     let thread = ThreadId::new();
     let cwd = app.config.cwd.to_path_buf();
-    app.chat_widget
-        .handle_thread_session(test_thread_session(thread, cwd));
+    app.configure_test_session(test_thread_session(thread, cwd));
     app.chat_widget.statusline_feature_enabled = true;
     let provider = advertised("work", "calendar", "ui://work/day");
 

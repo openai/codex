@@ -2207,11 +2207,10 @@ async fn microphone_channel_is_machine_local_across_project_and_remote_transitio
     app.app_server_target = AppServerTarget::Remote {
         endpoint: crate::resolve_remote_addr("ws://127.0.0.1:9")?,
     };
-    app.chat_widget
-        .handle_thread_session_quiet(test_thread_session(
-            ThreadId::new(),
-            remote.path().to_path_buf(),
-        ));
+    app.configure_test_session_quiet(test_thread_session(
+        ThreadId::new(),
+        remote.path().to_path_buf(),
+    ));
     app.persist_realtime_input_channel(
         std::num::NonZeroU16::new(/*n*/ 1)
             .map(codex_config::config_toml::MicrophoneChannels::Single),
