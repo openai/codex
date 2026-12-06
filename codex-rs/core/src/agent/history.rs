@@ -23,6 +23,7 @@ use crate::tasks::InterruptedTurnHistoryMarker;
 use crate::thread_manager::ThreadManagerState;
 use codex_context_fragments::set_annotated_content;
 use codex_context_fragments::to_annotated_content;
+use codex_features::Feature;
 use codex_history::CodexHarnessMetadata;
 use codex_history::InitialHistory;
 use codex_history::ResponseItemEnvelope;
@@ -430,6 +431,7 @@ pub(super) async fn prepare_forked_history(
                 ResolvedMultiAgentMessages::for_roles(multi_agent_version, /*model*/ None),
                 !parent_config.update_plan_enabled,
                 /*subagent_limit*/ None,
+                parent_config.features.enabled(Feature::ConfigTools),
             );
             [parent_usage_hints.root, parent_usage_hints.subagent]
                 .into_iter()
@@ -581,6 +583,7 @@ pub(super) async fn prepare_forked_history(
                         .services
                         .local_agent_runtime
                         .subagent_limit_override(),
+                    config.features.enabled(Feature::ConfigTools),
                 )
                 .subagent
             })

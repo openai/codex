@@ -19,6 +19,7 @@ fn role_segment_filters_base_and_appends_bundled_guidance() {
         base: "Role.\n## Plan tool\nOmit role checklist guidance.\n## Work\nContinue.".to_string(),
         omit_update_plan_instructions: true,
         max_concurrency: 2,
+        config_tools_enabled: false,
         wait_agent_enabled: true,
         expose_model_overrides: true,
     };

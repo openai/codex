@@ -29,6 +29,7 @@ pub enum MultiAgentRoleInstructions {
         base: String,
         omit_update_plan_instructions: bool,
         max_concurrency: usize,
+        config_tools_enabled: bool,
         wait_agent_enabled: bool,
         expose_model_overrides: bool,
     },
@@ -38,8 +39,8 @@ impl MultiAgentRoleInstructions {
     /// Content classification shared by role producers and inherited-history filtering.
     pub const KIND: &str = "multi_agent.role_instructions";
 
-    pub fn concurrency_only(max_concurrency: usize) -> Self {
-        Self::Configured(concurrency_guidance(max_concurrency))
+    pub fn concurrency_only(max_concurrency: usize, config_tools_enabled: bool) -> Self {
+        Self::Configured(concurrency_guidance(max_concurrency, config_tools_enabled))
     }
 }
 
@@ -71,6 +72,7 @@ impl ContextualUserFragment for MultiAgentRoleInstructions {
                 base,
                 omit_update_plan_instructions,
                 max_concurrency,
+                config_tools_enabled,
                 wait_agent_enabled,
                 expose_model_overrides,
             } => {
@@ -89,7 +91,7 @@ impl ContextualUserFragment for MultiAgentRoleInstructions {
                 } else {
                     DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT
                 };
-                let concurrency = concurrency_guidance(*max_concurrency);
+                let concurrency = concurrency_guidance(*max_concurrency, *config_tools_enabled);
                 let mut text = format!("{base}\n{shared}\n{wait_agent_guidance}{concurrency}");
                 if *expose_model_overrides {
                     text.push_str("\n\n");
@@ -101,10 +103,14 @@ impl ContextualUserFragment for MultiAgentRoleInstructions {
     }
 }
 
-fn concurrency_guidance(max_concurrency: usize) -> String {
-    format!(
+fn concurrency_guidance(max_concurrency: usize, config_tools_enabled: bool) -> String {
+    let mut text = format!(
         "There are {max_concurrency} available concurrency slots, meaning that up to {max_concurrency} agents can be active at once, including you."
-    )
+    );
+    if config_tools_enabled {
+        text.push_str(" This limit is configurable. If the user’s request suggests or the task could benefit from increasing the limit, consult the match-settings-to-the-task skill.");
+    }
+    text
 }
 
 #[cfg(test)]

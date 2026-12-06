@@ -2,6 +2,7 @@ use crate::agent::types::ResolvedMultiAgentV2UsageHints;
 use crate::config::MultiAgentV2Config;
 use crate::context::MultiAgentRoleInstructions;
 use crate::session::step_context::StepContext;
+use codex_features::Feature;
 use codex_prompts::ResolvedMessage;
 use codex_prompts::ResolvedModelMessages;
 use codex_prompts::ResolvedMultiAgentMessages;
@@ -30,6 +31,7 @@ pub(super) fn usage_hint_text(
         multi_agent_messages,
         !turn_context.config.update_plan_enabled && turn_context.config.model_catalog.is_none(),
         subagent_limit,
+        turn_context.config.features.enabled(Feature::ConfigTools),
     );
     match &turn_context.session_source {
         SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. }) => snapshot.subagent,
@@ -48,6 +50,7 @@ pub(crate) fn resolve_usage_hints(
     multi_agent_messages: ResolvedMultiAgentMessages<'_>,
     omit_update_plan_instructions: bool,
     subagent_limit: Option<usize>,
+    config_tools_enabled: bool,
 ) -> ResolvedMultiAgentV2UsageHints {
     // The role describes all slots, including the root.
     let max_concurrency = subagent_limit
@@ -68,6 +71,7 @@ pub(crate) fn resolve_usage_hints(
         if config.disable_native_tools {
             return Some(MultiAgentRoleInstructions::concurrency_only(
                 max_concurrency,
+                config_tools_enabled,
             ));
         }
         Some(MultiAgentRoleInstructions::Composed {
@@ -75,6 +79,7 @@ pub(crate) fn resolve_usage_hints(
             base: base.to_owned(),
             omit_update_plan_instructions,
             max_concurrency,
+            config_tools_enabled,
             wait_agent_enabled: config.wait_agent_enabled,
             expose_model_overrides: config.expose_spawn_agent_model_overrides,
         })

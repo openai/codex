@@ -3575,6 +3575,7 @@ async fn spawn_agent_fork_strips_parent_usage_hints_from_compacted_history() {
         base: base.to_string(),
         omit_update_plan_instructions: false,
         max_concurrency: 2,
+        config_tools_enabled: false,
         wait_agent_enabled: false,
         expose_model_overrides: false,
     };

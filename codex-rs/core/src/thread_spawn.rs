@@ -20,6 +20,7 @@ use crate::config::Config;
 use crate::session::multi_agents::resolve_usage_hints;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
+use codex_features::Feature;
 use codex_prompts::ResolvedMultiAgentMessages;
 use codex_protocol::AgentPath;
 use codex_protocol::error::CodexErr;
@@ -211,6 +212,7 @@ pub(crate) async fn prepare(
                 .services
                 .local_agent_runtime
                 .subagent_limit_override(),
+            config.features.enabled(Feature::ConfigTools),
         ))
     } else {
         None
