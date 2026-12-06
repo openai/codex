@@ -10,9 +10,7 @@ Weigh depth against speed. Count only tasks that need to run together. When aske
 For a requested change or clear mismatch, explain the benefit and downside in a progress update. Propose only the needed `updatable` fields in one call. Let the form explain the choices. Flag any mismatch with the requested duration.
 
 ```js
-const reply = tools.codex_settings__update({
-  max_concurrent_subagents: 8,
-});
+const reply = tools.codex_settings__update(changes);
 await yield_control();
 text(await reply);
 ```
