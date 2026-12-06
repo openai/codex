@@ -4148,6 +4148,75 @@ async fn app_tool_exposure_request_history() -> Result<()> {
 }
 
 #[cfg(not(target_os = "windows"))]
+#[test_case::test_case(false, "list_agent_models_without_tiers"; "default")]
+#[test_case::test_case(true, "list_agent_models_returns_spawn_choices"; "selectable tiers")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn list_agent_models_returns_spawn_choices(expose_tiers: bool, snapshot: &str) -> Result<()> {
+    use core_test_support::responses;
+
+    let server = wiremock::MockServer::start().await;
+    let mut catalog = super::spawn_agent_description::spawn_model_catalog();
+    responses::mount_models_once_with_etag(&server, catalog.clone(), "v1").await;
+    let test = test_codex()
+        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
+        .with_model("visible-model")
+        .with_config(move |config| {
+            config.multi_agent_v2.expose_spawn_agent_service_tier = expose_tiers;
+            config
+                .features
+                .enable(Feature::Collab)
+                .expect("enable agents");
+            config
+                .features
+                .enable(Feature::MultiAgentV2)
+                .expect("enable V2");
+            config
+                .features
+                .enable(Feature::ModelCatalogLookup)
+                .expect("enable lookup");
+            config
+                .features
+                .disable(Feature::UltrafastMode)
+                .expect("disable ultrafast");
+            config.include_environment_context = false;
+        })
+        .build_with_auto_env(&server)
+        .await?;
+
+    // The second lookup runs in the same turn, after priority is replaced by a disabled tier.
+    catalog.models[0].service_tiers[0].id = "ultrafast".to_string();
+    responses::mount_models_once_with_etag(&server, catalog, "v2").await;
+    let lookup = |id| {
+        responses::sse_response(sse(vec![
+            ev_response_created(id),
+            responses::ev_function_call(id, "list_agent_models", "{}"),
+            ev_completed(id),
+        ]))
+    };
+    let mock = responses::mount_response_sequence(
+        &server,
+        vec![
+            lookup("before"),
+            lookup("after").insert_header("X-Models-Etag", "v2"),
+            responses::sse_response(sse(vec![ev_completed("done")])),
+        ],
+    )
+    .await;
+    test.submit_turn("Which models and reasoning efforts can the worker use?")
+        .await?;
+
+    insta::assert_snapshot!(
+        snapshot,
+        context_snapshot::format_request_history_snapshot(
+            "The agent looks up spawn choices before and after a mid-turn refresh replaces priority with a disabled tier.",
+            &mock.requests(),
+            &ContextSnapshotOptions::default().rewrite_known_segments(),
+        )
+    );
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn model_catalog_refresh_preserves_tools_and_history() -> Result<()> {
     let requests = super::spawn_agent_description::model_catalog_refresh_requests(

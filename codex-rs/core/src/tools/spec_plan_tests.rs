@@ -3136,10 +3136,11 @@ async fn v1_multi_agent_tools_defer_when_tool_search_available() {
         });
         set_feature(turn, Feature::Collab, /*enabled*/ true);
         set_feature(turn, Feature::MultiAgentV2, /*enabled*/ false);
+        set_feature(turn, Feature::ModelCatalogLookup, /*enabled*/ true);
     })
     .await;
 
-    plan.assert_visible_contains(&["tool_search"]);
+    plan.assert_visible_contains(&["tool_search", "list_agent_models"]);
     plan.assert_visible_lacks(&[
         "spawn_agent",
         "send_input",
@@ -3173,6 +3174,20 @@ async fn v1_multi_agent_tools_defer_when_tool_search_available() {
         panic!("expected visible tool_search spec");
     };
     assert!(description.contains("- Multi-agent tools: Spawn and manage sub-agents."));
+}
+
+#[tokio::test]
+async fn model_lookup_requires_spawn_overrides() {
+    let plan = probe(|turn| {
+        set_feature(turn, Feature::MultiAgentV2, /*enabled*/ true);
+        set_feature(turn, Feature::ModelCatalogLookup, /*enabled*/ true);
+        update_config(turn, |config| {
+            config.multi_agent_v2.expose_spawn_agent_model_overrides = false;
+        });
+    })
+    .await;
+
+    plan.assert_registered_lacks(&["list_agent_models"]);
 }
 
 #[tokio::test]

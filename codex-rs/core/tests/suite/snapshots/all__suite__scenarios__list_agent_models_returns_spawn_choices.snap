@@ -1,0 +1,24 @@
+---
+source: core/tests/suite/scenarios.rs
+expression: "context_snapshot::format_request_history_snapshot(\"The agent looks up spawn choices before and after a mid-turn refresh replaces priority with a disabled tier.\",\n&mock.requests(),\n&ContextSnapshotOptions::default().rewrite_known_segments(),)"
+---
+Scenario: The agent looks up spawn choices before and after a mid-turn refresh replaces priority with a disabled tier.
+
+## Window 1
+-- request 1 (turn) --
+00:message/developer:
+    <PERMISSIONS_INSTRUCTIONS>
+01:message/developer:
+    <MULTI_AGENT_ROLE>
+02:message/developer:
+    <MULTI_AGENT_MODE>
+03:message/user:
+    Which models and reasoning efforts can the worker use?
+-- request 2 (turn) --
+04:function_call/list_agent_models:{}
+05:function_call_output:Available model overrides (optional; inherited parent model is preferred):
+    - `visible-model`: Fast and capable Reasoning efforts: low, medium (default), high. Service tiers: priority.
+-- request 3 (turn) --
+06:function_call/list_agent_models:{}
+07:function_call_output:Available model overrides (optional; inherited parent model is preferred):
+    - `visible-model`: Fast and capable Reasoning efforts: low, medium (default), high.
