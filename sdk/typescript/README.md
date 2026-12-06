@@ -158,3 +158,15 @@ const codex = new Codex({
 
 Raw overrides are applied after structured `config` overrides and take precedence over them. SDK-managed settings, such as
 `baseUrl`, and thread-specific options are applied afterward and take precedence.
+
+## Developing the SDK
+
+From `sdk/typescript`, run `pnpm typecheck` to check the source, tests, and samples
+without building the SDK. It uses `tsrs`, the Rust port of TypeScript 7.1.
+`pnpm build` uses Microsoft's native TypeScript 7.1 compiler to check and emit
+the bundled declarations. `pnpm lint` runs Oxlint. To run a sample, build the
+SDK first and use the repository's Node.js 24 runtime.
+
+`pnpm test` checks types once before starting Jest so each worker only transpiles
+the files it loads. For continuous type checking, run `pnpm typecheck --watch`
+alongside `pnpm test:watch`.

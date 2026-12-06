@@ -3,6 +3,9 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "paths": { "@openai/codex-sdk": ["./src/index.ts"] },
+    "rewriteRelativeImportExtensions": true,
+    "isolatedModules": true,
     "allowSyntheticDefaultImports": true,
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
@@ -19,6 +22,6 @@
     "outDir": "dist",
     "stripInternal": true
   },
-  "include": ["src", "tests", "tsup.config.ts", "samples"],
+  "include": ["src", "tests", "tsdown.config.ts", "samples"],
   "exclude": ["dist", "node_modules"]
 }

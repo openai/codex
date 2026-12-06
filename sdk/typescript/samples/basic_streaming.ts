@@ -1,4 +1,4 @@
-#!/usr/bin/env -S NODE_NO_WARNINGS=1 pnpm ts-node-esm --files
+#!/usr/bin/env node
 
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";

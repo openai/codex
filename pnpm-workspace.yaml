@@ -4,10 +4,28 @@ packages:
   - sdk/typescript
 
 ignoredBuiltDependencies:
+  - "@swc/core"
   - esbuild
 
 minimumReleaseAge: 10080
-minimumReleaseAgeExclude: []
+minimumReleaseAgeExclude:
+  # Only the reviewed TypeScript and tsrs releases and their platform packages.
+  - "typescript@7.1.1-rc"
+  - "@typescript/typescript-darwin-arm64@7.1.1-rc"
+  - "@typescript/typescript-darwin-x64@7.1.1-rc"
+  - "@typescript/typescript-linux-arm64@7.1.1-rc"
+  - "@typescript/typescript-linux-x64@7.1.1-rc"
+  - "@typescript/typescript-win32-arm64@7.1.1-rc"
+  - "@typescript/typescript-win32-x64@7.1.1-rc"
+  - "tsrs@7.1.0-beta.tsrs9"
+  - "@tsrs/darwin-arm64@7.1.0-beta.tsrs9"
+  - "@tsrs/darwin-x64@7.1.0-beta.tsrs9"
+  - "@tsrs/linux-arm64-gnu@7.1.0-beta.tsrs9"
+  - "@tsrs/linux-arm64-musl@7.1.0-beta.tsrs9"
+  - "@tsrs/linux-x64-gnu@7.1.0-beta.tsrs9"
+  - "@tsrs/linux-x64-musl@7.1.0-beta.tsrs9"
+  - "@tsrs/win32-arm64@7.1.0-beta.tsrs9"
+  - "@tsrs/win32-x64@7.1.0-beta.tsrs9"
 
 blockExoticSubdeps: true
 strictDepBuilds: true
