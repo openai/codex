@@ -1330,9 +1330,11 @@ impl ChatWidget {
             .map(|width| self.history_wrap_width(width))
             .unwrap_or(u16::MAX);
 
-        if !cell
-            .display_lines_for_mode(history_width, self.history_render_mode())
-            .is_empty()
+        // Patches always have a header. Checking visibility by rendering would build the full diff.
+        if cell.as_any().is::<history_cell::PatchHistoryCell>()
+            || !cell
+                .display_lines_for_mode(history_width, self.history_render_mode())
+                .is_empty()
         {
             // Only break exec grouping if the cell renders visible lines.
             if !self.has_active_stream_tail() {

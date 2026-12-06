@@ -87,7 +87,7 @@ use crate::render::highlight::DiffScopeBackground;
 use crate::render::highlight::DiffScopeBackgrounds;
 use crate::render::highlight::diff_scope_backgrounds;
 use crate::render::highlight::exceeds_highlight_limits;
-use crate::render::highlight::highlight_code_to_styled_spans;
+use crate::render::highlight::highlight_code_prefix;
 use crate::render::renderable::ColumnRenderable;
 use crate::render::renderable::InsetRenderable;
 use crate::render::renderable::Renderable;
@@ -539,67 +539,31 @@ fn render_change_with_preview(
 ) {
     let style_context = current_diff_render_style_context();
     match change {
-        FileChange::Add { content } => {
-            // Pre-highlight the entire file content as a whole.
-            let syntax_lines = lang.and_then(|l| highlight_code_to_styled_spans(content, l));
-            let line_number_width = line_number_width(content.lines().count());
+        FileChange::Add { content } | FileChange::Delete { content } => {
+            let kind = if matches!(change, FileChange::Add { .. }) {
+                DiffLineType::Insert
+            } else {
+                DiffLineType::Delete
+            };
+            let line_count = content.lines().count();
+            let syntax_lines = lang.and_then(|language| {
+                highlight_code_prefix(content, language, preview_lines.unwrap_or(line_count))
+            });
+            let line_number_width = line_number_width(line_count);
             for (i, raw) in content.lines().enumerate() {
                 if preview_lines.is_some_and(|limit| out.len() >= limit) {
                     break;
                 }
-                let syn = syntax_lines.as_ref().and_then(|sl| sl.get(i));
-                if let Some(spans) = syn {
-                    out.extend(render_wrapped_diff_line(
-                        i + 1,
-                        DiffLineType::Insert,
-                        raw,
-                        width,
-                        line_number_width,
-                        Some(spans),
-                        style_context,
-                    ));
-                } else {
-                    out.extend(render_wrapped_diff_line(
-                        i + 1,
-                        DiffLineType::Insert,
-                        raw,
-                        width,
-                        line_number_width,
-                        /*syntax_spans*/ None,
-                        style_context,
-                    ));
-                }
-            }
-        }
-        FileChange::Delete { content } => {
-            let syntax_lines = lang.and_then(|l| highlight_code_to_styled_spans(content, l));
-            let line_number_width = line_number_width(content.lines().count());
-            for (i, raw) in content.lines().enumerate() {
-                if preview_lines.is_some_and(|limit| out.len() >= limit) {
-                    break;
-                }
-                let syn = syntax_lines.as_ref().and_then(|sl| sl.get(i));
-                if let Some(spans) = syn {
-                    out.extend(render_wrapped_diff_line(
-                        i + 1,
-                        DiffLineType::Delete,
-                        raw,
-                        width,
-                        line_number_width,
-                        Some(spans),
-                        style_context,
-                    ));
-                } else {
-                    out.extend(render_wrapped_diff_line(
-                        i + 1,
-                        DiffLineType::Delete,
-                        raw,
-                        width,
-                        line_number_width,
-                        /*syntax_spans*/ None,
-                        style_context,
-                    ));
-                }
+                let syn = syntax_lines.as_ref().and_then(|lines| lines.get(i));
+                out.extend(render_wrapped_diff_line(
+                    i + 1,
+                    kind,
+                    raw,
+                    width,
+                    line_number_width,
+                    syn.map(Vec::as_slice),
+                    style_context,
+                ));
             }
         }
         FileChange::Update { unified_diff, .. } => {
@@ -677,8 +641,21 @@ fn render_change_with_preview(
                                 | diffy::Line::Context(text) => *text,
                             })
                             .collect();
-                        let syntax_lines = highlight_code_to_styled_spans(&hunk_text, language)?;
-                        (syntax_lines.len() == h.lines().len()).then_some(syntax_lines)
+                        // A missing newline can join two diff lines and misalign their styles.
+                        if hunk_text.lines().count() != h.lines().len() {
+                            return None;
+                        }
+                        // Context affects parser state but doesn't consume preview rows.
+                        let max_lines = preview_lines.map_or(h.lines().len(), |limit| {
+                            h.lines()
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, line)| !matches!(line, diffy::Line::Context(_)))
+                                .take(limit.saturating_sub(out.len()))
+                                .last()
+                                .map_or(0, |(index, _)| index + 1)
+                        });
+                        highlight_code_prefix(&hunk_text, language, max_lines)
                     });
 
                     let mut old_ln = h.old_range().start();
@@ -1287,6 +1264,7 @@ fn style_gutter_dim() -> Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::highlight::highlight_code_to_styled_spans;
     use insta::assert_debug_snapshot;
     use insta::assert_snapshot;
     use pretty_assertions::assert_eq;
@@ -2570,6 +2548,15 @@ mod tests {
 
                 assert!(matches!(expected_style.fg, Some(Color::Rgb(..))));
                 assert_eq!(actual_style, expected_style.remove_modifier(Modifier::DIM));
+
+                // Skip the leading context row without losing the third change's string style.
+                let preview = create_diff_preview_with_links(
+                    &changes,
+                    Path::new("/"),
+                    /*wrap_cols*/ 120,
+                    /*preview_lines*/ 3,
+                );
+                assert_eq!(visible_lines(preview), [&lines[..1], &lines[2..5]].concat());
             },
         );
     }
