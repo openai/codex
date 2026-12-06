@@ -476,6 +476,42 @@ async fn safety_buffering_retry_confirmation_closes_when_turn_completes() {
 }
 
 #[tokio::test]
+async fn safety_buffering_retry_does_not_enable_daybreak() {
+    let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    set_chatgpt_auth(&mut chat);
+    chat.set_feature_enabled(Feature::CliDaybreak, /*enabled*/ true);
+    let mut faster = get_available_model(&chat, "gpt-5.5");
+    faster.model = "red-only".into();
+    faster.available_access_programs = Some(codex_protocol::openai_models::ModelAccessPrograms {
+        daybreak_availability: Default::default(),
+        cyber: vec![codex_protocol::turn_input::CyberAccessProgram::DaybreakRed],
+    });
+    set_test_model_catalog(&mut chat, vec![faster]);
+    let (thread_id, turn_id, turn) = start_safety_buffering_test_turn(&mut chat, &mut op_rx);
+    let notification = safety_buffering_notification(thread_id, turn_id, Some("red-only"));
+    for enabled in [false, true, false] {
+        chat.set_daybreak_enabled(enabled);
+        chat.handle_server_notification(
+            ServerNotification::ModelSafetyBufferingUpdated(notification.clone()),
+            /*replay_kind*/ None,
+        );
+        let popup = render_bottom_popup(&chat, /*width*/ 80);
+        assert!(popup.contains(SAFETY_BUFFERING_HEADER_TEXT));
+        assert_eq!(popup.contains("Retry with a faster model"), enabled);
+    }
+
+    // A confirmation queued while On must not survive the switch back to Off.
+    chat.confirm_safety_buffered_retry(
+        thread_id,
+        turn_id.into(),
+        "red-only".into(),
+        turn,
+        UserMessage::from("Explain the request"),
+    );
+    assert!(!render_bottom_popup(&chat, /*width*/ 80).contains("Stop this attempt and retry?"));
+}
+
+#[tokio::test]
 async fn safety_buffering_does_not_offer_retry_in_side_conversation() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.set_side_conversation_active(/*active*/ true);

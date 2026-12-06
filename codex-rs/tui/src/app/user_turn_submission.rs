@@ -60,17 +60,7 @@ pub(super) async fn try_submit_user_turn(
     };
     let original_active = app.active_turn_id_for_thread(thread_id).await;
     let mut active = original_active.clone();
-    let preflight = |model: &str| {
-        let enabled = app.chat_widget.daybreak_enabled
-            && !app.chat_widget.side_conversation_active()
-            && !app.threads.side_threads.contains_key(&thread_id);
-        crate::daybreak::program_for_turn(
-            app.chat_widget.model_catalog().models(),
-            model,
-            app.chat_widget.daybreak_account_eligible(),
-            enabled,
-        )
-    };
+    let preflight = |model: &str| app.daybreak_program_for_turn(thread_id, model);
     let start_settings = || turn_start_settings(app, thread_id, op);
     let result = app_server
         .submit_user_message(

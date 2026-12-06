@@ -156,7 +156,10 @@ async fn daybreak_refusal_offers_enable_for_the_next_turn() {
     model.model = "gpt-5.6-sol".into();
     model.available_access_programs = Some(codex_protocol::openai_models::ModelAccessPrograms {
         daybreak_availability: Default::default(),
-        cyber: vec![codex_protocol::turn_input::CyberAccessProgram::DaybreakBlue],
+        cyber: vec![
+            codex_protocol::turn_input::CyberAccessProgram::Standard,
+            codex_protocol::turn_input::CyberAccessProgram::DaybreakBlue,
+        ],
     });
     set_test_model_catalog(&mut chat, vec![model]);
 
@@ -261,7 +264,10 @@ async fn daybreak_refusal_offers_enable_for_the_next_turn() {
     daybreak.model = "gpt-5.6-sol".into();
     daybreak.available_access_programs = Some(codex_protocol::openai_models::ModelAccessPrograms {
         daybreak_availability: Default::default(),
-        cyber: vec![codex_protocol::turn_input::CyberAccessProgram::DaybreakBlue],
+        cyber: vec![
+            codex_protocol::turn_input::CyberAccessProgram::Standard,
+            codex_protocol::turn_input::CyberAccessProgram::DaybreakBlue,
+        ],
     });
     set_test_model_catalog(&mut chat, vec![daybreak.clone()]);
     chat.set_model("gpt-5.6-sol");

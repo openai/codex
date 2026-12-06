@@ -296,6 +296,14 @@ impl ChatWidget {
                 if !self.config.features.enabled(Feature::CliDaybreak) {
                     return;
                 }
+                let (model, _) = self.selected_model_and_effort();
+                if self.model_requires_daybreak(&model) {
+                    self.add_info_message(
+                        format!("{model} requires Daybreak. Use /model to choose a model with Standard access."),
+                        /*hint*/ None,
+                    );
+                    return;
+                }
                 if !self.daybreak_enabled {
                     if !self.daybreak_account_eligible() {
                         self.add_error_message("Daybreak requires the OpenAI provider with either ChatGPT sign-in or an API key with Daybreak support enabled.".into());

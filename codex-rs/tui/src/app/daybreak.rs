@@ -1,8 +1,30 @@
-//! Persist the user's Daybreak selection for the active thread and new threads.
+//! Resolve per-turn Daybreak access and persist the user's selection.
 
 use super::*;
+use codex_protocol::turn_input::CyberAccessProgram;
 
 impl App {
+    pub(super) fn daybreak_program_for_turn(
+        &self,
+        thread_id: ThreadId,
+        model: &str,
+    ) -> Result<Option<CyberAccessProgram>, String> {
+        let side_chat = self.chat_widget.side_conversation_active()
+            || self.threads.side_threads.contains_key(&thread_id);
+        // Omission allows the server to pick Daybreak, even when the side chat shows Off.
+        if side_chat && self.chat_widget.catalog_requires_daybreak(model) {
+            return Err(format!(
+                "{model} requires Daybreak. Side chats need a model with Standard access."
+            ));
+        }
+        crate::daybreak::program_for_turn(
+            self.chat_widget.model_catalog().models(),
+            model,
+            self.chat_widget.daybreak_account_eligible(),
+            !side_chat && self.chat_widget.daybreak_enabled_for_model(model),
+        )
+    }
+
     pub(super) async fn persist_daybreak_selection(
         &mut self,
         app_server: &mut AppServerSession,

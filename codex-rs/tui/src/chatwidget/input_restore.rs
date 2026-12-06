@@ -662,6 +662,13 @@ impl ChatWidget {
     }
 
     pub(crate) fn restore_user_message_to_composer(&mut self, user_message: UserMessage) {
+        self.restore_composer_state(self.composer_state_with_user_message(user_message));
+    }
+
+    pub(super) fn composer_state_with_user_message(
+        &self,
+        user_message: UserMessage,
+    ) -> ThreadComposerState {
         let draft = self.bottom_pane.composer_draft_snapshot();
         let pending_pastes = draft.pending_pastes;
         let draft_message = UserMessage {
@@ -678,10 +685,7 @@ impl ChatWidget {
         {
             messages.push(draft_message);
         }
-        self.restore_composer_state(Self::composer_state_from_user_message(
-            merge_user_messages(messages),
-            pending_pastes,
-        ));
+        Self::composer_state_from_user_message(merge_user_messages(messages), pending_pastes)
     }
 
     pub(super) fn restore_composer_state(&mut self, composer: ThreadComposerState) {

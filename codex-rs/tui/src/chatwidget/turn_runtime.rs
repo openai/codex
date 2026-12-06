@@ -429,10 +429,11 @@ impl ChatWidget {
     pub(super) fn cyber_policy_notice(&self) -> crate::daybreak::Notice {
         let can_enable_daybreak =
             self.daybreak_account_eligible() && !self.side_conversation_active();
+        let (model, _) = self.selected_model_and_effort();
         crate::daybreak::notice_for_setting(
             self.model_catalog.models(),
-            self.current_model(),
-            self.daybreak_enabled && can_enable_daybreak,
+            &model,
+            self.daybreak_enabled_for_model(&model) && can_enable_daybreak,
             can_enable_daybreak,
         )
     }

@@ -5,29 +5,44 @@ use crate::bottom_pane::goal_status_indicator_line;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
-async fn daybreak_status_surfaces_follow_the_thread_preference() {
+async fn daybreak_status_surfaces_follow_the_model_and_thread_preference() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.local_settings.tui.terminal_title = Some(vec!["daybreak".into()]);
-    let mut values = Vec::new();
-    for enabled in [false, true] {
-        chat.daybreak_enabled = enabled;
-        chat.refresh_terminal_title();
-        values.push(format!(
+    let status = |chat: &mut ChatWidget| {
+        format!(
             "{} | {}",
             chat.status_line_value_for_item(StatusLineItem::Daybreak)
                 .unwrap(),
             chat.last_terminal_title.as_deref().unwrap()
-        ));
+        )
+    };
+    let mut values = Vec::new();
+    for enabled in [false, true] {
+        chat.daybreak_enabled = enabled;
+        chat.refresh_terminal_title();
+        values.push(status(&mut chat));
     }
     chat.set_side_conversation_active(/*active*/ true);
     chat.refresh_terminal_title();
-    values.push(format!(
-        "{} | {}",
-        chat.status_line_value_for_item(StatusLineItem::Daybreak)
-            .unwrap(),
-        chat.last_terminal_title.as_deref().unwrap()
-    ));
+    values.push(status(&mut chat));
+    chat.set_side_conversation_active(/*active*/ false);
+    chat.set_daybreak_enabled(/*enabled*/ false);
+    chat.has_chatgpt_account = true;
+    chat.set_feature_enabled(Feature::CliDaybreak, /*enabled*/ true);
+    let mut required = crate::test_support::TEST_MODEL_PRESETS[0].clone();
+    required.model = "daybreak-only".into();
+    required.available_access_programs = Some(codex_protocol::openai_models::ModelAccessPrograms {
+        daybreak_availability: Default::default(),
+        cyber: vec![codex_protocol::turn_input::CyberAccessProgram::DaybreakBlue],
+    });
+    set_test_model_catalog(&mut chat, vec![required]);
+    for model in ["daybreak-only", "unlisted-model"] {
+        chat.set_model(model);
+        values.push(status(&mut chat));
+    }
     insta::assert_snapshot!(values.join("\n"), @r"
+    Daybreak off | Daybreak off
+    Daybreak on | Daybreak on
     Daybreak off | Daybreak off
     Daybreak on | Daybreak on
     Daybreak off | Daybreak off

@@ -76,6 +76,12 @@ impl ChatWidget {
             .is_some_and(|active| !active.agent_message_started)
     }
 
+    // A faster-model retry is not consent to turn on Daybreak.
+    pub(crate) fn can_retry_with_model(&self, model: &str) -> bool {
+        !self.catalog_requires_daybreak(model)
+            || (self.daybreak_enabled && self.daybreak_account_eligible())
+    }
+
     pub(crate) fn can_retry_safety_buffered_turn(&self, turn_id: &str) -> bool {
         self.turn_lifecycle.agent_turn_running
             && self
@@ -139,6 +145,7 @@ impl ChatWidget {
             return;
         }
 
+        let faster_model = faster_model.filter(|model| self.can_retry_with_model(model));
         let retry_turn = if self.side_conversation_active() {
             None
         } else {
@@ -245,7 +252,10 @@ impl ChatWidget {
         turn: AppCommand,
         prompt: UserMessage,
     ) {
-        if self.thread_id != Some(thread_id) || !self.can_retry_safety_buffered_turn(&turn_id) {
+        if self.thread_id != Some(thread_id)
+            || !self.can_retry_safety_buffered_turn(&turn_id)
+            || !self.can_retry_with_model(&model)
+        {
             return;
         }
 

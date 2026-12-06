@@ -44,8 +44,29 @@ impl ChatWidget {
                 ))
     }
 
+    pub(super) fn model_requires_daybreak(&self, model: &str) -> bool {
+        self.daybreak_account_eligible() && self.catalog_requires_daybreak(model)
+    }
+
+    pub(crate) fn catalog_requires_daybreak(&self, model: &str) -> bool {
+        self.model_catalog
+            .models()
+            .iter()
+            .find(|entry| entry.model == model)
+            .and_then(|entry| entry.available_access_programs.as_ref())
+            .is_some_and(|programs| programs.standard().is_none() && programs.daybreak().is_some())
+    }
+
+    pub(crate) fn daybreak_enabled_for_model(&self, model: &str) -> bool {
+        !self.side_conversation_active()
+            && (self.daybreak_enabled || self.model_requires_daybreak(model))
+    }
+
     pub(super) fn daybreak_command_description(&self) -> Option<&'static str> {
-        if self.daybreak_enabled {
+        let (model, _) = self.selected_model_and_effort();
+        if self.model_requires_daybreak(&model) {
+            Some("Daybreak is required for this model")
+        } else if self.daybreak_enabled {
             Some("Disable broader access for cybersecurity work")
         } else if !self.daybreak_account_eligible() {
             None
@@ -499,6 +520,8 @@ impl ChatWidget {
         self.bottom_pane
             .stop_ineligible_sparkle(effective.model(), &self.local_settings.tui);
         self.session_header.set_model(effective.model());
+        self.bottom_pane
+            .set_daybreak_command_description(self.daybreak_command_description());
         // Keep composer paste affordances aligned with the currently effective model.
         self.sync_image_paste_enabled();
         self.sync_service_tier_commands();

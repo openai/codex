@@ -888,13 +888,14 @@ impl ChatWidget {
                     .unwrap_or("Standard")
                     .to_string(),
             ),
-            StatusLineItem::Daybreak => Some(
-                if self.daybreak_enabled && !self.side_conversation_active() {
+            StatusLineItem::Daybreak => {
+                let (model, _) = self.selected_model_and_effort();
+                Some(if self.daybreak_enabled_for_model(&model) {
                     "Daybreak on".to_string()
                 } else {
                     "Daybreak off".to_string()
-                },
-            ),
+                })
+            }
             StatusLineItem::RawOutput => self.raw_output_mode().then(|| "raw output".to_string()),
             StatusLineItem::ThreadName => {
                 self.status_surface_thread_label(/*fallback*/ None, /*max_chars*/ None)

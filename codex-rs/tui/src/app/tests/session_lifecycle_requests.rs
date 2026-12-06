@@ -2528,6 +2528,43 @@ async fn daybreak_command_persists_and_confirms_each_selection() -> Result<()> {
     );
     app.chat_widget.set_model(&original_model);
     assert!(!app.chat_widget.daybreak_enabled);
+    app.chat_widget.set_model("red");
+    while events.try_recv().is_ok() {}
+    app.chat_widget
+        .dispatch_command(crate::slash_command::SlashCommand::Daybreak);
+    insta::assert_snapshot!(
+        next_history_message(&mut events),
+        @"• red requires Daybreak. Use /model to choose a model with Standard access."
+    );
+    assert!(
+        !std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(event, AppEvent::PersistDaybreakSelection { .. }))
+    );
+    let mut required_turn = turn;
+    let Op::UserTurn { model, .. } = &mut required_turn else {
+        unreachable!("expected user turn");
+    };
+    *model = "red".into();
+    let before = recorded_params(&requests, "turn/start");
+    app.chat_widget
+        .set_side_conversation_active(/*active*/ true);
+    app.submit_thread_op(&mut server, thread_id, required_turn.clone())
+        .await?;
+    insta::assert_snapshot!(
+        next_history_message(&mut events),
+        @"■ red requires Daybreak. Side chats need a model with Standard access."
+    );
+    app.chat_widget
+        .set_side_conversation_active(/*active*/ false);
+    app.submit_thread_op(&mut server, background_thread_id, required_turn.clone())
+        .await?;
+    assert_eq!(recorded_params(&requests, "turn/start"), before);
+    app.submit_thread_op(&mut server, thread_id, required_turn)
+        .await?;
+    assert_eq!(
+        recorded_params(&requests, "turn/start").last().unwrap()["cyberAccessProgram"],
+        "daybreakRed"
+    );
     server.shutdown().await?;
     proxy.await??;
     Ok(())
