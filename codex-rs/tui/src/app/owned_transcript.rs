@@ -519,6 +519,7 @@ impl App {
                         companion.view.bidi_layout = thread_view.transcript_view.bidi_layout;
                         companion.view.agent_links = thread_view.transcript_view.agent_links;
                         companion.view.image_protocol = thread_view.transcript_view.image_protocol;
+                        companion.view.cell_size = thread_view.transcript_view.cell_size;
                         panes.paint_companion(
                             companion,
                             frame,
@@ -567,6 +568,7 @@ impl App {
                                     .divider_drag
                                     .is_some_and(super::side_pane::DividerDrag::is_live_preview),
                                 image_protocol: sidebar_image_protocol,
+                                cell_size: self.thread_views.current().transcript_view.cell_size,
                             },
                         ) && hint_focus.is_active()
                         {

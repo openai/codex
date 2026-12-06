@@ -33,7 +33,7 @@ impl HistoryCell for Cell {
 }
 
 #[test]
-fn layouts_refresh_for_width_animation_and_mutable_frames() {
+fn layouts_refresh_for_width_animation_geometry_and_mutable_frames() {
     for mutable in [false, true] {
         let cell = Arc::new(Cell {
             mutable,
@@ -59,18 +59,18 @@ fn layouts_refresh_for_width_animation_and_mutable_frames() {
                 || TextLayout::new(history.transcript_hyperlink_lines(width), width),
             )
         };
-        cache.begin_frame(/*viewport_height*/ 24);
+        cache.begin_frame(/*viewport_height*/ 24, /*cell_size*/ None);
         get(&mut cache, /*width*/ 20);
         get(&mut cache, /*width*/ 20);
         assert_eq!(cell.renders.load(Ordering::Relaxed), 1);
-        cache.begin_frame(/*viewport_height*/ 24);
+        cache.begin_frame(/*viewport_height*/ 24, /*cell_size*/ None);
         get(&mut cache, /*width*/ 20);
         assert_eq!(
             cell.renders.load(Ordering::Relaxed),
             1 + usize::from(mutable)
         );
         cell.tick.store(/*val*/ 2, Ordering::Relaxed);
-        cache.begin_frame(/*viewport_height*/ 24);
+        cache.begin_frame(/*viewport_height*/ 24, /*cell_size*/ None);
         let next = get(&mut cache, /*width*/ 20);
         assert_eq!(next.text(), "tick 2");
         get(&mut cache, /*width*/ 10);
@@ -96,7 +96,7 @@ fn layouts_refresh_for_width_animation_and_mutable_frames() {
                 bg: (65, 43, 21),
             },
             || {
-                cache.begin_frame(/*viewport_height*/ 24);
+                cache.begin_frame(/*viewport_height*/ 24, /*cell_size*/ None);
                 get(&mut cache, /*width*/ 10);
                 assert_eq!(
                     cell.renders.load(Ordering::Relaxed),
@@ -104,6 +104,19 @@ fn layouts_refresh_for_width_animation_and_mutable_frames() {
                 );
             },
         );
+
+        let mut renders = cell.renders.load(Ordering::Relaxed);
+        for (size, changed) in [
+            (Some((10, 20)), true),
+            (Some((10, 20)), false),
+            (Some((12, 24)), true),
+            (None, true),
+        ] {
+            cache.begin_frame(/*viewport_height*/ 24, size);
+            get(&mut cache, /*width*/ 10);
+            renders += usize::from(changed || mutable);
+            assert_eq!(cell.renders.load(Ordering::Relaxed), renders);
+        }
     }
 }
 
@@ -111,7 +124,7 @@ fn layouts_refresh_for_width_animation_and_mutable_frames() {
 fn recent_entries_are_reused_and_old_entries_are_evicted() {
     let cells: Vec<_> = (0..100).map(|_| Arc::new(Cell::default())).collect();
     let mut cache = LayoutCache::default();
-    cache.begin_frame(/*viewport_height*/ 88);
+    cache.begin_frame(/*viewport_height*/ 88, /*cell_size*/ None);
     for cell in &cells {
         let history = cell.clone() as Arc<dyn HistoryCell>;
         cache.get(
@@ -136,7 +149,7 @@ fn recent_entries_are_reused_and_old_entries_are_evicted() {
             },
         );
     }
-    cache.begin_frame(/*viewport_height*/ 24);
+    cache.begin_frame(/*viewport_height*/ 24, /*cell_size*/ None);
     for index in [99, 98, 0] {
         let history = cells[index].clone() as Arc<dyn HistoryCell>;
         cache.get(
@@ -306,6 +319,74 @@ async fn inspected_photo_requires_its_own_local_workspace_even_with_a_cached_nam
 }
 
 #[tokio::test]
+async fn retained_sixel_layouts_follow_cell_size_during_selection_and_find() {
+    use crate::history_cell::new_image_generation_call;
+    use crate::pets::ImageProtocol;
+    use codex_utils_absolute_path::AbsolutePathBuf;
+
+    async fn load_preview(view: &mut TranscriptView) {
+        let (frames, mut rx) = crate::tui::FrameRequester::test_channel();
+        view.request_visible_images(&frames, async { true }, /*streaming*/ None);
+        tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 5), rx.recv())
+            .await
+            .expect("image should become loadable with measured dimensions")
+            .unwrap();
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("generated.png");
+    image::RgbImage::new(80, 60).save(&path).unwrap();
+    let cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(new_image_generation_call(
+        "call".into(),
+        "completed",
+        Some("A preview".into()),
+        Some(AbsolutePathBuf::try_from(path).unwrap()),
+    ))];
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 80, /*height*/ 20,
+    );
+    let mut buf = Buffer::empty(area);
+    for (find, measured) in [(false, true), (true, true), (false, false), (true, false)] {
+        let mut view = TranscriptView {
+            image_protocol: Some(ImageProtocol::Sixel),
+            cell_size: measured.then_some((10, 20)),
+            ..TranscriptView::default()
+        };
+        if measured {
+            view.render(area, &mut buf, &cells);
+            load_preview(&mut view).await;
+        }
+        view.render(area, &mut buf, &cells);
+        let key = EntryKey::cell(&cells[0]);
+        let held = if find {
+            view.begin_search();
+            view.paste_search("Generated");
+            view.advance_search(&cells);
+            view.search.match_layout(key).unwrap()
+        } else {
+            view.begin_selection(&cells, /*column*/ 4, /*row*/ 0, /*clicks*/ 2);
+            Arc::clone(&view.snapshot().unwrap().pinned[&key])
+        };
+        assert_eq!(held.visible_image().is_some(), measured);
+
+        view.cell_size = None;
+        view.render(area, &mut buf, &cells);
+        let layout = view.layout(&cells, /*index*/ 0).unwrap();
+        assert_eq!(layout.text(), held.text());
+        assert_eq!(layout.row_count(), layout.text_row_count());
+        assert!(view.image_placements().is_empty());
+
+        view.cell_size = Some((10, 20));
+        view.render(area, &mut buf, &cells);
+        if !measured {
+            load_preview(&mut view).await;
+            view.render(area, &mut buf, &cells);
+        }
+        assert_eq!(view.image_placements().len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces() {
     use crate::history_cell::new_image_generation_call;
     use crate::history_cell::new_view_image_tool_call;
@@ -471,4 +552,293 @@ async fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces(
     view.render(area, &mut buf, &cells);
     assert_eq!(buf, text_only);
     assert!(view.image_placements().is_empty());
+}
+
+#[tokio::test]
+async fn closed_find_keeps_expanded_tool_text_when_sixel_geometry_changes() {
+    use crate::history_cell::new_image_generation_call;
+    use crate::pets::ImageProtocol;
+    use codex_utils_absolute_path::AbsolutePathBuf;
+    use crossterm::event::KeyCode;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("generated.png");
+    image::RgbImage::new(80, 60).save(&path).unwrap();
+    let cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(new_image_generation_call(
+        "call".into(),
+        "completed",
+        Some("geometry needle".into()),
+        Some(AbsolutePathBuf::try_from(path).unwrap()),
+    ))];
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 80, /*height*/ 20,
+    );
+    let mut buf = Buffer::empty(area);
+    for keep_selecting in [true, false] {
+        let mut view = TranscriptView {
+            image_protocol: Some(ImageProtocol::Sixel),
+            cell_size: Some((10, 20)),
+            ..TranscriptView::default()
+        };
+        view.render(area, &mut buf, &cells);
+        assert!(view.begin_select_mode(&cells));
+        view.handle_key(KeyCode::Char('/').into(), &cells).unwrap();
+        assert!(view.paste_search("geometry needle"));
+        while view.advance_search(&cells) {}
+        view.handle_key(KeyCode::Enter.into(), &cells).unwrap();
+        view.render(area, &mut buf, &cells);
+        let key = EntryKey::cell(&cells[0]);
+        let expanded = view.search.match_layout(key).unwrap().text().to_owned();
+        assert!(expanded.contains("geometry needle"));
+        assert!(!view.detailed);
+        view.handle_key(KeyCode::Char('q').into(), &cells).unwrap();
+        assert!(!view.search.is_active());
+        assert_eq!(view.snapshot().unwrap().pinned[&key].text(), expanded);
+        if keep_selecting {
+            assert!(view.begin_select_mode(&cells));
+            assert_eq!(view.layout(&cells, /*index*/ 0).unwrap().text(), expanded);
+        }
+        let offsets = view
+            .selection
+            .as_ref()
+            .map(|selection| (selection.start.offset, selection.end.offset));
+
+        for size in [None, Some((12, 24)), Some((10, 20))] {
+            view.cell_size = size;
+            view.render(area, &mut buf, &cells);
+            let layout = view.layout(&cells, /*index*/ 0).unwrap();
+            assert_eq!(
+                layout.text(),
+                expanded,
+                "pinned expanded image text must survive geometry changes"
+            );
+            assert_eq!(
+                view.selection
+                    .as_ref()
+                    .map(|selection| { (selection.start.offset, selection.end.offset) }),
+                offsets
+            );
+            if let Some(size) = size {
+                let (frames, mut rx) = crate::tui::FrameRequester::test_channel();
+                view.request_visible_images(&frames, async { true }, /*streaming*/ None);
+                tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 5), rx.recv())
+                    .await
+                    .expect("retained tool image should reload at the new size")
+                    .unwrap();
+                view.render(area, &mut buf, &cells);
+                let layout = view.layout(&cells, /*index*/ 0).unwrap();
+                let image = layout.visible_image().expect("refitted retained image");
+                assert_eq!((image.cell_width, image.cell_height), size);
+                assert_eq!(layout.text(), expanded);
+            } else {
+                assert!(layout.visible_image().is_none());
+                assert_eq!(layout.row_count(), layout.text_row_count());
+                assert!(view.image_placements().is_empty());
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn retained_kitty_images_follow_cell_size_during_and_after_selection() {
+    use crate::history_cell::new_image_generation_call;
+    use crate::pets::ImageProtocol;
+    use codex_utils_absolute_path::AbsolutePathBuf;
+    use crossterm::event::KeyCode;
+
+    async fn load_preview(view: &mut TranscriptView) {
+        let (frames, mut rx) = crate::tui::FrameRequester::test_channel();
+        view.request_visible_images(&frames, async { true }, /*streaming*/ None);
+        tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 5), rx.recv())
+            .await
+            .expect("retained Kitty image should load at the frame dimensions")
+            .unwrap();
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("generated.png");
+    image::RgbImage::new(80, 96).save(&path).unwrap();
+    let cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(new_image_generation_call(
+        "call".into(),
+        "completed",
+        Some("geometry needle".into()),
+        Some(AbsolutePathBuf::try_from(path).unwrap()),
+    ))];
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 80, /*height*/ 20,
+    );
+    let mut buf = Buffer::empty(area);
+    for protocol in [ImageProtocol::Kitty, ImageProtocol::KittyLocalFile] {
+        let mut view = TranscriptView {
+            image_protocol: Some(protocol),
+            cell_size: Some((8, 16)),
+            ..TranscriptView::default()
+        };
+        view.render(area, &mut buf, &cells);
+        load_preview(&mut view).await;
+        view.render(area, &mut buf, &cells);
+        assert!(view.begin_select_mode(&cells));
+        view.handle_key(KeyCode::Char('/').into(), &cells).unwrap();
+        assert!(view.paste_search("geometry needle"));
+        while view.advance_search(&cells) {}
+        view.handle_key(KeyCode::Enter.into(), &cells).unwrap();
+        view.render(area, &mut buf, &cells);
+        let key = EntryKey::cell(&cells[0]);
+        let held = view.search.match_layout(key).unwrap();
+        let expanded = held.text().to_owned();
+        assert!(held.visible_image().is_some());
+        for (size, close_find, selecting) in [
+            (Some((12, 24)), false, true),
+            (None, true, true),
+            (Some((8, 16)), false, false),
+        ] {
+            if close_find {
+                view.handle_key(KeyCode::Char('q').into(), &cells).unwrap();
+                assert!(!view.search.is_active());
+                assert!(view.begin_select_mode(&cells));
+            } else if !selecting {
+                view.handle_key(KeyCode::Char('q').into(), &cells).unwrap();
+            }
+            view.cell_size = size;
+            view.render(area, &mut buf, &cells);
+            let layout = view.layout(&cells, /*index*/ 0).unwrap();
+            assert_eq!(
+                layout.tool_image.as_ref().unwrap().cell_size,
+                size,
+                "retained Kitty image request must use the frame dimensions"
+            );
+            if layout.visible_image().is_none() {
+                load_preview(&mut view).await;
+                view.render(area, &mut buf, &cells);
+            }
+            let layout = view.layout(&cells, /*index*/ 0).unwrap();
+            let image = layout.visible_image().unwrap();
+            let pixels = size.unwrap_or((8, 16));
+            assert_eq!((image.cell_width, image.cell_height), pixels);
+            assert_eq!(u32::from(image.rows), 96_u32.div_ceil(pixels.1));
+            assert_eq!(layout.text(), expanded);
+        }
+    }
+}
+
+#[tokio::test]
+async fn retained_tool_images_refit_after_width_changes() {
+    check_retained_tool_image_refresh(/*replace_file*/ false).await;
+}
+
+#[tokio::test]
+async fn retained_tool_images_reload_after_file_changes() {
+    check_retained_tool_image_refresh(/*replace_file*/ true).await;
+}
+
+async fn check_retained_tool_image_refresh(replace_file: bool) {
+    use crate::history_cell::new_image_generation_call;
+    use crate::pets::ImageProtocol;
+    use codex_utils_absolute_path::AbsolutePathBuf;
+    use crossterm::event::KeyCode;
+
+    async fn load_preview(view: &mut TranscriptView) {
+        let (frames, mut rx) = crate::tui::FrameRequester::test_channel();
+        view.request_visible_images(&frames, async { true }, /*streaming*/ None);
+        tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 5), rx.recv())
+            .await
+            .expect("retained tool preview should load")
+            .unwrap();
+    }
+
+    for protocol in [
+        ImageProtocol::Sixel,
+        ImageProtocol::Kitty,
+        ImageProtocol::KittyLocalFile,
+    ] {
+        for state in ["find", "selection", "reading"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("generated.png");
+            image::RgbImage::from_pixel(640, 96, image::Rgb([255, 0, 0]))
+                .save(&path)
+                .unwrap();
+            let cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(new_image_generation_call(
+                "call".into(),
+                "completed",
+                Some("geometry needle".into()),
+                Some(AbsolutePathBuf::try_from(path.clone()).unwrap()),
+            ))];
+            let mut view = TranscriptView {
+                image_protocol: Some(protocol),
+                cell_size: Some((8, 16)),
+                ..TranscriptView::default()
+            };
+            let area = Rect::new(
+                /*x*/ 0, /*y*/ 0, /*width*/ 80, /*height*/ 30,
+            );
+            let mut buf = Buffer::empty(area);
+            view.render(area, &mut buf, &cells);
+            load_preview(&mut view).await;
+            view.render(area, &mut buf, &cells);
+            assert!(view.begin_select_mode(&cells));
+            view.handle_key(KeyCode::Char('/').into(), &cells).unwrap();
+            assert!(view.paste_search("geometry needle"));
+            while view.advance_search(&cells) {}
+            view.handle_key(KeyCode::Enter.into(), &cells).unwrap();
+            view.render(area, &mut buf, &cells);
+            let expanded = view.layout(&cells, /*index*/ 0).unwrap().text().to_owned();
+            assert!(expanded.contains("geometry needle"));
+            if state != "find" {
+                view.handle_key(KeyCode::Char('q').into(), &cells).unwrap();
+                assert!(!view.search.is_active());
+                if state == "selection" {
+                    assert!(view.begin_select_mode(&cells));
+                }
+            }
+            let offsets = view
+                .selection
+                .as_ref()
+                .map(|s| (s.start.offset, s.end.offset));
+            if replace_file {
+                image::RgbImage::from_pixel(320, 192, image::Rgb([0, 0, 255]))
+                    .save(&path)
+                    .unwrap();
+                view.render(area, &mut buf, &cells);
+                assert!(
+                    view.layout(&cells, /*index*/ 0)
+                        .unwrap()
+                        .visible_image()
+                        .is_none(),
+                    "retained preview must invalidate changed image files"
+                );
+                load_preview(&mut view).await;
+                view.render(area, &mut buf, &cells);
+                let layout = view.layout(&cells, /*index*/ 0).unwrap();
+                let image = layout.visible_image().expect("updated file preview");
+                assert_eq!(*image.pixels.get_pixel(0, 0), image::Rgba([0, 0, 255, 255]));
+                assert_eq!(layout.text(), expanded);
+            } else {
+                let mut previous_columns = 0;
+                for width in [12, 40] {
+                    let narrow = Rect { width, ..area };
+                    view.render(narrow, &mut buf, &cells);
+                    let layout = view.layout(&cells, /*index*/ 0).unwrap();
+                    let image = layout
+                        .visible_image()
+                        .expect("retained preview must refit after width-only resize");
+                    assert!(image.columns <= width - 2);
+                    assert!(image.columns > previous_columns);
+                    previous_columns = image.columns;
+                    assert_eq!(layout.text(), expanded);
+                    let again = view.layout(&cells, /*index*/ 0).unwrap();
+                    assert!(
+                        Arc::ptr_eq(image, again.visible_image().unwrap()),
+                        "unchanged fitted pixels should be reused"
+                    );
+                }
+            }
+            assert_eq!(
+                view.selection
+                    .as_ref()
+                    .map(|s| (s.start.offset, s.end.offset)),
+                offsets
+            );
+            assert_eq!(view.search.is_active(), state == "find");
+        }
+    }
 }

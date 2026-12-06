@@ -104,6 +104,7 @@ enum RenderContent {
 /// Shared scrolling and interaction state for compact and detailed transcript presentations.
 pub(crate) struct TranscriptView {
     pub(crate) image_protocol: Option<crate::pets::ImageProtocol>,
+    pub(crate) cell_size: Option<(u32, u32)>,
     pub(crate) bidi_layout: bool,
     pub(crate) agent_links: Option<crate::backend_id::BackendId>,
     pub(crate) document_links: bool,
@@ -151,6 +152,7 @@ impl Default for TranscriptView {
     fn default() -> Self {
         Self {
             image_protocol: None,
+            cell_size: None,
             bidi_layout: false,
             agent_links: None,
             document_links: false,
@@ -237,7 +239,7 @@ impl TranscriptView {
             self.area.height + u16::from(self.prompt_header_target.is_some());
         self.composer_tip = None;
         self.prompt_header_target = None;
-        self.cache.begin_frame(area.height);
+        self.cache.begin_frame(area.height, self.cell_size);
         self.sync_history_tail(cells);
         let current_cells = cells;
         let snapshot = self.snapshot_cells();

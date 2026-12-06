@@ -41,6 +41,7 @@ impl PartialEq for Request {
 struct Pixels {
     file: Option<ImageFile>,
     preview: Option<PreparedImage>,
+    fitted: Option<(u16, Arc<TranscriptImage>)>,
 }
 
 #[derive(Default)]
@@ -66,7 +67,18 @@ impl TranscriptImages {
             self.cache.retain(|(key, _)| key != request);
             return None;
         }
-        pixels.preview.as_ref()?.for_columns(columns, request.kind)
+        let (_, pixels) = self.cache.iter_mut().find(|(key, _)| key == request)?;
+        if let Some((width, image)) = &pixels.fitted
+            && *width == columns
+        {
+            return Some(Arc::clone(image));
+        }
+        let image = pixels
+            .preview
+            .as_ref()?
+            .for_columns(columns, request.kind)?;
+        pixels.fitted = Some((columns, Arc::clone(&image)));
+        Some(image)
     }
 
     /// Return the cell whose cached text layout can now include a preview.
@@ -89,7 +101,11 @@ impl TranscriptImages {
         // Generated artifacts live on the daemon host. The other paths belong
         // to the executor and need a check of this thread’s workspace.
         let denied = self.loading.recently_denied();
-        let visible: Vec<_> = visible.collect();
+        // A held layout records its missing size so it can refresh when
+        // dimensions arrive. Only start decoding once the raster can fit.
+        let visible: Vec<_> = visible
+            .filter(|r| r.protocol != ImageProtocol::Sixel || r.cell_size.is_some())
+            .collect();
         let Some(&request) = visible
             .iter()
             .find(|r| (!denied || r.kind == PreviewKind::Generated) && self.get(r).is_none())
@@ -122,7 +138,14 @@ impl TranscriptImages {
                     request.cell_size,
                 )
             });
-            (request, Pixels { file, preview })
+            (
+                request,
+                Pixels {
+                    file,
+                    preview,
+                    fitted: None,
+                },
+            )
         });
     }
 }

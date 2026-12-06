@@ -1,0 +1,7 @@
+---
+source: tui/tests/suite/sixel_geometry_tests.rs
+assertion_line: 74
+expression: "terminal.screen_contents().lines().filter(|line|\nline.contains(\"palette-draft\") ||\nline.contains(\"PNG ·\")).map(str::trim_end).collect::<Vec<_>>().join(\"\\n\")"
+---
+  >_ OpenAI Codex (v0.0.0)                                                     │ PNG · 32 × 24
+› palette-draft                                                                │

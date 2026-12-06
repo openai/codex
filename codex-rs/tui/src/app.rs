@@ -1561,12 +1561,15 @@ impl App {
     }
 
     fn prepare_frame_images(&mut self, tui: &tui::Tui) -> Option<crate::pets::ImageProtocol> {
-        let protocol = self.preview_image_protocol(tui).filter(|_| {
+        let protocol = self.preview_image_protocol(tui);
+        let cell_size = protocol.and_then(|_| crate::tui::image_cells::terminal_cell_size());
+        self.transcript_view.cell_size = cell_size;
+        let protocol = protocol.filter(|_| {
             !self.app_server_target.uses_remote_workspace()
                 && crate::projectless::has_only_local_environments(&self.environment_manager)
         });
         self.chat_widget
-            .prepare_composer_images(protocol, &tui.frame_requester());
+            .prepare_composer_images(protocol, cell_size, &tui.frame_requester());
         protocol
     }
 

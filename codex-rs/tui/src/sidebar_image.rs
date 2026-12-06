@@ -17,7 +17,6 @@ use crate::image_decode::MAX_PREVIEW_EDGE;
 use crate::pets::ImageProtocol;
 use crate::transcript_image::ImagePlacement;
 use crate::transcript_image::TranscriptImage;
-use crate::transcript_image::terminal_cell_size;
 
 #[cfg(test)]
 #[path = "sidebar_image_tests.rs"]
@@ -86,6 +85,7 @@ impl SidebarImage {
         area: Rect,
         buf: &mut Buffer,
         protocol: Option<ImageProtocol>,
+        cell_size: Option<(u32, u32)>,
     ) -> Option<ImagePlacement> {
         Line::from(self.label.as_str()).dim().render(area, buf);
         let available_rows = area.height.saturating_sub(1 + u16::from(area.height > 2));
@@ -101,8 +101,8 @@ impl SidebarImage {
             return None;
         }
         let Some((protocol, (cw, ch))) = protocol.and_then(|protocol| {
-            let size = terminal_cell_size()
-                .or_else(|| (protocol != ImageProtocol::Sixel).then_some((8, 16)))?;
+            let size =
+                cell_size.or_else(|| (protocol != ImageProtocol::Sixel).then_some((8, 16)))?;
             Some((protocol, size))
         }) else {
             Line::from("Image preview unavailable in this terminal").render(body, buf);

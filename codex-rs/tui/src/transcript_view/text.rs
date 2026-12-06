@@ -705,12 +705,10 @@ impl TextLayout {
     pub(super) fn visible_image(
         &self,
     ) -> Option<&std::sync::Arc<crate::transcript_image::TranscriptImage>> {
-        self.image.as_ref().filter(|image| {
-            image.columns + 2 <= self.width
-                && (image.protocol != crate::pets::ImageProtocol::Sixel
-                    || crate::transcript_image::terminal_cell_size()
-                        == Some((image.cell_width, image.cell_height)))
-        })
+        // LayoutCache drops these layouts when the frame's cell size changes.
+        self.image
+            .as_ref()
+            .filter(|image| image.columns + 2 <= self.width)
     }
 
     /// A control label is visible activity even when its selectable source is empty.

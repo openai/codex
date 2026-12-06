@@ -182,12 +182,38 @@ impl TranscriptView {
         }
         let key = self.entry_key(cells, index);
         if let Some(layout) = self.search.match_layout(key) {
-            if self.selection.is_none() && layout.tool_image.is_some() && layout.image.is_none() {
-                return self.entry_layout(cells, index, /*full_content*/ true);
+            if layout.tool_image.is_some() {
+                return Some(self.refit_tool_image(&layout));
             }
             return Some(layout);
         }
         self.base_layout(cells, index)
+    }
+
+    // Keep the held text revision, disclosure and selection offsets while
+    // refreshing raster geometry and file contents through the image cache.
+    fn refit_tool_image(&mut self, held: &Arc<TextLayout>) -> Arc<TextLayout> {
+        let Some(mut request) = held.tool_image.clone() else {
+            return Arc::clone(held);
+        };
+        request.cell_size = self.cache.cell_size();
+        let image = if held.width > 2 {
+            self.cache.images.fitted(&request, held.width - 2)
+        } else {
+            None
+        };
+        let unchanged_image = match (&held.image, &image) {
+            (Some(previous), Some(current)) => Arc::ptr_eq(previous, current),
+            (None, None) => true,
+            _ => false,
+        };
+        if held.tool_image.as_ref() == Some(&request) && unchanged_image {
+            return Arc::clone(held);
+        }
+        let mut layout = held.rewrap(held.width);
+        layout.tool_image = Some(request);
+        layout.image = image;
+        Arc::new(layout)
     }
 
     /// Resolve manual disclosure and retained revisions, without Find's temporary expansion.
@@ -201,13 +227,14 @@ impl TranscriptView {
         if let Some(layout) = self
             .snapshot()
             .and_then(|snapshot| snapshot.pinned.get(&key))
-            // Refresh previews after selection releases the pinned text layout.
-            .filter(|layout| {
-                self.selection.is_some()
-                    || (!layout.has_markdown_images && layout.tool_image.is_none())
-            })
+            // Inline markdown images still refresh after selection releases.
+            .filter(|layout| self.selection.is_some() || !layout.has_markdown_images)
+            .cloned()
         {
-            return Some(Arc::clone(layout));
+            if layout.tool_image.is_some() {
+                return Some(self.refit_tool_image(&layout));
+            }
+            return Some(layout);
         }
         if index == cells.len() && self.snapshot().is_some() {
             return None;
@@ -347,7 +374,7 @@ impl LayoutCache {
         })
     }
 
-    pub(super) fn begin_frame(&mut self, viewport_height: u16) {
+    pub(super) fn begin_frame(&mut self, viewport_height: u16, cell_size: Option<(u32, u32)>) {
         self.viewport_height = viewport_height;
         self.trim_to_viewport();
         self.frame = self.frame.wrapping_add(/*rhs*/ 1);
@@ -357,7 +384,7 @@ impl LayoutCache {
             foreground: crate::terminal_palette::default_fg(),
             background: crate::terminal_palette::default_bg(),
             color_level: crate::terminal_palette::stdout_color_level(),
-            cell_size: crate::transcript_image::terminal_cell_size(),
+            cell_size,
         };
         if self.render_state.as_ref() != Some(&state) {
             self.entries.clear();
@@ -407,7 +434,6 @@ impl LayoutCache {
         if !presentation.summarized
             && let Some(protocol) = presentation.image_protocol
             && width > 2
-            && (protocol != crate::pets::ImageProtocol::Sixel || self.cell_size().is_some())
             && let Some(path) = cell.image_path()
         {
             use crate::transcript_image::PreviewKind;

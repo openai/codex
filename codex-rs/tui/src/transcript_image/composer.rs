@@ -17,7 +17,6 @@ use super::ImagePlacement;
 use super::TranscriptImage;
 use super::background::ImageLoader;
 use super::local::ImageFile;
-use super::terminal_cell_size;
 use crate::bottom_pane::LocalImageAttachment;
 use crate::bottom_pane::TextArea;
 use crate::image_decode::Preview;
@@ -48,12 +47,13 @@ pub(crate) struct ComposerImages {
 impl ComposerImages {
     pub(crate) fn for_terminal(
         protocol: ImageProtocol,
+        cell_size: Option<(u32, u32)>,
         previous: Option<Self>,
         frames: &FrameRequester,
     ) -> Option<Self> {
         // Kitty can scale a nominal raster into its cell placement. Sixel needs physical pixels.
-        let cell_size = terminal_cell_size()
-            .or_else(|| (protocol != ImageProtocol::Sixel).then_some((8, 16)))?;
+        let cell_size =
+            cell_size.or_else(|| (protocol != ImageProtocol::Sixel).then_some((8, 16)))?;
         let background = crate::terminal_palette::default_bg()
             .map(crate::style::user_message_bg_rgb)
             .unwrap_or((48, 48, 48));

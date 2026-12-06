@@ -222,6 +222,7 @@ impl ChatWidget {
     pub(crate) fn prepare_composer_images(
         &mut self,
         protocol: Option<crate::pets::ImageProtocol>,
+        cell_size: Option<(u32, u32)>,
         frames: &crate::tui::FrameRequester,
     ) {
         self.composer_images = protocol
@@ -232,6 +233,7 @@ impl ChatWidget {
             .and_then(|protocol| {
                 crate::transcript_image::composer::ComposerImages::for_terminal(
                     protocol,
+                    cell_size,
                     self.composer_images.take(),
                     frames,
                 )

@@ -108,6 +108,7 @@ pub(super) struct DocumentRenderOptions<'a> {
     pub(super) resize_hint: Option<&'a str>,
     pub(super) hint_focus: HintFocus,
     pub(super) image_protocol: Option<ImageProtocol>,
+    pub(super) cell_size: Option<(u32, u32)>,
 }
 
 const MAX_MODEL_DOCUMENTS: usize = 8;
@@ -466,6 +467,7 @@ impl Document {
             hint_focus,
             resize_preview,
             image_protocol,
+            cell_size,
         } = options;
         let buf = &mut *frame.buffer;
         let [_, area] = side_pane::tab_and_body(panel);
@@ -567,7 +569,7 @@ impl Document {
             State::Image(image) => {
                 frame
                     .image_placements
-                    .extend(image.paint(body, buf, image_protocol))
+                    .extend(image.paint(body, buf, image_protocol, cell_size))
             }
             State::Loading(started) => {
                 let glyph = crate::motion::loading_glyph(*started, motion, frames);

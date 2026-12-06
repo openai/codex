@@ -30,6 +30,8 @@ mod gov_cloud_guidance;
 mod job_control;
 #[path = "live_palette_tests.rs"]
 mod live_palette;
+#[path = "sixel_geometry_tests.rs"]
+mod sixel_geometry;
 #[path = "startup_color_replay_tests.rs"]
 mod startup_color_replay;
 #[path = "startup_idle_escape_tests.rs"]
@@ -456,6 +458,18 @@ impl PtyCodex {
         extra_args: &[&str],
         editor: Option<&Path>,
     ) -> Result<Self> {
+        let mut command = Command::new(codex);
+        command.env("TERM_PROGRAM", "kitty");
+        Self::start_command(command, repo_root, codex_home, extra_args, editor)
+    }
+
+    fn start_command(
+        mut command: Command,
+        repo_root: &Path,
+        codex_home: TempDir,
+        extra_args: &[&str],
+        editor: Option<&Path>,
+    ) -> Result<Self> {
         let mut master_fd = -1;
         let mut slave_fd = -1;
         let mut window_size = libc::winsize {
@@ -487,7 +501,6 @@ impl PtyCodex {
         let stdin = slave.try_clone().context("clone pseudo-terminal stdin")?;
         let stdout = slave.try_clone().context("clone pseudo-terminal stdout")?;
 
-        let mut command = Command::new(codex);
         if let Some(editor) = editor {
             command.env("VISUAL", editor);
         }
@@ -508,7 +521,6 @@ impl PtyCodex {
             .env_remove("NO_COLOR")
             .env("COLORTERM", "truecolor")
             .env_remove("VTE_VERSION")
-            .env("TERM_PROGRAM", "kitty")
             .env_remove("TERM_PROGRAM_VERSION")
             // This synthetic terminal supports enhanced keys, regardless of the host policy.
             .env("CODEX_TUI_DISABLE_KEYBOARD_ENHANCEMENT", "0")
@@ -706,6 +718,11 @@ impl PtyCodex {
 impl Drop for PtyCodex {
     fn drop(&mut self) {
         let _ = self.child.kill();
+        // Darwin waits for a controlling terminal's output to drain when its
+        // session leader exits. No reader remains once the fixture is dropped.
+        #[cfg(target_os = "macos")]
+        // SAFETY: the fixture owns the slave descriptor until after this call.
+        let _ = unsafe { libc::tcflush(self.slave.as_raw_fd(), libc::TCOFLUSH) };
         let _ = self.child.wait();
     }
 }
