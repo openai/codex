@@ -23,6 +23,14 @@ fn comparison_keys_preserve_differences_between_grants_and_restrictions() -> Res
 }
 
 #[test]
+fn nat64_wildcards_still_restrict_the_translated_route() -> Result<()> {
+    let denied = compile_denylist(&["64:ff9b::*".into()])?;
+    assert!(denied.restricts_ip("64:ff9b::8.8.8.8".parse()?));
+    assert!(!denied.restricts_ip("8.8.8.8".parse()?));
+    Ok(())
+}
+
+#[test]
 fn unicode_wildcards_preserve_utf8_byte_matching() {
     for (pattern, host, expected) in [
         ("api?.com", "api1.com", true),

@@ -2402,16 +2402,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn host_resolves_to_non_public_ip_blocks_private_resolution() {
-        let blocked = host_resolves_to_non_public_ip(
-            "local.example",
-            /*port*/ 80,
-            Duration::from_millis(10),
-            |_host, _port| async { Ok(vec!["127.0.0.1:80".parse().unwrap()]) },
-        )
-        .await;
-
-        assert!(blocked);
+    async fn host_blocked_checks_all_dns_answers_for_allowlisted_hostname() {
+        let state = network_proxy_state_for_policy(network_settings(&["example.com"], &[]));
+        let blocked = HostBlockDecision::Blocked(HostBlockReason::NotAllowedLocal);
+        for (ip, expected) in [
+            ("127.0.0.1", blocked),
+            ("64:ff9b:1:c0a8:f0:a00::", blocked),
+            ("64:ff9b::192.168.240.10", blocked),
+            ("64:ff9b::8.8.8.8", HostBlockDecision::Allowed),
+        ] {
+            let decision = state
+                .host_blocked_with_lookup(
+                    "example.com",
+                    /*port*/ 80,
+                    /*allow_local_binding*/ None,
+                    HostAuthorization::RequireAllowlist,
+                    |_host, port| async move {
+                        Ok(vec![
+                            SocketAddr::from(([8, 8, 8, 8], port)),
+                            SocketAddr::new(ip.parse().unwrap(), port),
+                        ])
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(decision, expected, "{ip}");
+        }
     }
 
     #[tokio::test]

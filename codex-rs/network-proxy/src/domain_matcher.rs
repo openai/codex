@@ -3,6 +3,7 @@
 //! Callers normalize candidate hosts before matching. No IDNA conversion is performed.
 //! Byte matching preserves the historical globset wildcard semantics.
 
+use crate::policy::canonical_ip_for_restrictions;
 use anyhow::Result;
 use anyhow::bail;
 use anyhow::ensure;
@@ -45,7 +46,7 @@ impl DomainPatternSet {
                 if !candidate.contains('%')
                     && let Some(ip) = crate::policy::numeric_host_address(&candidate)
                 {
-                    restricted_ip_literals.insert(ip.to_canonical());
+                    restricted_ip_literals.insert(canonical_ip_for_restrictions(ip));
                 }
                 compiled.push(candidate.into_bytes());
             }
@@ -74,17 +75,17 @@ impl DomainPatternSet {
             })
     }
 
-    /// An IPv4 address and its IPv4-mapped IPv6 form can dial the same peer.
-    /// Check both spellings for restrictive rules, without expanding allowlists.
+    /// Match exact restrictions across IPv4, IPv4-mapped IPv6, and the well-known NAT64 prefix.
     pub(crate) fn restricts_ip(&self, ip: IpAddr) -> bool {
         if self.patterns.is_empty() {
             return false;
         }
-        let ip = ip.to_canonical();
-        if self.restricted_ip_literals.contains(&ip) {
+        let destination = canonical_ip_for_restrictions(ip);
+        if self.restricted_ip_literals.contains(&destination) {
             return true;
         }
-        match ip {
+        // Wildcard patterns can restrict the NAT64 route itself.
+        match ip.to_canonical() {
             IpAddr::V4(ip) => {
                 self.is_match(ip.to_string()) || self.is_match(ip.to_ipv6_mapped().to_string())
             }

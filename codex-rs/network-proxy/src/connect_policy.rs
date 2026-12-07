@@ -428,7 +428,11 @@ mod tests {
                 attempts: Arc::default(),
                 authorization,
             };
-            for ip in [addr.ip(), Ipv4Addr::LOCALHOST.to_ipv6_mapped().into()] {
+            for ip in [
+                addr.ip(),
+                Ipv4Addr::LOCALHOST.to_ipv6_mapped().into(),
+                "64:ff9b::127.0.0.1".parse().unwrap(),
+            ] {
                 let error = dial
                     .connect(SocketAddr::new(ip, addr.port()))
                     .await
@@ -462,13 +466,25 @@ mod tests {
         assert_addresses_blocked(HostAuthorization::Approved).await;
     }
 
-    #[test]
-    fn resolved_private_address_does_not_match_allowlisted_hostname() {
-        let host = Host::Name("example.com".parse().expect("valid domain"));
-
-        assert!(!target_matches_non_public_addr(
-            &host,
-            Ipv4Addr::LOCALHOST.into()
-        ));
+    #[tokio::test]
+    async fn direct_connector_rejects_non_public_addresses_for_allowlisted_hostname() {
+        let mut config = NetworkProxyConfig::default();
+        config.set_allowed_domains(vec!["example.com".into()]);
+        let connector = TargetCheckedStreamConnector {
+            state: Arc::new(network_proxy_state_for_policy(config)),
+            target: "example.com:443".parse().unwrap(),
+            authorization: HostAuthorization::RequireAllowlist,
+            attempts: Arc::default(),
+        };
+        for ip in ["127.0.0.1", "64:ff9b:1::192.0.2.1", "64:ff9b::192.0.2.1"] {
+            let addr = SocketAddr::new(ip.parse().unwrap(), connector.target.port);
+            let err = connector.connect(addr).await.unwrap_err();
+            assert_eq!(
+                err.downcast_ref::<io::Error>().unwrap().kind(),
+                io::ErrorKind::PermissionDenied,
+                "{addr}"
+            );
+        }
+        assert_eq!(connector.attempts.load(Ordering::Relaxed), BLOCKED);
     }
 }

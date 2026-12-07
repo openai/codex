@@ -7,6 +7,64 @@ use pretty_assertions::assert_eq;
 use std::cell::Cell;
 
 #[tokio::test]
+async fn exact_ip_restrictions_follow_ipv4_across_mapped_and_nat64_addresses() -> Result<()> {
+    let addresses = ["8.8.8.8", "::ffff:8.8.8.8", "64:ff9b::8.8.8.8"];
+    for rule in addresses {
+        let mut deny = NetworkProxyConfig::default();
+        deny.set_allowed_domains(vec!["*".into()]);
+        let mut review = deny.clone();
+        deny.set_denied_domains(vec![rule.into()]);
+        review.review_domains.push(rule.into());
+
+        for (config, reason) in [
+            (deny, HostBlockReason::Denied),
+            (review, HostBlockReason::NotAllowed),
+        ] {
+            let state = network_proxy_state_for_policy(config);
+            for address in addresses {
+                assert_eq!(
+                    state.host_blocked(address, /*port*/ 443).await?,
+                    HostBlockDecision::Blocked(reason),
+                    "{rule} must restrict the literal {address}"
+                );
+                assert!(
+                    state
+                        .resolved_target_blocked(
+                            "allowed.example",
+                            address.parse()?,
+                            HostAuthorization::RequireAllowlist,
+                        )
+                        .await?,
+                    "{rule} must restrict an allowed hostname resolving to {address}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn ipv4_and_nat64_require_separate_explicit_grants() -> Result<()> {
+    let ipv4 = "8.8.8.8";
+    let nat64 = "64:ff9b::808:808";
+    for (grant, other) in [(ipv4, nat64), (nat64, ipv4)] {
+        let mut config = NetworkProxyConfig::default();
+        config.set_allowed_domains(vec![grant.into()]);
+        let state = network_proxy_state_for_policy(config);
+        assert_eq!(
+            state.host_blocked(grant, /*port*/ 443).await?,
+            HostBlockDecision::Allowed
+        );
+        assert_eq!(
+            state.host_blocked(other, /*port*/ 443).await?,
+            HostBlockDecision::Blocked(HostBlockReason::NotAllowed),
+            "{grant} must not grant access to {other}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn unapproved_hosts_do_not_trigger_dns() {
     for allowed in [vec![], vec!["allowed.example".to_string()]] {
         let mut config = NetworkProxyConfig::default();
