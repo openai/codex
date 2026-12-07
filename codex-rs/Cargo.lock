@@ -2316,6 +2316,7 @@ dependencies = [
  "futures",
  "libc",
  "pretty_assertions",
+ "rayon-core",
  "semver",
  "serde",
  "serde_json",

@@ -187,13 +187,58 @@ pub(crate) async fn executable_identity(executable: &Path) -> Result<ExecutableI
     tokio::task::spawn_blocking(move || {
         let executable = std::fs::canonicalize(&executable).unwrap_or(executable);
         let mut identity = std::fs::File::open(&executable)
-            .and_then(executable_identity_from_reader)
+            .and_then(executable_identity_from_file)
             .with_context(|| format!("failed to read executable {}", executable.display()))?;
         identity.path_digest = Some(path_digest(&executable));
         Ok(identity)
     })
     .await
     .context("executable identity task failed")?
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const PARALLEL_HASH_BUFFER_BYTES: usize = 8 * 1024 * 1024;
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+use self::executable_identity_from_reader as executable_identity_from_file;
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn executable_identity_from_file(mut file: std::fs::File) -> std::io::Result<ExecutableIdentity> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(4);
+    if workers == 1
+        || !file.metadata().is_ok_and(|metadata| {
+            metadata.is_file() && metadata.len() >= PARALLEL_HASH_BUFFER_BYTES as u64
+        })
+    {
+        return executable_identity_from_reader(file);
+    }
+    // A small, temporary pool leaves CPU available for the rest of startup.
+    let Ok(pool) = rayon_core::ThreadPoolBuilder::new()
+        .num_threads(workers)
+        .build()
+    else {
+        return executable_identity_from_reader(file);
+    };
+    pool.install(|| {
+        let mut hasher = blake3::Hasher::new();
+        let mut buffer = vec![0_u8; PARALLEL_HASH_BUFFER_BYTES];
+        loop {
+            match std::io::Read::read(&mut file, &mut buffer) {
+                Ok(0) => break,
+                Ok(size) => {
+                    hasher.update_rayon(&buffer[..size]);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(ExecutableIdentity {
+            digest: *hasher.finalize().as_bytes(),
+            path_digest: None,
+        })
+    })
 }
 
 pub(crate) fn executable_identity_from_reader(

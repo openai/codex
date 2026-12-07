@@ -483,6 +483,7 @@ ratatui = { version = "0.30.2", default-features = false, features = [
     "underline-color",
 ] }
 ratatui-macros = "0.7.2"
+rayon-core = "1.13.0"
 rcgen = { version = "0.14.7", default-features = false, features = [
     "aws_lc_rs",
     "pem",
