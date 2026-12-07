@@ -1,7 +1,5 @@
 // based on item types from codex-rs/exec/src/exec_events.rs
 
-import type { ContentBlock as McpContentBlock } from "@modelcontextprotocol/sdk/types.js";
-
 /** The status of a command execution. */
 export type CommandExecutionStatus = "in_progress" | "completed" | "failed";
 
@@ -43,6 +41,48 @@ export type FileChangeItem = {
 
 /** The status of an MCP tool call. */
 export type McpToolCallStatus = "in_progress" | "completed" | "failed";
+
+// Mirror the MCP SDK without requiring consumers to install it. Its optional
+// fields allow explicit undefined even with exactOptionalPropertyTypes enabled.
+type McpAnnotations = {
+  audience?: ("user" | "assistant")[] | undefined;
+  priority?: number | undefined;
+  lastModified?: string | undefined;
+};
+
+type McpIcon = {
+  src: string;
+  mimeType?: string | undefined;
+  sizes?: string[] | undefined;
+  theme?: "light" | "dark" | undefined;
+};
+
+type McpContentBlock = {
+  annotations?: McpAnnotations | undefined;
+  _meta?: Record<string, unknown> | undefined;
+} & (
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string }
+  | { type: "audio"; data: string; mimeType: string }
+  | {
+      type: "resource";
+      resource: {
+        uri: string;
+        mimeType?: string | undefined;
+        _meta?: Record<string, unknown> | undefined;
+      } & ({ text: string } | { blob: string });
+    }
+  | {
+      type: "resource_link";
+      uri: string;
+      name: string;
+      title?: string | undefined;
+      description?: string | undefined;
+      mimeType?: string | undefined;
+      size?: number | undefined;
+      icons?: McpIcon[] | undefined;
+    }
+);
 
 /**
  * Represents a call to an MCP tool. The item starts when the invocation is dispatched
