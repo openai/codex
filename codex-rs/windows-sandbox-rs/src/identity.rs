@@ -17,7 +17,7 @@ use crate::setup::gather_read_roots;
 use crate::setup::gather_write_roots_for_permissions;
 use crate::setup::offline_proxy_settings_from_env;
 use crate::setup::run_elevated_setup_with_proxy_settings;
-use crate::setup::run_setup_refresh_with_overrides_and_proxy_settings;
+use crate::setup::run_setup_refresh_inner;
 use crate::setup::sandbox_users_path;
 use crate::setup::setup_marker_path;
 use crate::winutil::local_user_flags;
@@ -296,7 +296,7 @@ pub fn require_logon_sandbox_creds(
         proxy_enforced,
     };
     let (creds, offline_proxy_settings) = require_sandbox_account(&request, proxy_settings_mode)?;
-    run_setup_refresh_with_overrides_and_proxy_settings(
+    run_setup_refresh_inner(
         request,
         crate::setup::SetupRootOverrides {
             read_roots: Some(needed_read),
@@ -305,7 +305,9 @@ pub fn require_logon_sandbox_creds(
             deny_read_paths: Some(deny_read_paths_override.to_vec()),
             deny_write_paths: Some(deny_write_paths_override.to_vec()),
         },
-        &offline_proxy_settings,
+        read_roots_override.unwrap_or_default(),
+        Some(&offline_proxy_settings),
+        runtime,
     )?;
     Ok(creds)
 }

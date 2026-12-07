@@ -710,11 +710,18 @@ fn run_read_acl_only(payload: &Payload, log: &mut dyn Write) -> Result<()> {
             return Ok(());
         }
     };
-    log_line(log, "read-acl-only mode: applying read ACLs")?;
+    grant_read_acls(&payload.read_roots, log, payload.refresh_only)
+}
+
+pub(crate) fn grant_read_acls(
+    read_roots: &[PathBuf],
+    log: &mut dyn Write,
+    fail_on_error: bool,
+) -> Result<()> {
     let sandbox_group_sid = resolve_sandbox_users_group_sid()?;
     let sandbox_group_psid = sid_bytes_to_psid(&sandbox_group_sid)?;
     let mut refresh_errors: Vec<String> = Vec::new();
-    if !payload.read_roots.is_empty() {
+    if !read_roots.is_empty() {
         let users_sid = resolve_sid("Users")?;
         let users_psid = sid_bytes_to_psid(&users_sid)?;
         let auth_sid = resolve_sid("Authenticated Users")?;
@@ -727,7 +734,7 @@ fn run_read_acl_only(payload: &Payload, log: &mut dyn Write) -> Result<()> {
             rx_psids: &rx_psids,
         };
         apply_read_acls(
-            &payload.read_roots,
+            read_roots,
             &subjects,
             log,
             &mut refresh_errors,
@@ -757,7 +764,7 @@ fn run_read_acl_only(payload: &Payload, log: &mut dyn Write) -> Result<()> {
             log,
             &format!("read ACL run completed with errors: {refresh_errors:?}"),
         )?;
-        if payload.refresh_only {
+        if fail_on_error {
             anyhow::bail!("read ACL run had errors");
         }
     }

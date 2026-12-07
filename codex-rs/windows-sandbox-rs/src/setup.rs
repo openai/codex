@@ -1,6 +1,7 @@
 pub use crate::runtime_ownership::SetupRuntime;
 use serde::Deserialize;
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -252,20 +253,8 @@ pub fn run_setup_refresh(
             deny_read_paths: Some(deny_read_paths),
             ..SetupRootOverrides::default()
         },
+        &[],
         /*offline_proxy_settings_override*/ None,
-        current_setup_runtime(),
-    )
-}
-
-pub(crate) fn run_setup_refresh_with_overrides_and_proxy_settings(
-    request: SandboxSetupRequest<'_>,
-    overrides: SetupRootOverrides,
-    offline_proxy_settings: &OfflineProxySettings,
-) -> Result<()> {
-    run_setup_refresh_inner(
-        request,
-        overrides,
-        Some(offline_proxy_settings),
         current_setup_runtime(),
     )
 }
@@ -292,7 +281,7 @@ pub fn run_setup_refresh_with_extra_read_roots(
         setup_refresh_deny_read_paths(permission_profile, workspace_roots, command_cwd)?;
     let runtime = current_setup_runtime();
     let mut read_roots = gather_read_roots(command_cwd, &permissions, env_map, codex_home, runtime);
-    read_roots.extend(extra_read_roots);
+    read_roots.extend_from_slice(&extra_read_roots);
     run_setup_refresh_inner(
         SandboxSetupRequest {
             permissions: &permissions,
@@ -308,6 +297,7 @@ pub fn run_setup_refresh_with_extra_read_roots(
             deny_read_paths: Some(deny_read_paths),
             deny_write_paths: None,
         },
+        &extra_read_roots,
         /*offline_proxy_settings_override*/ None,
         runtime,
     )
@@ -332,9 +322,10 @@ fn setup_refresh_deny_read_paths(
         .map_err(|err| anyhow!(err))
 }
 
-fn run_setup_refresh_inner(
+pub(crate) fn run_setup_refresh_inner(
     request: SandboxSetupRequest<'_>,
     overrides: SetupRootOverrides,
+    requested_read_roots: &[PathBuf],
     offline_proxy_settings_override: Option<&OfflineProxySettings>,
     runtime: SetupRuntime,
 ) -> Result<()> {
@@ -342,6 +333,25 @@ fn run_setup_refresh_inner(
         .permissions
         .validate_elevated_filesystem_policy(request.command_cwd)?;
     let (read_roots, write_roots) = build_payload_roots(&request, &overrides, runtime);
+    // The background helper may still be busy with another command. Only defer
+    // implicit defaults. Partition after filtering so exclusions still apply.
+    let mut requested: HashSet<_> = request
+        .permissions
+        .readable_roots_for_cwd(request.command_cwd)
+        .iter()
+        .chain(requested_read_roots)
+        .map(|root| canonical_path_key(root))
+        .collect();
+    requested.insert(canonical_path_key(request.command_cwd));
+    let requested_profile = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .filter(|path| requested.contains(&canonical_path_key(path)));
+    let (launch_reads, read_roots): (Vec<_>, Vec<_>) = read_roots.into_iter().partition(|root| {
+        requested_profile
+            .as_deref()
+            .is_some_and(|profile| root.parent() == Some(profile))
+            || requested.contains(&canonical_path_key(root))
+    });
     let deny_read_paths = build_payload_deny_read_paths(overrides.deny_read_paths);
     let deny_write_paths = build_payload_deny_write_paths(&request, overrides.deny_write_paths);
     let offline_proxy_settings =
@@ -371,7 +381,18 @@ fn run_setup_refresh_inner(
     let b64 = BASE64_STANDARD.encode(json);
     run_setup_singleflight(b64.clone(), || {
         run_setup_refresh_payload(&b64, request.codex_home)
-    })
+    })?;
+    if !launch_reads.is_empty() {
+        let mut log = crate::logging::log_writer(&sandbox_dir(request.codex_home))
+            .ok_or_else(|| anyhow!("open daily sandbox log"))?;
+        // Preserve best-effort grants for paths the current user cannot modify.
+        crate::setup_provisioning::grant_read_acls(
+            &launch_reads,
+            &mut log,
+            /*fail_on_error*/ false,
+        )?;
+    }
+    Ok(())
 }
 
 fn run_setup_refresh_payload(b64: &str, codex_home: &Path) -> Result<()> {
@@ -602,7 +623,7 @@ fn gather_full_read_roots_for_permissions(
             .map(PathBuf::from),
     );
     if let Ok(up) = std::env::var("USERPROFILE") {
-        roots.extend(profile_read_roots(Path::new(&up)));
+        roots.push(PathBuf::from(up));
     }
     roots.push(command_cwd.to_path_buf());
     roots.extend(
@@ -1306,7 +1327,10 @@ pub(crate) fn build_payload_roots(
     read_roots = filter_user_profile_root(read_roots);
     read_roots = filter_user_profile_root_exclusions(read_roots);
     read_roots = filter_ssh_config_dependency_roots(read_roots);
-    let write_root_set: HashSet<PathBuf> = write_roots.iter().cloned().collect();
+    let write_root_set: HashSet<_> = write_roots
+        .iter()
+        .map(|root| canonicalize_path(root))
+        .collect();
     let deny_read_keys: Vec<String> = overrides
         .deny_read_paths
         .as_deref()
@@ -1315,7 +1339,7 @@ pub(crate) fn build_payload_roots(
         .map(|path| canonical_path_key(path))
         .collect();
     read_roots.retain(|root| {
-        if write_root_set.contains(root) {
+        if !write_root_set.is_empty() && write_root_set.contains(&canonicalize_path(root)) {
             return false;
         }
         if deny_read_keys.is_empty() {
@@ -1361,19 +1385,17 @@ fn expand_user_profile_root(roots: Vec<PathBuf>) -> Vec<PathBuf> {
 }
 
 fn expand_user_profile_root_for(roots: Vec<PathBuf>, user_profile: &Path) -> Vec<PathBuf> {
-    let user_profile_key = canonical_path_key(user_profile);
-    let mut expanded = Vec::new();
+    let mut by_path = BTreeMap::new();
     for root in roots {
-        if canonical_path_key(&root) == user_profile_key {
-            expanded.extend(profile_read_roots(user_profile));
-        } else {
-            expanded.push(root);
+        by_path.entry(canonical_path_key(&root)).or_insert(root);
+    }
+    if by_path.remove(&canonical_path_key(user_profile)).is_some() {
+        // Keep the profile spelling so launch setup can recognize expanded children.
+        for child in profile_read_roots(user_profile) {
+            by_path.insert(canonical_path_key(&child), child);
         }
     }
-
-    expanded.sort_by_key(|root| canonical_path_key(root));
-    expanded.dedup_by(|a, b| canonical_path_key(a.as_path()) == canonical_path_key(b.as_path()));
-    expanded
+    by_path.into_values().collect()
 }
 
 fn filter_user_profile_root(mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -2355,7 +2377,11 @@ mod tests {
         fs::create_dir_all(&other_root).expect("create other root");
 
         let roots = super::expand_user_profile_root_for(
-            vec![user_profile.clone(), other_root.clone()],
+            vec![
+                user_profile.join("documents"),
+                user_profile.clone(),
+                other_root.clone(),
+            ],
             &user_profile,
         );
         let actual: HashSet<PathBuf> = roots.into_iter().collect();
