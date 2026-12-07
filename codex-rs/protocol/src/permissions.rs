@@ -1046,6 +1046,17 @@ impl FileSystemSandboxPolicy {
             .can_read()
     }
 
+    /// Checks native read grants and compiles explicit deny rules once for the supplied cwd.
+    pub fn local_read_path_matcher(&self, cwd: &Path) -> Result<impl Fn(&Path) -> bool, String> {
+        let denials = ReadDenyMatcher::try_new_for_local_paths(self, cwd)?;
+        Ok(move |path: &Path| {
+            self.can_read_local_path_with_cwd(path, cwd)
+                && !denials
+                    .as_ref()
+                    .is_some_and(|matcher| matcher.is_local_path_read_denied(path))
+        })
+    }
+
     /// Native-path compatibility adapter for local executor boundaries.
     pub fn can_write_local_path_with_cwd(&self, path: &Path, cwd: &Path) -> bool {
         with_local_policy_context(path, cwd, |path, context| {

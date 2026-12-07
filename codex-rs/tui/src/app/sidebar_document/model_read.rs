@@ -12,7 +12,6 @@ use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemSandboxEntry;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::permissions::NetworkSandboxPolicy;
-use codex_protocol::permissions::ReadDenyMatcher;
 use codex_utils_path_uri::PathUri;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::ensure;
@@ -46,7 +45,8 @@ pub(in crate::app) async fn read(
         "The thread's external sandbox cannot authorize a preview"
     );
     let thread_policy = permissions.profile.file_system_sandbox_policy();
-    let deny_matcher = ReadDenyMatcher::try_new_for_local_paths(&thread_policy, cwd.as_path())
+    let can_read = thread_policy
+        .local_read_path_matcher(cwd.as_path())
         .map_err(|error| eyre!("{error}"))?;
     let requested = path.to_abs_path()?;
     let canonical = tokio::fs::canonicalize(requested.as_path()).await?;
@@ -61,15 +61,7 @@ pub(in crate::app) async fn read(
         }
     }
     ensure!(
-        within_workspace
-            && [requested.as_path(), canonical.as_path()]
-                .into_iter()
-                .all(|path| {
-                    thread_policy.can_read_local_path_with_cwd(path, cwd.as_path())
-                        && !deny_matcher
-                            .as_ref()
-                            .is_some_and(|matcher| matcher.is_local_path_read_denied(path))
-                }),
+        within_workspace && can_read(requested.as_path()) && can_read(canonical.as_path()),
         "The calling workspace permissions do not allow reading this preview"
     );
     let path = PathUri::from_host_native_path(&canonical)?;
