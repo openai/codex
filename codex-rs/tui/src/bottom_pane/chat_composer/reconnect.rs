@@ -208,9 +208,16 @@ impl ChatComposer {
             && let ActivePopup::Command(popup) = &self.popups.active
         {
             let submit = self.submit_keys.is_pressed(key);
-            if (submit || key.code == KeyCode::Tab)
-                && let Some(selected) = popup.selected_item()
-            {
+            let selected = if submit {
+                popup.selected_item()
+            } else if key.code == KeyCode::Tab {
+                popup
+                    .selected_item()
+                    .or_else(|| popup.unselected_tab_completion(&popup.filtered_items()))
+            } else {
+                None
+            };
+            if let Some(selected) = selected {
                 let text = self.draft.textarea.text();
                 if !matches!(selected, CommandItem::Builtin(command)
                     if mode.allows_command(command)

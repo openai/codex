@@ -644,3 +644,26 @@ fn disconnected_mid_token_keeps_arguments_and_dispatches_literal_aliases() {
         InputResult::Command(SlashCommand::Rc)
     );
 }
+
+#[test]
+fn disconnected_shutdown_prefix_requires_completion_before_submit() {
+    let (mut composer, _) = new_test_composer();
+    let mode = RestrictedInputMode::Disconnected;
+    for ch in "/q".chars() {
+        composer.handle_restricted_key(KeyCode::Char(ch).into(), mode);
+    }
+    assert_eq!(
+        composer.handle_restricted_key(KeyCode::Enter.into(), mode),
+        InputResult::None
+    );
+    assert_eq!(composer.current_text(), "/q");
+    assert_eq!(
+        composer.handle_restricted_key(KeyCode::Tab.into(), mode),
+        InputResult::None
+    );
+    assert_eq!(composer.current_text(), "/quit ");
+    assert_eq!(
+        composer.handle_restricted_key(KeyCode::Enter.into(), mode),
+        InputResult::Command(SlashCommand::Quit)
+    );
+}

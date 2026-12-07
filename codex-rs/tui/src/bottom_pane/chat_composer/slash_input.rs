@@ -321,11 +321,32 @@ impl ChatComposer {
                 let cursor = self.draft.textarea.cursor();
                 let filter_text = command_popup_filter_text(&first_line, cursor)
                     .unwrap_or_else(|| first_line.clone());
-                popup.on_composer_text_change(filter_text);
-                let has_visible_items = !popup.filtered_items().is_empty();
+                popup.on_composer_text_change(filter_text.clone());
+                let items = popup.filtered_items();
                 let selected_item = popup.selected_item();
                 let has_selectable_item = selected_item.is_some();
-                if let Some(selected_cmd) = selected_item {
+                if let Some(selected_cmd) =
+                    selected_item.or_else(|| popup.unselected_tab_completion(&items))
+                {
+                    if selected_cmd.requires_explicit_selection()
+                        && text.len() > filter_text.len()
+                        && (text.trim_end().len() > filter_text.len()
+                            || filter_text.strip_prefix('/') != Some(selected_cmd.command()))
+                    {
+                        // Preserve an existing draft tail and its separator.
+                        let end = filter_text.len();
+                        if text[end..].starts_with(char::is_whitespace) {
+                            let completion = format!("/{}", selected_cmd.command());
+                            let cursor = if text[end..].trim().is_empty() {
+                                completion.len() + text[end..].len()
+                            } else {
+                                completion.len()
+                            };
+                            self.draft.textarea.replace_range(0..end, &completion);
+                            self.draft.textarea.set_cursor(cursor);
+                        }
+                        return (InputResult::None, true);
+                    }
                     if selected_command_dispatches_immediately_on_tab(&selected_cmd)
                         && let CommandItem::Builtin(cmd) = &selected_cmd
                     {
@@ -357,7 +378,7 @@ impl ChatComposer {
                         return (InputResult::None, true);
                     }
                 }
-                if has_visible_items && !has_selectable_item {
+                if !items.is_empty() && !has_selectable_item {
                     return (InputResult::None, true);
                 }
                 if self.is_task_running && mode == SlashPopupInputMode::Normal {
@@ -410,6 +431,12 @@ impl ChatComposer {
                 ..
             } => {
                 if let Some(sel) = popup.selected_item() {
+                    if sel.requires_explicit_selection()
+                        && parse_slash_name(self.draft.textarea.text())
+                            .is_some_and(|(_, rest, _)| !rest.is_empty())
+                    {
+                        return (InputResult::None, true);
+                    }
                     if self.guard_pending_image() {
                         return (InputResult::None, true);
                     }
@@ -658,6 +685,88 @@ mod tests {
 
     fn composer_with_draft_tail(prefix: &str, draft: &str) -> ChatComposer {
         composer_with_text_at_cursor(&format!("{prefix}{draft}"), prefix.len())
+    }
+
+    #[test]
+    fn shutdown_prefix_requires_completion_before_submission() {
+        let mut composer = composer_with_text_at_cursor("/q", "/q".len());
+        assert_eq!(press(&mut composer, KeyCode::Enter), InputResult::None);
+        assert_eq!(composer.current_text(), "/q");
+
+        assert_eq!(press(&mut composer, KeyCode::Tab), InputResult::None);
+        insta::assert_snapshot!(format!("{:?}", composer.current_text()), @r#""/quit ""#);
+        assert_eq!(
+            press(&mut composer, KeyCode::Tab),
+            InputResult::Command(SlashCommand::Quit)
+        );
+    }
+
+    #[test]
+    fn second_tab_queues_completed_shutdown_command_while_running() {
+        let mut composer = composer_with_text_at_cursor("/q", "/q".len());
+        composer.set_task_running(/*running*/ true);
+        assert_eq!(press(&mut composer, KeyCode::Enter), InputResult::None);
+        assert_eq!(composer.current_text(), "/q");
+        assert_eq!(press(&mut composer, KeyCode::Tab), InputResult::None);
+        assert_eq!(composer.current_text(), "/quit ");
+
+        let result = press(&mut composer, KeyCode::Tab);
+        let InputResult::Queued { text, action, .. } = result else {
+            panic!("expected /quit to queue, got {result:?}");
+        };
+        assert_eq!(text, "/quit");
+        assert_eq!(action, QueuedInputAction::ParseSlash);
+        assert!(composer.current_text().is_empty());
+    }
+
+    #[test]
+    fn shutdown_completion_consumes_existing_trailing_space() {
+        let mut composer = composer_with_draft_tail("/q", " ");
+        assert_eq!(press(&mut composer, KeyCode::Tab), InputResult::None);
+        assert_eq!(composer.current_text(), "/quit ");
+        assert_eq!(composer.draft.textarea.cursor(), "/quit ".len());
+        assert_eq!(
+            press(&mut composer, KeyCode::Tab),
+            InputResult::Command(SlashCommand::Quit)
+        );
+    }
+
+    #[test]
+    fn tab_queues_exact_shutdown_before_trailing_space() {
+        let mut composer = composer_with_draft_tail("/quit", " ");
+        composer.set_task_running(/*running*/ true);
+        let result = press(&mut composer, KeyCode::Tab);
+        let InputResult::Queued { text, action, .. } = result else {
+            panic!("expected /quit to queue, got {result:?}");
+        };
+        assert_eq!(text, "/quit");
+        assert_eq!(action, QueuedInputAction::ParseSlash);
+    }
+
+    #[test]
+    fn shutdown_tab_completes_explicit_selection() {
+        let mut composer = composer_with_text_at_cursor("/q", "/q".len());
+        assert_eq!(press(&mut composer, KeyCode::Down), InputResult::None);
+        assert_eq!(press(&mut composer, KeyCode::Tab), InputResult::None);
+        assert_eq!(composer.current_text(), "/quit ");
+        assert_eq!(
+            press(&mut composer, KeyCode::Enter),
+            InputResult::Command(SlashCommand::Quit)
+        );
+    }
+
+    #[test]
+    fn shutdown_tab_preserves_text_after_the_cursor() {
+        let mut composer = composer_with_draft_tail("/q", " draft\nsecond line");
+        assert_eq!(press(&mut composer, KeyCode::Tab), InputResult::None);
+        assert_eq!(composer.current_text(), "/quit draft\nsecond line");
+        assert_eq!(composer.draft.textarea.cursor(), "/quit".len());
+        assert_eq!(press(&mut composer, KeyCode::Enter), InputResult::None);
+        assert_eq!(composer.current_text(), "/quit draft\nsecond line");
+
+        let mut composer = composer_with_text_at_cursor("/question", "/q".len());
+        assert_eq!(press(&mut composer, KeyCode::Tab), InputResult::None);
+        assert_eq!(composer.current_text(), "/question");
     }
 
     #[test]
