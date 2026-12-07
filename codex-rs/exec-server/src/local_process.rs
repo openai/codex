@@ -101,7 +101,7 @@ const EXITED_PROCESS_RETENTION: Duration = Duration::from_millis(25);
 const EXITED_PROCESS_RETENTION: Duration = Duration::from_secs(30);
 
 struct RunningProcess {
-    session: ExecCommandSession,
+    session: Arc<ExecCommandSession>,
     tty: bool,
     pipe_stdin: bool,
     accepted_stdin_write_ids: Arc<Mutex<AcceptedStdinWriteIds>>,
@@ -159,6 +159,12 @@ struct ProcessStart;
 enum ProcessEntry {
     Starting(Arc<ProcessStart>),
     Running(Box<RunningProcess>),
+}
+
+#[must_use = "a graceful termination still needs to run"]
+pub(crate) enum Termination {
+    Complete(TerminateResponse),
+    Graceful(Arc<ExecCommandSession>),
 }
 
 struct Inner {
@@ -492,7 +498,7 @@ impl LocalProcess {
             process_map.insert(
                 process_id.clone(),
                 ProcessEntry::Running(Box::new(RunningProcess {
-                    session: spawned.session,
+                    session: Arc::new(spawned.session),
                     tty: params.tty,
                     pipe_stdin: params.pipe_stdin,
                     accepted_stdin_write_ids: Arc::new(
@@ -748,10 +754,7 @@ impl LocalProcess {
         Ok(SignalResponse {})
     }
 
-    pub(crate) async fn terminate_process(
-        &self,
-        params: TerminateParams,
-    ) -> Result<TerminateResponse, JSONRPCErrorError> {
+    pub(crate) async fn begin_termination(&self, params: TerminateParams) -> Termination {
         let running = {
             let mut process_map = self.inner.processes.lock().await;
             match process_map.get_mut(&params.process_id) {
@@ -760,9 +763,12 @@ impl LocalProcess {
                         network_policy_shutdown.cancel();
                     }
                     if process.exit_code.is_some() {
-                        return Ok(TerminateResponse { running: false });
+                        return Termination::Complete(TerminateResponse { running: false });
                     }
                     process.termination_requested = true;
+                    if params.graceful {
+                        return Termination::Graceful(Arc::clone(&process.session));
+                    }
                     process.session.terminate();
                     true
                 }
@@ -773,8 +779,22 @@ impl LocalProcess {
                 None => false,
             }
         };
+        Termination::Complete(TerminateResponse { running })
+    }
 
-        Ok(TerminateResponse { running })
+    async fn terminate_process(
+        &self,
+        params: TerminateParams,
+    ) -> Result<TerminateResponse, JSONRPCErrorError> {
+        match self.begin_termination(params).await {
+            Termination::Complete(response) => Ok(response),
+            Termination::Graceful(session) => {
+                tokio::spawn(async move { session.terminate_gracefully().await })
+                    .await
+                    .map_err(|err| internal_error(format!("failed to stop process: {err}")))?;
+                Ok(TerminateResponse { running: true })
+            }
+        }
     }
 }
 
@@ -926,10 +946,6 @@ impl LocalExecProcess {
     async fn signal(&self, signal: ProcessSignal) -> Result<(), ExecServerError> {
         self.backend.signal(&self.process_id, signal).await
     }
-
-    async fn terminate(&self) -> Result<(), ExecServerError> {
-        self.backend.terminate(&self.process_id).await
-    }
 }
 
 impl ExecProcess for LocalExecProcess {
@@ -967,7 +983,11 @@ impl ExecProcess for LocalExecProcess {
     }
 
     fn terminate(&self) -> ExecProcessFuture<'_, ()> {
-        Box::pin(LocalExecProcess::terminate(self))
+        Box::pin(self.backend.terminate(&self.process_id, /*graceful*/ false))
+    }
+
+    fn terminate_gracefully(&self) -> ExecProcessFuture<'_, ()> {
+        Box::pin(self.backend.terminate(&self.process_id, /*graceful*/ true))
     }
 }
 
@@ -1020,9 +1040,14 @@ impl LocalProcess {
         Ok(())
     }
 
-    async fn terminate(&self, process_id: &ProcessId) -> Result<(), ExecServerError> {
+    async fn terminate(
+        &self,
+        process_id: &ProcessId,
+        graceful: bool,
+    ) -> Result<(), ExecServerError> {
         self.terminate_process(TerminateParams {
             process_id: process_id.clone(),
+            graceful,
         })
         .await
         .map_err(map_handler_error)?;
@@ -1114,7 +1139,7 @@ fn watch_exit(
     }
     async move {
         let exit_code = exit_rx.await.unwrap_or(-1);
-        let wait_for_output = {
+        let pending_exit = {
             let mut processes = inner.processes.lock().await;
             match processes.get_mut(&process_id) {
                 Some(ProcessEntry::Running(process)) => {
@@ -1130,14 +1155,20 @@ fn watch_exit(
                     }
                     // Subscribe under the lock so the last stream cannot close between
                     // checking the count and registering for its notification.
-                    (process.sandbox != SandboxType::None && process.open_streams > 0)
-                        .then(|| output_notify.notified())
+                    let wait_for_output = (process.sandbox != SandboxType::None
+                        && process.open_streams > 0)
+                        .then(|| output_notify.notified());
+                    Some((Arc::clone(&process.session), wait_for_output))
                 }
                 Some(ProcessEntry::Starting(_)) | None => None,
             }
         };
-        if let Some(wait_for_output) = wait_for_output {
-            let _ = tokio::time::timeout(Duration::from_millis(20), wait_for_output).await;
+        if let Some((session, wait_for_output)) = pending_exit {
+            if let Some(wait_for_output) = wait_for_output {
+                let _ = tokio::time::timeout(Duration::from_millis(20), wait_for_output).await;
+            }
+            // Once we publish the exit code, a stop retry can return immediately.
+            session.wait_for_graceful_termination().await;
         }
         let notification = {
             let mut processes = inner.processes.lock().await;
@@ -1809,6 +1840,7 @@ mod tests {
             backend
                 .terminate_process(TerminateParams {
                     process_id: process.process_id.clone(),
+                    graceful: false,
                 })
                 .await
                 .expect("terminate process"),
@@ -1846,6 +1878,7 @@ mod tests {
             backend
                 .terminate_process(TerminateParams {
                     process_id: process.process_id.clone(),
+                    graceful: false,
                 })
                 .await
                 .expect("terminate exited process"),
@@ -2230,7 +2263,7 @@ mod tests {
         let previous = processes.insert(
             process_id.clone(),
             ProcessEntry::Running(Box::new(RunningProcess {
-                session: dummy_session(),
+                session: Arc::new(dummy_session()),
                 tty: false,
                 pipe_stdin: false,
                 accepted_stdin_write_ids: Arc::new(Mutex::new(AcceptedStdinWriteIds::default())),

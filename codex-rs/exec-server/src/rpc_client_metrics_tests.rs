@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 use tokio::sync::watch;
 
 use super::RpcCallError;
+use super::RpcCallTimeout;
 use super::RpcClient;
 use super::RpcClientEvent;
 use crate::connection::JsonRpcConnection;
@@ -142,7 +143,11 @@ async fn each_request_entry_point_counts_once_and_preserves_response() {
                 CallKind::Cleanup => {
                     harness
                         .client
-                        .call_for_cleanup::<_, Value>(FS_READ_FILE_METHOD, &params)
+                        .call_for_cleanup::<_, Value>(
+                            FS_READ_FILE_METHOD,
+                            &params,
+                            RpcCallTimeout::None,
+                        )
                         .await
                 }
             }

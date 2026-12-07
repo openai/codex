@@ -79,7 +79,8 @@ pub(crate) fn build_router() -> RpcRouter<ExecServerHandler> {
     router.request_with_id(
         HTTP_REQUEST_METHOD,
         |handler: Arc<ExecServerHandler>, request_id, params: HttpRequestParams| async move {
-            handler.http_request(request_id, params).await
+            handler.http_request(request_id, params).await?;
+            Ok(None)
         },
     );
     router.request_with_trace(
@@ -137,10 +138,11 @@ pub(crate) fn build_router() -> RpcRouter<ExecServerHandler> {
             handler.signal(params).await
         },
     );
-    router.request(
+    router.request_with_id(
         EXEC_TERMINATE_METHOD,
-        |handler: Arc<ExecServerHandler>, params: TerminateParams| async move {
-            handler.terminate(params).await
+        |handler: Arc<ExecServerHandler>, request_id, params: TerminateParams| async move {
+            let response = handler.terminate(request_id, params).await?;
+            Ok(response.map(|response| serde_json::json!(response)))
         },
     );
     router.request(

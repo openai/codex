@@ -145,6 +145,7 @@ use crate::protocol::WireFsWriteFileParams;
 use crate::protocol::WriteParams;
 use crate::protocol::WriteResponse;
 use crate::rpc::RpcCallError;
+use crate::rpc::RpcCallTimeout;
 use crate::rpc::RpcClient;
 use crate::rpc::SESSION_ALREADY_ATTACHED_ERROR_CODE;
 use crate::rpc_server_requests::MAX_IN_FLIGHT_SERVER_CALLS;
@@ -176,6 +177,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(10);
 const ENVIRONMENT_INFO_TIMEOUT: Duration = Duration::from_secs(30);
 const ENVIRONMENT_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+// The executor may be handling other stops on the same connection.
+const STOP_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const PROCESS_EVENT_CHANNEL_CAPACITY: usize = 256;
 const PROCESS_EVENT_RETAINED_BYTES: usize = 1024 * 1024;
 const MAX_PENDING_PROCESS_EVENTS: usize = 256;
@@ -1033,7 +1036,9 @@ impl ExecServerClient {
             EXEC_TERMINATE_METHOD,
             &TerminateParams {
                 process_id: process_id.clone(),
+                graceful: false,
             },
+            RpcCallTimeout::None,
         )
         .await
     }
@@ -1097,7 +1102,8 @@ impl ExecServerClient {
         &self,
         params: FsCloseParams,
     ) -> Result<FsCloseResponse, ExecServerError> {
-        self.call_for_cleanup(FS_CLOSE_METHOD, &params).await
+        self.call_for_cleanup(FS_CLOSE_METHOD, &params, RpcCallTimeout::None)
+            .await
     }
 
     pub async fn fs_write_file(
@@ -1524,13 +1530,18 @@ impl ExecServerClient {
         self.map_rpc_call_result(rpc_client.call(method, params).await)
     }
 
-    async fn call_for_cleanup<P, T>(&self, method: &str, params: &P) -> Result<T, ExecServerError>
+    async fn call_for_cleanup<P, T>(
+        &self,
+        method: &str,
+        params: &P,
+        timeout: RpcCallTimeout,
+    ) -> Result<T, ExecServerError>
     where
         P: serde::Serialize,
         T: serde::de::DeserializeOwned,
     {
         let rpc_client = self.inner.rpc_client().await?;
-        self.map_rpc_call_result(rpc_client.call_for_cleanup(method, params).await)
+        self.map_rpc_call_result(rpc_client.call_for_cleanup(method, params, timeout).await)
     }
 
     fn map_rpc_call_result<T>(
@@ -1884,6 +1895,32 @@ impl Session {
 
     pub(crate) async fn terminate(&self) -> Result<(), ExecServerError> {
         self.client.terminate(&self.process_id).await?;
+        self.cancel_network_policy_decisions();
+        Ok(())
+    }
+
+    pub(crate) async fn terminate_gracefully(&self) -> Result<(), ExecServerError> {
+        self.state
+            .network_policy
+            .cancellation
+            .record(NetworkRequestCancellationReason::ProcessCancelled);
+
+        let params = TerminateParams {
+            process_id: self.process_id.clone(),
+            graceful: true,
+        };
+        // Only time out the reply. A full outbound queue must not discard both stops.
+        let stop = || {
+            self.client.call_for_cleanup::<_, TerminateResponse>(
+                EXEC_TERMINATE_METHOD,
+                &params,
+                RpcCallTimeout::After(STOP_REPLY_TIMEOUT),
+            )
+        };
+        // The first request may still be queued. A hard kill could cut its grace period short.
+        if stop().await.is_err() {
+            stop().await?;
+        }
         self.cancel_network_policy_decisions();
         Ok(())
     }

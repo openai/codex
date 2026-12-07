@@ -234,6 +234,11 @@ pub trait ExecProcess: Send + Sync {
 
     fn terminate(&self) -> ExecProcessFuture<'_, ()>;
 
+    /// Allow cleanup before forcing termination when the backend supports it.
+    fn terminate_gracefully(&self) -> ExecProcessFuture<'_, ()> {
+        self.terminate()
+    }
+
     /// Own termination of an unregistered process after its caller stops waiting.
     fn abandon_start(self: Arc<Self>)
     where

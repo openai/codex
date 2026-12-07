@@ -376,7 +376,11 @@ Behavior notes:
 
 ### `process/terminate`
 
-Terminates a running managed process.
+Terminates a running managed process immediately by default. On Unix, set
+`graceful` to `true` to send the process group `SIGTERM` and give it 50 ms to
+clean up before sending `SIGKILL`. The server can handle other requests during
+that wait, even with sequential dispatch. It replies after the final kill
+attempt. Older servers ignore `graceful` and terminate immediately.
 
 Request params:
 

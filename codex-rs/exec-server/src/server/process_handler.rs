@@ -5,6 +5,7 @@ use codex_exec_server_protocol::JSONRPCErrorError;
 
 use crate::ExecServerRuntimeOptions;
 use crate::local_process::LocalProcess;
+use crate::local_process::Termination;
 use crate::protocol::ExecParams;
 use crate::protocol::ExecResponse;
 use crate::protocol::ReadParams;
@@ -12,7 +13,6 @@ use crate::protocol::ReadResponse;
 use crate::protocol::SignalParams;
 use crate::protocol::SignalResponse;
 use crate::protocol::TerminateParams;
-use crate::protocol::TerminateResponse;
 use crate::protocol::WriteParams;
 use crate::protocol::WriteResponse;
 use crate::rpc::RpcNotificationSender;
@@ -72,10 +72,7 @@ impl ProcessHandler {
         self.process.signal_process(params).await
     }
 
-    pub(crate) async fn terminate(
-        &self,
-        params: TerminateParams,
-    ) -> Result<TerminateResponse, JSONRPCErrorError> {
-        self.process.terminate_process(params).await
+    pub(crate) async fn begin_termination(&self, params: TerminateParams) -> Termination {
+        self.process.begin_termination(params).await
     }
 }

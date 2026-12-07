@@ -682,7 +682,7 @@ async fn terminating_during_stdin_poll_returns_exited_response(
     let (session, turn) = test_session_and_turn().await;
     let manager = &session.services.unified_exec_manager;
     let process_id = manager.allocate_process_id().await;
-    let (terminate_started_tx, _terminate_started_rx) = watch::channel(false);
+    let (terminate_started_tx, mut terminate_started_rx) = watch::channel(false);
     let allow_terminate = Arc::new(Notify::new());
     let process = blocking_terminate_unified_process(
         process_id,
@@ -763,8 +763,14 @@ async fn terminating_during_stdin_poll_returns_exited_response(
     } else {
         manager.release_process_id(process_id).await;
     }
+    process.terminate_gracefully().await;
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        terminate_started_rx.wait_for(|started| *started),
+    )
+    .await??;
+    assert!(!process.cancellation_token().is_cancelled());
     allow_terminate.notify_one();
-    process.terminate_confirmed().await?;
 
     let output = tokio::time::timeout(Duration::from_secs(2), poll_task)
         .await

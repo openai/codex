@@ -1147,6 +1147,7 @@ impl UnifiedExecProcessManager {
             }
             ProcessStatus::Unknown => {
                 if process.has_exited() {
+                    process.wait_for_graceful_termination().await;
                     (None, process.exit_code(), call_id)
                 } else {
                     return Err(UnifiedExecError::UnknownProcessId { process_id });
@@ -1835,7 +1836,7 @@ impl UnifiedExecProcessManager {
             .map(|(process_id, _, _)| process_id)
     }
 
-    pub(crate) async fn terminate_all_processes(&self) {
+    pub(crate) async fn terminate_all_processes(&self, graceful: bool) {
         let entries: Vec<ProcessEntry> = {
             let mut processes = self.process_store.lock().await;
             let entries: Vec<ProcessEntry> = processes
@@ -1847,10 +1848,15 @@ impl UnifiedExecProcessManager {
             entries
         };
 
-        for entry in entries {
+        futures::future::join_all(entries.into_iter().map(|entry| async move {
             unregister_network_approval_for_entry(&entry);
-            entry.process.terminate();
-        }
+            if graceful {
+                entry.process.terminate_gracefully().await;
+            } else {
+                entry.process.terminate();
+            }
+        }))
+        .await;
     }
 
     pub(crate) async fn resolve_terminal(

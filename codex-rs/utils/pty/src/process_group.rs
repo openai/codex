@@ -18,8 +18,11 @@
 //! On non-Unix platforms these helpers are no-ops.
 
 use std::io;
+use std::time::Duration;
 
 use tokio::process::Child;
+
+pub const CANCELLATION_TERMINATION_GRACE_PERIOD: Duration = Duration::from_millis(50);
 
 #[cfg(target_os = "linux")]
 /// Ensure the child receives SIGTERM when the original parent dies.

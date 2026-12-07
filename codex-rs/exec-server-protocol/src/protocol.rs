@@ -632,6 +632,9 @@ pub struct SignalResponse {}
 #[serde(rename_all = "camelCase")]
 pub struct TerminateParams {
     pub process_id: ProcessId,
+    /// Give the process group a chance to clean up before killing it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub graceful: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

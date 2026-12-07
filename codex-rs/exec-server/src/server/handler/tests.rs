@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use codex_exec_server_protocol::RequestId;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
 use codex_utils_path_uri::PathUri;
@@ -151,11 +152,16 @@ async fn terminate_reports_false_after_process_exit() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
     loop {
         let response = handler
-            .terminate(TerminateParams {
-                process_id: ProcessId::from("proc-1"),
-            })
+            .terminate(
+                RequestId::Integer(1),
+                TerminateParams {
+                    process_id: ProcessId::from("proc-1"),
+                    graceful: false,
+                },
+            )
             .await
-            .expect("terminate response");
+            .expect("terminate response")
+            .expect("immediate response");
         if response == (TerminateResponse { running: false }) {
             break;
         }

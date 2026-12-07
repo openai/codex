@@ -155,6 +155,7 @@ pub(crate) fn exit_watcher(
         let _publication = publication;
         exit_token.cancelled().await;
         output_drained.notified().await;
+        process.wait_for_graceful_termination().await;
         // Deferred network denial deliberately remains observable for a short
         // window after process exit. Do not classify the terminal event until
         // that monitor has settled, even when output closes immediately.

@@ -4,6 +4,7 @@
 #[derive(Debug, Default, Eq, PartialEq)]
 pub(crate) struct ProcessState {
     pub(crate) has_exited: bool,
+    pub(crate) cleanup_complete: bool,
     pub(crate) exit_code: Option<i32>,
     pub(crate) failure_message: Option<String>,
     pub(crate) sandbox_denied: bool,

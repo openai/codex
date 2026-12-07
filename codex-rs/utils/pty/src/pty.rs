@@ -96,6 +96,10 @@ struct RawPidTerminator {
 
 #[cfg(unix)]
 impl ChildTerminator for RawPidTerminator {
+    fn request_exit(&self) -> bool {
+        crate::process_group::terminate_process_group(self.process_group_id).unwrap_or(false)
+    }
+
     fn signal(&mut self, signal: ProcessSignal) -> std::io::Result<()> {
         match signal {
             ProcessSignal::Interrupt => {

@@ -48,6 +48,7 @@ use crate::protocol::ReadParams;
 use crate::protocol::ReadResponse;
 use crate::protocol::TerminateParams;
 use crate::protocol::TerminateResponse;
+use crate::rpc::RpcCallTimeout;
 use crate::rpc::RpcClient;
 use crate::rpc::RpcClientEvent;
 use crate::rpc::RpcInboundRequestAdmissionError;
@@ -632,7 +633,9 @@ impl Inner {
                             EXEC_TERMINATE_METHOD,
                             &TerminateParams {
                                 process_id: process_id.clone(),
+                                graceful: false,
                             },
+                            RpcCallTimeout::None,
                         )
                         .await
                         .map_err(ExecServerError::from);

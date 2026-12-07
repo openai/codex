@@ -127,6 +127,10 @@ impl ExecProcess for RemoteExecProcess {
         Box::pin(RemoteExecProcess::terminate(self))
     }
 
+    fn terminate_gracefully(&self) -> ExecProcessFuture<'_, ()> {
+        Box::pin(self.session.terminate_gracefully())
+    }
+
     fn abandon_start(self: Arc<Self>) {
         tokio::spawn(async move { self.session.abandon_start().await });
     }

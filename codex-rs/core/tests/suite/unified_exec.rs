@@ -3066,15 +3066,22 @@ async fn unified_exec_keeps_long_running_session_after_turn_end() -> Result<()> 
     Ok(())
 }
 
+#[test_case::test_case(false; "direct")]
+#[test_case::test_case(true; "shell_snapshot")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unified_exec_interrupt_preserves_long_running_session() -> Result<()> {
+async fn unified_exec_interrupt_preserves_long_running_session(shell_snapshot: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));
     skip_if_host_windows!(Ok(()));
 
     let server = start_mock_server().await;
 
-    let mut builder = test_codex();
+    let mut builder = test_codex().with_config(move |config| {
+        config
+            .features
+            .set_enabled(Feature::ShellSnapshotV2, shell_snapshot)
+            .expect("configure shell snapshots");
+    });
     let TestCodex {
         codex,
         cwd,
@@ -3087,7 +3094,17 @@ async fn unified_exec_interrupt_preserves_long_running_session() -> Result<()> {
     let pid_path_str = pid_path.to_string_lossy();
 
     let call_id = "uexec-long-running-interrupt";
-    let command = format!("printf '%s' $$ > '{pid_path_str}' && exec sleep 3000");
+    // The outer shell exits on TERM. Its worker must get time to record the
+    // signal and must still be killed even though the group leader has exited.
+    let command = format!(
+        r#"sh <<'SH' &
+pid_file='{pid_path_str}'
+trap 'echo stopped > "$pid_file"; exec sleep 3000' TERM
+printf '%s' $$ > "$pid_file"
+sleep 3000 & wait
+SH
+wait"#
+    );
     let args = json!({
         "cmd": command,
         "yield_time_ms": 30000,
@@ -3157,6 +3174,7 @@ async fn unified_exec_interrupt_preserves_long_running_session() -> Result<()> {
 
     codex.submit(Op::CleanBackgroundTerminals).await?;
     wait_for_process_exit(&pid).await?;
+    assert_eq!(fs::read_to_string(&pid_path)?, "stopped\n");
 
     Ok(())
 }

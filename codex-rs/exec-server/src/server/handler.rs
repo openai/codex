@@ -22,6 +22,7 @@ use crate::client::http_client::RouteAwareHttpRequestRunner;
 use crate::discover_v2::capability_manager::CapabilityManager;
 use crate::environment_config::ReadEnvironmentConfigError;
 use crate::environment_config::read_environment_config;
+use crate::local_process::Termination;
 use crate::protocol::CapabilityRootsDiscoverParams;
 use crate::protocol::CapabilityRootsDiscoverResponse;
 use crate::protocol::EnvironmentConfigReadParams;
@@ -270,10 +271,28 @@ impl ExecServerHandler {
 
     pub(crate) async fn terminate(
         &self,
+        request_id: RequestId,
         params: TerminateParams,
-    ) -> Result<TerminateResponse, JSONRPCErrorError> {
+    ) -> Result<Option<TerminateResponse>, JSONRPCErrorError> {
         let session = self.require_initialized_for("exec")?;
-        session.process().terminate(params).await
+        match session.process().begin_termination(params).await {
+            Termination::Complete(response) => Ok(Some(response)),
+            Termination::Graceful(process) => {
+                // The process is already selected in request order. Let other stops run during
+                // the grace period. A disconnect can cancel the reply, but must still allow KILL.
+                let notifications = self.notifications.clone();
+                let shutdown = self.background_task_shutdown.clone();
+                self.background_tasks.spawn(async move {
+                    process.terminate_gracefully().await;
+                    let result = serde_json::json!(TerminateResponse { running: true });
+                    tokio::select! {
+                        _ = shutdown.cancelled() => {}
+                        _ = notifications.response(request_id, result) => {}
+                    }
+                });
+                Ok(None)
+            }
+        }
     }
 
     pub(crate) async fn http_request(

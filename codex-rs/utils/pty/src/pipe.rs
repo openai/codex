@@ -44,6 +44,11 @@ struct PipeChildTerminator {
 }
 
 impl ChildTerminator for PipeChildTerminator {
+    #[cfg(unix)]
+    fn request_exit(&self) -> bool {
+        crate::process_group::terminate_process_group(self.process_group_id).unwrap_or(false)
+    }
+
     fn signal(&mut self, signal: ProcessSignal) -> io::Result<()> {
         match signal {
             ProcessSignal::Interrupt => {
