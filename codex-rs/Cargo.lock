@@ -3362,6 +3362,7 @@ dependencies = [
  "owo-colors",
  "predicates",
  "pretty_assertions",
+ "rustix 1.1.4",
  "serde",
  "serde_json",
  "supports-color 3.0.2",

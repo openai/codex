@@ -1,4 +1,6 @@
 use anyhow::Context;
+#[cfg(unix)]
+use std::os::fd::AsFd;
 use std::path::Path;
 
 use codex_app_server_protocol::ServerNotification;
@@ -36,8 +38,8 @@ pub(crate) trait EventProcessor {
     fn print_final_output(&mut self, output: Option<BoundOutput>) -> anyhow::Result<()>;
 }
 
-/// Local Unix runs keep blocking stream writes off the turn loop. Remote
-/// clients and other platforms continue to use the standard print macros.
+/// Unix runs keep blocking stream writes off the turn loop so cancellation
+/// can interrupt the wait even when the reader stops draining output.
 #[derive(Default)]
 pub(crate) struct ExecOutput {
     #[cfg(unix)]
@@ -74,14 +76,12 @@ impl ExecOutput {
     pub(crate) fn enable_interrupts(
         &mut self,
     ) -> std::io::Result<std::sync::mpsc::Sender<WriteStatus>> {
-        use std::io::Write;
-        use std::os::fd::AsFd;
         use std::sync::mpsc::channel;
 
         // A full pipe can stay blocked until process exit. Avoid Tokio's
         // blocking pool (which shutdown joins) and the global stdio locks.
-        let mut stdout = std::fs::File::from(std::io::stdout().as_fd().try_clone_to_owned()?);
-        let mut stderr = std::fs::File::from(std::io::stderr().as_fd().try_clone_to_owned()?);
+        let stdout = std::io::stdout().as_fd().try_clone_to_owned()?;
+        let stderr = std::io::stderr().as_fd().try_clone_to_owned()?;
         let (writes, rx) = channel::<OutputWrite>();
         let (wake, status) = channel();
         let written = wake.clone();
@@ -90,14 +90,8 @@ impl ExecOutput {
             .spawn(move || {
                 for write in rx {
                     let result = match write {
-                        OutputWrite::Stdout(mut line) => {
-                            line.push('\n');
-                            stdout.write_all(line.as_bytes())
-                        }
-                        OutputWrite::Stderr(mut line) => {
-                            line.push('\n');
-                            stderr.write_all(line.as_bytes())
-                        }
+                        OutputWrite::Stdout(line) => write_line(&stdout, line),
+                        OutputWrite::Stderr(line) => write_line(&stderr, line),
                         // Keep the bound file's path checks and exact bytes, including
                         // for inherited descriptors such as shell process substitution.
                         OutputWrite::LastMessage(file, message) => file.write(message.as_bytes()),
@@ -147,6 +141,32 @@ impl ExecOutput {
         #[cfg(not(unix))]
         false
     }
+}
+
+#[cfg(unix)]
+fn write_line(stream: &impl AsFd, mut line: String) -> std::io::Result<()> {
+    use rustix::event::PollFd;
+    use rustix::event::PollFlags;
+    use rustix::event::poll;
+    use rustix::io::retry_on_intr;
+    use std::io::ErrorKind;
+
+    // Duplicated descriptors share O_NONBLOCK with the caller. Wait for space
+    // without changing that flag or replaying a partially written line.
+    line.push('\n');
+    let mut bytes = line.as_bytes();
+    while !bytes.is_empty() {
+        match retry_on_intr(|| rustix::io::write(stream, bytes)) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                let mut fds = [PollFd::new(stream, PollFlags::OUT)];
+                retry_on_intr(|| poll(&mut fds, /*timeout*/ None))?;
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
