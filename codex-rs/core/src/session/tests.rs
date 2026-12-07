@@ -6997,6 +6997,7 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         features: config.features.clone(),
 
         isolation: codex_extension_api::SessionIsolation::Inherit,
+        skip_executor_capability_discovery: false,
         tool_policy: Arc::default(),
         windows_sandbox_proxy_settings_mode:
             codex_sandboxing::WindowsSandboxProxySettingsMode::Reconcile,
@@ -9300,6 +9301,7 @@ where
         features: config.features.clone(),
 
         isolation: codex_extension_api::SessionIsolation::Inherit,
+        skip_executor_capability_discovery: false,
         tool_policy: Arc::default(),
         windows_sandbox_proxy_settings_mode:
             codex_sandboxing::WindowsSandboxProxySettingsMode::Reconcile,

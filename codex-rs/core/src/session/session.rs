@@ -103,6 +103,7 @@ pub(crate) struct Session {
     /// session.
     pub(super) features: ManagedFeatures,
     pub(super) isolation: codex_extension_api::SessionIsolation,
+    pub(super) skip_executor_capability_discovery: bool,
     pub(crate) tool_policy: Arc<codex_extension_api::ToolPolicy>,
     pub(crate) windows_sandbox_proxy_settings_mode:
         codex_sandboxing::WindowsSandboxProxySettingsMode,
@@ -1006,6 +1007,9 @@ impl Session {
             )
             .into());
         }
+        let skip_executor_capability_discovery = thread_extension_init
+            .remove::<super::SkipExecutorCapabilityDiscovery>()
+            .is_some();
         let isolation = thread_extension_init
             .get::<codex_extension_api::SessionIsolation>()
             .map(|policy| *policy)
@@ -1677,6 +1681,9 @@ impl Session {
                 ShellSnapshot::disabled()
             };
             let inherited_environments = inherited_environments.unwrap_or_default();
+            let executor_discovery = (!skip_executor_capability_discovery
+                && config.features.enabled(Feature::ExecutorCapabilityDiscoveryV2))
+            .then(|| thread_extension_data.get_or_init(super::ExecutorDiscovery::default));
             let turn_environments = Arc::new(ThreadEnvironments::new(
                 environment_manager,
                 default_shell.clone(),
@@ -1687,9 +1694,7 @@ impl Session {
                 shell_snapshot,
                 inherited_environments.clone(),
                 config.features.enabled(Feature::DeferredExecutor),
-                config.features.enabled(Feature::ExecutorCapabilityDiscoveryV2).then(|| {
-                    thread_extension_data.get_or_init(super::ExecutorDiscovery::default)
-                }),
+                executor_discovery,
             ));
             turn_environments.update_configured_selections(environment_selections);
             let configured_environments = turn_environments.configured_snapshot_now();
@@ -2184,6 +2189,7 @@ impl Session {
                 managed_network_proxy_refresh_lock: Semaphore::new(/*permits*/ 1),
                 features: config.features.clone(),
                 isolation,
+                skip_executor_capability_discovery,
                 tool_policy,
                 windows_sandbox_proxy_settings_mode,
                 multi_agent_version,

@@ -614,7 +614,7 @@ impl Session {
         v2_snapshots: Option<&[ExecutorCapabilityDiscoveryV2Snapshot]>,
         skill_turn: Option<&TurnContext>,
     ) -> (Option<Arc<ExecutorCapabilityDiscoverySnapshot>>, bool) {
-        if v2_snapshots.is_some() {
+        if self.skip_executor_capability_discovery || v2_snapshots.is_some() {
             return (None, false);
         }
         // TODO(anp): When rendering permissions, show which environments restrict file reads.
@@ -694,6 +694,9 @@ impl Session {
         &self,
         environments: &TurnEnvironmentSnapshot,
     ) -> Vec<ResolvedSelectedCapabilityRoot> {
+        if self.skip_executor_capability_discovery {
+            return Vec::new();
+        }
         let captured_environments = environments.captured_environments();
         let thread_roots = environments.selected_capability_roots();
         let thread_root_count = thread_roots.len();

@@ -267,6 +267,7 @@ mod daemon_recovery;
 mod environment;
 mod executor_discovery;
 pub(crate) use executor_discovery::ExecutorDiscovery;
+pub(crate) use executor_discovery::SkipExecutorCapabilityDiscovery;
 mod extension_interruption;
 pub(crate) mod extension_metrics;
 mod guardian_checkpoint;
