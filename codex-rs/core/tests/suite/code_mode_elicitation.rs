@@ -225,7 +225,7 @@ async fn code_mode_holds_yielded_result_during_permission_request() -> Result<()
 
     let harness = CodeModeElicitationHarness::start(
         r#"// @exec: {"yield_time_ms": 1000}
-await tools.request_permissions({
+await tools.permissions__request_permissions({
   reason: "test permission request",
   permissions: { network: { enabled: true } },
 });"#,

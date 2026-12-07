@@ -2100,8 +2100,9 @@ async fn pending_attachment_installs_configuration_before_waiting_turn_resumes()
             sse(vec![
                 ev_function_call(EXEC_CALL_ID, "exec_command", r#"{"cmd":"pwd"}"#),
                 ev_function_call(STDIN_CALL_ID, "write_stdin", r#"{"session_id":1}"#),
-                ev_function_call(
+                ev_function_call_with_namespace(
                     UNKNOWN_ENV_CALL_ID,
+                    "permissions",
                     "request_permissions",
                     r#"{"environment_id":"missing","permissions":{"network":{"enabled":true}}}"#,
                 ),
@@ -2119,13 +2120,15 @@ async fn pending_attachment_installs_configuration_before_waiting_turn_resumes()
                     &json!({ "cmd": "pwd" }).to_string(),
                 ),
                 ev_function_call(STDIN_CALL_ID, "write_stdin", r#"{"session_id":1}"#),
-                ev_function_call(
+                ev_function_call_with_namespace(
                     UNKNOWN_ENV_CALL_ID,
+                    "permissions",
                     "request_permissions",
                     r#"{"environment_id":"missing","permissions":{"network":{"enabled":true}}}"#,
                 ),
-                ev_function_call(
+                ev_function_call_with_namespace(
                     SELECTED_ENV_CALL_ID,
+                    "permissions",
                     "request_permissions",
                     &json!({
                         "environment_id": selection.environment_id,
@@ -2160,13 +2163,15 @@ async fn pending_attachment_installs_configuration_before_waiting_turn_resumes()
             sse(vec![
                 ev_function_call(EXEC_CALL_ID, "exec_command", r#"{"cmd":"pwd"}"#),
                 ev_function_call(STDIN_CALL_ID, "write_stdin", r#"{"session_id":1}"#),
-                ev_function_call(
+                ev_function_call_with_namespace(
                     UNKNOWN_ENV_CALL_ID,
+                    "permissions",
                     "request_permissions",
                     r#"{"environment_id":"missing","permissions":{"network":{"enabled":true}}}"#,
                 ),
-                ev_function_call(
+                ev_function_call_with_namespace(
                     SELECTED_ENV_CALL_ID,
+                    "permissions",
                     "request_permissions",
                     &json!({
                         "environment_id": selection.environment_id,
@@ -2200,18 +2205,19 @@ async fn pending_attachment_installs_configuration_before_waiting_turn_resumes()
     .await;
     let empty_requests = response_mock.requests();
     let first_tool_names = tool_names(&empty_requests[0].body_json());
-    for tool in [
-        "exec_command",
-        "write_stdin",
-        "apply_patch",
-        "view_image",
-        "request_permissions",
-    ] {
+    for tool in ["exec_command", "write_stdin", "apply_patch", "view_image"] {
         assert!(
             first_tool_names.contains(&tool.to_string()),
             "missing tool: {tool}"
         );
     }
+    assert!(
+        empty_requests[0]
+            .message_input_texts("developer")
+            .iter()
+            .any(|text| text
+                .contains("- permissions: Request additional filesystem or network permissions."))
+    );
     for call_id in [EXEC_CALL_ID, STDIN_CALL_ID] {
         let (output, _) = empty_requests[1]
             .function_call_output_content_and_success(call_id)

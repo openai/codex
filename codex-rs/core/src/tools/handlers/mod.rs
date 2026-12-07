@@ -92,6 +92,17 @@ pub use view_image::ViewImageHandler;
 pub(crate) use wait_for_environment::WaitForEnvironmentHandler;
 pub use wait_for_environment::WaitForEnvironmentToolConfig;
 
+/// The canonical namespaces for request tools that previously used plain function names.
+pub(crate) fn request_tool_namespace(name: &str) -> Option<&'static str> {
+    match name {
+        request_user_input_spec::REQUEST_USER_INPUT_TOOL_NAME => {
+            Some(request_user_input_spec::MESSAGE_USER_NAMESPACE)
+        }
+        shell_spec::REQUEST_PERMISSIONS_TOOL_NAME => Some(shell_spec::PERMISSIONS_NAMESPACE),
+        _ => None,
+    }
+}
+
 pub(crate) fn parse_arguments<T>(arguments: &str) -> Result<T, FunctionCallError>
 where
     T: for<'de> Deserialize<'de>,

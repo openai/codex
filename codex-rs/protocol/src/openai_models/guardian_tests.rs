@@ -46,3 +46,21 @@ fn guardian_policy_overrides_the_legacy_cua_bit_only_when_present() {
     model.guardian.as_mut().expect("policy").computer_use = Some(GuardianReviewMode::Synchronous);
     assert!(model.computer_use_review_required());
 }
+
+#[test]
+fn permission_scope_recognizes_current_and_legacy_tool_names() {
+    for tool in [
+        ToolName::namespaced("permissions", "request_permissions"),
+        ToolName::plain("request_permissions"),
+        ToolName::namespaced("functions", "request_permissions"),
+    ] {
+        assert_eq!(
+            GuardianScope::for_tool(&tool),
+            Some(GuardianScope::Permissions)
+        );
+    }
+    assert_eq!(
+        GuardianScope::for_tool(&ToolName::namespaced("other", "request_permissions")),
+        None
+    );
+}

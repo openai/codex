@@ -15,6 +15,8 @@ use crate::tools::context::boxed_tool_output;
 use crate::tools::handlers::function_tool_environment;
 use crate::tools::handlers::parse_arguments;
 use crate::tools::handlers::selected_executor;
+use crate::tools::handlers::shell_spec::PERMISSIONS_NAMESPACE;
+use crate::tools::handlers::shell_spec::REQUEST_PERMISSIONS_TOOL_NAME;
 use crate::tools::handlers::shell_spec::create_request_permissions_tool;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
@@ -89,7 +91,7 @@ struct RequestPermissionsEnvironmentArgs {
 
 impl ToolExecutor<ToolInvocation> for RequestPermissionsHandler {
     fn tool_name(&self) -> ToolName {
-        ToolName::plain("request_permissions")
+        ToolName::namespaced(PERMISSIONS_NAMESPACE, REQUEST_PERMISSIONS_TOOL_NAME)
     }
 
     fn spec(&self) -> ToolSpec {

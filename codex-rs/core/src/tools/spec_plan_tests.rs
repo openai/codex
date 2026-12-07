@@ -1017,6 +1017,111 @@ async fn request_user_input_is_deferred_in_code_mode_only() {
     assert!(!exec.description.contains("request_user_input"));
 }
 
+#[test_case::test_case(ToolMode::Direct; "direct")]
+#[test_case::test_case(ToolMode::CodeMode; "code mode")]
+#[tokio::test]
+async fn request_permissions_preserves_mcp_search_namespace(mode: ToolMode) {
+    let plan = probe_with(
+        |turn| {
+            set_feature(turn, Feature::RequestPermissionsTool, /*enabled*/ true);
+            set_feature(turn, Feature::Collab, /*enabled*/ false);
+            update_turn_settings_for_test(turn, |settings| {
+                let model = Arc::make_mut(&mut settings.model_info);
+                model.tool_mode = Some(mode);
+                model.supports_search_tool = true;
+            });
+        },
+        ToolPlanInputs {
+            tool_runtimes: vec![mcp_runtime(
+                "reserved",
+                "tool_search",
+                "inspect",
+                ToolExposure::Direct,
+            )],
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(
+        plan.namespace_function_names("tool_search"),
+        &["inspect".to_string()]
+    );
+    if mode == ToolMode::CodeMode {
+        assert_eq!(
+            plan.code_mode_tool_names
+                .get("permissions__request_permissions"),
+            Some(&ToolName::namespaced("permissions", "request_permissions"))
+        );
+    } else {
+        plan.assert_visible_contains(&["permissions"]);
+    }
+}
+
+#[test_case::test_case(false, ToolMode::Direct; "search blocked by policy")]
+#[test_case::test_case(true, ToolMode::Direct; "client provided search")]
+#[test_case::test_case(true, ToolMode::CodeMode; "client provided search in code mode")]
+#[tokio::test]
+async fn request_permissions_stays_visible_without_native_search(
+    client_search: bool,
+    mode: ToolMode,
+) {
+    let (mut session, mut turn) = make_session_and_context().await;
+    let mut allowed = vec![ToolName::namespaced("permissions", "request_permissions")];
+    let mut dynamic_tools = Vec::new();
+    allowed.push(ToolName::plain(codex_code_mode::PUBLIC_TOOL_NAME));
+    if client_search {
+        allowed.push(ToolName::plain("tool_search"));
+        dynamic_tools.push(dynamic_tool(
+            /*namespace*/ None,
+            "tool_search",
+            /*defer_loading*/ false,
+        ));
+    }
+    session.tool_policy = Arc::new(codex_extension_api::ToolPolicy {
+        allowed_tools: Some(allowed),
+        ..Default::default()
+    });
+    set_feature(
+        &mut turn,
+        Feature::RequestPermissionsTool,
+        /*enabled*/ true,
+    );
+    update_turn_settings_for_test(&mut turn, |settings| {
+        let model = Arc::make_mut(&mut settings.model_info);
+        model.tool_mode = Some(mode);
+        model.supports_search_tool = true;
+    });
+    let step = StepContext::for_test(Arc::new(turn));
+    let router = super::build_tool_router(
+        &session,
+        &step.turn,
+        &step.settings.model_info,
+        &step.environments,
+        &step.mcp,
+        /*apps_enabled*/ false,
+        &step.turn.extension_data,
+        /*tool_suggest_candidates*/ None,
+        &dynamic_tools,
+    )
+    .expect("build tool router");
+    let plan = ToolPlanProbe::from_router(router);
+    if mode == ToolMode::CodeMode {
+        assert_eq!(
+            plan.code_mode_tool_names
+                .get("permissions__request_permissions"),
+            Some(&ToolName::namespaced("permissions", "request_permissions"))
+        );
+    } else {
+        plan.assert_visible_contains(&["permissions"]);
+    }
+    if client_search {
+        assert!(matches!(
+            plan.visible_spec("tool_search"),
+            ToolSpec::Function(_)
+        ));
+    }
+}
+
 #[tokio::test]
 async fn shell_family_registers_only_unified_exec_tools() {
     let plan = probe(|turn| {
@@ -1161,15 +1266,24 @@ async fn multiple_environments_expose_environment_selectors(per_environment: boo
             set_feature(turn, Feature::ShellTool, /*enabled*/ true);
             set_feature(turn, Feature::RequestPermissionsTool, /*enabled*/ true);
             update_turn_settings_for_test(turn, |settings| {
-                Arc::make_mut(&mut settings.model_info).apply_patch_tool_type =
-                    Some(ApplyPatchToolType::Freeform);
+                let model = Arc::make_mut(&mut settings.model_info);
+                model.supports_search_tool = false;
+                model.apply_patch_tool_type = Some(ApplyPatchToolType::Freeform);
             });
         })
         .await;
         assert!(plan.has_terminal_controls);
-        for name in ["exec_command", "view_image", "request_permissions"] {
-            let ToolSpec::Function(tool) = plan.visible_spec(name) else {
-                panic!("expected {name} function");
+        for name in ["exec_command", "view_image", "permissions"] {
+            let tool = match plan.visible_spec(name) {
+                ToolSpec::Function(tool) => tool,
+                ToolSpec::Namespace(namespace) => {
+                    let [ResponsesApiNamespaceTool::Function(tool)] = namespace.tools.as_slice()
+                    else {
+                        panic!("expected one function in {name}");
+                    };
+                    tool
+                }
+                _ => panic!("expected {name} function"),
             };
             let field = tool
                 .parameters
@@ -1179,7 +1293,7 @@ async fn multiple_environments_expose_environment_selectors(per_environment: boo
                 .get("environment_id");
             let expected_description = if per_environment {
                 Some(ENVIRONMENT_ID_DESCRIPTION)
-            } else if name == "request_permissions" || environment_count > 1 {
+            } else if tool.name == "request_permissions" || environment_count > 1 {
                 Some(LEGACY_ENVIRONMENT_ID_DESCRIPTION)
             } else {
                 None
@@ -2885,18 +2999,25 @@ async fn excluded_deferred_namespaces_do_not_enable_nested_tool_guidance() {
 }
 
 #[tokio::test]
-async fn code_mode_excludes_default_namespace_tools() {
+async fn code_mode_excludes_configured_namespaces() {
     let plan = probe(|turn| {
-        set_feature(turn, Feature::CodeMode, /*enabled*/ true);
+        set_features(turn, &[Feature::CodeMode, Feature::RequestPermissionsTool]);
+        update_turn_settings_for_test(turn, |settings| {
+            Arc::make_mut(&mut settings.model_info).supports_search_tool = false;
+        });
         update_config(turn, |config| {
             config.update_plan_enabled = true;
-            config.code_mode.excluded_tool_namespaces = vec!["functions".to_string()];
+            config.code_mode.excluded_tool_namespaces =
+                vec!["functions".to_string(), "permissions".to_string()];
         });
     })
     .await;
 
-    plan.assert_visible_contains(&["update_plan"]);
-    plan.assert_registered_contains(&["update_plan"]);
+    plan.assert_visible_contains(&["update_plan", "permissions"]);
+    plan.assert_registered_contains(&[
+        "update_plan",
+        &ToolName::namespaced("permissions", "request_permissions").to_string(),
+    ]);
     assert_eq!(plan.exposure("update_plan"), ToolExposure::Direct);
 
     let ToolSpec::Freeform(exec) = plan.visible_spec(codex_code_mode::PUBLIC_TOOL_NAME) else {

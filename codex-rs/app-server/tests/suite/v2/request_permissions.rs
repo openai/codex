@@ -89,7 +89,7 @@ async fn code_mode_uses_permissions_approved_in_the_same_cell(
             "exec",
             &format!(
                 r#"// @exec: {{"yield_time_ms": 60000}}
-await tools.request_permissions({{permissions: {{file_system: {{write: ["."]}}}}}});
+await tools.permissions__request_permissions({{permissions: {{file_system: {{write: ["."]}}}}}});
 text(await tools.exec_command({{cmd: "{command}"}}));"#,
             ),
         ),
@@ -291,7 +291,7 @@ async fn steps_capture_permission_grants_and_preserve_their_scope(
                         "request-grant-cell",
                         "exec",
                         r#"// @exec: {"yield_time_ms": 60000}
-await tools.request_permissions({permissions: {file_system: {write: ["."]}}});"#,
+await tools.permissions__request_permissions({permissions: {file_system: {write: ["."]}}});"#,
                     ),
                     responses::ev_completed("request-grant"),
                 ]),
@@ -545,7 +545,7 @@ async fn background_cell_uses_permissions_requested_after_next_turn_starts(
                         r#"// @exec: {{"yield_time_ms": 60000}}
 yield_control();
 {started}
-await tools.request_permissions({{permissions: {{file_system: {{write: ["."]}}}}}});
+await tools.permissions__request_permissions({{permissions: {{file_system: {{write: ["."]}}}}}});
 {operation}"#,
                     ),
                 ),

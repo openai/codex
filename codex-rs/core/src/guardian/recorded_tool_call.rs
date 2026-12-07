@@ -43,12 +43,24 @@ use crate::tools::handlers::PreparedPermissionRequest;
 use crate::tools::handlers::apply_patch::prepare_intercepted_patch;
 use crate::tools::handlers::apply_patch::prepare_patch_request;
 use crate::tools::handlers::selected_executor;
+use crate::tools::handlers::shell_spec::PERMISSIONS_NAMESPACE;
+use crate::tools::handlers::shell_spec::REQUEST_PERMISSIONS_TOOL_NAME;
 use crate::tools::handlers::unified_exec::preparation::ExecCommandLifetime;
 use crate::tools::handlers::unified_exec::preparation::ParsedExecCommand;
 use crate::tools::registry::PreToolUseError;
 use crate::tools::registry::apply_pre_tool_use;
 use crate::tools::sandboxing::ExecApprovalRequirement;
 use crate::tools::sandboxing::ToolCtx;
+
+fn is_permission_request(name: &str, namespace: Option<&str>) -> bool {
+    name == REQUEST_PERMISSIONS_TOOL_NAME
+        && matches!(
+            namespace,
+            None | Some("")
+                | Some(codex_protocol::DEFAULT_FUNCTION_NAMESPACE)
+                | Some(PERMISSIONS_NAMESPACE)
+        )
+}
 
 pub(crate) async fn review_tool_call(
     session: &Arc<Session>,
@@ -69,8 +81,9 @@ pub(crate) async fn review_tool_call(
             && !call_id.trim().is_empty()
             && matches!(status.as_deref(), None | Some("completed")) =>
         {
-            matches!(name.as_str(), "exec_command" | "request_permissions")
-                && ToolName::new(namespace.clone(), name).is_default_namespace()
+            is_permission_request(name, namespace.as_deref())
+                || (name == "exec_command"
+                    && ToolName::new(namespace.clone(), name).is_default_namespace())
         }
         ResponseItem::CustomToolCall {
             call_id,
@@ -93,8 +106,7 @@ pub(crate) async fn review_tool_call(
     };
     if history.raw_items().any(|item| {
         matches!(item, ResponseItem::FunctionCall { name, namespace, .. }
-            if name == "request_permissions"
-                && ToolName::new(namespace.clone(), name).is_default_namespace())
+            if is_permission_request(name, namespace.as_deref()))
     }) {
         return Err(CodexErr::InvalidRequest(
             "direct review does not support replaying request_permissions".into(),

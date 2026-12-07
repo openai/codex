@@ -17,15 +17,16 @@ Settings:
   stream_options: {"reasoning_summary_delivery":"sequential_cutoff"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (5; hash=04d667dc2d8632ba):
-        - namespace/functions; hash=d23a960e9f3f6582
+00:additional_tools/developer (6; hash=5b620fe988d10383):
+        - namespace/functions; hash=caf613ecb39a2a96
           - function/exec_command
           - function/write_stdin
-          - function/request_permissions
           - function/view_image
           - function/parent_tool
         - namespace/message_user: Ask the user questions.; hash=153f54647537e468
           - function/request_user_input
+        - namespace/permissions: Request additional filesystem or network permissions.; hash=79a67f25075ab05e
+          - function/request_permissions
         - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=c826e5b07fd2820f
           - function/close_agent
           - function/resume_agent
@@ -80,15 +81,16 @@ Settings:
 ## Window 2 (after request 2: input repeated)
 Settings: same as window 1
 -- request 3 (turn) --
-00:additional_tools/developer (5; hash=04d667dc2d8632ba):
-        - namespace/functions; hash=d23a960e9f3f6582
+00:additional_tools/developer (6; hash=5b620fe988d10383):
+        - namespace/functions; hash=caf613ecb39a2a96
           - function/exec_command
           - function/write_stdin
-          - function/request_permissions
           - function/view_image
           - function/parent_tool
         - namespace/message_user: Ask the user questions.; hash=153f54647537e468
           - function/request_user_input
+        - namespace/permissions: Request additional filesystem or network permissions.; hash=79a67f25075ab05e
+          - function/request_permissions
         - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=c826e5b07fd2820f
           - function/close_agent
           - function/resume_agent
@@ -142,15 +144,16 @@ Settings: same as window 1
 ## Window 3 (after request 3: input repeated)
 Settings: same as window 1
 -- request 4 (turn) --
-00:additional_tools/developer (5; hash=04d667dc2d8632ba):
-        - namespace/functions; hash=d23a960e9f3f6582
+00:additional_tools/developer (6; hash=5b620fe988d10383):
+        - namespace/functions; hash=caf613ecb39a2a96
           - function/exec_command
           - function/write_stdin
-          - function/request_permissions
           - function/view_image
           - function/parent_tool
         - namespace/message_user: Ask the user questions.; hash=153f54647537e468
           - function/request_user_input
+        - namespace/permissions: Request additional filesystem or network permissions.; hash=79a67f25075ab05e
+          - function/request_permissions
         - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=c826e5b07fd2820f
           - function/close_agent
           - function/resume_agent

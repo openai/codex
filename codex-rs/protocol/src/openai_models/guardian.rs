@@ -169,6 +169,11 @@ impl GuardianScope {
         {
             return Some(Self::Mcp);
         }
+        if tool.name == "request_permissions"
+            && (tool.is_default_namespace() || tool.namespace.as_deref() == Some("permissions"))
+        {
+            return Some(Self::Permissions);
+        }
         if !tool.is_default_namespace() {
             return None;
         }
@@ -177,7 +182,6 @@ impl GuardianScope {
                 Some(Self::Shell)
             }
             "apply_patch" => Some(Self::FileChanges),
-            "request_permissions" => Some(Self::Permissions),
             _ => None,
         }
     }

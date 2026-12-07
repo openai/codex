@@ -112,7 +112,6 @@ const IMAGEGEN_TOOL_NAME: &str = "imagegen";
 
 #[derive(Clone, Copy)]
 struct CoreToolPlanContext<'a> {
-    dynamic_tools: &'a [DynamicToolSpec],
     tool_policy: &'a codex_extension_api::ToolPolicy,
     turn_context: &'a TurnContext,
     model_info: &'a ModelInfo,
@@ -125,6 +124,17 @@ struct CoreToolPlanContext<'a> {
 }
 
 impl CoreToolPlanContext<'_> {
+    fn request_tool_exposure(&self, registry: &ToolRegistry, name: &ToolName) -> ToolExposure {
+        let mode = effective_tool_mode(self.turn_context, self.model_info);
+        if exec_enabled(mode, registry) && !is_excluded_from_code_mode(self.turn_context, name) {
+            ToolExposure::Deferred
+        } else if mode != ToolMode::CodeModeOnly && tool_search_enabled(self.model_info, registry) {
+            ToolExposure::DeferredModelOnly
+        } else {
+            ToolExposure::DirectModelOnly
+        }
+    }
+
     fn executor_environment_id_description(&self) -> Option<&'static str> {
         let features = self.turn_context.config.features.get();
         if features.enabled(Feature::PerEnvironmentContext) {
@@ -159,7 +169,6 @@ pub(crate) fn build_tool_router(
         .thread_extension_data
         .get::<crate::WaitForEnvironmentToolConfig>();
     let context = CoreToolPlanContext {
-        dynamic_tools,
         tool_policy: &session.tool_policy,
         turn_context,
         model_info,
@@ -352,7 +361,6 @@ pub(crate) fn build_core_tool_registry(
     let default_agent_type_description =
         crate::agent::role::spawn_tool_spec::build(&std::collections::BTreeMap::new());
     let context = CoreToolPlanContext {
-        dynamic_tools: &[],
         tool_policy: &Default::default(),
         turn_context,
         model_info,
@@ -443,10 +451,24 @@ pub(crate) fn finalize_tool_router(
         }
     }
     let tool_search_name = ToolName::plain(TOOL_SEARCH_TOOL_NAME);
+    // Request tools alone must not displace a client function or MCP namespace.
+    // Code Mode can still discover and dispatch them through ALL_TOOLS.
+    let search_owned = registry.entries().any(|tool| {
+        let name = tool.runtime.tool_name();
+        name == tool_search_name || name.namespace.as_deref() == Some(TOOL_SEARCH_TOOL_NAME)
+    });
+    let is_request_tool = |tool: &RegisteredTool| {
+        let name = tool.runtime.tool_name();
+        tool.is_trusted
+            && name.namespace.as_deref().is_some_and(|namespace| {
+                crate::tools::handlers::request_tool_namespace(&name.name) == Some(namespace)
+            })
+    };
     let search_exposure = if tool_search_enabled(model_info, &registry)
         && registry.entries().any(|tool| {
             tool.runtime.tool_name() != tool_search_name
                 && tool.exposure.is_deferred()
+                && (!search_owned || !is_request_tool(tool))
                 && tool.runtime.search_info().is_some()
         }) {
         Some(
@@ -467,6 +489,13 @@ pub(crate) fn finalize_tool_router(
     } else {
         None
     };
+    if search_owned && search_exposure.is_none() {
+        for tool in registry.entries_mut() {
+            if tool.exposure == ToolExposure::DeferredModelOnly && is_request_tool(tool) {
+                tool.exposure = ToolExposure::DirectModelOnly;
+            }
+        }
+    }
     if search_exposure.is_some() {
         if registry.remove(&tool_search_name).is_some() {
             registry.record_collision(tool_search_name.clone());
@@ -1405,26 +1434,7 @@ fn add_core_utility_tools(
         let handler = RequestUserInputHandler {
             available_modes: request_user_input_available_modes(features),
         };
-        let tool_mode = effective_tool_mode(turn_context, context.model_info);
-        let via_exec = exec_enabled(tool_mode, registry)
-            && !is_excluded_from_code_mode(turn_context, &handler.tool_name());
-        let via_search = tool_mode != ToolMode::CodeModeOnly
-            && tool_search_enabled(context.model_info, registry);
-        // Deferring a searchable tool activates native search. Preserve client-owned search.
-        let client_search = context.model_info.supports_search_tool
-            && context.dynamic_tools.iter().any(|tool| match tool {
-                DynamicToolSpec::Function(tool) => tool.name == TOOL_SEARCH_TOOL_NAME,
-                DynamicToolSpec::Namespace(namespace) => namespace.name == TOOL_SEARCH_TOOL_NAME,
-            });
-        let exposure = if client_search {
-            ToolExposure::DirectModelOnly
-        } else if via_exec {
-            ToolExposure::Deferred
-        } else if via_search {
-            ToolExposure::DeferredModelOnly
-        } else {
-            ToolExposure::DirectModelOnly
-        };
+        let exposure = context.request_tool_exposure(registry, &handler.tool_name());
         registry.add_with_exposure(handler, exposure);
     }
 
@@ -1477,9 +1487,11 @@ fn add_core_utility_tools(
     }
 
     if features.enabled(Feature::RequestPermissionsTool) {
-        registry.add(RequestPermissionsHandler {
+        let handler = RequestPermissionsHandler {
             per_environment_context: features.enabled(Feature::PerEnvironmentContext),
-        });
+        };
+        let exposure = context.request_tool_exposure(registry, &handler.tool_name());
+        registry.add_with_exposure(handler, exposure);
     }
 
     let code_mode = &turn_context.config.code_mode;

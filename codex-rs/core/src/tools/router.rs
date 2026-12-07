@@ -10,8 +10,7 @@ use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
 #[cfg(test)]
 use crate::tools::handlers::ToolSearchHandlerCache;
-use crate::tools::handlers::request_user_input_spec::MESSAGE_USER_NAMESPACE;
-use crate::tools::handlers::request_user_input_spec::REQUEST_USER_INPUT_TOOL_NAME;
+use crate::tools::handlers::request_tool_namespace;
 use crate::tools::registry::AnyToolResult;
 use crate::tools::registry::NativeReview;
 use crate::tools::registry::RegisteredTool;
@@ -303,10 +302,10 @@ impl ToolRouter {
                     ToolName::new(namespace.clone(), name.clone()).with_default_namespace();
                 // Older conversations can still reference the default namespace.
                 if tool_name.is_default_namespace()
-                    && name == REQUEST_USER_INPUT_TOOL_NAME
+                    && let Some(namespace) = request_tool_namespace(name)
                     && self.registry.registered_tool(&tool_name).is_none()
                 {
-                    let current = ToolName::namespaced(MESSAGE_USER_NAMESPACE, name);
+                    let current = ToolName::namespaced(namespace, name);
                     if self
                         .registry
                         .registered_tool(&current)

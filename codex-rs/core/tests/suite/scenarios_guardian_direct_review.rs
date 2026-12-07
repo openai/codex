@@ -1558,7 +1558,7 @@ async fn direct_permissions_review_returns_assessment_when_policy_disallows_requ
     )
     .await;
     let tool_call: ResponseItem = serde_json::from_value(json!({
-        "type": "function_call", "name": "request_permissions", "call_id": "permissions-review",
+        "type": "function_call", "namespace": "permissions", "name": "request_permissions", "call_id": "permissions-review",
         "arguments": r#"{"permissions":{"network":{"enabled":true}}}"#,
     }))?;
     assert_eq!(
