@@ -234,6 +234,109 @@ fn pasting_filepath_attaches_image() {
     assert_eq!(std::fs::read(tmp_path).unwrap(), b"changed");
 }
 
+#[test]
+fn pasting_relative_image_paths_preserves_shell_escaping() {
+    let tmp = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let prefix = tmp.path().file_name().unwrap().to_str().unwrap();
+    for (name, color) in [
+        ("plain.png", [1u8, 2, 3, 255]),
+        ("O'Brien.png", [4, 5, 6, 255]),
+        ("O'Brien image.png", [7, 8, 9, 255]),
+        ("O\\'Brien.png", [10, 11, 12, 255]),
+        ("'plain'.png", [13, 14, 15, 255]),
+        ("Photo of O'Brien.png", [16, 17, 18, 255]),
+        ("Photo\\ of\\ O\\'Brien.png", [19, 20, 21, 255]),
+        #[cfg(unix)]
+        ("Photo of 12\".png", [22, 23, 24, 255]),
+        #[cfg(unix)]
+        ("Photo\\ of\\ 12\\\".png", [25, 26, 27, 255]),
+    ] {
+        let path = tmp.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        ImageBuffer::from_pixel(3, 2, Rgba(color))
+            .save(path)
+            .unwrap();
+    }
+
+    for (pasted, expected) in [
+        ("plain.png", "plain.png"),
+        ("O'Brien.png", "O'Brien.png"),
+        ("O'Brien image.png", "O'Brien image.png"),
+        ("\"O'Brien image.png\"", "O'Brien image.png"),
+        ("'O'\\''Brien image.png'", "O'Brien image.png"),
+        ("O\\'Brien.png", "O'Brien.png"),
+        ("'plain'.png", "plain.png"),
+        ("Photo of O'Brien.png", "Photo of O'Brien.png"),
+        ("\"Photo of O'Brien.png\"", "Photo of O'Brien.png"),
+        ("'Photo of O'\\''Brien.png'", "Photo of O'Brien.png"),
+        ("Photo\\ of\\ O\\'Brien.png", "Photo of O'Brien.png"),
+        #[cfg(unix)]
+        ("Photo of 12\".png", "Photo of 12\".png"),
+        #[cfg(unix)]
+        ("'Photo of 12\".png'", "Photo of 12\".png"),
+        #[cfg(unix)]
+        ("Photo\\ of\\ 12\\\".png", "Photo of 12\".png"),
+    ] {
+        let (mut composer, _rx) = new_test_composer();
+        composer.handle_paste(format!("{prefix}/{pasted}"));
+
+        insta::allow_duplicates! {
+            insta::assert_snapshot!(composer.current_text().trim_end(), @"[Image #1]");
+        }
+        let images = composer.take_recent_submission_images();
+        let [attachment] = images.as_slice() else {
+            panic!("expected one attachment for {pasted}");
+        };
+        assert_eq!(
+            std::fs::read(attachment).unwrap(),
+            std::fs::read(tmp.path().join(expected)).unwrap(),
+            "{pasted}"
+        );
+    }
+}
+
+#[test]
+fn pasting_invalid_image_paths_keeps_the_exact_text() {
+    let tmp = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let prefix = tmp.path().file_name().unwrap().to_str().unwrap();
+    for name in ["plain.png", "plain.png plain.png"] {
+        ImageBuffer::from_pixel(3, 2, Rgba([1u8, 2, 3, 255]))
+            .save(tmp.path().join(name))
+            .unwrap();
+    }
+    for name in [
+        "O'Brien.txt",
+        "O'Broken.png",
+        "Photo of O'Brien.txt",
+        "Photo of O'Broken.png",
+    ] {
+        std::fs::write(tmp.path().join(name), b"not an image").unwrap();
+    }
+
+    for pasted in [
+        format!("{prefix}/plain.png plain.png"),
+        format!("{prefix}/plain.png {prefix}/plain.png"),
+        format!("{prefix}/plain.png '{prefix}/missing.png"),
+        format!("{prefix}/plain.png {prefix}/plain.png '{prefix}/missing.png"),
+        format!("'{prefix}/plain.png"),
+        format!("{prefix}/O'Missing.png"),
+        format!("{prefix}/O'Brien.txt"),
+        format!("{prefix}/O'Broken.png"),
+        format!("{prefix}/Photo of O'Missing.png"),
+        format!("{prefix}/Photo of O'Brien.txt"),
+        format!("{prefix}/Photo of O'Broken.png"),
+    ] {
+        let (mut composer, _rx) = new_test_composer();
+        composer.handle_paste(pasted.clone());
+
+        assert_eq!(composer.current_text(), pasted);
+        assert_eq!(
+            composer.take_recent_submission_images(),
+            Vec::<PathBuf>::new()
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn oversized_pasted_image_reports_error_without_copying() {

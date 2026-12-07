@@ -375,6 +375,7 @@ pub(crate) fn normalize_pasted_search_query(pasted: &str) -> Option<String> {
 /// - `file://` URLs (converted to local paths)
 /// - Windows/UNC paths
 /// - shell-escaped single paths (via `shlex`)
+/// - literal paths when shell quoting is invalid (for example, `O'Brien.png`)
 pub fn normalize_pasted_path(pasted: &str) -> Option<PathBuf> {
     let pasted = pasted.trim();
     let unquoted = pasted
@@ -398,11 +399,18 @@ pub fn normalize_pasted_path(pasted: &str) -> Option<PathBuf> {
         unquoted.to_owned()
     } else {
         let mut parts = shlex::Shlex::new(pasted);
-        let part = parts.next()?;
-        if parts.next().is_some() {
+        let part = parts.next();
+        // Exhaust the iterator: an unmatched quote may follow multiple complete words.
+        let has_more_parts = parts.by_ref().count() > 0;
+        // A filename can contain an unmatched quote. Keep the exact pasted spelling on a
+        // parse error: a partial shell result could identify a different file.
+        if parts.had_error {
+            pasted.to_owned()
+        } else if has_more_parts {
             return None;
+        } else {
+            part?
         }
-        part
     };
 
     #[cfg(target_os = "linux")]
