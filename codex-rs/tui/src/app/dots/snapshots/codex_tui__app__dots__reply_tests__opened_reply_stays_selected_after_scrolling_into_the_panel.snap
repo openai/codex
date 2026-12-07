@@ -1,0 +1,70 @@
+---
+source: tui/src/app/dots/reply_tests.rs
+expression: "timestamps.replace_all(&screens.join(\"\\n---\\n\"), \"[time]\")"
+---
+owned=true, 80x18
+
+    [time] dot │ Question 4?
+
+    [time] dot │ Question 5?
+
+    [time] dot │ Question 6?
+────────────────────────────────────────────────────────────────────────────────
+    [time] dot › Question 6?
+
+    [time] dot │ Question 7?
+
+    [time] dot │ Question 8?
+  Replies · Loading… · Esc back
+
+›
+
+  Juniper
+---
+owned=true, 80x16
+
+    [time] dot │ Question 5?
+
+    [time] dot │ Question 6?
+
+────────────────────────────────────────────────────────────────────────────────
+    [time] dot › Question 6?
+
+    [time] dot │ Question 7?
+
+  Replies · Loading… · Esc back
+
+›
+
+  Juniper
+---
+owned=true, 46x9
+
+[time] dot › Question 6?
+
+[time] dot │ Question 7?
+
+[time] dot │ Question 8?
+
+[time] dot │ Question 9?
+  Replies · Loading… · Esc back
+---
+owned=false, 80x18
+    [time] dot │ Question 1?
+
+    [time] dot │ Question 2?
+
+    [time] dot │ Question 3?
+
+    [time] dot │ Question 4?
+
+    [time] dot │ Question 5?
+
+    [time] dot › Question 6?
+
+    [time] dot │ Question 7?
+
+    [time] dot │ Question 8?
+
+    [time] dot │ Question 9?
+  Replies · Loading… · Esc back

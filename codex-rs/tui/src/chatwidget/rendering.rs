@@ -367,6 +367,40 @@ impl ChatWidget {
         &'a self,
         options: crate::bottom_pane::ComposerRenderOptions<'a>,
     ) -> RenderableItem<'a> {
+        if let Some(opening) = &self.opening_dot
+            && self.no_modal_or_popup_active()
+        {
+            let mode = crate::motion::MotionMode::from_animations_enabled(
+                self.local_settings.tui.animations && self.local_settings.tui.effects.progress,
+            );
+            let glyph =
+                crate::motion::loading_glyph(opening.started_at, mode, &self.frame_requester);
+            let name = opening.display_name.as_deref().unwrap_or_default();
+            let name = history_cell::sanitize_user_text(name.into()).replace(['\n', '\t'], " ");
+            let name = name.trim();
+            let name = if name.is_empty() { "your Dot" } else { name };
+            let mut column = FlexRenderable::new();
+            column.push(
+                /*flex*/ 1,
+                RenderableItem::Owned(Box::new(Paragraph::new(Line::from(vec![
+                    format!("  {glyph} Summoning {name}…").into(),
+                    "  Esc to cancel".dim(),
+                ])))),
+            );
+            column.push(/*flex*/ 0, self.composer_pane_renderable(options));
+            return RenderableItem::Owned(Box::new(column));
+        }
+        if let Some(indicator) = &self.dot_typing
+            && self.no_modal_or_popup_active()
+        {
+            let mut column = FlexRenderable::new();
+            column.push(
+                /*flex*/ 0,
+                RenderableItem::Owned(Box::new(Paragraph::new(indicator.raw_lines()))),
+            );
+            column.push(/*flex*/ 0, self.composer_pane_renderable(options));
+            return RenderableItem::Owned(Box::new(column));
+        }
         self.composer_pane_renderable(options)
     }
 
@@ -418,9 +452,17 @@ impl ChatWidget {
             }
             options.separate_status_line = options.command_popup_placement
                 != crate::bottom_pane::CommandPopupPlacement::AboveComposer;
+            if options.dot_reply_panel && self.dot_reply.is_some() {
+                options.max_height = options.max_height.map(|rows| rows.saturating_sub(2).max(3));
+            }
             let bottom_pane = self.bottom_pane.backdrop_with_options(options);
             let above_composer = if self.quick_dial_menu && !options.floating_shortcuts {
                 RenderableItem::Owned(Box::new(self.quick_dial_hud()))
+            } else if let Some(target) = &self.dot_reply {
+                RenderableItem::Owned(Box::new(crate::dot::ComposerQuote {
+                    target,
+                    show_cancel: !options.dot_reply_panel,
+                }))
             } else if let Some((cycle, environment)) = self.visible_new_backend_control() {
                 let mut spans = vec!["  ".into(), cycle.unwrap_or("Cloud").into()];
                 let keymap = self.bottom_pane.keymap();

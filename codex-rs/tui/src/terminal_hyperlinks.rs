@@ -76,6 +76,7 @@ impl std::fmt::Debug for TerminalHyperlink {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DestinationKind {
     Agent(codex_protocol::ThreadId),
+    DotExchange,
     Web,
     /// A generated visualization, validated workspace artifact, or locally viewed image.
     TrustedFile,
@@ -259,6 +260,7 @@ impl TerminalHyperlink {
     pub(crate) fn sidebar_destination(&self) -> Option<ReaderLink> {
         match self.destination_kind {
             DestinationKind::TrustedFile | DestinationKind::Agent(_) => None,
+            DestinationKind::DotExchange => None,
             DestinationKind::Document(_) | DestinationKind::Web => {
                 self.reader_destination(/*documents*/ true)
             }
@@ -266,15 +268,28 @@ impl TerminalHyperlink {
     }
 
     pub(crate) fn interaction_destination(&self) -> Option<String> {
+        if self.destination_kind == DestinationKind::DotExchange {
+            return Some(self.destination.clone());
+        }
         if crate::thread_links::thread_id(&self.destination).is_some() {
             return Some(self.destination.clone());
         }
         self.terminal_destination()
     }
 
+    pub(crate) fn dot_exchange(columns: Range<usize>, message: &str) -> Self {
+        Self {
+            columns,
+            destination: format!("codex-dot-replies:{message}"),
+            destination_kind: DestinationKind::DotExchange,
+            markdown_source: None,
+        }
+    }
+
     pub(crate) fn terminal_destination(&self) -> Option<String> {
         match self.destination_kind {
             DestinationKind::Document(_) | DestinationKind::Agent(_) => None,
+            DestinationKind::DotExchange => None,
             DestinationKind::Web => web_destination(&self.destination),
             DestinationKind::TrustedFile => trusted_file_destination(&self.destination),
         }

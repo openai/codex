@@ -107,6 +107,7 @@ pub(super) struct BackendThreads {
         dynamic_tool_tasks::DynamicToolTask,
     >,
     pub(super) turn_tips: turn_tips::TurnTips,
+    pub(super) dots: dots::State,
 }
 
 impl BackendThreads {

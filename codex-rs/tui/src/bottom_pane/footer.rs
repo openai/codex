@@ -633,6 +633,7 @@ pub(crate) fn side_conversation_context_line(label: &str) -> Line<'static> {
             " for side",
         ]
         .into_iter()
+        .chain([" for Dot", " react to latest"])
         .find_map(|action| part.strip_suffix(action).map(|keys| (keys, action)))
         {
             line.extend(key_hint::key_label_spans(keys));

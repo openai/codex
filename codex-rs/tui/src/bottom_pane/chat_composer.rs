@@ -674,6 +674,8 @@ pub(crate) struct ChatComposer {
     app_event_tx: AppEventSender,
     history: ChatComposerHistory,
     pub(super) command_center_enabled: bool,
+    pub(super) dots_enabled: bool,
+    pub(super) dot_images: bool,
     // Keep the footer payload out of the composer's stack frame during session navigation.
     footer: Box<FooterState>,
     has_focus: bool,
@@ -805,6 +807,8 @@ impl ChatComposer {
             app_event_tx,
             history: ChatComposerHistory::new(),
             command_center_enabled: false,
+            dots_enabled: false,
+            dot_images: false,
             footer: Box::new(FooterState {
                 quit_shortcut_expires_at: None,
                 quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
@@ -1546,6 +1550,10 @@ impl ChatComposer {
             line.spans.push(vim_mode);
         }
         line
+    }
+
+    pub(crate) fn text_revision(&self) -> u64 {
+        self.draft.textarea.text_revision()
     }
 
     pub(crate) fn current_text_with_pending(&self) -> String {

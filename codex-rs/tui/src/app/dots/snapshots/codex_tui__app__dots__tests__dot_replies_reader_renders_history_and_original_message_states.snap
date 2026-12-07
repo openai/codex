@@ -1,0 +1,96 @@
+---
+source: tui/src/app/dots/reader_tests.rs
+expression: "timestamps.replace_all(&screens.join(\"\\n---\\n\"), \"[time]\")"
+---
+room
+/ T R A N S C R I P T / / / / / / / / / / / / / / / / / / / / /
+[time] you › Original question
+          ┃ Delivered
+
+
+
+Messages · ↑/↓ move · : react · s select · c copy · Enter replie
+---
+loading
+[time] you › Original question
+
+
+
+
+
+
+
+
+  Replies · Loading… · Esc back
+---
+loaded
+[time] you › Original question
+
+[time] dot │ A reply
+
+
+
+
+
+
+  Replies · Tab edit · Esc back · : react · ? help
+---
+missing original
+• Original message unavailable
+
+[time] dot › A reply
+
+
+
+
+
+
+  Replies · Tab edit · Esc back · r reply · : react · ? help
+---
+narrow replies
+• Original message unavailable
+
+[time] dot › A reply
+
+
+
+
+
+
+  Replies · r reply · : react · Tab · Esc · ?
+---
+replies help
+• Original message unavailable
+
+[time] dot › A reply
+
+
+
+
+
+
+  a or : react · + latest · s select · c copy · / find
+---
+deleted original
+• Original message deleted
+
+[time] dot › A reply
+
+
+
+
+
+
+  Replies · Tab edit · Esc back · r reply · : react · ? help
+---
+failed
+• Original message deleted
+
+[time] dot › A reply
+
+
+
+
+
+
+  Replies · Failed to load · PgUp retry · Esc back

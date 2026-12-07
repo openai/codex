@@ -719,6 +719,11 @@ pub(crate) struct ChatWidget {
     thread_name: Option<String>,
     thread_rename_block_message: Option<String>,
     active_side_conversation: bool,
+    pub(crate) opening_dot: Option<crate::dot::Opening>,
+    pub(crate) dot_room: Option<String>,
+    dot_typing: Option<crate::dot::cell::TypingIndicator>,
+    pub(crate) dot_retry_draft: Option<crate::dot::RetryDraft>,
+    pub(crate) dot_reply: Option<crate::dot::transport::ReplyTo>,
     blocks_direct_input: bool,
     read_only_thread: Option<ReadOnlyThread>,
     pub(crate) read_only_history: bool,
@@ -1180,6 +1185,7 @@ impl ChatWidget {
 
     fn sync_context_window_visibility(&mut self) {
         let hidden = self.read_only_history || self.token_usage_pending;
+        let hidden = hidden || self.dot_room.is_some();
         self.bottom_pane.set_context_window_hidden(hidden);
     }
 
@@ -2034,6 +2040,8 @@ impl ChatWidget {
         if self.pets_enabled() != pets_were_enabled {
             self.sync_pets_enabled();
         }
+        self.bottom_pane
+            .set_dot_command_enabled(config.features.enabled(Feature::TuiDots));
         self.config.config_layer_stack = config.config_layer_stack.clone();
         self.config.memories = config.memories.clone();
         self.sync_mentions_v2_enabled();

@@ -1,0 +1,10 @@
+---
+source: tui/src/app/dots/reader_tests.rs
+expression: "format!(\"{before}\\n---\\n{after}\\nThumbnail {:?}\", placements[0].area)"
+---
+          │ 📎  Attachment
+          │ 📎  other.pdf
+---
+          │ 📎  chart.png
+          │
+Thumbnail Rect { x: 12, y: 1, width: 10, height: 1 }

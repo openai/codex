@@ -375,6 +375,7 @@ pub(crate) enum AppEvent {
         event: Box<AppEvent>,
     },
     StatuslineRead(crate::chatwidget::StatuslineReadEvent),
+    Dot(crate::dot::Event),
     AccountEmailLoaded {
         request_id: uuid::Uuid,
         email: Option<String>,

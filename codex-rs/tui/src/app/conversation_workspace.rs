@@ -77,6 +77,7 @@ impl Workspace {
     }
 
     pub(super) fn replace_view(&mut self, mut view: AgentsOverviewView) {
+        view.hosted_in_dock = true;
         if self.focus == Some(Pane::Conversation)
             && let Some(previous) = &self.view
         {
@@ -186,6 +187,10 @@ impl App {
         app_server: &mut AppServerSession,
         mut key: KeyEvent,
     ) {
+        if self.cancel_dot_open(tui, app_server, &key).await {
+            tui.frame_requester().schedule_frame();
+            return;
+        }
         if self.should_recover_vim_insert_escape(tui, key)
             && let Some(view) = &mut self.agents_overview.workspace.view
         {

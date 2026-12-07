@@ -32,6 +32,7 @@ impl TranscriptView {
             layout: Arc::clone(&layout),
         });
         if self.search.is_reading() {
+            self.focus_dot_search_result(cells);
             self.move_select_cursor_to_search_match(anchor, &layout, current_cells);
         }
         let row = layout.row_for_offset(anchor.offset);
@@ -41,6 +42,20 @@ impl TranscriptView {
         // Keep the hit's retained revision while placing its lead-in above it, even
         // in the preceding entry, without clipping a match that fits in the viewport.
         let (index, row) = self.move_rows(cells, anchor.index, row, -(context_rows as isize));
+        // A thumbnail above a hit can grow after Find has positioned the reader.
+        // Keep the usual lead-in unless it crosses an attachment that could grow.
+        let (index, row) = if layout
+            .dot_frame
+            .as_ref()
+            .is_some_and(|frame| frame.protocol.is_some())
+            && cells[index..anchor.index].iter().any(|cell| {
+                crate::dot::irc::DotMessageCell::from_cell(cell.as_ref())
+                    .is_some_and(crate::dot::irc::DotMessageCell::has_files)
+            }) {
+            (anchor.index, usize::from(layout.separated))
+        } else {
+            (index, row)
+        };
         if let Some(context) = self.layout(cells, index) {
             let offset = context.position_at(row, /*column*/ 0);
             self.position = Position::Reading(Anchor {

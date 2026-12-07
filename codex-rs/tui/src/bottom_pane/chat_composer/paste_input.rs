@@ -40,6 +40,21 @@ impl ChatComposer {
         if !metadata.is_file() {
             return Ok(None);
         }
+        // Dots accept HEIF files without a local decoder. The upload validates their bytes.
+        if self.dot_images
+            && path_buf.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("heic") || ext.eq_ignore_ascii_case("heif")
+            })
+        {
+            if metadata.len() > crate::dot::transport::MAX_IMAGE_BYTES {
+                return Err(std::io::Error::other("image exceeds 20 MiB"));
+            }
+            return self
+                .app_event_tx
+                .pasted_images
+                .copy(file, &path_buf)
+                .map(Some);
+        }
         let Ok(image_format) = image::ImageFormat::from_path(&path_buf) else {
             return Ok(None);
         };

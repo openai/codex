@@ -222,6 +222,10 @@ impl App {
             chat_widget.clear_thread_rename_block();
             chat_widget.set_interrupted_turn_notice_mode(InterruptedTurnNoticeMode::Default);
         };
+        if self.chat_widget.dot_room.is_some() {
+            self.sync_dot_footer();
+            return;
+        }
         let Some(active_thread_id) = self.current_displayed_thread_id() else {
             clear_side_ui(&mut self.chat_widget);
             return;
@@ -237,6 +241,16 @@ impl App {
                 .side_conversation_target(active_thread_id)
                 .filter(|_| self.docked_agent().is_none())
                 .map(|_| "side");
+            let destination = destination.or_else(|| {
+                (self.config.features.enabled(Feature::TuiDots)
+                    && self
+                        .threads
+                        .dots
+                        .memberships
+                        .contains_key(&active_thread_id)
+                    && self.side_conversation_target(active_thread_id).is_none())
+                .then_some("Dot")
+            });
             if let Some(destination) = destination
                 && let Some(binding) = self.keymap.primary_hint(
                     crate::keymap::KeymapContext::Global,
@@ -464,6 +478,13 @@ impl App {
             && self.chat_widget.no_modal_or_popup_active()
             && self.chat_widget.composer_is_empty()
         {
+            if self.chat_widget.dot_room.is_some() {
+                if let Err(err) = self.leave_dot(tui, app_server, /*close*/ true).await {
+                    self.chat_widget
+                        .add_error_message(format!("Could not leave your Dot: {err}"));
+                }
+                return true;
+            }
             let Some(target) = self.current_displayed_thread_id() else {
                 return false;
             };
@@ -539,6 +560,15 @@ impl App {
         tui: &mut tui::Tui,
         app_server: &mut AppServerSession,
     ) {
+        match self.cycle_dot(tui, app_server).await {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(err) => {
+                self.chat_widget
+                    .add_error_message(format!("Failed to switch Dot conversation: {err}"));
+                return;
+            }
+        }
         if let Err(err) = self.toggle_side_conversation(tui, app_server).await {
             self.chat_widget
                 .add_error_message(format!("Failed to switch side conversation: {err}"));

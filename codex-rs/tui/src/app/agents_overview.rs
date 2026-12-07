@@ -194,6 +194,7 @@ impl App {
     }
 
     pub(super) fn open_agents_overview(&mut self, app_server: &AppServerSession) {
+        self.discover_dot_for_agents(app_server);
         let dock = self.local_settings.workspace_enabled(&self.config);
         let overview = &mut self.agents_overview;
         overview.refresh_workspace_groups();
@@ -800,6 +801,22 @@ impl App {
             self.keymap.clone(),
             Arc::clone(&self.agents_overview.view_state),
         );
+        if self.config.features.enabled(Feature::TuiDots) {
+            let dots = self.threads.dots.rows();
+            if self.chat_widget.has_chatgpt_account() {
+                view.dot_notice = match self.threads.dots.directory.discovery {
+                    super::dots::Discovery::Loading(_) if dots.is_empty() => {
+                        Some("◌ Loading Dots…")
+                    }
+                    super::dots::Discovery::Failed if dots.is_empty() => Some("Couldn’t load Dots"),
+                    super::dots::Discovery::Failed => Some("Couldn’t refresh Dots"),
+                    super::dots::Discovery::Idle
+                    | super::dots::Discovery::Loading(_)
+                    | super::dots::Discovery::Loaded(_) => None,
+                };
+            }
+            view.set_dot_rows(dots, self.overview_selected_index());
+        }
         let pins = &self.agents_overview.pins_by_backend;
         view.pinned_thread_ranks = pins.values().any(Option::is_some).then(|| {
             pins.values()
@@ -819,6 +836,7 @@ impl App {
         }
         view.can_return_to_chat =
             self.pending_startup_thread_start || self.current_displayed_thread_id().is_some();
+        view.can_return_to_chat |= self.chat_widget.dot_room.is_some();
         view.pin_action_supported = pins
             .get(&self.thread_views.selected_backend_id())
             .map(Option::is_some)

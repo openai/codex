@@ -151,6 +151,9 @@ impl ChatWidget {
             );
         }
         let enabled = self.config.features.enabled(feature);
+        if feature == Feature::TuiDots {
+            self.bottom_pane.set_dot_command_enabled(enabled);
+        }
         if matches!(
             feature,
             Feature::CliDaybreak | Feature::ApiKeyCyberAccessPrograms
@@ -436,6 +439,10 @@ impl ChatWidget {
     }
 
     pub(super) fn sync_image_paste_enabled(&mut self) {
+        if self.dot_room.is_some() {
+            self.bottom_pane.enable_dot_images();
+            return;
+        }
         let enabled = self.current_model_supports_images();
         self.bottom_pane.set_image_paste_enabled(enabled);
     }

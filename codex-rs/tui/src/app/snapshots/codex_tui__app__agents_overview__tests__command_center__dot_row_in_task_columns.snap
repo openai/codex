@@ -1,0 +1,42 @@
+---
+source: tui/src/app/agent_center_tests.rs
+assertion_line: 115
+expression: "format!(\"{loading}\\n\\n{expanded}\\n\\n{searched}\\n\\n{created}\")"
+---
+      Name                                                            Status  Updated
+
+  ◌ Loading Dots…
+
+  Pinned  1
+  › ○ Pinned task                                                     Ready       now
+
+      Name                                                         Status     Updated
+
+  › ◈ Review Dot  /dot                                             Working        now
+  Shared with me  1
+    ◈ Shared Dot                                                   Available        —
+
+  Pinned  1
+    ○ Pinned task                                                  Ready          now
+
+      Name                                                         Status     Updated
+
+  Shared with me  1
+  › ◈ Shared Dot                                                   Available        —
+
+      Searching history…
+
+
+
+  Tab sort (Relevance) · esc back · enter open Dot
+
+      Name                                                           Status   Created
+
+  › ◈ Review Dot  /dot                                               Working   3d ago
+
+      Searching history…
+
+
+
+
+  Tab sort (Created) · esc back · enter open Dot

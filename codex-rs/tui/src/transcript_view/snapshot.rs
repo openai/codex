@@ -15,6 +15,48 @@ pub(super) struct ViewSnapshot {
 }
 
 impl TranscriptView {
+    pub(crate) fn visible_dot_message(&self, cells: &[Arc<dyn HistoryCell>]) -> Option<String> {
+        let cells = self.snapshot().map_or(cells, |snapshot| &snapshot.cells);
+        self.visible.iter().rev().find_map(|row| {
+            crate::dot::irc::DotMessageCell::from_cell(cells.get(row.index)?.as_ref())
+                .map(|bubble| bubble.message.id.clone())
+        })
+    }
+
+    /// Rebind a parked reader to the current Dot message by ID. A copied selection
+    /// keeps its original text, while an ordinary reading anchor follows edits and reactions.
+    pub(crate) fn refresh_dot_reading(&mut self, cells: &[Arc<dyn HistoryCell>]) {
+        use crate::dot::irc::DotMessageCell;
+        self.select_reveal_pending |= self.reply_focus.is_some();
+        let (Some(snapshot), Position::Reading(anchor)) = (&self.held_reading, self.position)
+        else {
+            return;
+        };
+        let index = snapshot
+            .cells
+            .iter()
+            .find(|cell| EntryKey::cell(cell) == anchor.key)
+            .and_then(|cell| DotMessageCell::from_cell(cell.as_ref()))
+            .and_then(|old| {
+                cells.iter().position(|cell| {
+                    DotMessageCell::from_cell(cell.as_ref())
+                        .is_some_and(|new| new.message.id == old.message.id)
+                })
+            });
+        if let Some(index) = index {
+            self.release_live_reading();
+            self.position = Position::Reading(Anchor {
+                index,
+                key: EntryKey::cell(&cells[index]),
+                ..anchor
+            });
+        } else if cells.is_empty() {
+            self.jump_to_latest();
+        } else {
+            // A deleted message cannot keep the old transcript revision alive.
+            self.jump_to_entry(cells, anchor.index.min(cells.len() - 1));
+        }
+    }
     pub(super) fn snapshot(&self) -> Option<&ViewSnapshot> {
         self.selection
             .as_ref()
@@ -153,6 +195,9 @@ impl TranscriptView {
 
     pub(super) fn rewrap_snapshot(&mut self, width: u16) {
         if let Some(snapshot) = self.snapshot_mut() {
+            snapshot
+                .pinned
+                .retain(|_, layout| layout.dot_frame.is_none());
             for layout in snapshot.pinned.values_mut() {
                 *layout = Arc::new(layout.rewrap(width));
             }

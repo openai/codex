@@ -1,0 +1,103 @@
+---
+source: tui/src/app/dots/reader_tests.rs
+expression: "timestamps.replace_all(&screens.join(\"\\n---\\n\"), \"[time]\")"
+---
+room
+    [time] you │ Did the tests pass?
+              │ 2 replies ›
+
+    [time] dot │ Linux passed. Still waiting on macOS.
+
+    [time] you │ Can you update the README?
+              │ Delivered
+
+    [time] dot │ macOS passed too.
+
+
+
+
+
+› Please include the setup steps
+
+  Juniper
+  ⌃/ to switch · ⌃c to close
+---
+replies
+    [time] you │ Did the tests pass?
+              │ 2 replies ›
+
+    [time] dot │ Linux passed. Still waiting on macOS.
+
+    [time] you │ Can you update the README?
+────────────────────────────────────────────────────────────────────────────────
+    [time] you │ Did the tests pass?
+
+    [time] dot │ Linux passed. Still waiting on macOS.
+
+    [time] dot › macOS passed too.
+  Replies · Tab edit · Esc back · r reply · : react · ? help
+
+› Please include the setup steps
+
+  Juniper
+---
+short terminal
+[time] you │ Did the tests pass?
+
+[time] dot │ Linux passed. Still waiting on
+          │ macOS.
+
+[time] dot › macOS passed too.
+
+
+  Replies · r reply · : react · Tab · Esc · ?
+---
+editing the draft
+    [time] you │ Did the tests pass?
+              │ 2 replies ›
+
+    [time] dot │ Linux passed. Still waiting on macOS.
+
+    [time] you │ Can you update the README?
+────────────────────────────────────────────────────────────────────────────────
+    [time] you │ Did the tests pass?
+
+    [time] dot │ Linux passed. Still waiting on macOS.
+
+    [time] dot │ macOS passed too.
+  Replies · Esc to navigate
+
+› Please include the setup steps for macOS.
+
+  Juniper
+  ⌃/ to switch · ⌃c to close
+---
+replying to Linux
+    [time] you │ Did the tests pass?
+              │ 2 replies ›
+
+    [time] dot │ Linux passed. Still waiting on macOS.
+
+────────────────────────────────────────────────────────────────────────────────
+
+    [time] dot │ Linux passed. Still waiting on macOS.
+
+    [time] dot │ macOS passed too.
+  Replies · Esc to navigate
+↪ Replying to Juniper
+Linux passed. Still waiting on macOS.
+
+› Please include the setup steps for macOS.
+
+  Juniper
+  ⌃/ to switch · ⌃c to close
+---
+short terminal with draft
+[time] dot │ Linux passed. Still waiting on
+          │ macOS.
+  Replies · Esc to navigate
+↪ Replying to Juniper
+Linux passed. Still waiting on macOS.
+
+› Please include the commands.               ↑
+  I can try them here.

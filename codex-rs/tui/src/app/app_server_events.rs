@@ -20,6 +20,7 @@ use crate::chatwidget::PendingCloudStatus;
 use codex_app_server_client::AppServerEvent;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_client::TypedRequestError;
+use codex_app_server_protocol::AccountUpdateReason;
 use codex_app_server_protocol::AuthMode;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::JSONRPCErrorError;
@@ -627,6 +628,11 @@ impl App {
                 return;
             }
             ServerNotification::AccountUpdated(notification) => {
+                if !self.reconnect.offline
+                    && notification.reason != Some(AccountUpdateReason::WorkspaceRoutingReady)
+                {
+                    self.recheck_dot_login(app_server_client);
+                }
                 let owner = app_server_client.backend_id();
                 self.cancel_agents_overview_refresh(owner);
                 self.reset_agents_overview_discovery(owner);

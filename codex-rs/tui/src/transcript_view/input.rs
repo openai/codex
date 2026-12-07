@@ -31,11 +31,17 @@ pub(crate) enum ViewAction {
     CopyAndFollow(String),
     OpenAgent(ThreadId),
     OpenLink(String),
+    Dot(crate::dot::MessageAction),
     OpenDocument(FileLink),
 }
 
 impl From<ReaderLink> for ViewAction {
     fn from(link: ReaderLink) -> Self {
+        if let ReaderLink::External(url) = &link
+            && let Some(id) = url.strip_prefix("codex-dot-replies:")
+        {
+            return Self::Dot(crate::dot::MessageAction::Exchange(id.into()));
+        }
         match link {
             ReaderLink::Agent(id) => Self::OpenAgent(id),
             ReaderLink::External(url) => Self::OpenLink(url),
@@ -117,6 +123,7 @@ impl TranscriptView {
             ViewAction::PrimarySelection(_) => SelectionCopy::on_select(
                 /*clipboard*/ false, /*primary*/ true, /*clear_selection*/ false,
             ),
+            ViewAction::Dot(_) => SelectionCopy::EXPLICIT,
             ViewAction::Changed
             | ViewAction::ExitSelectMode
             | ViewAction::Copy(_)
@@ -301,6 +308,7 @@ impl TranscriptView {
                     || (code == KeyCode::Char('c') && modifiers == KeyModifiers::CONTROL);
                 if self.handle_search_key(key, cells) {
                     if accepting && self.search.is_reading() {
+                        self.focus_dot_search_result(cells);
                         self.accept_search_into_select_mode(cells);
                     } else if cancelling {
                         self.restore_select_search_origin(cells);

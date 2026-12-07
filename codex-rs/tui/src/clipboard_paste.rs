@@ -74,6 +74,19 @@ impl PastedImages {
         path
     }
 
+    /// Only publish the original basename. The staged path stays private and identifies the bytes.
+    pub(crate) fn filename(&self, path: &Path) -> Option<String> {
+        let images = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let name = match images.get(path) {
+            Some((_, name)) => name.as_os_str(),
+            None => path.file_name()?,
+        };
+        name.to_str().map(str::to_owned)
+    }
+
     pub(crate) fn clear(&self) {
         self.0
             .lock()

@@ -62,6 +62,8 @@ pub(crate) struct TextLayout {
     // Embedded images occupy presentation rows. Their distance from the end
     // stays fixed when a leading separator or disclosure is inserted.
     pub(crate) embedded_images: Vec<(usize, u16, Arc<crate::transcript_image::TranscriptImage>)>,
+    dot_source: Option<Arc<dyn crate::history_cell::HistoryCell>>,
+    pub(super) dot_frame: Option<crate::dot::irc::MessageFrame>,
     logical: Vec<LogicalLine>,
     text: String,
     rows: Vec<TextRow>,
@@ -245,7 +247,14 @@ impl TextLayout {
     }
 
     fn reflow(&self, width: u16, images: Vec<images::InlineImage>) -> Self {
-        let mut layout = Self::from_logical(self.logical.clone(), width);
+        let mut layout = self
+            .dot_source
+            .as_ref()
+            .and_then(|cell| {
+                let frame = self.dot_frame.as_ref()?;
+                Self::from_dot_source(cell, width, frame.protocol, frame.cell_size)
+            })
+            .unwrap_or_else(|| Self::from_logical(self.logical.clone(), width));
         layout.has_markdown_images = self.has_markdown_images;
         images::place(&mut layout, images);
         if let Some(control) = &self.disclosure_control {
@@ -688,6 +697,75 @@ impl TextLayout {
             }
         }
     }
+    pub(super) fn from_dot_source(
+        cell: &Arc<dyn crate::history_cell::HistoryCell>,
+        width: u16,
+        protocol: Option<crate::pets::ImageProtocol>,
+        cell_size: Option<(u32, u32)>,
+    ) -> Option<Self> {
+        let message = crate::dot::irc::DotMessageCell::from_cell(cell.as_ref())?;
+        let mut layout = message.layout(width, protocol, cell_size);
+        layout.dot_source = Some(Arc::clone(cell));
+        Some(layout)
+    }
+
+    pub(crate) fn into_dot_lines(self) -> Vec<HyperlinkLine> {
+        self.rows.into_iter().map(|row| row.line).collect()
+    }
+
+    /// Add the gutter and metadata to already wrapped rows. Preserve the body's byte
+    /// ranges and Markdown prefixes so selection, search and reflow use the same text.
+    pub(crate) fn with_dot_frame(
+        mut self,
+        width: u16,
+        frame: crate::dot::irc::MessageFrame,
+        mut before: Vec<HyperlinkLine>,
+        after: Vec<HyperlinkLine>,
+        decorate: impl FnOnce(Vec<HyperlinkLine>) -> Vec<HyperlinkLine>,
+    ) -> Self {
+        let before_len = before.len();
+        before.extend(
+            self.rows
+                .iter_mut()
+                .map(|row| std::mem::take(&mut row.line)),
+        );
+        before.extend(after);
+        let mut body = self.rows.into_iter();
+        self.rows = decorate(before)
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut line)| {
+                line.line =
+                    crate::line_truncation::truncate_line_to_width(line.line, usize::from(width));
+                line.clip_hyperlinks_to_width(usize::from(width));
+                if i >= before_len
+                    && let Some(mut row) = body.next()
+                {
+                    row.line = line;
+                    row.content_width = width;
+                    row.first_column += frame.text_left;
+                    row.prefix_columns += frame.text_left;
+                    row
+                } else {
+                    let edge = if i < before_len { 0 } else { self.text.len() };
+                    TextRow {
+                        visual: None,
+                        line,
+                        source: edge..edge,
+                        line_end: None,
+                        content_width: width,
+                        first_column: 0,
+                        prefix_columns: 0,
+                        marker_only: false,
+                        tabs: Default::default(),
+                    }
+                }
+            })
+            .collect();
+        self.dot_frame = Some(frame);
+        self.width = width;
+        self
+    }
 
     pub(super) fn text(&self) -> &str {
         &self.text
@@ -903,6 +981,14 @@ impl TextLayout {
 
     /// Find the display row containing a source position, including omitted wrapping whitespace.
     pub(super) fn row_for_offset(&self, offset: usize) -> usize {
+        // Filename and preview rows share the end-of-body offset. Anchor that
+        // offset before the files so late pixels grow down from the label.
+        if offset >= self.text.len()
+            && let Some(frame) = &self.dot_frame
+            && let Some(first) = frame.files.first()
+        {
+            return (usize::from(self.separated) + first.label.start).saturating_sub(1);
+        }
         if self.visible_image().is_some() && offset >= self.text.len() {
             return self.row_count().saturating_sub(1);
         }
@@ -1148,6 +1234,8 @@ impl TextLayout {
             has_markdown_images: false,
             inline_images: Vec::new(),
             embedded_images: Vec::new(),
+            dot_source: None,
+            dot_frame: None,
             logical,
             text,
             mapping_bytes: rows

@@ -10,6 +10,12 @@ impl App {
     pub(super) fn handle_widget_key_action(&mut self, tui: &mut tui::Tui, action: KeyEventAction) {
         match action {
             KeyEventAction::None => {}
+            KeyEventAction::DotSubmitted => {
+                if self.dot_composer_focused() {
+                    self.close_dot_exchange(tui);
+                    self.transcript_view.jump_to_latest();
+                }
+            }
             KeyEventAction::CopyLastResponse(text) => {
                 let result = tui
                     .clipboard
@@ -65,6 +71,7 @@ impl App {
             .finish_image_paste(event, self.overlay.is_none());
         let current = tui.is_owned_screen() && self.overlay.is_none();
         let composer_visible = current;
+        let composer_visible = composer_visible || self.dot_composer_focused();
         if let Some(completion) = tui.clipboard.poll() {
             if let Some(characters) = self
                 .chat_widget

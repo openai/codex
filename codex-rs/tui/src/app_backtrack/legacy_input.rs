@@ -152,6 +152,10 @@ impl App {
         app_server: &mut AppServerSession,
         request: Option<TranscriptHistoryState>,
     ) {
+        if self.chat_widget.dot_room.is_some() && request.is_some() {
+            self.request_older_dot_messages();
+            return;
+        }
         if let Some(state) = request
             && let Some(thread_id) = self.chat_widget.thread_id()
             && app_server.has_older_history(thread_id)

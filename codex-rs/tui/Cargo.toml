@@ -51,6 +51,8 @@ codex-feedback = { workspace = true }
 codex-file-search = { workspace = true }
 codex-git-utils = { workspace = true }
 codex-http-client = { workspace = true }
+codex-websocket-client = { workspace = true }
+tokio-tungstenite = { workspace = true }
 codex-login = { workspace = true }
 codex-statsig = { workspace = true }
 codex-mermaid = { workspace = true }
@@ -91,6 +93,7 @@ derive_more = { workspace = true, features = ["debug", "is_variant"] }
 diffy = { workspace = true }
 dirs = { workspace = true }
 dunce = { workspace = true }
+emojis = "0.9.1"
 http = { workspace = true }
 icu_properties = { workspace = true }
 image = { workspace = true, features = ["jpeg", "png", "gif", "webp"] }

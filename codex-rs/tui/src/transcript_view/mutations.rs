@@ -54,7 +54,7 @@ impl TranscriptView {
         if self.snapshot().is_some() {
             return;
         }
-        self.restart_search();
+        self.refresh_dot_find(&cells[range.clone()], std::slice::from_ref(replacement));
         let reading = match self.position {
             Position::Reading(anchor) if range.contains(&self.resolve(cells, anchor)) => {
                 Some(anchor)

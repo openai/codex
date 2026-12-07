@@ -73,6 +73,28 @@ impl StatusSurfaceSelections {
     }
 }
 
+/// Keep conversation and app fields in a Dot, whose model, usage and project are unknown.
+fn visible_in_dot(item: StatusSurfacePreviewItem) -> bool {
+    use StatusSurfacePreviewItem::*;
+
+    matches!(
+        item,
+        AppName
+            | Hostname
+            | Status
+            | ThreadName
+            | ThreadTitle
+            | FiveHourLimit
+            | WeeklyLimit
+            | CodexVersion
+            | SessionId
+            | RawOutput
+            | WorkspaceHeadline
+            | Profile
+            | Provider
+    )
+}
+
 /// Cached project-root display name keyed by the cwd used for the last lookup.
 ///
 /// Terminal-title refreshes can happen very frequently, so the title path avoids
@@ -89,6 +111,12 @@ impl ChatWidget {
         let (status_line_items, invalid_status_line_items) = self.status_line_items_with_invalids();
         let (terminal_title_items, invalid_terminal_title_items) =
             self.terminal_title_items_with_invalids();
+        let mut status_line_items = status_line_items;
+        let mut terminal_title_items = terminal_title_items;
+        if self.dot_room.is_some() {
+            status_line_items.retain(|item| visible_in_dot(item.preview_item()));
+            terminal_title_items.retain(|item| item.preview_item().is_none_or(visible_in_dot));
+        }
         StatusSurfaceSelections {
             status_line_items,
             invalid_status_line_items,

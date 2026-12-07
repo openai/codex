@@ -96,6 +96,7 @@ pub(crate) struct ComposerRenderOptions<'a> {
     /// The workspace paints the open Presets menu over the completed frame.
     pub(crate) floating_shortcuts: bool,
     pub(crate) unfocused: bool,
+    pub(crate) dot_reply_panel: bool,
     pub(crate) command_popup_placement: CommandPopupPlacement,
     pub(crate) footer: Option<&'a TranscriptFooter>,
 }

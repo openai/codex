@@ -3,6 +3,31 @@
 use super::*;
 
 impl ChatWidget {
+    pub(crate) fn set_dot_typing(&mut self, typing: bool) {
+        use crate::dot::cell::TypingIndicator;
+
+        if typing == self.dot_typing.is_some() {
+            return;
+        }
+        self.dot_typing = typing.then(|| TypingIndicator {
+            started_at: tokio::time::Instant::now(),
+            motion: crate::motion::MotionMode::from_animations_enabled(
+                self.local_settings.tui.animations && self.local_settings.tui.effects.progress,
+            ),
+            frames: self.frame_requester.clone(),
+        });
+        self.request_redraw();
+    }
+    pub(crate) fn new_for_dot(init: ChatWidgetInit, room: String, name: &str) -> Self {
+        let mut widget = Self::new_with_app_event(init);
+        widget.dot_room = Some(room);
+        widget.sync_image_paste_enabled();
+        widget.thread_name = Some(normalize_thread_name(name).unwrap_or_else(|| "Your Dot".into()));
+        widget.sync_context_window_visibility();
+        widget.refresh_status_surfaces();
+        widget.transcript.active_cell = None;
+        widget
+    }
     pub(crate) fn new_with_app_event(common: ChatWidgetInit) -> Self {
         let mut widget = Self::new_with_op_target(common, CodexOpTarget::AppEvent);
         widget.bottom_pane.enable_agents_navigation();
@@ -253,6 +278,11 @@ impl ChatWidget {
             thread_name: None,
             thread_rename_block_message: None,
             active_side_conversation: false,
+            opening_dot: None,
+            dot_room: None,
+            dot_typing: None,
+            dot_retry_draft: None,
+            dot_reply: None,
             blocks_direct_input: false,
             read_only_thread: None,
             read_only_history: false,
@@ -349,6 +379,9 @@ impl ChatWidget {
         widget.sync_plugins_command_enabled();
         widget.sync_goal_command_enabled();
         widget.sync_pets_enabled();
+        widget
+            .bottom_pane
+            .set_dot_command_enabled(widget.config.features.enabled(Feature::TuiDots));
         widget
             .bottom_pane
             .set_voice_command_enabled(/*enabled*/ false);

@@ -1,0 +1,22 @@
+---
+source: tui/src/dot/dot_tests.rs
+expression: screen.trim_end()
+---
+
+
+
+    React to message
+    Ready for review?
+
+    Search or paste emoji  Vim: Insert
+
+  › 👍   Thumbs up
+    ❤️   Heart (current)  Remove
+    🙌   Raised hands
+    😂   Laugh
+    😢   Cry
+    😮   Surprise
+    🫡   Salute
+    Remove my reaction
+
+    enter select · esc back

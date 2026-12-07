@@ -1,0 +1,18 @@
+---
+source: tui/src/dot/dot_tests.rs
+expression: "format!(\"{pending}\\n\\n{failed}\\n\\n{unconfirmed}\\n\\n{}\", render(&cell))"
+---
+dot │ Ready for review.
+    │ 🫡 dot  ·  ◌ you
+
+dot │ Ready for review.
+    │ Reaction failed  ·  🫡 dot  ·
+    │ 👀 you
+
+dot │ Ready for review.
+    │ Reaction saved · Dot delivery
+    │ unconfirmed  ·  🫡 dot  ·
+    │ 👀 you
+
+dot │ Ready for review.
+    │ 🫡 dot  ·  👍 you

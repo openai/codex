@@ -55,6 +55,12 @@ fn unchanged_live_revisions_do_not_report_activity_but_hidden_text_does() {
             }),
             |_| Some(vec![HyperlinkLine::from(text)]),
         );
+        if revision == 1 {
+            render(&mut view, &cells, /*height*/ 1);
+            assert!(!view.dot_tail_is_visible(&cells));
+            render(&mut view, &cells, /*height*/ 8);
+            assert!(view.dot_tail_is_visible(&cells));
+        }
         render(&mut view, &cells, /*height*/ 3);
         assert_eq!(view.unseen_activity, unseen);
         view.scroll(&cells, /*rows*/ -3);

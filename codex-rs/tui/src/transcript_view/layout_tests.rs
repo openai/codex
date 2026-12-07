@@ -6,6 +6,12 @@ use ratatui::text::Line;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+impl TranscriptView {
+    pub(crate) fn set_dot_test_size(&mut self, size: Option<(u32, u32)>) {
+        self.cache.dot_test_size = Some(size);
+    }
+}
+
 #[derive(Debug, Default)]
 struct Cell {
     renders: AtomicUsize,

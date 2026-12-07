@@ -1,6 +1,7 @@
 //! Dashboard rows, paging, metadata clipping and status-filter regressions.
 
 use super::*;
+use crate::app::agents_overview_discovery::HistorySort;
 use crate::app::owned_transcript::tests::buffer_text;
 use assert_matches::assert_matches;
 use crossterm::event::MouseEvent;
@@ -101,6 +102,116 @@ async fn opening_feedback_follows_the_visible_status() {
     state.lock().unwrap().opening_task = Some(opening);
     let pending = screen(&view, /*width*/ 80, /*height*/ 14);
     insta::assert_snapshot!(pending.lines().last().unwrap().trim(), @"◌ Opening task…");
+}
+#[tokio::test]
+async fn dot_row_shares_task_columns_before_the_pinned_group() {
+    let mut app = make_test_app().await;
+    app.config
+        .features
+        .enable(codex_features::Feature::TuiDots)
+        .unwrap();
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    app.app_event_tx = AppEventSender::new(tx);
+    let id = ThreadId::from_u128(/*value*/ 42);
+    let mut task = overview_thread(
+        id,
+        /*parent_thread_id*/ None,
+        "Pinned task",
+        ThreadStatus::Idle,
+    );
+    task.updated_at = 4_000_000_000;
+    app.agents_overview.pins_by_backend =
+        [(crate::backend_id::BackendId::new(), Some(vec![id]))].into();
+    use crate::app::agents_overview_view::command_center::DotRow;
+    app.chat_widget.update_account_state(
+        /*status_account_display*/ None, /*plan_type*/ None,
+        /*has_chatgpt_account*/ true, /*has_codex_backend_auth*/ true,
+    );
+    app.threads.dots.directory.discovery = crate::app::dots::Discovery::Loading(Uuid::new_v4());
+    let render = |view: &AgentsOverviewView| {
+        screen(view, /*width*/ 88, /*height*/ 14)
+            .lines()
+            .skip_while(|line| !line.contains("Updated") && !line.contains("Created"))
+            .take_while(|line| !line.trim_start().starts_with("? help"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim_end()
+            .to_owned()
+    };
+    let loading = render(&app.agents_overview_view(vec![task.clone()], Some(id)));
+    app.threads.dots.directory.discovery = crate::app::dots::Discovery::Idle;
+    let mut view = app.agents_overview_view(vec![task], Some(id));
+    view.set_dot_rows(
+        vec![
+            DotRow {
+                id: "personal".into(),
+                name: "Review Dot".into(),
+                primary: true,
+                shared: false,
+                status: "Working",
+                color: crate::dot::live::Activity::Working.color(),
+                created_at: Some((chrono::Utc::now() - chrono::TimeDelta::hours(84)).timestamp()),
+                updated_at: Some(4_000_000_000),
+            },
+            DotRow {
+                id: "shared".into(),
+                name: "Shared Dot".into(),
+                primary: false,
+                shared: true,
+                status: "Available",
+                color: ratatui::style::Color::DarkGray,
+                created_at: None,
+                updated_at: None,
+            },
+        ],
+        /*previous*/ None,
+    );
+    view.handle_key_event(KeyCode::Home.into());
+    let expanded = render(&view);
+    view.handle_key_event(KeyCode::Down.into());
+    assert!(render(&view).contains("› ◈ Shared Dot"));
+    view.handle_key_event(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+    assert!(render(&view).contains("› ○ Pinned task"));
+    view.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
+    assert!(render(&view).contains("› ◈ Shared Dot"));
+    view.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
+    assert!(render(&view).contains("› ◈ Review Dot"));
+    view.handle_key_event(KeyCode::Char('/').into());
+    view.handle_paste("Shared Dot".into());
+    let searched = render(&view);
+    assert!(searched.contains("› ◈ Shared Dot"));
+    view.handle_key_event(KeyCode::Esc.into());
+    assert!(render(&view).contains("› ◈ Review Dot"));
+    view.handle_key_event(KeyCode::Char('/').into());
+    view.handle_paste("Review Dot".into());
+    view.handle_key_event(KeyCode::Tab.into());
+    let created = render(&view);
+    view.handle_key_event(KeyCode::Tab.into());
+    view.handle_key_event(KeyCode::Esc.into());
+    insta::assert_snapshot!(
+        "dot_row_in_task_columns",
+        format!("{loading}\n\n{expanded}\n\n{searched}\n\n{created}")
+    );
+
+    let state = &app.agents_overview.view_state;
+    {
+        let mut state = state.lock().unwrap();
+        state.has_more = true;
+        state.search_sort = HistorySort::Relevance;
+    }
+    view.handle_key_event(KeyCode::Char('/').into());
+    view.handle_paste("Dot".into());
+    assert!(state.lock().unwrap().history.is_some());
+    view.handle_key_event(KeyCode::Down.into());
+    // A ranked result arriving before Enter must not switch back to the first Dot.
+    view.select_first_ranked_match(/*selected*/ None);
+    view.handle_key_event(KeyCode::Enter.into());
+    assert!(state.lock().unwrap().history.is_none());
+    let selected = std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
+        AppEvent::Dot(crate::dot::Event::Open(id)) => id,
+        _ => None,
+    });
+    assert_eq!(selected.as_deref(), Some("shared"));
 }
 
 #[tokio::test]
@@ -2037,8 +2148,6 @@ async fn grouping_header_fits_directory_and_a_custom_chord_in_the_dock() {
 
 #[tokio::test]
 async fn search_sort_tab_respects_configured_list_bindings_and_rename() {
-    use crate::app::agents_overview_discovery::HistorySort;
-
     let mut app = make_test_app().await;
     let id = ThreadId::from_u128(/*value*/ 101);
     let thread = overview_thread(

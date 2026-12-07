@@ -83,6 +83,24 @@ impl TranscriptView {
                 mode.preferred_column = None;
                 self.move_select_line(cells, cursor, matches!(motion, CursorMotion::LineEnd))
             }
+            CursorMotion::Beginning | CursorMotion::End if self.has_dot_focus() => {
+                mode.preferred_column = None;
+                self.layout(cells, cursor.index).and_then(|layout| {
+                    let mut offsets = selectable_graphemes(layout.text())
+                        .map(|(offset, _)| offset)
+                        .filter(|offset| layout.is_cursor_position(*offset));
+                    let offset = if matches!(motion, CursorMotion::End) {
+                        offsets.next_back()
+                    } else {
+                        offsets.next()
+                    }?;
+                    Some(Anchor {
+                        offset,
+                        row_bias: 0,
+                        ..cursor
+                    })
+                })
+            }
             CursorMotion::Beginning | CursorMotion::End => {
                 mode.preferred_column = None;
                 if matches!(motion, CursorMotion::Beginning) && self.history.has_unloaded_history()
@@ -96,6 +114,9 @@ impl TranscriptView {
             self.select_mode = Some(mode);
             return;
         };
+        if self.dot_focus.is_some() && cursor.key != next.key {
+            return;
+        }
 
         if let Some(mark) = &mut mode.mark {
             mark.active = next;

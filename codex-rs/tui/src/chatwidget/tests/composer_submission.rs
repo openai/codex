@@ -486,6 +486,141 @@ async fn composer_submission_sends_once_and_requests_latest() {
     assert!(operations.try_recv().is_err());
     assert_eq!(chat.composer_text_with_pending(), "");
 }
+#[tokio::test]
+async fn dot_composer_sends_expanded_paste_only_to_the_open_room() {
+    for key in [KeyCode::Tab, KeyCode::Enter] {
+        let (mut chat, mut events, mut operations) =
+            make_chatwidget_manual(/*model_override*/ None).await;
+        chat.dot_room = Some("review-room".into());
+        let text = paste_hidden_shell_payload(&mut chat);
+        chat.handle_key_event(KeyEvent::from(key));
+        let sends = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|e| match e {
+                AppEvent::Dot(crate::dot::Event::Send {
+                    room, draft, retry, ..
+                }) => Some((room, draft.text, retry.map(|r| r.request))),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(sends, vec![("review-room".into(), text, None)]);
+        assert!(operations.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn dot_reply_accepts_clipboard_and_file_images_with_a_text_only_coding_model() {
+    let (mut chat, mut events, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    let mut models = chat.model_catalog.try_list_models().unwrap();
+    for model in &mut models {
+        model
+            .input_modalities
+            .retain(|m| *m != InputModality::Image);
+    }
+    set_test_model_catalog(&mut chat, models);
+    chat.dot_room = Some("review-room".into());
+    chat.sync_image_paste_enabled();
+    chat.dot_reply =
+        Some(serde_json::from_value(serde_json::json!({"message_id":"original"})).unwrap());
+    chat.attach_clipboard_images(
+        [image::DynamicImage::new_rgba8(
+            /*width*/ 1, /*height*/ 1,
+        )],
+        crate::chatwidget::ClipboardPasteContext::Composer,
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("diagram.HEIF");
+    std::fs::write(&path, b"\0\0\0\x18ftypmif1").unwrap();
+    chat.handle_paste(path.display().to_string());
+    chat.handle_key_event(KeyCode::Enter.into());
+    let (draft, reply) = std::iter::from_fn(|| events.try_recv().ok())
+        .find_map(|event| match event {
+            AppEvent::Dot(crate::dot::Event::Send {
+                draft, reply_to, ..
+            }) => Some((draft, reply_to)),
+            _ => None,
+        })
+        .expect("Dot reply");
+    assert_eq!(reply.unwrap().message_id, "original");
+    assert_eq!(draft.local_images.len(), 2);
+    assert!(!draft.text.contains("diagram.HEIF"));
+}
+
+#[tokio::test]
+async fn dot_composer_restores_rejected_image_drafts() {
+    let mut notices = Vec::new();
+    for local_count in [0, crate::dot::transport::MAX_IMAGES + 1] {
+        let (mut chat, mut events, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+        chat.dot_room = Some("review-room".into());
+        if local_count == 0 {
+            chat.set_remote_image_urls(vec!["https://example.com/image.png".into()]);
+        }
+        for i in 0..local_count {
+            chat.bottom_pane
+                .attach_images([format!("photo-{i}.png").into()]);
+        }
+        chat.handle_paste("Keep this caption.".into());
+        let draft = |chat: &ChatWidget| {
+            let d = chat.bottom_pane.composer_draft_snapshot();
+            (d.text, d.text_elements, d.local_images, d.remote_image_urls)
+        };
+        let before = draft(&chat);
+        drain_insert_history(&mut events);
+        chat.handle_key_event(KeyCode::Enter.into());
+        assert_eq!(draft(&chat), before);
+        notices.extend(
+            drain_insert_history(&mut events)
+                .into_iter()
+                .flatten()
+                .map(|line| line.to_string()),
+        );
+    }
+    insta::assert_snapshot!(notices.join("\n"), @"
+    • Attach this image from a local file to send it to your Dot.
+    • Send up to 10 images in one Dot message.
+    ");
+}
+
+#[tokio::test]
+async fn dot_reply_composer_keeps_the_quote_separate_from_the_draft() {
+    let (mut chat, mut events, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.dot_room = Some("review-room".into());
+    let mut target: crate::dot::transport::ReplyTo = serde_json::from_value(serde_json::json!({
+        "message_id": "original",
+        "message": {"content": {"text": "Which change should we try first?"}}
+    }))
+    .unwrap();
+    target.composer_author = Some("Review Dot".into());
+    chat.dot_reply = Some(target);
+    chat.apply_external_edit("Start with the composer.".into());
+    let rendered = render_bottom_popup(&chat, /*width*/ 56);
+    let quote = rendered
+        .lines()
+        .filter(|line| line.contains("Replying") || line.contains("Which change"))
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::assert_snapshot!(quote, @r"
+    ↪ Replying to Review Dot  Esc cancel
+    Which change should we try first?
+    ");
+    chat.handle_key_event(KeyCode::Enter.into());
+    let (draft, target) = std::iter::from_fn(|| events.try_recv().ok())
+        .find_map(|event| match event {
+            AppEvent::Dot(crate::dot::Event::Send {
+                draft,
+                reply_to: Some(target),
+                ..
+            }) => Some((draft, target)),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        (draft.text.as_str(), target.message_id.as_str()),
+        ("Start with the composer.", "original")
+    );
+    assert!(chat.dot_reply.is_none());
+}
 
 fn paste_hidden_shell_payload(chat: &mut ChatWidget) -> String {
     let payload = format!("!echo {}", "x".repeat(1000));

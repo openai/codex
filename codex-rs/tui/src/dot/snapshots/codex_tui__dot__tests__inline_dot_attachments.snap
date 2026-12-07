@@ -1,0 +1,17 @@
+---
+source: tui/src/dot/dot_tests.rs
+expression: "format!(\"{rows}\\n{rects:?}\")"
+---
+you │ Before and after
+    │ 📎  before.png
+    │
+    │
+    │
+    │
+    │ 📎  after.png
+    │
+    │
+    │
+    │
+    │ Delivered
+[Rect { x: 9, y: 4, width: 10, height: 4 }, Rect { x: 9, y: 9, width: 10, height: 4 }]

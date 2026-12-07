@@ -1,0 +1,6 @@
+---
+source: tui/src/dot/dot_tests.rs
+expression: "message_cell.display_lines(42).iter().map(ToString::to_string).collect::<Vec<_>>().join(\"\\n\")"
+---
+you │ 📎 example.png
+    │ Uploading image 1 of 1…

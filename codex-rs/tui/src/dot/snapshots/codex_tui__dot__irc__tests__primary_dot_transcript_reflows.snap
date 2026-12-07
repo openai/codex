@@ -1,0 +1,20 @@
+---
+source: tui/src/dot/irc_tests.rs
+expression: "frames.iter().map(ToString::to_string).collect::<Vec<_>>().join(\"\\n---\\n\")"
+---
+    08:15 dot │ Let me check the latest build and report what changed.
+---
+dot │ Let me check the
+    │ latest build and
+    │ report what changed.
+---
+● My Dot · working
+---
+👍  08:15 you │ Let me check the latest build and report what changed.
+              │ Sending…
+---
+👍  08:15 you │ Let me check the latest build and report what changed.
+              │ Delivered
+---
+👍  08:15 you │ Let me check the latest build and report what changed.
+              │ Read 08:15

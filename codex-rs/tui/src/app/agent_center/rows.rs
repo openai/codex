@@ -63,6 +63,15 @@ impl AgentsOverviewView {
         state.list_width = area.width;
         let top_padding = padding;
         let heading = "Tasks";
+        let has_dots = (state.status_filter == 0
+            && state.connection_notice.is_none()
+            && self.dot_notice.is_some())
+            || indices
+                .first()
+                .is_some_and(|&index| self.dot_row(index).is_some());
+        let top_padding =
+            top_padding + u16::from(area.height >= 4 && self.dock_focused.is_none() && has_dots);
+        let heading = if has_dots { "Name" } else { heading };
         let viewport = row(area, top_padding, area.height - top_padding - padding);
         state.scroll_area = viewport;
         let entries = self.center_rows(&indices, &state);
@@ -197,6 +206,12 @@ impl AgentsOverviewView {
                 status_width = status_width.max(status_for(task).0.width());
                 updated_width = updated_width.max(task_age(task).width());
             }
+            for dot in indices.iter().filter_map(|&index| self.dot_row(index)) {
+                status_width = status_width.max(dot.status.width());
+                if let Some(timestamp) = dot.timestamp(sort) {
+                    updated_width = updated_width.max(age(timestamp).width());
+                }
+            }
             (status_width.min(11) as u16, updated_width.min(9) as u16)
         });
         if padding > 0 && self.dock_focused.is_none() {
@@ -216,6 +231,14 @@ impl AgentsOverviewView {
                 ..rect
             };
             let index = match entry {
+                TaskListRow::Group(index) if self.dot_row(*index).is_some() => {
+                    let count = indices
+                        .iter()
+                        .filter(|&&index| self.dot_row(index).is_some_and(|row| row.shared))
+                        .count();
+                    line(format!("Shared with me  {count}").dim(), rect, buf);
+                    continue;
+                }
                 TaskListRow::Group(index) | TaskListRow::Task(index) => *index,
                 TaskListRow::Context(index) => {
                     let task = &self.rows[*index];
@@ -244,6 +267,42 @@ impl AgentsOverviewView {
                     {
                         opening_visible = true;
                         self.render_opening_spinner(opening, rect.x + 2, rect.y, style, buf);
+                    }
+                    continue;
+                }
+                TaskListRow::DotNotice(notice) => {
+                    line(notice.dim(), rect, buf);
+                    continue;
+                }
+                TaskListRow::Dot(index) => {
+                    state.row_hits.push((RowTarget::Dot(*index), background));
+                    let selected = self.selected == *index;
+                    let style = if selected {
+                        selected_style
+                    } else {
+                        Style::default()
+                    };
+                    buf.set_style(background, style);
+                    if let Some(dot) = self.dot_row(*index) {
+                        let marker = if selected { "›" } else { " " };
+                        let icon = Line::from(vec![marker.into(), " ◈".fg(dot.color)]).style(style);
+                        line(icon, rect, buf);
+                        let (title, status, updated) = columns(rect, widths);
+                        let mut name = Line::from(dot.name.clone()).style(style);
+                        let suffix = "  /dot";
+                        if dot.primary && name.width() + suffix.width() <= usize::from(title.width)
+                        {
+                            name.push_span(suffix.dim());
+                        }
+                        line(name, title, buf);
+                        line(Line::from(dot.status).style(style), status, buf);
+                        if !updated.is_empty() {
+                            let age = dot.timestamp(sort).map_or_else(|| "—".to_owned(), age);
+                            Line::from(age)
+                                .style(if selected { style } else { style.dim() })
+                                .right_aligned()
+                                .render(updated, buf);
+                        }
                     }
                     continue;
                 }

@@ -1,0 +1,7 @@
+---
+source: tui/src/dot/dot_tests.rs
+expression: screen.trim_end()
+---
+you › Ready 🫡  for review
+    ┃ Second line
+    ┃ Third line  🫡

@@ -656,6 +656,7 @@ impl App {
         chat_widget.fork_in_progress = self.chat_widget.fork_in_progress;
         self.pending_right_click_paste = None;
         self.chat_widget.cancel_image_paste();
+        self.sync_dot_availability();
         self.config_notification_test_pending = None;
         if !self.chat_widget.realtime_conversation_is_running() {
             self.retain_realtime_replay_state_before_replace();
@@ -982,8 +983,26 @@ impl App {
         if is_replay_only && let Some(session) = snapshot.session.as_mut() {
             session.read_only_history = true;
         }
+        if let Some(previous) = previous_thread_id
+            && self.threads.dots.memberships.contains_key(
+                &self
+                    .threads
+                    .side_threads
+                    .get(&previous)
+                    .map_or(previous, |s| s.parent_thread_id),
+            )
+        {
+            let bookmark = self.transcript_bookmark();
+            self.threads.dots.saved_views.insert(previous, bookmark);
+        }
         self.render_thread_snapshot(tui, app_server, thread_id, snapshot, !is_replay_only)
             .await?;
+        if self.threads.dots.saved_views.contains_key(&thread_id) {
+            self.app_event_tx
+                .send(AppEvent::Dot(crate::dot::Event::RestoreCodingView(
+                    thread_id,
+                )));
+        }
         if let Some(old) = previous_thread_id
             && old != thread_id
             && self.threads.abandoned_side_threads.contains(&old)
@@ -1091,6 +1110,7 @@ impl App {
                 .unwrap_or_default();
             self.apply_session_account(&mut init, account);
         }
+        self.park_dot();
         let presented = preserve_screen.then(|| std::mem::take(&mut self.conversation_frame));
         self.replace_chat_widget_for_provider(
             ChatWidget::new_with_app_event(init),
@@ -1931,6 +1951,7 @@ impl App {
             self.agents_overview.input_states.insert(thread_id, input);
         }
         self.save_active_thread_state().await;
+        self.park_dot();
         self.refresh_transcript_document_links();
         self.reset_transcript_state_after_clear();
         tui.clear_pending_history_lines();

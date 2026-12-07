@@ -32,6 +32,70 @@ impl ChatWidget {
         input_result: InputResult,
         had_modal_or_popup: bool,
     ) {
+        if let Some(room) = &self.dot_room {
+            let (text, text_elements) = match input_result {
+                InputResult::Submitted {
+                    text,
+                    text_elements,
+                } => (text, text_elements),
+                InputResult::Queued {
+                    text,
+                    text_elements,
+                    pending_pastes,
+                    ..
+                } => crate::bottom_pane::ChatComposer::expand_pending_pastes(
+                    &text,
+                    text_elements,
+                    &pending_pastes,
+                ),
+                InputResult::Command(
+                    cmd @ (SlashCommand::Dot
+                    | SlashCommand::Agents
+                    | SlashCommand::Quit
+                    | SlashCommand::Exit),
+                ) => {
+                    self.handle_slash_command_dispatch(cmd);
+                    return;
+                }
+                InputResult::None => return,
+                _ => {
+                    self.add_info_message(
+                        "Return to your coding thread to use this command.".into(),
+                        /*hint*/ None,
+                    );
+                    return;
+                }
+            };
+            let room = room.clone();
+            let message = self.user_message_from_submission(text, text_elements);
+            let problem = if !message.remote_image_urls.is_empty() {
+                Some("Attach this image from a local file to send it to your Dot.")
+            } else if message.local_images.len() > crate::dot::transport::MAX_IMAGES {
+                Some("Send up to 10 images in one Dot message.")
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                self.restore_user_message_to_composer(message);
+                self.add_info_message(problem.into(), /*hint*/ None);
+            } else if !message.text.trim().is_empty() || !message.local_images.is_empty() {
+                self.app_event_tx.send(AppEvent::FollowTranscript);
+                let retry = self.dot_retry_draft.take().filter(|draft| {
+                    message.local_images == draft.local_images
+                        && draft.text == message.text
+                        && draft.reply_id.as_ref()
+                            == self.dot_reply.as_ref().map(|reply| &reply.message_id)
+                });
+                self.app_event_tx
+                    .send(AppEvent::Dot(crate::dot::Event::Send {
+                        room,
+                        draft: Box::new(message),
+                        reply_to: self.dot_reply.take(),
+                        retry,
+                    }));
+            }
+            return;
+        }
         let follow_transcript = match &input_result {
             // Opening settings is not a request to leave the current reading anchor.
             // Inline commands still follow so their output (including usage errors) is visible.

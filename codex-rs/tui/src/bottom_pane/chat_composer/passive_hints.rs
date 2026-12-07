@@ -318,6 +318,12 @@ impl ChatComposer {
                 SideNav
             };
             let forms = std::iter::once(side_conversation_context_line(label));
+            let forms = forms.chain(
+                label
+                    .split(" · ")
+                    .find(|part| *part == crate::dot::reactions::LATEST_HINT)
+                    .map(side_conversation_context_line),
+            );
             hints.add(kind, forms);
         }
         if !self.footer.status_line_enabled

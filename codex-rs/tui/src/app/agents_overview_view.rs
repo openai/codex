@@ -166,6 +166,7 @@ pub(super) fn directory_group_key(cwd: &Path, worktrees_enabled: bool) -> PathBu
 #[derive(Clone, Copy)]
 enum RowTarget {
     Thread(ThreadId),
+    Dot(usize),
     ShowMore,
 }
 
@@ -192,6 +193,7 @@ pub(super) struct AgentsOverviewViewState {
     selection_offscreen: bool,
     list_width: u16,
     status_filter: usize,
+    dot_slots: HashMap<String, usize>,
     help_top: Option<usize>,
     pub(super) input: TextArea,
     pub(super) vim_enabled: bool,
@@ -211,6 +213,7 @@ pub(super) struct AgentsOverviewViewState {
     pub(super) search_sort: HistorySort,
     pub(super) history: Option<HistorySearch>,
     browse_selection: Option<ThreadId>,
+    browse_dot_row: Option<usize>,
     searching: bool,
     pub(super) grouping: AgentsOverviewGrouping,
     pub(super) rename_target: Option<ThreadId>,
@@ -282,12 +285,16 @@ impl AgentsOverviewViewState {
         self.searching || self.rename_target.is_some()
     }
 }
+const DOT_SLOT_START: usize = usize::MAX - 1;
 
 pub(super) struct AgentsOverviewView {
     pub(super) dock_motion: Option<(crate::motion::MotionMode, crate::tui::FrameRequester)>,
     /// Some when shown beside the conversation. The value records keyboard focus.
     pub(super) dock_focused: Option<bool>,
     pub(super) hint_focus: crate::footer_hint::HintFocus,
+    pub(super) hosted_in_dock: bool,
+    dot_rows: Vec<(usize, command_center::DotRow)>,
+    pub(super) dot_notice: Option<&'static str>,
     use_theme_colors: bool,
     pub(super) rows: Vec<AgentsOverviewRow>,
     project_groups: Vec<AgentsOverviewProjectGroup>,
@@ -364,6 +371,7 @@ impl AgentsOverviewView {
             dock_motion: None,
             dock_focused: None,
             hint_focus: crate::footer_hint::HintFocus::Active,
+            hosted_in_dock: false,
             editor_keymap: keymap.clone(),
             use_theme_colors,
             rows,
@@ -371,6 +379,8 @@ impl AgentsOverviewView {
             directory_group_keys,
             pinned_thread_ranks: None,
             pin_action_supported: true,
+            dot_rows: Vec::new(),
+            dot_notice: None,
             pin_action_pending: false,
             can_return_to_chat: false,
             selected,
@@ -418,6 +428,9 @@ impl AgentsOverviewView {
     }
 
     pub(super) fn select_first_ranked_match(&mut self, selected: Option<ThreadId>) {
+        if self.dot_row(self.selected).is_some() {
+            return;
+        }
         let state = self.state();
         let Some(search) = &state.history else {
             return;
@@ -543,6 +556,9 @@ impl AgentsOverviewView {
     fn activate(&mut self) {
         if self.selected == usize::MAX && self.state().searching {
             self.load_search_matches(/*additional*/ 10);
+            return;
+        }
+        if self.activate_dot() {
             return;
         }
 
@@ -798,6 +814,7 @@ impl BottomPaneView for AgentsOverviewView {
         if state.editing_metadata() {
             state.wheel_scrolled = false;
             let restore = state.searching.then_some(state.browse_selection);
+            let dot_row = state.browse_dot_row.take();
             state.finish_search();
             state.rename_target = None;
             state.input.set_text_clearing_elements("");
@@ -805,6 +822,7 @@ impl BottomPaneView for AgentsOverviewView {
             if let Some(selected) = restore {
                 self.selected = selected
                     .and_then(|id| self.rows.iter().position(|row| row.thread_id == id))
+                    .or(dot_row)
                     .unwrap_or(usize::MAX);
                 self.state().show_more_selected = self.selected == usize::MAX;
             }
@@ -912,6 +930,7 @@ impl AgentsOverviewView {
                     return;
                 } else {
                     state.browse_selection = self.rows.get(self.selected).map(|row| row.thread_id);
+                    state.browse_dot_row = self.dot_row(self.selected).map(|_| self.selected);
                     state.searching = true;
                     state.restart_history_search();
                 }

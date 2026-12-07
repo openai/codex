@@ -54,6 +54,7 @@ pub(crate) struct BuiltinCommandFlags {
     pub(crate) daybreak_command_description: Option<&'static str>,
     pub(crate) goal_command_enabled: bool,
     pub(crate) pets_command_enabled: bool,
+    pub(crate) dots_enabled: bool,
     pub(crate) voice_command_enabled: bool,
     pub(crate) worktrees_enabled: bool,
     pub(crate) allow_elevate_sandbox: bool,
@@ -71,6 +72,7 @@ pub(crate) fn builtins_for_input(flags: BuiltinCommandFlags) -> Vec<(&'static st
         .filter(|(_, cmd)| flags.token_activity_command_enabled || *cmd != SlashCommand::Usage)
         .filter(|(_, cmd)| flags.goal_command_enabled || *cmd != SlashCommand::Goal)
         .filter(|(_, cmd)| flags.pets_command_enabled || *cmd != SlashCommand::Pets)
+        .filter(|(_, cmd)| flags.dots_enabled || *cmd != SlashCommand::Dot)
         .filter(|(_, cmd)| flags.worktrees_enabled || *cmd != SlashCommand::Worktree)
         .filter(|(_, cmd)| flags.voice_command_enabled || *cmd != SlashCommand::Voice)
         .filter(|(_, cmd)| {
@@ -193,6 +195,7 @@ mod tests {
             daybreak_command_description: Some(""),
             goal_command_enabled: true,
             pets_command_enabled: true,
+            dots_enabled: true,
             voice_command_enabled: true,
             worktrees_enabled: true,
             allow_elevate_sandbox: true,
@@ -304,6 +307,14 @@ mod tests {
     }
 
     #[test]
+    fn dot_command_requires_opt_in() {
+        let mut flags = BuiltinCommandFlags::default();
+        assert_eq!(find_builtin_command("dot", flags), None);
+        flags.dots_enabled = true;
+        assert_eq!(find_builtin_command("dot", flags), Some(SlashCommand::Dot));
+    }
+
+    #[test]
     fn voice_command_is_hidden_when_disabled() {
         let mut flags = all_enabled_flags();
         flags.voice_command_enabled = false;
@@ -349,6 +360,7 @@ mod tests {
                 SlashCommand::Rename,
                 SlashCommand::Archive,
                 SlashCommand::Agents,
+                SlashCommand::Dot,
                 SlashCommand::Copy,
                 SlashCommand::Export,
                 SlashCommand::Raw,

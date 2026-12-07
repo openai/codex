@@ -52,6 +52,9 @@ impl TranscriptView {
                 is_interactive: true,
             });
         }
+        if let Some(footer) = self.dot_footer(width) {
+            return Some(footer);
+        }
 
         if self.select_mode.is_some() {
             let hints = if let Some(hints) = self.block_mark_hints() {

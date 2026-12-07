@@ -234,6 +234,7 @@ mod connector_mentions;
 mod conversation_workspace;
 mod daemon_menu;
 mod daybreak;
+mod dots;
 mod empty_state_policy;
 mod event_dispatch;
 mod exit_summary;
@@ -976,6 +977,21 @@ impl App {
         {
             self.chat_widget.acknowledge_program_status();
         }
+        if self.overlay.is_none()
+            && self.chat_widget.dot_reply.is_some()
+            && self.chat_widget.no_modal_or_popup_active()
+            && !self.transcript_view.has_active_interaction()
+            && let TuiEvent::Key(key) = &event
+            && key.kind == KeyEventKind::Press
+            && key.code == KeyCode::Esc
+            && key.modifiers.is_empty()
+            && !self.chat_widget.should_handle_vim_insert_escape(*key)
+        {
+            self.chat_widget.dot_reply = None;
+            tui.frame_requester().schedule_frame();
+            return Ok(AppRunControl::Continue);
+        }
+        self.observe_dot_input(tui, &event);
         let idle_draw = matches!(event, TuiEvent::Draw);
         if let TuiEvent::Key(key) = &event {
             self.backtrack.observe_pending_select_exit_key(*key);
@@ -1159,6 +1175,28 @@ impl App {
             self.chat_widget.interrupt_config_editor_transition();
         }
 
+        if self.handle_dot_panel_pointer(tui, &event) {
+            return Ok(AppRunControl::Continue);
+        }
+        if let TuiEvent::Key(key) = &event
+            && self.chat_widget.dot_room.is_some()
+            && self.chat_widget.no_modal_or_popup_active()
+            && self.is_side_toggle(*key)
+            && (self.transcript_view.has_dot_focus()
+                || matches!(&self.overlay, Some(Overlay::Transcript(o)) if o.is_dot_exchange() || o.is_select_mode()))
+        {
+            if matches!(&self.overlay, Some(Overlay::Transcript(o)) if o.is_dot_exchange()) {
+                self.close_transcript_overlay(tui);
+            }
+            if let Some(Overlay::Transcript(overlay)) = &mut self.overlay {
+                let bookmark = overlay.bookmark();
+                self.close_transcript_overlay(tui);
+                self.transcript_view.restore_bookmark(bookmark);
+            }
+            self.handle_shared_app_keymap_action(tui, app_server, *key)
+                .await;
+            return Ok(AppRunControl::Continue);
+        }
         let view = self.thread_views.current_mut();
         if self.overlay.is_none()
             && view
@@ -1169,6 +1207,12 @@ impl App {
             return Ok(AppRunControl::Continue);
         }
 
+        if let TuiEvent::Key(key) = &event
+            && self.cancel_dot_open(tui, app_server, key).await
+        {
+            tui.frame_requester().schedule_frame();
+            return Ok(AppRunControl::Continue);
+        }
         let mut event = if let TuiEvent::Key(mut key_event) = event {
             let escape = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
             if self.should_recover_vim_insert_escape(tui, key_event)
@@ -1388,12 +1432,44 @@ impl App {
             tui.frame_requester().schedule_frame();
             return Ok(AppRunControl::Continue);
         }
+        if draws_history
+            && self.chat_widget.dot_room.is_some()
+            && matches!(self.overlay, Some(Overlay::Transcript(_)))
+        {
+            self.prepare_frame_images(tui);
+            let protocol = self.preview_image_protocol(tui);
+            if let Some(Overlay::Transcript(reader)) = &mut self.overlay {
+                reader.dot_view().image_protocol = protocol;
+                reader.dot_view().cell_size = self.thread_views.current().transcript_view.cell_size;
+            }
+        }
+        let dot_draft = (self.chat_widget.dot_room.is_some()
+            && !self.overlay_owns_input()
+            && tui.is_terminal_focused()
+            && self.chat_widget.no_modal_or_popup_active()
+            && (matches!(event, TuiEvent::Key(_) | TuiEvent::Paste(_))
+                || (idle_draw && self.chat_widget.is_in_paste_burst())))
+        .then(|| self.chat_widget.composer_text_with_pending());
         if self.overlay_owns_input() {
             let _ = self
                 .handle_backtrack_overlay_event(tui, app_server, event)
                 .await?;
         } else {
             match event {
+                TuiEvent::Key(key)
+                    if self.leave_dot_composer(key) || self.handle_dot_reaction_key(tui, key) =>
+                {
+                    tui.frame_requester().schedule_frame();
+                }
+                TuiEvent::Mouse(mouse) if self.dot_composer_focused() => {
+                    if matches!(
+                        mouse.kind,
+                        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                    ) {
+                        self.handle_backtrack_overlay_event(tui, app_server, event)
+                            .await?;
+                    }
+                }
                 TuiEvent::Key(key_event) => {
                     let overview_id = agents_overview::AGENTS_OVERVIEW_VIEW_ID;
                     let overview_was_open = self
@@ -1449,6 +1525,9 @@ impl App {
                         .chat_widget
                         .handle_paste_burst_tick(tui.frame_requester())
                     {
+                        if let Some(previous) = dot_draft {
+                            self.dot_draft_edited(&previous, tui);
+                        }
                         // Paint only. Defer modals and editor handoff until the key is committed.
                         // Keep the Windows console idle until classification. Painting between a
                         // pasted first letter and Enter can cause premature submission in conhost.
@@ -1499,6 +1578,15 @@ impl App {
                 }
                 TuiEvent::FocusLost => {}
             }
+        }
+        if let Some(previous) = dot_draft {
+            self.dot_draft_edited(&previous, tui);
+        }
+        if draws_history {
+            self.request_dot_previews(tui);
+        }
+        if idle_draw {
+            self.acknowledge_visible_dot(tui);
         }
         if draws_history {
             let frozen = self.chat_widget.is_external_writer_view();
@@ -1594,6 +1682,12 @@ impl App {
         self.chat_widget.bidi_layout = tui.terminal.bidi_layout;
         self.chat_widget
             .set_sparkle_terminal_focus(tui.is_terminal_focused());
+        if self.chat_widget.dot_room.is_some() {
+            self.sync_dot_footer();
+        }
+        if self.dot_overlay_has_input_view() && !tui.is_owned_screen() {
+            return self.render_owned_frame(tui, screen_size, preserve_pet);
+        }
         if tui.is_owned_screen() {
             return self.render_owned_frame(tui, screen_size, preserve_pet);
         }

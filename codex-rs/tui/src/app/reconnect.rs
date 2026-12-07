@@ -270,6 +270,10 @@ impl App {
     }
 
     pub(super) fn reconnect_thread_id(&self) -> Option<ThreadId> {
+        // Dot rooms are independent of app-server conversations. Resume the parked coding thread.
+        if self.chat_widget.dot_room.is_some() {
+            return self.threads.dots.origin;
+        }
         self.current_displayed_thread_id()
     }
 
@@ -378,6 +382,9 @@ impl App {
                 }
                 ReconnectPresentation::Conversation
             };
+            if self.chat_widget.dot_room.is_some() && self.threads.dots.origin.is_none() {
+                self.reconnect.presentation = ReconnectPresentation::Overview;
+            }
             if (self.agents_overview.workspace.is_open()
                 || self.reconnect.presentation == ReconnectPresentation::Overview)
                 && let Ok(mut state) = self.agents_overview.view_state.lock()
@@ -457,6 +464,16 @@ impl App {
         let selected = self.overview_selected_thread_id();
         let displayed = self.reconnect_thread_id();
         let mut input = self.chat_widget.capture_thread_input_state();
+        let left_dot = self.chat_widget.dot_room.is_some();
+        if left_dot {
+            input = if let Some(channel) =
+                displayed.and_then(|id| self.threads.thread_event_channels.get(&id))
+            {
+                channel.store.lock().await.input_state.clone()
+            } else {
+                None
+            };
+        }
         if let Some(input) = input.as_mut() {
             input.reconnect_pending = true;
         }
@@ -467,6 +484,7 @@ impl App {
         self.app_event_tx = self.app_event_tx.new_scope(tx);
         self.app_server_backend_id = Some(session.backend_id());
         *app_event_rx = rx;
+        self.retain_unconfirmed_dot_sends();
         self.pending_thread_switch_resets = 0;
         self.backtrack.revert_queued = false;
         for (parent, pane) in &mut self.threads.sidebars {
@@ -720,6 +738,7 @@ impl App {
             self.thread_views.detach();
             self.primary_thread_id = None;
             self.primary_session_configured = None;
+            self.park_dot();
             let init = self.chatwidget_init_for_forked_or_resumed_thread(
                 tui,
                 self.config.clone(),
@@ -767,6 +786,18 @@ impl App {
         if self.chat_widget.refresh_config_panel(/*notice*/ None) {
             self.app_event_tx
                 .send(AppEvent::RefreshConfigReasoningSummary);
+        }
+        self.threads.dots.directory = Default::default();
+        self.restart_dot_subscription();
+        if left_dot {
+            self.threads.dots.origin = None;
+            self.recheck_dot_login(app_server);
+            if let Some(id) = displayed {
+                self.app_event_tx
+                    .send(AppEvent::Dot(crate::dot::Event::RestoreCodingView(id)));
+            }
+        } else if self.overview_selected_index().is_some() {
+            self.discover_dot_for_agents(app_server);
         }
         if self.agents_overview.workspace.is_open()
             || self.reconnect.presentation == ReconnectPresentation::Overview

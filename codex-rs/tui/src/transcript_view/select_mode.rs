@@ -143,6 +143,9 @@ impl SelectMode {
 impl TranscriptView {
     /// Enter at the accepted Find hit, preferring the bottommost visible selectable position.
     pub(crate) fn begin_select_mode(&mut self, cells: &[Arc<dyn HistoryCell>]) -> bool {
+        if self.dot_focus.is_some() || self.begin_dot_navigation(cells) {
+            return true;
+        }
         if self.select_mode.is_some() {
             return true;
         }
@@ -186,11 +189,18 @@ impl TranscriptView {
     }
 
     pub(crate) fn is_select_mode(&self) -> bool {
+        if self.dot_focus.is_some() {
+            return true;
+        }
         self.select_mode.is_some()
     }
 
     /// Finish an explicit beginning traversal after the last older page is installed.
     pub(crate) fn finish_jump_to_beginning(&mut self, cells: &[Arc<dyn HistoryCell>]) {
+        if self.has_dot_focus() && self.select_mode.is_none() {
+            self.focus_first_dot_message(cells);
+            return;
+        }
         if self.select_mode.is_some() {
             self.move_select_cursor(cells, CursorMotion::Beginning);
         } else {
@@ -217,6 +227,12 @@ impl TranscriptView {
         key: KeyEvent,
         cells: &[Arc<dyn HistoryCell>],
     ) -> Option<ViewAction> {
+        if self.dot_focus.is_some()
+            && key.kind != KeyEventKind::Release
+            && let Some(action) = self.dot_key(key, cells)
+        {
+            return Some(action);
+        }
         if self.select_mode.is_none() || key.kind == KeyEventKind::Release {
             return None;
         }
@@ -353,12 +369,19 @@ impl TranscriptView {
     }
 
     pub(crate) fn finish_select_copy(&mut self) {
+        if self.has_dot_focus() {
+            self.end_select_mode();
+            return;
+        }
         self.jump_to_latest();
     }
 
     fn exit_select_mode(&mut self) -> ViewAction {
         self.end_select_mode();
         self.close_search_after_select_mode();
+        if self.dot_focus.is_some() {
+            return ViewAction::Changed;
+        }
 
         ViewAction::ExitSelectMode
     }
@@ -586,6 +609,14 @@ impl TranscriptView {
         layout: &TextLayout,
         cells: &[Arc<dyn HistoryCell>],
     ) {
+        if self.has_dot_focus()
+            && self
+                .selection
+                .as_ref()
+                .is_some_and(|s| s.start.key != anchor.key)
+        {
+            return;
+        }
         let text = layout.text();
         let containing = text
             .grapheme_indices(/*is_extended*/ true)

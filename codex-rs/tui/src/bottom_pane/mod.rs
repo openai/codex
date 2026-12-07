@@ -513,6 +513,15 @@ impl BottomPane {
         self.composer.command_center_enabled = true;
     }
 
+    pub(crate) fn set_dot_command_enabled(&mut self, enabled: bool) {
+        self.composer.dots_enabled = enabled;
+    }
+
+    pub(crate) fn enable_dot_images(&mut self) {
+        self.composer.dot_images = true;
+        self.composer.set_image_paste_enabled(/*enabled*/ true);
+    }
+
     pub(crate) fn agents_navigation_key_available(&self) -> bool {
         let left = KeyEvent::from(KeyCode::Left);
         self.composer.agents_navigation_key_available()
@@ -1336,6 +1345,10 @@ impl BottomPane {
     #[cfg(test)]
     pub(crate) fn composer_local_image_paths(&self) -> Vec<PathBuf> {
         self.composer.local_image_paths()
+    }
+
+    pub(crate) fn composer_text_revision(&self) -> u64 {
+        self.composer.text_revision()
     }
 
     pub(crate) fn composer_text_with_pending(&self) -> String {

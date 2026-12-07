@@ -58,6 +58,16 @@ impl App {
         app_server: &'a mut AppServerSession,
         event: AppEvent,
     ) -> futures::future::LocalBoxFuture<'a, Result<AppRunControl>> {
+        // Opening a Dot constructs a chat widget. Poll it without the larger dispatcher frame.
+        if let AppEvent::Dot(event) = event {
+            return Box::pin(async move {
+                if !self.reconnect.offline || matches!(event, crate::dot::Event::PresentHistory(..))
+                {
+                    self.handle_dot(tui, app_server, event).await?;
+                }
+                Ok(AppRunControl::Continue)
+            });
+        }
         Box::pin(self.dispatch_event(tui, app_server, event))
     }
 
@@ -3419,6 +3429,7 @@ impl App {
                     ));
                 }
             }
+            AppEvent::Dot(_) => unreachable!("Dot events have a separate dispatch path"),
             AppEvent::OpenAgentsOverview => self.open_agents_overview(app_server),
             AppEvent::SearchAgentsOverview(id, limit) => {
                 self.search_agents_overview(app_server, id, limit);

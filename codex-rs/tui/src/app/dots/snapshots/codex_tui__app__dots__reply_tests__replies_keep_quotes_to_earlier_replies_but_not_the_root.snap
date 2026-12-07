@@ -1,0 +1,36 @@
+---
+source: tui/src/app/dots/reply_tests.rs
+expression: "timestamps.replace_all(&panels.join(\"\\n---\\n\"), \"[time]\")"
+---
+
+    [time] dot │ Question 2?
+
+    [time] you › ↪ In reply to dot · Question 1?
+              ┃ Yes
+  Replies · Loading… · Esc back
+
+›
+
+  Juniper
+---
+
+    [time] dot │ Question 2?
+
+    [time] you › ↪ In reply to · Original message deleted
+              ┃ Yes
+  Replies · Loading… · Esc back
+
+›
+
+  Juniper
+---
+
+    [time] dot │ Question 2?
+
+    [time] you › ↪ In reply to · Original message unavailable
+              ┃ Yes
+  Replies · Loading… · Esc back
+
+›
+
+  Juniper
