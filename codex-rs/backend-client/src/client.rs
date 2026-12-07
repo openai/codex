@@ -559,9 +559,16 @@ impl Client {
         Ok(self.get_rate_limits_with_reset_credits().await?.rate_limits)
     }
 
-    pub async fn get_voice_settings(&self) -> Result<crate::VoiceSettings> {
+    pub async fn get_voice_settings(
+        &self,
+        spoken_language: Option<&str>,
+    ) -> Result<crate::VoiceSettings> {
+        let mut query = vec![("voice_mode", "wingman")];
+        if let Some(language) = spoken_language {
+            query.push(("spoken_language", language));
+        }
         let response = self
-            .voice_settings_request(Method::GET, "settings/voices", &[("voice_mode", "wingman")])
+            .voice_settings_request(Method::GET, "settings/voices", &query)
             .await?;
         Ok(response.json().await.map_err(HttpError::without_url)?)
     }

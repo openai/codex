@@ -104,8 +104,18 @@ class AccountVoiceOption(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
     )
+    accent: str | None = None
+    description: str | None = None
     name: str
+    preview_url: Annotated[str | None, Field(alias="previewUrl")] = None
     voice: str
+
+
+class AccountVoiceSettingsReadParams(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    spoken_language: Annotated[str | None, Field(alias="spokenLanguage")] = None
 
 
 class ActivePermissionProfile(BaseModel):

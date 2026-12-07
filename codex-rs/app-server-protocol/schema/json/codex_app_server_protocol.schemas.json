@@ -7423,8 +7423,26 @@
       },
       "AccountVoiceOption": {
         "properties": {
+          "accent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "name": {
             "type": "string"
+          },
+          "previewUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "voice": {
             "type": "string"
@@ -7434,6 +7452,17 @@
           "name",
           "voice"
         ],
+        "type": "object"
+      },
+      "AccountVoiceSettingsReadParams": {
+        "properties": {
+          "spokenLanguage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "ActivePermissionProfile": {

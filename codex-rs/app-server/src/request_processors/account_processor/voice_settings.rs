@@ -2,6 +2,7 @@
 
 use super::*;
 use codex_app_server_protocol::AccountVoiceOption;
+use codex_app_server_protocol::AccountVoiceSettingsReadParams;
 use codex_app_server_protocol::AccountVoiceSettingsReadResponse;
 use codex_app_server_protocol::AccountVoiceSettingsWriteParams;
 use codex_app_server_protocol::AccountVoiceSettingsWriteResponse;
@@ -37,11 +38,16 @@ impl AccountRequestProcessor {
 
     pub(crate) async fn read_voice_settings(
         &self,
+        params: Option<AccountVoiceSettingsReadParams>,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let settings = self
             .voice_settings_client()
             .await?
-            .get_voice_settings()
+            .get_voice_settings(
+                params
+                    .as_ref()
+                    .and_then(|params| params.spoken_language.as_deref()),
+            )
             .await
             .map_err(|err| internal_error(err.to_string()))?;
         let voices = settings
@@ -50,6 +56,9 @@ impl AccountRequestProcessor {
             .map(|option| AccountVoiceOption {
                 name: option.name.unwrap_or_else(|| option.voice.clone()),
                 voice: option.voice,
+                description: option.description,
+                accent: option.accent,
+                preview_url: option.preview_url.filter(|url| !url.is_empty()),
             })
             .collect();
         Ok(Some(

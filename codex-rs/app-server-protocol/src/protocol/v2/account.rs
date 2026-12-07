@@ -501,6 +501,16 @@ pub struct GetAccountTokenUsageResponse {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
+pub struct AccountVoiceSettingsReadParams {
+    #[ts(optional = nullable)]
+    pub spoken_language: Option<String>,
+}
+
+pub type NullableAccountVoiceSettingsReadParams = Option<AccountVoiceSettingsReadParams>;
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
 pub struct AccountVoiceSettingsReadResponse {
     pub selected: String,
     pub voices: Vec<AccountVoiceOption>,
@@ -512,6 +522,9 @@ pub struct AccountVoiceSettingsReadResponse {
 pub struct AccountVoiceOption {
     pub voice: String,
     pub name: String,
+    pub description: Option<String>,
+    pub accent: Option<String>,
+    pub preview_url: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]

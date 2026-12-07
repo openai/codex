@@ -98,6 +98,9 @@ pub struct VoiceSettings {
 pub struct VoiceOption {
     pub voice: String,
     pub name: Option<String>,
+    pub description: Option<String>,
+    pub accent: Option<String>,
+    pub preview_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]

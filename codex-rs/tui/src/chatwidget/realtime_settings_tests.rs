@@ -34,6 +34,9 @@ async fn voice_settings_selects_a_voice_without_starting_audio() {
             .map(|voice| AccountVoiceOption {
                 voice: voice.into(),
                 name: voice.into(),
+                description: None,
+                accent: None,
+                preview_url: None,
             })
             .collect(),
     });

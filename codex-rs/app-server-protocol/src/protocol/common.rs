@@ -1498,7 +1498,7 @@ client_request_definitions! {
 
     #[experimental("account/voiceSettings/read")]
     AccountVoiceSettingsRead => "account/voiceSettings/read" {
-        params: #[ts(type = "undefined")] #[serde(skip_serializing_if = "Option::is_none")] Option<()>,
+        params: #[ts(optional, as = "Option<v2::AccountVoiceSettingsReadParams>")] #[serde(default, skip_serializing_if = "Option::is_none")] v2::NullableAccountVoiceSettingsReadParams,
         serialization: None,
         response: v2::AccountVoiceSettingsReadResponse,
     },
