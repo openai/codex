@@ -2404,7 +2404,13 @@ async fn run_ratatui_app(
         // A daemon-backed resume can rebuild Config without the local transport handle.
         let mut cloud_config = config.clone();
         embedded_network_policy.bind_config(&mut cloud_config);
-        match Box::pin(cloud_backend::connect(&cloud_config)).await {
+        let connection = cloud_backend::connect_cli(
+            &cloud_config,
+            loader_overrides.clone(),
+            strict_config,
+            codex_cloud_config::managed_config_bundle_loader_for_auth,
+        );
+        match Box::pin(connection).await {
             Ok(client) => initial_backends.register(
                 AppServerSession::new(
                     backend_id::BackendId::new(),

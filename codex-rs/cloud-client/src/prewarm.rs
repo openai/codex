@@ -53,6 +53,23 @@ impl Client {
         model_provider: Option<String>,
         environment: Option<EnvironmentSelection>,
     ) -> Result<crate::ThreadActivation, Error> {
+        self.prewarm_thread_with_service_name(
+            model,
+            model_provider,
+            environment,
+            /*service_name*/ None,
+        )
+        .await
+    }
+
+    /// Prewarm with the service attribution supplied by the originating client.
+    pub async fn prewarm_thread_with_service_name(
+        &self,
+        model: Option<String>,
+        model_provider: Option<String>,
+        environment: Option<EnvironmentSelection>,
+        service_name: Option<String>,
+    ) -> Result<crate::ThreadActivation, Error> {
         let deferred_environment = environment.is_some().then_some(true);
         let managed = match environment {
             Some(EnvironmentSelection::Saved(id)) => wire::ManagedEnvironment {
@@ -85,6 +102,8 @@ impl Client {
                 wire::PrewarmRequest {
                     model,
                     model_provider,
+                    // Cloud discovery filters on the originator recorded at creation.
+                    service_name,
                     plugins_mcp: Some(wire::PluginsMcp {
                         product_sku: Some("codex".to_owned()),
                     }),
@@ -134,6 +153,8 @@ mod wire {
         pub model: Option<String>,
         #[prost(string, optional, tag = "16")]
         pub model_provider: Option<String>,
+        #[prost(string, optional, tag = "24")]
+        pub service_name: Option<String>,
         #[prost(message, optional, tag = "28")]
         pub plugins_mcp: Option<PluginsMcp>,
         #[prost(bool, optional, tag = "29")]

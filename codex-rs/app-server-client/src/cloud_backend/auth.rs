@@ -78,10 +78,6 @@ pub async fn connect_cli(
     .await
 }
 
-pub async fn connect(config: &Config) -> Result<AppServerClient> {
-    connect_with_policy(config, async |_, _| Ok(())).await
-}
-
 async fn connect_with_policy(
     config: &Config,
     check_policy: impl AsyncFnOnce(&AuthConfig, &CodexAuth) -> Result<()>,

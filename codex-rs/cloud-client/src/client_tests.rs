@@ -308,6 +308,9 @@ async fn activation_preserves_native_settings_and_thread_metadata() {
     assert!(server.requests.try_recv().is_err());
 }
 
+// Native Prewarm serviceName (24) is persisted as the Cloud thread originator.
+const PREWARM_CLOUD_SERVICE_NAME: &[u8] = b"\xc2\x01\x0bcodex_cloud";
+
 // Native Prewarm pluginsMcp (28) with productSku (1) set to "codex".
 const PREWARM_CODEX_PLUGINS: &[u8] = b"\xe2\x01\x07\x0a\x05codex";
 
@@ -323,12 +326,18 @@ async fn prewarm_defers_readiness_for_explicit_environments() {
     assert!(matches!(
         fixture
             .client
-            .prewarm_default_thread(/*model*/ None, /*model_provider*/ None)
+            .prewarm_thread_with_service_name(
+                /*model*/ None,
+                /*model_provider*/ None,
+                /*environment*/ None,
+                Some("codex_cloud".into())
+            )
             .await,
         Err(Error::InvalidResponse)
     ));
     let expected = [
         b"\x52\x04\x0a\x02\x0a\x00".as_slice(),
+        PREWARM_CLOUD_SERVICE_NAME,
         PREWARM_CODEX_PLUGINS,
     ]
     .concat();
@@ -337,7 +346,7 @@ async fn prewarm_defers_readiness_for_explicit_environments() {
     assert!(matches!(
         fixture
             .client
-            .prewarm_thread(
+            .prewarm_thread_with_service_name(
                 /*model*/ None,
                 /*model_provider*/ None,
                 Some(EnvironmentSelection::Project(ProjectEnvironment {
@@ -348,6 +357,7 @@ async fn prewarm_defers_readiness_for_explicit_environments() {
                         "https://github.com/acme/lib.git".to_owned(),
                     ],
                 })),
+                Some("codex_cloud".into()),
             )
             .await,
         Err(Error::InvalidResponse)
@@ -361,6 +371,7 @@ async fn prewarm_defers_readiness_for_explicit_environments() {
         b"\x0a\x21\x2a\x1f",
         b"https://github.com/acme/lib.git",
         b"\x12\x03App",
+        PREWARM_CLOUD_SERVICE_NAME,
         PREWARM_CODEX_PLUGINS,
         b"\xe8\x01\x01",
     ]
@@ -370,16 +381,18 @@ async fn prewarm_defers_readiness_for_explicit_environments() {
     assert!(matches!(
         fixture
             .client
-            .prewarm_thread(
+            .prewarm_thread_with_service_name(
                 /*model*/ None,
                 /*model_provider*/ None,
                 Some(EnvironmentSelection::Saved("ws~asenvcfg_saved".to_owned())),
+                Some("codex_cloud".into()),
             )
             .await,
         Err(Error::InvalidResponse)
     ));
     let expected = [
         b"\x52\x17\x0a\x15\x0a\x13\x0a\x11ws~asenvcfg_saved".as_slice(),
+        PREWARM_CLOUD_SERVICE_NAME,
         PREWARM_CODEX_PLUGINS,
         b"\xe8\x01\x01",
     ]

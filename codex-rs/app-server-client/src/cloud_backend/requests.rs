@@ -162,6 +162,7 @@ impl Requests {
             Request::ThreadStart { mut params, .. } => {
                 let model = params.model.take();
                 let provider = params.model_provider.take();
+                let service_name = params.service_name.take_if(|name| name == "codex_cloud");
                 if params.ephemeral == Some(false) {
                     params.ephemeral = None;
                 }
@@ -172,7 +173,7 @@ impl Requests {
                 }
                 let settings = self
                     .client
-                    .prewarm_thread(model, provider, environment)
+                    .prewarm_thread_with_service_name(model, provider, environment, service_name)
                     .await?;
                 return attach_response(settings);
             }

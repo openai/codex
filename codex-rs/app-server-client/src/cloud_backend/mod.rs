@@ -34,7 +34,6 @@ use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
-pub use auth::connect;
 pub use auth::connect_cli;
 pub use auth::validate_cli_config;
 pub use cloud_project::project_from_local_cwd;

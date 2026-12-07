@@ -3042,6 +3042,7 @@ fn thread_start_params_with_reviewer(
 ) -> ThreadStartParams {
     if thread_params_mode.settings_owner() == ThreadSettingsOwner::Server {
         return ThreadStartParams {
+            service_name: Some("codex_cloud".into()),
             model: launch.model,
             ..ThreadStartParams::default()
         };
@@ -4211,7 +4212,10 @@ mod tests {
                 /*remote_cwd_override*/ None,
                 /*session_start_source*/ None,
             ),
-            ThreadStartParams::default()
+            ThreadStartParams {
+                service_name: Some("codex_cloud".into()),
+                ..Default::default()
+            }
         );
         let resume = thread_resume_params_from_config(
             LaunchOverrides::for_session(&config, ThreadParamsMode::Cloud),
@@ -4229,6 +4233,7 @@ mod tests {
         assert_eq!(
             sent_params,
             ThreadStartParams {
+                service_name: Some("codex_cloud".into()),
                 model: Some("explicit-model".to_string()),
                 ..Default::default()
             }
