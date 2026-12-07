@@ -212,6 +212,10 @@ impl ChatWidget {
             }
             return;
         }
+        self.dispatch_initial_user_message(/*queue*/ false);
+    }
+
+    pub(crate) fn dispatch_initial_user_message(&mut self, queue: bool) {
         if let Some(user_message) = self.initial_user_message.take() {
             // Command-line input bypasses the composer, which normally records local recall.
             let mut entry = HistoryEntry {
@@ -247,10 +251,21 @@ impl ChatWidget {
                     Some(placeholder),
                 ));
             }
-            if self.submit_user_message_with_history_record(
-                user_message,
-                UserMessageHistoryRecord::UserMessageText,
-            ) {
+            if queue {
+                self.bottom_pane.record_local_user_message_history(entry);
+                self.input_queue
+                    .queued_user_messages
+                    .push_front(QueuedUserMessage {
+                        source: UserMessageSource::StartupPrompt,
+                        ..user_message.into()
+                    });
+                self.input_queue
+                    .queued_user_message_history_records
+                    .push_front(UserMessageHistoryRecord::UserMessageText);
+                self.refresh_pending_input_preview();
+                return;
+            }
+            if self.submit_prompt(user_message, UserMessageSource::StartupPrompt) {
                 self.bottom_pane.record_local_user_message_history(entry);
             }
         }
@@ -260,17 +275,33 @@ impl ChatWidget {
         &mut self,
     ) -> Option<(QueuedUserMessage, UserMessageHistoryRecord)> {
         if self.input_queue.rejected_steers_queue.is_empty() {
-            self.input_queue
-                .queued_user_messages
-                .pop_front()
-                .map(|user_message| {
-                    let history_record = self
-                        .input_queue
-                        .queued_user_message_history_records
-                        .pop_front()
-                        .unwrap_or(UserMessageHistoryRecord::UserMessageText);
-                    (user_message, history_record)
-                })
+            let queue = &mut self.input_queue;
+            let message = queue.queued_user_messages.pop_front()?;
+            let mut next_history = || {
+                queue
+                    .queued_user_message_history_records
+                    .pop_front()
+                    .unwrap_or(UserMessageHistoryRecord::UserMessageText)
+            };
+            let history = next_history();
+            let MessageDelivery::RetrySteer {
+                turn_id,
+                ready: true,
+                ..
+            } = &message.delivery
+            else {
+                return Some((message, history));
+            };
+            // Merge only at dispatch: until now each steer could still receive its own echo.
+            let count = queue.queued_user_messages.iter().take_while(|row| {
+                matches!(&row.delivery, MessageDelivery::RetrySteer { turn_id: id, ready: true, .. } if id == turn_id)
+            }).count();
+            let mut messages = vec![(message.into_user_message(), history)];
+            for row in queue.queued_user_messages.drain(..count) {
+                messages.push((row.into_user_message(), next_history()));
+            }
+            let (message, history) = merge_user_messages_with_history_record(messages);
+            Some((message.into(), history))
         } else {
             // Reply envelopes must remain separate messages so other clients can read them.
             let count = self
@@ -417,7 +448,7 @@ impl ChatWidget {
                         .chain(std::iter::repeat(UserMessageHistoryRecord::UserMessageText)),
                 )
             {
-                if matches!(message.delivery, MessageDelivery::Unconfirmed(_)) {
+                if message.is_unconfirmed() {
                     unconfirmed.push((message, record));
                 } else {
                     queue.queued_user_messages.push_back(message);
@@ -500,7 +531,11 @@ impl ChatWidget {
                 self.restore_user_message_to_composer(merge_user_messages(interrupted));
             }
         } else if send_pending_steers_immediately {
-            let resume_handoff = self.input_queue.resume_handoff.strong_count() > 0;
+            let resume_handoff = self.input_queue.resume_handoff.strong_count() > 0
+                || matches!(
+                    self.pending_cloud_status,
+                    Some(PendingCloudStatus::CheckingIdle(..))
+                );
             let pending_steers = self
                 .input_queue
                 .pending_steers
@@ -566,6 +601,109 @@ impl ChatWidget {
         self.request_redraw();
     }
 
+    pub(crate) fn needs_cloud_receipt_scan(&self) -> bool {
+        !self.input_queue.pending_steers.is_empty() || self.cloud_steer_turns().next().is_some()
+    }
+
+    pub(crate) fn cloud_steer_turns(&self) -> impl Iterator<Item = &str> {
+        // Esc may request a retry while the history read is in flight.
+        self.input_queue
+            .pending_steers
+            .iter()
+            .filter_map(|steer| steer.admitted_turn_id.as_deref())
+            .chain(
+                self.input_queue
+                    .queued_user_messages
+                    .iter()
+                    .filter_map(|message| match &message.delivery {
+                        MessageDelivery::HeldSteer { turn_id, .. }
+                        | MessageDelivery::RetrySteer { turn_id, .. } => Some(turn_id.as_str()),
+                        _ => None,
+                    }),
+            )
+    }
+
+    pub(super) fn hold_cloud_steer_retry(&mut self, turn: &str, receipt: Option<&str>) {
+        for message in &mut self.input_queue.queued_user_messages {
+            if let MessageDelivery::HeldSteer { turn_id, client_id }
+            | MessageDelivery::RetrySteer {
+                turn_id, client_id, ..
+            } = &message.delivery
+                && turn_id == turn
+                && receipt.is_none_or(|id| id == client_id)
+            {
+                // A legacy row may be this steer. Only an exact receipt can retire it.
+                message.delivery = MessageDelivery::Unconfirmed(Some(client_id.clone()));
+            }
+        }
+    }
+
+    /// Preserve normal interrupt behavior if history supplies the terminal event.
+    pub(crate) fn record_cloud_interrupt(&mut self, turn_id: &str) {
+        let retry = self.input_queue.submit_pending_steers_after_interrupt;
+        if retry {
+            for steer in &mut self.input_queue.pending_steers {
+                if steer.admitted_turn_id.as_deref() == Some(turn_id)
+                    && steer.source != UserMessageSource::QuestionAnswer
+                {
+                    steer.retry_on_interrupt = true;
+                }
+            }
+        }
+        let id: std::sync::Arc<str> = turn_id.into();
+        for message in &mut self.input_queue.queued_user_messages {
+            if message.source == UserMessageSource::QuestionAnswer {
+                continue;
+            }
+            match &mut message.delivery {
+                MessageDelivery::HeldSteer {
+                    turn_id: admitted,
+                    client_id,
+                } if retry && admitted == turn_id => {
+                    message.delivery = MessageDelivery::RetrySteer {
+                        turn_id: admitted.clone(),
+                        client_id: client_id.clone(),
+                        ready: false,
+                    };
+                }
+                MessageDelivery::RestoreIfInterrupted(ids) if retry => {
+                    ids.retain(|old| *old != id);
+                    if ids.is_empty() {
+                        message.delivery = MessageDelivery::Unsent;
+                    }
+                }
+                MessageDelivery::RestoreIfInterrupted(ids) if !ids.contains(&id) => {
+                    ids.push(id.clone());
+                }
+                MessageDelivery::Unsent if !retry => {
+                    message.delivery = MessageDelivery::RestoreIfInterrupted(vec![id.clone()]);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn restore_interrupted_cloud_queue(
+        &mut self,
+        turns: &[codex_app_server_protocol::Turn],
+    ) {
+        let restore = |message: &QueuedUserMessage| {
+            let MessageDelivery::RestoreIfInterrupted(ids) = &message.delivery else {
+                return false;
+            };
+            turns.iter().any(|turn| {
+                turn.status == codex_app_server_protocol::TurnStatus::Interrupted
+                    && ids.iter().any(|id| turn.id == id.as_ref())
+            })
+        };
+        if self.input_queue.queued_user_messages.iter().any(restore)
+            && let Some(combined) = self.drain_queued_messages_for_restore(Vec::new(), restore)
+        {
+            self.restore_composer_state(combined);
+            self.refresh_pending_input_preview();
+        }
+    }
+
     /// Merge pending steers, queued drafts, and the current composer state into a single message.
     ///
     /// Each pending message numbers attachments from `[Image #1]` relative to its own remote
@@ -577,16 +715,6 @@ impl ChatWidget {
         if self.input_queue.pending_steers.is_empty() && !self.has_queued_follow_up_messages() {
             return None;
         }
-
-        let composer = self.bottom_pane.composer_draft_snapshot();
-        let composer_pending_pastes = composer.pending_pastes;
-        let existing_message = UserMessage {
-            text: composer.text,
-            text_elements: composer.text_elements,
-            local_images: composer.local_images,
-            remote_image_urls: composer.remote_image_urls,
-            mention_bindings: composer.mention_bindings,
-        };
 
         let rejected_messages = self
             .input_queue
@@ -614,34 +742,50 @@ impl ChatWidget {
                 .drain(..)
                 .map(|steer| user_message_for_restore(steer.user_message, &steer.history_record)),
         );
-        let queued_messages = self
-            .input_queue
-            .queued_user_messages
-            .drain(..)
-            .collect::<Vec<_>>();
-        let mut queued_history_records = self
-            .input_queue
-            .queued_user_message_history_records
-            .drain(..)
-            .collect::<Vec<_>>();
-        queued_history_records.resize(
-            queued_messages.len(),
-            UserMessageHistoryRecord::UserMessageText,
-        );
+        self.drain_queued_messages_for_restore(to_merge, |_| true)
+    }
+
+    fn drain_queued_messages_for_restore(
+        &mut self,
+        mut to_merge: Vec<UserMessage>,
+        restore: impl Fn(&QueuedUserMessage) -> bool,
+    ) -> Option<ThreadComposerState> {
+        let messages = std::mem::take(&mut self.input_queue.queued_user_messages);
+        let mut records = std::mem::take(&mut self.input_queue.queued_user_message_history_records);
         let mut pending_pastes = Vec::new();
         let mut used_paste_placeholders = HashSet::new();
-        for (message, history_record) in queued_messages
-            .into_iter()
-            .zip(queued_history_records.iter())
-        {
+        for message in messages {
+            let record = records
+                .pop_front()
+                .unwrap_or(UserMessageHistoryRecord::UserMessageText);
+            if !restore(&message) {
+                self.input_queue.queued_user_messages.push_back(message);
+                self.input_queue
+                    .queued_user_message_history_records
+                    .push_back(record);
+                continue;
+            }
             let (message, message_pastes) = remap_colliding_paste_placeholders(
-                user_message_for_restore(message.user_message, history_record),
+                user_message_for_restore(message.user_message, &record),
                 message.pending_pastes,
                 &mut used_paste_placeholders,
             );
             pending_pastes.extend(message_pastes);
             to_merge.push(message);
         }
+        if to_merge.is_empty() {
+            return None;
+        }
+        let composer = self.bottom_pane.composer_draft_snapshot();
+        let composer_pending_pastes = composer.pending_pastes;
+        let existing_message = UserMessage {
+            text: composer.text,
+            text_elements: composer.text_elements,
+            local_images: composer.local_images,
+            remote_image_urls: composer.remote_image_urls,
+            mention_bindings: composer.mention_bindings,
+        };
+
         let has_existing_message = !existing_message.text.is_empty()
             || !existing_message.local_images.is_empty()
             || !existing_message.remote_image_urls.is_empty();
@@ -878,7 +1022,23 @@ impl ChatWidget {
                 for pending in pending_steers.into_iter().rev() {
                     queued_user_messages.push_front(QueuedUserMessage {
                         source: pending.source,
-                        delivery: if input_state.reconnect_pending
+                        delivery: if pending.retry_on_interrupt
+                            && let Some(turn_id) = pending.admitted_turn_id
+                        {
+                            MessageDelivery::RetrySteer {
+                                client_id: pending.client_id,
+                                turn_id,
+                                ready: false,
+                            }
+                        } else if input_state.reconnect_pending
+                            && pending.source != UserMessageSource::QuestionAnswer
+                            && let Some(turn_id) = pending.admitted_turn_id
+                        {
+                            MessageDelivery::HeldSteer {
+                                client_id: pending.client_id,
+                                turn_id,
+                            }
+                        } else if input_state.reconnect_pending
                             || pending.admitted_turn_id.is_some()
                         {
                             MessageDelivery::Unconfirmed(Some(pending.client_id))

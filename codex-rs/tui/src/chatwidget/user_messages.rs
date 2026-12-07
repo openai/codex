@@ -63,6 +63,7 @@ pub(super) enum ShellEscapePolicy {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum UserMessageSource {
+    StartupPrompt,
     Prompt,
     DirectEnter,
     QuestionAnswer,
@@ -72,6 +73,19 @@ pub(super) enum UserMessageSource {
 /// Whether a recovered message can be submitted without risking a duplicate.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum MessageDelivery {
+    RestoreIfInterrupted(Vec<std::sync::Arc<str>>),
+    /// An admitted steer awaiting its echo. Esc on its turn may request a retry.
+    HeldSteer {
+        client_id: String,
+        turn_id: String,
+    },
+    /// Keep the receipt ID through handoff so a held echo can cancel an explicit retry.
+    RetrySteer {
+        client_id: String,
+        turn_id: String,
+        ready: bool,
+    },
+    AwaitingAttachment(Box<crate::app_command::AppCommand>),
     Unsent,
     Unconfirmed(Option<String>),
 }
@@ -87,10 +101,23 @@ pub(super) struct QueuedUserMessage {
 }
 
 impl QueuedUserMessage {
+    pub(super) fn is_unconfirmed(&self) -> bool {
+        matches!(
+            self.delivery,
+            MessageDelivery::Unconfirmed(_)
+                | MessageDelivery::HeldSteer { .. }
+                | MessageDelivery::RetrySteer { ready: false, .. }
+        )
+    }
+
     pub(super) fn unconfirmed_user_message_id(&self) -> Option<&str> {
         match &self.delivery {
             MessageDelivery::Unconfirmed(id) => id.as_deref(),
-            MessageDelivery::Unsent => None,
+            MessageDelivery::HeldSteer { client_id, .. }
+            | MessageDelivery::RetrySteer { client_id, .. } => Some(client_id),
+            MessageDelivery::Unsent
+            | MessageDelivery::RestoreIfInterrupted(_)
+            | MessageDelivery::AwaitingAttachment(_) => None,
         }
     }
 
@@ -222,6 +249,7 @@ pub(crate) struct PendingSteer {
     pub(crate) client_id: String,
     /// The admission identifies the turn whose interruption can discard this input.
     pub(super) admitted_turn_id: Option<String>,
+    pub(super) retry_on_interrupt: bool,
     pub(super) optimistically_rendered: bool,
     pub(super) user_message: UserMessage,
     pub(super) history_record: UserMessageHistoryRecord,
@@ -906,6 +934,6 @@ impl ThreadInputState {
     pub(crate) fn has_unconfirmed_messages(&self) -> bool {
         self.queued_user_messages
             .iter()
-            .any(|message| matches!(message.delivery, MessageDelivery::Unconfirmed(_)))
+            .any(QueuedUserMessage::is_unconfirmed)
     }
 }

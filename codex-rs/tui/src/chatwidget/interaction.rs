@@ -384,7 +384,10 @@ impl ChatWidget {
         }
 
         if self.chat_keymap.interrupt_turn.is_pressed(key_event)
-            && !self.input_queue.pending_steers.is_empty()
+            && (!self.input_queue.pending_steers.is_empty()
+                || self
+                    .cloud_steer_turns()
+                    .any(|turn| Some(turn) == self.last_turn_id()))
             && self.bottom_pane.is_task_running()
             && self.bottom_pane.no_modal_or_popup_active()
             && !self.should_handle_vim_insert_escape(key_event)

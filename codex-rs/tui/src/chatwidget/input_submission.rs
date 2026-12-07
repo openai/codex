@@ -84,22 +84,19 @@ impl ChatWidget {
     }
 
     pub(super) fn submit_user_message(&mut self, user_message: UserMessage) {
-        let _accepted = self.submit_user_message_with_history_record(
-            user_message,
-            UserMessageHistoryRecord::UserMessageText,
-        );
+        let _accepted = self.submit_prompt(user_message, UserMessageSource::Prompt);
     }
 
-    pub(super) fn submit_user_message_with_history_record(
+    pub(super) fn submit_prompt(
         &mut self,
         user_message: UserMessage,
-        history_record: UserMessageHistoryRecord,
+        source: UserMessageSource,
     ) -> bool {
         self.submit_user_message_with_history_and_shell_escape_policy(
             user_message,
-            history_record,
+            UserMessageHistoryRecord::UserMessageText,
             ShellEscapePolicy::Allow,
-            UserMessageSource::Prompt,
+            source,
         )
         .0
     }
@@ -174,7 +171,9 @@ impl ChatWidget {
         {
             let model_prompt = matches!(
                 source,
-                UserMessageSource::Prompt | UserMessageSource::DirectEnter
+                UserMessageSource::Prompt
+                    | UserMessageSource::DirectEnter
+                    | UserMessageSource::StartupPrompt
             ) && (shell_escape_policy == ShellEscapePolicy::Disallow
                 || !user_message.text.starts_with('!'));
             // A prepared submission was accepted before any messages queued behind it.
@@ -209,7 +208,9 @@ impl ChatWidget {
         if !self.is_session_configured() {
             let model_prompt = matches!(
                 source,
-                UserMessageSource::Prompt | UserMessageSource::DirectEnter
+                UserMessageSource::Prompt
+                    | UserMessageSource::DirectEnter
+                    | UserMessageSource::StartupPrompt
             ) && (shell_escape_policy == ShellEscapePolicy::Disallow
                 || !user_message.text.starts_with('!'));
             tracing::warn!("cannot submit user message before session is configured; queueing");
@@ -314,7 +315,9 @@ impl ChatWidget {
                 CloudSubmissionIntent::StartOrSteer,
                 UserMessageSource::Prompt,
             ),
-            UserMessageSource::Prompt => (CloudSubmissionIntent::StartIfIdle, source),
+            UserMessageSource::StartupPrompt | UserMessageSource::Prompt => {
+                (CloudSubmissionIntent::StartIfIdle, source)
+            }
             UserMessageSource::QuestionAnswer => (
                 CloudSubmissionIntent::QuestionAnswer {
                     during_turn: !render_in_history,
@@ -489,6 +492,7 @@ impl ChatWidget {
         let pending_steer = (!render_in_history).then(|| PendingSteer {
             client_id: client_user_message_id.clone(),
             admitted_turn_id: None,
+            retry_on_interrupt: false,
             optimistically_rendered: false,
             user_message: UserMessage {
                 text: text.clone(),
@@ -541,6 +545,7 @@ impl ChatWidget {
         let render_before_submit =
             render_in_history && matches!(&self.codex_op_target, CodexOpTarget::AppEvent);
         if render_before_submit {
+            self.transcript.cloud_prompt_id = Some(client_user_message_id.clone());
             self.on_user_message_display(user_message_display_for_history(
                 submitted_message.clone(),
                 &history_record,
@@ -610,6 +615,7 @@ impl ChatWidget {
             self.safety_buffering_prompt = Some(submitted_message.clone());
             self.safety_buffering_source = source;
             if !render_before_submit {
+                self.transcript.cloud_prompt_id = Some(client_user_message_id.clone());
                 self.on_user_message_display(user_message_display_for_history(
                     submitted_message,
                     &history_record,
@@ -618,7 +624,7 @@ impl ChatWidget {
         }
 
         if render_in_history {
-            self.last_rendered_user_message_client_id = Some(client_user_message_id);
+            self.remember_optimistic_user_message(client_user_message_id);
         }
         if let Some(display) = submitted_image_display {
             // Match the server echo's portable media without changing the locally rendered cell.

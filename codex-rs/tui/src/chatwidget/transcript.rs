@@ -25,8 +25,8 @@ pub(super) struct ActiveCellLayoutCache {
     pub(super) rendered_height: Option<usize>,
 }
 
-/// Completion status and reply order within a turn. Live prompts have no reply order.
-type ReplayedCloudItems = std::collections::HashMap<String, (bool, i64)>;
+/// Unfinished source and reply order within a turn. Live prompts have no reply order.
+type ReplayedCloudItems = std::collections::HashMap<String, (Option<String>, i64)>;
 
 #[derive(Default)]
 pub(super) struct TranscriptState {
@@ -48,7 +48,21 @@ pub(super) struct TranscriptState {
     pub(super) last_completed_agent_message: Option<(String, String)>,
     /// Cloud replies and committed live prompts, keyed by turn and item ID.
     pub(super) replayed_cloud_text: Option<std::collections::HashMap<String, ReplayedCloudItems>>,
+    /// Optimistically displayed Cloud prompts awaiting an identified history or live receipt.
+    pub(super) optimistic_cloud_prompts: std::collections::HashSet<String>,
+    /// Local to saved prompt ID for legacy receipts matched by text during replay.
+    pub(super) legacy_prompt_ids: std::collections::HashMap<String, String>,
+    /// Submission or item ID of the prompt currently being rendered.
+    pub(super) cloud_prompt_id: Option<String>,
+    /// Original positions within turns containing a view-only interrupted fragment.
+    pub(super) interrupted_cloud_order: super::replay::FragmentNeighbors,
+    /// Unfinished rows reconciled in place by passive recovery. Their later corrections
+    /// must preserve the user's native terminal scrollback.
+    pub(super) recovered_cloud_partials: std::collections::HashSet<(String, String)>,
     pub(super) recording_finished_cloud_text: bool,
+    pub(super) recovering_cloud_prompt: bool,
+    pub(super) recovery_order: Option<std::sync::Arc<crate::thread_transcript::RecoveryOrder>>,
+    pub(super) recording_historical_order: Option<i64>,
     /// Turn and item IDs for the agent message currently supplying streamed deltas.
     pub(super) active_streamed_agent_message: Option<(String, String)>,
     /// Turn/item identity and raw source of the latest interleaved stream flush.
@@ -83,12 +97,21 @@ impl TranscriptState {
         }
     }
 
+    pub(super) fn unfinished_cloud_source(&self, turn: &str, item: &str) -> Option<&str> {
+        self.replayed_cloud_text
+            .as_ref()?
+            .get(turn)?
+            .get(item)?
+            .0
+            .as_deref()
+    }
+
     pub(super) fn has_replayed_cloud_text(&self, turn_id: &str, item_id: &str) -> bool {
         self.replayed_cloud_text
             .as_ref()
             .and_then(|turns| turns.get(turn_id))
             .and_then(|items| items.get(item_id))
-            .is_some_and(|(finished, _)| *finished)
+            .is_some_and(|(partial, _)| partial.is_none())
     }
 
     pub(super) fn bump_active_cell_revision(&mut self) {

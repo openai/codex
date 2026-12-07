@@ -17,6 +17,10 @@ pub(super) enum ReconnectPresentation {
 
 #[derive(Default)]
 pub(super) struct ReconnectState {
+    pub(super) startup_cloud_losses: HashMap<
+        (crate::backend_id::BackendId, ThreadId),
+        Box<codex_app_server_protocol::ErrorNotification>,
+    >,
     pub(super) offline: bool,
     pub(super) failed: bool,
     pub(super) presentation: ReconnectPresentation,
@@ -568,6 +572,7 @@ impl App {
             self.runtime_permission_profile_override = None;
         }
         self.pending_primary_events.clear();
+        self.reconnect.startup_cloud_losses.clear();
         self.pending_plugin_enabled_writes.clear();
         self.pending_hook_enabled_writes.clear();
         self.threads

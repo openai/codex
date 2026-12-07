@@ -1123,6 +1123,7 @@ pub(super) fn pending_steer(text: &str) -> PendingSteer {
     PendingSteer {
         client_id: "test-submission".to_string(),
         admitted_turn_id: None,
+        retry_on_interrupt: false,
         optimistically_rendered: false,
         user_message: UserMessage::from(text),
         history_record: UserMessageHistoryRecord::UserMessageText,

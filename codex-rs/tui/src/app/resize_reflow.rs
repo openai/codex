@@ -714,6 +714,10 @@ impl App {
         if lines.is_empty() || (!history_was_truncated && !self.scrollback_has_older_history) {
             return;
         }
+        self.prepend_transcript_hint(lines, width);
+    }
+
+    pub(super) fn prepend_transcript_hint(&self, lines: &mut Vec<HyperlinkLine>, width: u16) {
         let Some(binding) = crate::keymap::primary_binding(&self.keymap.app.open_transcript) else {
             return;
         };

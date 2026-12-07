@@ -14,6 +14,306 @@ use pretty_assertions::assert_eq;
 use std::collections::VecDeque;
 
 #[tokio::test]
+async fn cloud_recovery_fills_an_earlier_gap_without_replacing_the_active_copy() {
+    use crate::history_cell::UserHistoryCell;
+    use codex_app_server_protocol::ThreadItem;
+
+    let (mut chat, mut events, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    let reply = |id: &str, text: &str| {
+        let item = serde_json::json!({"type":"agentMessage","id":id,"text":text});
+        ThreadItem::untimed(serde_json::from_value(item).unwrap())
+    };
+    let [outside, mut old, mut gap, later, mut active] =
+        ["Outside", "Old", "Gap", "Later", "Current"].map(|id| {
+            let mut turn = app_server_turn(
+                id,
+                TurnStatus::Completed,
+                /*duration_ms*/ None,
+                /*error*/ None,
+            );
+            turn.items.push(reply(id, id));
+            turn
+        });
+    active.status = TurnStatus::InProgress;
+    active
+        .items
+        .extend([reply("pending", ""), reply("pending-silent", "")]);
+    let replay = ReplayKind::ThreadSnapshot;
+    let cloud = &crate::AppServerTarget::Cloud;
+    chat.replay_backend_thread_turns(vec![old.clone(), later.clone()], replay, cloud);
+    chat.thread_id = Some(ThreadId::new());
+    let [hydrated, latest, held] = std::array::from_fn(|_| {
+        chat.submit_user_message("Repeat".into());
+        let id = chat.last_rendered_user_message_client_id.clone().unwrap();
+        chat.hold_unconfirmed_user_message(&id);
+        id
+    });
+    chat.replay_thread_turns(vec![active.clone()], replay);
+    let anchor = std::iter::from_fn(|| events.try_recv().ok())
+        .find_map(|event| match event {
+            AppEvent::InsertHistoryCell(cell) if cell.copy_source() == Some("Later") => Some(cell),
+            _ => None,
+        })
+        .unwrap();
+    let _ = drain_insert_history(&mut events);
+    chat.thread_stream_disconnected = true;
+    let prompt = |id: &str, text: &str| ThreadItemPayload::UserMessage {
+        id: id.into(),
+        client_id: (!matches!(id, "legacy-echo" | "server-only")).then(|| id.into()),
+        content: vec![codex_app_server_protocol::UserInput::Text {
+            text: text.into(),
+            text_elements: Vec::new(),
+        }],
+    };
+    let same = |id: &str| ThreadItem::untimed(prompt(id, "Repeat"));
+    old.items
+        .insert(0, ThreadItem::untimed(prompt("unseen", "Missed")));
+    gap.items.splice(0..0, ["first", "second"].map(same));
+    // One ID-less row echoes the held prompt; the next is a distinct remote prompt.
+    let ids: [&str; 5] = [&hydrated, &latest, "same", "legacy-echo", "server-only"];
+    let mut received = ids.map(same).to_vec();
+    received.push(ThreadItem::untimed(prompt("remote", "Remote")));
+    let mut paged = reply("paged", "Older page");
+    paged.completed_at_ms = Some(1);
+    chat.remember_older_cloud_reply(&active.id, &paged, &active.status);
+    received.push(paged);
+    let mut earlier = reply("seen-start", "Finished earlier");
+    earlier.completed_at_ms = Some(1);
+    received.push(earlier);
+    active.items.splice(0..0, received);
+    chat.reconcile_cloud_input(&[hydrated, latest]);
+    assert_eq!(chat.queued_user_message_texts(), ["Repeat"]);
+    let current = Some("Current");
+    let seen = std::collections::HashSet::from([old.id.clone(), "seen-start".into()]);
+    let mut page = vec![outside, old, gap, later, active];
+    let corrected = crate::chatwidget::CloudReplayCorrections {
+        previously_running: Some("Old".into()),
+        ..Default::default()
+    };
+    let live = ThreadItemRenderSource::Live;
+    let expected = [
+        "< Missed",
+        "< Repeat",
+        "< Repeat",
+        "< Gap",
+        "> Repeat",
+        "> Repeat",
+        "> Remote",
+        "> Finished earlier",
+    ];
+    for expected in [&expected[..], &[]] {
+        chat.replay_cloud_recovery(page.clone(), current, &seen, &corrected, current);
+        if !expected.is_empty() {
+            assert_eq!(chat.queued_user_message_texts(), ["Repeat"]);
+            chat.handle_thread_item(prompt(&held, "Wire echo"), "Current".into(), live);
+            assert!(chat.queued_user_message_texts().is_empty());
+        }
+        let positions = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event {
+                AppEvent::InsertRecoveredHistoryCell { cell, order }
+                    if cell.copy_source().is_some() || cell.as_any().is::<UserHistoryCell>() =>
+                {
+                    assert_eq!(order.prompts[&held], order.prompts["legacy-echo"]);
+                    if cell.copy_source() == Some("Gap") {
+                        let cell = cell
+                            .as_any()
+                            .downcast_ref::<crate::history_cell::AgentMarkdownCell>()
+                            .unwrap();
+                        assert_eq!(cell.completed_item_id.as_deref(), Some("Gap"));
+                    }
+                    let before = order.position(cell.as_ref()).unwrap()
+                        < order.position(anchor.as_ref()).unwrap();
+                    let text = match cell.as_any().downcast_ref::<UserHistoryCell>() {
+                        Some(user) => user.message.as_str(),
+                        None => cell.copy_source().unwrap(),
+                    };
+                    let side = if before { "<" } else { ">" };
+                    Some(format!("{side} {text}"))
+                }
+                AppEvent::InsertHistoryCell(cell) if cell.as_any().is::<UserHistoryCell>() => {
+                    panic!("recovery inserted an unordered prompt")
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        // Two same-text prompts and their reply go before the existing anchor.
+        assert_eq!(positions, expected);
+        assert_eq!(chat.last_agent_markdown_text(), Some("Current"));
+    }
+    // An empty placeholder after the newest reply is not a copy target.
+    let items = &mut page.last_mut().unwrap().items;
+    let mut newest = reply("newest", "Newest");
+    newest.completed_at_ms = Some(1);
+    items.insert(items.len() - 2, newest);
+    chat.replay_cloud_recovery(page.clone(), current, &seen, &corrected, current);
+    assert_eq!(chat.last_agent_markdown_text(), Some("Newest"));
+
+    // The placeholder completing after a second disconnect comes after the inserted reply.
+    chat.thread_stream_disconnected = false;
+    chat.handle_server_notification(
+        ServerNotification::AgentMessageDelta(
+            codex_app_server_protocol::AgentMessageDeltaNotification {
+                thread_id: chat.thread_id().unwrap().to_string(),
+                turn_id: "Current".into(),
+                item_id: "pending".into(),
+                delta: "Final".into(),
+            },
+        ),
+        /*replay_kind*/ None,
+    );
+    chat.thread_stream_disconnected = true;
+    for (id, text) in [
+        ("pending", "Final reply"),
+        ("pending-silent", "Reply finished offline"),
+    ] {
+        let entry = page
+            .last_mut()
+            .unwrap()
+            .items
+            .iter_mut()
+            .find(|item| item.id() == id)
+            .unwrap();
+        *entry = reply(id, text);
+        entry.completed_at_ms = Some(2);
+        chat.replay_cloud_recovery(page.clone(), current, &seen, &corrected, current);
+        assert_eq!(chat.last_agent_markdown_text(), Some(text));
+    }
+    chat.handle_key_event(KeyCode::Up.into());
+    assert_eq!(chat.bottom_pane.composer_text(), "Remote");
+
+    // The next turn has started without a reply. Copy the last completion in page order.
+    let (mut chat, _events, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    let mut running = page.last().unwrap().clone();
+    running.items = vec![reply("pending", "")];
+    chat.replay_backend_thread_turns(vec![running.clone()], replay, cloud);
+    assert_eq!(chat.last_agent_markdown_text(), None);
+    chat.turn_lifecycle.last_turn_id = Some("Next".into());
+    running.status = TurnStatus::Completed;
+    running.items = vec![reply("missed", "First"), reply("pending", "Final")];
+    for item in &mut running.items {
+        item.completed_at_ms = Some(2);
+    }
+    chat.replay_cloud_recovery(vec![running], current, &seen, &corrected, Some("Next"));
+    assert_eq!(chat.last_agent_markdown_text(), Some("Final"));
+
+    // A second turn admitted before its start event pins where to look for the echo.
+    for (legacy, received) in [(true, false), (false, false), (true, true)] {
+        let (mut chat, mut events, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+        chat.thread_id = Some(ThreadId::new());
+        chat.replay_backend_thread_turns(Vec::new(), replay, cloud);
+        chat.submit_user_message("Repeat".into());
+        let local = chat.last_rendered_user_message_client_id.clone().unwrap();
+        let mut turns = page[..2].to_vec();
+        turns[0].items = vec![same("server-only")];
+        turns[1].status = TurnStatus::InProgress;
+        turns[1].items = vec![
+            same(if legacy { "legacy-echo" } else { &local }),
+            ThreadItem::untimed(prompt("remote", "Other")),
+        ];
+        chat.turn_lifecycle.admitted_turn_id = Some(turns[1].id.clone());
+        if received {
+            chat.handle_thread_item(prompt("legacy-echo", "Repeat"), turns[1].id.clone(), live);
+        }
+        let _ = drain_insert_history(&mut events);
+        chat.replay_cloud_recovery(
+            turns,
+            Some("Outside"),
+            &seen,
+            &corrected,
+            legacy.then_some("Outside"),
+        );
+        if legacy && !received {
+            assert_eq!(chat.transcript.legacy_prompt_ids[&local], "legacy-echo");
+        }
+        chat.handle_thread_item(prompt("live", "Repeat"), "Old".into(), live);
+        let prompts =
+            std::iter::from_fn(|| events.try_recv().ok()).filter_map(|event| match event {
+                AppEvent::InsertRecoveredHistoryCell { cell, .. }
+                | AppEvent::InsertHistoryCell(cell) => cell
+                    .as_any()
+                    .downcast_ref::<UserHistoryCell>()
+                    .map(|cell| cell.message.clone()),
+                _ => None,
+            });
+        assert!(prompts.eq(["Repeat", "Other", "Repeat"]));
+    }
+}
+
+#[tokio::test]
+async fn cloud_recovery_settles_an_admitted_turn_before_its_stream_start() {
+    for (status, interrupted) in [
+        (TurnStatus::Completed, false),
+        (TurnStatus::InProgress, false),
+        (TurnStatus::InProgress, true),
+    ] {
+        let running = status == TurnStatus::InProgress;
+        let (mut chat, _events, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+        let id = ThreadId::new();
+        chat.thread_id = Some(id);
+        chat.thread_params_mode = crate::ThreadParamsMode::Cloud;
+        chat.thread_stream_disconnected = true;
+        chat.turn_lifecycle.admitted_turn_id = Some("admitted".into());
+        chat.update_task_running_state();
+        chat.queue_user_message("next prompt".to_owned().into());
+        let mut turn = app_server_turn(
+            "admitted", status, /*duration_ms*/ None, /*error*/ None,
+        );
+        turn.items_view = codex_app_server_protocol::TurnItemsView::NotLoaded;
+        chat.replay_cloud_recovery(
+            vec![turn],
+            Some("admitted"),
+            &Default::default(),
+            &Default::default(),
+            /*active_turn*/ None,
+        );
+        assert!(!chat.maybe_send_next_queued_input());
+        chat.thread_stream_disconnected = false;
+        if interrupted {
+            chat.pending_cloud_status = Some(crate::chatwidget::PendingCloudStatus::CheckingIdle(
+                "admitted".into(),
+                tokio_util::task::AbortOnDropHandle::new(tokio::spawn(std::future::pending())),
+            ));
+            chat.apply_external_edit("Queued behind the live turn".into());
+            chat.handle_key_event(KeyCode::Tab.into());
+            assert_eq!(
+                chat.queued_user_message_texts(),
+                ["next prompt", "Queued behind the live turn"]
+            );
+            chat.thread_stream_disconnected = true;
+            chat.pending_cloud_status = None;
+            let turn = app_server_turn(
+                "admitted",
+                TurnStatus::Interrupted,
+                /*duration_ms*/ None,
+                /*error*/ None,
+            );
+            chat.replay_cloud_recovery(
+                vec![turn],
+                Some("admitted"),
+                &Default::default(),
+                &Default::default(),
+                Some("admitted"),
+            );
+            assert_eq!(chat.queued_user_message_texts(), ["next prompt"]);
+            insta::assert_snapshot!(chat.composer_text_with_pending(), @"Queued behind the live turn");
+            chat.thread_stream_disconnected = false;
+        } else if running {
+            assert!(!chat.maybe_send_next_queued_input());
+            let idle = codex_app_server_protocol::ThreadStatusChangedNotification {
+                thread_id: id.to_string(),
+                status: codex_app_server_protocol::ThreadStatus::Idle,
+            };
+            chat.handle_server_notification(
+                ServerNotification::ThreadStatusChanged(idle),
+                /*replay_kind*/ None,
+            );
+        }
+        assert!(chat.maybe_send_next_queued_input());
+        assert!(chat.queued_user_message_texts().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn disconnected_tab_keeps_exact_exit_out_of_the_queue() {
     let (mut chat, _events, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.on_task_started();
@@ -2268,6 +2568,175 @@ async fn pending_steer_interrupt_uses_remapped_binding() {
 }
 
 #[tokio::test]
+async fn cloud_interrupt_retries_only_the_discarded_steer_after_handoff() {
+    for receipt in [
+        "absent",
+        "interrupt after reconnect",
+        "remote interrupt after reconnect",
+        "saved after reconnect",
+        "saved",
+        "held",
+        "merged",
+        "one held",
+        "legacy saved",
+        "legacy held",
+        "other turn",
+        "unknown turn",
+        "partial",
+    ] {
+        let (mut chat, _events, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+        chat.thread_id = Some(ThreadId::new());
+        handle_turn_started(&mut chat, "turn-1");
+        chat.input_queue.pending_steers.push_back(PendingSteer {
+            client_id: "steer-1".into(),
+            admitted_turn_id: match receipt {
+                "other turn" => Some("turn-2".into()),
+                "unknown turn" => None,
+                _ => Some("turn-1".into()),
+            },
+            ..pending_steer("change direction")
+        });
+        if matches!(receipt, "merged" | "one held") {
+            chat.input_queue.pending_steers.push_back(PendingSteer {
+                client_id: "steer-2".into(),
+                admitted_turn_id: Some("turn-1".into()),
+                ..pending_steer("use a map")
+            });
+        }
+        assert!(chat.needs_cloud_receipt_scan());
+        let after_reconnect = receipt.ends_with("after reconnect");
+        if !after_reconnect {
+            chat.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            next_interrupt_op(&mut ops);
+            chat.record_cloud_interrupt("turn-1");
+        }
+        chat.thread_stream_disconnected = true;
+        let legacy = || ThreadItemPayload::UserMessage {
+            id: "legacy".into(),
+            client_id: None,
+            content: vec![codex_app_server_protocol::UserInput::Text {
+                text: "change direction".into(),
+                text_elements: Vec::new(),
+            }],
+        };
+        let saved = ["steer-1".to_owned()];
+        for status in [TurnStatus::InProgress, TurnStatus::Interrupted] {
+            let running = status == TurnStatus::InProgress;
+            let confirmed = receipt == "saved" || (!running && receipt == "saved after reconnect");
+            chat.reconcile_cloud_input(if confirmed { &saved } else { &[] });
+            let mut turn = app_server_turn(
+                "turn-1", status, /*duration_ms*/ None, /*error*/ None,
+            );
+            if receipt == "legacy saved" {
+                turn.items
+                    .push(codex_app_server_protocol::ThreadItem::untimed(legacy()));
+            }
+            let turns = vec![turn];
+            let mut corrected = crate::chatwidget::CloudReplayCorrections::default();
+            if receipt != "partial" {
+                corrected
+                    .steer_receipts
+                    .checked_turns
+                    .insert("turn-1".into());
+            }
+            chat.replay_cloud_recovery(
+                turns,
+                Some("turn-1"),
+                &Default::default(),
+                &corrected,
+                Some("turn-1"),
+            );
+            assert_no_submit_op(&mut ops);
+            if running && after_reconnect {
+                chat.thread_stream_disconnected = false;
+                chat.finish_cloud_handoff(Some("turn-1"), Some("turn-1"));
+                assert_eq!(chat.queued_user_message_texts(), ["change direction"]);
+                assert_no_submit_op(&mut ops);
+                if receipt != "remote interrupt after reconnect" {
+                    chat.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+                    next_interrupt_op(&mut ops);
+                    chat.record_cloud_interrupt("turn-1");
+                }
+                chat.thread_stream_disconnected = true;
+            }
+        }
+        if receipt == "legacy held" {
+            chat.handle_thread_item(legacy(), "turn-1".into(), ThreadItemRenderSource::Live);
+        }
+        if matches!(receipt, "held" | "one held") {
+            chat.handle_thread_item(
+                ThreadItemPayload::UserMessage {
+                    id: "item-1".into(),
+                    client_id: Some("steer-1".into()),
+                    content: Vec::new(),
+                },
+                "turn-1".into(),
+                ThreadItemRenderSource::Live,
+            );
+        }
+        chat.thread_stream_disconnected = false;
+        chat.finish_cloud_handoff(/*active_turn*/ None, Some("turn-1"));
+        let expected = match receipt {
+            "absent" | "interrupt after reconnect" => Some("change direction"),
+            "merged" => Some("change direction\nuse a map"),
+            "one held" => Some("use a map"),
+            _ => None,
+        };
+        if let Some(expected) = expected {
+            assert_matches!(next_submit_op(&mut ops), Op::UserTurn { items, .. }
+                if matches!(items.as_slice(), [UserInput::Text { text, .. }] if text == expected));
+        }
+        assert_no_submit_op(&mut ops);
+        if matches!(
+            receipt,
+            "other turn"
+                | "unknown turn"
+                | "partial"
+                | "legacy saved"
+                | "legacy held"
+                | "remote interrupt after reconnect"
+        ) {
+            assert_eq!(chat.queued_user_message_texts(), ["change direction"]);
+        } else {
+            assert!(chat.queued_user_message_texts().is_empty(), "{receipt}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn cloud_follow_up_returns_to_draft_when_either_interrupt_succeeds() {
+    for interrupted in ["first", "second"] {
+        let (mut chat, _events, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+        chat.thread_id = Some(ThreadId::new());
+        chat.thread_stream_disconnected = true;
+        chat.queue_user_message("before both interrupts".to_owned().into());
+        let mut turns = Vec::new();
+        for id in ["first", "second"] {
+            chat.record_cloud_interrupt(id);
+            let status = if id == interrupted {
+                TurnStatus::Interrupted
+            } else {
+                TurnStatus::Completed
+            };
+            turns.push(app_server_turn(
+                id, status, /*duration_ms*/ None, /*error*/ None,
+            ));
+        }
+        chat.queue_user_message("after both interrupts".to_owned().into());
+        chat.replay_cloud_recovery(
+            turns,
+            Some("second"),
+            &Default::default(),
+            &Default::default(),
+            Some("second"),
+        );
+        assert_eq!(chat.composer_text_with_pending(), "before both interrupts");
+        assert_eq!(chat.queued_user_message_texts(), ["after both interrupts"]);
+        assert_no_submit_op(&mut ops);
+    }
+}
+
+#[tokio::test]
 async fn resumed_steers_reconcile_by_client_id_and_hold_unmatched_admissions() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
@@ -3036,6 +3505,11 @@ async fn image_submission_is_portable_for_new_turns_and_steers() {
     for running in [false, true] {
         let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
         chat.thread_id = Some(ThreadId::new());
+        chat.replay_backend_thread_turns(
+            Vec::new(),
+            ReplayKind::ThreadSnapshot,
+            &crate::AppServerTarget::Cloud,
+        );
         chat.snapshot_local_images = true;
         chat.codex_op_target = CodexOpTarget::AppEvent;
         // Repeated identical submissions each render once, across supported receipt shapes.
@@ -3093,14 +3567,14 @@ async fn image_submission_is_portable_for_new_turns_and_steers() {
             if omit_media {
                 receipt.retain(|item| !matches!(item, UserInput::Image { .. }));
             }
-            chat.replay_idle_recovery(
+            chat.replay_cloud_recovery(
                 vec![Turn {
                     id: "turn".into(),
                     root_turn_id: None,
                     items_view: codex_app_server_protocol::TurnItemsView::Full,
                     items: vec![codex_app_server_protocol::ThreadItem::untimed(
                         ThreadItemPayload::UserMessage {
-                            id: "recovered-user".into(),
+                            id: format!("recovered-{client_user_message_id}"),
                             client_id: echo_client_id.then(|| client_user_message_id.clone()),
                             content: receipt.clone(),
                         },
@@ -3114,6 +3588,7 @@ async fn image_submission_is_portable_for_new_turns_and_steers() {
                 Some("turn"),
                 &Default::default(),
                 &Default::default(),
+                /*active_turn*/ None,
             );
             for _ in 0..2 {
                 chat.on_committed_user_message(
@@ -3123,7 +3598,13 @@ async fn image_submission_is_portable_for_new_turns_and_steers() {
                     "turn",
                 );
             }
-            rendered.extend(drain_insert_history(&mut rx));
+            while let Ok(event) = rx.try_recv() {
+                if let AppEvent::InsertHistoryCell(cell)
+                | AppEvent::InsertRecoveredHistoryCell { cell, .. } = event
+                {
+                    rendered.push(cell.display_lines(/*width*/ 80));
+                }
+            }
             assert_eq!(rendered.len(), 1);
             assert_chatwidget_snapshot!(
                 "portable_image_echo_renders_once",
@@ -3270,6 +3751,7 @@ fn image_preparation_keeps_input_responsive_and_preserves_pending_input() {
     for scenario in [
         "thread_switch",
         "rate_limit_recovery",
+        "cloud_loss",
         "model_change",
         "disconnect",
         "interrupt",
@@ -3328,9 +3810,15 @@ fn image_preparation_keeps_input_responsive_and_preserves_pending_input() {
                         break id;
                     }
                 };
-                if scenario == "rate_limit_recovery" {
-                    chat.input_queue.rate_limit_recovery_pending = true;
+                if matches!(scenario, "rate_limit_recovery" | "cloud_loss") {
+                    if scenario == "cloud_loss" {
+                        chat.hold_cloud_input();
+                    } else {
+                        chat.input_queue.rate_limit_recovery_pending = true;
+                    }
                     chat.on_images_prepared(id);
+                    assert!(!chat.maybe_send_next_queued_input());
+                    assert_no_submit_op(&mut ops);
                     std::fs::remove_file(&message.local_images[0].path).unwrap();
                     assert_eq!(
                         chat.input_queue
@@ -3341,6 +3829,7 @@ fn image_preparation_keeps_input_responsive_and_preserves_pending_input() {
                         vec![message, UserMessage::from("x")],
                     );
                     chat.input_queue.rate_limit_recovery_pending = false;
+                    chat.thread_stream_disconnected = false;
                     assert!(chat.maybe_send_next_queued_input());
                     assert_matches!(next_submit_op(&mut ops), Op::UserTurn { items, .. }
                         if matches!(items.first(), Some(UserInput::Image { .. })));

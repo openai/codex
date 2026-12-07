@@ -33,7 +33,6 @@ use std::collections::HashSet;
 pub(super) enum ResumeOrigin {
     Manual,
     BackendSwitch,
-    CloudRecovery,
 }
 
 #[derive(Clone, Copy)]
@@ -1200,6 +1199,7 @@ impl App {
         let mut previous_pending = std::mem::take(&mut self.threads.pending_app_server_requests);
         // Move retained tasks' approvals to background routing before clearing request bookkeeping.
         self.threads.prune_parked_stores().await;
+        let chat_widget = &self.thread_views.current().chat_widget;
         for (thread_id, requests) in &mut self.threads.overview.dispatched_requests {
             if let Some(channel) = self.threads.thread_event_channels.get(thread_id) {
                 let mut store = channel.store.lock().await;
@@ -1208,10 +1208,18 @@ impl App {
                     && store.has_parked_turn()
                     && !store.buffer_truncated
                     && !channel.history_may_be_incomplete
+                    && !(chat_widget.thread_id() == Some(*thread_id)
+                        && chat_widget.thread_stream_disconnected)
                     && channel.attachment() == ThreadEventAttachment::Live
                     && Some(*thread_id) != voice_owner
                     && !self.threads.side_threads.contains_key(thread_id)
                 {
+                    if chat_widget.thread_id() == Some(*thread_id)
+                        && let Some(crate::chatwidget::PendingCloudStatus::CheckingIdle(turn, _)) =
+                            &chat_widget.pending_cloud_status
+                    {
+                        store.parked_cloud_probe = Some(turn.clone());
+                    }
                     self.threads
                         .parked_stores
                         .entry(owner.thread(*thread_id))
@@ -1281,6 +1289,7 @@ impl App {
         self.last_subagent_backfill_attempt = None;
         self.primary_session_configured = None;
         self.pending_primary_events.clear();
+        self.reconnect.startup_cloud_losses.clear();
         if voice_owner.is_none() {
             let side_thread_ids: Vec<_> = self.threads.side_threads.keys().copied().collect();
             for thread_id in side_thread_ids {
@@ -1309,6 +1318,7 @@ impl App {
         app_server: &mut AppServerSession,
         result: Result<AppServerStartedThread>,
     ) -> Result<()> {
+        let mut startup_losses = std::mem::take(&mut self.reconnect.startup_cloud_losses);
         if !self.pending_startup_thread_start {
             if let Ok(started) = result {
                 let thread_id = started.session.thread_id;
@@ -1415,6 +1425,15 @@ impl App {
                 }
                 self.enqueue_primary_thread_session(started.session, started.turns)
                     .await?;
+                if let Some(error) = startup_losses.remove(&(app_server.backend_id(), thread_id)) {
+                    self.chat_widget
+                        .dispatch_initial_user_message(/*queue*/ true);
+                    self.handle_app_server_event(
+                        app_server,
+                        codex_app_server_client::AppServerEvent::ThreadStreamDisconnected(error),
+                    )
+                    .await;
+                }
                 self.apply_backend_banner_fallback(app_server).await;
                 if let Some(model) = self.harness_overrides.model.as_deref()
                     && model == self.chat_widget.current_model()
@@ -1433,6 +1452,17 @@ impl App {
                 }
                 if let Some(notice) = self.pending_server_version_notice.take() {
                     self.chat_widget.add_server_version_warning(notice);
+                }
+                if matches!(
+                    app_server.request_handle(),
+                    AppServerRequestHandle::Cloud(_)
+                ) {
+                    // The loss may already be queued while the worker retires its attachment.
+                    self.drain_ready_cloud_events(app_server).await;
+                    if self.chat_widget.thread_stream_disconnected {
+                        self.chat_widget
+                            .dispatch_initial_user_message(/*queue*/ true);
+                    }
                 }
                 if !recovery_was_pending {
                     self.chat_widget.finish_rate_limit_recovery();
@@ -2189,22 +2219,6 @@ impl App {
         app_server: &mut AppServerSession,
         prepared: super::resume_preparation::PreparedResume,
     ) -> Result<AppRunControl> {
-        crate::boxed_future!(self.activate_prepared_session_from(
-            tui,
-            app_server,
-            prepared,
-            ResumeOrigin::Manual
-        ))
-        .await
-    }
-
-    pub(super) async fn activate_prepared_session_from(
-        &mut self,
-        tui: &mut tui::Tui,
-        app_server: &mut AppServerSession,
-        prepared: super::resume_preparation::PreparedResume,
-        origin: ResumeOrigin,
-    ) -> Result<AppRunControl> {
         if prepared.backend_id != app_server.backend_id() {
             self.add_session_picker_error(
                 "This session belongs to a different backend. Open the session picker again."
@@ -2214,8 +2228,13 @@ impl App {
         }
         let handoff = self.chat_widget.pause_input_for_resume_handoff();
         let _handoff = self.prepare_resume_handoff(tui, handoff).await?;
-        self.activate_prepared_session_after_clear(tui, app_server, prepared, origin)
-            .await
+        crate::boxed_future!(self.activate_prepared_session_after_clear(
+            tui,
+            app_server,
+            prepared,
+            ResumeOrigin::Manual
+        ))
+        .await
     }
 
     pub(super) async fn prepare_resume_handoff(
@@ -2266,13 +2285,8 @@ impl App {
         let same_thread =
             !switched_backend && self.chat_widget.thread_id() == Some(resumed_thread_id);
         let refreshing_history = same_thread
-            && owned_channel.is_some_and(|channel| {
-                if origin == ResumeOrigin::CloudRecovery {
-                    was_reconnecting || channel.history_may_be_incomplete
-                } else {
-                    !was_reconnecting && channel.history_may_be_incomplete
-                }
-            });
+            && !was_reconnecting
+            && owned_channel.is_some_and(|channel| channel.history_may_be_incomplete);
         let retained_input = (same_thread
             && owned_channel.is_some()
             && (refreshing_history
@@ -2340,10 +2354,6 @@ impl App {
             Ok(()) => {
                 let channel = self.ensure_thread_channel(resumed_thread_id);
                 channel.history_may_be_incomplete = false;
-                channel.recovered_cloud_history = origin == ResumeOrigin::CloudRecovery;
-                if origin == ResumeOrigin::CloudRecovery {
-                    self.chat_widget.thread_stream_disconnected = true;
-                }
                 self.remember_attached_host_project(app_server);
                 if !read_only && self.scrollback_side_chats_enabled() {
                     self.refresh_saved_chats(app_server, resumed_thread_id);

@@ -96,19 +96,26 @@ impl ChatWidget {
         if let Some(mut controller) = self.stream_controller.take() {
             let needs_scrollback_reflow = controller.needs_scrollback_reflow();
             self.clear_active_stream_tail();
-            let interrupted_item = self
-                .transcript
-                .active_streamed_agent_message
-                .take()
-                .filter(|_| completed_message.is_none());
+            let key = self.transcript.active_streamed_agent_message.take();
+            let (interrupted_item, completed_item_id) = if completed_message.is_some() {
+                (None, key.map(|(_, id)| id))
+            } else {
+                (key, None)
+            };
+            let mut interrupted_source = None;
             if let Some((turn, item)) = &interrupted_item {
                 self.transcript.last_flushed_agent_message = interrupted_item.clone();
                 if let Some(seen) = &mut self.transcript.replayed_cloud_text {
+                    let source = interrupted_source.insert(controller.source_snapshot());
                     self.transcript.response_order += 1;
-                    seen.entry(turn.clone())
+                    let (partial, _) = seen
+                        .entry(turn.clone())
                         .or_default()
                         .entry(item.clone())
-                        .or_insert((false, self.transcript.response_order));
+                        .or_insert_with(|| (Some(String::new()), self.transcript.response_order));
+                    if let Some(prefix) = partial {
+                        prefix.push_str(source);
+                    }
                 }
             }
             let (cell, streamed_source) = controller.finalize();
@@ -122,7 +129,14 @@ impl ChatWidget {
                 // Stream finalization supplies one trailing newline when the last delta omitted it.
                 !streamed_message_matches_completed(streamed, completed)
             });
-            let scrollback_reflow = if needs_scrollback_reflow || completed_message_differs {
+            // A live final can correct a fragment after the reconnect marker opens input.
+            let preserve_scrollback = interrupted_item.as_ref().is_some_and(|key| {
+                (self.thread_stream_disconnected && self.transcript.replayed_cloud_text.is_some())
+                    || self.transcript.recovered_cloud_partials.contains(key)
+            });
+            let scrollback_reflow = if preserve_scrollback {
+                crate::app_event::ConsolidationScrollbackReflow::Preserve
+            } else if needs_scrollback_reflow || completed_message_differs {
                 crate::app_event::ConsolidationScrollbackReflow::Required
             } else {
                 crate::app_event::ConsolidationScrollbackReflow::IfResizeReflowRan
@@ -147,6 +161,8 @@ impl ChatWidget {
             let source = copy_source.as_deref().map(|source| {
                 parse_assistant_markdown(source, self.config.cwd.as_path()).visible_markdown
             });
+            // Keep the raw cloud fragment for later joins, without a finalizer-added newline.
+            let copy_source = interrupted_source.or(copy_source);
             if let Some(source) = source {
                 let inline_visualization_context = self.thread_id.and_then(|thread_id| {
                     crate::inline_visualization::InlineVisualizationContext::from_config(
@@ -159,6 +175,7 @@ impl ChatWidget {
                     emitted_cells: controller.emitted_cells(),
                     phase,
                     interrupted_item,
+                    completed_item_id,
                     source,
                     copy_source,
                     cwd: self.config.cwd.to_path_buf(),
@@ -179,6 +196,36 @@ impl ChatWidget {
             self.transcript.active_streamed_agent_message = None;
             self.transcript.last_flushed_agent_message = None;
         }
+    }
+
+    pub(crate) fn streamed_answers(&self) -> std::collections::HashMap<String, (String, String)> {
+        let mut replies = std::collections::HashMap::new();
+        let transcript = &self.transcript;
+        let Some(seen) = &transcript.replayed_cloud_text else {
+            return replies;
+        };
+        if self.is_user_turn_pending_or_running()
+            && let Some((turn, items)) = self.last_turn_id().and_then(|id| seen.get_key_value(id))
+        {
+            for (id, (text, rank)) in items {
+                if let Some(text) = text.as_ref().filter(|s| *rank >= 0 && !s.is_empty()) {
+                    replies.insert(id.clone(), (turn.clone(), text.clone()));
+                }
+            }
+        }
+        if let Some((turn, id)) = &transcript.active_streamed_agent_message
+            && let Some(controller) = &self.stream_controller
+        {
+            let text = controller.source_snapshot();
+            if !text.is_empty() {
+                replies
+                    .entry(id.clone())
+                    .or_insert_with(|| (turn.clone(), String::new()))
+                    .1
+                    .push_str(&text);
+            }
+        }
+        replies
     }
 
     pub(super) fn stream_controllers_idle(&self) -> bool {
@@ -542,6 +589,15 @@ impl ChatWidget {
         );
     }
 
+    pub(crate) fn cloud_response_order(&self, (turn, id): &(String, String)) -> Option<i64> {
+        self.transcript
+            .replayed_cloud_text
+            .as_ref()?
+            .get(turn)?
+            .get(id)
+            .map(|(_, position)| *position)
+    }
+
     pub(crate) fn reconcile_corrected_cloud_copy(
         &mut self,
         item: &(String, String),
@@ -594,19 +650,30 @@ impl ChatWidget {
         let cloud = self.transcript.replayed_cloud_text.is_some();
         let completing = !cloud || !from_replay || self.transcript.recording_finished_cloud_text;
         self.transcript.response_order += 1;
-        let mut order = self.transcript.response_order;
+        let mut order = self
+            .transcript
+            .recording_historical_order
+            .unwrap_or(self.transcript.response_order);
         let mut correcting = self.transcript.last_flushed_agent_message.as_ref() == Some(&key);
         let mut first_observation = false;
         if (from_replay || completing || !parsed.visible_markdown.is_empty())
             && let Some(seen) = &mut self.transcript.replayed_cloud_text
         {
             let items = seen.entry(turn_id.to_owned()).or_default();
-            let (finished, position) = items.entry(item.id.clone()).or_insert_with(|| {
+            let (partial, position) = items.entry(item.id.clone()).or_insert_with(|| {
                 first_observation = true;
-                (completing, order)
+                ((!completing).then(String::new), order)
             });
-            correcting |= completing && !*finished;
-            *finished |= completing;
+            correcting |= partial.is_some()
+                && (completing
+                    || (from_replay && self.thread_stream_disconnected && !first_observation));
+            if completing {
+                *partial = None;
+            } else if let Some(prefix) = partial
+                && !prefix.starts_with(&message)
+            {
+                prefix.clone_from(&message);
+            }
             order = *position;
         }
         if cloud && from_replay && !completing && parsed.visible_markdown.is_empty() {
@@ -631,14 +698,7 @@ impl ChatWidget {
             .transcript
             .last_agent_copy_item
             .as_ref()
-            .and_then(|(turn, id)| {
-                self.transcript
-                    .replayed_cloud_text
-                    .as_ref()?
-                    .get(turn)?
-                    .get(id)
-                    .map(|(_, position)| *position)
-            })
+            .and_then(|key| self.cloud_response_order(key))
             .or_else(|| {
                 self.transcript
                     .committed_turn_response
@@ -652,9 +712,20 @@ impl ChatWidget {
                 && (self.transcript.last_agent_copy_item.is_some()
                     || self.transcript.last_agent_source.is_none()))
             || self.transcript.last_agent_copy_item.as_ref() == Some(&key)
+            || (self.transcript.recovery_order.is_some()
+                && (completing
+                    || self
+                        .transcript
+                        .interrupted_cloud_order
+                        .contains_key(&item.id))
+                && !unrelated_stream
+                && latest_copy_order.is_some_and(|latest| order > latest))
             || (!unrelated_activity
                 && self.transcript.last_flushed_agent_message.as_ref() == Some(&key)))
-            && latest_copy_order.is_none_or(|latest| order >= latest);
+            && latest_copy_order.map_or(
+                order >= 0 || self.transcript.last_agent_source.is_none(),
+                |latest| order >= latest,
+            );
         if !unrelated_activity && current_copy && (completing || !cloud) {
             self.transcript.last_completed_agent_message = Some(key.clone());
         }
@@ -663,6 +734,7 @@ impl ChatWidget {
             // the authoritative message. Markdown references can span interruptions.
             self.flush_answer_stream_with_separator();
         }
+        let recovered_partial = completing && self.transcript.recovered_cloud_partials.remove(&key);
         if (from_replay || !questions.is_empty() || correcting || unrelated_activity)
             && (correcting || !owns_stream || self.stream_controller.is_none())
             && (!parsed.visible_markdown.is_empty() || correcting)
@@ -692,10 +764,13 @@ impl ChatWidget {
             if cloud && (from_replay && !completing || order < 0) {
                 cell.interrupted_item = Some(key.clone());
             }
+            if cloud && completing {
+                cell.completed_item_id = Some(item.id.clone());
+            }
             if correcting {
                 self.app_event_tx
                     .send(AppEvent::CorrectFlushedAgentMessage {
-                        preserve_scrollback: self.thread_stream_disconnected,
+                        preserve_scrollback: self.thread_stream_disconnected || recovered_partial,
                         item: key.clone(),
                         cell,
                     });
@@ -707,6 +782,9 @@ impl ChatWidget {
             }
             self.request_redraw();
         } else if !unrelated_activity {
+            if cloud {
+                self.transcript.active_streamed_agent_message = Some(key.clone());
+            }
             self.finalize_completed_assistant_message(&message, item.phase.clone());
         }
         if self.transcript.last_flushed_agent_message.as_ref() == Some(&key) {

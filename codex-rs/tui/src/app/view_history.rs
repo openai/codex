@@ -18,6 +18,7 @@ pub(super) struct HistoryOutput<'a> {
 }
 
 pub(super) enum HistoryPrint {
+    TranscriptHint,
     Cell(Arc<dyn HistoryCell>),
     Lines(Vec<HyperlinkLine>),
 }
@@ -51,6 +52,7 @@ impl App {
             ..
         } = output;
         match print {
+            Some(HistoryPrint::TranscriptHint) => self.insert_transcript_hint(tui),
             Some(HistoryPrint::Cell(cell)) => {
                 self.render_inserted_history_cell(tui, &cell);
             }
@@ -85,6 +87,11 @@ impl App {
         reflow: Option<ConsolidationScrollbackReflow>,
     ) -> Result<()> {
         match reflow {
+            Some(ConsolidationScrollbackReflow::Preserve) => {
+                self.transcript_reflow.clear_stream_flags();
+                tui.frame_requester().schedule_frame();
+                Ok(())
+            }
             Some(ConsolidationScrollbackReflow::IfResizeReflowRan) => {
                 self.maybe_finish_stream_reflow(tui)
             }
@@ -127,6 +134,7 @@ impl ThreadView {
                 emitted_cells,
                 phase,
                 interrupted_item,
+                completed_item_id,
                 source,
                 copy_source,
                 cwd,
@@ -139,7 +147,8 @@ impl ThreadView {
                     &cwd,
                     inline_visualization_context,
                 )
-                .with_copy_source(copy_source);
+                .with_copy_source(copy_source)
+                .with_completed_item(completed_item_id);
                 cell.interrupted_item = interrupted_item;
                 cell.phase = phase;
                 self.consolidate_agent_message(
@@ -191,6 +200,58 @@ impl ThreadView {
                     }
                     return StreamOutcome::default();
                 };
+                // Replaying native scrollback would erase shell output from before Codex started.
+                let passive = preserve_scrollback && output.native_width.is_some();
+                let old = &self.transcript_cells[index];
+                if passive
+                    && !hidden
+                    && !self.native_history.contains(old)
+                    && let Some(width) = output.native_width
+                {
+                    let mode = self.chat_widget.history_render_mode();
+                    // A disconnect can split a line or a Markdown span. Compare
+                    // the fragments as printed, including their paragraph breaks.
+                    let mut before = Vec::new();
+                    for fragment in self.transcript_cells[index..]
+                        .iter()
+                        .filter(|c| belongs_to_item(c))
+                        .flat_map(|c| self.native_history.take_printed_sources(c))
+                    {
+                        let mut rows = fragment.scrollback_lines(width, mode);
+                        if !before.is_empty()
+                            && !rows.is_empty()
+                            && !fragment.is_stream_continuation()
+                        {
+                            before.push(crate::terminal_hyperlinks::HyperlinkLine::new(
+                                Default::default(),
+                            ));
+                            // The separate fragment printed with its own reply marker.
+                            if let Some(marker) = rows[0].line.spans.first_mut()
+                                && marker.content == "• "
+                            {
+                                *marker = "  ".into();
+                            }
+                        }
+                        before.extend(rows);
+                    }
+                    let after = cell.scrollback_lines(width, mode);
+                    let interior = self.transcript_cells[index + 1..].iter().any(|later| {
+                        !belongs_to_item(later)
+                            && !self.native_history.contains(later)
+                            && (later.as_any().is::<history_cell::UserHistoryCell>()
+                                || later.as_any().is::<history_cell::AgentMarkdownCell>()
+                                || later.as_any().is::<history_cell::AgentMessageCell>())
+                    });
+                    if interior && before != after {
+                        output.print = Some(HistoryPrint::TranscriptHint);
+                    } else if let Some(tail) = after.strip_prefix(before.as_slice()) {
+                        output.print = Some(HistoryPrint::Lines(tail.to_vec()));
+                    } else {
+                        output.print = Some(HistoryPrint::Lines(
+                            self.display_lines_for_history_insert(&cell, width),
+                        ));
+                    }
+                }
                 // Remove a hidden reply entirely; otherwise retain its original position.
                 let remove_from = index + usize::from(!hidden);
                 if self
@@ -207,29 +268,11 @@ impl ThreadView {
                         overlay.replace_cells(self.transcript_cells.clone());
                     }
                 }
-                // Replaying native scrollback would erase shell output from before Codex started.
-                let passive = preserve_scrollback && output.native_width.is_some();
                 let reflow = if hidden {
                     (!passive).then_some(ConsolidationScrollbackReflow::Required)
                 } else {
-                    let old = &self.transcript_cells[index];
-                    if passive
-                        && !self.native_history.contains(old)
-                        && let Some(width) = output.native_width
-                    {
-                        let mode = self.chat_widget.history_render_mode();
-                        let before = old.scrollback_lines(width, mode);
-                        let after = cell.scrollback_lines(width, mode);
-                        output.print = Some(HistoryPrint::Lines(
-                            if let Some(tail) = after.strip_prefix(before.as_slice()) {
-                                tail.to_vec()
-                            } else {
-                                self.display_lines_for_history_insert(&cell, width)
-                            },
-                        ));
-                    }
                     let reflow = if passive {
-                        ConsolidationScrollbackReflow::IfResizeReflowRan
+                        ConsolidationScrollbackReflow::Preserve
                     } else {
                         ConsolidationScrollbackReflow::Required
                     };
@@ -241,12 +284,14 @@ impl ThreadView {
                         reflow,
                     )
                 };
-                let previous = self.transcript_cells.iter().rev().find(|cell| {
-                    (cell.as_any().is::<AgentMarkdownCell>() && !cell.raw_lines().is_empty())
-                        || cell.as_any().is::<history_cell::ProposedPlanCell>()
-                });
-                self.chat_widget
-                    .reconcile_corrected_cloud_copy(&item, previous.map(AsRef::as_ref));
+                if !preserve_scrollback || hidden {
+                    let previous = self.transcript_cells.iter().rev().find(|cell| {
+                        (cell.as_any().is::<AgentMarkdownCell>() && !cell.raw_lines().is_empty())
+                            || cell.as_any().is::<history_cell::ProposedPlanCell>()
+                    });
+                    self.chat_widget
+                        .reconcile_corrected_cloud_copy(&item, previous.map(AsRef::as_ref));
+                }
                 return StreamOutcome {
                     reflow,
                     finalizes: false,

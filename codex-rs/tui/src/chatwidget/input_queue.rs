@@ -5,7 +5,6 @@
 
 use std::collections::VecDeque;
 
-use super::MessageDelivery;
 use super::PendingSteer;
 use super::QueuedUserMessage;
 use super::UserMessage;
@@ -78,7 +77,7 @@ impl InputQueueState {
     pub(super) fn has_unconfirmed_messages(&self) -> bool {
         self.queued_user_messages
             .iter()
-            .any(|message| matches!(message.delivery, MessageDelivery::Unconfirmed(_)))
+            .any(QueuedUserMessage::is_unconfirmed)
     }
 
     pub(super) fn has_queued_follow_up_messages(&self) -> bool {
@@ -156,6 +155,7 @@ mod tests {
         state.pending_steers.push_back(PendingSteer {
             client_id: "test-submission".to_string(),
             admitted_turn_id: None,
+            retry_on_interrupt: false,
             optimistically_rendered: false,
             user_message: UserMessage::from("pending"),
             history_record: UserMessageHistoryRecord::UserMessageText,

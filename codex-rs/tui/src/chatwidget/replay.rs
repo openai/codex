@@ -6,7 +6,36 @@
 
 use super::*;
 
+/// Local item ID to the last observed ordering of items in its turn.
+pub(crate) type FragmentNeighbors = HashMap<String, Arc<HashMap<String, usize>>>;
+
+#[derive(Default)]
+pub(crate) struct CloudReplayCorrections {
+    pub(crate) steer_receipts: crate::app_server_session::CloudSteerReceipts,
+    /// Original saved row, if any, before overlaying a view-only fragment.
+    pub(crate) local_fragments: HashMap<String, Option<codex_app_server_protocol::ThreadItem>>,
+    pub(crate) items: std::collections::HashSet<String>,
+    /// A newer live start can move the replay boundary past this turn before
+    /// its answer has a cell. Recover its items without replaying its lifecycle.
+    pub(crate) previously_running: Option<String>,
+}
+
+/// The part of a recovered history page whose cells are already on screen.
+struct CloudReplayBoundary<'a> {
+    copy_position: Option<(usize, usize)>,
+    last_prompt: usize,
+    legacy_echo: Option<String>,
+    last: Option<usize>,
+    active_turn: Option<&'a str>,
+    seen: &'a std::collections::HashSet<String>,
+    corrected: &'a CloudReplayCorrections,
+}
+
 impl ChatWidget {
+    pub(crate) fn admitted_turn_id(&self) -> Option<&str> {
+        self.turn_lifecycle.admitted_turn_id.as_deref()
+    }
+
     pub(crate) fn has_rendered_cloud_text(&self, turn_id: &str, item_id: &str) -> bool {
         self.transcript.has_replayed_cloud_text(turn_id, item_id)
     }
@@ -27,6 +56,10 @@ impl ChatWidget {
         let position = self.transcript.older_response_order;
         let finished = entry.completed_at_ms.is_some()
             || (entry.started_at_ms.is_none() && *status != TurnStatus::InProgress);
+        seen.entry(turn_id.to_owned()).or_default().insert(
+            entry.id().to_owned(),
+            ((!finished).then(String::new), position),
+        );
         if finished {
             if self.transcript.last_agent_source.is_none()
                 && let ThreadItemPayload::AgentMessage { text, .. } = &entry.payload
@@ -47,9 +80,6 @@ impl ChatWidget {
             }
             return None;
         }
-        seen.entry(turn_id.to_owned())
-            .or_default()
-            .insert(entry.id().to_owned(), (false, position));
         Some(key)
     }
 
@@ -138,44 +168,198 @@ impl ChatWidget {
         self.flush_active_cell();
     }
 
-    pub(crate) fn replay_idle_recovery(
+    pub(crate) fn interrupted_cloud_order(&self) -> &FragmentNeighbors {
+        &self.transcript.interrupted_cloud_order
+    }
+
+    pub(crate) fn flushed_cloud_replies(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        self.transcript
+            .replayed_cloud_text
+            .iter()
+            .flatten()
+            .flat_map(|(turn, items)| {
+                items.iter().filter_map(move |(id, (partial, rank))| {
+                    let text = partial.as_deref().filter(|s| *rank >= 0 && !s.is_empty())?;
+                    Some((turn.as_str(), id.as_str(), text))
+                })
+            })
+    }
+
+    pub(crate) fn replay_cloud_recovery(
         &mut self,
-        mut turns: Vec<Turn>,
+        turns: Vec<Turn>,
         latest: Option<&str>,
         seen: &std::collections::HashSet<String>,
-        corrected: &std::collections::HashSet<String>,
+        corrected: &CloudReplayCorrections,
+        active_turn: Option<&str>,
     ) {
-        // The store snapshot already filters private items. Replay new items and corrections
-        // without repeating the completion (or interruption) of a turn the user already saw.
-        if let Some(last) = turns.iter().position(|t| Some(t.id.as_str()) == latest) {
-            for (index, turn) in turns.drain(..=last).enumerate() {
-                for entry in turn.items {
-                    if corrected.contains(entry.id())
-                        || (index == last && !seen.contains(entry.id()))
-                    {
-                        self.transcript.recording_finished_cloud_text =
-                            entry.completed_at_ms.is_some() || entry.started_at_ms.is_none();
-                        if matches!(&entry.payload, ThreadItemPayload::UserMessage { .. }) {
-                            // A started user item was not rendered. Use receipt reconciliation
-                            // so an optimistic local submission still appears only once.
-                            self.handle_thread_item(
-                                entry.payload,
-                                turn.id.clone(),
-                                ThreadItemRenderSource::Live,
-                            );
-                        } else {
-                            self.replay_thread_item(
-                                entry.payload,
-                                turn.id.clone(),
-                                ReplayKind::ThreadSnapshot,
-                            );
+        self.restore_interrupted_cloud_queue(&turns);
+        for turn_id in &corrected.steer_receipts.ambiguous_turns {
+            self.hold_cloud_steer_retry(turn_id, /*receipt*/ None);
+        }
+        if self.needs_cloud_receipt_scan() {
+            for turn in &turns {
+                if turn.item_payloads().any(|item| {
+                    matches!(
+                        item,
+                        ThreadItemPayload::UserMessage {
+                            client_id: None,
+                            ..
                         }
-                        self.transcript.recording_finished_cloud_text = false;
+                    )
+                }) {
+                    self.hold_cloud_steer_retry(&turn.id, /*receipt*/ None);
+                }
+            }
+        }
+        for message in &mut self.input_queue.queued_user_messages {
+            if let MessageDelivery::RetrySteer { turn_id, ready, .. } = &mut message.delivery {
+                *ready = corrected.steer_receipts.checked_turns.contains(turn_id)
+                    && turns
+                        .iter()
+                        .any(|turn| turn.id == *turn_id && turn.status == TurnStatus::Interrupted);
+            }
+        }
+        if let Some((id, _)) = self.intercepted_cloud_completion.take()
+            && let Some(turn) = turns
+                .last()
+                .filter(|turn| turn.id == id && turn.status == TurnStatus::Completed)
+        {
+            let response =
+                final_agent_message(turn, self.is_realtime_delegated_reasoning_turn(&id))
+                    .map(|(_, text)| {
+                        parse_assistant_markdown(text, self.config.cwd.as_path()).visible_markdown
+                    })
+                    .unwrap_or_default();
+            self.intercepted_cloud_completion = Some((id, Some(response)));
+        }
+        // Commit the current fragment before correcting it in its original position.
+        self.flush_answer_stream_with_separator();
+        self.transcript.interrupted_cloud_order.clear();
+        self.transcript.recovered_cloud_partials.clear();
+        // Keep the neighbors of a view-only reply for the next disconnect.
+        if !corrected.local_fragments.is_empty() {
+            for turn in &turns {
+                let mut neighbors = None;
+                for row in &turn.items {
+                    if corrected.local_fragments.contains_key(row.id()) {
+                        let ranks = neighbors.get_or_insert_with(|| {
+                            Arc::new(
+                                turn.items
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, item)| (item.id().to_owned(), i))
+                                    .collect(),
+                            )
+                        });
+                        self.transcript
+                            .interrupted_cloud_order
+                            .insert(row.id().to_owned(), Arc::clone(ranks));
                     }
                 }
             }
         }
-        self.replay_thread_turns(turns, ReplayKind::ThreadSnapshot);
+        let last = turns
+            .iter()
+            .position(|turn| Some(turn.id.as_str()) == latest);
+        let mut boundary = CloudReplayBoundary {
+            last,
+            active_turn,
+            seen,
+            corrected,
+            copy_position: None,
+            last_prompt: 0,
+            legacy_echo: None,
+        };
+        // A steer can already be visible before its turn reaches the store.
+        let admitted = turns
+            .iter()
+            .position(|t| Some(t.id.as_str()) == self.admitted_turn_id());
+        let optimistic = self
+            .last_rendered_user_message_client_id
+            .as_ref()
+            .filter(|id| self.transcript.optimistic_cloud_prompts.contains(*id));
+        let through = if optimistic.is_some() {
+            turns.len().checked_sub(1)
+        } else {
+            last.max(admitted)
+        };
+        if let Some(through) = through {
+            let mut order = crate::thread_transcript::RecoveryOrder::default();
+            for (turn_index, turn) in turns[..=through].iter().enumerate() {
+                let visible = self
+                    .transcript
+                    .replayed_cloud_text
+                    .as_ref()
+                    .and_then(|items| items.get(&turn.id));
+                for (i, item) in turn.item_payloads().enumerate() {
+                    let known = visible.is_some_and(|items| items.contains_key(item.id()));
+                    order.last_end += 1;
+                    match item {
+                        ThreadItemPayload::UserMessage {
+                            id,
+                            client_id,
+                            content,
+                        } => {
+                            let prompt = client_id.as_ref().unwrap_or(id);
+                            order.prompts.insert(prompt.clone(), order.last_end);
+                            if Some(turn_index) == last
+                                && (known
+                                    || seen.contains(id)
+                                    || self.transcript.optimistic_cloud_prompts.contains(prompt))
+                            {
+                                boundary.last_prompt = i;
+                                boundary.legacy_echo = None;
+                            } else if optimistic.is_some()
+                                && client_id.is_none()
+                                && admitted.is_none_or(|i| i == turn_index)
+                                && Some(turn_index) >= last
+                                && !known
+                                && !seen.contains(id)
+                                && boundary.legacy_echo.is_none()
+                                && self.last_rendered_user_message_display.as_ref()
+                                    == Some(&Self::user_message_display_from_inputs(content))
+                            {
+                                boundary.legacy_echo = Some(id.clone());
+                            }
+                        }
+                        ThreadItemPayload::AgentMessage { id, .. } => {
+                            order.replies.insert(id.clone(), order.last_end);
+                            if self
+                                .transcript
+                                .last_agent_copy_item
+                                .as_ref()
+                                .is_some_and(|(t, reply)| t == &turn.id && reply == id)
+                            {
+                                boundary.copy_position = Some((turn_index, i));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                order.last_end += 1;
+                order.ends.insert(turn.id.clone(), order.last_end);
+            }
+            // Prefer identified receipts anywhere in the page. For an ID-less echo,
+            // rank the optimistic cell by the saved item without confirming delivery.
+            if let Some(local) = optimistic {
+                if order.prompts.contains_key(local) {
+                    boundary.legacy_echo = None;
+                } else if let Some(saved) = &boundary.legacy_echo {
+                    self.transcript
+                        .legacy_prompt_ids
+                        .insert(local.clone(), saved.clone());
+                }
+            }
+            for (local, saved) in &self.transcript.legacy_prompt_ids {
+                if let Some(&rank) = order.prompts.get(saved) {
+                    order.prompts.entry(local.clone()).or_insert(rank);
+                }
+            }
+            self.transcript.recovery_order = Some(Arc::new(order));
+        }
+        self.replay_turns(turns, ReplayKind::ThreadSnapshot, Some(boundary));
+        self.transcript.recovery_order = None;
     }
 
     pub(crate) fn replay_backend_thread_turns(
@@ -184,6 +368,10 @@ impl ChatWidget {
         replay_kind: ReplayKind,
         target: &crate::AppServerTarget,
     ) {
+        self.transcript.interrupted_cloud_order.clear();
+        self.transcript.recovered_cloud_partials.clear();
+        self.transcript.optimistic_cloud_prompts.clear();
+        self.transcript.legacy_prompt_ids.clear();
         self.transcript.replayed_cloud_text =
             matches!(target, crate::AppServerTarget::Cloud).then(std::collections::HashMap::new);
         self.replay_thread_turns(turns, replay_kind);
@@ -195,6 +383,15 @@ impl ChatWidget {
     /// avoid triggering side effects. Event ids are passed as `None` to
     /// distinguish replayed events from live ones.
     pub(crate) fn replay_thread_turns(&mut self, turns: Vec<Turn>, replay_kind: ReplayKind) {
+        self.replay_turns(turns, replay_kind, /*recovery*/ None);
+    }
+
+    fn replay_turns(
+        &mut self,
+        turns: Vec<Turn>,
+        replay_kind: ReplayKind,
+        recovery: Option<CloudReplayBoundary<'_>>,
+    ) {
         self.turn_lifecycle.has_turn_history |= !turns.is_empty();
         if !turns.is_empty() || matches!(replay_kind, ReplayKind::ThreadSnapshot) {
             self.bottom_pane.dismiss_composer_sparkle();
@@ -208,13 +405,41 @@ impl ChatWidget {
                 crate::app_backtrack::is_hidden_nested_review_turn(&turns[0], &turns[1])
             }))
             .collect::<Vec<_>>();
-        for (turn, hidden_nested_review_turn) in turns.into_iter().zip(hidden_nested_review_turns) {
-            self.restore_realtime_transcripts_before_turn(&turn.id);
+        let mut inside_rendered_page = false;
+        // Leave room below existing copy targets for newly discovered replies.
+        let mut historical_order = self
+            .transcript
+            .recovery_order
+            .as_ref()
+            .map(|order| self.transcript.older_response_order - order.last_end as i64);
+        for (index, (turn, hidden_nested_review_turn)) in turns
+            .into_iter()
+            .zip(hidden_nested_review_turns)
+            .enumerate()
+        {
+            let prior = recovery
+                .as_ref()
+                .filter(|r| r.last.is_some_and(|last| index <= last));
+            let admitted = recovery.is_some() && self.admitted_turn_id() == Some(turn.id.as_str());
+            let was_active =
+                prior.is_some_and(|r| r.active_turn == Some(turn.id.as_str())) || admitted;
+            if prior.is_none() {
+                self.restore_realtime_transcripts_before_turn(&turn.id);
+            }
+            let restore_running =
+                turn.status == TurnStatus::InProgress && (prior.is_none() || was_active);
+            // A Cloud receipt can precede TurnStarted. Once replay takes over
+            // the turn, its lifecycle governs when the queue can resume.
+            if admitted {
+                self.turn_lifecycle.admitted_turn_id = None;
+                self.update_task_running_state();
+            }
             // Defer terminal transcript rows until their page loads. Active
             // turns must restore their lifecycle even before any items are available.
             if matches!(turn.status, TurnStatus::Completed | TurnStatus::Interrupted)
                 && turn.items_view == codex_app_server_protocol::TurnItemsView::NotLoaded
                 && turn.items.is_empty()
+                && !was_active
             {
                 continue;
             }
@@ -233,14 +458,16 @@ impl ChatWidget {
                 matches!(&item.payload, ThreadItemPayload::UserMessage { content, .. }
                     if realtime::realtime_delegation_input(content).is_some())
             });
-            if matches!(status, TurnStatus::InProgress) {
+            if restore_running {
                 if delegated {
                     self.remember_realtime_delegated_reasoning_turn(&turn_id);
                 }
                 self.warning_display_state.startup_complete = true;
                 self.turn_lifecycle.last_turn_id = Some(turn_id.clone());
                 self.last_non_retry_error = None;
-                self.on_replayed_task_started(started_at);
+                if !was_active || !self.is_agent_turn_running() {
+                    self.on_replayed_task_started(started_at);
+                }
                 self.turn_lifecycle.running_from_history = true;
             }
             let trailing_reasoning_id = (status == TurnStatus::InProgress)
@@ -251,7 +478,7 @@ impl ChatWidget {
                     _ => None,
                 });
             let mut replaying_delegation = false;
-            for entry in items {
+            for (item_index, entry) in items.into_iter().enumerate() {
                 let item = entry.payload;
                 if matches!(&item, ThreadItemPayload::UserMessage { content, .. }
                     if realtime::realtime_delegation_input(content).is_some())
@@ -268,6 +495,20 @@ impl ChatWidget {
                 {
                     continue;
                 }
+                let finished = entry.completed_at_ms.is_some()
+                    || (entry.started_at_ms.is_none()
+                        && status != TurnStatus::InProgress
+                        && !recovery
+                            .as_ref()
+                            .is_some_and(|r| r.corrected.local_fragments.contains_key(item.id())));
+                let reply = matches!(&item, ThreadItemPayload::AgentMessage { .. });
+                let rendered = recovery.is_some()
+                    && self.transcript.has_replayed_cloud_text(&turn_id, item.id());
+                if recovery.is_some() && reply && !finished && !rendered {
+                    self.transcript
+                        .recovered_cloud_partials
+                        .insert((turn_id.clone(), item.id().to_owned()));
+                }
                 if self.thread_stream_disconnected
                     && (entry.completed_at_ms.is_some() || entry.started_at_ms.is_none())
                     && status == TurnStatus::InProgress
@@ -278,6 +519,62 @@ impl ChatWidget {
                     } = &item
                 {
                     self.bottom_pane.push_async_questions(id, questions);
+                }
+                if let Some(prior) = prior {
+                    let previous = self
+                        .transcript
+                        .replayed_cloud_text
+                        .as_mut()
+                        .and_then(|turns| turns.get_mut(&turn_id))
+                        .and_then(|items| items.get_mut(item.id()));
+                    let partial = if let Some((Some(_), order)) = previous {
+                        // A recovered reply inserted before this unfinished row may have
+                        // just received a newer observation order. Keep the page order.
+                        if reply
+                            && prior
+                                .copy_position
+                                .is_none_or(|copy| (index, item_index) > copy)
+                        {
+                            self.transcript.response_order += 1;
+                            *order = self.transcript.response_order;
+                        }
+                        true
+                    } else {
+                        false
+                    };
+                    let previous = prior.corrected.previously_running.as_ref() == Some(&turn_id);
+                    let update_reply =
+                        reply && (((was_active || previous) && !rendered) || (finished && partial));
+                    let known = rendered || partial || prior.seen.contains(item.id());
+                    let earlier = prior.last != Some(index);
+                    let prompt = matches!(&item, ThreadItemPayload::UserMessage { .. });
+                    let in_page = inside_rendered_page || (previous && prompt);
+                    let gap = earlier && !known && in_page && (reply || prompt);
+                    inside_rendered_page |= known;
+                    if !update_reply
+                        && !prior.corrected.local_fragments.contains_key(item.id())
+                        && !prior.corrected.items.contains(item.id())
+                        && !gap
+                        && (earlier || known)
+                    {
+                        continue;
+                    }
+                    if reply
+                        && !rendered
+                        && !partial
+                        && prior
+                            .copy_position
+                            .map_or(gap, |latest| (index, item_index) < latest)
+                        && let Some(position) = &mut historical_order
+                    {
+                        self.transcript.recording_historical_order = Some(*position);
+                        self.transcript.older_response_order =
+                            self.transcript.older_response_order.min(*position);
+                        *position += 1;
+                    }
+                } else if rendered && matches!(item, ThreadItemPayload::UserMessage { .. }) {
+                    // A live prompt receipt can arrive before its turn's start event.
+                    continue;
                 }
                 if trailing_reasoning_id.as_deref() == Some(item.id())
                     && let ThreadItemPayload::Reasoning {
@@ -301,11 +598,52 @@ impl ChatWidget {
                     );
                 } else {
                     // Item and turn pages can reflect different points in time.
-                    self.transcript.recording_finished_cloud_text = entry.completed_at_ms.is_some()
-                        || (entry.started_at_ms.is_none() && status != TurnStatus::InProgress);
-                    self.replay_thread_item(item, turn_id.clone(), replay_kind);
+                    self.transcript.recording_finished_cloud_text = finished;
+                    if let Some(boundary) = &recovery
+                        && let ThreadItemPayload::UserMessage { id, content, .. } = &item
+                    {
+                        let earlier = prior
+                            .is_some_and(|r| r.last != Some(index) || item_index < r.last_prompt);
+                        let optimistic_echo = boundary.legacy_echo.as_ref() == Some(id);
+                        if optimistic_echo {
+                            // Keep the submission ID in optimistic_cloud_prompts for a later receipt.
+                            self.last_rendered_user_message_client_id = None;
+                            self.last_rendered_user_message_display =
+                                Some(Self::user_message_display_from_inputs(content));
+                        }
+                        let current = (!optimistic_echo).then(|| {
+                            (
+                                self.last_rendered_user_message_display.take(),
+                                self.last_rendered_user_message_client_id.clone(),
+                            )
+                        });
+                        self.transcript.recovering_cloud_prompt = !earlier;
+                        self.handle_thread_item(
+                            item,
+                            turn_id.clone(),
+                            ThreadItemRenderSource::Live,
+                        );
+                        self.transcript.recovering_cloud_prompt = false;
+                        if let Some((display, id)) = current
+                            && (earlier
+                                || id.as_ref().is_some_and(|id| {
+                                    self.transcript.optimistic_cloud_prompts.contains(id)
+                                })
+                                || self.last_rendered_user_message_display.is_none())
+                        {
+                            self.last_rendered_user_message_display = display;
+                            self.last_rendered_user_message_client_id = id;
+                        }
+                    } else {
+                        self.replay_thread_item(item, turn_id.clone(), replay_kind);
+                    }
                     self.transcript.recording_finished_cloud_text = false;
+                    self.transcript.recording_historical_order = None;
                 }
+            }
+            // Previously terminal rows stay in place. Only the prior live turn can need settlement.
+            if prior.is_some() && !was_active {
+                continue;
             }
             let status = if hidden_nested_review_turn {
                 TurnStatus::Completed
@@ -395,10 +733,13 @@ impl ChatWidget {
                 content,
                 client_id,
             } => {
+                if !from_replay {
+                    self.hold_cloud_steer_retry(&turn_id, client_id.as_deref());
+                }
                 if !from_replay && let Some(seen) = &mut self.transcript.replayed_cloud_text {
                     seen.entry(turn_id.clone())
                         .or_default()
-                        .insert(id, (true, 0));
+                        .insert(id.clone(), (None, 0));
                 }
                 let held = !from_replay && self.input_queue.recovered_answers;
                 if let Some(replies) = crate::async_question_reply::parse_input(&content) {
@@ -417,12 +758,14 @@ impl ChatWidget {
                     self.refresh_pending_input_preview();
                     self.request_redraw();
                 }
+                self.transcript.cloud_prompt_id = Some(client_id.clone().unwrap_or(id));
                 self.on_committed_user_message(
                     &content,
                     client_id.as_deref(),
                     from_replay,
                     &turn_id,
                 );
+                self.transcript.cloud_prompt_id = None;
                 if held && !self.input_queue.recovered_answers {
                     self.maybe_send_next_queued_input();
                 }

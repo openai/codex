@@ -34,8 +34,9 @@ impl ChatWidget {
                         pending.user_message.clone(),
                         &pending.history_record,
                     );
+                    self.transcript.cloud_prompt_id = Some(pending.client_id.clone());
                     self.on_user_message_display(display);
-                    self.last_rendered_user_message_client_id = Some(pending.client_id);
+                    self.remember_optimistic_user_message(pending.client_id);
                     self.safety_buffering_prompt = Some(pending.user_message);
                     self.safety_buffering_source = pending.source;
                     self.refresh_pending_input_preview();
@@ -62,6 +63,7 @@ impl ChatWidget {
                     self.input_queue.pending_steers.push_back(PendingSteer {
                         client_id: client_id.to_string(),
                         admitted_turn_id: Some(turn_id),
+                        retry_on_interrupt: false,
                         optimistically_rendered: true,
                         user_message: message,
                         history_record,
@@ -101,20 +103,56 @@ impl ChatWidget {
     }
 
     pub(crate) fn hold_unconfirmed_user_message(&mut self, client_id: &str) {
-        if let Some((message, record, source)) = self.take_submitted_message(client_id) {
-            self.input_queue
-                .queued_user_messages
-                .push_front(QueuedUserMessage {
-                    source,
-                    delivery: MessageDelivery::Unconfirmed(Some(client_id.to_owned())),
-                    ..message.into()
-                });
-            self.input_queue
-                .queued_user_message_history_records
-                .push_front(record);
+        self.queue_submitted_message(
+            client_id,
+            MessageDelivery::Unconfirmed(Some(client_id.to_owned())),
+        );
+    }
+
+    pub(crate) fn is_pending_startup_prompt(&self, client_id: &str) -> bool {
+        self.safety_buffering_source == UserMessageSource::StartupPrompt
+            && self.input_queue.pending_user_message_client_id.as_deref() == Some(client_id)
+    }
+
+    pub(crate) fn requeue_startup_prompt(
+        &mut self,
+        client_id: &str,
+        op: &AppCommand,
+        recovering: bool,
+    ) -> bool {
+        let delivery = MessageDelivery::AwaitingAttachment(Box::new(op.clone()));
+        // A permanent loss can move the pending prompt into the paused queue
+        // before its definitive pre-admission rejection reaches the widget.
+        if self.is_pending_startup_prompt(client_id)
+            && let Some(queued) = self.input_queue.queued_user_messages.front_mut()
+            && queued.unconfirmed_user_message_id() == Some(client_id)
+        {
+            queued.delivery = delivery;
+            self.input_queue.pending_user_message_client_id = None;
+            self.input_queue.pending_user_message_history_record = None;
             self.refresh_pending_input_preview();
-            self.update_task_running_state();
+            return true;
         }
+        recovering && self.queue_submitted_message(client_id, delivery)
+    }
+
+    fn queue_submitted_message(&mut self, client_id: &str, delivery: MessageDelivery) -> bool {
+        let Some((message, record, source)) = self.take_submitted_message(client_id) else {
+            return false;
+        };
+        self.input_queue
+            .queued_user_messages
+            .push_front(QueuedUserMessage {
+                source,
+                delivery,
+                ..message.into()
+            });
+        self.input_queue
+            .queued_user_message_history_records
+            .push_front(record);
+        self.refresh_pending_input_preview();
+        self.update_task_running_state();
+        true
     }
 
     pub(crate) fn restore_rejected_user_message(&mut self, client_id: &str, message: String) {

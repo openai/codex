@@ -54,6 +54,12 @@ pub enum CloudOperation {
     SubmitUserMessage(Box<TurnStartParams>),
     /// Apply the result of a name write that already succeeded outside the command queue.
     ThreadNameSaved(ThreadSetNameParams),
+    ProbeRestoredTurn {
+        thread_id: String,
+        cursor: Option<String>,
+        timeout: Duration,
+        refresh: oneshot::Receiver<()>,
+    },
     /// Navigation may release this attachment only if it has no live turn.
     UnsubscribeIfIdle {
         thread_id: String,
@@ -64,7 +70,7 @@ pub enum CloudOperation {
         require_history: bool,
         timeout: Duration,
         dispatched: oneshot::Sender<()>,
-        release: oneshot::Receiver<oneshot::Sender<io::Result<()>>>,
+        release: oneshot::Receiver<(oneshot::Sender<io::Result<()>>, Option<String>)>,
     },
     Notify(ClientNotification),
     Resolve {
@@ -97,15 +103,18 @@ pub struct CloudCommand {
 /// Allows the worker to install a held stream after the caller reads its history.
 /// Dropping the token cancels that replacement.
 pub struct CloudRecoveryRelease {
-    release: oneshot::Sender<oneshot::Sender<io::Result<()>>>,
+    release: oneshot::Sender<(oneshot::Sender<io::Result<()>>, Option<String>)>,
     timeout: Duration,
 }
 
 impl CloudRecoveryRelease {
-    pub async fn install(self) -> io::Result<()> {
+    /// A replacement may receive the restored turn's terminal header after missing its final item.
+    pub async fn install(self, restored_turn_id: Option<String>) -> io::Result<()> {
         let (ack, mut installed) = oneshot::channel();
         let closed = || io::Error::new(io::ErrorKind::BrokenPipe, "Cloud reconnection expired.");
-        self.release.send(ack).map_err(|_| closed())?;
+        self.release
+            .send((ack, restored_turn_id))
+            .map_err(|_| closed())?;
         let response = match tokio::time::timeout(self.timeout, &mut installed).await {
             Ok(result) => return result.map_err(|_| closed())?,
             Err(_) => {
@@ -356,6 +365,40 @@ impl CloudRequestHandle {
             }
             false
         })
+    }
+
+    /// Probe saved turn headers under the installed attachment's login.
+    /// If this turn has finished, the caller may signal an ordered recovery of
+    /// its saved items. Replacing the attachment invalidates that signal.
+    pub async fn probe_restored_turn(
+        &self,
+        thread_id: String,
+        turn_id: &str,
+        timeout: Duration,
+    ) -> Result<Option<oneshot::Sender<()>>, TypedRequestError> {
+        let mut cursor = None;
+        let mut visited = std::collections::HashSet::new();
+        loop {
+            let (refresh, receive) = oneshot::channel();
+            let response = self
+                .send(CloudOperation::ProbeRestoredTurn {
+                    thread_id: thread_id.clone(),
+                    cursor,
+                    timeout,
+                    refresh: receive,
+                })
+                .await;
+            let page: codex_app_server_protocol::ThreadTurnsListResponse =
+                crate::decode_typed_response("thread/turns/list", response)?;
+            if let Some(turn) = page.data.iter().find(|turn| turn.id == turn_id) {
+                let finished = turn.status != codex_app_server_protocol::TurnStatus::InProgress;
+                return Ok(finished.then_some(refresh));
+            }
+            let Some(next) = page.next_cursor.filter(|next| visited.insert(next.clone())) else {
+                return Ok(None);
+            };
+            cursor = Some(next);
+        }
     }
 
     pub async fn resume_disconnected_thread(

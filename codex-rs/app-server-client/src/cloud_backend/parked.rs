@@ -67,6 +67,7 @@ impl Attachment {
 }
 
 pub(super) struct Reply {
+    pub(super) restored_turn: Option<super::RestoredTurn>,
     pub(super) attachment: Attachment,
     pub(super) reservation: std::sync::Weak<()>,
     pub(super) checking: bool,
@@ -128,6 +129,10 @@ impl Replies {
         &mut self,
         output: &mpsc::UnboundedSender<AppServerEvent>,
     ) -> bool {
+        // The stream can stay active on a hidden backend. Keep delivering
+        // its ordinary events until selection commits new settings.
+        self.probe_suspended = true;
+        self.refresh = None;
         for _ in 0..PREPARED_EVENT_LIMIT {
             if self.active.is_none()
                 || tokio::task::unconstrained(self.forward_next(output))
@@ -163,6 +168,7 @@ impl Replies {
             .take_if(|active| checking || active.turn.is_some())
         {
             self.parked.push_back(Reply {
+                restored_turn: self.restored_turn.take(),
                 attachment,
                 reservation: Default::default(),
                 checking,
@@ -189,6 +195,7 @@ impl Replies {
         };
         self.prepare_replacement(id, output);
         self.set_active(Some(reply.attachment));
+        self.restored_turn = reply.restored_turn;
         self.latest_status = reply.status;
         if let Some(recovery) = &mut self.idle {
             recovery.observed_idle = Some(
@@ -220,10 +227,17 @@ impl Replies {
             && transcript.thread_id == id
         {
             self.turn_revision = self.turn_revision.wrapping_add(1);
-            if let cloud::TranscriptUpdate::TurnCompleted(turn) = &transcript.update
-                && let Some(completed) = &mut self.admission_completions
-            {
-                completed.insert(turn.id.clone());
+            if let cloud::TranscriptUpdate::TurnCompleted(turn) = &transcript.update {
+                if let Some(completed) = &mut self.admission_completions {
+                    completed.insert(turn.id.clone());
+                }
+                if !self.probe_suspended
+                    && matches!(&self.restored_turn, Some(super::RestoredTurn::Running(id) | super::RestoredTurn::Completed(id)) if *id == turn.id)
+                {
+                    // Preserve the ready tail for newer turns before reconciling this final item.
+                    self.restored_turn = Some(super::RestoredTurn::Completed(turn.id.clone()));
+                    return;
+                }
             }
         }
         forward(
@@ -240,6 +254,7 @@ impl Replies {
         requests: &mut requests::Requests,
         settings: Box<protocol::ThreadResumeResponse>,
     ) {
+        self.probe_suspended = false;
         if self.turn_revision == 0
             && let Some(active) = &mut self.active
             && matches!(

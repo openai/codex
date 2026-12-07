@@ -224,24 +224,38 @@ impl ChatWidget {
         }
         if !from_replay {
             // Emit a notification only when the live agent is waiting for the user.
-            let follow_up_started = self.maybe_send_next_queued_input();
-            let active_goal_continuing = self
-                .current_goal_status
-                .as_ref()
-                .is_some_and(GoalStatusState::is_active);
-            if !follow_up_started
-                && !active_goal_continuing
-                && !self
-                    .turn_lifecycle
-                    .last_turn_id
-                    .as_deref()
-                    .is_some_and(|turn_id| self.should_hide_realtime_delegation(turn_id))
+            if !self.maybe_send_next_queued_input()
+                && self.can_notify_turn_complete(self.last_turn_id())
             {
                 self.notify(Notification::AgentTurnComplete {
                     response: notification_response,
                 });
             }
             self.maybe_show_pending_rate_limit_prompt();
+        }
+    }
+
+    fn can_notify_turn_complete(&self, turn_id: Option<&str>) -> bool {
+        !self
+            .current_goal_status
+            .as_ref()
+            .is_some_and(GoalStatusState::is_active)
+            && !turn_id.is_some_and(|id| self.should_hide_realtime_delegation(id))
+    }
+
+    pub(crate) fn finish_cloud_handoff(
+        &mut self,
+        active_turn: Option<&str>,
+        latest_turn: Option<&str>,
+    ) {
+        let intercepted = self.intercepted_cloud_completion.take();
+        if active_turn.is_none()
+            && !self.maybe_send_next_queued_input()
+            && let Some((id, Some(response))) = intercepted
+            && latest_turn == Some(id.as_str())
+            && self.can_notify_turn_complete(latest_turn)
+        {
+            self.notify(Notification::AgentTurnComplete { response });
         }
     }
 

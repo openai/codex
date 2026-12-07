@@ -124,18 +124,20 @@ impl ThreadView {
                 );
             }
             self.transcript_cells.splice(start..end, [consolidated]);
-
-            if output.native_width.is_none() {
-                self.transcript_reflow.clear_pending_reflow();
-                self.transcript_reflow.clear_stream_flags();
-                return None;
-            }
-            Some(scrollback_reflow)
         } else {
             tracing::debug!(
                 "ConsolidateAgentMessage: no cells to consolidate(start={start}, end={end})",
             );
-            Some(ConsolidationScrollbackReflow::IfResizeReflowRan)
+            if scrollback_reflow != ConsolidationScrollbackReflow::Preserve {
+                return Some(ConsolidationScrollbackReflow::IfResizeReflowRan);
+            }
         }
+        if output.native_width.is_none() {
+            self.transcript_reflow.clear_pending_reflow();
+            self.transcript_reflow.clear_stream_flags();
+            output.redraw = true;
+            return None;
+        }
+        Some(scrollback_reflow)
     }
 }

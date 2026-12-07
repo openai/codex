@@ -315,6 +315,7 @@ async fn failed_archive_loaded_list_tracks_attachment_not_cached_metadata() -> R
                 .chain(stream::pending())
                 .boxed(),
                 first: Some(cloud::Event::ServerRequest(Default::default())),
+                restored_turn_id: None,
                 ack,
             })
         }),
@@ -349,8 +350,259 @@ async fn failed_archive_loaded_list_tracks_attachment_not_cached_metadata() -> R
     run_worker(receiver, &mut requests, &mut replies, &output).await;
     assert_eq!(requests.warned_partial_history.as_deref(), Some("t"));
 
-    // A quiet Attach cannot prove that no whole turn was missed while disconnected.
+    // Only a terminal header accepted by the caller may retire this stream.
+    replies.idle.as_mut().unwrap().attempts = 7;
+    let (arrived, mut observed) = mpsc::unbounded_channel();
+    // A server rejection proves the interrupt reached Cloud while ListTurns was pending.
+    Mock::given(method("POST"))
+        .and(path(
+            "/oaiproto.codex_app_server_backend.ThreadService/InterruptTurn",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/grpc")
+                .insert_header("grpc-status", "7"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let attempt = std::sync::atomic::AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path(
+            "/oaiproto.codex_app_server_backend.ThreadService/ListTurns",
+        ))
+        .respond_with(move |_: &wiremock::Request| {
+            let response =
+                ResponseTemplate::new(200).insert_header("content-type", "application/grpc");
+            match attempt.fetch_add(1, Ordering::Relaxed) {
+                0 => {
+                    let _ = arrived.send(());
+                    response.set_delay(std::time::Duration::from_secs(60))
+                }
+                1 => response.insert_header("grpc-status", "14"),
+                2 => response.insert_header("grpc-status", "8"),
+                3 => response.insert_header("grpc-status", "7"),
+                // One completed turn "u".
+                _ => response.set_body_bytes(
+                    b"\x00\x00\x00\x00\x09\x0a\x07\x0a\x05\x22\x01u\x40\x01".to_vec(),
+                ),
+            }
+        })
+        .expect(7)
+        .mount(&server)
+        .await;
+    let (client, commands, _) = CloudClient::channel(/*capacity*/ 1);
+    let probe = async move {
+        let handle = client.request_handle();
+        let check =
+            |turn| handle.probe_restored_turn("t".into(), turn, std::time::Duration::from_secs(8));
+        let mut pending = Box::pin(check("u"));
+        tokio::select! {
+            arrived = observed.recv() => assert_eq!(arrived, Some(())),
+            _ = &mut pending => panic!("expected a pending header read"),
+        }
+        let interrupt = handle.request(protocol::ClientRequest::TurnInterrupt {
+            request_id: protocol::RequestId::Integer(0),
+            params: protocol::TurnInterruptParams {
+                thread_id: "t".into(),
+                turn_id: "u".into(),
+            },
+        });
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("header read blocked interrupt"),
+            result = interrupt => assert!(result?.is_err()),
+        }
+        for kind in [
+            io::ErrorKind::ConnectionAborted,
+            io::ErrorKind::ConnectionAborted,
+            io::ErrorKind::Other,
+        ] {
+            let Err(crate::TypedRequestError::Transport { source, .. }) = check("u").await else {
+                panic!("probe lost the recovery error classification");
+            };
+            assert_eq!(source.kind(), kind);
+        }
+        let Err(crate::TypedRequestError::Transport { source, .. }) = pending.await else {
+            panic!("replacement should cancel the stalled probe");
+        };
+        assert_eq!(source.kind(), io::ErrorKind::ConnectionAborted);
+        assert!(check("other").await?.is_none());
+        let canceled = check("u").await?.unwrap();
+        let confirmed = check("u").await?.unwrap();
+        assert!(canceled.send(()).is_err());
+        assert!(notifications.try_recv().is_err());
+        confirmed.send(()).unwrap();
+        let Some(AppServerEvent::ThreadStreamDisconnected(error)) = notifications.recv().await
+        else {
+            panic!("expected ordered recovery");
+        };
+        assert_eq!((error.thread_id.as_str(), error.will_retry), ("t", true));
+        Ok::<(), color_eyre::Report>(())
+    };
+    let ((), checked) = tokio::join!(
+        run_worker(commands, &mut requests, &mut replies, &output),
+        probe
+    );
+    checked?;
+    assert!(replies.active.is_none());
+    assert_eq!(replies.idle.as_ref().unwrap().attempts, 0);
+    assert_eq!(requests.loaded.as_ref(), Some(&cached));
+    server.verify().await;
+
+    // A restored terminal header requires reconciliation while displayed,
+    // including after returning to a parked stream. While away, forward it normally.
+    let scenarios = [
+        "prefix",
+        "leaving",
+        "caught up",
+        "returned",
+        "parked",
+        "other backend",
+    ];
     let attach_path = "/oaiproto.codex_app_server_backend.ThreadService/Attach";
+    // Attach.notification -> turn/completed on thread "t" for turn "u".
+    Mock::given(method("POST"))
+        .and(path(attach_path))
+        .respond_with(ResponseTemplate::new(200)
+            .insert_header("content-type", "application/grpc")
+            .set_body_bytes(b"\x00\x00\x00\x00\x11\x0a\x0f\xba\x01\x0c\x12\x0a\x0a\x01t\x12\x05\x22\x01u\x40\x01".to_vec()))
+        .expect(scenarios.len() as u64)
+        .mount(&server)
+        .await;
+    let (output, mut notifications) = mpsc::unbounded_channel();
+    for scenario in scenarios {
+        let completed = requests.client.attach("t").await?.next().await.unwrap()?;
+        let (mut sender, receiver) = futures::channel::mpsc::channel(1);
+        let cloud::Event::Transcript(frame) = &completed else {
+            unreachable!()
+        };
+        let frame = frame.clone();
+        let delta = |text: &str| {
+            let mut frame = frame.clone();
+            frame.update = cloud::TranscriptUpdate::AgentMessageDelta(cloud::ItemDelta {
+                turn_id: "next".into(),
+                item_id: "reply".into(),
+                delta: text.into(),
+            });
+            Ok(cloud::Event::Transcript(frame))
+        };
+        if matches!(scenario, "prefix" | "leaving") {
+            assert!(sender.try_send(delta("Buffered reply")).is_ok());
+        }
+        let mut header = Some(completed);
+        let first = if matches!(scenario, "prefix" | "leaving") {
+            header.take()
+        } else {
+            None
+        };
+        let (ack, installed) = oneshot::channel();
+        replies.idle.as_mut().unwrap().held = Some((
+            "t".into(),
+            std::time::Duration::from_secs(8),
+            Box::pin(async move {
+                Some(idle::Opened {
+                    stream: receiver.boxed(),
+                    first,
+                    ack,
+                    restored_turn_id: Some("u".into()),
+                })
+            }),
+        ));
+        replies.next_event(&output).await;
+        installed.await??;
+        if let Some(header) = header {
+            replies.next_event(&output).await;
+            assert!(
+                matches!(notifications.try_recv()?, AppServerEvent::ThreadStreamReconnected(id) if id=="t")
+            );
+            if matches!(scenario, "returned" | "parked") {
+                replies.install_replacement("other", (stream::pending().boxed(), None), &output);
+            }
+            if matches!(scenario, "returned" | "parked" | "other backend") {
+                let (identified, mut turn) = oneshot::channel();
+                assert!(replies.retain_for_navigation("t", &output, identified));
+                assert_eq!(turn.try_recv()?, "u");
+            }
+            if scenario == "other backend" {
+                // The hidden backend still reports account inventory through this stream.
+                let archived = b"\x22\x05\x12\x03\x0a\x01x";
+                assert!(
+                    sender
+                        .try_send(Ok(cloud::Event::Notification(archived.as_slice().into())))
+                        .is_ok()
+                );
+                replies.next_event(&output).await;
+                assert!(
+                    matches!(notifications.try_recv()?, AppServerEvent::CloudInventoryChanged(Some(n)) if matches!(*n, protocol::ServerNotification::ThreadArchived(ref archived) if archived.thread_id == "x"))
+                );
+            }
+            if scenario == "returned" {
+                replies.promote_parked("t", &output);
+            }
+            assert!(sender.try_send(Ok(header)).is_ok());
+            replies.next_event(&output).await;
+            if matches!(scenario, "parked" | "other backend") {
+                assert!(
+                    matches!(notifications.try_recv()?, AppServerEvent::ServerNotification(n)
+                    if matches!(*n, protocol::ServerNotification::TurnCompleted(ref completed)
+                        if completed.thread_id == "t" && completed.turn.id == "u"))
+                );
+                assert!(notifications.try_recv().is_err());
+                if scenario == "parked" {
+                    replies.admit_turn("other", &output)?;
+                    replies.detach("other");
+                }
+                replies.detach("t");
+                continue;
+            }
+        }
+        if matches!(scenario, "prefix" | "leaving") {
+            if scenario == "leaving" {
+                replies.install_replacement("other", (stream::pending().boxed(), None), &output);
+            } else if replies.active.is_some() {
+                replies.next_event(&output).await;
+            }
+            assert!(
+                matches!(notifications.try_recv()?, AppServerEvent::ServerNotification(n)
+                if matches!(*n, protocol::ServerNotification::AgentMessageDelta(ref d)
+                    if d.turn_id == "next" && d.delta == "Buffered reply"))
+            );
+        }
+        if scenario == "leaving" {
+            assert!(
+                sender.try_send(delta(" while away")).is_ok(),
+                "switch closed the running reply"
+            );
+            replies.next_event(&output).await;
+            assert!(
+                matches!(notifications.try_recv()?, AppServerEvent::ServerNotification(n)
+                if matches!(*n, protocol::ServerNotification::AgentMessageDelta(ref d)
+                    if d.turn_id == "next" && d.delta == " while away"))
+            );
+            replies.promote_parked("t", &output);
+        }
+        if replies.active.is_some() {
+            replies.next_event(&output).await;
+        }
+        let AppServerEvent::ThreadStreamDisconnected(loss) = notifications.try_recv()? else {
+            panic!("a header alone must not release queued input");
+        };
+        assert_eq!(
+            (
+                loss.thread_id.as_str(),
+                loss.turn_id.as_str(),
+                loss.will_retry
+            ),
+            ("t", "u", true)
+        );
+        assert!(notifications.try_recv().is_err());
+        assert!(replies.active.is_none());
+    }
+
+    server.verify().await;
+
+    // A quiet Attach cannot prove that no whole turn was missed while disconnected.
     for (idle, statuses, outcome) in [
         (true, &[][..], "pat"),
         (true, &["quiet"][..], "install"),
@@ -576,7 +828,11 @@ async fn failed_archive_loaded_list_tracks_attachment_not_cached_metadata() -> R
             } else {
                 // The wiremock response is finite: it must never ACK a live installation.
                 assert_eq!(
-                    release.install().await.unwrap_err().kind(),
+                    release
+                        .install(/*restored_turn_id*/ None)
+                        .await
+                        .unwrap_err()
+                        .kind(),
                     std::io::ErrorKind::ConnectionAborted,
                 );
                 assert!(client.next_event().now_or_never().is_none());
@@ -780,7 +1036,13 @@ async fn failed_replacement_keeps_old_thread_until_new_attachment_succeeds() -> 
     replies.admit_turn("new", &output)?;
 
     let _ = close.send(());
-    assert!(replies.admit_turn("new", &output).is_err());
+    let rejection = replies.admit_turn("new", &output).unwrap_err();
+    let error = request_result(Err(rejection.into())).unwrap_err();
+    assert_eq!(error.code, -32602);
+    assert_eq!(
+        error.data,
+        Some(serde_json::json!("missingReplyAttachment"))
+    );
     let AppServerEvent::ThreadStreamDisconnected(notification) = notifications.try_recv()? else {
         panic!("expected a disconnect notification");
     };
@@ -834,7 +1096,7 @@ async fn outgoing_burst_retains_only_live_native_replies() -> Result<()> {
             let (output, mut events) = mpsc::unbounded_channel();
             let mut replies = Replies::default();
             let (input, receiver) = futures::channel::mpsc::unbounded();
-            replies.install("t", receiver.boxed(), /*first_event*/ None, &output);
+            replies.install_replacement("t", (receiver.boxed(), None), &output);
             // These frames are ready when navigation commits. The producer stays open.
             for _ in 0..PREPARED_EVENT_LIMIT {
                 input.unbounded_send(Ok(cloud::Event::Notification(idle.as_slice().into())))?;
@@ -1027,6 +1289,7 @@ async fn prepared_resume_keeps_the_previous_stream_until_handoff() -> Result<()>
         let opened = if matches!(outcome, "parked" | "parked_eof") {
             // The stream already belongs to b when the history read starts.
             replies.parked.push_back(parked::Reply {
+                restored_turn: None,
                 attachment: Attachment {
                     turn: Some(RunningTurn {
                         turn_id: Some("u".into()),
@@ -1331,6 +1594,18 @@ async fn attachment_tracks_its_status_and_reports_account_inventory_changes() ->
         .replace("t", async { Ok(stream.boxed()) }, &output)
         .await?;
 
+    // The receiver wakes synchronously on publication, including the final loss.
+    struct AttachedOnWake(Arc<AtomicBool>);
+    impl std::task::Wake for AttachedOnWake {
+        fn wake(self: Arc<Self>) {
+            assert!(
+                self.0.load(Ordering::Relaxed),
+                "loss published after detaching"
+            );
+        }
+    }
+    let waker = std::task::Waker::from(Arc::new(AttachedOnWake(handle.attached.clone())));
+
     let waiting = cloud::ThreadStatus::Active {
         active_flags: vec![cloud::ThreadActiveFlag::WaitingOnApproval],
     };
@@ -1358,6 +1633,11 @@ async fn attachment_tracks_its_status_and_reports_account_inventory_changes() ->
             status == &waiting
         );
         assert!(handle.has_attachment());
+        assert!(
+            events
+                .poll_recv(&mut std::task::Context::from_waker(&waker))
+                .is_pending()
+        );
         replies.forward_next(&output).await;
     }
 

@@ -2,6 +2,7 @@
 //! Tool grouping spans hidden reasoning but stops at visible content and turn boundaries.
 //! Only one computer or exploration group can be pending at a time.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::app_server_session::AppServerSession;
@@ -41,6 +42,43 @@ pub(crate) use exploration_groups::join_exploration_groups;
 pub(crate) use exploration_groups::older_exploration_group;
 
 pub(crate) type TranscriptCells = Vec<Arc<dyn HistoryCell>>;
+
+/// Positions within one recovery page. Client IDs also locate optimistic prompts.
+#[derive(Debug, Default)]
+pub(crate) struct RecoveryOrder {
+    pub(crate) prompts: HashMap<String, usize>,
+    pub(crate) replies: HashMap<String, usize>,
+    pub(crate) ends: HashMap<String, usize>,
+    pub(crate) last_end: usize,
+    pub(crate) native_notice: std::sync::OnceLock<()>,
+}
+
+impl RecoveryOrder {
+    pub(crate) fn position(&self, cell: &dyn HistoryCell) -> Option<usize> {
+        use crate::history_cell;
+        let row = cell.as_any();
+        if let Some(user) = row.downcast_ref::<history_cell::UserHistoryCell>() {
+            self.prompts.get(user.cloud_prompt_id()?)
+        } else if let Some(reply) = row.downcast_ref::<AgentMarkdownCell>() {
+            let id = reply
+                .completed_item_id
+                .as_ref()
+                .or_else(|| reply.interrupted_item.as_ref().map(|(_, id)| id))?;
+            self.replies.get(id)
+        } else if let Some(pending) = row.downcast_ref::<history_cell::PendingAgentMessageCell>() {
+            self.replies.get(&pending.0.1)
+        } else if let Some(end) = row.downcast_ref::<history_cell::FinalMessageSeparator>() {
+            self.ends.get(end.turn_id.as_ref()?)
+        } else {
+            self.ends.get(
+                row.downcast_ref::<history_cell::InterruptionNotice>()?
+                    .0
+                    .as_ref()?,
+            )
+        }
+        .copied()
+    }
+}
 
 enum PendingActivity {
     Computer(crate::history_cell::ComputerActivityCell),
@@ -272,9 +310,13 @@ fn item_to_cells(
                 item.local_image_paths(),
                 item.image_urls(),
             );
-            cells.push(Arc::new(cell.with_async_replies(replies, cwd)));
+            let cell = cell
+                .with_async_replies(replies, cwd)
+                .with_cloud_prompt_id(Some(item.client_id.unwrap_or(item.id)));
+            cells.push(Arc::new(cell));
         }
         ThreadItemPayload::AgentMessage {
+            id,
             text,
             questions,
             phase,
@@ -288,6 +330,7 @@ fn item_to_cells(
                         cwd,
                         inline_visualization_context,
                     )
+                    .with_completed_item(Some(id))
                     .with_phase(phase)
                     .with_questions(questions.as_deref().unwrap_or_default()),
                 ));

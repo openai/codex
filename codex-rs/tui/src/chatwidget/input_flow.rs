@@ -18,6 +18,15 @@ impl ChatWidget {
         self.bottom_pane.set_parent_owned_thread();
     }
 
+    pub(super) fn cloud_input_waiting(&self) -> bool {
+        self.thread_stream_disconnected
+            || (self.has_queued_follow_up_messages()
+                && matches!(
+                    self.pending_cloud_status,
+                    Some(PendingCloudStatus::CheckingIdle(..))
+                ))
+    }
+
     pub(super) fn handle_composer_input_result(
         &mut self,
         input_result: InputResult,
@@ -61,7 +70,7 @@ impl ChatWidget {
                     return;
                 }
                 self.app_event_tx.send(AppEvent::FollowTranscript);
-                let should_submit_now = !self.thread_stream_disconnected
+                let should_submit_now = !self.cloud_input_waiting()
                     && self.is_session_configured()
                     && !self.is_plan_streaming_in_tui()
                     && !self.input_queue.submissions_paused()
@@ -183,7 +192,7 @@ impl ChatWidget {
         if self.has_misalignment_policy_violation() {
             return false;
         }
-        let should_run_now = !self.thread_stream_disconnected
+        let should_run_now = !self.cloud_input_waiting()
             && self.is_session_configured()
             && !self.is_user_turn_pending_or_running()
             && !self.input_queue.submissions_paused()
@@ -217,13 +226,25 @@ impl ChatWidget {
                 && (action == QueuedInputAction::Literal
                     || action == QueuedInputAction::Plain && !user_message.text.starts_with('!')
                     || queued_slash_prompt);
+            // A restored turn's interrupt can arrive through history. Keep a live
+            // follow-up tied to that turn, leaving outage input for the next one.
+            let delivery = if !self.thread_stream_disconnected
+                && !self.input_queue.submit_pending_steers_after_interrupt
+                && source == UserMessageSource::Prompt
+                && let Some(PendingCloudStatus::CheckingIdle(id, _)) = &self.pending_cloud_status
+                && self.last_turn_id() == Some(id.as_str())
+            {
+                MessageDelivery::RestoreIfInterrupted(vec![id.as_str().into()])
+            } else {
+                MessageDelivery::Unsent
+            };
             self.input_queue
                 .queued_user_messages
                 .push_back(QueuedUserMessage {
                     user_message,
                     prepared_images: None,
                     action,
-                    delivery: MessageDelivery::Unsent,
+                    delivery,
                     pending_pastes,
                     source,
                 });
@@ -252,7 +273,7 @@ impl ChatWidget {
     /// If idle and there are queued inputs, submit exactly one to start the next turn.
     pub(crate) fn maybe_send_next_queued_input(&mut self) -> bool {
         if self.thread_stream_disconnected
-            || self.awaiting_cloud_turn
+            || self.pending_cloud_status.is_some()
             || !self.is_session_configured()
             || self.fork_in_progress
             || self.has_misalignment_policy_violation()
@@ -276,6 +297,33 @@ impl ChatWidget {
             else {
                 break;
             };
+            if let MessageDelivery::AwaitingAttachment(op) = &queued_message.delivery {
+                // The prompt already has a transcript cell and a recall entry.
+                let AppCommand::UserTurn {
+                    client_user_message_id,
+                    ..
+                } = op.as_ref()
+                else {
+                    unreachable!("only a startup user turn waits for an attachment");
+                };
+                if !self.submit_op((**op).clone()) {
+                    self.input_queue
+                        .queued_user_messages
+                        .push_front(queued_message);
+                    self.input_queue
+                        .queued_user_message_history_records
+                        .push_front(history_record);
+                    return false;
+                }
+                self.input_queue.pending_user_message_client_id =
+                    Some(client_user_message_id.clone());
+                self.input_queue.pending_user_message_history_record = Some(history_record);
+                self.input_queue.user_turn_pending_start = true;
+                self.safety_buffering_source = queued_message.source;
+                self.safety_buffering_prompt = Some(queued_message.into_user_message());
+                submitted_follow_up = true;
+                break;
+            }
             queued_message.source = match queued_message.source {
                 UserMessageSource::DirectEnter => UserMessageSource::Prompt,
                 source => source,

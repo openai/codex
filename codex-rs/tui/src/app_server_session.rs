@@ -35,6 +35,7 @@ mod web_search;
 mod collaboration_catalog_tests;
 
 pub(crate) use events::AppServerSessionEvent;
+pub(crate) use history::CloudSteerReceipts;
 pub(crate) use history::HISTORY_ITEM_PAGE_LIMIT;
 pub(crate) use history::HISTORY_ITEM_SCAN_LIMIT;
 pub(crate) use history::HistoryHydrationScope;

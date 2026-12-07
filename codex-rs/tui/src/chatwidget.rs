@@ -332,7 +332,7 @@ mod model_popups;
 mod notifications;
 pub(crate) mod quick_dials;
 mod session_model_selection;
-use self::notifications::Notification;
+pub(crate) use self::notifications::Notification;
 pub(crate) use self::session_model_selection::AstraModelPickerAction;
 mod permission_discovery;
 mod permission_popups;
@@ -384,6 +384,7 @@ mod read_only;
 mod rendering;
 pub(crate) use read_only::ReadOnlyThread;
 mod replay;
+pub(crate) use replay::CloudReplayCorrections;
 mod review;
 mod review_popups;
 use self::review::ReviewState;
@@ -521,6 +522,18 @@ pub(crate) enum ExternalEditorState {
     Closed,
     Requested,
     Active,
+}
+
+pub(crate) type CloudIdleCheck = (
+    BackendId,
+    ThreadId,
+    String,
+    std::io::Result<tokio::sync::oneshot::Sender<()>>,
+);
+
+pub(crate) enum PendingCloudStatus {
+    AwaitingTurn,
+    CheckingIdle(String, tokio_util::task::AbortOnDropHandle<CloudIdleCheck>),
 }
 
 /// Maintains the per-session UI state and interaction state machines for the chat screen.
@@ -735,8 +748,10 @@ pub(crate) struct ChatWidget {
     input_queue: InputQueueState,
     /// Hold this conversation's queued input until its reply stream is usable.
     pub(crate) thread_stream_disconnected: bool,
-    /// An active status on the resumed stream can precede its turn-start event.
-    pub(crate) awaiting_cloud_turn: bool,
+    /// A turn-less Cloud status awaiting lifecycle evidence for this widget.
+    pub(crate) pending_cloud_status: Option<PendingCloudStatus>,
+    /// Intercepted live completion ID and its preview once history has been reconciled.
+    pub(crate) intercepted_cloud_completion: Option<(String, Option<String>)>,
     safety_buffering_prompt: Option<UserMessage>,
     safety_buffering_source: UserMessageSource,
     /// Main chat-surface bindings resolved from `tui.keymap.chat`.
@@ -1307,7 +1322,16 @@ impl ChatWidget {
             self.app_event_tx.send(AppEvent::InsertHistoryCell(active));
             self.request_pending_usage_output_insertion();
         }
-        self.app_event_tx.send(AppEvent::InsertHistoryCell(cell));
+        let event = match &self.transcript.recovery_order {
+            Some(order) if order.position(cell.as_ref()).is_some() => {
+                AppEvent::InsertRecoveredHistoryCell {
+                    cell,
+                    order: Arc::clone(order),
+                }
+            }
+            _ => AppEvent::InsertHistoryCell(cell),
+        };
+        self.app_event_tx.send(event);
     }
 
     fn take_history_insertion_prefix(
@@ -1375,6 +1399,15 @@ impl ChatWidget {
         self.request_redraw();
     }
 
+    fn remember_optimistic_user_message(&mut self, client_id: String) {
+        if self.transcript.replayed_cloud_text.is_some() {
+            self.transcript
+                .optimistic_cloud_prompts
+                .insert(client_id.clone());
+        }
+        self.last_rendered_user_message_client_id = Some(client_id);
+    }
+
     fn on_committed_user_message(
         &mut self,
         items: &[UserInput],
@@ -1427,6 +1460,9 @@ impl ChatWidget {
                     .then_some(0)
             }),
         };
+        let already_rendered = client_id
+            .is_some_and(|id| self.transcript.optimistic_cloud_prompts.remove(id))
+            || already_rendered;
         if let Some(pending) = matching.and_then(|index| steers.remove(index)) {
             if steers.is_empty()
                 && self.turn_lifecycle.steer_hint == SteerHint::Pending
@@ -1453,7 +1489,13 @@ impl ChatWidget {
             && !self.review.is_review_mode
             && self.last_rendered_user_message_display.as_ref() != Some(&display)
         {
-            self.on_user_message_display(display);
+            if self.transcript.recovering_cloud_prompt {
+                self.on_committed_user_message(
+                    items, client_id, /*from_replay*/ true, turn_id,
+                );
+            } else {
+                self.on_user_message_display(display);
+            }
         }
         if let Some(client_id) = client_id
             && self
@@ -1470,6 +1512,8 @@ impl ChatWidget {
     fn on_user_message_display(&mut self, display: UserMessageDisplay) {
         self.last_rendered_user_message_display = Some(display.clone());
         self.last_rendered_user_message_client_id = None;
+        let cloud = self.transcript.replayed_cloud_text.is_some();
+        let cloud_prompt_id = self.transcript.cloud_prompt_id.take().filter(|_| cloud);
         if !display.message.trim().is_empty()
             || !display.text_elements.is_empty()
             || !display.local_images.is_empty()
@@ -1482,7 +1526,8 @@ impl ChatWidget {
                     display.local_images,
                     display.remote_image_urls,
                 )
-                .with_async_replies(display.replies, self.config.cwd.as_path()),
+                .with_async_replies(display.replies, self.config.cwd.as_path())
+                .with_cloud_prompt_id(cloud_prompt_id),
             );
         }
     }
@@ -2010,6 +2055,11 @@ impl ChatWidget {
             .as_ref()
             .map(|ti| ti.total_token_usage.clone())
             .unwrap_or_default()
+    }
+
+    pub(crate) fn restored_running_turn_id(&self) -> Option<&str> {
+        self.last_turn_id()
+            .filter(|_| self.turn_lifecycle.running_from_history)
     }
 
     pub(crate) fn last_turn_id(&self) -> Option<&str> {

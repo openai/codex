@@ -97,12 +97,23 @@ impl ChatWidget {
         self.request_redraw();
     }
 
+    pub(crate) fn hold_cloud_input(&mut self) {
+        self.pending_cloud_status = None;
+        self.thread_stream_disconnected = true;
+        self.requeue_image_submission();
+    }
+
     pub(super) fn requeue_image_submission(&mut self) {
-        if let Some(pending) = self.pending_image_submission.take() {
+        if let Some(mut pending) = self.pending_image_submission.take() {
             self.input_queue
                 .queued_user_messages
                 .push_front(QueuedUserMessage {
                     source: pending.source,
+                    prepared_images: if self.thread_stream_disconnected {
+                        pending.result.try_recv().ok().and_then(Result::ok)
+                    } else {
+                        None
+                    },
                     ..QueuedUserMessage::new(pending.message, QueuedInputAction::Literal)
                 });
             self.input_queue

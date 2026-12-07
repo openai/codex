@@ -598,6 +598,16 @@ impl App {
         }
         backends.settings.insert(outgoing, self.backend_settings());
         let outgoing_session = backends.session_at_mut(backends.displayed);
+        // Switching backends does not replace the outgoing worker's foreground attachment.
+        // Let its restored turn finish normally while its widget's probe is suspended.
+        if let Some(crate::chatwidget::PendingCloudStatus::CheckingIdle(_, probe)) =
+            &self.chat_widget.pending_cloud_status
+            && let Some(source) = self.current_displayed_thread_id()
+            && let AppServerRequestHandle::Cloud(handle) = outgoing_session.request_handle()
+        {
+            probe.abort();
+            let _ = handle.unsubscribe_if_idle(source.to_string()).await;
+        }
         self.detach_idle_threads_for_navigation(outgoing_session, thread_id)
             .await;
         let destination = backends.session_at_mut(destination_slot);

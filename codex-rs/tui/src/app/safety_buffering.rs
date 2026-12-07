@@ -65,6 +65,7 @@ impl App {
 
         let AppCommand::UserTurn {
             items,
+            client_user_message_id,
             cloud_submission,
             cwd,
             active_permission_profile,
@@ -192,6 +193,7 @@ impl App {
                 }),
         );
         let retry_display = ChatWidget::user_message_display_from_inputs(items);
+        let client_id = client_user_message_id.clone();
 
         self.config = retry_config.clone();
         let selected_profile = self.selected_server_profile(thread_id);
@@ -253,7 +255,7 @@ impl App {
             return;
         }
         self.chat_widget
-            .commit_safety_buffered_retry_submission(retry_display);
+            .commit_safety_buffered_retry_submission(retry_display, client_id);
     }
 
     fn fail_safety_buffered_branch(

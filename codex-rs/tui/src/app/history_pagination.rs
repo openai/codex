@@ -258,6 +258,7 @@ impl App {
                                 .downcast_mut::<history_cell::AgentMarkdownCell>()
                         }) {
                             markdown.interrupted_item = Some(key);
+                            markdown.completed_item_id = None;
                         }
                         cells.push(cell);
                     }
@@ -299,6 +300,65 @@ impl App {
             self.link_viewed_image(cell);
         }
         (cells, split_images)
+    }
+
+    /// Splice an interior gap like an older page. Native terminals cannot rewrite
+    /// printed rows without erasing shell scrollback, so only print new tail rows.
+    pub(super) fn insert_recovered_history_cell(
+        &mut self,
+        tui: &mut tui::Tui,
+        cell: Box<dyn HistoryCell>,
+        order: &crate::thread_transcript::RecoveryOrder,
+    ) {
+        let position = order.position(cell.as_ref());
+        let Some(index) = self
+            .transcript_cells
+            .iter()
+            .position(|row| order.position(row.as_ref()) > position)
+        else {
+            self.insert_history_cell(tui, cell);
+            return;
+        };
+        let cell: Arc<dyn HistoryCell> = cell.into();
+        if !tui.is_owned_screen() {
+            let next = self.transcript_cells[index..]
+                .iter()
+                .find(|row| !row.as_any().is::<history_cell::PendingAgentMessageCell>());
+            if next.is_none_or(|row| order.position(row.as_ref()) == Some(order.last_end)) {
+                if !self.native_history.insert(&cell) {
+                    self.render_inserted_history_cell(tui, &cell);
+                }
+            } else if order.native_notice.set(()).is_ok() {
+                self.insert_transcript_hint(tui);
+            }
+        }
+        let cells = vec![cell];
+        use crate::app_backtrack::user_count;
+        let thread_view = self.thread_views.current_mut();
+        let selection = &mut thread_view.backtrack.nth_user_message;
+        if thread_view.backtrack.overlay_preview_active
+            && user_count(&thread_view.transcript_cells[..index]) <= *selection
+        {
+            *selection = selection.saturating_add(user_count(&cells));
+        }
+        if let Some(Overlay::Transcript(overlay)) = &mut self.overlay {
+            overlay.insert_history_page(index, cells.clone());
+        }
+        thread_view.transcript_cells.splice(index..index, cells);
+        thread_view
+            .transcript_view
+            .history_loaded(&thread_view.transcript_cells, index..index + 1);
+        if self.backtrack.overlay_preview_active && self.overlay.is_none() {
+            self.apply_backtrack_selection_internal(self.backtrack.nth_user_message);
+        }
+        tui.frame_requester().schedule_frame();
+    }
+
+    pub(super) fn insert_transcript_hint(&mut self, tui: &mut tui::Tui) {
+        let width = tui.terminal.last_known_screen_size.width;
+        let mut lines = Vec::new();
+        self.prepend_transcript_hint(&mut lines, width);
+        self.insert_rendered_history_lines(tui, lines);
     }
 
     /// Continue explicit history traversal without rewriting native scrollback.

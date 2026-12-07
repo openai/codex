@@ -140,7 +140,12 @@ impl ChatWidget {
                 .input_queue
                 .queued_user_messages
                 .iter()
-                .find(|message| matches!(message.delivery, MessageDelivery::Unconfirmed(_)))
+                .find(|message| {
+                    matches!(
+                        message.delivery,
+                        MessageDelivery::Unconfirmed(_) | MessageDelivery::HeldSteer { .. }
+                    )
+                })
         {
             let preview = user_message_preview_text(message, /*history_record*/ None);
             let preview = if preview.trim().is_empty() {
@@ -154,6 +159,19 @@ impl ChatWidget {
         }
         self.turn_lifecycle.restore_running(running, Instant::now());
         self.update_task_running_state();
+    }
+
+    /// Only submissions in flight need conversion to confirmed or held input.
+    pub(crate) fn reconcile_cloud_input(&mut self, confirmed: &[String]) {
+        if (self.input_queue.user_turn_pending_start || !self.input_queue.pending_steers.is_empty())
+            && let Some(mut input) = self.capture_thread_input_state()
+        {
+            input.reconcile_confirmed_messages(confirmed);
+            input.reconnect_pending = true;
+            self.restore_reconnected_input(Some(input), confirmed);
+        } else {
+            self.reconcile_recovered_messages(confirmed);
+        }
     }
 
     pub(crate) fn reconcile_recovered_messages(&mut self, confirmed_message_ids: &[String]) {
@@ -195,6 +213,9 @@ impl ChatWidget {
         }
         self.input_queue.user_turn_pending_start = false;
         self.input_queue.recovered_queue = true;
+        if self.thread_stream_disconnected {
+            self.flush_answer_stream_with_separator();
+        }
         self.update_task_running_state();
         self.refresh_pending_input_preview();
     }

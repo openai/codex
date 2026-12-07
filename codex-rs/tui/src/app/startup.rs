@@ -1677,6 +1677,10 @@ See the Codex keymap documentation for supported actions and examples."
                     .await;
                 let active_thread_id = app.active_thread_id();
                 let title_refresh = app.chat_widget.terminal_title_next_refresh;
+                let has_active_receiver = app.active_thread_rx().is_some();
+                let can_read_terminal =
+                    app.can_read_terminal_after_thread_switch(tui, &app_event_rx);
+                let thread_view = app.thread_views.current_mut();
                 let control = select! {
                     // Leave the previous frame visible and let other app work run between batches.
                     Some(transition) = std::future::ready(app.pending_input_drain), if app.pending_input_drain.is_some() => {
@@ -1833,7 +1837,7 @@ See the Codex keymap documentation for supported actions and examples."
                         }
                     }, if App::should_handle_active_thread_events(
                         waiting_for_initial_session_configured,
-                        app.active_thread_rx().is_some()
+                        has_active_receiver
                     ) && !has_pending_app_events && !app.reconnect.offline => {
                         if let Some(event) = active {
                             if let Err(err) = app.handle_active_thread_event(tui, backends.session_at_mut(displayed_session), event).await {
@@ -1844,7 +1848,7 @@ See the Codex keymap documentation for supported actions and examples."
                         }
                         AppRunControl::Continue
                     }
-                    event = tui_events.next_event(draw_only), if app.can_read_terminal_after_thread_switch(tui, &app_event_rx)
+                    event = tui_events.next_event(draw_only), if can_read_terminal
                         && (app.reconnect.offline || !block_terminal_input_for_pending_startup_events) => {
                         if let Some(event) = event {
                             if (matches!(
@@ -1924,6 +1928,15 @@ See the Codex keymap documentation for supported actions and examples."
                                 tracing::warn!("app-server event stream closed");
                             }
                         }
+                        AppRunControl::Continue
+                    }
+                    result = async {
+                        match thread_view.chat_widget.pending_cloud_status.as_mut() {
+                            Some(crate::chatwidget::PendingCloudStatus::CheckingIdle(_, task)) => task.await.ok(),
+                            _ => std::future::pending().await,
+                        }
+                    }, if !thread_view.chat_widget.thread_stream_disconnected && !has_pending_app_events => {
+                        app.finish_cloud_idle_check(backends.session_at_mut(displayed_session), result).await;
                         AppRunControl::Continue
                     }
                     result = async {
@@ -2048,7 +2061,7 @@ See the Codex keymap documentation for supported actions and examples."
                         AppRunControl::Continue
                     }
                     () = async {
-                        match app.thread_views.current_mut().commit_animation.as_mut() {
+                        match thread_view.commit_animation.as_mut() {
                             Some(interval) => {
                                 interval.tick().await;
                             }

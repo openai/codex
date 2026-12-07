@@ -196,8 +196,8 @@ async fn foreign_backend_events_leave_thread_cache_and_connection_untouched() ->
     let request = exec_approval_request(id, "foreign-turn", "command", /*approval_id*/ None);
     let loss: codex_app_server_protocol::ErrorNotification =
         serde_json::from_value(serde_json::json!({
-            "threadId": id.to_string(), "turnId": "", "willRetry": false,
-            "error": { "message": "Cloud stream ended. Reopen the conversation to reconnect." }
+            "threadId": id.to_string(), "turnId": "", "willRetry": true,
+            "error": { "message": "Cloud reply stream disconnected." }
         }))?;
     for event in [
         AppServerEvent::ServerNotification(Box::new(turn_started_notification(id, "foreign-turn"))),
@@ -315,7 +315,8 @@ async fn foreign_backend_events_leave_thread_cache_and_connection_untouched() ->
     let history =
         super::active_reconnect::drain_history(&mut app, &mut tui, &mut server, &mut events)
             .await?;
-    insta::assert_snapshot!(history, @"■ Cloud stream ended. Reopen the conversation to reconnect.");
+    insta::assert_snapshot!(history, @"");
+    assert!(!app.chat_widget.thread_stream_disconnected);
     server.shutdown().await?;
     proxy.await??;
     Ok(())

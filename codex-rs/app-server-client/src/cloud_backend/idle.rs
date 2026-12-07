@@ -120,11 +120,12 @@ impl Login {
     }
 }
 
-type Release = oneshot::Receiver<oneshot::Sender<io::Result<()>>>;
+type Release = oneshot::Receiver<(oneshot::Sender<io::Result<()>>, Option<String>)>;
 
 pub(super) struct Opened {
     pub(super) stream: ReplyStream,
     pub(super) first: Option<cloud::Event>,
+    pub(super) restored_turn_id: Option<String>,
     pub(super) ack: oneshot::Sender<io::Result<()>>,
 }
 
@@ -145,7 +146,7 @@ pub(super) struct Recovery {
 pub(super) fn transient(error: Option<&cloud::Error>) -> bool {
     match error {
         None | Some(cloud::Error::Timeout) => true,
-        Some(cloud::Error::Rpc(status)) => matches!(status.code, 1 | 2 | 4 | 13 | 14),
+        Some(cloud::Error::Rpc(status)) => matches!(status.code, 1 | 2 | 4 | 8 | 13 | 14),
         Some(_) => false,
     }
 }
@@ -243,7 +244,7 @@ impl Recovery {
                 }
             };
             response.send(Ok(Ok(value))).ok()?;
-            let mut ack = release.await.ok()?;
+            let (mut ack, restored_turn_id) = release.await.ok()?;
             let checked = login.permit.run(login.current());
             let authorized = tokio::select! {
                 biased;
@@ -260,7 +261,12 @@ impl Recovery {
                 let _ = ack.send(Err(reason));
                 return None;
             }
-            Some(Opened { stream, first, ack })
+            Some(Opened {
+                stream,
+                first,
+                restored_turn_id,
+                ack,
+            })
         };
         self.held = Some((thread_id, timeout, open.boxed()));
     }

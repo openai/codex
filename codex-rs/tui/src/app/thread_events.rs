@@ -102,6 +102,8 @@ pub(super) struct ThreadEventStore {
     pub(super) attachment_prefix: Option<usize>,
     pub(super) pending_interactive_replay: PendingInteractiveReplayState,
     pub(super) active_turn_id: Option<String>,
+    // A continuous attachment still owes this turn's saved reply after navigation.
+    pub(super) parked_cloud_probe: Option<String>,
     pub(super) pending_cloud_turn: Option<tokio::sync::oneshot::Receiver<String>>,
     // Replay still needs the current turn's start after it falls out of the event buffer.
     pub(super) evicted_active_turn: Option<Box<Turn>>,
@@ -156,6 +158,7 @@ impl ThreadEventStore {
             attachment_prefix: None,
             pending_interactive_replay: PendingInteractiveReplayState::default(),
             active_turn_id: None,
+            parked_cloud_probe: None,
             pending_cloud_turn: None,
             evicted_active_turn: None,
             buffer_truncated: false,
@@ -214,6 +217,7 @@ impl ThreadEventStore {
     }
 
     pub(super) fn set_turns(&mut self, turns: Vec<Turn>) {
+        self.parked_cloud_probe = None;
         self.evicted_active_turn = None;
         if self.active_reasoning_item.as_ref().is_some_and(|started| {
             turns.iter().any(|turn| {
@@ -709,6 +713,8 @@ pub(super) struct ThreadEventChannel {
     /// Live Attach restored delivery without reading the history from the gap.
     pub(super) history_may_be_incomplete: bool,
     pub(super) recovered_cloud_history: bool,
+    /// A probe or replacement stream observed this turn end, but its items have not been reconciled yet.
+    pub(super) confirmed_cloud_turn: Option<String>,
     attachment: ThreadEventAttachment,
     pub(super) archived: bool,
 }
@@ -723,6 +729,7 @@ impl ThreadEventChannel {
             backend_id: None,
             history_may_be_incomplete: false,
             recovered_cloud_history: false,
+            confirmed_cloud_turn: None,
             attachment: ThreadEventAttachment::Live,
             archived: false,
         }
@@ -730,6 +737,7 @@ impl ThreadEventChannel {
 
     pub(super) fn mark_live(&mut self) {
         self.recovered_cloud_history = false;
+        self.confirmed_cloud_turn = None;
         self.attachment = ThreadEventAttachment::Live;
     }
 
@@ -763,6 +771,7 @@ impl ThreadEventChannel {
             backend_id: None,
             history_may_be_incomplete: false,
             recovered_cloud_history: false,
+            confirmed_cloud_turn: None,
             attachment: ThreadEventAttachment::Live,
             archived: false,
         }

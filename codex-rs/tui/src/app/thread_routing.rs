@@ -844,6 +844,13 @@ impl App {
                         return Ok(true);
                     }
                     store.pending_interrupt_turn_id = Some(turn_id.clone());
+                    if matches!(
+                        app_server.request_handle(),
+                        AppServerRequestHandle::Cloud(_)
+                    ) && self.chat_widget.thread_id() == Some(thread_id)
+                    {
+                        self.chat_widget.record_cloud_interrupt(&turn_id);
+                    }
                 }
                 let request_handle = app_server.request_handle();
                 let request_ids = [app_server.next_request_id(), app_server.next_request_id()];
@@ -879,6 +886,12 @@ impl App {
                                     });
                                 let should_send = {
                                     let mut store = thread_event_store.lock().await;
+                                    if matches!(request_handle, AppServerRequestHandle::Cloud(_))
+                                        && store.pending_interrupt_turn_id.as_ref()
+                                            == Some(&turn_id)
+                                    {
+                                        store.pending_interrupt_turn_id = None;
+                                    }
                                     store.push_notification_ref(&notification);
                                     store.active
                                 };
@@ -1818,19 +1831,26 @@ impl App {
             /*is_closed*/ false,
         );
         self.sync_agent_picker_thread(thread_id);
-        let parked = self
+        let owner = self
             .app_server_backend_id
-            .or_else(|| self.backend_registry.owner(thread_id))
-            .and_then(|owner| self.threads.parked_stores.remove(&owner.thread(thread_id)));
+            .or_else(|| self.backend_registry.owner(thread_id));
+        let parked =
+            owner.and_then(|owner| self.threads.parked_stores.remove(&owner.thread(thread_id)));
         let channel = self.ensure_thread_channel(thread_id);
         let mut snapshot = None;
+        let mut probe = None;
         if let Some(parked) = parked {
-            snapshot = parked.lock().await.resume_parked_turn(&session);
+            let mut store = parked.lock().await;
+            snapshot = store.resume_parked_turn(&session);
             if snapshot.is_some() {
+                probe = store.parked_cloud_probe.take();
+                drop(store);
+                channel.recovered_cloud_history = probe.is_some();
                 channel.store = parked;
             }
         }
         if snapshot.is_none() {
+            channel.recovered_cloud_history = false;
             channel
                 .store
                 .lock()
@@ -1843,6 +1863,12 @@ impl App {
             self.recap.seed_from_turns(&turns, now);
             self.schedule_recap_check(thread_id, now);
             self.replay_thread_snapshot(snapshot, /*resume_restored_queue*/ false);
+            if let Some(turn) = probe
+                && let Some(owner) = owner
+                && let Some(handle) = self.backend_registry.request_handle(owner)
+            {
+                self.start_cloud_idle_check(owner, handle, thread_id, turn);
+            }
             self.app_event_tx
                 .send(AppEvent::RestoreBackgroundTerminals(thread_id));
             return self.finish_primary_session(thread_id).await;

@@ -90,11 +90,20 @@ impl RunningTurn {
     }
 }
 
+enum RestoredTurn {
+    Running(String),
+    Completed(String),
+}
+
 #[derive(Default)]
 struct Replies {
     catching_up: bool,
+    restored_turn: Option<RestoredTurn>,
+    probe_suspended: bool,
     idle: Option<idle::Recovery>,
     active: Option<Attachment>,
+    // Dropping the attachment's refresh signal also cancels its metadata read.
+    refresh: Option<(oneshot::Receiver<()>, oneshot::Sender<()>)>,
     // An activation snapshot cannot override a newer transcript event.
     turn_revision: u64,
     // Track terminal IDs only while an admission receipt is outstanding.
@@ -110,6 +119,9 @@ struct Replies {
 
 impl Replies {
     fn set_active(&mut self, active: Option<Attachment>) {
+        self.refresh = None;
+        self.restored_turn = None;
+        self.probe_suspended = false;
         if active.is_some() {
             self.generation = self.generation.wrapping_add(1);
         }
@@ -170,8 +182,14 @@ impl Replies {
                 recovery.installed = Some(tokio::time::Instant::now());
                 recovery.observed_idle = None;
                 self.stream_losses.supersede(&root);
-                self.install(&root, opened.stream, opened.first, output);
-                self.catching_up = true;
+                self.install(
+                    &root,
+                    opened.stream,
+                    opened.first,
+                    opened.restored_turn_id,
+                    output,
+                );
+                self.catching_up = self.active.is_some();
             }
         } else {
             self.forward_next(output).await;
@@ -194,7 +212,7 @@ impl Replies {
                     recovery.installed = Some(tokio::time::Instant::now());
                     // A same-thread Attach can stay quiet. Keep the last observation until an
                     // event or a dispatched mutation changes recovery eligibility.
-                    self.install(&root, stream, first, output);
+                    self.install(&root, stream, first, /*restored_turn_id*/ None, output);
                     if let Some(recovery) = &self.idle
                         && recovery.observed_idle != Some(false)
                     {
@@ -215,8 +233,19 @@ impl Replies {
         };
         // Release queued input only after every immediately available event on
         // the installed stream. Forward one per poll so navigation can cancel.
-        let next = if self.catching_up {
+        let completed = match &self.restored_turn {
+            Some(RestoredTurn::Completed(id)) => Some(id),
+            Some(RestoredTurn::Running(_)) | None => None,
+        };
+        let next = if completed.is_some() && self.probe_suspended && active.turn.is_some() {
+            // Navigation should park the newer reply. Reconcile the older turn on promotion.
+            active.stream.next().await
+        } else if self.catching_up || completed.is_some() {
             let Some(next) = tokio::task::unconstrained(active.stream.next()).now_or_never() else {
+                if let Some(turn) = completed.cloned() {
+                    self.refresh_history(Some(&turn), output);
+                    return;
+                }
                 self.catching_up = false;
                 if let Some(recovery) = &self.idle {
                     let id = &active.thread_id;
@@ -228,6 +257,20 @@ impl Replies {
                 return;
             };
             next
+        } else if let Some((refresh, _)) = &mut self.refresh {
+            tokio::select! {
+                biased;
+                next = active.stream.next() => next,
+                result = refresh => {
+                    self.refresh = None;
+                    if result.is_ok() {
+                        // All forwarded events precede this loss. The caller
+                        // reconciles them against history on a held replacement.
+                        self.refresh_history(/*turn_id*/ None, output);
+                    }
+                    return;
+                }
+            }
         } else {
             active.stream.next().await
         };
@@ -238,7 +281,6 @@ impl Replies {
             ended => {
                 let id = active.thread_id.clone();
                 let error = ended.and_then(Result::err);
-                self.set_active(/*active*/ None);
                 if let Some(recovery) = &mut self.idle {
                     recovery
                         .state
@@ -250,6 +292,7 @@ impl Replies {
                         recovery.attempts = 0;
                     }
                     if recovery.observed_idle == Some(true)
+                        && completed.is_none()
                         && stable
                         && idle::transient(error.as_ref())
                     {
@@ -260,14 +303,42 @@ impl Replies {
                     .as_ref()
                     .and_then(idle::blocked_recovery)
                     .or((!idle::transient(error.as_ref())).then_some(REOPEN_CLOUD_THREAD));
-                self.report_loss(&id, reason, output);
+                // A startup that observes a retired attachment must be able to
+                // drain its loss before submitting the initial prompt.
+                self.report_loss_for_turn(&id, completed.map(String::as_str), reason, output);
+                self.set_active(/*active*/ None);
             }
         }
+    }
+
+    fn refresh_history(
+        &mut self,
+        turn_id: Option<&str>,
+        output: &mpsc::UnboundedSender<AppServerEvent>,
+    ) {
+        let Some(active) = self.active.take() else {
+            return;
+        };
+        if let Some(recovery) = &mut self.idle {
+            recovery.reset();
+        }
+        self.report_loss_for_turn(&active.thread_id, turn_id, /*reason*/ None, output);
+        self.set_active(/*active*/ None);
     }
 
     fn report_loss(
         &self,
         id: &str,
+        reason: Option<&str>,
+        output: &mpsc::UnboundedSender<AppServerEvent>,
+    ) {
+        self.report_loss_for_turn(id, /*turn_id*/ None, reason, output);
+    }
+
+    fn report_loss_for_turn(
+        &self,
+        id: &str,
+        turn_id: Option<&str>,
         reason: Option<&str>,
         output: &mpsc::UnboundedSender<AppServerEvent>,
     ) {
@@ -279,6 +350,9 @@ impl Replies {
         let reason = reason.or(unsupported_login.then_some(REOPEN_CLOUD_THREAD));
         let mut error = cloud_error(id, reason.unwrap_or(REOPEN_CLOUD_THREAD));
         error.will_retry = reason.is_none();
+        if let Some(turn_id) = turn_id {
+            turn_id.clone_into(&mut error.turn_id);
+        }
         let _ = output.send(AppServerEvent::ThreadStreamDisconnected(Box::new(error)));
     }
 
@@ -339,7 +413,7 @@ impl Replies {
         output: &mpsc::UnboundedSender<AppServerEvent>,
     ) {
         self.prepare_replacement(id, output);
-        self.install(id, stream, first, output);
+        self.install(id, stream, first, /*restored_turn_id*/ None, output);
     }
 
     fn prepare_replacement(&mut self, id: &str, output: &mpsc::UnboundedSender<AppServerEvent>) {
@@ -357,14 +431,18 @@ impl Replies {
         id: &str,
         stream: ReplyStream,
         first_event: Option<cloud::Event>,
+        restored_turn_id: Option<String>,
         output: &mpsc::UnboundedSender<AppServerEvent>,
     ) {
         self.set_active(Some(Attachment {
-            turn: None,
+            turn: restored_turn_id.as_ref().map(|id| RunningTurn {
+                turn_id: Some(id.clone()),
+            }),
             identified: Vec::new(),
             thread_id: id.to_owned(),
             stream,
         }));
+        self.restored_turn = restored_turn_id.map(RestoredTurn::Running);
         if let Some(event) = first_event {
             self.forward_active(event, output);
         }
@@ -596,6 +674,51 @@ async fn run_worker_with_prepared(
                 cloud::SubmissionMode::Steer,
                 None,
             )),
+            CloudOperation::ProbeRestoredTurn {
+                thread_id,
+                cursor,
+                timeout,
+                refresh,
+            } => {
+                let Some(recovery) = replies.idle.as_ref().filter(|_| {
+                    !replies.probe_suspended
+                        && replies
+                            .active
+                            .as_ref()
+                            .is_some_and(|active| active.thread_id == thread_id)
+                }) else {
+                    // A real loss or navigation owns recovery now.
+                    let _ = command
+                        .response
+                        .send(Err(io::ErrorKind::ConnectionAborted.into()));
+                    continue;
+                };
+                if command.response.is_closed() {
+                    continue;
+                }
+                let (lifetime, retired) = oneshot::channel();
+                replies.refresh = Some((refresh, lifetime));
+                let client = Arc::clone(&requests.client);
+                let login = Arc::clone(&recovery.login);
+                let params = protocol::ThreadTurnsListParams {
+                    thread_id,
+                    cursor,
+                    limit: Some(5),
+                    sort_direction: Some(protocol::SortDirection::Desc),
+                    items_view: Some(protocol::TurnItemsView::NotLoaded),
+                };
+                // A stalled header lookup must leave the worker free to interrupt a turn.
+                tokio::spawn(async move {
+                    let result = tokio::select! {
+                        biased;
+                        _ = command.response.closed() => return,
+                        _ = retired => Err(io::ErrorKind::ConnectionAborted.into()),
+                        page = read_recovery_history(&login, timeout, list_turns(&client, params)) => page,
+                    };
+                    let _ = command.response.send(result);
+                });
+                continue;
+            }
             CloudOperation::ResumeDisconnectedThread {
                 thread_id,
                 require_history,
@@ -612,7 +735,7 @@ async fn run_worker_with_prepared(
                     .as_ref()
                     .is_some_and(|recovery| recovery.held.is_some())
                 {
-                    let _ = replies.next_event(output).now_or_never();
+                    let _ = replies.next_foreground_event(output).now_or_never();
                 }
                 if let Some(recovery) = &mut replies.idle
                     && let Some(cached) = requests
@@ -673,7 +796,6 @@ async fn run_worker_with_prepared(
                 let is_read = history_thread.is_some()
                     || matches!(&request, protocol::ClientRequest::ThreadList { .. });
                 let login = history_thread.and_then(|id| replies.idle.as_ref()?.history_login(id));
-                let recovery_read = login.is_some();
                 // When closure and the handshake are both ready, cancel before
                 // the handshake can replace the active attachment.
                 let result = tokio::select! {
@@ -687,34 +809,14 @@ async fn run_worker_with_prepared(
                     }
                     result = async {
                         let read = handle_request(request, mode, environment, requests, replies, output);
-                        let Some((login, timeout)) = login else {
-                            return read.await;
-                        };
-                        tokio::time::timeout(timeout, login.permit.run(async {
-                            if !login.current().await {
-                                return Err(eyre!(CloudRecoverySignInChanged));
-                            }
-                            let result = read.await;
-                            if !login.current().await {
-                                return Err(eyre!(CloudRecoverySignInChanged));
-                            }
-                            login.permit.check().map_err(|_| eyre!(CLOUD_RECOVERY_NETWORK_BLOCKED))?;
-                            result
-                        })).await.map_err(|_| cloud::Error::Timeout)?
-                            .map_err(|_| eyre!(CLOUD_RECOVERY_NETWORK_BLOCKED))?
+                        match login {
+                            Some((login, timeout)) => read_recovery_history(&login, timeout, read).await,
+                            None => Ok(request_result(read.await)),
+                        }
                     } => result,
                 };
-                if recovery_read
-                    && let Err(error) = &result
-                    && let Some(cause) = error.downcast_ref::<cloud::Error>()
-                {
-                    let _ = command
-                        .response
-                        .send(Err(idle::reply_stream_error(Some(cause))));
-                    continue;
-                }
                 if unloads
-                    && result.is_ok()
+                    && matches!(result, Ok(Ok(_)))
                     && let Some(root) = prepared
                         .take()
                         .and_then(|candidate| candidate.canceled_recovery)
@@ -724,20 +826,44 @@ async fn run_worker_with_prepared(
                 }
                 result
             }
-            Err(error) => Err(error),
+            Err(error) => Ok(request_result(Err(error))),
         };
-        if result.is_err()
+        if !matches!(result, Ok(Ok(_)))
             && let Some(root) = canceled
         {
             replies.report_loss(&root, /*reason*/ None, output);
         }
-        let response = match result {
-            Err(error) if error.is::<CloudRecoverySignInChanged>() => {
-                Err(std::io::Error::other(CloudRecoverySignInChanged))
-            }
-            result => Ok(request_result(result)),
-        };
-        let _ = command.response.send(response);
+        let _ = command.response.send(result);
+    }
+}
+
+async fn read_recovery_history(
+    login: &idle::Login,
+    timeout: std::time::Duration,
+    read: impl Future<Output = Result<Value>>,
+) -> io::Result<crate::RequestResult> {
+    let checked = login.permit.run(async {
+        if !login.current().await {
+            return Err(io::Error::other(CloudRecoverySignInChanged));
+        }
+        let result = read.await;
+        if !login.current().await {
+            return Err(io::Error::other(CloudRecoverySignInChanged));
+        }
+        if login.permit.check().is_err() {
+            return Ok(request_result(Err(eyre!(CLOUD_RECOVERY_NETWORK_BLOCKED))));
+        }
+        if let Err(error) = &result
+            && let Some(cause) = error.downcast_ref::<cloud::Error>()
+        {
+            return Err(idle::reply_stream_error(Some(cause)));
+        }
+        Ok(request_result(result))
+    });
+    match tokio::time::timeout(timeout, checked).await {
+        Err(_) => Err(io::ErrorKind::TimedOut.into()),
+        Ok(Err(_)) => Ok(request_result(Err(eyre!(CLOUD_RECOVERY_NETWORK_BLOCKED)))),
+        Ok(Ok(result)) => result,
     }
 }
 
@@ -754,7 +880,10 @@ pub(crate) fn request_result(result: Result<Value>) -> crate::RequestResult {
             -32000
         },
         message: error.to_string(),
-        data: None,
+        // This local rejection proves the worker never sent the request.
+        data: error
+            .is::<MissingReplyAttachment>()
+            .then(|| serde_json::json!("missingReplyAttachment")),
     })
 }
 

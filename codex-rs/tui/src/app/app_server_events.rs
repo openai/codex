@@ -15,6 +15,7 @@ use crate::app_event::WindowsSandboxEnableMode;
 use crate::app_info::app_info_from_api;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::status_account_display_from_auth_mode;
+use crate::chatwidget::PendingCloudStatus;
 use codex_app_server_client::AppServerEvent;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_client::TypedRequestError;
@@ -35,6 +36,7 @@ use codex_protocol::ThreadId;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::request_permissions::RequestPermissionProfile as CoreRequestPermissionProfile;
 use std::time::Duration;
+use tokio_util::task::AbortOnDropHandle;
 
 impl App {
     async fn reject_unsupported_app_server_request(
@@ -70,6 +72,89 @@ impl App {
         }
     }
 
+    pub(super) async fn drain_ready_cloud_events(&mut self, server: &mut AppServerSession) {
+        use futures::FutureExt as _;
+        while !self.chat_widget.thread_stream_disconnected
+            && let Some(Some(event)) =
+                tokio::task::unconstrained(server.next_event()).now_or_never()
+        {
+            self.handle_backend_event(server, event).await;
+        }
+    }
+
+    pub(super) fn ensure_cloud_idle_check(&mut self, server: &AppServerSession, id: ThreadId) {
+        if !matches!(
+            self.chat_widget.pending_cloud_status,
+            Some(PendingCloudStatus::CheckingIdle(..))
+        ) && let Some(turn) = self.chat_widget.restored_running_turn_id()
+        {
+            self.start_cloud_idle_check(
+                server.backend_id(),
+                server.request_handle(),
+                id,
+                turn.to_owned(),
+            );
+        }
+    }
+
+    pub(super) fn start_cloud_idle_check(
+        &mut self,
+        owner: crate::backend_id::BackendId,
+        handle: AppServerRequestHandle,
+        id: ThreadId,
+        turn: String,
+    ) {
+        if let AppServerRequestHandle::Cloud(handle) = handle {
+            let probe =
+                super::resume_preparation::confirm_cloud_idle(owner, handle, id, turn.clone());
+            self.chat_widget.pending_cloud_status = Some(PendingCloudStatus::CheckingIdle(
+                turn,
+                AbortOnDropHandle::new(tokio::spawn(probe)),
+            ));
+        }
+    }
+
+    pub(super) async fn finish_cloud_idle_check(
+        &mut self,
+        server: &mut AppServerSession,
+        result: Option<crate::chatwidget::CloudIdleCheck>,
+    ) {
+        // A real loss or replacement invalidates the probe. Newer turns on
+        // this attachment can still be missing the probed turn's final reply.
+        self.drain_ready_cloud_events(server).await;
+        self.drain_outgoing_thread_events(/*reattached*/ None).await;
+        if !matches!(
+            self.chat_widget.pending_cloud_status,
+            Some(PendingCloudStatus::CheckingIdle(..))
+        ) {
+            return;
+        }
+        self.chat_widget.pending_cloud_status = None;
+        if let Some((owner, id, turn, result)) = result
+            && server.backend_id() == owner
+            && self.current_displayed_thread_id() == Some(id)
+            && self.chat_widget.thread_id() == Some(id)
+            && !self.chat_widget.thread_stream_disconnected
+        {
+            match result {
+                Ok(refresh) => {
+                    // Hold input through the worker's ordered recovery: the header
+                    // is terminal, but the final reply has not been loaded yet.
+                    if refresh.send(()).is_ok() {
+                        self.chat_widget.hold_cloud_input();
+                        self.ensure_thread_channel(id).confirmed_cloud_turn = Some(turn);
+                    }
+                }
+                Err(error) => {
+                    self.chat_widget.hold_cloud_input();
+                    self.ensure_thread_channel(id).mark_replay_only();
+                    self.chat_widget.pause_unavailable_thread();
+                    self.chat_widget.add_error_message(error.to_string());
+                }
+            }
+        }
+    }
+
     pub(super) async fn handle_app_server_event(
         &mut self,
         app_server_client: &AppServerSession,
@@ -95,17 +180,17 @@ impl App {
                                     .or_else(|| self.backend_registry.owner(id))
                                     .is_none_or(|owner| owner == app_server_client.backend_id())
                         })
+                    && (matches!(status.status, ThreadStatus::Idle)
+                        || (self.chat_widget.thread_stream_disconnected
+                            && matches!(status.status, ThreadStatus::Active { .. })))
                 {
-                    if self.chat_widget.thread_stream_disconnected
-                        && matches!(status.status, ThreadStatus::Active { .. })
-                    {
-                        self.drain_outgoing_thread_events(/*reattached*/ None).await;
-                        self.chat_widget.awaiting_cloud_turn = true;
-                    } else if matches!(status.status, ThreadStatus::Idle)
-                        && std::mem::take(&mut self.chat_widget.awaiting_cloud_turn)
-                    {
-                        self.drain_outgoing_thread_events(/*reattached*/ None).await;
-                        self.chat_widget.maybe_send_next_queued_input();
+                    self.drain_outgoing_thread_events(/*reattached*/ None).await;
+                    if self.chat_widget.restored_running_turn_id().is_none() {
+                        self.chat_widget
+                            .set_awaiting_cloud_turn(status.status != ThreadStatus::Idle);
+                        if self.active_turn_id_for_thread(id).await.is_none() {
+                            self.chat_widget.maybe_send_next_queued_input();
+                        }
                     }
                 }
             }
@@ -201,45 +286,63 @@ impl App {
                         return;
                     }
                     channel.history_may_be_incomplete = !channel.recovered_cloud_history;
+                    let store = channel.store.clone();
                     self.drain_outgoing_thread_events(/*reattached*/ None).await;
                     self.chat_widget.review_recovered_question_answers();
                     self.chat_widget.thread_stream_disconnected = false;
-                    if self.active_turn_id_for_thread(id).await.is_none() {
-                        self.chat_widget.maybe_send_next_queued_input();
-                    }
+                    self.ensure_cloud_idle_check(app_server_client, id);
+                    let store = store.lock().await;
+                    self.chat_widget.finish_cloud_handoff(
+                        store.active_turn_id(),
+                        store.latest_turn_id.as_deref(),
+                    );
                 }
             }
             AppServerEvent::ThreadStreamDisconnected(mut error) => {
-                if let Ok(id) = ThreadId::from_string(&error.thread_id)
-                    && self.current_displayed_thread_id() == Some(id)
+                let Ok(id) = ThreadId::from_string(&error.thread_id) else {
+                    return;
+                };
+                let AppServerRequestHandle::Cloud(_) = app_server_client.request_handle() else {
+                    return;
+                };
+                let owner = app_server_client.backend_id();
+                if self.pending_startup_thread_start && self.primary_thread_id.is_none() {
+                    self.reconnect
+                        .startup_cloud_losses
+                        .insert((owner, id), error);
+                    return;
+                }
+                let Some(channel) = self.threads.thread_event_channels.get(&id) else {
+                    return;
+                };
+                let bound = channel
+                    .backend_id
+                    .or_else(|| self.backend_registry.owner(id));
+                if self.current_displayed_thread_id() == Some(id)
                     && self.chat_widget.thread_id() == Some(id)
-                    && self
-                        .threads
-                        .thread_event_channels
-                        .get(&id)
-                        .is_some_and(|channel| {
-                            channel
-                                .backend_id
-                                .is_none_or(|owner| owner == app_server_client.backend_id())
-                        })
-                    && let AppServerRequestHandle::Cloud(_) = app_server_client.request_handle()
+                    && bound.is_none_or(|b| b == owner)
                 {
-                    self.chat_widget.thread_stream_disconnected = true;
+                    self.chat_widget.hold_cloud_input();
                     self.drain_outgoing_thread_events(/*reattached*/ None).await;
-                    if error.will_retry && !self.chat_widget.is_user_turn_pending_or_running() {
+                    if error.will_retry {
+                        if !error.turn_id.is_empty() {
+                            self.chat_widget.intercepted_cloud_completion =
+                                Some((error.turn_id.clone(), None));
+                            self.ensure_thread_channel(id).confirmed_cloud_turn =
+                                Some(error.turn_id);
+                        }
                         self.start_cloud_resume(app_server_client);
-                        return;
+                    } else {
+                        self.ensure_thread_channel(id).mark_replay_only();
+                        self.chat_widget.pause_unavailable_thread();
+                        self.chat_widget.add_error_message(error.error.message);
                     }
+                    return;
                 }
-                // Active and startup streams continue through the ordered notification path.
-                if error.will_retry
-                    && matches!(
-                        app_server_client.request_handle(),
-                        AppServerRequestHandle::Cloud(_)
-                    )
-                {
-                    error.will_retry = false;
+                if self.current_displayed_thread_id() == Some(id) || bound != Some(owner) {
+                    return;
                 }
+                error.will_retry = false;
                 self.handle_server_notification_event(
                     app_server_client,
                     ServerNotification::Error(*error),
