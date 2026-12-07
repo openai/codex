@@ -47,7 +47,6 @@ use crate::LiveDelivery;
 use crate::local_board;
 use crate::local_board_options;
 use crate::shadow_metrics::BoardSize;
-use crate::shadow_metrics::PayloadLimit;
 use crate::shadow_metrics::ShadowMetrics;
 
 #[path = "shadow.rs"]
@@ -427,11 +426,7 @@ impl Host {
                 && !stopping
             {
                 if let Some(metrics) = metrics {
-                    metrics.stopped(if error.is::<PayloadLimit>() {
-                        "payload_limit"
-                    } else {
-                        failure_stage
-                    });
+                    metrics.stopped(failure_stage, &error);
                 }
                 // Provider error messages can quote the evidence being routed.
                 tracing::warn!(%root, "Guardian housekeeping stopped");

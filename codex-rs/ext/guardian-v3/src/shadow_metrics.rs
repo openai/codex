@@ -1,24 +1,73 @@
-//! Logical size of a fresh, single-writer shadow board. Count each stored copy of
+//! Shadow worker failures and logical board size. Count each stored copy of
 //! serialized evidence, excluding SQLite metadata, indexes and search text.
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use crate::housekeeper::BatchInterruption;
+use codex_api::ApiError;
+use codex_api::TransportError;
 use codex_extension_api::ExtensionMetrics;
+use codex_protocol::error::CodexErr;
+use codex_protocol::error::CodexErrKind;
 
 const DEFAULT_BOARD_LIMIT_MIB: u32 = 32;
 
 pub(super) struct ShadowMetrics(pub(super) Arc<dyn ExtensionMetrics>);
 
 impl ShadowMetrics {
-    pub(super) fn stopped(&self, stage: &'static str) {
+    pub(super) fn stopped(&self, stage: &'static str, error: &anyhow::Error) {
+        let (stage, reason) = if error.is::<PayloadLimit>() {
+            ("payload_limit", Cow::Borrowed("payload_limit"))
+        } else {
+            (stage, failure_reason(error))
+        };
         self.0.counter(
             "codex.guardian_v3.shadow.worker_failure",
             /*inc*/ 1,
-            &[("stage", stage)],
+            &[("stage", stage), ("reason", &reason)],
         );
     }
+}
+
+// Provider errors may quote evidence. Use only error kinds and numeric HTTP statuses.
+fn failure_reason(error: &anyhow::Error) -> Cow<'static, str> {
+    if let Some(interruption) = error.downcast_ref::<BatchInterruption>() {
+        return Cow::Borrowed(match interruption {
+            BatchInterruption::Timeout => "batch_timeout",
+            BatchInterruption::Cancelled => "cancelled",
+        });
+    }
+    if let Some(error) = error.downcast_ref::<CodexErr>() {
+        return Cow::Borrowed(CodexErrKind::from(error).into());
+    }
+    if let Some(error) = error.downcast_ref::<serde_json::Error>() {
+        // The bounded JSON writer reports WriteZero when it reaches its byte limit.
+        return Cow::Borrowed(match error.io_error_kind() {
+            Some(std::io::ErrorKind::WriteZero) => "size_limit",
+            _ => "json",
+        });
+    }
+    let Some(api_error) = error.downcast_ref::<ApiError>() else {
+        return Cow::Borrowed("other");
+    };
+    Cow::Borrowed(match api_error {
+        ApiError::ContextWindowExceeded => "context_window_exceeded",
+        ApiError::Transport(TransportError::Timeout) => "transport_timeout",
+        ApiError::Transport(TransportError::Http { status, .. }) | ApiError::Api { status, .. } => {
+            return Cow::Owned(format!("http_{}", status.as_u16()));
+        }
+        ApiError::Transport(TransportError::Connection(_) | TransportError::Network(_)) => {
+            "network_error"
+        }
+        ApiError::Transport(_) => "transport_error",
+        ApiError::RateLimitExceeded { .. } | ApiError::RateLimit(_) => "rate_limit",
+        ApiError::Stream(_) => "stream_error",
+        ApiError::ServerOverloaded { .. } => "server_overloaded",
+        _ => "api_error",
+    })
 }
 
 #[derive(Debug)]

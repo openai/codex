@@ -7,6 +7,7 @@ use crate::EvidenceId;
 use crate::EvidenceSnapshot;
 use crate::GUARDIAN_BOARD_NAMESPACE;
 use crate::delivery::evidence_batch;
+use crate::housekeeper::BatchInterruption;
 use anyhow::ensure;
 use codex_guardian_reviewer::ReviewDeadline;
 use codex_guardian_reviewer::run_before_review_deadline;
@@ -119,7 +120,7 @@ impl LiveDelivery {
         let mut published =
             run_before_review_deadline(deadline, Some(cancellation), self.posting.write())
                 .await
-                .map_err(|reason| anyhow::anyhow!("waiting to append evidence: {reason:?}"))?;
+                .map_err(BatchInterruption::during("waiting to append evidence"))?;
         crate::housekeeper::check_active(deadline, cancellation)?;
         // Finish the accepted write and delivery even during shutdown.
         let post = board.append(self.root, request).await?;

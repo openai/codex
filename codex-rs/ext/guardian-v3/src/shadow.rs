@@ -263,13 +263,13 @@ impl Host {
                 }
                 anyhow::Ok(())
             };
-            if let Some(Err(_)) = tree.stop.run_until_cancelled(startup).await {
+            if let Some(Err(error)) = tree.stop.run_until_cancelled(startup).await {
                 let mut state = current.state.lock().unwrap_or_else(PoisonError::into_inner);
                 if !tree.stop.is_cancelled() {
                     *state = State::PendingStart(start);
                     drop(state);
                     if let Some(metrics) = metrics {
-                        metrics.stopped("intake");
+                        metrics.stopped("intake", &error);
                     }
                     tracing::warn!(%root, "Guardian shadow intake unavailable until the next turn");
                 }

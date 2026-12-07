@@ -14,6 +14,7 @@ use anyhow::ensure;
 use codex_core::CodexThread;
 use codex_features::GuardianV3HousekeeperBatchLimit;
 use codex_features::GuardianV3HousekeeperConfigToml;
+use codex_guardian_reviewer::GuardianReviewSessionOutcome;
 use codex_guardian_reviewer::ReviewDeadline;
 use codex_guardian_reviewer::run_before_review_deadline;
 use codex_message_board::AgentMessageBoard;
@@ -34,6 +35,7 @@ use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
@@ -171,9 +173,7 @@ impl Housekeeper {
                 );
                 let page = run_before_review_deadline(deadline, Some(cancellation), listing)
                     .await
-                    .map_err(|reason| {
-                        anyhow::anyhow!("listing housekeeper channels: {reason:?}")
-                    })??;
+                    .map_err(BatchInterruption::during("listing housekeeper channels"))??;
                 for channel in page.channels.results {
                     catalog.insert(channel.channel_name, channel.description);
                 }
@@ -238,7 +238,7 @@ impl Housekeeper {
                 }),
             )
             .await
-            .map_err(|reason| anyhow::anyhow!("housekeeper sampling: {reason:?}"))??;
+            .map_err(BatchInterruption::during("housekeeper sampling"))??;
             let (output, batch) = match outcome {
                 SampleOutcome::Reply(output, batch) => (output, batch),
                 SampleOutcome::Skipped(reason) => {
@@ -338,9 +338,7 @@ impl Housekeeper {
                 );
                 run_before_review_deadline(deadline, Some(cancellation), upsert)
                     .await
-                    .map_err(|reason| {
-                        anyhow::anyhow!("upserting housekeeper channel: {reason:?}")
-                    })??;
+                    .map_err(BatchInterruption::during("upserting housekeeper channel"))??;
             }
             for ((source, destinations), mut text) in sources.iter().zip(routes).zip(texts) {
                 // Drain this original on graceful unload. Account changes and the batch
@@ -421,14 +419,47 @@ pub(super) fn routing_schema() -> serde_json::Value {
     })
 }
 
+#[derive(Debug)]
+pub(super) enum BatchInterruption {
+    Timeout,
+    Cancelled,
+}
+
+impl BatchInterruption {
+    pub(super) fn during(
+        operation: &'static str,
+    ) -> impl FnOnce(GuardianReviewSessionOutcome) -> anyhow::Error {
+        move |outcome| {
+            let message = format!("{operation}: {outcome:?}");
+            let failure = match outcome {
+                GuardianReviewSessionOutcome::TimedOut => Self::Timeout,
+                GuardianReviewSessionOutcome::Aborted => Self::Cancelled,
+                _ => return anyhow::Error::msg(message),
+            };
+            anyhow::Error::new(failure).context(message)
+        }
+    }
+}
+
+impl fmt::Display for BatchInterruption {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Timeout => "housekeeping deadline expired",
+            Self::Cancelled => "housekeeping cancelled",
+        })
+    }
+}
+
+impl std::error::Error for BatchInterruption {}
+
 pub(super) fn check_active(
     deadline: ReviewDeadline,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<()> {
-    ensure!(!cancellation.is_cancelled(), "housekeeping cancelled");
+    ensure!(!cancellation.is_cancelled(), BatchInterruption::Cancelled);
     ensure!(
         !matches!(deadline, ReviewDeadline::At(at) if Instant::now() >= at),
-        "housekeeping deadline expired"
+        BatchInterruption::Timeout
     );
     Ok(())
 }
