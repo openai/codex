@@ -10,6 +10,7 @@ use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
 #[cfg(test)]
 use crate::tools::handlers::ToolSearchHandlerCache;
+use crate::tools::handlers::list_agent_models::LIST_AGENT_MODELS_TOOL_NAME;
 use crate::tools::handlers::request_tool_namespace;
 use crate::tools::handlers::request_user_input_spec::MESSAGE_USER_NAMESPACE;
 use crate::tools::handlers::request_user_input_spec::SEND_MESSAGE_TO_USER_ASYNC_TOOL_NAME;
@@ -206,6 +207,13 @@ impl ToolRouter {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn can_manage_children(&self) -> bool {
         self.can_manage_children
+    }
+
+    pub(crate) fn exposes_agent_model_lookup(&self) -> bool {
+        let name = ToolName::plain(LIST_AGENT_MODELS_TOOL_NAME);
+        self.registered_tool(&name)
+            .is_some_and(|tool| tool.is_trusted)
+            && self.exposes_tool(&name)
     }
 
     // Answers if the tool plan lets the model invoke the tool directly, through code mode, or deferred tool search.

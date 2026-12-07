@@ -18,6 +18,7 @@ use crate::context::world_state::EnvironmentContextMode;
 use crate::context::world_state::EnvironmentsInstructionsState;
 use crate::context::world_state::EnvironmentsState;
 use crate::context::world_state::ManagedDeveloperInstructionsState;
+use crate::context::world_state::ModelCatalogChange;
 use crate::context::world_state::ModelCatalogState;
 use crate::context::world_state::ModelInstructionsState;
 use crate::context::world_state::MultiAgentModeState;
@@ -32,6 +33,7 @@ use crate::context::world_state::ToolsState;
 use crate::context::world_state::TopLevelToolsState;
 use crate::context::world_state::WorldState;
 use crate::context::world_state::format_agent_paths;
+use crate::tools::handlers::list_agent_models::agent_model_listing;
 use crate::tools::handlers::multi_agents_spec::MULTI_AGENT_V1_NAMESPACE;
 use codex_connectors::AppToolPolicyEvaluator;
 use codex_extension_api::WorldStateContributionInput;
@@ -39,6 +41,7 @@ use codex_features::Feature;
 use codex_file_system::FileSystemSandboxContext;
 use codex_history::ResponseItemEnvelope;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
+use codex_models_manager::manager::RefreshStrategy;
 use codex_prompts::ApprovalPromptContext;
 use codex_prompts::ResolvedModelMessages;
 use codex_prompts::render_model_instructions;
@@ -576,6 +579,11 @@ impl Session {
             world_state.add_section(usage_hint);
         }
         world_state.add_section(multi_agent_mode);
+        if step_context.tool_router.exposes_agent_model_lookup() {
+            // Observe mid-turn refreshes without reading the disk cache on every step.
+            let listing = agent_model_listing(self, turn_context, RefreshStrategy::InMemory).await;
+            world_state.add_section(ModelCatalogChange::new(&listing));
+        }
         let spawn_tool = match turn_context.multi_agent_version {
             MultiAgentVersion::Disabled => None,
             MultiAgentVersion::V1 => Some(ToolName::new(

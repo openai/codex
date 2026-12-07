@@ -4219,6 +4219,7 @@ async fn list_agent_models_returns_spawn_choices(expose_tiers: bool, snapshot: &
         vec![
             lookup("before"),
             lookup("after").insert_header("X-Models-Etag", "v2"),
+            lookup("recheck"),
             responses::sse_response(sse(vec![ev_completed("done")])),
         ],
     )

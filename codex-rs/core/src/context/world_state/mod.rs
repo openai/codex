@@ -64,6 +64,7 @@ pub(crate) use managed_developer_instructions::ManagedDeveloperInstructions;
 pub(crate) use managed_developer_instructions::ManagedDeveloperInstructionsState;
 pub(crate) use managed_developer_instructions::validate_managed_developer_instructions;
 pub(crate) use model::ModelInstructionsState;
+pub(crate) use model_catalog::ModelCatalogChange;
 pub(crate) use model_catalog::ModelCatalogState;
 pub(crate) use multi_agent_mode::MultiAgentModeState;
 pub(crate) use multi_agent_usage_hint::MultiAgentUsageHintState;
@@ -439,10 +440,14 @@ pub(crate) trait WorldStateSection: Send + Sync + 'static {
 pub(crate) struct WorldStateHash(String);
 
 impl WorldStateHash {
+    fn from_text(text: &str) -> Self {
+        Self(format!("{:x}", Sha1::digest(text.as_bytes())))
+    }
+
     pub(crate) fn from_json(value: &Value) -> Self {
         let mut value = value.clone();
         value.sort_all_objects();
-        Self(format!("{:x}", Sha1::digest(value.to_string().as_bytes())))
+        Self::from_text(&value.to_string())
     }
 
     pub(crate) fn from_fragment(fragment: &(impl ContextualUserFragment + ?Sized)) -> Self {

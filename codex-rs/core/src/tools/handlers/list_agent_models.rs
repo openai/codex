@@ -3,6 +3,8 @@
 use super::multi_agents_common::function_arguments;
 use super::multi_agents_spec::spawn_agent_models_description;
 use super::parse_arguments;
+use crate::session::session::Session;
+use crate::session::turn_context::TurnContext;
 use crate::tools::context::FunctionToolOutput;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::boxed_tool_output;
@@ -46,20 +48,12 @@ impl ToolExecutor<ToolInvocation> for ListAgentModelsHandler {
     fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
         Box::pin(async move {
             let _: ListAgentModelsArgs = parse_arguments(&function_arguments(invocation.payload)?)?;
-            let turn = &invocation.step_context.turn;
-            let mut models = invocation
-                .session
-                .services
-                .models_manager
-                .list_models(RefreshStrategy::Offline, turn.config.http_client_factory())
-                .await;
-            for model in &mut models {
-                model.service_tiers.retain(|tier| {
-                    turn.config.multi_agent_v2.expose_spawn_agent_service_tier
-                        && turn.config.features.service_tier_enabled(&tier.id)
-                });
-            }
-            let listing = spawn_agent_models_description(&models, turn.multi_agent_version);
+            let listing = agent_model_listing(
+                &invocation.session,
+                &invocation.step_context.turn,
+                RefreshStrategy::Offline,
+            )
+            .await;
             Ok(boxed_tool_output(FunctionToolOutput::from_text(
                 listing,
                 Some(true),
@@ -69,3 +63,22 @@ impl ToolExecutor<ToolInvocation> for ListAgentModelsHandler {
 }
 
 impl CoreToolRuntime for ListAgentModelsHandler {}
+
+pub(crate) async fn agent_model_listing(
+    session: &Session,
+    turn: &TurnContext,
+    refresh: RefreshStrategy,
+) -> String {
+    let mut models = session
+        .services
+        .models_manager
+        .list_models(refresh, turn.config.http_client_factory())
+        .await;
+    for model in &mut models {
+        model.service_tiers.retain(|tier| {
+            turn.config.multi_agent_v2.expose_spawn_agent_service_tier
+                && turn.config.features.service_tier_enabled(&tier.id)
+        });
+    }
+    spawn_agent_models_description(&models, turn.multi_agent_version)
+}

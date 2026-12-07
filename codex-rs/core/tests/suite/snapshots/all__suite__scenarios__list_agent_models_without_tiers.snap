@@ -22,3 +22,7 @@ Scenario: The agent looks up spawn choices before and after a mid-turn refresh r
 06:function_call/list_agent_models:{}
 07:function_call_output:Available model overrides (optional; inherited parent model is preferred):
     - `visible-model`: Fast and capable Reasoning efforts: low, medium (default), high.
+-- request 4 (turn) --
+08:function_call/list_agent_models:{}
+09:function_call_output:Available model overrides (optional; inherited parent model is preferred):
+    - `visible-model`: Fast and capable Reasoning efforts: low, medium (default), high.

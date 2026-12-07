@@ -22,3 +22,9 @@ Scenario: The agent looks up spawn choices before and after a mid-turn refresh r
 06:function_call/list_agent_models:{}
 07:function_call_output:Available model overrides (optional; inherited parent model is preferred):
     - `visible-model`: Fast and capable Reasoning efforts: low, medium (default), high.
+08:message/developer:
+    <model_catalog_change>The subagent model catalog changed. Earlier listings are stale. Call list_agent_mo... before selecting an override.</model_catalog_change> [hash=14160b27c0dd6da7]
+-- request 4 (turn) --
+09:function_call/list_agent_models:{}
+10:function_call_output:Available model overrides (optional; inherited parent model is preferred):
+    - `visible-model`: Fast and capable Reasoning efforts: low, medium (default), high.
