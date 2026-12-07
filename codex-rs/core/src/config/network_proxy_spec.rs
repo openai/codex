@@ -2,11 +2,10 @@ use codex_config::NetworkConstraints;
 use codex_execpolicy::Policy;
 use codex_mcp::NetworkPolicyMetadata;
 use codex_network_proxy::BlockedRequestObserver;
-use codex_network_proxy::ConfigReloader;
-use codex_network_proxy::ConfigReloaderFuture;
 use codex_network_proxy::ConfigState;
 use codex_network_proxy::EnvironmentNetworkPolicy;
 use codex_network_proxy::LocalBindingPolicy;
+use codex_network_proxy::ManagedProxyLaunch;
 use codex_network_proxy::ManagedProxyRouting;
 use codex_network_proxy::NetworkDecision;
 use codex_network_proxy::NetworkDomainPermission;
@@ -74,31 +73,6 @@ impl StartedNetworkProxy {
 
     pub(crate) fn network_policy_decider(&self) -> Option<Arc<dyn NetworkPolicyDecider>> {
         self.network_policy_decider.as_ref().map(Arc::clone)
-    }
-}
-
-#[derive(Clone)]
-struct StaticNetworkProxyReloader {
-    state: ConfigState,
-}
-
-impl StaticNetworkProxyReloader {
-    fn new(state: ConfigState) -> Self {
-        Self { state }
-    }
-}
-
-impl ConfigReloader for StaticNetworkProxyReloader {
-    fn maybe_reload(&self) -> ConfigReloaderFuture<'_, Option<ConfigState>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn reload_now(&self) -> ConfigReloaderFuture<'_, ConfigState> {
-        Box::pin(async { Ok(self.state.clone()) })
-    }
-
-    fn source_label(&self) -> String {
-        "StaticNetworkProxyReloader".to_string()
     }
 }
 
@@ -231,11 +205,13 @@ impl NetworkProxySpec {
         enable_network_approval_flow: bool,
         audit_metadata: NetworkProxyAuditMetadata,
     ) -> std::io::Result<StartedNetworkProxy> {
-        let state = self.build_state_with_audit_metadata(
+        let launch = ManagedProxyLaunch::local(
+            self.effective_config(),
+            self.constraints.clone(),
             audit_metadata,
-            Platform::native(),
             local_binding_policy,
-        )?;
+        )
+        .map_err(std::io::Error::other)?;
         let active_decider: Option<Arc<dyn NetworkPolicyDecider>> =
             if !enable_network_approval_flow || self.hard_deny_allowlist_misses {
                 None
@@ -247,7 +223,7 @@ impl NetworkProxySpec {
                 policy_decider.clone()
             };
         let (proxy, handle) = NetworkProxy::start_managed(
-            state,
+            launch,
             managed_proxy_routing,
             active_decider,
             blocked_request_observer,
@@ -509,10 +485,8 @@ impl NetworkProxySpec {
         local_binding_policy: LocalBindingPolicy,
     ) -> std::io::Result<NetworkProxyState> {
         let state = self.build_config_state_for_spec(executor_os)?;
-        let reloader = Arc::new(StaticNetworkProxyReloader::new(state.clone()));
-        Ok(NetworkProxyState::with_reloader_and_audit_metadata(
+        Ok(NetworkProxyState::from_static_config(
             state,
-            reloader,
             audit_metadata,
             local_binding_policy,
         ))
@@ -522,14 +496,21 @@ impl NetworkProxySpec {
         &self,
         executor_os: Platform,
     ) -> std::io::Result<ConfigState> {
+        build_config_state(
+            self.effective_config(),
+            self.constraints.clone(),
+            executor_os,
+        )
+        .map_err(|err| std::io::Error::other(format!("failed to build network proxy state: {err}")))
+    }
+
+    fn effective_config(&self) -> NetworkProxyConfig {
         let mut config = self.config.clone();
         if !self.enabled() {
             // Retained managed constraints must not let brokerage activate a disabled proxy.
             config.set_credential_broker_enabled(/*enabled*/ false);
         }
-        build_config_state(config, self.constraints.clone(), executor_os).map_err(|err| {
-            std::io::Error::other(format!("failed to build network proxy state: {err}"))
-        })
+        config
     }
 
     fn apply_requirements(

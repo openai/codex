@@ -4,6 +4,7 @@ mod execution_scope;
 mod managed_routing_tests;
 
 use crate::attribution::PROXY_ATTRIBUTION_TOKEN_ENV_KEY;
+use crate::certs::PlatformRoots;
 use crate::config;
 use crate::connection_lifecycle::ProxyListeners;
 use crate::credential_broker::BROKERED_CREDENTIALS_ENV_KEY;
@@ -137,9 +138,52 @@ pub enum ManagedProxyRouting {
     DedicatedListeners,
 }
 
+/// Policy state and the platform roots prepared for one managed proxy launch.
+pub struct ManagedProxyLaunch {
+    state: NetworkProxyState,
+    platform_roots: PlatformRoots,
+}
+
+impl ManagedProxyLaunch {
+    /// Compiles local policy, keeping its platform roots for the child trust bundle.
+    pub fn local(
+        config: config::NetworkProxyConfig,
+        constraints: crate::NetworkProxyConstraints,
+        audit_metadata: crate::NetworkProxyAuditMetadata,
+        local_binding_policy: crate::LocalBindingPolicy,
+    ) -> Result<Self> {
+        let platform_roots = PlatformRoots::new();
+        let state = crate::state::build_config_state_with_roots(
+            config,
+            constraints,
+            crate::Platform::native(),
+            &platform_roots,
+        )
+        .map_err(|err| anyhow::anyhow!("failed to build network proxy state: {err}"))?;
+        Ok(Self {
+            state: NetworkProxyState::from_static_config(
+                state,
+                audit_metadata,
+                local_binding_policy,
+            ),
+            platform_roots,
+        })
+    }
+}
+
+impl From<NetworkProxyState> for ManagedProxyLaunch {
+    fn from(state: NetworkProxyState) -> Self {
+        Self {
+            state,
+            platform_roots: PlatformRoots::new(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct NetworkProxyBuilder {
     state: Option<Arc<NetworkProxyState>>,
+    platform_roots: PlatformRoots,
     http_addr: Option<SocketAddr>,
     socks_addr: Option<SocketAddr>,
     managed_by_codex: bool,
@@ -152,6 +196,7 @@ impl Default for NetworkProxyBuilder {
     fn default() -> Self {
         Self {
             state: None,
+            platform_roots: PlatformRoots::new(),
             http_addr: None,
             socks_addr: None,
             managed_by_codex: true,
@@ -235,7 +280,8 @@ impl NetworkProxyBuilder {
                 unix_sockets: None,
                 ..current_cfg
             };
-            let runtime_settings = NetworkProxyRuntimeSettings::from_config(&current_cfg)?;
+            let runtime_settings =
+                NetworkProxyRuntimeSettings::from_config(&current_cfg, &self.platform_roots)?;
             (current_cfg, runtime_settings, None)
         };
         let (requested_http_addr, requested_socks_addr, reserved_listeners) = if self
@@ -312,7 +358,8 @@ impl NetworkProxyBuilder {
         });
 
         #[cfg(not(target_os = "windows"))]
-        let runtime_settings = NetworkProxyRuntimeSettings::from_config(&current_cfg)?;
+        let runtime_settings =
+            NetworkProxyRuntimeSettings::from_config(&current_cfg, &self.platform_roots)?;
 
         Ok(NetworkProxy {
             state,
@@ -450,15 +497,19 @@ struct NetworkProxyRuntimeSettings {
 }
 
 impl NetworkProxyRuntimeSettings {
-    fn from_config(config: &config::NetworkProxyConfig) -> Result<Self> {
+    fn from_config(
+        config: &config::NetworkProxyConfig,
+        platform_roots: &PlatformRoots,
+    ) -> Result<Self> {
         let mitm_ca_trust_bundle = if config.mitm {
             let env = crate::certs::ca_env_from_process();
             Some(match config.mitm_ca.as_ref() {
                 Some(ca) => crate::certs::managed_ca_trust_bundle_for_external_cert_path(
                     std::path::Path::new(&ca.certificate_file),
                     &env,
+                    platform_roots,
                 )?,
-                None => crate::certs::managed_ca_trust_bundle(&env)?,
+                None => crate::certs::managed_ca_trust_bundle(&env, platform_roots)?,
             })
         } else {
             None
@@ -955,14 +1006,15 @@ impl NetworkProxy {
     /// Starts a Codex-managed proxy from resolved policy. Keep the handle for as long as
     /// clients need the proxy. A disabled policy returns the proxy and an inactive handle.
     pub async fn start_managed(
-        state: NetworkProxyState,
+        launch: ManagedProxyLaunch,
         routing: ManagedProxyRouting,
         policy_decider: Option<Arc<dyn NetworkPolicyDecider>>,
         blocked_request_observer: Option<Arc<dyn BlockedRequestObserver>>,
     ) -> Result<(Self, NetworkProxyHandle)> {
         // Startup errors can cross the executor RPC boundary. Keep the stage and immediate cause.
         let proxy = NetworkProxyBuilder {
-            state: Some(Arc::new(state)),
+            state: Some(Arc::new(launch.state)),
+            platform_roots: launch.platform_roots,
             managed_by_codex: true,
             managed_proxy_routing: routing,
             policy_decider,
@@ -1725,7 +1777,7 @@ impl NetworkProxy {
             .state
             .local_binding_policy
             .resolved_config(&new_state.config);
-        let settings = NetworkProxyRuntimeSettings::from_config(&config)?;
+        let settings = NetworkProxyRuntimeSettings::from_config(&config, &PlatformRoots::new())?;
         self.state.replace_config_state(new_state).await?;
         let mut guard = self
             .runtime_settings

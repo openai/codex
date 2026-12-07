@@ -250,6 +250,22 @@ impl ConfigReloader for StaticConfigReloader {
     }
 }
 
+struct StaticNetworkProxyReloader(ConfigState);
+
+impl ConfigReloader for StaticNetworkProxyReloader {
+    fn source_label(&self) -> String {
+        "StaticNetworkProxyReloader".to_string()
+    }
+
+    fn maybe_reload(&self) -> ConfigReloaderFuture<'_, Option<ConfigState>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn reload_now(&self) -> ConfigReloaderFuture<'_, ConfigState> {
+        Box::pin(async { Ok(self.0.clone()) })
+    }
+}
+
 pub trait BlockedRequestObserver: Send + Sync + 'static {
     fn on_blocked_request(&self, request: BlockedRequest) -> BlockedRequestObserverFuture<'_>;
 }
@@ -425,6 +441,21 @@ impl NetworkProxyState {
             proxy_state.credential_broker = Arc::new(std::sync::RwLock::new(broker));
         }
         Ok(proxy_state)
+    }
+
+    /// Builds a proxy state whose explicit reloads restore the initial configuration.
+    pub fn from_static_config(
+        state: ConfigState,
+        audit_metadata: NetworkProxyAuditMetadata,
+        local_binding_policy: LocalBindingPolicy,
+    ) -> Self {
+        let reloader = Arc::new(StaticNetworkProxyReloader(state.clone()));
+        Self::with_reloader_and_audit_metadata(
+            state,
+            reloader,
+            audit_metadata,
+            local_binding_policy,
+        )
     }
 
     /// A standalone policy may narrow a wildcard ceiling to an explicit local grant.
@@ -1629,6 +1660,46 @@ mod tests {
             network.set_allow_unix_sockets(unix_sockets.to_vec());
         }
         network
+    }
+
+    #[tokio::test]
+    async fn managed_proxy_reads_platform_roots_once_per_mitm_launch() -> Result<()> {
+        use crate::certs::PLATFORM_ROOT_READS;
+        use crate::certs::TEST_MITM_CA;
+
+        let dir = tempfile::tempdir()?;
+        let ca = crate::certs::ManagedMitmCa::for_test(dir.path())?;
+        let launches = async {
+            for (mitm, expected_reads) in [(false, 0), (true, 1), (true, 2)] {
+                let config = NetworkProxyConfig {
+                    enabled: true,
+                    mitm,
+                    ..Default::default()
+                };
+                let launch = crate::ManagedProxyLaunch::local(
+                    config,
+                    Default::default(),
+                    Default::default(),
+                    LocalBindingPolicy::DefaultFalse,
+                )?;
+                let (_, handle) = crate::NetworkProxy::start_managed(
+                    launch,
+                    crate::ManagedProxyRouting::DedicatedListeners,
+                    /*policy_decider*/ None,
+                    /*blocked_request_observer*/ None,
+                )
+                .await?;
+                assert_eq!(
+                    PLATFORM_ROOT_READS.with(std::cell::Cell::get),
+                    expected_reads
+                );
+                handle.shutdown().await?;
+            }
+            Ok(())
+        };
+        TEST_MITM_CA
+            .scope(ca, PLATFORM_ROOT_READS.scope(Default::default(), launches))
+            .await
     }
 
     #[tokio::test]

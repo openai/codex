@@ -52,8 +52,13 @@ static MANAGED_MITM_CAS: LazyLock<Mutex<HashMap<PathBuf, Arc<ManagedMitmCa>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 const MAX_EXTERNAL_CA_FILE_BYTES: u64 = 1024 * 1024;
 
+/// The raw OS roots for one startup. Each consumer filters inherited CA
+/// paths separately, and only the child bundle trusts the proxy CA.
+pub(crate) type PlatformRoots = std::sync::OnceLock<Vec<CertificateDer<'static>>>;
+
 #[cfg(test)]
 tokio::task_local! {
+    pub(super) static PLATFORM_ROOT_READS: std::cell::Cell<usize>;
     pub(super) static TEST_MITM_CA: Arc<ManagedMitmCa>;
 }
 
@@ -312,41 +317,50 @@ fn managed_ca_dir() -> Result<PathBuf> {
 
 pub(crate) fn managed_ca_trust_bundle(
     env: &HashMap<&'static str, String>,
+    platform_roots: &PlatformRoots,
 ) -> Result<ManagedMitmCaTrustBundle> {
     let ca = ManagedMitmCa::load_or_create()?;
-    managed_ca_trust_bundle_for_cert_path(ca.certificate_path(), env)
+    managed_ca_trust_bundle_for_cert_path(ca.certificate_path(), env, platform_roots)
 }
 
 pub(crate) fn managed_ca_trust_bundle_for_cert_path(
     cert_path: &Path,
     env: &HashMap<&'static str, String>,
+    platform_roots: &PlatformRoots,
 ) -> Result<ManagedMitmCaTrustBundle> {
     let proxy_dir = cert_path
         .parent()
         .ok_or_else(|| anyhow!("managed MITM CA cert path is missing a parent"))?;
-    managed_ca_trust_bundle_for_cert_path_in_dir(cert_path, proxy_dir, env)
+    managed_ca_trust_bundle_for_cert_path_in_dir(cert_path, proxy_dir, env, platform_roots)
 }
 
 pub(crate) fn managed_ca_trust_bundle_for_external_cert_path(
     cert_path: &Path,
     env: &HashMap<&'static str, String>,
+    platform_roots: &PlatformRoots,
 ) -> Result<ManagedMitmCaTrustBundle> {
     let proxy_dir = managed_ca_dir()?.join(MANAGED_MITM_EXTERNAL_CA_DIR);
-    managed_ca_trust_bundle_for_cert_path_in_dir(cert_path, &proxy_dir, env)
+    managed_ca_trust_bundle_for_cert_path_in_dir(cert_path, &proxy_dir, env, platform_roots)
 }
 
 fn managed_ca_trust_bundle_for_cert_path_in_dir(
     cert_path: &Path,
     proxy_dir: &Path,
     env: &HashMap<&'static str, String>,
+    platform_roots: &PlatformRoots,
 ) -> Result<ManagedMitmCaTrustBundle> {
     let startup_env_values = startup_ca_file_env_values(env);
     let startup_cert_dir = env
         .get(SSL_CERT_DIR_ENV_KEY)
         .filter(|value| !value.is_empty())
         .map(String::as_str);
-    let trust_bundle =
-        build_managed_ca_trust_bundle(cert_path, proxy_dir, &startup_env_values, startup_cert_dir)?;
+    let trust_bundle = build_managed_ca_trust_bundle(
+        cert_path,
+        proxy_dir,
+        &startup_env_values,
+        startup_cert_dir,
+        platform_roots,
+    )?;
     let path = persist_managed_ca_trust_bundle(proxy_dir, &trust_bundle)?;
 
     Ok(ManagedMitmCaTrustBundle {
@@ -358,6 +372,7 @@ fn managed_ca_trust_bundle_for_cert_path_in_dir(
 pub(crate) fn upstream_tls_root_store_for_cert_path(
     managed_ca_cert_path: &Path,
     env: &HashMap<&'static str, String>,
+    platform_roots: &PlatformRoots,
 ) -> Result<Arc<rustls::RootCertStore>> {
     let startup_env_values = startup_ca_file_env_values(env);
     let startup_cert_dir = env
@@ -370,6 +385,7 @@ pub(crate) fn upstream_tls_root_store_for_cert_path(
         &external_trust_bundle_dir,
         &startup_env_values,
         startup_cert_dir,
+        platform_roots,
     )?;
     let mut roots = rustls::RootCertStore::empty();
     let (_, ignored) = roots.add_parsable_certificates(certificates);
@@ -400,6 +416,7 @@ fn build_managed_ca_trust_bundle(
     trust_bundle_dir: &Path,
     startup_env_values: &HashMap<&'static str, String>,
     startup_cert_dir: Option<&str>,
+    platform_roots: &PlatformRoots,
 ) -> Result<String> {
     let mut trust_bundle = String::new();
     for cert in load_platform_and_startup_root_certificates(
@@ -407,6 +424,7 @@ fn build_managed_ca_trust_bundle(
         trust_bundle_dir,
         startup_env_values,
         startup_cert_dir,
+        platform_roots,
     )? {
         push_certificate_pem(&mut trust_bundle, cert.as_ref());
     }
@@ -416,11 +434,26 @@ fn build_managed_ca_trust_bundle(
     Ok(trust_bundle)
 }
 
+fn load_platform_roots() -> Vec<CertificateDer<'static>> {
+    #[cfg(test)]
+    let _ = PLATFORM_ROOT_READS.try_with(|reads| reads.set(reads.get() + 1));
+    let rustls_native_certs::CertificateResult { certs, errors, .. } =
+        crate::native_certs::load_platform_native_certs();
+    if !errors.is_empty() {
+        warn!(
+            native_root_error_count = errors.len(),
+            "encountered errors while loading native root certificates for MITM trust bundle"
+        );
+    }
+    certs
+}
+
 fn load_platform_and_startup_root_certificates(
     managed_ca_cert_path: &Path,
     trust_bundle_dir: &Path,
     startup_env_values: &HashMap<&'static str, String>,
     startup_cert_dir: Option<&str>,
+    platform_roots: &PlatformRoots,
 ) -> Result<Vec<CertificateDer<'static>>> {
     let managed_ca_cert = fs::read(managed_ca_cert_path).with_context(|| {
         format!(
@@ -430,15 +463,7 @@ fn load_platform_and_startup_root_certificates(
     })?;
     let managed_ca_cert = CertificateDer::from_pem_slice(&managed_ca_cert)
         .context("failed to parse managed MITM CA certificate")?;
-    let rustls_native_certs::CertificateResult { certs, errors, .. } =
-        crate::native_certs::load_platform_native_certs();
-    if !errors.is_empty() {
-        warn!(
-            native_root_error_count = errors.len(),
-            "encountered errors while loading native root certificates for MITM trust bundle"
-        );
-    }
-    let mut certificates = certs;
+    let mut certificates = platform_roots.get_or_init(load_platform_roots).clone();
     let mut appended_startup_paths = HashSet::new();
     for path in CUSTOM_CA_ENV_KEYS
         .into_iter()
@@ -1073,6 +1098,7 @@ mod tests {
             &certificate_path,
             artifact_dir.path(),
             &HashMap::new(),
+            &PlatformRoots::new(),
         )
         .unwrap();
 
@@ -1112,6 +1138,7 @@ mod tests {
             &certificate_path,
             artifact_dir.path(),
             &env,
+            &PlatformRoots::new(),
         )
         .unwrap();
         let trust_bundle = fs::read_to_string(trust_bundle.path).unwrap();
@@ -1245,8 +1272,12 @@ mod tests {
             ("NIX_SSL_CERT_FILE", missing_client_bundle),
         ]);
 
-        let trust_bundle =
-            managed_ca_trust_bundle_for_cert_path(&managed_ca_cert_path, &env).unwrap();
+        let trust_bundle = managed_ca_trust_bundle_for_cert_path(
+            &managed_ca_cert_path,
+            &env,
+            &PlatformRoots::new(),
+        )
+        .unwrap();
         assert_eq!(
             trust_bundle.startup_env_values,
             HashMap::from([("SSL_CERT_FILE", startup_ca_bundle_path)])
@@ -1284,8 +1315,12 @@ mod tests {
             inherited_bundle_path.display().to_string(),
         )]);
 
-        let trust_bundle =
-            managed_ca_trust_bundle_for_cert_path(&managed_ca_cert_path, &env).unwrap();
+        let trust_bundle = managed_ca_trust_bundle_for_cert_path(
+            &managed_ca_cert_path,
+            &env,
+            &PlatformRoots::new(),
+        )
+        .unwrap();
         let baseline_bundle = fs::read_to_string(&trust_bundle.path).unwrap();
         let baseline_certs = CertificateDer::pem_slice_iter(baseline_bundle.as_bytes())
             .collect::<std::result::Result<Vec<_>, _>>()

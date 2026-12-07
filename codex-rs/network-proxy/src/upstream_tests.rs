@@ -77,11 +77,18 @@ async fn mitm_upstream_client_trusts_startup_custom_ca() {
         "SSL_CERT_FILE",
         startup_ca_path.to_string_lossy().into_owned(),
     )]);
-    let roots =
-        crate::certs::upstream_tls_root_store_for_cert_path(&managed_ca_path, &env).unwrap();
-    let baseline_roots =
-        crate::certs::upstream_tls_root_store_for_cert_path(&managed_ca_path, &HashMap::new())
-            .unwrap();
+    let roots = crate::certs::upstream_tls_root_store_for_cert_path(
+        &managed_ca_path,
+        &env,
+        &Default::default(),
+    )
+    .unwrap();
+    let baseline_roots = crate::certs::upstream_tls_root_store_for_cert_path(
+        &managed_ca_path,
+        &HashMap::new(),
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(roots.len(), baseline_roots.len() + 1);
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

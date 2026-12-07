@@ -7,6 +7,7 @@ use crate::process_telemetry::ProcessTelemetry;
 use codex_exec_server_protocol::JSONRPCErrorError;
 use codex_exec_server_protocol::ProcessStartErrorData;
 use codex_file_system::WindowsSandboxSelection;
+use codex_network_proxy::ManagedProxyLaunch;
 use codex_network_proxy::NetworkPolicyAuditObserver;
 use codex_network_proxy::NetworkPolicyDecider;
 use codex_network_proxy::NetworkProxy;
@@ -271,7 +272,7 @@ async fn prepare_managed_network(
             }),
     });
     let (proxy, handle) = NetworkProxy::start_managed(
-        state,
+        ManagedProxyLaunch::from(state),
         routing,
         network_policy_decider,
         /*blocked_request_observer*/ None,
