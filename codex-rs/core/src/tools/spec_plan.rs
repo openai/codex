@@ -1749,6 +1749,10 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                         SpawnAgentToolOptions {
                             available_models: turn_context.available_models.clone(),
                             expose_service_tier,
+                            expose_environment_ids: turn_context
+                                .config
+                                .multi_agent_v2
+                                .expose_spawn_agent_environment_ids,
                             multi_agent_version: turn_context.multi_agent_version,
                             hide_model_catalog_in_context,
                             model_catalog_in_context: turn_context
@@ -1866,6 +1870,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                     expose_agent_type: !turn_context.config.agent_roles.is_empty(),
                     hide_agent_type_model_reasoning: false,
                     expose_spawn_agent_model_overrides: true,
+                    expose_environment_ids: false,
                     expose_service_tier,
                     usage_hint_text: turn_context.config.multi_agent_v2.usage_hint_text.clone(),
                 }),

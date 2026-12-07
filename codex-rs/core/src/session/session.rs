@@ -76,6 +76,7 @@ pub(crate) struct AgentOutcomeReporting {
 /// A session has at most 1 running task at a time, and can be interrupted by user input.
 pub(crate) struct Session {
     pub(crate) thread_id: ThreadId,
+    pub(crate) is_resumed: bool,
     pub(crate) context_ids: ThreadContextIds,
     pub(crate) agent_runtime: AgentRuntimeServices,
     pub(crate) outcome_reporting: Option<AgentOutcomeReporting>,
@@ -344,6 +345,10 @@ impl SessionConfiguration {
     ) -> ThreadSettingsSnapshot {
         let collaboration_mode = self.step_settings.mode_on_resume();
         ThreadSettingsSnapshot {
+            spawn_environment_ids: self
+                .original_config_do_not_use
+                .spawn_environment_ids
+                .clone(),
             spawn_service_tier_override: self.step_settings.spawn_service_tier_override.clone(),
             model: self.step_settings.collaboration_mode.model().to_string(),
             model_provider_id: self.original_config_do_not_use.model_provider_id.clone(),
@@ -412,6 +417,9 @@ impl SessionConfiguration {
         super::environment::validate_environment_configs(
             environments,
             &self.original_config_do_not_use.features,
+            self.original_config_do_not_use
+                .spawn_environment_ids
+                .as_deref(),
         )
     }
 
@@ -533,6 +541,9 @@ impl SessionConfiguration {
         super::environment::validate_environment_configs(
             next_environments,
             &next_configuration.original_config_do_not_use.features,
+            self.original_config_do_not_use
+                .spawn_environment_ids
+                .as_deref(),
         )?;
         // Apply step settings last: the proposed permissions and environment
         // selections must be complete before deriving their validation constraints.
@@ -2170,6 +2181,7 @@ impl Session {
             let (mcp_prewarm_tx, mcp_prewarm_rx) = async_channel::bounded(1);
             let sess = Arc::new(Session {
                 thread_id,
+                is_resumed: matches!(initial_history, InitialHistory::Resumed(_)),
                 context_ids,
                 agent_runtime,
                 outcome_reporting,
@@ -2342,6 +2354,13 @@ impl Session {
                 InitialHistory::New => codex_hooks::SessionStartSource::Startup,
                 InitialHistory::Cleared => codex_hooks::SessionStartSource::Clear,
             };
+
+            // A restricted child can be interrupted before its first turn checkpoints settings.
+            if matches!(initial_history, InitialHistory::New) && config.spawn_environment_ids.is_some() {
+                sess.checkpoint_thread_settings().await.map_err(|err| {
+                    CodexErr::Fatal(format!("failed to persist child environment selection: {err}"))
+                })?;
+            }
 
             // record_initial_history can emit events. We record only after the SessionConfiguredEvent is emitted.
             Box::pin(sess.record_initial_history(initial_history)).await;

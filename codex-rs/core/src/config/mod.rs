@@ -1222,6 +1222,9 @@ pub struct Config {
     /// Settings specific to the task-path-based multi-agent tool surface.
     pub multi_agent_v2: MultiAgentV2Config,
 
+    /// Immutable ceiling on executor selections for this agent and its descendants.
+    pub spawn_environment_ids: Option<Vec<String>>,
+
     /// Context-window token budget configuration, when enabled.
     pub token_budget: Option<TokenBudgetConfig>,
     /// Runtime snapshot of configured token-budget preferences before startup activation.
@@ -1484,6 +1487,7 @@ pub struct MultiAgentV2Config {
     pub multi_agent_mode_hint_text: Option<String>,
     pub tool_namespace: Option<String>,
     pub hide_spawn_agent_metadata: bool,
+    pub expose_spawn_agent_environment_ids: bool,
     pub expose_spawn_agent_model_overrides: bool,
     pub expose_spawn_agent_service_tier: bool,
     pub wait_agent_enabled: bool,
@@ -1510,6 +1514,7 @@ impl MultiAgentV2Config {
             multi_agent_mode_hint_text: None,
             tool_namespace: Some(DEFAULT_MULTI_AGENT_V2_TOOL_NAMESPACE.to_string()),
             hide_spawn_agent_metadata: true,
+            expose_spawn_agent_environment_ids: false,
             expose_spawn_agent_model_overrides: true,
             expose_spawn_agent_service_tier: false,
             wait_agent_enabled: true,
@@ -3020,6 +3025,9 @@ fn resolve_multi_agent_v2_config(config_toml: &ConfigToml) -> MultiAgentV2Config
     let hide_spawn_agent_metadata = base
         .and_then(|config| config.hide_spawn_agent_metadata)
         .unwrap_or(default.hide_spawn_agent_metadata);
+    let expose_spawn_agent_environment_ids = base
+        .and_then(|config| config.expose_spawn_agent_environment_ids)
+        .unwrap_or(default.expose_spawn_agent_environment_ids);
     let expose_spawn_agent_model_overrides = base
         .and_then(|config| config.expose_spawn_agent_model_overrides)
         .unwrap_or(default.expose_spawn_agent_model_overrides);
@@ -3080,6 +3088,7 @@ fn resolve_multi_agent_v2_config(config_toml: &ConfigToml) -> MultiAgentV2Config
         hide_spawn_agent_metadata,
         expose_spawn_agent_model_overrides,
         expose_spawn_agent_service_tier,
+        expose_spawn_agent_environment_ids,
         wait_agent_enabled,
         interrupt_at_item_boundary,
         disable_native_tools,
@@ -5068,6 +5077,7 @@ impl Config {
             thread_unload_delay,
             ghost_snapshot,
             multi_agent_v2,
+            spawn_environment_ids: None,
             token_budget,
             token_budget_startup_config: None,
             rollout_budget,

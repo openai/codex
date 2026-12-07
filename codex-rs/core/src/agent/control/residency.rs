@@ -328,11 +328,13 @@ impl V2Residency {
                     }
                 }
             };
-            // Capacity eviction keeps its existing policy of retaining unstarted workers.
-            if matches!(
-                candidate_thread.agent_status().await,
-                AgentStatus::PendingInit
-            ) {
+            // Resumed ancestors can stay PendingInit indefinitely without a turn of their own.
+            if !candidate_thread.session.is_resumed
+                && matches!(
+                    candidate_thread.agent_status().await,
+                    AgentStatus::PendingInit
+                )
+            {
                 continue;
             }
             match manager

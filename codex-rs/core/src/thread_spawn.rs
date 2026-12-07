@@ -105,9 +105,18 @@ pub(crate) async fn spawn(
     step_context: &StepContext,
     call_id: &ToolCallId,
     request: ThreadSpawnRequest,
+    environment_ids: Option<Vec<String>>,
 ) -> Result<ThreadSpawnResult, ThreadSpawnError> {
     let (request, message) = request.into_parts()?;
-    let (settings, task_name) = prepare(session, step_context, call_id, request).await?;
+    let (mut settings, task_name) = prepare(session, step_context, call_id, request).await?;
+    if let Some(ids) = environment_ids {
+        let selected = step_context
+            .inherited_environments
+            .select_for_child(&ids)
+            .map_err(ThreadSpawnError::Preparation)?;
+        settings.options.environments = Some(selected);
+        settings.config.spawn_environment_ids = Some(ids);
+    }
     let request = SpawnRequest {
         caller: session.thread_id,
         config: settings.config,

@@ -33,17 +33,26 @@ pub(super) fn multi_agent_v2_handler(
             if tool.name == "spawn_agent"
                 && let Some(catalog) = parameters.properties.as_mut()
             {
+                // Catalog overrides cannot enable the selector or require it.
+                if let Some(schema) = properties.remove("environment_ids") {
+                    catalog.insert("environment_ids".to_string(), schema);
+                } else {
+                    catalog.remove("environment_ids");
+                }
                 if let Some(tier) = properties.remove("service_tier")
                     && catalog.contains_key("model")
                 {
                     catalog.entry("service_tier".to_string()).or_insert(tier);
                 } else {
                     catalog.remove("service_tier");
-                    if let Some(required) = parameters.required.take() {
-                        let mut required = required.into_vec();
-                        required.retain(|name| name != "service_tier");
-                        parameters.required = Some(required.into_boxed_slice());
-                    }
+                }
+                if let Some(required) = parameters.required.take() {
+                    let mut required = required.into_vec();
+                    required.retain(|name| {
+                        name != "environment_ids"
+                            && (name != "service_tier" || catalog.contains_key(name))
+                    });
+                    parameters.required = Some(required.into_boxed_slice());
                 }
             }
             // Argument transport requires these markers even without server encryption config.

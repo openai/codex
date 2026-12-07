@@ -812,3 +812,135 @@ openai_base_url = "{redirected_base_url}"
 
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cold_followups_inherit_environments_from_the_parent() -> Result<()> {
+    let server = start_mock_server().await;
+    let configure = |config: &mut codex_core::config::Config| {
+        config.model = Some(ROLE_MODEL.to_owned());
+        for feature in [Feature::Collab, Feature::MultiAgentV2, Feature::Sqlite] {
+            config
+                .features
+                .enable(feature)
+                .expect("enable test feature");
+        }
+        config.multi_agent_v2.max_concurrent_threads_per_session = 4;
+    };
+    let initial = test_codex()
+        .with_config(move |config| {
+            configure(config);
+            config.multi_agent_v2.expose_spawn_agent_environment_ids = true;
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    let environment = initial
+        .executor_environment()
+        .selection()
+        .environment_id
+        .clone();
+
+    // Root -> worker -> two siblings. Only the second sibling has an executor.
+    for (prompt, call, tool, args) in [
+        (
+            "start the team",
+            "spawn-team",
+            "spawn_agent",
+            json!({"task_name": "worker", "message": "create siblings", "fork_turns": "none"}),
+        ),
+        (
+            "create siblings",
+            "spawn-first",
+            "spawn_agent",
+            json!({"task_name": "first", "message": "first task", "fork_turns": "none", "environment_ids": []}),
+        ),
+        (
+            "spawn-first",
+            "spawn-second",
+            "spawn_agent",
+            json!({"task_name": "second", "message": "second task", "fork_turns": "none", "environment_ids": [environment]}),
+        ),
+        (
+            "restart the team",
+            "wake-first",
+            "followup_task",
+            json!({"target": "/root/worker/first", "message": "wake your sibling"}),
+        ),
+        (
+            "wake your sibling",
+            "wake-second",
+            "followup_task",
+            json!({"target": "/root/worker/second", "message": "continue your task"}),
+        ),
+    ] {
+        mount_sse_once_match(
+            &server,
+            move |request: &wiremock::Request| {
+                // Match incoming messages and tool results, skipping the sender's tool arguments.
+                let body: Value =
+                    serde_json::from_slice(&decoded_body(request).expect("request body"))
+                        .expect("Responses request");
+                body["input"].as_array().is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item["type"] != "function_call" && item.to_string().contains(prompt)
+                    })
+                })
+            },
+            sse(vec![
+                ev_response_created(call),
+                ev_function_call_with_namespace(
+                    call,
+                    COLLABORATION_NAMESPACE,
+                    tool,
+                    &args.to_string(),
+                ),
+                ev_completed(call),
+            ]),
+        )
+        .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(sse_response(sse(vec![ev_completed("done")])))
+        .with_priority(/*p*/ 10)
+        .mount(&server)
+        .await;
+    let mut created = initial.thread_manager.subscribe_thread_created();
+    initial.submit_turn("start the team").await?;
+    let mut next_child =
+        async || tokio::time::timeout(Duration::from_secs(10), created.recv()).await;
+    let worker = next_child().await??;
+    let first = next_child().await??;
+    let second = next_child().await??;
+    for id in [first, second, worker] {
+        let child = initial.thread_manager.get_thread(id).await?;
+        wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+        child.shutdown_and_wait().await?;
+    }
+    let resumed = test_codex()
+        .with_config(configure)
+        .restart_with_auto_env(&server, &initial)
+        .await?;
+    assert_eq!(
+        resumed.thread_manager.list_thread_ids().await,
+        vec![resumed.session_configured.thread_id]
+    );
+
+    resumed.submit_turn("restart the team").await?;
+    let first = resumed.thread_manager.get_thread(first).await?;
+    wait_for_event(&first, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+    assert!(first.environment_selections().await.is_empty());
+    let second = resumed.thread_manager.get_thread(second).await?;
+    let worker = resumed.thread_manager.get_thread(worker).await?;
+    assert_eq!(
+        second.environment_selections().await,
+        worker.environment_selections().await
+    );
+    assert_eq!(
+        second
+            .thread_settings_snapshot()
+            .await
+            .spawn_environment_ids,
+        Some(vec![environment])
+    );
+    Ok(())
+}

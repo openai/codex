@@ -3158,24 +3158,31 @@ async fn deferred_executor_stays_pending_after_materialization() -> Result<()> {
     Ok(())
 }
 
-#[test_case(false, "multi_agent_v1"; "v1")]
-#[test_case(true, "collaboration"; "v2")]
+#[test_case(false, "multi_agent_v1", None; "v1")]
+#[test_case(true, "collaboration", None; "v2")]
+#[test_case(true, "collaboration", Some(&[REMOTE_ENVIRONMENT_ID]); "remote_only")]
+#[test_case(true, "collaboration", Some(&[]); "no_environments")]
+#[test_case(true, "collaboration", Some(&[LOCAL_ENVIRONMENT_ID, REMOTE_ENVIRONMENT_ID]); "both")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deferred_executor_spawn_agent_inherits_ready_step_environments(
     multi_agent_v2: bool,
     namespace: &str,
+    environment_ids: Option<&[&str]>,
 ) -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let server = start_mock_server().await;
     let wait_call_id = "wait-for-spawn-environment";
     let spawn_call_id = "spawn-in-ready-environment";
     let message = "inspect the ready step environment";
-    let spawn_arguments = if multi_agent_v2 {
+    let mut spawn_arguments = if multi_agent_v2 {
         json!({ "message": message, "task_name": "worker" })
     } else {
         json!({ "message": message })
+    };
+    let expose_environment_ids = environment_ids.is_some();
+    if let Some(ids) = environment_ids {
+        spawn_arguments["environment_ids"] = json!(ids);
     }
-    .to_string();
     let response_mock = mount_sse_sequence(
         &server,
         vec![
@@ -3194,7 +3201,7 @@ async fn deferred_executor_spawn_agent_inherits_ready_step_environments(
                     spawn_call_id,
                     namespace,
                     "spawn_agent",
-                    &spawn_arguments,
+                    &spawn_arguments.to_string(),
                 ),
                 ev_completed("resp-spawn"),
             ]),
@@ -3225,6 +3232,13 @@ async fn deferred_executor_spawn_agent_inherits_ready_step_environments(
     let mut builder = test_codex()
         .with_exec_server_url(format!("ws://{}", listener.local_addr()?))
         .with_config(move |config| {
+            config.multi_agent_v2.expose_spawn_agent_environment_ids = expose_environment_ids;
+            if expose_environment_ids {
+                config
+                    .features
+                    .enable(Feature::SubagentThreadEnvironments)
+                    .expect("enable thread environments");
+            }
             config.project_doc_max_bytes = 0;
             config
                 .permissions
@@ -3308,25 +3322,62 @@ async fn deferred_executor_spawn_agent_inherits_ready_step_environments(
         .await
         .context("timed out waiting for the subagent thread")??;
     let child_thread = test.thread_manager.get_thread(child_thread_id).await?;
+    if multi_agent_v2 {
+        let spawn = response_mock.requests()[1]
+            .tool_by_name(namespace, "spawn_agent")
+            .expect("spawn tool");
+        assert_eq!(
+            spawn["parameters"]["properties"]
+                .get("environment_ids")
+                .is_some(),
+            expose_environment_ids
+        );
+    }
+    if let Some(ids) = environment_ids
+        && !ids.contains(&LOCAL_ENVIRONMENT_ID)
+    {
+        let error = child_thread
+            .update_thread_settings(ThreadSettingsOverrides {
+                environments: Some(TurnEnvironmentRequests::new(
+                    test.config.cwd.clone(),
+                    vec![local(test.config.cwd.clone()).into_request()],
+                )),
+                ..Default::default()
+            })
+            .await
+            .expect_err("child cannot reattach the excluded local executor");
+        assert!(
+            error.to_string().contains("environments granted at spawn"),
+            "{error}"
+        );
+        expected_environments.retain(|selection| ids.contains(&selection.environment_id.as_str()));
+    }
     expected_environments.sort_by(|a, b| a.environment_id.cmp(&b.environment_id));
     assert_eq!(
         child_thread.environment_selections().await,
         expected_environments
     );
     let child_snapshot = child_thread.config_snapshot().await;
-    let parent_snapshot = test.codex.config_snapshot().await;
-    assert_eq!(
-        (
+    if environment_ids == Some(&[REMOTE_ENVIRONMENT_ID][..]) {
+        assert_eq!(
             child_snapshot.permission_profile,
-            child_snapshot.active_permission_profile,
-            child_snapshot.profile_workspace_roots,
-        ),
-        (
-            parent_snapshot.permission_profile,
-            parent_snapshot.active_permission_profile,
-            parent_snapshot.profile_workspace_roots,
-        )
-    );
+            PermissionProfile::read_only()
+        );
+    } else {
+        let parent_snapshot = test.codex.config_snapshot().await;
+        assert_eq!(
+            (
+                child_snapshot.permission_profile,
+                child_snapshot.active_permission_profile,
+                child_snapshot.profile_workspace_roots,
+            ),
+            (
+                parent_snapshot.permission_profile,
+                parent_snapshot.active_permission_profile,
+                parent_snapshot.profile_workspace_roots,
+            )
+        );
+    }
     assert!(
         response_mock.requests()[1]
             .function_call_output_content_and_success(wait_call_id)

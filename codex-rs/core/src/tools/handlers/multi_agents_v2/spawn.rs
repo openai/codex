@@ -109,6 +109,16 @@ async fn handle_spawn_agent(
     let turn = &step_context.turn;
     let arguments = function_arguments(payload)?;
     let args: SpawnAgentArgs = parse_arguments(&arguments)?;
+    if args.environment_ids.is_some()
+        && !turn
+            .config
+            .multi_agent_v2
+            .expose_spawn_agent_environment_ids
+    {
+        return Err(FunctionCallError::RespondToModel(
+            "environment_ids is disabled".to_string(),
+        ));
+    }
     let fork_mode = args.fork_mode()?;
     let message = message_content(args.message)?;
     let role_name = args
@@ -130,6 +140,7 @@ async fn handle_spawn_agent(
             reasoning_effort: args.reasoning_effort,
             service_tier: args.service_tier,
         },
+        args.environment_ids,
     )
     .await
     .map_err(|err| match err {
@@ -204,8 +215,17 @@ struct SpawnAgentArgs {
     model: Option<String>,
     reasoning_effort: Option<ReasoningEffort>,
     service_tier: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_environment_ids")]
+    environment_ids: Option<Vec<String>>,
     fork_turns: Option<String>,
     fork_context: Option<bool>,
+}
+
+// Reject explicit null instead of silently falling back to unrestricted inheritance.
+fn deserialize_environment_ids<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    Vec::deserialize(deserializer).map(Some)
 }
 
 impl SpawnAgentArgs {

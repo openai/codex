@@ -246,38 +246,17 @@ impl LocalAgentControl {
         )))
     }
 
-    /// A provided parent enables owner-validated reloads; `None` preserves sender-driven reloads.
+    /// Reload under the provided parent or recover it for a cold, environment-restricted child.
     /// Keep the returned residency pin until the caller has submitted its input.
     pub(crate) async fn ensure_v2_agent_loaded(
         &self,
         mut config: Config,
         thread_id: ThreadId,
-        parent: Option<Arc<CodexThread>>,
+        mut parent: Option<Arc<CodexThread>>,
     ) -> CodexResult<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
         let membership = self.runtime.admit_start()?;
         let state = self.runtime.upgrade()?;
-        let owner_thread_id = parent.as_ref().map(|parent| parent.session.thread_id);
-        if let Some(parent) = &parent {
-            let parent_thread_id = parent.session.thread_id;
-            let registered_parent = state.get_thread(parent_thread_id).await.ok();
-            if !registered_parent
-                .as_ref()
-                .is_some_and(|registered| Arc::ptr_eq(registered, parent))
-                || !parent.is_running()
-                || !parent
-                    .multi_agent_version()
-                    .is_some_and(MultiAgentVersion::uses_v2_runtime)
-                || !Arc::ptr_eq(
-                    &self.runtime.registry,
-                    &parent.session.services.local_agent_runtime.registry,
-                )
-            {
-                return Err(CodexErr::InvalidRequest(format!(
-                    "cannot resume multi-agent v2 child {thread_id}: parent ownership is unavailable; resume the parent first"
-                )));
-            }
-        }
-        if owner_thread_id.is_none()
+        if parent.is_none()
             && let Ok(thread) = state.get_thread(thread_id).await
         {
             return self.runtime.pin_v2_residency(&thread).await;
@@ -291,13 +270,16 @@ impl LocalAgentControl {
             return Err(CodexErr::ThreadNotFound(thread_id));
         }
         let evicted_environments = self.runtime.registry.evicted_environments(thread_id);
-        if owner_thread_id.is_none()
-            && let Some(evicted) = &evicted_environments
-        {
-            // Preserve the worker's permissions while keeping the current wake configuration.
-            config.permissions = evicted.config.permissions.clone();
-            config.approvals_reviewer = evicted.config.approvals_reviewer;
-            config.requested_approvals_reviewer = evicted.config.requested_approvals_reviewer;
+        if parent.is_none() {
+            // The caller may be a sibling with a different environment grant.
+            config.spawn_environment_ids = None;
+            if let Some(evicted) = &evicted_environments {
+                // Preserve the worker's permissions while keeping the current wake configuration.
+                config.spawn_environment_ids = evicted.config.spawn_environment_ids.clone();
+                config.permissions = evicted.config.permissions.clone();
+                config.approvals_reviewer = evicted.config.approvals_reviewer;
+                config.requested_approvals_reviewer = evicted.config.requested_approvals_reviewer;
+            }
         }
         let mut environment_selections = evicted_environments
             .as_ref()
@@ -337,7 +319,49 @@ impl LocalAgentControl {
         let (session_source, _) = initial_history
             .get_resumed_session_sources()
             .unwrap_or((stored_source, None));
-        if let Some(parent_thread_id) = owner_thread_id {
+        // A follow-up can come from a sibling or skip an unloaded parent.
+        // Restore the actual owner before applying the child's saved environment limit.
+        if parent.is_none()
+            && evicted_environments.is_none()
+            && initial_history.resumed_spawn_environment_ids().is_some()
+        {
+            let parent_id = session_source.parent_thread_id().ok_or_else(|| {
+                CodexErr::InvalidRequest(format!("missing parent for restricted child {thread_id}"))
+            })?;
+            parent = Some(if let Ok(owner) = state.get_thread(parent_id).await {
+                owner
+            } else {
+                let root_id = self
+                    .runtime
+                    .registry
+                    .agent_id_for_path(&AgentPath::root())
+                    .ok_or(CodexErr::ThreadNotFound(parent_id))?;
+                let root = state.get_thread(root_id).await?;
+                Box::pin(self.load_suspended_child(&root, parent_id))
+                    .await?
+                    .thread
+            });
+        }
+        let owner_thread_id = parent.as_ref().map(|parent| parent.session.thread_id);
+        if let Some(parent) = &parent {
+            let parent_thread_id = parent.session.thread_id;
+            let registered_parent = state.get_thread(parent_thread_id).await.ok();
+            if !registered_parent
+                .as_ref()
+                .is_some_and(|registered| Arc::ptr_eq(registered, parent))
+                || !parent.is_running()
+                || !parent
+                    .multi_agent_version()
+                    .is_some_and(MultiAgentVersion::uses_v2_runtime)
+                || !Arc::ptr_eq(
+                    &self.runtime.registry,
+                    &parent.session.services.local_agent_runtime.registry,
+                )
+            {
+                return Err(CodexErr::InvalidRequest(format!(
+                    "cannot resume multi-agent v2 child {thread_id}: parent ownership is unavailable; resume the parent first"
+                )));
+            }
             if session_source.parent_thread_id() != Some(parent_thread_id)
                 || initial_history
                     .get_resumed_parent_thread_id()
@@ -589,29 +613,9 @@ impl LocalAgentControl {
             };
         // Reserving a slot can evict an idle nested parent. Capture its instructions and
         // analytics metadata alongside its authority before the live parent can disappear.
-        let reserve = || self.reserve_v2_residency_slot(&state, &config, &membership, thread_id);
-        let residency_slot = match reserve().await {
-            Err(limit)
-                if matches!(limit.details(), CodexErrorDetails::AgentLimitReached { .. }) =>
-            {
-                // A cold parent can report PendingInit despite having spawned this stored child.
-                // Try that exact parent only after the ordinary eviction policy found no slot.
-                if let Some((parent, _)) = &parent
-                    && matches!(parent.agent_status().await, AgentStatus::PendingInit)
-                    && matches!(
-                        state
-                            .try_evict_v2_thread(Arc::clone(parent), &membership)
-                            .await,
-                        Ok(ThreadEvictionOutcome::Evicted | ThreadEvictionOutcome::NotCurrent)
-                    )
-                {
-                    reserve().await?
-                } else {
-                    return Err(limit);
-                }
-            }
-            result => result?,
-        };
+        let residency_slot = self
+            .reserve_v2_residency_slot(&state, &config, &membership, thread_id)
+            .await?;
 
         match state
             .resume_thread_with_history_with_source(ResumeThreadWithHistoryOptions {

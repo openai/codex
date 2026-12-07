@@ -10,6 +10,7 @@ pub use codex_protocol::turn_input::TurnAttribution;
 pub use compaction_resume_metadata::CompactionResumeMetadata;
 pub use compaction_resume_metadata::DynamicToolsSnapshot;
 pub use compaction_resume_metadata::PreviousTurnSettings;
+pub use compaction_resume_metadata::SpawnEnvironmentGrant;
 pub use compaction_resume_metadata::resume_multi_agent_version;
 
 mod compaction_checkpoint;
@@ -846,6 +847,35 @@ impl InitialHistory {
             } if event.thread_id == Some(resumed.conversation_id) => Some(&event.thread_settings),
             _ => None,
         })
+    }
+
+    /// Paginated history can end at a checkpoint before its settings record was written.
+    pub fn resumed_spawn_environment_ids(&self) -> Option<&[String]> {
+        let Self::Resumed(resumed) = self else {
+            return None;
+        };
+        for item in resumed.history.iter().rev() {
+            match item {
+                RolloutItem::EventMsg {
+                    event: EventMsg::ThreadSettingsApplied(event),
+                    ..
+                } if event.thread_id == Some(resumed.conversation_id) => {
+                    return event.thread_settings.spawn_environment_ids.as_deref();
+                }
+                RolloutItem::Compacted(compacted) => {
+                    if let Some(grant) = compacted
+                        .resume_metadata
+                        .as_ref()
+                        .and_then(|metadata| metadata.spawn_environment_grant.as_ref())
+                        && grant.thread_id == resumed.conversation_id
+                    {
+                        return Some(&grant.environment_ids);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     fn get_resumed_session_meta(&self) -> Option<&SessionMeta> {

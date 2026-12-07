@@ -442,6 +442,11 @@ pub struct MultiAgentV2ConfigToml {
     pub tool_namespace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hide_spawn_agent_metadata: Option<bool>,
+    /// Adds an optional `environment_ids` argument to `spawn_agent` so the parent
+    /// can choose which of its execution environments the child inherits.
+    /// Defaults to false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expose_spawn_agent_environment_ids: Option<bool>,
     /// Exposes `model` and `reasoning_effort` on the multi-agent v2 spawn tool and adds
     /// corresponding guidance to root and subagent usage hints.
     #[serde(skip_serializing_if = "Option::is_none")]

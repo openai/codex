@@ -6152,7 +6152,20 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
         .await;
 
     session.multi_agent_version = std::sync::OnceLock::from(MultiAgentVersion::V2);
+    Arc::make_mut(
+        &mut session
+            .state
+            .lock()
+            .await
+            .session_configuration
+            .original_config_do_not_use,
+    )
+    .spawn_environment_ids = Some(Vec::new());
     let expected = CompactionResumeMetadata {
+        spawn_environment_grant: Some(codex_history::SpawnEnvironmentGrant {
+            thread_id: session.thread_id(),
+            environment_ids: Vec::new(),
+        }),
         next_item_ordinal: None,
         rejected_audio_file_ids: Default::default(),
         dynamic_tools: Some(Box::new(DynamicToolsSnapshot {
@@ -6269,6 +6282,23 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
     else {
         panic!("unexpected compaction records: {compaction_items:#?}");
     };
+    // A crash can leave only the checkpoint. An empty grant must still deny all environments.
+    let checkpoint_only = |conversation_id| {
+        InitialHistory::Resumed(ResumedHistory {
+            history_revision: None,
+            conversation_id,
+            history: Arc::new(vec![RolloutItem::Compacted(compacted.clone())]),
+            rollout_path: None,
+        })
+    };
+    assert_eq!(
+        checkpoint_only(session.thread_id()).resumed_spawn_environment_ids(),
+        Some([].as_slice())
+    );
+    assert_eq!(
+        checkpoint_only(ThreadId::new()).resumed_spawn_environment_ids(),
+        None
+    );
     // A goal edit accepted after installation must not appear in either checkpoint history.
     session
         .record_user_goal_update(crate::context::UserGoalUpdate::Clear)
@@ -6980,6 +7010,7 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
 
     let session = Session {
         thread_id,
+        is_resumed: false,
         context_ids,
         agent_runtime: crate::agent::host::AgentRuntimeServices::Controller,
         outcome_reporting: None,
@@ -9284,6 +9315,7 @@ where
 
     let session = Arc::new(Session {
         thread_id,
+        is_resumed: false,
         context_ids,
         agent_runtime: crate::agent::host::AgentRuntimeServices::Controller,
         outcome_reporting: None,

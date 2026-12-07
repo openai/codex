@@ -364,9 +364,13 @@ impl Session {
         };
 
         // Validate the environment configuration supplied in the update.
-        let environment_config_validation = environments
-            .as_deref()
-            .map(|environments| validate_environment_configs(environments, &self.features));
+        let environment_config_validation = environments.as_deref().map(|environments| {
+            validate_environment_configs(
+                environments,
+                &self.features,
+                turn_context.config.spawn_environment_ids.as_deref(),
+            )
+        });
 
         // Confirm the task we originally targeted is still running.
         let active = self.active_turn.lock().await;

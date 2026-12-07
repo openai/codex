@@ -225,6 +225,9 @@ fn apply_spawn_agent_runtime_overrides(
         .set(turn.approval_policy())
         .map_err(|err| format!("approval_policy is invalid: {err}"))?;
     config.approvals_reviewer = turn.config.approvals_reviewer;
+    config
+        .spawn_environment_ids
+        .clone_from(&turn.config.spawn_environment_ids);
     #[allow(deprecated)]
     let turn_cwd = turn.cwd.clone();
     config.cwd = turn_cwd;

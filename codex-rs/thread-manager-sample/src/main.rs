@@ -405,6 +405,7 @@ async fn new_config(
         thread_unload_delay: std::time::Duration::from_secs(/*secs*/ 60),
         ghost_snapshot: GhostSnapshotConfig::default(),
         multi_agent_v2: MultiAgentV2Config::default(),
+        spawn_environment_ids: None,
         max_goal_token_budget: None,
         token_budget: None,
         token_budget_startup_config: None,

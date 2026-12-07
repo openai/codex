@@ -1177,6 +1177,7 @@ async fn bounded_replay_matches_full_replay_after_empty_turn_compactions(
                     resume_metadata: current.then(|| codex_history::CompactionResumeMetadata {
                         next_item_ordinal: None,
                         rejected_audio_file_ids: Default::default(),
+                        spawn_environment_grant: None,
                         dynamic_tools: None,
                         observation_clock_floor_ms: None,
                         multi_agent_version: None,

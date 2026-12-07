@@ -2791,7 +2791,20 @@ impl ThreadManagerState {
                 "thread store create preparation requires a persisted new thread".to_string(),
             ));
         }
-        let inherited_environments = captured_environments.or(inherited_environments);
+        let mut inherited_environments = captured_environments.or(inherited_environments);
+        if let Some(ids) = initial_history.resumed_spawn_environment_ids() {
+            let mut limit = ids.to_vec();
+            if let Some(parent_ids) = &config.spawn_environment_ids {
+                limit.retain(|id| parent_ids.contains(id));
+            }
+            // On resume, limit the parent's environments to those granted to the child.
+            if let Some(snapshot) = &mut inherited_environments {
+                snapshot
+                    .environments
+                    .retain(|env| limit.contains(&env.selection().environment_id));
+            }
+            config.spawn_environment_ids = Some(limit);
+        }
         let session_source = session_source.unwrap_or_else(|| self.session_source.clone());
         if let Some(parent_id) = parent_thread_id
             && thread_extension_init

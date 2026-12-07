@@ -1595,6 +1595,21 @@ impl TurnEnvironmentSnapshot {
         })
     }
 
+    /// Select from the captured bindings, never the global executor registry.
+    pub(crate) fn select_for_child(&self, ids: &[String]) -> Result<Self, String> {
+        let mut seen = HashSet::new();
+        let ready = self.refresh_readiness();
+        let mut environments = Vec::with_capacity(ids.len());
+        for id in ids {
+            if !seen.insert(id) {
+                return Err(format!("duplicate environment id `{id}`"));
+            }
+            let environment = ready.resolve_env(Some(id)).map_err(|err| err.to_string())?;
+            environments.push(TurnEnvironmentState::Ready(environment.clone()));
+        }
+        Ok(Self { environments })
+    }
+
     /// Requests for native children retain ready and starting attachments from their spawning step.
     pub(crate) fn inheritable_requests(&self) -> Vec<TurnEnvironmentRequest> {
         self.environments

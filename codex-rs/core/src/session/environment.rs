@@ -80,8 +80,17 @@ pub(super) fn environment_has_full_disk_write(
 pub(super) fn validate_environment_configs(
     selections: &[TurnEnvironmentSelection],
     features: &ManagedFeatures,
+    spawn_environment_ids: Option<&[String]>,
 ) -> ConstraintResult<()> {
     for selection in selections {
+        if spawn_environment_ids.is_some_and(|ids| !ids.contains(&selection.environment_id)) {
+            return Err(ConstraintError::InvalidValue {
+                field_name: "environments",
+                candidate: selection.environment_id.clone(),
+                allowed: "environments granted at spawn".to_string(),
+                requirement_source: codex_config::RequirementSource::Unknown,
+            });
+        }
         match &selection.config {
             EnvironmentConfigState::FromThread
             | EnvironmentConfigState::Pending
