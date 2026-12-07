@@ -507,7 +507,7 @@ seccompiler = "0.5.0"
 semver = "1.0"
 serde = { version = "1", features = ["rc"] }
 serde_ignored = "0.1.14"
-serde_json = "1"
+serde_json = "1.0.157"
 serde_path_to_error = "0.1.20"
 serde_with = "3.17"
 serde_yaml = "0.9"
