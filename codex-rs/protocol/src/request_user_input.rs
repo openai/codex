@@ -53,6 +53,11 @@ pub struct RequestUserInputResponse {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, JsonSchema, TS)]
 pub struct RequestUserInputEvent {
+    /// Local correlation for a live prompt. A serialized event cannot address a waiter.
+    #[serde(skip)]
+    #[schemars(skip)]
+    #[ts(skip)]
+    pub reply_id: Option<uuid::Uuid>,
     /// Responses API call id for the associated tool call, if available.
     pub call_id: String,
     /// Turn ID that this request belongs to.
@@ -89,6 +94,7 @@ impl<'de> Deserialize<'de> for RequestUserInputEvent {
 
         let wire = WireRequestUserInputEvent::deserialize(deserializer)?;
         Ok(Self {
+            reply_id: None,
             call_id: wire.call_id,
             turn_id: wire.turn_id,
             questions: wire.questions,

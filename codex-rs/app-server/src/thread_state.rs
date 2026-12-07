@@ -1,5 +1,8 @@
+use crate::outgoing_message::ClientRequestResult;
 use crate::outgoing_message::ConnectionId;
 use crate::outgoing_message::ConnectionRequestId;
+use crate::outgoing_message::ThreadScopedOutgoingMessageSender;
+use crate::thread_status::ThreadWatchActiveGuard;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ThreadGoal;
 use codex_app_server_protocol::ThreadHistoryBuilder;
@@ -333,6 +336,29 @@ impl ThreadState {
     }
 }
 
+pub(crate) async fn finish_prompt(
+    outgoing: &ThreadScopedOutgoingMessageSender,
+    withdrawn: impl Future<Output = ()>,
+    request_id: RequestId,
+    receiver: oneshot::Receiver<ClientRequestResult>,
+    thread_state: &Arc<Mutex<ThreadState>>,
+    guard: ThreadWatchActiveGuard,
+) -> Option<Result<ClientRequestResult, oneshot::error::RecvError>> {
+    let result = tokio::select! {
+        biased;
+        () = withdrawn => {
+            // Retire replay even if the listener went away. A client response
+            // already removes the callback before it reaches the receiver.
+            outgoing.withdraw_prompt(&request_id).await;
+            None
+        }
+        result = receiver => Some(result),
+    };
+    resolve_server_request_on_thread_listener(thread_state, request_id).await;
+    drop(guard);
+    result
+}
+
 pub(crate) async fn resolve_server_request_on_thread_listener(
     thread_state: &Arc<Mutex<ThreadState>>,
     request_id: RequestId,
@@ -381,6 +407,74 @@ mod tests {
         pub(crate) async fn block_connection_registration(&self) -> impl Drop + '_ {
             self.state.lock().await
         }
+    }
+
+    #[tokio::test]
+    async fn withdrawn_prompt_leaves_replay_before_listener_acknowledges() {
+        use crate::outgoing_message::OutgoingMessageSender;
+        use crate::thread_status::ThreadWatchManager;
+        use codex_app_server_protocol::ServerRequestPayload;
+        use codex_app_server_protocol::ToolRequestUserInputParams;
+
+        let thread_id = ThreadId::new();
+        let (tx, mut wire) = mpsc::channel(4);
+        let outgoing = Arc::new(OutgoingMessageSender::new(
+            tx,
+            codex_analytics::AnalyticsEventsClient::disabled(),
+        ));
+        let connection = ConnectionId(1);
+        outgoing.enable_human_approval_connection(connection).await;
+        let scoped =
+            ThreadScopedOutgoingMessageSender::new(outgoing.clone(), vec![connection], thread_id);
+        let (id, receiver) = scoped
+            .send_request(ServerRequestPayload::ToolRequestUserInput(
+                ToolRequestUserInputParams {
+                    thread_id: thread_id.to_string(),
+                    turn_id: "t".into(),
+                    item_id: "q".into(),
+                    questions: vec![],
+                    is_blocking: true,
+                    auto_resolution_ms: None,
+                },
+            ))
+            .await;
+        wire.try_recv().unwrap();
+        let (commands, mut listener) = mpsc::unbounded_channel();
+        let state = Arc::new(Mutex::new(ThreadState {
+            listener_command_tx: Some(commands),
+            ..Default::default()
+        }));
+        let watch = ThreadWatchManager::new();
+        let guard = watch
+            .note_user_input_requested(&thread_id.to_string())
+            .await;
+        // Simulate Core announcing withdrawal. Drive the listener one command
+        // at a time so no client response or scheduler timing is required.
+        let mut finish = Box::pin(finish_prompt(
+            &scoped,
+            std::future::ready(()),
+            id.clone(),
+            receiver,
+            &state,
+            guard,
+        ));
+        assert!(futures::poll!(&mut finish).is_pending());
+        let ThreadListenerCommand::ResolveServerRequest {
+            request_id,
+            completion_tx,
+        } = listener.try_recv().unwrap()
+        else {
+            panic!("expected resolution")
+        };
+        assert_eq!(request_id, id);
+        assert!(
+            outgoing
+                .pending_requests_for_thread(thread_id)
+                .await
+                .is_empty()
+        );
+        completion_tx.send(()).unwrap();
+        assert!(finish.await.is_none());
     }
 
     #[test]

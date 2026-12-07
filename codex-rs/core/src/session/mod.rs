@@ -288,6 +288,7 @@ mod model_catalog_settings;
 mod model_id_mapping;
 pub(crate) mod multi_agents;
 mod plugin_selection;
+pub(crate) mod prompts;
 mod realtime_handoff;
 mod realtime_history;
 mod retained_context;
@@ -327,7 +328,7 @@ pub(crate) use self::input_queue::TurnInput;
 pub(crate) use self::input_queue::TurnInputQueue;
 pub(crate) use self::input_queue::UserInputMetadata;
 use self::retained_context::AcceptedUserInputResponse;
-pub(crate) use self::retained_context::PendingUserInput;
+use self::retained_context::PendingUserInput;
 use self::review::spawn_review_thread;
 use self::session::AppServerClientMetadata;
 use self::session::Session;
@@ -3941,10 +3942,6 @@ impl Session {
             .await
     }
 
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "active turn checks and turn state updates must remain atomic"
-    )]
     pub(crate) async fn prompt_user(
         &self,
         turn_context: &TurnContext,
@@ -3954,11 +3951,10 @@ impl Session {
     ) -> Option<RequestUserInputResponse> {
         let user_wait_owner = self.user_wait_timing_owner(turn_context, Some(&call_id));
         let elicitation = self.services.elicitations.register();
-        let sub_id = &turn_context.sub_id;
-        let (tx_response, rx_response) = oneshot::channel();
-        let prompt = RequestUserInputEvent {
+        let mut prompt = RequestUserInputEvent {
+            reply_id: None,
             call_id,
-            turn_id: sub_id.clone(),
+            turn_id: turn_context.sub_id.clone(),
             questions: args.questions,
             is_blocking: args.is_blocking,
             auto_resolution_ms: args.auto_resolution_ms,
@@ -3966,33 +3962,26 @@ impl Session {
         // Roots that preserve review evidence verify the answer before the tool resumes.
         let mut verify_on_return = verify.then(|| prompt.clone());
         let verify_on_accept = verify_on_return.take_if(|_| self.preserve_review_writes);
-        let prev_entry = {
-            let mut active = self.active_turn.lock().await;
-            match active.as_mut() {
-                Some(at) => {
-                    let mut ts = at.turn_state.lock().await;
-                    ts.insert_pending_user_input(
-                        sub_id.clone(),
-                        PendingUserInput {
-                            tx_response,
-                            verify_on_accept,
-                        },
-                    )
-                }
-                None => None,
-            }
-        };
-        if prev_entry.is_some() {
-            warn!("Overwriting existing pending user input for sub_id: {sub_id}");
-        }
+        let registration = self
+            .active_turn
+            .lock()
+            .await
+            .as_ref()?
+            .prompts
+            .questions
+            .register(|tx_response| PendingUserInput {
+                tx_response,
+                verify_on_accept,
+            });
 
         turn_context
             .turn_metadata_state
             .mark_user_input_requested_during_turn();
         let user_wait = self.start_user_wait_timing(turn_context, user_wait_owner.as_deref());
+        prompt.reply_id = Some(registration.id);
         self.send_event(turn_context, EventMsg::RequestUserInput(prompt))
             .await;
-        let mut accepted = rx_response.await.ok()?;
+        let mut accepted = registration.recv(self, |p| &p.questions).await?;
         drop(user_wait);
         drop(elicitation);
         if let Some(recording) = accepted.recording.take() {
@@ -4005,49 +3994,29 @@ impl Session {
 
     #[expect(
         clippy::await_holding_invalid_type,
-        reason = "active turn checks and turn state updates must remain atomic"
+        reason = "reserve answer order before releasing admission"
     )]
-    pub async fn notify_user_input_response(
-        &self,
-        sub_id: &str,
-        response: RequestUserInputResponse,
-    ) {
-        let entry = {
-            let mut active = self.active_turn.lock().await;
-            match active.as_mut() {
-                Some(at) => {
-                    let sender = at.turn_state.lock().await.remove_pending_user_input(sub_id);
-                    match sender {
-                        Some(pending)
-                            if pending.verify_on_accept.is_some()
-                                && pending.tx_response.is_closed() =>
-                        {
-                            return;
-                        }
-                        Some(pending) => Some((pending, self.reserve_user_input_order().await)),
-                        None => None,
-                    }
-                }
-                None => None,
-            }
+    pub(crate) async fn answer_question(&self, id: uuid::Uuid, response: RequestUserInputResponse) {
+        let (pending, acceptance_order) = {
+            let active = self.active_turn.lock().await;
+            let Some(pending) = active
+                .as_ref()
+                .and_then(|turn| turn.prompts.questions.take(id))
+            else {
+                return;
+            };
+            (pending, self.reserve_user_input_order().await)
         };
-        match entry {
-            Some((pending, acceptance_order)) => {
-                let mut accepted = AcceptedUserInputResponse {
-                    response,
-                    acceptance_order,
-                    recording: None,
-                };
-                // Publish the answer before waking the cancellable tool waiter.
-                if let Some(event) = accepted.verified_answer(pending.verify_on_accept) {
-                    accepted.recording = self.start_retained_context(event).await;
-                }
-                let _ = pending.tx_response.send(accepted);
-            }
-            None => {
-                warn!("No pending user input found for sub_id: {sub_id}");
-            }
+        let mut accepted = AcceptedUserInputResponse {
+            response,
+            acceptance_order,
+            recording: None,
+        };
+        // Publish the answer before waking the cancellable tool waiter.
+        if let Some(event) = accepted.verified_answer(pending.verify_on_accept) {
+            accepted.recording = self.start_retained_context(event).await;
         }
+        let _ = pending.tx_response.send(accepted);
     }
 
     #[expect(

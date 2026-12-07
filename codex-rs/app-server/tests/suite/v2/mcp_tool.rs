@@ -105,6 +105,117 @@ const LATE_ENVIRONMENT_ID: &str = "late-environment";
 const SANDBOX_STATE_TOOL_NAME: &str = "sandbox_state";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn parallel_mcp_approvals_reach_both_tools() -> Result<()> {
+    let server = responses::start_mock_server().await;
+    let call = |id: &str| {
+        responses::ev_function_call_with_namespace(
+            id,
+            &format!("mcp__{TEST_SERVER_NAME}"),
+            TEST_TOOL_NAME,
+            &json!({"message": id}).to_string(),
+        )
+    };
+    let model = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse(vec![
+                responses::ev_response_created("tools"),
+                call("first"),
+                call("second"),
+                responses::ev_completed("tools"),
+            ]),
+            create_final_assistant_message_sse_response("done")?,
+        ],
+    )
+    .await;
+    let (url, mcp) = start_mcp_server(/*sensitive_action*/ None).await?;
+    let home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri())
+        .with_model("mock-model")
+        .with_provider_config("supports_websockets = false")
+        .with_approval_policy("on-request")
+        .disable_feature(Feature::ToolCallMcpElicitation)
+        .with_extra_config(&format!(
+            r#"
+[mcp_servers.{TEST_SERVER_NAME}]
+url = "{url}/mcp"
+required = true
+default_tools_approval_mode = "prompt"
+supports_parallel_tool_calls = true
+"#
+        ))
+        .write(home.path())?;
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .build_initialized()
+        .await?;
+    let thread = app.start_thread(ThreadStartParams::default()).await?.thread;
+    let _: TurnStartResponse = app
+        .request(|request_id| ClientRequest::TurnStart {
+            request_id,
+            params: TurnStartParams {
+                thread_id: thread.id.clone(),
+                input: vec![V2UserInput::Text {
+                    text: "Run both tools".into(),
+                    text_elements: Vec::new(),
+                }],
+                ..Default::default()
+            },
+        })
+        .await?;
+
+    // Resume while both calls are waiting. Replay must preserve the two RPCs
+    // and their callbacks, even when answered in reverse order.
+    async fn read_pair(app: &mut TestAppServer) -> Result<[ServerRequest; 2]> {
+        timeout(DEFAULT_READ_TIMEOUT, async {
+            let first = app.read_stream_until_request_message().await?;
+            let second = app.read_stream_until_request_message().await?;
+            Ok([first, second])
+        })
+        .await?
+    }
+    let original = read_pair(&mut app).await?;
+    let resume = app
+        .send_thread_resume_request(ThreadResumeParams {
+            thread_id: thread.id,
+            ..Default::default()
+        })
+        .await?;
+    let _: ThreadResumeResponse =
+        timeout(DEFAULT_READ_TIMEOUT, app.read_response(resume)).await??;
+    let replayed = read_pair(&mut app).await?;
+    assert_eq!(replayed, original);
+    for request in replayed.into_iter().rev() {
+        let ServerRequest::ToolRequestUserInput { request_id, params } = request else {
+            panic!("expected an approval question");
+        };
+        let question = &params.questions[0].id;
+        app.send_response(
+            request_id,
+            json!({"answers": {(question): {"answers": ["Allow"]}}}),
+        )
+        .await?;
+    }
+    let _: codex_app_server_protocol::TurnCompletedNotification = timeout(
+        DEFAULT_READ_TIMEOUT,
+        app.read_notification("turn/completed"),
+    )
+    .await??;
+    let requests = model.requests();
+    let result = requests.last().expect("tool outputs");
+    for id in ["first", "second"] {
+        let output = result
+            .function_call_output_text(id)
+            .expect("structured tool output");
+        let echoed: serde_json::Value =
+            serde_json::from_str(output.lines().last().expect("MCP result"))?;
+        assert_eq!(echoed["echoed"], id);
+    }
+    mcp.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_server_tool_call_uses_each_threads_sandbox_cwd() -> Result<()> {
     let responses_server = responses::start_mock_server().await;
     let (mcp_server_url, mcp_server_handle) =

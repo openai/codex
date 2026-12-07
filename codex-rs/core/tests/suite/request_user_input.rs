@@ -511,10 +511,7 @@ text(await tools[tool.name]({questions: [{
     .await;
     let answer = json!({"answers": {"path": {"answers": ["Left"]}}});
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: request.turn_id,
-            response: serde_json::from_value(answer.clone())?,
-        })
+        .answer_question(&request, serde_json::from_value(answer.clone())?)
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))

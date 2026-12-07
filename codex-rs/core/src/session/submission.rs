@@ -14,6 +14,7 @@ use tokio::sync::oneshot;
 /// Turn input crosses this queue only after the submitting host has resolved its attachments.
 pub(crate) enum SubmissionOp {
     Protocol(Box<Op>),
+    Answer(Box<super::prompts::QueuedAnswer>),
     StopWorker(oneshot::Sender<std::sync::Arc<super::worker_stop::WorkerSlots>>),
     TurnInput {
         request: Box<TurnInputRequest<ResolvedUserInput>>,
@@ -32,13 +33,14 @@ impl SubmissionOp {
     pub(crate) fn as_protocol(&self) -> Option<&Op> {
         match self {
             Self::Protocol(op) => Some(op),
-            Self::TurnInput { .. } | Self::StopWorker(_) => None,
+            Self::TurnInput { .. } | Self::StopWorker(_) | Self::Answer(_) => None,
         }
     }
 
     pub(super) fn kind(&self) -> &'static str {
         match self {
             Self::Protocol(op) => op.kind(),
+            Self::Answer(reply) => reply.kind(),
             Self::TurnInput { .. } => "turn_input",
             Self::StopWorker(_) => "stop_worker",
         }
@@ -49,6 +51,7 @@ impl std::fmt::Debug for SubmissionOp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Protocol(op) => std::fmt::Debug::fmt(op, f),
+            Self::Answer(_) => f.write_str("Answer"),
             Self::StopWorker(_) => f.write_str("StopWorker"),
             Self::TurnInput { request, .. } => f
                 .debug_struct("TurnInput")

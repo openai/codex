@@ -328,12 +328,11 @@ impl AnswerPrompt for Arc<CodexThread> {
         request: &RequestUserInputEvent,
         response: RequestUserInputResponse,
     ) -> codex_protocol::error::Result<()> {
-        self.submit(codex_protocol::protocol::Op::UserInputAnswer {
-            id: request.turn_id.clone(),
-            response,
-        })
-        .await?;
-        Ok(())
+        self.question_reply(request)
+            .await
+            .expect("expected a live prompt")
+            .send(response)
+            .await
     }
 
     async fn answer_permissions(

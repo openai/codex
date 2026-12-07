@@ -22,10 +22,10 @@ use tokio::sync::oneshot;
 use super::TurnTokenUsage;
 use crate::agent::types::AgentExecutionGuard;
 use crate::elicitation::PauseGuard;
-use crate::session::PendingUserInput;
 use crate::session::SamplingInterrupt;
 use crate::session::TurnInputQueue;
 use crate::session::command_approval::CommandApproval;
+use crate::session::prompts::Prompts;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
 use crate::session::turn_context::TurnEnvironment;
@@ -46,6 +46,7 @@ pub(crate) struct ActiveTurn {
     /// Present when input admission is closed; cancelled when the final batch is recorded.
     /// Reservations that have not started still accept inputs.
     pub(crate) finishing: Option<CancellationToken>,
+    pub(crate) prompts: Prompts,
     pub(crate) turn_state: Arc<Mutex<TurnState>>,
 }
 
@@ -77,6 +78,7 @@ impl Default for ActiveTurn {
             task: None,
             sampling_interrupt: None,
             finishing: None,
+            prompts: Prompts::default(),
             turn_state: Arc::new(Mutex::new(TurnState::default())),
         }
     }
@@ -128,7 +130,6 @@ pub(crate) struct RunningTask {
 pub(crate) struct TurnState {
     pending_approvals: Arc<PendingApprovals>,
     pending_request_permissions: HashMap<String, PendingRequestPermissions>,
-    pending_user_input: HashMap<String, PendingUserInput>,
     pending_elicitations: HashMap<(String, RequestId), oneshot::Sender<ElicitationResponse>>,
     pending_dynamic_tools: HashMap<String, oneshot::Sender<DynamicToolCallResult>>,
     pub(crate) pending_input: TurnInputQueue,
@@ -278,7 +279,6 @@ impl TurnState {
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
         self.pending_request_permissions.clear();
-        self.pending_user_input.clear();
         self.pending_elicitations.clear();
         self.pending_dynamic_tools.clear();
     }
@@ -297,18 +297,6 @@ impl TurnState {
         key: &str,
     ) -> Option<PendingRequestPermissions> {
         self.pending_request_permissions.remove(key)
-    }
-
-    pub(crate) fn insert_pending_user_input(
-        &mut self,
-        key: String,
-        pending: PendingUserInput,
-    ) -> Option<PendingUserInput> {
-        self.pending_user_input.insert(key, pending)
-    }
-
-    pub(crate) fn remove_pending_user_input(&mut self, key: &str) -> Option<PendingUserInput> {
-        self.pending_user_input.remove(key)
     }
 
     pub(crate) fn insert_pending_elicitation(

@@ -154,8 +154,8 @@ async fn request_user_input_sets_non_blocking_outside_plan_mode(
     assert!(!request_event.is_blocking);
 
     session
-        .notify_user_input_response(
-            &request_event.turn_id,
+        .answer_question(
+            request_event.reply_id.unwrap(),
             RequestUserInputResponse {
                 answers: answer
                     .iter()
@@ -278,8 +278,8 @@ async fn request_user_input_sets_blocking_from_turn_mode() {
     assert!(request_event.is_blocking);
 
     session
-        .notify_user_input_response(
-            &request_event.turn_id,
+        .answer_question(
+            request_event.reply_id.unwrap(),
             RequestUserInputResponse {
                 answers: HashMap::new(),
             },

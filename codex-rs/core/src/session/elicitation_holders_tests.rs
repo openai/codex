@@ -268,7 +268,11 @@ async fn request_user_input_holds_an_elicitation_until_response(
         }
     });
 
-    events.recv().await.expect("request user input event");
+    let EventMsg::RequestUserInput(prompt) =
+        events.recv().await.expect("request user input event").msg
+    else {
+        panic!("expected question")
+    };
     wait_until_held(&mut pause_state).await;
 
     if cancel {
@@ -282,7 +286,7 @@ async fn request_user_input_holds_an_elicitation_until_response(
         answers: HashMap::new(),
     };
     session
-        .notify_user_input_response(&turn_context.sub_id, response)
+        .answer_question(prompt.reply_id.unwrap(), response)
         .await;
 
     request.await.expect("request user input task");
@@ -328,4 +332,66 @@ async fn unowned_human_wait_does_not_claim_a_complete_path(capture: bool) {
         turn_context.turn_timing_state.incomplete_reasons().first(),
         capture.then_some(&IncompleteReason::UnattributedUserWait)
     );
+}
+
+#[tokio::test]
+async fn withdrawing_a_question_closes_only_its_callback() {
+    let (session, turn, events) = make_session_and_context_with_rx().await;
+    let (thread, submissions) = super::tests::make_thread_for_session(
+        Arc::clone(&session),
+        &turn,
+        events.clone(),
+        super::SessionSource::Exec,
+    )
+    .await;
+    let thread = Arc::new(thread);
+    *session.active_turn.lock().await = Some(ActiveTurn::default());
+    let ask = || {
+        session.request_user_input(
+            &turn,
+            "same".into(),
+            RequestUserInputArgs {
+                questions: vec![],
+                is_blocking: true,
+                auto_resolution_ms: None,
+            },
+        )
+    };
+    let mut first = Box::pin(ask());
+    let event = tokio::select! {
+        _ = &mut first => panic!("completed before reply"),
+        event = events.recv() => event.unwrap(),
+    };
+    let EventMsg::RequestUserInput(old) = event.msg else {
+        panic!("expected question")
+    };
+    let reply = thread.question_reply(&old).await.unwrap();
+    assert!(thread.question_reply(&old).await.is_none());
+    let mut second = Box::pin(ask());
+    let event = tokio::select! {
+        _ = &mut second => panic!("completed before reply"),
+        event = events.recv() => event.unwrap(),
+    };
+    let EventMsg::RequestUserInput(new) = event.msg else {
+        panic!("expected question")
+    };
+    let current = thread.question_reply(&new).await.unwrap();
+    drop(first);
+    assert_eq!(reply.closed().now_or_never(), Some(()));
+    assert!(current.closed().now_or_never().is_none());
+
+    // A racing late answer cannot take the new wait, even with identical IDs.
+    reply
+        .send(RequestUserInputResponse {
+            answers: HashMap::new(),
+        })
+        .await
+        .unwrap();
+    let super::SubmissionOp::Answer(answer) = submissions.recv().await.unwrap().op else {
+        panic!("expected reply")
+    };
+    answer.dispatch(&session).await;
+    assert!(futures::poll!(&mut second).is_pending());
+    drop(current);
+    assert_eq!(second.now_or_never(), Some(None));
 }

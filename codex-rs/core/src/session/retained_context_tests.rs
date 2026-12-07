@@ -41,16 +41,19 @@ async fn guardian_retains_an_accepted_answer_when_the_tool_is_cancelled() -> any
     }))?;
     let mut request =
         Box::pin(session.prompt_user(&turn, "ask".into(), args, /*verify*/ true));
-    tokio::select! {
+    let event = tokio::select! {
         _ = &mut request => panic!("tool completed before the answer"),
-        event = events.recv() => assert!(matches!(event.unwrap().msg, EventMsg::RequestUserInput(_))),
-    }
+        event = events.recv() => event?,
+    };
+    let EventMsg::RequestUserInput(prompt) = event.msg else {
+        panic!("expected question")
+    };
     let response = serde_json::from_value(json!({"answers": {"publish": {"answers": ["No"]}}}))?;
     // Hold the writer. Accepting the answer must leave the session free to process Stop.
     let flush = tokio::task::unconstrained(session.live_thread().unwrap().flush());
     tokio::pin!(flush);
     assert!(futures::poll!(&mut flush).is_pending());
-    tokio::task::unconstrained(session.notify_user_input_response(&turn.sub_id, response))
+    tokio::task::unconstrained(session.answer_question(prompt.reply_id.unwrap(), response))
         .now_or_never()
         .expect("answer handling blocked on the writer");
     drop(request);
