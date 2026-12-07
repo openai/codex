@@ -6220,10 +6220,7 @@ mod tests {
         composer.handle_key_event(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
 
         assert!(composer.is_empty());
-        assert_eq!(
-            composer.vim_mode_indicator_span(),
-            Some("Vim: Insert".green())
-        );
+        assert_eq!(composer.vim_mode_indicator_span(), Some("INSERT".green()));
 
         let (result, needs_redraw) =
             composer.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
@@ -6231,18 +6228,12 @@ mod tests {
         assert!(matches!(result, InputResult::None));
         assert!(needs_redraw);
         assert!(composer.is_empty());
-        assert_eq!(
-            composer.vim_mode_indicator_span(),
-            Some("Vim: Normal".magenta())
-        );
+        assert_eq!(composer.vim_mode_indicator_span(), Some("NORMAL".magenta()));
         assert_eq!(composer.footer.mode, FooterMode::ComposerEmpty);
         assert!(!composer.footer.esc_backtrack_hint);
 
         composer.handle_key_event(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::NONE));
-        assert_eq!(
-            composer.vim_mode_indicator_span(),
-            Some("Vim: Replace".cyan())
-        );
+        assert_eq!(composer.vim_mode_indicator_span(), Some("REPLACE".cyan()));
         snapshot_composer_state(
             "vim_replace_mode",
             /*enhanced_keys_supported*/ true,
@@ -6258,10 +6249,7 @@ mod tests {
         assert!(matches!(result, InputResult::Submitted { .. }));
         assert_eq!(composer.current_text(), "");
         composer.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert_eq!(
-            composer.vim_mode_indicator_span(),
-            Some("Vim: Normal".magenta())
-        );
+        assert_eq!(composer.vim_mode_indicator_span(), Some("NORMAL".magenta()));
     }
 
     #[test]
@@ -6290,10 +6278,7 @@ mod tests {
         assert_eq!(composer.draft.textarea.text(), "/");
         assert_eq!(composer.draft.textarea.cursor(), "/".len());
         assert!(matches!(composer.popups.active, ActivePopup::Command(_)));
-        assert_eq!(
-            composer.vim_mode_indicator_span(),
-            Some("Vim: Insert".green())
-        );
+        assert_eq!(composer.vim_mode_indicator_span(), Some("INSERT".green()));
     }
 
     #[test]
@@ -6324,10 +6309,7 @@ mod tests {
 
         assert!(needs_redraw);
         assert!(composer.is_empty());
-        assert_eq!(
-            composer.vim_mode_indicator_span(),
-            Some("Vim: Insert".green())
-        );
+        assert_eq!(composer.vim_mode_indicator_span(), Some("INSERT".green()));
         assert!(matches!(result, InputResult::Command(SlashCommand::Diff)));
     }
 
@@ -6356,10 +6338,7 @@ mod tests {
             composer.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
         assert!(needs_redraw);
-        assert_eq!(
-            composer.vim_mode_indicator_span(),
-            Some("Vim: Insert".green())
-        );
+        assert_eq!(composer.vim_mode_indicator_span(), Some("INSERT".green()));
         match result {
             InputResult::CommandWithArgs(cmd, args, text_elements) => {
                 assert_eq!(cmd, SlashCommand::Plan);
@@ -6402,10 +6381,7 @@ mod tests {
         assert!(composer.draft.is_bash_mode);
         assert_eq!(composer.current_text(), "!");
         assert_eq!(composer.draft.textarea.text(), "");
-        assert_eq!(
-            composer.vim_mode_indicator_span(),
-            Some("Vim: Insert".green())
-        );
+        assert_eq!(composer.vim_mode_indicator_span(), Some("INSERT".green()));
     }
 
     #[test]
@@ -6600,10 +6576,7 @@ mod tests {
         composer.set_vim_enabled(/*enabled*/ true);
 
         assert!(composer.draft.textarea.is_vim_enabled());
-        assert_eq!(
-            composer.vim_mode_indicator_span(),
-            Some("Vim: Normal".magenta())
-        );
+        assert_eq!(composer.vim_mode_indicator_span(), Some("NORMAL".magenta()));
 
         composer.handle_key_event(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
         composer.set_text_content("h".to_string(), Vec::new(), Vec::new());
@@ -6611,10 +6584,7 @@ mod tests {
             composer.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
         assert!(composer.draft.textarea.is_vim_enabled());
-        assert_eq!(
-            composer.vim_mode_indicator_span(),
-            Some("Vim: Insert".green())
-        );
+        assert_eq!(composer.vim_mode_indicator_span(), Some("INSERT".green()));
         assert!(composer.is_empty());
         match result {
             InputResult::Submitted { text, .. } => assert_eq!(text, "h"),
@@ -6645,10 +6615,7 @@ mod tests {
         composer.set_text_content("queued".to_string(), Vec::new(), Vec::new());
         let (result, _) = composer.handle_submission(/*should_queue*/ true);
 
-        assert_eq!(
-            composer.vim_mode_indicator_span(),
-            Some("Vim: Insert".green())
-        );
+        assert_eq!(composer.vim_mode_indicator_span(), Some("INSERT".green()));
         assert!(composer.is_empty());
         match result {
             InputResult::Queued { text, .. } => assert_eq!(text, "queued"),
@@ -6681,10 +6648,7 @@ mod tests {
 
         assert!(matches!(result, InputResult::None));
         assert_eq!(composer.draft.textarea.text(), "/not-a-command");
-        assert_eq!(
-            composer.vim_mode_indicator_span(),
-            Some("Vim: Insert".green())
-        );
+        assert_eq!(composer.vim_mode_indicator_span(), Some("INSERT".green()));
     }
 
     #[test]
@@ -6710,17 +6674,11 @@ mod tests {
             .draft
             .textarea
             .set_cursor(composer.draft.textarea.text().len());
-        assert_eq!(
-            composer.vim_mode_indicator_span(),
-            Some("Vim: Insert".green())
-        );
+        assert_eq!(composer.vim_mode_indicator_span(), Some("INSERT".green()));
         assert_eq!(composer.draft.textarea.cursor(), "hey".len());
 
         composer.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert_eq!(
-            composer.vim_mode_indicator_span(),
-            Some("Vim: Normal".magenta())
-        );
+        assert_eq!(composer.vim_mode_indicator_span(), Some("NORMAL".magenta()));
         assert_eq!(composer.draft.textarea.cursor(), "he".len());
     }
 
@@ -11322,10 +11280,7 @@ mod tests {
 
         assert!(matches!(result, InputResult::None));
         assert_eq!(composer.draft.textarea.text(), "hello");
-        assert_eq!(
-            composer.vim_mode_indicator_span(),
-            Some("Vim: Normal".magenta())
-        );
+        assert_eq!(composer.vim_mode_indicator_span(), Some("NORMAL".magenta()));
         assert!(!composer.draft.textarea.is_vim_operator_pending());
     }
 

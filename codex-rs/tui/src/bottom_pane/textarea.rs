@@ -473,9 +473,9 @@ impl TextArea {
             return None;
         }
         Some(match self.vim_mode {
-            VimMode::Normal => "Vim: Normal".magenta(),
-            VimMode::Insert => "Vim: Insert".green(),
-            VimMode::Replace => "Vim: Replace".cyan(),
+            VimMode::Normal => "NORMAL".magenta(),
+            VimMode::Insert => "INSERT".green(),
+            VimMode::Replace => "REPLACE".cyan(),
         })
     }
 

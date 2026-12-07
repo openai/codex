@@ -150,7 +150,7 @@ fn vim_prompt_hint_tracks_escape_behavior() {
         );
         let mut buf = Buffer::empty(area);
         view.render(area, &mut buf);
-        buf[(67, 4)].style().fg
+        buf[(72, 4)].style().fg
     };
 
     let mut hints = vec![rendered_hint(&view, /*width*/ 80)];
