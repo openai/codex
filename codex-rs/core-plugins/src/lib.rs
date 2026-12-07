@@ -116,6 +116,7 @@ pub use plugin_measurement_references::PluginMeasurementReference;
 pub use plugin_measurement_references::RemotePluginMeasurementCache;
 pub use plugin_metrics::PluginMeasurementDefinition;
 pub use plugin_metrics::PluginMetricsOperation;
+pub use plugin_metrics::PluginMetricsRegistry;
 pub use plugin_metrics::ResolvedPluginMetricsOperation;
 pub use plugin_metrics_sidecar::PLUGIN_METRICS_OUTPUT_ENV_VAR;
 pub use plugin_metrics_sidecar::PluginMeasurementBatch;

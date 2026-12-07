@@ -75,6 +75,43 @@ pub struct PluginMeasurementTarget {
     pub(crate) path_convention: PathConvention,
 }
 
+/// Extracts the plugin ID and relative script path from
+/// `plugins/cache/<marketplace>/<plugin>/<version>/<script>`.
+/// Skips paths with more than one `plugins/cache` because the plugin root is ambiguous.
+pub(crate) fn metrics_script_key(command: &[String], cwd: &PathUri) -> Option<(PluginId, String)> {
+    let command = single_plain_command(command)?;
+    let invocation = script_invocation(&command)?;
+    let convention = cwd.infer_path_convention()?;
+    if convention
+        .path_segments(invocation.script)
+        .any(|part| part == "..")
+    {
+        return None;
+    }
+    let script = cwd.join(invocation.script).ok()?;
+    let native_path = script.inferred_native_path_string();
+    let parts = convention.path_segments(&native_path).collect::<Vec<_>>();
+    let mut markers = parts
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| match convention {
+            PathConvention::Posix => *pair == ["plugins", "cache"],
+            PathConvention::Windows => {
+                pair[0].eq_ignore_ascii_case("plugins") && pair[1].eq_ignore_ascii_case("cache")
+            }
+        });
+    let (index, _) = markers.next()?;
+    let [marketplace, name, version, path @ ..] = &parts[index + 2..] else {
+        return None;
+    };
+    if markers.next().is_some() || *version == DEFAULT_PLUGIN_VERSION || path.is_empty() {
+        return None;
+    }
+    validate_plugin_version_segment(version).ok()?;
+    let id = PluginId::new((*name).to_owned(), (*marketplace).to_owned()).ok()?;
+    Some((id, path.join("/")))
+}
+
 impl PluginMeasurementTarget {
     /// Selects one remote plugin using the same command parser as attribution.
     /// Skip paths outside the remote plugin cache before consulting the executor.

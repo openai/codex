@@ -2,6 +2,7 @@ use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::tools::sandboxing::ToolCtx;
 use codex_analytics::PluginMeasurementsInput;
+use codex_core_plugins::PluginMetricsRegistry;
 use codex_core_plugins::PluginMetricsSidecar;
 use codex_exec_server::Environment;
 use codex_protocol::items::ModelInvocationContext;
@@ -17,11 +18,20 @@ pub(crate) async fn sidecar_for_command(
     if !ctx.session.services.analytics_events_client.is_enabled() {
         return None;
     }
-    let resolved = ctx
-        .step_context
-        .turn
-        .plugin_metrics_operation_for_command(command, cwd, environment)
-        .await?;
+    let resolved = match ctx
+        .session
+        .services
+        .thread_extension_data
+        .get::<PluginMetricsRegistry>()
+    {
+        Some(registry) => registry.resolve(command, cwd)?,
+        None => {
+            ctx.step_context
+                .turn
+                .plugin_metrics_operation_for_command(command, cwd, environment)
+                .await?
+        }
+    };
     if environment.is_remote() {
         PluginMetricsSidecar::create_remote(environment, resolved).await
     } else {
