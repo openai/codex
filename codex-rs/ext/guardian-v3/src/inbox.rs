@@ -214,6 +214,13 @@ impl ActorInbox {
         }
     }
 
+    /// Capture subscriptions and the end of the append-only post list together.
+    pub(super) fn subscriptions_and_len(&self) -> CodexResult<(BTreeSet<String>, usize)> {
+        let state = self.state();
+        let state = state.as_ref().ok_or(CodexErr::ThreadNotFound(self.actor))?;
+        Ok((state.channels.clone(), state.posts.len()))
+    }
+
     pub(super) fn subscribed_channels(&self, page: &PageRequest) -> CodexResult<Page<String>> {
         let state = self.state();
         let state = state.as_ref().ok_or(CodexErr::ThreadNotFound(self.actor))?;

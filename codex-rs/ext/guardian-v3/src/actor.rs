@@ -1,5 +1,5 @@
-//! One inbox and channel selection per live acting agent. Its isolated verdict
-//! conversation can be retired and replaced while the actor stays loaded.
+//! One reusable conversation per actor. Overlapping reviews inherit pre-action
+//! history, copy current subscriptions and read a fixed range of the actor's inbox.
 use std::sync::Arc;
 use std::sync::PoisonError;
 use std::sync::Weak;
@@ -9,6 +9,7 @@ use codex_analytics::GuardianReviewSessionKind;
 use codex_core::CodexThread;
 use codex_core::ThreadManager;
 use codex_core::guardian_review::AttachedReviewer;
+use codex_core::guardian_review::GuardianReviewSession;
 use codex_core::guardian_review::PreparedAssessment;
 use codex_core::guardian_review::PreparedGuardianContext;
 use codex_core::guardian_review::ReviewPreparationError;
@@ -16,6 +17,7 @@ use codex_core::guardian_review::ReviewRetrieval;
 use codex_core::guardian_review::prepare_review_prewarm;
 use codex_guardian_reviewer::ReviewerTasks;
 use codex_guardian_reviewer::SessionDisposition;
+use codex_history::InitialHistory;
 use codex_message_board::AgentMessageBoard;
 use codex_protocol::AgentPath;
 use codex_protocol::ThreadId;
@@ -42,7 +44,19 @@ pub struct ActorReviewer {
     // Release the tree on actor shutdown, even if a pending request still holds this reviewer.
     delivery: std::sync::Mutex<Option<ActorDelivery>>,
     slot: Arc<Mutex<Option<Conversation>>>,
+    // Serialize selection and main preparation only. The reservation owns the
+    // checkpoint, so cancellation also releases it without an async cleanup.
+    active: Mutex<Weak<ForkPoint>>,
     lifetime: ReviewerTasks,
+}
+
+#[derive(Clone)]
+struct ForkPoint {
+    runtime: Arc<GuardianReviewSession>,
+    history: Arc<InitialHistory>,
+    has_prior_review_context: bool,
+    // Number of posts already included in this history.
+    delivered: usize,
 }
 
 struct ActorDelivery {
@@ -57,6 +71,12 @@ pub(super) enum Shutdown {
 
 pub struct PreparedReviewer {
     conversation: Conversation,
+    has_prior_review_context: bool,
+    main: Option<MainReservation>,
+}
+
+struct MainReservation {
+    _checkpoint: Arc<ForkPoint>,
     slot: OwnedMutexGuard<Option<Conversation>>,
 }
 
@@ -66,11 +86,12 @@ impl PreparedReviewer {
     }
 
     pub fn finish(mut self, disposition: SessionDisposition) {
-        if disposition == SessionDisposition::Reusable
+        if let Some(mut main) = self.main
+            && disposition == SessionDisposition::Reusable
             && !self.conversation.thread.has_shutdown_status()
         {
             self.conversation.kind = GuardianReviewSessionKind::TrunkReused;
-            *self.slot = Some(self.conversation);
+            *main.slot = Some(self.conversation);
         }
     }
 }
@@ -103,6 +124,7 @@ impl ActorReviewer {
                 binding: None,
             })),
             slot: Default::default(),
+            active: Default::default(),
             lifetime: ReviewerTasks {
                 cancellation,
                 ..Default::default()
@@ -240,6 +262,7 @@ impl ActorReviewer {
             binding,
             stop.clone(),
             worker.shadow,
+            /*fork_history*/ None,
         )
         .await
         .map_err(|_| ReviewPreparationError::ReviewerUnavailable)?;
@@ -252,7 +275,54 @@ impl ActorReviewer {
         Ok(conversation)
     }
 
-    /// Drain this actor's current inbox without waiting for the housekeeper.
+    async fn fork(
+        &self,
+        manager: &Arc<ThreadManager>,
+        setup: &PreparedGuardianContext,
+        worker: &RootWorker,
+        point: ForkPoint,
+    ) -> Result<PreparedReviewer, ReviewPreparationError> {
+        let (binding, through) = self
+            .binding(worker.reader.clone())?
+            .for_fork()
+            .map_err(|_| ReviewPreparationError::EvidenceUnavailable)?;
+        let compatible = setup.matches_session_configuration(&point.runtime);
+        let has_prior_review_context = compatible && point.has_prior_review_context;
+        let (history, delivered) = if compatible {
+            ((*point.history).clone(), point.delivered)
+        } else {
+            // A fresh conversation replays the actor's inbox just like a replacement reviewer.
+            (InitialHistory::New, 0)
+        };
+        drop(point);
+        let mut conversation = Conversation::start(
+            manager,
+            setup,
+            &self.lifetime,
+            binding,
+            self.lifetime.cancellation.child_token(),
+            worker.shadow,
+            Some(history),
+        )
+        .await
+        .map_err(|_| ReviewPreparationError::ReviewerUnavailable)?;
+        conversation.delivered = delivered;
+        conversation
+            .deliver_through(self.actor, worker.reader.as_ref(), through)
+            .await
+            .map_err(|_| ReviewPreparationError::DeliveryFailed)?;
+        Ok(PreparedReviewer {
+            conversation,
+            has_prior_review_context,
+            main: None,
+        })
+    }
+
+    /// A fork can start as soon as the main review has prepared its evidence.
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "serialize main reviewer preparation until its history and delivery cursor are ready"
+    )]
     pub async fn reserve(
         &self,
         setup: &PreparedGuardianContext,
@@ -260,7 +330,6 @@ impl ActorReviewer {
     ) -> Result<PreparedReviewer, ReviewPreparationError> {
         let _task = self.lifetime.tasks.token();
         let reserve = async {
-            let mut slot = self.slot.clone().lock_owned().await;
             let manager = self
                 .manager
                 .upgrade()
@@ -273,6 +342,15 @@ impl ActorReviewer {
                 .thread_extension_data()
                 .get::<RootWorker>()
                 .ok_or(ReviewPreparationError::EvidenceUnavailable)?;
+            let mut active = self.active.lock().await;
+            // Cloning the contents lets the main reservation expire independently
+            // of any forks that are still starting or running.
+            let point = active.upgrade().as_deref().cloned();
+            if let Some(point) = point {
+                drop(active);
+                return self.fork(&manager, setup, &worker, point).await;
+            }
+            let mut slot = self.slot.clone().lock_owned().await;
             let mut conversation = match slot.take() {
                 Some(previous)
                     if !previous.thread.has_shutdown_status()
@@ -286,7 +364,28 @@ impl ActorReviewer {
                 .deliver(self.actor, worker.reader.as_ref())
                 .await
                 .map_err(|_| ReviewPreparationError::DeliveryFailed)?;
-            Ok(PreparedReviewer { conversation, slot })
+            let has_prior_review_context =
+                matches!(conversation.kind, GuardianReviewSessionKind::TrunkReused);
+            let history = if !has_prior_review_context && conversation.delivered == 0 {
+                InitialHistory::New
+            } else {
+                conversation.runtime.fork_history().await
+            };
+            let checkpoint = Arc::new(ForkPoint {
+                runtime: Arc::clone(&conversation.runtime),
+                history: Arc::new(history),
+                has_prior_review_context,
+                delivered: conversation.delivered,
+            });
+            *active = Arc::downgrade(&checkpoint);
+            Ok(PreparedReviewer {
+                conversation,
+                has_prior_review_context,
+                main: Some(MainReservation {
+                    slot,
+                    _checkpoint: checkpoint,
+                }),
+            })
         };
         tokio::select! {
             biased;
@@ -333,6 +432,9 @@ impl PreparedAssessment for PreparedReviewer {
     }
     fn session_kind(&self) -> GuardianReviewSessionKind {
         self.conversation.kind
+    }
+    fn has_prior_review_context(&self) -> bool {
+        self.has_prior_review_context
     }
     fn finish(self: Box<Self>, disposition: SessionDisposition) {
         PreparedReviewer::finish(*self, disposition);

@@ -32,11 +32,12 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
     let (stop_holds, stop_gates): (Vec<_>, Vec<_>) =
         (0..4).map(|_| tokio::sync::oneshot::channel()).unzip();
     let (release, gate) = tokio::sync::oneshot::channel();
+    let (release_fork, fork_gate) = tokio::sync::oneshot::channel();
     let (hold, second_gate) = tokio::sync::oneshot::channel();
     let denial = assistant_response(r#"{"outcome":"deny","rationale":"shadow only"}"#)?;
     let replies = stop_gates
         .into_iter()
-        .chain([gate, second_gate])
+        .chain([gate, fork_gate, second_gate])
         .map(|gate| {
             vec![StreamingSseChunk {
                 gate: Some(gate),
@@ -243,11 +244,16 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
         .count();
     assert_eq!(verdicts, expected_reviews + 1);
 
-    let shadow = calls[prior_requests..]
-        .iter()
-        .map(responses::ResponsesRequest::body_json)
-        .find(|body| body["tools"].to_string().contains("guardian_board"))
-        .expect("shadow reviewer request");
+    let latest_shadow = || {
+        requests
+            .requests()
+            .into_iter()
+            .rev()
+            .map(|request| request.body_json())
+            .find(|body| body["tools"].to_string().contains("guardian_board"))
+            .expect("shadow reviewer request")
+    };
+    let shadow = latest_shadow();
     let metadata = &shadow["client_metadata"];
     let turn_metadata: Value = serde_json::from_str(
         metadata["x-codex-turn-metadata"]
@@ -256,31 +262,36 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
     )?;
     assert!(turn_metadata.get("guardian_recorded_items").is_none());
     let shadow_id = metadata["thread_id"].as_str().expect("shadow thread ID");
-    // A second sensitive request must finish without queueing behind the held verdict.
-    check(&mut app, "busy", "Check while the reviewer is busy.").await?;
-    app.wait_for_stderr_line("Guardian shadow reviewer busy", TIMEOUT)
-        .await?;
-    assert_eq!(stream.requests().await.len(), 5);
-
-    // GV2 already approved the action. Let GV3 finish its independent denial.
-    release.send(()).expect("shadow is still running");
-    let verdict = app
-        .wait_for_matching_json_log_event(
-            "completed shadow verdict",
-            |event| event["fields"]["message"] == "Guardian shadow verdict",
-            TIMEOUT,
-        )
-        .await?;
-    assert_eq!(verdict["fields"]["outcome"], "Deny");
-    assert!(
-        first_approvals
-            .iter()
-            .any(|id| verdict["fields"]["review_id"] == id.as_str())
-    );
+    // Both the live action and its temporary shadow can finish before the held verdict.
+    let overlapping = check(&mut app, "overlap", "Check while the reviewer is busy.").await?;
+    timeout(TIMEOUT, stream.wait_for_request_count(/*count*/ 6)).await?;
+    let fork = latest_shadow();
+    let fork_id = fork["client_metadata"]["thread_id"]
+        .as_str()
+        .expect("fork ID");
+    assert_ne!(fork_id, shadow_id);
+    // Finish the fork while the original shadow is still held open.
+    for (gate, approvals) in [(release_fork, overlapping), (release, first_approvals)] {
+        gate.send(()).expect("shadow is still running");
+        let verdict = app
+            .wait_for_matching_json_log_event(
+                "completed shadow verdict",
+                |event| {
+                    event["fields"]["message"] == "Guardian shadow verdict"
+                        && approvals
+                            .iter()
+                            .any(|id| event["fields"]["review_id"] == id.as_str())
+                },
+                TIMEOUT,
+            )
+            .await?;
+        assert_eq!(verdict["fields"]["outcome"], "Deny");
+    }
 
     // Fail intake only after the next shadow has started.
     let in_flight = check(&mut app, "in-flight", "Check before intake stops.").await?;
-    timeout(TIMEOUT, stream.wait_for_request_count(/*count*/ 6)).await?;
+    timeout(TIMEOUT, stream.wait_for_request_count(/*count*/ 7)).await?;
+    assert_eq!(latest_shadow()["client_metadata"]["thread_id"], shadow_id);
     app.start_turn_and_wait_for_completion(turn(STOP_INTAKE))
         .await?;
     app.wait_for_stderr_line("Guardian housekeeping stopped", TIMEOUT)
@@ -300,7 +311,7 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
     drop(hold);
     check(&mut app, "next", "Check again.").await?;
     app.shutdown_gracefully().await?;
-    assert_eq!(stream.requests().await.len(), 6);
+    assert_eq!(stream.requests().await.len(), 7);
     assert!(
         codex_core::find_thread_path_by_id_str(home.path(), shadow_id, /*state_db_ctx*/ None)
             .await?

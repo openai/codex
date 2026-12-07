@@ -417,7 +417,11 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
     subscribe(&inbox).await?;
     let large = "é".repeat(20_010);
     append(/*ordinal*/ 2, &release, &large).await?;
-    let through = inbox.len();
+    let (channels, through) = inbox.subscriptions_and_len()?;
+    assert_eq!(
+        channels,
+        std::collections::BTreeSet::from([release.clone()])
+    );
     assert_eq!(through, 1);
     let audit_only = delivery.register(ThreadId::new());
     for subscriber in [&inbox, &audit_only] {

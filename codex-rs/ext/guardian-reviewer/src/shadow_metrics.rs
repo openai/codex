@@ -59,17 +59,6 @@ impl CohortSample {
         })
     }
 
-    pub fn skipped(telemetry: &SessionTelemetry, category: GuardianScope, reason: &'static str) {
-        report(
-            telemetry,
-            scope_tag(category),
-            "v3",
-            "skipped",
-            reason,
-            /*elapsed*/ None,
-        );
-    }
-
     /// Preparation can return a denial when its inner deadline wins the timeout race.
     pub fn preparation_failed(mut self, decision: &ReviewDecision, deadline: ReviewDeadline) {
         let (outcome, reason) = if matches!(decision, ReviewDecision::Abort) {

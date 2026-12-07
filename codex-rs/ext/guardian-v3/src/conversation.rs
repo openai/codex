@@ -1,4 +1,4 @@
-//! A retained verdict conversation binds one actor’s live board tools to an isolated reviewer thread.
+//! Each retained or forked conversation binds its own board tools to an isolated reviewer thread.
 use std::sync::Arc;
 
 use crate::LiveRetrievalBinding;
@@ -15,6 +15,7 @@ use codex_extension_api::SessionIsolation;
 use codex_extension_api::ToolName;
 use codex_extension_api::ToolPolicy;
 use codex_guardian_reviewer::ReviewerTasks;
+use codex_history::InitialHistory;
 use codex_message_board::AgentMessageBoard;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::InternalSessionSource;
@@ -29,19 +30,27 @@ pub(super) struct Conversation {
     pub(super) thread: Arc<CodexThread>,
     _stop: DropGuard,
     pub(super) inbox: Arc<ActorInbox>,
-    delivered: usize,
+    pub(super) delivered: usize,
     policy: TruncationPolicy,
-    pub(super) runtime: GuardianReviewSession,
+    pub(super) runtime: Arc<GuardianReviewSession>,
 }
 
 impl Conversation {
-    /// Record only the prefix observed when this drain began. Later arrivals can wait for the next drain.
     pub(super) async fn deliver(
         &mut self,
         actor: ThreadId,
         board: &dyn AgentMessageBoard,
     ) -> anyhow::Result<()> {
-        let through = self.inbox.len();
+        self.deliver_through(actor, board, self.inbox.len()).await
+    }
+
+    /// Keep each conversation's progress independent, even when reading the same posts.
+    pub(super) async fn deliver_through(
+        &mut self,
+        actor: ThreadId,
+        board: &dyn AgentMessageBoard,
+        through: usize,
+    ) -> anyhow::Result<()> {
         if self.delivered >= through {
             return Ok(());
         }
@@ -65,19 +74,25 @@ impl Conversation {
         binding: LiveRetrievalBinding,
         stop: CancellationToken,
         shadow: bool,
+        fork_history: Option<InitialHistory>,
     ) -> anyhow::Result<Self> {
         let key = prepared.reuse_key(/*previous*/ None);
-        let (mut options, state) = prepared
-            .thread_options(GuardianReviewSessionKind::TrunkNew, /*snapshot*/ None)
-            .await;
-        if shadow {
+        let kind = if fork_history.is_some() {
+            GuardianReviewSessionKind::EphemeralForked
+        } else {
+            GuardianReviewSessionKind::TrunkNew
+        };
+        let (mut options, state) = prepared.thread_options(kind, /*snapshot*/ None).await;
+        if shadow || fork_history.is_some() {
             options.config.ephemeral = true;
+        }
+        if shadow {
             options.config.feedback_enabled = false;
             options
                 .thread_extension_init
                 .insert(codex_core::guardian_review::ShadowReviewSession);
         }
-        options.initial_history = codex_history::InitialHistory::New;
+        options.initial_history = fork_history.unwrap_or(InitialHistory::New);
         let mut registry = ExtensionRegistryBuilder::<Config>::default();
         crate::install_retrieval_tools(&mut registry);
         options
@@ -129,13 +144,13 @@ impl Conversation {
             .bind_thread(&spawned.thread, key, state, stop)
             .await;
         Ok(Self {
-            kind: GuardianReviewSessionKind::TrunkNew,
+            kind,
             thread: spawned.thread,
             _stop: stop_guard,
             delivered: 0,
             inbox,
             policy,
-            runtime,
+            runtime: Arc::new(runtime),
         })
     }
 }

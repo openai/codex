@@ -144,7 +144,9 @@ pub trait AttachedReviewer: Send + Sync {
 /// Dropping an interrupted reservation discards its partially admitted conversation.
 pub trait PreparedAssessment: Send + Sync {
     fn runtime(&self) -> &GuardianReviewSession;
-    /// Whether this reservation opened a reviewer or continued a retained one.
+    /// How the reviewer was acquired for this request.
     fn session_kind(&self) -> codex_analytics::GuardianReviewSessionKind;
+    /// A fork can start either cold or with a prior completed review.
+    fn has_prior_review_context(&self) -> bool;
     fn finish(self: Box<Self>, disposition: codex_guardian_reviewer::SessionDisposition);
 }

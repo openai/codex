@@ -1,4 +1,4 @@
-//! Reviewer tools for listing and changing the caller's live channel subscriptions.
+//! Reviewer tools for listing and changing the caller's channel subscriptions.
 
 use crate::LiveRetrievalBinding;
 use codex_message_board::MAX_TOOL_ARGUMENT_KIB;
@@ -160,7 +160,6 @@ impl SubscriptionTool {
         loop {
             let page = self
                 .binding
-                .inbox
                 .subscribed_channels(&request)
                 .map_err(list_error)?;
             if serde_json::to_vec(&page).map_err(list_error)?.len() <= budget {
@@ -192,22 +191,23 @@ impl SubscriptionTool {
                 "subscription response exceeds the tool-output budget".into(),
             ));
         }
-        let inbox = &self.binding.inbox;
-        let added = inbox
+        let added = self
+            .binding
             .set_subscription(channel_name.clone(), change)
             .await
             .map_err(|error| FunctionCallError::RespondToModel(error.to_string()))?;
         if !added {
             return Ok(response);
         }
-        // Membership is live and the publication lock is released before this read.
+        // Both live reviewers and forks get a description on a new subscription.
+        let actor = self.binding.inbox.actor;
         let description = self
             .binding
             .board
-            .channel_description(inbox.actor, &channel_name)
+            .channel_description(actor, &channel_name)
             .await
             .unwrap_or_else(|_| {
-                tracing::debug!(actor = %inbox.actor, "Guardian channel description lookup failed");
+                tracing::debug!(%actor, "Guardian channel description lookup failed");
                 None
             });
         if let Some(description) = description.filter(|text| !text.trim().is_empty()) {

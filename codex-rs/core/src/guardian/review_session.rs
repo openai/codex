@@ -792,6 +792,11 @@ pub(super) struct PreparedVerdictTurn {
 }
 
 impl GuardianReviewSession {
+    /// Capture the idle reviewer's model window before admitting a new action.
+    pub async fn fork_history(&self) -> InitialHistory {
+        InitialHistory::Forked(self.session.guardian_fork_history().await)
+    }
+
     /// Returns the turn result and whether prompt finalization consumed its evidence.
     pub(super) async fn run_sync_verdict(
         &self,
