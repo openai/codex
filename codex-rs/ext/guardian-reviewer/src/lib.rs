@@ -19,7 +19,7 @@ pub use context_policy::ReviewContextPolicy;
 pub use conversation::ConversationCheckpoint;
 pub use conversation::ConversationState;
 pub use instructions::GUARDIAN_CONVERSATION_HISTORY_PROMPT;
-pub use instructions::GUARDIAN_FOLLOWUP_REVIEW_REMINDER;
+pub use instructions::guardian_followup_review_reminder;
 pub use instructions::reviewer_instructions;
 mod deadline;
 mod elicitation;

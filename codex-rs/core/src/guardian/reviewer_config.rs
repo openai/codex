@@ -49,27 +49,22 @@ pub fn build_guardian_review_session_config(
     reasoning_summary: codex_protocol::config_types::ReasoningSummary,
     personality: Option<codex_protocol::config_types::Personality>,
     model_messages: ResolvedModelMessages<'_>,
+    deny_threshold_basis_points: Option<u16>,
     retrieval: ReviewRetrieval,
 ) -> anyhow::Result<Config> {
     guardian_config.model = Some(active_model.to_owned());
     guardian_config.model_reasoning_effort = reasoning_effort;
     guardian_config.model_reasoning_summary = Some(reasoning_summary);
     guardian_config.personality = personality;
-    // The model catalog can come from user configuration. Managed rules need a trusted
-    // template with policy slots unless the host explicitly supplies its own template.
-    let requirements = guardian_config.config_layer_stack.requirements_toml();
-    let needs_trusted_template = requirements
-        .guardian_policy_config
-        .iter()
-        .chain(&guardian_config.guardian_extra_policy)
-        .any(|policy| !policy.trim().is_empty());
+    // Managed rules need a template with policy slots unless the host supplies its own.
     let policy_template = match guardian_config.guardian_policy_template.as_deref() {
-        None if needs_trusted_template => Some(
+        Some(template) => template,
+        None if guardian_config.requires_trusted_guardian_template() => {
             ResolvedModelMessages::bundled()
                 .auto_review()
-                .policy_template,
-        ),
-        template => template,
+                .policy_template
+        }
+        None => model_messages.auto_review().policy_template,
     };
     let retrieval_guidance = match &retrieval {
         ReviewRetrieval::ConversationHistory
@@ -95,7 +90,7 @@ pub fn build_guardian_review_session_config(
         guardian_config.resolve_guardian_policy(model_messages),
         guardian_config.guardian_extra_policy.as_deref(),
         policy_template,
-        model_messages,
+        deny_threshold_basis_points,
         retrieval_guidance.as_deref(),
     );
     guardian_config.base_instructions = Some(instructions);

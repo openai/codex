@@ -453,6 +453,7 @@ async fn model_resolution_preserves_startup_overrides_and_instruction_provenance
 ) {
     let configured_instructions = "explicit instructions";
     let auto_review = AutoReviewMessages {
+        deny_threshold_basis_points: None,
         policy: Some("catalog review policy".into()),
         policy_template: Some("catalog review template".into()),
         node_repl_policy: None,

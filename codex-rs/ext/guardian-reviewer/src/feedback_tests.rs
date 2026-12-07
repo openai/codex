@@ -17,7 +17,9 @@ fn capture_honors_privacy_and_keeps_oversized_context_action_and_decision(
     let thread_id = ThreadId::new();
     let reviewer_thread_id = ThreadId::new();
     let action = r#"{"command":"git push"}"#;
-    let selection = ReviewResponseSelection::new(/*reconsider_denials*/ true);
+    let selection = ReviewResponseSelection::new(
+        /*reconsider_denials*/ true, /*deny_threshold_basis_points*/ None,
+    );
     selection.record_truncation(TruncatedBytes {
         per_item: [(ElasticSection::TranscriptTools, 8192)].into(),
         holistic: [(ElasticSection::TranscriptTools, 4096)].into(),
@@ -39,7 +41,10 @@ fn capture_honors_privacy_and_keeps_oversized_context_action_and_decision(
     let result = selection.finish(
         ReviewTurnResult {
             outcome: GuardianReviewSessionOutcome::Completed(Ok(Some(
-                GuardianReviewResponse::new(last_message.into()),
+                GuardianReviewResponse::new(
+                    last_message.into(),
+                    /*deny_threshold_basis_points*/ None,
+                ),
             ))),
             disposition: SessionDisposition::Reusable,
             turn_completed: true,

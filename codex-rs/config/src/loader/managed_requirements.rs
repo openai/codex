@@ -154,6 +154,7 @@ pub async fn load_guardian_policy_snapshot(
                             | "auto_review"
                             | "guardian_policy_config"
                             | "guardian_extra_policy"
+                            | "model_catalog_json"
                             | "config_server"
                             | "gateway"
                     )

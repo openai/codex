@@ -21,7 +21,6 @@ use codex_protocol::turn_input::CyberAccessProgram;
 use codex_protocol::turn_input::TurnInputRequest;
 use codex_protocol::turn_input::TurnStartOptions;
 use codex_protocol::user_input::UserInput;
-use serde_json::Value;
 
 /// Guardian's configuration function for the host's concrete config type.
 /// The host applies it to each captured parent config before building context and reuse keys.
@@ -83,7 +82,7 @@ pub struct ReviewerTurn {
     /// The parent turn's selection; Guardian uses Blue for either Daybreak program.
     pub cyber_access_program: Option<CyberAccessProgram>,
     pub parent_response_id: Option<String>,
-    pub schema: Value,
+    pub deny_threshold_basis_points: Option<u16>,
     pub parent_turn_id: String,
     pub root_turn_id: Option<String>,
 }
@@ -122,7 +121,9 @@ impl ReviewerTurn {
             .on_start(TurnStartOptions {
                 turn_trigger: Some("guardian_review".to_owned()),
                 cyber_access_program: guardian_cyber_access_program(self.cyber_access_program),
-                final_output_json_schema: Some(self.schema),
+                final_output_json_schema: Some(crate::guardian_output_schema(
+                    self.deny_threshold_basis_points,
+                )),
                 parent_turn_id: Some(self.parent_turn_id),
                 root_turn_id: self.root_turn_id,
                 ..Default::default()

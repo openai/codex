@@ -25,6 +25,7 @@ const CLASSIFIER_INSTRUCTIONS: &str =
 /// Auto-review policy and feedback text before runtime configuration overlays and rendering.
 #[derive(Debug, Clone, Copy)]
 pub struct ResolvedAutoReviewMessages<'a> {
+    pub deny_threshold_basis_points: Option<u16>,
     pub policy: &'a str,
     pub policy_template: &'a str,
     pub node_repl_policy: &'a str,
@@ -35,6 +36,8 @@ pub struct ResolvedAutoReviewMessages<'a> {
 impl<'a> ResolvedAutoReviewMessages<'a> {
     pub(crate) fn new(messages: Option<&'a AutoReviewMessages>) -> Self {
         Self {
+            deny_threshold_basis_points: messages
+                .and_then(|messages| messages.deny_threshold_basis_points),
             policy: messages
                 .and_then(|messages| messages.policy.as_deref())
                 .unwrap_or(POLICY),

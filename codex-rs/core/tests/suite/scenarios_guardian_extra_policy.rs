@@ -113,14 +113,15 @@ guardian_extra_policy = "Draft reminders without sending them."
             let template = ResolvedModelMessages::bundled()
                 .auto_review()
                 .policy_template;
-            model
+            let auto_review = model
                 .model_messages
                 .as_mut()
                 .expect("reviewer model messages")
                 .auto_review
                 .as_mut()
-                .expect("reviewer policy")
-                .policy_template = Some(format!("{template}\n{catalog_instruction}").into());
+                .expect("reviewer policy");
+            auto_review.policy_template = Some(format!("{template}\n{catalog_instruction}").into());
+            auto_review.deny_threshold_basis_points = Some(10_000);
         })
         .with_model("gpt-5.5")
         .build_with_auto_env(&server)

@@ -124,6 +124,7 @@ fn guardian_review_retry_only_retries_recoverable_errors() {
         (
             GuardianReviewSessionOutcome::Completed(Ok(Some(GuardianReviewResponse::new(
                 "invalid assessment".to_owned(),
+                /*deny_threshold_basis_points*/ None,
             ))))
             .into(),
             true,

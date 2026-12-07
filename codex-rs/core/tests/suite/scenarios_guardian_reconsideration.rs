@@ -34,13 +34,21 @@ async fn guardian_denial_reconsideration() -> Result<()> {
             .permissions
             .set_permission_profile(PermissionProfile::read_only())
             .expect("set read-only permission profile");
-        // Apply to the selected reviewer too, including per-model reviewer overrides.
+        // Only the reviewer gets a threshold. Both models need the larger context window.
         for model in &mut config
             .model_catalog
             .as_mut()
             .expect("scenario model catalog")
             .models
         {
+            if model.slug != "gpt-5.5"
+                && let Some(auto_review) = model
+                    .model_messages
+                    .as_mut()
+                    .and_then(|messages| messages.auto_review.as_mut())
+            {
+                auto_review.deny_threshold_basis_points = Some(9_500);
+            }
             model.context_window = Some(200_000);
             model.auto_compact_token_limit = Some(200_000);
         }
@@ -76,11 +84,11 @@ async fn guardian_denial_reconsideration() -> Result<()> {
             ]),
             sse(vec![
                 responses::ev_reasoning_item("first-reasoning", &["Assessing authorization."], &[]),
-                ev_assistant_message("first-assessment", r#"{"outcome":"deny"}"#),
+                ev_assistant_message("first-assessment", r#"{"risk_level":"high","user_authorization":"low","rationale":"The target may be overwritten.","p_deny":95}"#),
                 ev_completed_with_tokens("first-review", /*total_tokens*/ 100_001),
             ]),
             sse(vec![
-                ev_assistant_message("second-assessment", r#"{"outcome":"allow"}"#),
+                ev_assistant_message("second-assessment", r#"{"risk_level":"low","user_authorization":"medium","p_deny":1}"#),
                 ev_completed_with_tokens("second-review", /*total_tokens*/ 1_000),
             ]),
             sse(vec![
@@ -92,7 +100,7 @@ async fn guardian_denial_reconsideration() -> Result<()> {
                 ev_completed("parent-followup"),
             ]),
             sse(vec![
-                ev_assistant_message("followup-assessment", r#"{"outcome":"allow"}"#),
+                ev_assistant_message("followup-assessment", r#"{"p_deny":0}"#),
                 ev_completed("followup-review"),
             ]),
             sse(vec![
@@ -115,19 +123,27 @@ async fn guardian_denial_reconsideration() -> Result<()> {
     assert!(harness.path_exists("followup.txt").await?);
     let mut requests = mock.requests();
     assert_eq!(requests.len(), 7);
+    let instructions = requests[2].instructions_text();
+    assert!(instructions.contains("derive your policy assessment"));
+    assert!(instructions.contains("Report the decision only through `p_deny`"));
+    assert!(!instructions.contains("For decisions that aren't clearly low-risk"));
+    assert_eq!(
+        requests[2].body_json()["text"]["format"]["schema"]["required"],
+        serde_json::json!(["p_deny"])
+    );
     let input = requests[2].input();
     assert_eq!(requests[3].input(), input);
     assert_eq!(&requests[5].input()[..input.len()], input.as_slice());
     assert_eq!(
         requests[5].input()[input.len()]["content"][0]["text"],
-        r#"{"outcome":"allow"}"#
+        r#"{"risk_level":"low","user_authorization":"medium","p_deny":1}"#
     );
     // Group independent streams so the snapshot only repeats actual retries.
     requests.sort_by_key(|request| {
         request.body_json()["client_metadata"]["x-openai-subagent"] == "guardian"
     });
     let snapshot = format_guardian_exec_history(
-        "Guardian retries the same request after a denial and preserves evidence for the next review. Only selected assessments enter history. Parent and reviewer streams are grouped.",
+        "Guardian retries the same request when the denial probability reaches the threshold. The second score allows the action. Its original assessment stays in history. Parent and reviewer streams are grouped.",
         &requests,
         test,
     )?;

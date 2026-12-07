@@ -29,13 +29,15 @@ struct Selection {
 /// inference identifiers with whichever response survives selection.
 pub struct ReviewResponseSelection {
     reconsider_denials: bool,
+    deny_threshold_basis_points: Option<u16>,
     selection: Mutex<Selection>,
 }
 
 impl ReviewResponseSelection {
-    pub fn new(reconsider_denials: bool) -> Self {
+    pub fn new(reconsider_denials: bool, deny_threshold_basis_points: Option<u16>) -> Self {
         Self {
             reconsider_denials,
+            deny_threshold_basis_points,
             selection: Mutex::default(),
         }
     }
@@ -60,7 +62,8 @@ impl ReviewResponseSelection {
         response_id: &str,
         candidate: Option<String>,
     ) -> bool {
-        let candidate = candidate.map(GuardianReviewResponse::new);
+        let candidate =
+            candidate.map(|raw| GuardianReviewResponse::new(raw, self.deny_threshold_basis_points));
         let mut selection = self
             .selection
             .lock()

@@ -49,7 +49,6 @@ use super::approval_request::guardian_request_turn_id;
 use super::approval_request::guardian_reviewed_action;
 use super::review_session::GuardianReviewSessionParams;
 use super::review_session::build_guardian_review_session_config;
-use codex_guardian_reviewer::guardian_output_schema;
 
 const GUARDIAN_PLUGIN_ATTRIBUTION_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -107,6 +106,7 @@ pub(super) struct GuardianReviewSessionConfig {
     pub(super) spawn_config: crate::config::Config,
     pub(super) node_repl_policy: GuardianNodeReplPolicy,
     review_model: ReviewModel,
+    deny_threshold_basis_points: Option<u16>,
     default_reasoning_effort: Option<codex_protocol::openai_models::ReasoningEffort>,
 }
 
@@ -154,6 +154,10 @@ pub(super) async fn guardian_review_session_config(
     } else {
         (context.reasoning_summary, context.personality)
     };
+    let deny_threshold_basis_points = model_messages
+        .auto_review()
+        .deny_threshold_basis_points
+        .filter(|_| reviewer_config.allows_guardian_threshold(guardian_model_info.origin));
     let mut spawn_config = build_guardian_review_session_config(
         reviewer_config,
         live_network_config,
@@ -162,6 +166,7 @@ pub(super) async fn guardian_review_session_config(
         reasoning_summary,
         personality,
         model_messages,
+        deny_threshold_basis_points,
         retrieval,
     )?;
     if context.model_info.computer_use_review_required() {
@@ -181,6 +186,7 @@ pub(super) async fn guardian_review_session_config(
     Ok(GuardianReviewSessionConfig {
         spawn_config,
         node_repl_policy: GuardianNodeReplPolicy::from_messages(model_messages),
+        deny_threshold_basis_points,
         review_model,
         default_reasoning_effort: guardian_model_info.default_reasoning_level.clone(),
     })
@@ -218,7 +224,7 @@ impl ReviewInput {
             category,
             reasons: self.reasons,
             authorization: options.authorization,
-            schema: guardian_output_schema(),
+            deny_threshold_basis_points: config.deny_threshold_basis_points,
             review_model: config.review_model,
             external_cancel: options.external_cancel,
             deadline: options.deadline,

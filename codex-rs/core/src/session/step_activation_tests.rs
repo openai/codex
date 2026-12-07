@@ -1341,6 +1341,7 @@ fn parent_review_messages(model: &mut ModelInfo) -> &mut AutoReviewMessages {
         .expect("model messages")
         .auto_review
         .get_or_insert(AutoReviewMessages {
+            deny_threshold_basis_points: None,
             policy: None,
             policy_template: None,
             node_repl_policy: None,

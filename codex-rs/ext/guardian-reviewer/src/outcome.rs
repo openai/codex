@@ -111,8 +111,8 @@ pub struct GuardianReviewResponse {
 }
 
 impl GuardianReviewResponse {
-    pub fn new(raw: String) -> Self {
-        let assessment = crate::parse_guardian_assessment(&raw);
+    pub fn new(raw: String, deny_threshold_basis_points: Option<u16>) -> Self {
+        let assessment = crate::parse_guardian_assessment(&raw, deny_threshold_basis_points);
         Self {
             raw,
             assessment,

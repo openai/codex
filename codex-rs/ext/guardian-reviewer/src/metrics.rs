@@ -382,10 +382,18 @@ mod tests {
         let telemetry = test_session_telemetry();
         let started = std::time::Instant::now();
         let allow = GuardianReviewOutcome::Completed(
-            crate::parse_guardian_assessment(r#"{"outcome":"allow"}"#).unwrap(),
+            crate::parse_guardian_assessment(
+                r#"{"outcome":"allow"}"#,
+                /*deny_threshold_basis_points*/ None,
+            )
+            .unwrap(),
         );
         let deny = GuardianReviewOutcome::Completed(
-            crate::parse_guardian_assessment(r#"{"outcome":"deny"}"#).unwrap(),
+            crate::parse_guardian_assessment(
+                r#"{"outcome":"deny"}"#,
+                /*deny_threshold_basis_points*/ None,
+            )
+            .unwrap(),
         );
         let [live, shadow] = CohortSample::start(&telemetry, GuardianScope::Mcp, started);
         let mut analytics = GuardianReviewAnalyticsResult::without_session();

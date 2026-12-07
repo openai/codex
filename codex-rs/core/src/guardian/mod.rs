@@ -245,9 +245,6 @@ impl From<&Arc<TurnContext>> for GuardianReviewContext {
 }
 
 #[cfg(test)]
-use codex_guardian_reviewer::guardian_output_schema;
-
-#[cfg(test)]
 use approval_request::guardian_assessment_action;
 #[cfg(test)]
 use codex_guardian_reviewer::GuardianReviewOutcome;

@@ -12,6 +12,9 @@ use codex_config::loader::load_guardian_policy_snapshot;
 use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core_plugins::PluginLoadOutcome;
 use codex_exec_server::LOCAL_FS;
+use codex_models_manager::model_info::model_info_from_slug;
+use codex_protocol::openai_models::ModelOrigin;
+use codex_protocol::openai_models::ModelsResponse;
 use pretty_assertions::assert_eq;
 
 async fn base_config() -> (tempfile::TempDir, Config) {
@@ -40,7 +43,7 @@ async fn layered_config(
         .cli_overrides(overrides.into_iter().collect())
         .cloud_config_bundle(
             CloudConfigBundleFixture::enterprise_config(managed)
-                .add_enterprise_requirement(format!("[features]\n{requirements}"))
+                .add_enterprise_requirement(requirements)
                 .into_loader(),
         )
         .build()
@@ -69,8 +72,8 @@ fn runtime_servers(config: &Config) -> HashMap<String, McpServerConfig> {
 async fn refresh_honors_fresh_managed_denial(scope: RuntimeConfigRefresh) {
     let (_home, base) = base_config().await;
     let enterprise = enterprise_config("https://idp.example", "resource");
-    let current = layered_config(&base, &enterprise, "", "use_xaa = true", "").await;
-    let next = layered_config(&base, &enterprise, "", "use_xaa = false", "").await;
+    let current = layered_config(&base, &enterprise, "", "features.use_xaa = true", "").await;
+    let next = layered_config(&base, &enterprise, "", "features.use_xaa = false", "").await;
     let refreshed = current.resolve_runtime_refresh(&next, scope).unwrap();
     assert!(!runtime_servers(&refreshed)["enterprise"].enabled);
     assert!(refreshed.mcp_enterprise_managed_auth.is_none());
@@ -173,6 +176,61 @@ async fn ordinary_transport_transitions_use_the_resolved_incoming_map() {
     }
 }
 
+#[test_case::test_case("", true; "unmanaged")]
+#[test_case::test_case("guardian_policy_config = 'tenant'", false; "managed tenant")]
+#[test_case::test_case("guardian_extra_policy = 'extra'", false; "managed extra")]
+#[tokio::test]
+async fn guardian_threshold_respects_catalog_origin(requirements: &str, allow_local: bool) {
+    let (_home, base) = base_config().await;
+    let config = layered_config(&base, "", "", requirements, "").await;
+    assert!(config.allows_guardian_threshold(ModelOrigin::Provider));
+    assert_eq!(
+        config.allows_guardian_threshold(ModelOrigin::ExplicitConfig),
+        allow_local
+    );
+}
+
+#[tokio::test]
+async fn runtime_refresh_keeps_the_active_guardian_policy_and_catalog_pin() -> anyhow::Result<()> {
+    let (home, base) = base_config().await;
+    let catalog = serde_json::to_vec(&ModelsResponse {
+        models: vec![model_info_from_slug("reviewer")],
+    })?;
+    std::fs::write(home.path().join("user.json"), &catalog)?;
+    std::fs::write(home.path().join("pinned.json"), catalog)?;
+    let current = layered_config(
+        &base,
+        "model_catalog_json = 'user.json'",
+        "auto_review.policy = 'enterprise'",
+        "",
+        "",
+    )
+    .await;
+    let incoming = layered_config(
+        &base,
+        "auto_review.policy = 'local'",
+        "",
+        "model_catalog_json = 'pinned.json'\nguardian_extra_policy = 'managed'",
+        "",
+    )
+    .await;
+    assert!(!current.allows_guardian_threshold(ModelOrigin::ExplicitConfig));
+    assert!(incoming.allows_guardian_threshold(ModelOrigin::ExplicitConfig));
+    for scope in [
+        RuntimeConfigRefresh::User,
+        RuntimeConfigRefresh::UserFiles,
+        RuntimeConfigRefresh::Mcp,
+    ] {
+        let refreshed = current.resolve_runtime_refresh(&incoming, scope)?;
+        assert_eq!(
+            refreshed.guardian_policy_config.as_deref(),
+            Some("enterprise")
+        );
+        assert!(!refreshed.allows_guardian_threshold(ModelOrigin::ExplicitConfig));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn mcp_refresh_preserves_current_user_and_session_layers_without_reopening_ema() {
     let (_home, base) = base_config().await;
@@ -208,7 +266,7 @@ async fn mcp_refresh_preserves_current_user_and_session_layers_without_reopening
         &base,
         &enterprise_config("https://old-idp.example", "old-resource"),
         "",
-        "mcp_shared_repl_cwd = true\n[auto_review]\nrequired_on_models = ['incoming']",
+        "features.mcp_shared_repl_cwd = true\n[auto_review]\nrequired_on_models = ['incoming']",
         "",
     )
     .await;
@@ -282,6 +340,7 @@ async fn mcp_refresh_preserves_current_user_and_session_layers_without_reopening
         layers.guardian_config().unwrap().policy.as_deref(),
         Some("published")
     );
+    assert!(layers.has_managed_guardian_fallback());
     assert!(layers.guardian_policy_binding().is_some());
     let server = &runtime_servers(&refreshed)["enterprise"];
     assert!(!server.enabled);
@@ -359,7 +418,14 @@ async fn refresh_revokes_changed_enterprise_admission(change: &str) {
 async fn mcp_refresh_preserves_apps_until_new_session() {
     let (_home, base) = base_config().await;
     let current = layered_config(&base, "[features]\napps = true", "", "", "").await;
-    let next = layered_config(&base, "[features]\napps = true", "", "apps = false", "").await;
+    let next = layered_config(
+        &base,
+        "[features]\napps = true",
+        "",
+        "features.apps = false",
+        "",
+    )
+    .await;
     let refreshed = current
         .resolve_runtime_refresh(&next, RuntimeConfigRefresh::Mcp)
         .unwrap();

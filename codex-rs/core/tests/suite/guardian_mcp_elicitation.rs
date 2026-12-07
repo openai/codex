@@ -391,6 +391,7 @@ async fn server_initiated_mcp_elicitation_can_require_synchronous_auto_review(
                 .as_mut()
                 .expect("acting model messages")
                 .auto_review = Some(AutoReviewMessages {
+                deny_threshold_basis_points: None,
                 policy: None,
                 policy_template: None,
                 node_repl_policy: None,

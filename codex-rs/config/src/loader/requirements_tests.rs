@@ -313,6 +313,8 @@ chatgpt_base_url = "https://managed.example/backend-api/"
 
 #[tokio::test]
 async fn guardian_refresh_validates_fallback_after_merging_retained_layers() {
+    let home = tempdir().unwrap();
+    let pin = AbsolutePathBuf::from_absolute_path(home.path().join("models.json")).unwrap();
     let mut stack = ConfigLayerStack::new(
         vec![
             ConfigLayerEntry::new(
@@ -328,6 +330,7 @@ async fn guardian_refresh_validates_fallback_after_merging_retained_layers() {
             ),
         ],
         ConfigRequirements {
+            model_catalog_json: Some(crate::Sourced::new(pin.clone(), RequirementSource::Unknown)),
             allow_login_shell: Some(crate::Sourced::new(
                 /*value*/ false,
                 RequirementSource::Unknown,
@@ -335,12 +338,12 @@ async fn guardian_refresh_validates_fallback_after_merging_retained_layers() {
             ..Default::default()
         },
         ConfigRequirementsToml {
+            model_catalog_json: Some(pin),
             allow_login_shell: Some(false),
             ..Default::default()
         },
     )
     .unwrap();
-    let home = tempdir().unwrap();
     let path = home.path().join("managed.toml");
     std::fs::write(&path, "sandbox_mode = 'invalid'").unwrap();
     let overrides = LoaderOverrides::with_managed_config_path_for_tests(path);
@@ -357,12 +360,14 @@ async fn guardian_refresh_validates_fallback_after_merging_retained_layers() {
         crate::test_support::CloudConfigBundleFixture::enterprise_config("model = 'irrelevant'")
             .add_enterprise_config("auto_review = 1")
             .add_enterprise_config("auto_review.policy = 'lower priority'")
+            .add_enterprise_requirement("model_catalog_json = 'models.json'")
             .add_enterprise_requirement("allowed_approvals_reviewers = ['auto_review']")
             .into_loader();
     let snapshot = load(&bundle, /*revision*/ 1).await.unwrap();
     let before = stack.effective_config();
     let mut retained = stack.clone();
     stack.apply_guardian_policy(&snapshot);
+    assert!(stack.loaded_model_catalog_is_pinned());
     retained.retain_guardian_policy_from(&stack);
     assert_eq!(retained, stack);
     assert!(
@@ -401,6 +406,9 @@ async fn guardian_refresh_validates_fallback_after_merging_retained_layers() {
     .await
     .unwrap();
     stack.apply_guardian_policy(&removed);
+    assert!(!stack.loaded_model_catalog_is_pinned());
+    retained.retain_guardian_policy_from(&stack);
+    assert!(!retained.loaded_model_catalog_is_pinned());
     assert_eq!(
         stack.guardian_config().unwrap(),
         crate::config_toml::AutoReviewToml::default()

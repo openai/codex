@@ -60,7 +60,6 @@ use codex_protocol::protocol::Op;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::TokenUsage;
 use futures::future::BoxFuture;
-use serde_json::Value;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
@@ -117,7 +116,7 @@ pub(crate) struct GuardianReviewSessionParams {
     pub(crate) category: GuardianScope,
     pub(crate) reasons: ApprovalRequestReasons,
     pub(super) authorization: Option<super::review::ReviewAuthorization>,
-    pub(crate) schema: Value,
+    pub(crate) deny_threshold_basis_points: Option<u16>,
     pub(crate) review_model: ReviewModel,
     pub(crate) external_cancel: Option<CancellationToken>,
     pub(crate) deadline: ReviewDeadline,
@@ -245,8 +244,8 @@ pub(super) fn review_turn(
     config: &Config,
     review_model: &ReviewModel,
     items: Vec<codex_protocol::user_input::UserInput>,
-    schema: Value,
-) -> TurnInputRequest {
+    deny_threshold_basis_points: Option<u16>,
+) -> codex_guardian_reviewer::ReviewerTurn {
     // TODO(anp): Preserve unavailable parent selections so readiness can't create a review default.
     let parent_turn_environments = context
         .environments()
@@ -288,11 +287,10 @@ pub(super) fn review_turn(
             .parent_response
             .as_ref()
             .map(|parent| parent.id.clone()),
-        schema,
+        deny_threshold_basis_points,
         parent_turn_id: parent_turn.sub_id.clone(),
         root_turn_id: parent_turn.turn_metadata_state.root_turn_id(),
     }
-    .into_request()
 }
 
 async fn run_review_on_session(
@@ -334,7 +332,7 @@ async fn run_review_on_session(
         had_prior_context,
     );
     if prior_review_count > 0 {
-        ensure_guardian_followup_reminder(review_session).await;
+        ensure_guardian_followup_reminder(review_session, params.deny_threshold_basis_points).await;
     }
 
     match run_before_review_deadline(
@@ -432,6 +430,7 @@ async fn run_review_on_session(
             deadline,
             params.external_cancel.as_ref(),
             &mut analytics_result,
+            params.deny_threshold_basis_points,
         )
         .await;
         execution_attempt.finish(result.turn_completed);
@@ -447,7 +446,8 @@ async fn run_review_on_session(
         }
 
         if prior_review_count > 0 {
-            ensure_guardian_followup_reminder(review_session).await;
+            ensure_guardian_followup_reminder(review_session, params.deny_threshold_basis_points)
+                .await;
         }
     }
 
@@ -603,7 +603,7 @@ async fn run_review_on_session(
         &params.spawn_config,
         review_model,
         items,
-        params.schema.clone(),
+        params.deny_threshold_basis_points,
     );
     let result = review_session
         .run_sync_verdict(
@@ -661,11 +661,14 @@ async fn run_review_on_session(
     }
 }
 
-pub(super) async fn ensure_guardian_followup_reminder(review_session: &GuardianReviewSession) {
-    let followup_reminder = GuardianFollowupReviewReminder
-        .body()
-        .into_text()
-        .unwrap_or_default();
+pub(super) async fn ensure_guardian_followup_reminder(
+    review_session: &GuardianReviewSession,
+    deny_threshold_basis_points: Option<u16>,
+) {
+    let reminder = GuardianFollowupReviewReminder {
+        deny_threshold_basis_points,
+    };
+    let followup_reminder = reminder.body().into_text().unwrap_or_default();
     let already_injected = review_session
         .session
         .clone_history()
@@ -683,7 +686,7 @@ pub(super) async fn ensure_guardian_followup_reminder(review_session: &GuardianR
         return;
     }
 
-    let reminder: ResponseItem = ContextualUserFragment::into(GuardianFollowupReviewReminder);
+    let reminder: ResponseItem = ContextualUserFragment::into(reminder);
     review_session
         .session
         .inject_no_new_turn(vec![reminder], /*current_turn_context*/ None)
@@ -783,7 +786,7 @@ fn finish_budgeted_verdict(
 
 /// Input for one verdict, with the evidence that replaces the prompt marker at admission.
 pub(super) struct PreparedVerdictTurn {
-    pub(super) request: TurnInputRequest,
+    pub(super) request: codex_guardian_reviewer::ReviewerTurn,
     pub(super) evidence: PendingReviewContext,
     pub(super) node_repl_evidence_sequence: Option<u64>,
 }
@@ -799,10 +802,12 @@ impl GuardianReviewSession {
         analytics: &mut GuardianReviewAnalyticsResult,
     ) -> Result<(ReviewTurnResult, bool), GuardianReviewSessionOutcome> {
         let store = &self.session.services.thread_extension_data;
+        let deny_threshold_basis_points = turn.request.deny_threshold_basis_points;
         let selection = Arc::new(ReviewResponseSelection::new(
             self.reuse_key
                 .features
                 .enabled(Feature::GuardianDenialReconsideration),
+            deny_threshold_basis_points,
         ));
         store.insert_arc(Arc::clone(&selection));
         analytics.reviewed_action_truncated = turn.evidence.context.planned_action_truncated;
@@ -814,9 +819,13 @@ impl GuardianReviewSession {
                 context.review_execution.clone(),
             );
         let result = async {
-            let id =
-                codex_guardian_reviewer::start_review_turn(self, turn.request, deadline, cancel)
-                    .await?;
+            let id = codex_guardian_reviewer::start_review_turn(
+                self,
+                turn.request.into_request(),
+                deadline,
+                cancel,
+            )
+            .await?;
             if let Some(response_sequence) = turn.node_repl_evidence_sequence {
                 self.state.lock().await.pending_node_repl_evidence_admission =
                     Some(PendingNodeReplEvidenceAdmission {
@@ -824,7 +833,15 @@ impl GuardianReviewSession {
                         response_sequence,
                     });
             }
-            let result = wait_for_guardian_review(self, &id, deadline, cancel, analytics).await;
+            let result = wait_for_guardian_review(
+                self,
+                &id,
+                deadline,
+                cancel,
+                analytics,
+                deny_threshold_basis_points,
+            )
+            .await;
             observation.finish(result.turn_completed);
             let budget = store.remove::<ExhaustedReviewBudget>();
             Ok(finish_budgeted_verdict(result, budget.as_deref()))

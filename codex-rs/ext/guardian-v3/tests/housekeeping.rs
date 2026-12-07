@@ -23,8 +23,8 @@ use codex_extension_api::TurnStopInput;
 use codex_features::Feature;
 use codex_features::GuardianV3HousekeeperBatchLimit;
 use codex_features::GuardianV3HousekeeperConfigToml;
-use codex_guardian_reviewer::GUARDIAN_FOLLOWUP_REVIEW_REMINDER;
 use codex_guardian_reviewer::SessionDisposition;
+use codex_guardian_reviewer::guardian_followup_review_reminder;
 use codex_guardian_v3::ActorReviewer;
 use codex_guardian_v3::EvidenceCursor;
 use codex_guardian_v3::Housekeeper;
@@ -1739,8 +1739,9 @@ async fn first_approval_and_retry_reuse_the_prewarmed_root_reviewer() -> anyhow:
     let input = review["input"].as_array().expect("verdict input");
     let parts = input.iter().filter_map(|item| item["content"].as_array());
     let mut texts = parts.flatten().filter_map(|part| part["text"].as_str());
+    let reminder = guardian_followup_review_reminder(/*deny_threshold_basis_points*/ None);
     for text in texts.clone() {
-        assert!(!text.contains(GUARDIAN_FOLLOWUP_REVIEW_REMINDER));
+        assert!(!text.contains(&reminder));
     }
     assert!(texts.any(|text| text.trim() == "Planned action JSON:"));
     let action: Value = serde_json::from_str(texts.next().expect("planned action"))?;

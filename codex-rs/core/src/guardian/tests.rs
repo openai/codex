@@ -1395,7 +1395,7 @@ async fn guardian_reuse_respects_effective_policy_and_personality_opt_out(
     }
     let requests = responses.requests();
     assert_eq!(requests.len(), 4);
-    let contract = guardian_output_contract_prompt();
+    let contract = guardian_output_contract_prompt(/*deny_threshold_basis_points*/ None);
     for (request, policy) in requests
         .iter()
         .zip(["captured policy", "changed action policy"])
@@ -3383,6 +3383,7 @@ async fn guardian_review_session_config_preserves_parent_network_proxy() {
         ReasoningSummary::default(),
         /*personality*/ None,
         ResolvedModelMessages::bundled(),
+        /*deny_threshold_basis_points*/ None,
         ReviewRetrieval::ConversationHistory,
     )
     .expect("guardian config");
@@ -3493,8 +3494,9 @@ async fn guardian_review_session_config_preserves_context_overrides_for_same_eff
         &guardian_config,
         &review_model,
         Vec::new(),
-        serde_json::json!({}),
-    );
+        /*deny_threshold_basis_points*/ None,
+    )
+    .into_request();
     assert_eq!(
         (
             request.thread_settings.summary,
@@ -3626,8 +3628,9 @@ async fn guardian_review_session_config_uses_explicit_provider_catalog_limits_fo
         &guardian_config,
         &review_model,
         Vec::new(),
-        serde_json::json!({}),
-    );
+        /*deny_threshold_basis_points*/ None,
+    )
+    .into_request();
     assert_eq!(
         (
             request.thread_settings.summary,
@@ -3718,6 +3721,7 @@ async fn guardian_review_session_config_uses_live_network_proxy_state() {
         ReasoningSummary::default(),
         /*personality*/ None,
         ResolvedModelMessages::bundled(),
+        /*deny_threshold_basis_points*/ None,
         ReviewRetrieval::ConversationHistory,
     )
     .expect("guardian config");
@@ -3776,6 +3780,7 @@ async fn guardian_review_session_config_isolates_parent_customizations() {
         ReasoningSummary::default(),
         /*personality*/ None,
         ResolvedModelMessages::bundled(),
+        /*deny_threshold_basis_points*/ None,
         ReviewRetrieval::ConversationHistory,
     )
     .expect("guardian config");
@@ -3801,7 +3806,7 @@ async fn guardian_review_session_config_isolates_parent_customizations() {
                 defaults.policy,
                 "",
                 defaults.policy_template,
-                guardian_output_contract_prompt(),
+                &guardian_output_contract_prompt(/*deny_threshold_basis_points*/ None),
             )
             .render()
             .expect_text()
@@ -3824,6 +3829,7 @@ async fn guardian_review_session_config_keeps_bedrock_provider_for_bedrock_gpt_5
         ReasoningSummary::default(),
         /*personality*/ None,
         ResolvedModelMessages::bundled(),
+        /*deny_threshold_basis_points*/ None,
         ReviewRetrieval::ConversationHistory,
     )
     .expect("guardian config");
@@ -3902,6 +3908,7 @@ async fn guardian_review_session_config_uses_requirements_guardian_policy_config
         ReasoningSummary::default(),
         /*personality*/ None,
         ResolvedModelMessages::from_model(&model),
+        /*deny_threshold_basis_points*/ None,
         ReviewRetrieval::ConversationHistory,
     )
     .expect("guardian config");
@@ -3919,7 +3926,7 @@ async fn guardian_review_session_config_uses_requirements_guardian_policy_config
                         .auto_review()
                         .policy_template
                 ),
-                guardian_output_contract_prompt(),
+                &guardian_output_contract_prompt(/*deny_threshold_basis_points*/ None),
             )
             .render()
             .expect_text()

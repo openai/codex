@@ -53,6 +53,7 @@ impl Config {
             .with_user_layer_from(&self.config_layer_stack),
         };
         if matches!(scope, RuntimeConfigRefresh::Mcp) {
+            layers.retain_guardian_threshold_inputs_from(&self.config_layer_stack);
             let session_override = |key: &str| {
                 incoming
                     .config_layer_stack

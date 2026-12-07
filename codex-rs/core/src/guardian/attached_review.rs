@@ -173,7 +173,7 @@ impl AttachedApproval {
                     text: super::super::super::prompt::GUARDIAN_TRANSCRIPT_START.to_owned(),
                     text_elements: Vec::new(),
                 }],
-                guardian_output_schema(),
+                config.deny_threshold_basis_points,
             );
             let turn = PreparedVerdictTurn {
                 request,
@@ -185,7 +185,8 @@ impl AttachedApproval {
             };
             usage_at_start = Some(runtime.token_usage_baseline().await);
             if matches!(kind, GuardianReviewSessionKind::TrunkReused) {
-                ensure_guardian_followup_reminder(runtime).await;
+                ensure_guardian_followup_reminder(runtime, config.deny_threshold_basis_points)
+                    .await;
             }
             prepare_verdict_session(
                 runtime,

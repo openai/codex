@@ -3470,6 +3470,7 @@ pub(super) fn guardian_parent_catalog() -> ModelsResponse {
                     .as_mut()
                     .expect("model messages")
                     .auto_review = Some(AutoReviewMessages {
+                    deny_threshold_basis_points: None,
                     policy: Some("captured policy".into()),
                     policy_template: Some("captured template: {{ tenant_policy_config }}".into()),
                     node_repl_policy: None,

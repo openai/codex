@@ -8,8 +8,25 @@ use codex_config::ConfigRequirementsToml;
 use codex_config::GuardianPolicySnapshot;
 use codex_config::config_toml::AutoReviewToml;
 use codex_protocol::config_types::ApprovalsReviewer;
+use codex_protocol::openai_models::ModelOrigin;
 
 impl super::Config {
+    pub(crate) fn requires_trusted_guardian_template(&self) -> bool {
+        self.managed_guardian_policy().is_some()
+            || self
+                .guardian_extra_policy
+                .as_deref()
+                .is_some_and(|policy| !policy.trim().is_empty())
+    }
+
+    /// Only an organization-pinned local catalog may tune a managed review.
+    pub(crate) fn allows_guardian_threshold(&self, origin: ModelOrigin) -> bool {
+        origin != ModelOrigin::ExplicitConfig
+            || self.config_layer_stack.loaded_model_catalog_is_pinned()
+            || !(self.requires_trusted_guardian_template()
+                || self.config_layer_stack.has_managed_guardian_fallback())
+    }
+
     pub(crate) fn apply_guardian_policy(
         &mut self,
         snapshot: &GuardianPolicySnapshot,

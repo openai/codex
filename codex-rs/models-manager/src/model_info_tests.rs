@@ -50,6 +50,7 @@ fn base_instruction_override_is_literal_and_preserves_catalog_messages() {
         plan: Some("plan instructions".into()),
     };
     let auto_review = AutoReviewMessages {
+        deny_threshold_basis_points: None,
         policy: Some("review policy".into()),
         policy_template: Some("review policy template".into()),
         node_repl_policy: None,
