@@ -452,8 +452,8 @@ enum TurnContextBuildMode {
     /// Used for execution and initial context creation.
     Full,
 
-    /// Prepares startup resources with normal skill discovery, without updating
-    /// shared model/multi-agent metadata.
+    /// Prepares the model connection or reviewer without updating shared model/multi-agent metadata.
+    /// Warm-ups use tool definitions and existing history, so they can skip host skill discovery.
     StartupPrewarm,
 
     /// Captures recording settings without updating shared model/multi-agent metadata
@@ -1474,7 +1474,11 @@ impl Session {
             &plugin_outcome,
             per_turn_config.codex_home.as_path(),
         );
-        let skill_discovery = if matches!(build_mode, TurnContextBuildMode::InjectItems)
+        let needs_host_skills = match build_mode {
+            TurnContextBuildMode::Full => true,
+            TurnContextBuildMode::StartupPrewarm | TurnContextBuildMode::InjectItems => false,
+        };
+        let skill_discovery = if !needs_host_skills
             || crate::guardian::is_basic_session_source(&session_configuration.session_source)
             || (per_turn_config
                 .features
