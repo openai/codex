@@ -1032,40 +1032,84 @@ async fn worker_skips_existing_compressed_archived_rollouts() -> anyhow::Result<
 #[tokio::test]
 async fn worker_skips_when_fresh_run_marker_exists() -> anyhow::Result<()> {
     let home = TempDir::new()?;
+    worker::run(home.path().to_path_buf(), Startup).await?;
+
     let uuid = Uuid::from_u128(11);
     let thread_id = ThreadId::from_string(&uuid.to_string())?;
     let rollout_path = archived_rollout_path(home.path(), "2025-01-03T12-00-00", uuid);
     write_rollout(&rollout_path, thread_id, "throttled worker")?;
     set_old_mtime(&rollout_path)?;
-    let marker_dir = home.path().join(".tmp");
-    fs::create_dir_all(marker_dir.as_path())?;
-    fs::write(marker_dir.join("rollout-compression.lock"), "recent run")?;
 
-    worker::run(home.path().to_path_buf(), Startup).await?;
-
+    let marker = home.path().join(".tmp/rollout-compression.lock");
+    let cutoff = SystemTime::now() - Duration::from_secs(6 * 60 * 60);
+    let margin = Duration::from_secs(60);
+    let set_marker_time = |time| {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&marker)?
+            .set_modified(time)
+    };
+    set_marker_time(cutoff + margin)?;
+    worker::run(home.path().to_path_buf(), RolloutCompressionTrigger::Rpc).await?;
     assert!(rollout_path.exists());
     assert!(!compressed_rollout_path(&rollout_path).exists());
+
+    set_marker_time(cutoff - margin)?;
+    let pending = marker.with_extension("pending");
+    fs::write(&pending, "interrupted marker write")?;
+    worker::run(home.path().to_path_buf(), Startup).await?;
+    assert!(compressed_rollout_path(&rollout_path).exists());
+    assert!(fs::metadata(marker)?.modified()? > cutoff);
+    assert!(!pending.exists());
     Ok(())
 }
 
-#[test]
-fn run_marker_is_removed_unless_persisted() -> anyhow::Result<()> {
+#[tokio::test]
+async fn worker_interrupted_before_completion_allows_immediate_retry() -> anyhow::Result<()> {
     let home = TempDir::new()?;
-    let marker_path = home.path().join(".tmp").join("rollout-compression.lock");
+    let uuid = Uuid::from_u128(11);
+    let thread_id = ThreadId::from_string(&uuid.to_string())?;
+    let path = rollout_path(home.path(), "2025-01-03T12-00-00", uuid);
+    write_rollout(&path, thread_id, "interrupted worker")?;
+    set_old_mtime(&path)?;
+    let marker = home.path().join(".tmp/rollout-compression.lock");
 
-    {
-        let marker = worker::CompressionRunMarker::try_claim(home.path())?;
-        assert!(marker.is_some());
-    }
-    assert!(!marker_path.exists());
-
-    let marker = worker::CompressionRunMarker::try_claim(home.path())?;
-    let Some(marker) = marker else {
-        panic!("expected run marker claim");
+    // Pause publication so a real blocking job owns a temporary file when we cancel the pass.
+    let publication = crate::WriterLockCoordinator::new(home.path())
+        .try_acquire_for_publication(thread_id)?
+        .expect("hold publication until the worker is cancelled");
+    let pass = tokio::spawn(worker::run(home.path().to_path_buf(), Startup));
+    let partial = 'wait: loop {
+        assert!(
+            !pass.is_finished(),
+            "worker exited before creating its temporary file"
+        );
+        let mut files = tokio::fs::read_dir(path.parent().unwrap()).await?;
+        while let Some(file) = files.next_entry().await? {
+            if file.path().extension().is_some_and(|ext| ext == "tmp") {
+                break 'wait file.path();
+            }
+        }
     };
-    marker.persist();
-    assert!(marker_path.exists());
-    assert!(worker::CompressionRunMarker::try_claim(home.path())?.is_none());
+    assert!(!marker.exists());
+    pass.abort();
+    assert!(pass.await.unwrap_err().is_cancelled());
+    assert!(crate::try_acquire_rollout_maintenance_lock(home.path())?.is_none());
+
+    drop(publication);
+    while crate::try_acquire_rollout_maintenance_lock(home.path())?.is_none() {
+        tokio::task::yield_now().await;
+    }
+    assert!(compressed_rollout_path(&path).exists());
+
+    // Recreate the partial output that a process exit would have left behind.
+    fs::write(&partial, "interrupted output")?;
+    let legacy = path.with_file_name("rollout-compress-abc123.tmp");
+    fs::write(&legacy, "possibly still in use")?;
+    worker::run(home.path().to_path_buf(), RolloutCompressionTrigger::Rpc).await?;
+    assert!(marker.exists());
+    assert!(!partial.exists());
+    assert!(legacy.exists());
     Ok(())
 }
 
