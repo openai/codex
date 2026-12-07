@@ -40,13 +40,17 @@ async fn settings_session_with_config(config: &str) -> Result<(wiremock::MockSer
     Ok((server, test))
 }
 
-async fn respond(test: &TestCodex, request: ElicitationRequestEvent, scope: &str) -> Result<()> {
+async fn respond(
+    test: &TestCodex,
+    request: ElicitationRequestEvent,
+    content: serde_json::Value,
+) -> Result<()> {
     test.codex
         .submit(Op::ResolveElicitation {
             server_name: request.server_name,
             request_id: request.id,
             decision: ElicitationAction::Accept,
-            content: Some(json!({"scope": scope})),
+            content: Some(content),
             meta: None,
         })
         .await?;
@@ -141,7 +145,21 @@ text({reasoning_effort, max_concurrent_subagents});"#),
         .collect::<Vec<_>>()
         .join("\n");
     insta::assert_snapshot!("settings_choices", format!("{message}\n\n{choices}"));
-    respond(&test, request, "now").await?;
+    let fields = &requested_schema["properties"];
+    assert_eq!(fields["reasoning_effort"]["default"], "high");
+    assert_eq!(
+        fields["reasoning_effort"]["enum"],
+        json!(["low", "medium", "high", "xhigh", "max", "ultra"])
+    );
+    assert_eq!(fields["max_concurrent_subagents"]["default"], 8);
+    respond(
+        &test,
+        request,
+        json!({
+            "scope": "now", "reasoning_effort": "high", "max_concurrent_subagents": 8,
+        }),
+    )
+    .await?;
     wait_for_successful_turn(&test.codex).await;
     // A client can echo the live selection on every turn.
     let mut next = TurnInputRequest::user_input(vec![text("Which settings are active now?")]);
@@ -202,6 +220,63 @@ text({reasoning_effort, max_concurrent_subagents});"#),
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn editing_only_the_subagent_limit_leaves_effort_unchanged() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let (server, test) = settings_session().await?;
+    let mock = mount_sse_sequence(&server, vec![
+        sse(vec![
+            ev_custom_tool_call("limit", "exec", r#"const {updated} = await tools.codex_settings__update({max_concurrent_subagents: 8});
+const {reasoning_effort, max_concurrent_subagents} = await tools.codex_settings__list({});
+text({updated, reasoning_effort, max_concurrent_subagents});"#),
+            ev_completed("limit"),
+        ]),
+        sse_completed("done"),
+    ]).await;
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![text(
+            "Raise the subagent limit.",
+        )]))
+        .await?;
+    let request = confirmation(&test).await;
+    let ElicitationRequest::Form {
+        requested_schema, ..
+    } = &request.request
+    else {
+        panic!("expected settings form");
+    };
+    assert_eq!(
+        requested_schema["required"],
+        json!(["max_concurrent_subagents", "scope"])
+    );
+    assert!(
+        requested_schema["properties"]
+            .get("reasoning_effort")
+            .is_none()
+    );
+    respond(
+        &test,
+        request,
+        json!({"scope": "now", "max_concurrent_subagents": 32}),
+    )
+    .await?;
+    wait_for_successful_turn(&test.codex).await;
+
+    let output = custom_tool_output_last_non_empty_text(&mock.requests()[1], "limit").unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&output)?,
+        json!({
+            "updated": {"max_concurrent_subagents": 32},
+            "reasoning_effort": "medium", "max_concurrent_subagents": 32,
+        })
+    );
+    assert_eq!(
+        fs::read_to_string(test.home.path().join("config.toml"))?,
+        ORIGINAL
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invalid_and_declined_changes_leave_settings_untouched() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let (server, test) = settings_session().await?;
@@ -224,6 +299,10 @@ for (const edit of [
   {reasoning_effort: "high", max_concurrent_subagents: 8},
   {max_concurrent_subagents: 9},
   {max_concurrent_subagents: 10},
+  {max_concurrent_subagents: 11},
+  {max_concurrent_subagents: 12},
+  {max_concurrent_subagents: 13},
+  {reasoning_effort: "high", max_concurrent_subagents: 14},
 ]) {
   const result = await tools.codex_settings__update(edit).catch(() => null);
   if (result) replies.push([edit.max_concurrent_subagents, result.updated]);
@@ -242,12 +321,14 @@ text({replies, unchanged: JSON.stringify(before) === JSON.stringify(after)});"#,
             "Propose an update.",
         )]))
         .await?;
-    // Only the final three proposals reach the user.
-    respond(&test, confirmation(&test).await, "no").await?;
+    respond(&test, confirmation(&test).await, json!({"scope": "no"})).await?;
     // Neither a bare acceptance nor a cancelled form grants permission.
     for (decision, content) in [
         (ElicitationAction::Accept, None),
-        (ElicitationAction::Cancel, Some(json!({"scope": "now"}))),
+        (
+            ElicitationAction::Cancel,
+            Some(json!({"scope": "now", "max_concurrent_subagents": 10})),
+        ),
     ] {
         let request = confirmation(&test).await;
         test.codex
@@ -259,6 +340,15 @@ text({replies, unchanged: JSON.stringify(before) === JSON.stringify(after)});"#,
                 meta: None,
             })
             .await?;
+    }
+    // Invalid edits must not fall back to the proposal or apply a partial update.
+    for content in [
+        json!({"scope": "now"}),
+        json!({"scope": "save", "max_concurrent_subagents": 8, "reasoning_effort": "high"}),
+        json!({"scope": "now", "max_concurrent_subagents": 0}),
+        json!({"scope": "save", "max_concurrent_subagents": 8, "reasoning_effort": "unsupported"}),
+    ] {
+        respond(&test, confirmation(&test).await, content).await?;
     }
     wait_for_successful_turn(&test.codex).await;
     assert_eq!(
@@ -286,7 +376,7 @@ async fn saving_defaults_allows_work_while_the_user_decides() -> Result<()> {
                 ev_custom_tool_call(
                     "propose",
                     "exec",
-                    r#"const answer = tools.codex_settings__update({reasoning_effort: "high", max_concurrent_subagents: 8});
+                    r#"const answer = tools.codex_settings__update({reasoning_effort: "low", max_concurrent_subagents: 6});
 await yield_control();
 text(await answer);"#,
                 ),
@@ -316,7 +406,7 @@ text(await answer);"#,
     .await;
     test.codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![text(
-            "Use high effort and allow eight workers. Check the current limit while I decide.",
+            "Use low effort and allow six workers. Check the current limit while I decide.",
         )]))
         .await?;
 
@@ -340,7 +430,15 @@ text(await answer);"#,
             "{ORIGINAL}\n[features.multi_agent_v2]\nmax_concurrent_threads_per_session = 4 # total\n"
         ),
     )?;
-    respond(&test, question.unwrap(), "save").await?;
+    // The user edits both fields before saving the defaults.
+    respond(
+        &test,
+        question.unwrap(),
+        json!({
+            "scope": "save", "reasoning_effort": "high", "max_concurrent_subagents": 8,
+        }),
+    )
+    .await?;
     wait_for_successful_turn(&test.codex).await;
     assert_eq!(
         test.codex.thread_settings_snapshot().await.reasoning_effort,
@@ -355,6 +453,8 @@ text(await answer);"#,
         Some("3")
     );
     assert!(requests[3].body_contains_text(r#""saved_as_default":true"#));
+    assert!(requests[3].body_contains_text(r#""reasoning_effort":"high""#));
+    assert!(requests[3].body_contains_text(r#""max_concurrent_subagents":8"#));
     assert!(requests[3].body_contains_text("9 available concurrency slots"));
     // A thread revert rebuilds the session from this config.
     assert_eq!(
@@ -405,7 +505,14 @@ text({effort: live.reasoning_effort, limit: live.max_concurrent_subagents, saved
     let request = confirmation(&test).await;
     let path = test.home.path().join("config.toml");
     fs::write(&path, "[unfinished edit")?;
-    respond(&test, request, "save").await?;
+    respond(
+        &test,
+        request,
+        json!({
+            "scope": "save", "reasoning_effort": "high", "max_concurrent_subagents": 8,
+        }),
+    )
+    .await?;
     wait_for_successful_turn(&test.codex).await;
 
     assert_eq!(fs::read_to_string(path)?, "[unfinished edit");
@@ -457,7 +564,14 @@ text({reasoning_effort, max_concurrent_subagents, updatable});"#),
             ..Default::default()
         })
         .await?;
-    respond(&test, request, "save").await?;
+    respond(
+        &test,
+        request,
+        json!({
+            "scope": "save", "reasoning_effort": "high", "max_concurrent_subagents": 8,
+        }),
+    )
+    .await?;
     wait_for_successful_turn(&test.codex).await;
     test.submit_text_turn("Use my newer chat selection.")
         .await?;
@@ -512,7 +626,12 @@ text((await tools.codex_settings__list({})).reasoning_effort);"#),
         },
     )
     .await?;
-    respond(&test, request, "save").await?;
+    respond(
+        &test,
+        request,
+        json!({"scope": "save", "reasoning_effort": "high"}),
+    )
+    .await?;
     wait_for_successful_turn(&test.codex).await;
     assert_eq!(
         fs::read_to_string(test.home.path().join("config.toml"))?,

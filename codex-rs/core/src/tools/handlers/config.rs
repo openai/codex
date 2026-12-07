@@ -1,4 +1,4 @@
-//! Deferred settings tools. Each proposed field contributes one row and one config edit.
+//! Deferred settings tools. The model proposes fields and the user confirms their values.
 //! Only the user's reply can authorize a change or make it a default.
 
 use super::parse_arguments;
@@ -36,7 +36,6 @@ use rmcp::model::RequestId;
 use serde_json::Value;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::fmt::Display;
 use std::sync::Arc;
 use toml_edit::value;
 
@@ -48,21 +47,17 @@ pub(crate) enum ConfigTool {
     Update,
 }
 
-#[derive(Default)]
-struct Proposal {
-    rows: Vec<String>,
-    edits: Vec<ConfigEdit>,
-}
-
-impl Proposal {
-    fn new(
-        change: &ProposedSettings,
+impl ProposedSettings {
+    fn validate(
+        &self,
         target: &LiveTurn,
         updatable: &[&str],
         runtime: &LocalAgentRuntime,
-    ) -> Result<Self, FunctionCallError> {
-        let mut proposal = Self::default();
-        if let Some(next) = &change.reasoning_effort {
+    ) -> Result<(), FunctionCallError> {
+        if self.reasoning_effort.is_none() && self.max_concurrent_subagents.is_none() {
+            return Err(RespondToModel("Propose at least one setting.".into()));
+        }
+        if let Some(next) = &self.reasoning_effort {
             let model = &target.current.model_info;
             if !updatable.contains(&EFFORT) {
                 return Err(RespondToModel(
@@ -78,29 +73,13 @@ impl Proposal {
                 next,
             )
             .map_err(RespondToModel)?;
-            proposal.add(
-                "Reasoning effort",
-                target
-                    .current
-                    .effective_reasoning_effort()
-                    .as_ref()
-                    .map_or("default", ReasoningEffort::as_str),
-                next,
-                ConfigEdit::SetPath {
-                    segments: vec!["model_reasoning_effort".into()],
-                    value: value(next.as_str()),
-                },
-            );
         }
-        if let Some(next) = change.max_concurrent_subagents {
-            let previous = target
-                .subagent_limit
-                .filter(|_| updatable.contains(&LIMIT))
-                .ok_or_else(|| {
-                    RespondToModel(
-                        "Live subagent limit changes are unavailable in this session.".into(),
-                    )
-                })?;
+        if let Some(next) = self.max_concurrent_subagents {
+            if target.subagent_limit.is_none() || !updatable.contains(&LIMIT) {
+                return Err(RespondToModel(
+                    "Live subagent limit changes are unavailable in this session.".into(),
+                ));
+            }
             runtime
                 .check_subagent_limit(next.get())
                 .map_err(RespondToModel)?;
@@ -109,25 +88,43 @@ impl Proposal {
                 .checked_add(1)
                 .and_then(|total| i64::try_from(total).ok())
                 .ok_or_else(|| RespondToModel("The limit must leave room for the lead.".into()))?;
-            proposal.add(
-                "Maximum concurrent subagents",
-                previous,
-                next,
-                ConfigEdit::SetSubagentLimit(next),
+        }
+        Ok(())
+    }
+
+    fn confirmation(&self, target: &LiveTurn, can_save: bool) -> ElicitationRequest {
+        let mut rows = Vec::new();
+        let mut properties = serde_json::Map::new();
+        if let Some(next) = &self.reasoning_effort {
+            let current = target.current.effective_reasoning_effort();
+            let previous = current.as_ref().map_or("default", ReasoningEffort::as_str);
+            rows.push(format!("Reasoning effort · {previous} → {next}"));
+            let levels = &target.current.model_info.supported_reasoning_levels;
+            properties.insert(
+                EFFORT.into(),
+                json!({
+                    "type": "string",
+                    "title": "Reasoning effort",
+                    "enum": levels.iter().map(|level| &level.effort).collect::<Vec<_>>(),
+                    "default": next,
+                }),
             );
         }
-        if proposal.rows.is_empty() {
-            return Err(RespondToModel("Propose at least one setting.".into()));
+        if let (Some(previous), Some(next)) = (target.subagent_limit, self.max_concurrent_subagents)
+        {
+            rows.push(format!(
+                "Maximum concurrent subagents · {previous} → {next}"
+            ));
+            properties.insert(
+                LIMIT.into(),
+                json!({
+                    "type": "integer",
+                    "title": "Maximum concurrent subagents",
+                    "minimum": 1,
+                    "default": next,
+                }),
+            );
         }
-        Ok(proposal)
-    }
-
-    fn add(&mut self, label: &str, before: impl Display, after: impl Display, edit: ConfigEdit) {
-        self.rows.push(format!("{label} · {before} → {after}"));
-        self.edits.push(edit);
-    }
-
-    fn confirmation(&self, can_save: bool) -> ElicitationRequest {
         let mut choices = vec![
             json!({"const": "no", "title": "Keep current settings"}),
             json!({"const": "now", "title": "Apply for this session"}),
@@ -135,15 +132,19 @@ impl Proposal {
         if can_save {
             choices.push(json!({"const": "save", "title": "Apply and save as defaults"}));
         }
+        properties.insert(
+            "scope".into(),
+            json!({
+                "type": "string", "title": "Your choice", "oneOf": choices,
+            }),
+        );
         ElicitationRequest::Form {
             meta: None,
-            message: format!("Update my settings?\n\n{}", self.rows.join("\n")),
+            message: format!("Update my settings?\n\n{}", rows.join("\n")),
             requested_schema: json!({
                 "type": "object",
-                "properties": {
-                    "scope": {"type": "string", "title": "Your choice", "oneOf": choices}
-                },
-                "required": ["scope"],
+                "properties": properties,
+                "required": properties.keys().collect::<Vec<_>>(),
             }),
         }
     }
@@ -253,7 +254,7 @@ impl ToolExecutor<ToolInvocation> for ConfigTool {
                 updatable.push(LIMIT);
             }
 
-            let change: ProposedSettings = match self {
+            let proposal: ProposedSettings = match self {
                 Self::List => {
                     return Ok(boxed_tool_output(JsonToolOutput::new(json!({
                         "reasoning_effort": target.current.effective_reasoning_effort(),
@@ -265,28 +266,26 @@ impl ToolExecutor<ToolInvocation> for ConfigTool {
                 Self::Update => parse_arguments(arguments)?,
             };
 
-            let proposal = Proposal::new(&change, &target, &updatable, runtime)?;
+            proposal.validate(&target, &updatable, runtime)?;
             let file = turn.config.config_layer_stack.get_user_config_file();
-            let response = session
+            let mut response = session
                 .request_elicitation(
                     turn,
                     McpServerKey::unscoped(Self::NAMESPACE),
                     RequestId::String(invocation.call_id.to_string().into()),
-                    proposal.confirmation(file.is_some()),
+                    proposal.confirmation(&target, file.is_some()),
                     Some(&target),
                 )
                 .await
                 .filter(|reply| reply.action == ElicitationAction::Accept)
-                .and_then(|reply| reply.content);
-            let choice = response
-                .as_ref()
-                .and_then(|v| v.get("scope"))
-                .and_then(Value::as_str);
-            let defaults = match (choice, file) {
+                .and_then(|reply| reply.content)
+                .unwrap_or_default();
+            let scope = response
+                .as_object_mut()
+                .and_then(|fields| fields.remove("scope"));
+            let save_to = match (scope.as_ref().and_then(Value::as_str), file) {
                 (Some("now"), _) => None,
-                (Some("save"), Some(file)) => Some(
-                    ConfigEditsBuilder::for_config_path(file.as_ref()).with_edits(proposal.edits),
-                ),
+                (Some("save"), Some(file)) => Some(file),
                 _ => {
                     return Ok(boxed_tool_output(JsonToolOutput::new(json!({
                         "updated": null,
@@ -294,6 +293,32 @@ impl ToolExecutor<ToolInvocation> for ConfigTool {
                     }))));
                 }
             };
+
+            // The user can edit values, but cannot add or omit a proposed field.
+            let change: ProposedSettings = serde_json::from_value(response)
+                .map_err(|_| RespondToModel("Invalid settings confirmation.".into()))?;
+            if change.reasoning_effort.is_some() != proposal.reasoning_effort.is_some()
+                || change.max_concurrent_subagents.is_some()
+                    != proposal.max_concurrent_subagents.is_some()
+            {
+                return Err(RespondToModel(
+                    "The confirmed fields do not match the proposal.".into(),
+                ));
+            }
+            change.validate(&target, &updatable, runtime)?;
+            let defaults = save_to.map(|file| {
+                let mut edits = Vec::new();
+                if let Some(effort) = &change.reasoning_effort {
+                    edits.push(ConfigEdit::SetPath {
+                        segments: vec!["model_reasoning_effort".into()],
+                        value: value(effort.as_str()),
+                    });
+                }
+                if let Some(limit) = change.max_concurrent_subagents {
+                    edits.push(ConfigEdit::SetSubagentLimit(limit));
+                }
+                ConfigEditsBuilder::for_config_path(file.as_ref()).with_edits(edits)
+            });
 
             // Once applied, finish the save and notify the client even if the
             // caller drops its Code Mode cell during the write.
