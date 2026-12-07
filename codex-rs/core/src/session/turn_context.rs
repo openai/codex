@@ -1,6 +1,8 @@
 mod continuation_cyber_access_program;
 
 pub use continuation_cyber_access_program::ContinuationCyberAccessProgram;
+pub(crate) use continuation_cyber_access_program::PredictionSource;
+pub(crate) use continuation_cyber_access_program::record_prediction_source;
 
 use super::step_settings::ResolvedStepSettings;
 use super::token_budget::has_explicit_settings;

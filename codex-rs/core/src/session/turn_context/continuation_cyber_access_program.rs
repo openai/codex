@@ -3,19 +3,65 @@
 use super::TurnContext;
 use crate::CodexThread;
 use crate::agent::helper_daybreak::Enrollment;
+use crate::agent::helper_daybreak::turn::SavedProgramResolution;
 use crate::cyber_access_program;
 use crate::session::session::Session;
 use codex_features::Feature;
 use codex_login::AuthOwner;
 use codex_model_provider::request_auth_owner;
 use codex_protocol::turn_input::CyberAccessProgram;
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 /// An explicit program captured for a live continuation on the same account and model.
+#[derive(Debug)]
 pub struct ContinuationCyberAccessProgram {
     program: CyberAccessProgram,
     owner: AuthOwner,
     model: String,
     provider_id: String,
+}
+
+/// One live admission, including a turn that deliberately left selection to the server.
+#[derive(Clone, Debug)]
+pub(crate) struct PredictionSource {
+    turn_id: String,
+    selection: Option<Arc<ContinuationCyberAccessProgram>>,
+    invalidated: CancellationToken,
+}
+
+impl PredictionSource {
+    pub(crate) fn invalidate_for_model_switch(&self, turn_id: &str) {
+        if self.turn_id == turn_id && self.selection.is_some() {
+            self.invalidated.cancel();
+        }
+    }
+}
+
+pub(crate) fn record_prediction_source(session: &Session, turn: &TurnContext) {
+    let data = &session.services.thread_extension_data;
+    if data.get::<Enrollment>().as_deref() != Some(&Enrollment::Root) {
+        return;
+    }
+    // Explicit selections already carry the owner captured during turn preparation.
+    // Goals can resolve a saved choice afterwards; check its original owner after capture.
+    let saved = turn.extension_data.get::<SavedProgramResolution>();
+    let selection = if saved.is_some() {
+        ContinuationCyberAccessProgram::capture(session, turn).map(Arc::new)
+    } else {
+        turn.extension_data.get::<ContinuationCyberAccessProgram>()
+    };
+    if selection.as_ref().map(|selection| selection.program) != turn.cyber_access_program
+        || saved.is_some_and(|resolution| resolution.validate().is_err())
+    {
+        data.remove::<PredictionSource>();
+        return;
+    }
+    data.insert(PredictionSource {
+        turn_id: turn.sub_id.clone(),
+        selection,
+        invalidated: CancellationToken::new(),
+    });
 }
 
 impl ContinuationCyberAccessProgram {
@@ -59,3 +105,7 @@ impl ContinuationCyberAccessProgram {
         cyber_access_program::for_provider(config, Some(self.program))
     }
 }
+
+#[cfg(test)]
+#[path = "prediction_source_tests.rs"]
+mod tests;

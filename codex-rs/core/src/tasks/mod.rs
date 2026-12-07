@@ -404,6 +404,7 @@ impl Session {
             .extend_pending_input_for_turn_state(&turn_state, pending_items)
             .await;
         // Record lineage only when the task starts: settings changes can invalidate a reservation.
+        crate::cyber_access_program::record_prediction_source(self, &turn_context);
         self.record_started_turn(
             &turn_context.sub_id,
             (task_kind == TaskKind::Regular).then(|| turn_context.attribution()),

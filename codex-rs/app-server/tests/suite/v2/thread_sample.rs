@@ -1,5 +1,8 @@
 //! Exercises sampling through JSON-RPC, including cache identity and cleanup.
 
+#[path = "thread_sample_daybreak.rs"]
+mod daybreak;
+
 use anyhow::Result;
 use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
@@ -139,7 +142,7 @@ fn comparable_request(body: Value) -> Value {
 
 async fn sample(
     client: &mut TestAppServer,
-    params: ThreadSampleParams,
+    params: impl serde::Serialize,
 ) -> Result<ThreadSampleResponse> {
     let id = client
         .send_raw_request("thread/sample", Some(serde_json::to_value(params)?))

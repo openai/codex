@@ -436,6 +436,15 @@ impl Session {
         // Save changed settings first. The manager then installs any new environment list before
         // waking waiting work. The next step cannot read either until we release this lock.
         if let Some(settings) = updated_settings {
+            if settings.model_info.slug
+                != task.turn_context.next_step_settings.load().model_info.slug
+                && let Some(source) = self
+                    .services
+                    .thread_extension_data
+                    .get::<super::turn_context::PredictionSource>()
+            {
+                source.invalidate_for_model_switch(&task.turn_context.sub_id);
+            }
             task.turn_context
                 .next_step_settings
                 .store(Arc::new(settings));
