@@ -711,7 +711,13 @@ impl StreamController {
 
     /// Completion must repair emitted rows when reference definitions can change earlier blocks.
     pub(crate) fn needs_scrollback_reflow(&self) -> bool {
-        if self.has_live_tail() || self.core.render.has_reference_link_definition {
+        // Tables are held in full. Consolidation checks all fragments against
+        // the final render before letting the table append to scrollback.
+        let held_table = matches!(
+            self.core.holdback_scanner.state(),
+            TableHoldbackState::Confirmed { .. }
+        );
+        if (self.has_live_tail() && !held_table) || self.core.render.has_reference_link_definition {
             return true;
         }
         if self.core.render_mode == HistoryRenderMode::Raw

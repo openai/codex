@@ -98,6 +98,7 @@ fn inline_history_erases_preview_before_scrolling_and_preserves_draft() {
                 .collect(),
         ),
         wrap_policy: HistoryLineWrapPolicy::PreWrap,
+        finalized_stream: false,
     }];
     Tui::flush_pending_history_lines(
         &mut terminal,
@@ -163,6 +164,7 @@ fn kitty_history_output(
     let mut history = vec![PendingHistoryLines {
         lines: plain_hyperlink_lines(vec![Line::from("streamed response")]),
         wrap_policy: HistoryLineWrapPolicy::PreWrap,
+        finalized_stream: false,
     }];
     Tui::flush_pending_history_lines(&mut terminal, &mut history, &mut retained, scrollback, size)
         .unwrap();

@@ -60,8 +60,11 @@ async fn inline_streamed_table_stays_visible_until_history_is_painted() -> Resul
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let resized = tui.terminal.last_known_screen_size;
     let size = Size::new(/*width*/ 60, resized.height);
-    let table = "| Pattern | Outcome |\n| --- | --- |\n| Table tail | Preserved |\n";
+    let table = "| A | B |\n|---|---|\n| 1 | 2 |\n\nResults\n\n| Pattern | Outcome |\n| --- | --- |\n| Table tail | Preserved |\n";
     handle_agent_message_delta(&mut app.chat_widget, table);
+    for _ in 0..5 {
+        app.chat_widget.on_commit_tick();
+    }
     drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
     let live = side_frame(&mut app, &mut tui, size)?;
     assert!(live.contains("Preserved"), "{live}");
@@ -80,7 +83,16 @@ async fn inline_streamed_table_stays_visible_until_history_is_painted() -> Resul
     assert_eq!(app.chat_widget.composer_text_with_pending(), "é");
     drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
     assert_eq!(buffer_text(tui.terminal.previous_buffer()), live);
-    // Widen the terminal while the table replay and the next message's final
+    // Finishing the table should append only the held rows, leaving the printed intro intact.
+    assert!(!tui.has_deferred_replay_clear());
+    let history = tui.pending_history_lines_for_test();
+    assert_snapshot!(history.iter().map(rendered_line_text).collect::<Vec<_>>().join("\n"), @r"
+
+       Pattern       Outcome
+      ━━━━━━━━━━━━  ━━━━━━━━━━━
+       Table tail    Preserved
+    ");
+    // Widen the terminal while the table and the next message's final
     // insert are both pending. The prose should fit on one line at the new width.
     let prose = "This final sentence fits on one line only after the terminal widens.";
     app.chat_widget.handle_server_notification(
@@ -91,11 +103,22 @@ async fn inline_streamed_table_stays_visible_until_history_is_painted() -> Resul
     app.handle_tui_event(&mut tui, &mut server, TuiEvent::Resize(resized))
         .await?;
     drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    // An active stream must not delay the first paint of the completed table.
+    app.chat_widget.handle_server_notification(
+        agent_message_delta_notification(ThreadId::new(), "turn-1", "msg-3", "Next"),
+        /*replay_kind*/ None,
+    );
     let resized = tui.screen_size_for_event(&TuiEvent::Draw)?;
     app.handle_draw_pre_render(&mut tui, resized)?;
     let history = tui.pending_history_lines_for_test();
     assert_snapshot!(history.iter().map(rendered_line_text).collect::<Vec<_>>().join("\n"), @r"
-    •  Pattern       Outcome
+    •  A      B
+      ━━━━━  ━━━━━
+       1      2
+
+      Results
+
+       Pattern       Outcome
       ━━━━━━━━━━━━  ━━━━━━━━━━━
        Table tail    Preserved
 

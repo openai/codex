@@ -176,6 +176,8 @@ pub(crate) enum ConsolidationScrollbackReflow {
     /// Passive recovery must leave already printed terminal history intact.
     Preserve,
     IfResizeReflowRan,
+    /// Keep the streamed rows only if they match the finished answer at the current width.
+    VerifyTableRows,
     Required,
 }
 
@@ -1509,8 +1511,8 @@ pub(crate) enum AppEvent {
     /// finalization. The `App` handler walks backward through `transcript_cells`
     /// to find the `AgentMessageCell` run and splices in the consolidated cell.
     /// The `cwd` keeps local file-link display stable across the final re-render.
-    /// `scrollback_reflow` lets table-tail finalization force the already-emitted
-    /// terminal scrollback to be rebuilt from the consolidated source-backed cell.
+    /// `scrollback_reflow` requests a rebuild when finalization can change rows
+    /// already in terminal scrollback, such as links resolved by late definitions.
     /// `deferred_history_cell` lets callers add the final stream tail to the
     /// transcript without first writing its provisional render to scrollback.
     ConsolidateAgentMessage {

@@ -91,12 +91,15 @@ pub(crate) struct VisualRow {
     pub(crate) offsets: Vec<Range<usize>>,
 }
 
+pub(crate) fn row_levels(line: &HyperlinkLine) -> Option<&[Level]> {
+    let source = line.source.as_ref()?;
+    source.bidi.as_ref()?.get(source.range.clone())
+}
+
 pub(crate) fn paint_rows(lines: &mut [HyperlinkLine], width: usize) {
     resolve_paragraphs(lines);
     for line in lines {
-        if let Some(source) = &line.source
-            && let Some(levels) = &source.bidi
-            && let Some(levels) = levels.get(source.range.clone())
+        if let Some(levels) = row_levels(line)
             && let Some(visual) = project(line, levels, width)
         {
             *line = visual.line;

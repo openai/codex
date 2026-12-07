@@ -94,6 +94,13 @@ impl super::ThreadView {
         cell: &dyn HistoryCell,
         width: u16,
     ) -> Vec<HyperlinkLine> {
+        if cell.as_any().is::<history_cell::AgentMessageCell>() {
+            if !cell.is_stream_continuation() {
+                self.native_history.streamed_width = Some(width);
+            } else if self.native_history.streamed_width != Some(width) {
+                self.native_history.streamed_width = None;
+            }
+        }
         let mut display = cell.scrollback_lines(width, self.chat_widget.history_render_mode());
         if !display.is_empty() && !cell.is_stream_continuation() {
             if self.has_emitted_history_lines {
@@ -453,9 +460,11 @@ impl App {
             tui.terminal.last_known_screen_size,
             &tui.frame_requester(),
         );
-        if should_rebuild_transcript && tui.has_deferred_replay_clear() {
-            // The live tail may already be gone. Replace its queued replay at the
-            // new width in this frame, without waiting for the resize debounce.
+        if should_rebuild_transcript
+            && (tui.has_deferred_replay_clear() || tui.has_pending_finalized_stream())
+        {
+            // A finalized tail can be waiting for its first paint as an insert or a replay.
+            // Rebuild it at the new width now so it stays visible through the resize.
             if !self.transcript_cells.is_empty() {
                 self.transcript_reflow.schedule_immediate();
             }

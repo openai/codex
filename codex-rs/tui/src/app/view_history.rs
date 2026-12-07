@@ -75,6 +75,7 @@ impl App {
         });
         self.finish_stream_reflow(tui, outcome.reflow)?;
         if outcome.finalizes {
+            tui.mark_pending_history_finalized();
             self.chat_widget.note_stream_consolidation_completed();
             self.insert_pending_usage_output_after_stream_shutdown(tui);
         }
@@ -95,9 +96,10 @@ impl App {
             Some(ConsolidationScrollbackReflow::IfResizeReflowRan) => {
                 self.maybe_finish_stream_reflow(tui)
             }
-            Some(ConsolidationScrollbackReflow::Required) => {
-                self.finish_required_stream_reflow(tui)
-            }
+            Some(
+                ConsolidationScrollbackReflow::Required
+                | ConsolidationScrollbackReflow::VerifyTableRows,
+            ) => self.finish_required_stream_reflow(tui),
             None => Ok(()),
         }
     }

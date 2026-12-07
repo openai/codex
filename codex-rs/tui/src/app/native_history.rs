@@ -20,6 +20,8 @@ struct PendingCell {
 #[derive(Default)]
 pub(super) struct NativeHistory {
     pending: VecDeque<PendingCell>,
+    /// Width shared by all printed fragments of the current answer, if any.
+    pub(super) streamed_width: Option<u16>,
 }
 
 pub(super) fn is_pending(cell: &dyn HistoryCell) -> bool {
@@ -161,6 +163,7 @@ impl NativeHistory {
 
     /// A deliberate native resize/rollback replay supersedes queued settled output.
     pub(super) fn replayed(&mut self) {
+        self.streamed_width = None;
         let mut blocked = false;
         self.pending.retain(|entry| {
             blocked |= is_pending(entry.source.as_ref());
