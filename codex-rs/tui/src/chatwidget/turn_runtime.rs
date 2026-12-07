@@ -332,6 +332,7 @@ impl ChatWidget {
 
     pub(crate) fn has_unsent_input(&self) -> bool {
         !self.composer_is_empty()
+            || self.has_undispatched_input()
             || self.pending_image_submission.is_some()
             || self.has_queued_follow_up_messages()
     }

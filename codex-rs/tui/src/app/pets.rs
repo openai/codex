@@ -111,7 +111,7 @@ impl App {
         let codex_home = self.local_settings.codex_home.clone();
         let frame_requester = tui.frame_requester();
         let animations_enabled = self.local_settings.tui.animations;
-        let tx = self.app_event_tx.clone();
+        let tx = self.chat_widget.event_sender().clone();
         let pet_http_client = self.chat_widget.pet_http_client.clone();
         std::mem::drop(tokio::spawn(async move {
             let result = crate::pets::load_pet_with_assets(

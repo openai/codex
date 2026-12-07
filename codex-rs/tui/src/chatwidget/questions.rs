@@ -292,7 +292,7 @@ impl ChatWidget {
                     let cursor = main.cursor;
                     self.restore_composer_state(ThreadComposerState {
                         text: main.text,
-                        shell_mode: None,
+                        command_prefix: main.command_prefix.unwrap_or_default(),
                         disconnected_command: None,
                         text_elements: main.text_elements,
                         local_images: main.local_images,

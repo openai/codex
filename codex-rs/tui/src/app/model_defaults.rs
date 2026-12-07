@@ -54,8 +54,7 @@ impl App {
         model: String,
         effort: Option<ReasoningEffort>,
     ) {
-        self.app_event_tx
-            .send(crate::app_event::AppEvent::FollowTranscript);
+        self.request_follow_transcript();
         match self
             .persist_model_defaults(
                 request_handle,

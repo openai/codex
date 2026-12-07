@@ -2062,8 +2062,11 @@ async fn submitted_dot_text_survives_switching_before_dispatch_and_failed_retry(
     let (mut server, client) = connect_fixture_dot(&mut app).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
-    app.app_event_tx = crate::app_event_sender::AppEventSender::new(tx);
+    let origin = crate::backend_id::BackendId::new();
+    assert_ne!(origin, server.backend_id());
+    app.app_event_tx = crate::app_event_sender::AppEventSender::for_app(tx).for_backend(origin);
     install_fixture_dot(&mut app, &mut tui, client);
+    assert_eq!(app.chat_widget.view_id().backend_id, Some(origin));
     app.chat_widget.apply_external_edit("question".into());
     app.chat_widget.handle_key_event(KeyCode::Enter.into());
     assert!(app.chat_widget.composer_is_empty());
@@ -2086,20 +2089,18 @@ async fn submitted_dot_text_survives_switching_before_dispatch_and_failed_retry(
         let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await?
             .expect("submitted send reaches completion");
-        if let AppEvent::Dot(event) = event {
-            let sent = match &event {
-                Event::Sent {
-                    request, result, ..
-                } => {
-                    assert!(result.is_err());
-                    Some(*request)
-                }
-                _ => None,
-            };
-            Box::pin(app.handle_dot(&mut tui, &mut server, event)).await?;
-            if let Some(request) = sent {
-                break request;
+        let sent = match &event {
+            AppEvent::Dot(Event::Sent {
+                request, result, ..
+            }) => {
+                assert!(result.is_err());
+                Some(*request)
             }
+            _ => None,
+        };
+        Box::pin(app.handle_event(&mut tui, &mut server, event)).await?;
+        if let Some(request) = sent {
+            break request;
         }
     };
     assert_eq!(app.chat_widget.composer_text_with_pending(), "coding draft");

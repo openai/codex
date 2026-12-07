@@ -1283,7 +1283,7 @@ impl ChatWidget {
         }
     }
 
-    fn has_completed_tool_activity(&self) -> bool {
+    pub(crate) fn has_completed_tool_activity(&self) -> bool {
         self.transcript.active_cell.as_ref().is_some_and(|cell| {
             cell.as_any()
                 .downcast_ref::<ExecCell>()
@@ -1979,6 +1979,16 @@ impl ChatWidget {
                 }
             }
             CodexOpTarget::AppEvent => {
+                if self.app_event_tx.routes_to_view()
+                    && let AppCommand::UserTurn {
+                        client_user_message_id,
+                        ..
+                    } = &op
+                {
+                    self.input_queue
+                        .awaiting_dispatch
+                        .push((client_user_message_id.clone(), Default::default()));
+                }
                 self.app_event_tx.send(AppEvent::CodexOp(op));
             }
         }

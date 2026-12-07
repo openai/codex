@@ -20,7 +20,17 @@ use codex_protocol::request_permissions::RequestPermissionsResponse;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::app_event::AppEvent;
+use crate::backend_id::ThreadViewId;
 use crate::session_log;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ViewRouting {
+    /// Standalone widgets emit events directly to their caller.
+    Direct,
+    /// Root app sender. Child widgets get a distinct address on this channel.
+    App,
+    View,
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct AppEventSender {
@@ -29,6 +39,28 @@ pub(crate) struct AppEventSender {
     pub(crate) voice_only: Arc<AtomicBool>,
     pub(crate) backend_id: Option<crate::backend_id::BackendId>,
     generation: Option<uuid::Uuid>,
+    view_routing: ViewRouting,
+    view: ThreadViewId,
+}
+
+impl AppEvent {
+    pub(crate) fn is_allowed_from_parked_voice(&self) -> bool {
+        matches!(
+            self,
+            AppEvent::CodexOp(
+                AppCommand::RealtimeConversationStart { .. }
+                    | AppCommand::RealtimeConversationStop { .. }
+                    | AppCommand::RealtimeConversationSpeech { .. }
+            ) | AppEvent::RealtimeWebrtcOfferCreated { .. }
+                | AppEvent::RealtimeWebrtcConnected { .. }
+                | AppEvent::StopRealtimeConversation { .. }
+                | AppEvent::RealtimeSessionLockStopped { .. }
+                | AppEvent::RealtimeConversationStateChanged
+                | AppEvent::BackgroundVoiceError { .. }
+                | AppEvent::SyncThreadGitBranch { .. }
+                | AppEvent::RefreshRateLimits { .. }
+        )
+    }
 }
 
 impl AppEventSender {
@@ -39,7 +71,35 @@ impl AppEventSender {
             pasted_images: Arc::default(),
             backend_id: None,
             generation: None,
+            view_routing: ViewRouting::Direct,
+            view: ThreadViewId::default(),
         }
+    }
+
+    pub(crate) fn for_app(app_event_tx: UnboundedSender<AppEvent>) -> Self {
+        Self {
+            view_routing: ViewRouting::App,
+            ..Self::new(app_event_tx)
+        }
+    }
+
+    pub(crate) fn for_widget(&self, backend_id: Option<crate::backend_id::BackendId>) -> Self {
+        let mut sender = self.new_scope(self.app_event_tx.clone());
+        sender.view.backend_id = backend_id.or(self.backend_id);
+        sender.backend_id = self.backend_id;
+        sender.generation = self.generation;
+        if sender.view_routing == ViewRouting::App {
+            sender.view_routing = ViewRouting::View;
+        }
+        sender
+    }
+
+    pub(crate) fn view_id(&self) -> &ThreadViewId {
+        &self.view
+    }
+
+    pub(crate) fn routes_to_view(&self) -> bool {
+        self.view_routing == ViewRouting::View
     }
 
     #[cfg(test)]
@@ -58,6 +118,8 @@ impl AppEventSender {
             pasted_images: self.pasted_images.clone(),
             backend_id: None,
             generation: None,
+            view_routing: self.view_routing,
+            view: ThreadViewId::default(),
         }
     }
 
@@ -78,23 +140,7 @@ impl AppEventSender {
     pub(crate) fn send(&self, event: AppEvent) {
         // A parked voice owner keeps processing its session, but its UI and queued
         // typed work must not act on the visible session. Thread-scoped metadata still applies.
-        if self.voice_only.load(Ordering::Relaxed)
-            && !matches!(
-                &event,
-                AppEvent::CodexOp(
-                    AppCommand::RealtimeConversationStart { .. }
-                        | AppCommand::RealtimeConversationStop { .. }
-                        | AppCommand::RealtimeConversationSpeech { .. }
-                ) | AppEvent::RealtimeWebrtcOfferCreated { .. }
-                    | AppEvent::RealtimeWebrtcConnected { .. }
-                    | AppEvent::StopRealtimeConversation { .. }
-                    | AppEvent::RealtimeSessionLockStopped { .. }
-                    | AppEvent::RealtimeConversationStateChanged
-                    | AppEvent::BackgroundVoiceError { .. }
-                    | AppEvent::SyncThreadGitBranch { .. }
-                    | AppEvent::RefreshRateLimits { .. }
-            )
-        {
+        if self.voice_only.load(Ordering::Relaxed) && !event.is_allowed_from_parked_voice() {
             return;
         }
         // Record inbound events for high-fidelity session replay.
@@ -108,6 +154,14 @@ impl AppEventSender {
     }
 
     pub(crate) fn try_send_scoped(&self, event: AppEvent) -> Option<()> {
+        let event = if self.routes_to_view() {
+            AppEvent::ThreadViewEvent {
+                view_id: self.view_id().clone(),
+                event: Box::new(event),
+            }
+        } else {
+            event
+        };
         let event = match (self.backend_id, self.generation) {
             (Some(backend_id), Some(generation)) => AppEvent::BackendCompletion {
                 backend_id,

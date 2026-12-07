@@ -276,7 +276,6 @@ impl ChatWidget {
         &mut self,
         width: u16,
     ) -> (Option<CapturedSideStream>, CapturedSideDisplay) {
-        self.flush_completed_tool_activity();
         let visualizations = self.thread_id.and_then(|id| {
             crate::inline_visualization::InlineVisualizationContext::from_config(&self.config, id)
         });

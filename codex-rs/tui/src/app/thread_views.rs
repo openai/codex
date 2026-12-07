@@ -16,9 +16,11 @@ use crate::transcript_reflow::TranscriptReflowState;
 use crate::transcript_view::TranscriptBookmark;
 use crate::transcript_view::TranscriptView;
 use codex_protocol::ThreadId;
+use std::collections::HashMap;
 use std::ops::Deref;
 use std::ops::DerefMut;
 use std::sync::Arc;
+use std::sync::Weak;
 
 /// A widget and the history it has committed share one lifetime.
 pub(crate) struct ThreadView {
@@ -110,24 +112,34 @@ enum Selection {
     Detached(ThreadKey),
 }
 
+impl Selection {
+    fn key(self) -> Option<ThreadKey> {
+        match self {
+            Selection::Pending(_) => None,
+            Selection::Attached(key) | Selection::Detached(key) => Some(key),
+        }
+    }
+}
+
 pub(crate) struct ThreadViews {
     selected: Selection,
-    view: Box<ThreadView>,
+    // Startup has a single view until the server assigns its thread key.
+    views: HashMap<Option<ThreadKey>, Box<ThreadView>>,
+    /// The link opener holds the target alive for the duration of navigation.
+    pub(super) linked_child: Weak<ThreadKey>,
 }
 
 impl ThreadViews {
     pub(super) fn new(backend_id: BackendId, chat_widget: ChatWidget) -> Self {
         Self {
             selected: Selection::Pending(backend_id),
-            view: Box::new(ThreadView::new(chat_widget)),
+            views: HashMap::from([(None, Box::new(ThreadView::new(chat_widget)))]),
+            linked_child: Weak::new(),
         }
     }
 
     pub(super) fn current_key(&self) -> Option<ThreadKey> {
-        match self.selected {
-            Selection::Pending(_) => None,
-            Selection::Attached(key) | Selection::Detached(key) => Some(key),
-        }
+        self.selected.key()
     }
 
     pub(super) fn selected_backend_id(&self) -> BackendId {
@@ -145,11 +157,44 @@ impl ThreadViews {
     }
 
     pub(crate) fn current(&self) -> &ThreadView {
-        &self.view
+        &self.views[&self.current_key()]
     }
 
     pub(crate) fn current_mut(&mut self) -> &mut ThreadView {
-        &mut self.view
+        let key = self.current_key();
+        let Some(view) = self.views.get_mut(&key) else {
+            unreachable!("the selected key always has a view");
+        };
+        view
+    }
+
+    pub(super) fn get_mut(&mut self, key: ThreadKey) -> Option<&mut ThreadView> {
+        self.views.get_mut(&Some(key)).map(Box::as_mut)
+    }
+
+    pub(super) fn insert(&mut self, key: ThreadKey, view: ThreadView) {
+        if self.current_key() != Some(key) {
+            view.chat_widget.view_id().set_parked_key(Some(key));
+        }
+        self.views.insert(Some(key), Box::new(view));
+    }
+
+    pub(super) fn remove(&mut self, key: ThreadKey) {
+        if self.current_key() != Some(key) {
+            self.views.remove(&Some(key));
+        }
+    }
+
+    fn bind_current(&mut self, selection: Selection) {
+        let previous = self.current_key();
+        let key = selection.key();
+        if previous != key {
+            let Some(view) = self.views.remove(&previous) else {
+                unreachable!("the selected key always has a view");
+            };
+            self.views.insert(key, view);
+        }
+        self.selected = selection;
     }
 }
 
@@ -173,13 +218,14 @@ impl App {
 
     /// Attach a thread or install a pending selection on the current backend.
     pub(super) fn bind_thread_view(&mut self, thread_id: Option<ThreadId>) {
-        self.thread_views.selected = match thread_id {
+        let selection = match thread_id {
             Some(id) => Selection::Attached(self.thread_view_key(id)),
             None => Selection::Pending(
                 self.app_server_backend_id
                     .unwrap_or_else(|| self.thread_views.selected_backend_id()),
             ),
         };
+        self.thread_views.bind_current(selection);
     }
 }
 

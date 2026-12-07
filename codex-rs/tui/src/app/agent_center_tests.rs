@@ -1611,7 +1611,7 @@ async fn overview_clears_voice_badge_after_async_close() -> Result<()> {
     crate::chatwidget::activate_voice_for_thread(&mut app.chat_widget, owner);
     app.chat_widget.park_voice();
     let (visible, _, _, _) = crate::chatwidget::tests::make_chatwidget_manual_with_sender().await;
-    app.background_voice = Some(Box::new(std::mem::replace(&mut app.chat_widget, visible)));
+    app.background_voice = Some(std::mem::replace(&mut app.chat_widget, visible).into());
     app.primary_thread_id = Some(owner);
     let thread = overview_thread(
         owner,

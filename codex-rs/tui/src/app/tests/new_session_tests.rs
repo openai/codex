@@ -2943,7 +2943,7 @@ async fn backend_cycling_waits_for_foreground_and_parked_voice_calls() -> Result
         if parked {
             let (visible, _, visible_events, _) =
                 crate::chatwidget::tests::make_chatwidget_manual_with_sender().await;
-            app.background_voice = Some(Box::new(std::mem::replace(&mut app.chat_widget, visible)));
+            app.background_voice = Some(std::mem::replace(&mut app.chat_widget, visible).into());
             events = visible_events;
         }
         app.chat_widget

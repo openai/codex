@@ -75,6 +75,9 @@ mod projectless_tests;
 mod quick_dials_tests;
 #[path = "tests/unavailable_commands_tests.rs"]
 mod unavailable_commands;
+#[path = "tests/view_routing_tests.rs"]
+mod view_routing_tests;
+pub(super) use view_routing_tests::make_routed_test_app;
 
 #[path = "tests/backend_sessions_tests.rs"]
 mod backend_sessions;
@@ -4021,6 +4024,7 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
 #[tokio::test]
 async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()> {
     let (mut app, mut app_event_rx, mut op_rx) = make_test_app_with_channels().await;
+    app.app_event_tx = AppEventSender::for_app(app.app_event_tx.app_event_tx.clone());
     // Both pane footers should fit the same way on Unix and Windows.
     std::fs::write(
         &app.local_settings.user_config_path,

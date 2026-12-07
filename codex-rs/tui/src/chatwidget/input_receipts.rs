@@ -3,8 +3,27 @@
 
 use super::*;
 use crate::app_server_session::user_message_submission::UserMessageAdmission;
+use crate::bottom_pane::CommandPrefixHandling;
 
 impl ChatWidget {
+    pub(crate) fn has_pending_submission(&self) -> bool {
+        self.input_queue.user_turn_pending_start || self.has_undispatched_input()
+    }
+
+    pub(crate) fn has_undispatched_input(&self) -> bool {
+        let waiting = &self.input_queue.awaiting_dispatch;
+        waiting.iter().any(|(_, receipt)| receipt.get().is_none())
+    }
+
+    pub(crate) fn accept_user_turn_dispatch(&mut self, client_id: &str) -> bool {
+        let waiting = &mut self.input_queue.awaiting_dispatch;
+        let Some(index) = waiting.iter().position(|(id, _)| id == client_id) else {
+            return false;
+        };
+        let (id, receipt) = waiting.remove(index);
+        receipt.set(Some(id)).is_ok()
+    }
+
     pub(crate) fn user_message_admitted(
         &mut self,
         receipt: UserMessageAdmission,
@@ -84,22 +103,11 @@ impl ChatWidget {
         &mut self,
         client_id: &str,
     ) -> Option<(UserMessage, UserMessageHistoryRecord, UserMessageSource)> {
-        let queue = &mut self.input_queue;
-        if queue.pending_user_message_client_id.as_deref() == Some(client_id) {
-            queue.pending_user_message_client_id = None;
-            queue.user_turn_pending_start = false;
-            let history = queue
-                .pending_user_message_history_record
-                .take()
-                .unwrap_or(UserMessageHistoryRecord::UserMessageText);
-            self.safety_buffering_prompt
-                .take()
-                .map(|message| (message, history, self.safety_buffering_source))
-        } else {
-            queue
-                .take_pending_steer(client_id)
-                .map(|p| (p.user_message, p.history_record, p.source))
-        }
+        self.input_queue.take_submitted_message(
+            client_id,
+            &mut self.safety_buffering_prompt,
+            self.safety_buffering_source,
+        )
     }
 
     pub(crate) fn hold_unconfirmed_user_message(&mut self, client_id: &str) {
@@ -160,7 +168,7 @@ impl ChatWidget {
             // A rejected model turn (e.g. a /side question) is not a shell command on retry.
             let mut composer =
                 self.composer_state_with_user_message(user_message_for_restore(draft, &history));
-            composer.shell_mode = Some(false);
+            composer.command_prefix = CommandPrefixHandling::NO_SHELL;
             self.restore_composer_state(composer);
         }
         self.add_error_message(message);

@@ -1,5 +1,5 @@
 //! A pending image keeps its insertion boundary while later typing remains editable.
-//! Edits through the reserved range cancel delivery. Disjoint selections follow their text.
+//! Disjoint edits shift a reserved image range or recalled slash. An overlapping edit retires it.
 
 use super::*;
 use tokio_util::sync::CancellationToken;
@@ -53,7 +53,11 @@ impl TextArea {
         (!anchor.cancel.is_cancelled() && range == anchor.range).then_some(EditTarget { range })
     }
 
-    pub(super) fn edit_paste_anchor(&mut self, range: Range<usize>, inserted: usize) {
+    pub(super) fn edit_anchors(&mut self, range: Range<usize>, inserted: usize) {
+        self.literal_slash = self.literal_slash.and_then(|slash| {
+            edit_offset(&(slash..slash + 1), &range, inserted)
+                .map(|delta| slash.saturating_add_signed(delta))
+        });
         let Some(anchor) = &mut self.paste_anchor else {
             return;
         };

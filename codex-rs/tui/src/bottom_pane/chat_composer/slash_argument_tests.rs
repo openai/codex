@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::*;
+use crate::bottom_pane::CommandPrefixHandling;
 use pretty_assertions::assert_eq;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -40,6 +41,25 @@ fn slash_argument_completion_and_dismissal() {
     assert!(!composer.popup_active());
     composer.handle_key_event(KeyCode::Char('n').into());
     assert!(matches!(composer.popups.active, ActivePopup::Argument(_)));
+}
+
+#[test]
+fn removing_the_recalled_slash_enables_the_exposed_command() {
+    let (mut composer, _rx) = super::super::tests::new_test_composer();
+    let text = "//raw off";
+    composer.set_text_content_with_command_prefix(
+        text.into(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        CommandPrefixHandling::for_recall(text, /*literal*/ true),
+    );
+    composer.handle_key_event(KeyCode::Delete.into());
+    composer.handle_key_event(KeyCode::End.into());
+    assert_eq!(
+        composer.handle_key_event(KeyCode::Enter.into()).0,
+        InputResult::CommandWithArgs(SlashCommand::Raw, "off".to_owned(), Vec::new())
+    );
 }
 
 #[test]

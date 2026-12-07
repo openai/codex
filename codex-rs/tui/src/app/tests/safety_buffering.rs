@@ -1186,7 +1186,7 @@ goals = true
     let (mut owner, _, _, _) = crate::chatwidget::tests::make_chatwidget_manual_with_sender().await;
     crate::chatwidget::activate_voice_for_thread(&mut owner, voice_owner);
     owner.park_voice();
-    app.background_voice = Some(Box::new(owner));
+    app.background_voice = Some(owner.into());
     Box::pin(app.retry_safety_buffered_turn(
         &mut tui,
         &mut app_server,

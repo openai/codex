@@ -682,19 +682,9 @@ size 123
     app.threads
         .side_threads
         .insert(child, SideThreadState::new(parent));
-    let (stream, display) = app.chat_widget.take_side_display(/*width*/ 120);
     assert!(app.transcript_view.document_links);
-    Box::pin(app.handle_event(
-        &mut tui,
-        &mut server,
-        AppEvent::ParkSideCompanion {
-            pair: child,
-            thread_id: parent,
-            stream,
-            display,
-        },
-    ))
-    .await?;
+    let pane = SideCompanion::capture(app.thread_views.current_mut());
+    app.threads.side_companions.insert(parent, pane);
     assert!(!app.threads.side_companions[&parent].view.document_links);
     for directory in ["featureA", "featureB"] {
         std::fs::create_dir_all(dir.path().join(directory).join("shared"))?;

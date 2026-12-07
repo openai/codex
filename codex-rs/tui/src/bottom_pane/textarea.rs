@@ -149,6 +149,8 @@ pub(crate) struct TextElementSnapshot {
 #[derive(Debug)]
 pub(crate) struct TextArea {
     paste_anchor: Option<paste_anchor::PasteAnchor>,
+    /// Byte position of the original slash in a recalled model prompt, until edited away.
+    pub(super) literal_slash: Option<usize>,
     prefix_insertion_revision: u64,
     text_revision: u64,
     text: String,
@@ -225,6 +227,7 @@ impl TextArea {
         Self {
             paste_anchor: None,
             text: String::new(),
+            literal_slash: None,
             prefix_insertion_revision: 0,
             text_revision: 0,
             single_line: false,
@@ -288,6 +291,7 @@ impl TextArea {
 
     fn set_text_inner(&mut self, text: &str, elements: Option<&[UserTextElement]>) {
         self.paste_anchor = None;
+        self.literal_slash = None;
         let filtered = self.filter_line_breaks(text);
         let text = filtered.as_ref();
         self.mouse_selection = None;
@@ -505,7 +509,7 @@ impl TextArea {
         if !text.is_empty() {
             self.text_revision = self.text_revision.wrapping_add(1);
         }
-        self.edit_paste_anchor(pos..pos, text.len());
+        self.edit_anchors(pos..pos, text.len());
         self.text.insert_str(pos, text);
         self.wrap_cache.replace(None);
         if pos <= self.cursor_pos {
@@ -544,7 +548,7 @@ impl TextArea {
             self.prefix_insertion_revision = self.prefix_insertion_revision.wrapping_add(1);
         }
         self.text_revision = self.text_revision.wrapping_add(1);
-        self.edit_paste_anchor(range.clone(), text.len());
+        self.edit_anchors(range.clone(), text.len());
         self.text.replace_range(range, text);
         self.wrap_cache.replace(None);
         self.preferred_col = None;
@@ -1830,7 +1834,7 @@ impl TextArea {
 
         self.shift_selection_origin(end, diff);
         self.text_revision = self.text_revision.wrapping_add(1);
-        self.edit_paste_anchor(range.clone(), new.len());
+        self.edit_anchors(range.clone(), new.len());
         self.text.replace_range(range, new);
         self.wrap_cache.replace(None);
         self.preferred_col = None;

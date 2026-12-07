@@ -1,5 +1,6 @@
 use super::*;
 use crate::app_event::ConnectorsSnapshot;
+use crate::bottom_pane::CommandPrefixHandling;
 use crate::bottom_pane::RestrictedInputMode;
 use crate::history_cell::ThreadRecapLoadingCell;
 use base64::Engine;
@@ -1118,7 +1119,7 @@ async fn local_clipboard_image_does_not_turn_a_held_bang_into_a_shell_command() 
 
     let draft = chat.bottom_pane.composer_recovery_snapshot();
     assert_eq!(draft.text, "[Image #1]!\n");
-    assert_eq!(draft.shell_mode, Some(false));
+    assert_eq!(draft.command_prefix, Some(CommandPrefixHandling::NO_SHELL));
     while let Ok(op) = operations.try_recv() {
         assert!(
             !matches!(op, Op::RunUserShellCommand { .. } | Op::UserTurn { .. }),
@@ -1778,7 +1779,7 @@ async fn submission_prefers_selected_duplicate_skill_path() {
             mention: "figma".to_string(),
             path: user_skill_path.to_string_lossy().into_owned(),
         }],
-        crate::bottom_pane::ShellPrefixHandling::Interpret,
+        CommandPrefixHandling::default(),
     );
     chat.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
@@ -1970,7 +1971,7 @@ async fn draft_handoffs_preserve_literal_and_shell_bang() {
         source.handle_key_event(KeyEvent::from(KeyCode::Delete));
         let draft = source.composer_draft_snapshot();
         assert_eq!(draft.text, text);
-        assert_eq!(draft.shell_mode, Some(false));
+        assert_eq!(draft.command_prefix, Some(CommandPrefixHandling::NO_SHELL));
 
         let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
         chat.thread_id = Some(ThreadId::new());
@@ -1992,7 +1993,7 @@ async fn draft_handoffs_preserve_literal_and_shell_bang() {
         .bottom_pane
         .set_composer_text("!pwd".into(), Vec::new(), Vec::new());
     let draft = source.composer_draft_snapshot();
-    assert_eq!(draft.shell_mode, Some(true));
+    assert_eq!(draft.command_prefix, Some(CommandPrefixHandling::default()));
     let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
     chat.restore_startup_draft(draft);
@@ -3441,6 +3442,7 @@ async fn interrupt_restores_queued_messages_into_composer() {
     chat.input_queue
         .queued_user_messages
         .push_back(UserMessage::from("second queued".to_string()).into());
+    chat.input_queue.recovered_queue = true;
     chat.refresh_pending_input_preview();
 
     // Deliver an interrupted turn notification as if Esc was pressed.
@@ -3454,6 +3456,7 @@ async fn interrupt_restores_queued_messages_into_composer() {
 
     // Queue should be cleared and no new user input should have been auto-submitted.
     assert!(chat.input_queue.queued_user_messages.is_empty());
+    assert!(!chat.input_queue.recovered_queue);
     assert!(
         op_rx.try_recv().is_err(),
         "unexpected outbound op after interrupt"
@@ -3798,7 +3801,7 @@ async fn image_preparation_failure_restores_full_input_without_submitting() {
                 mention: "file".into(),
                 path: "/tmp/skills/file/SKILL.md".into(),
             }],
-            crate::bottom_pane::ShellPrefixHandling::Interpret,
+            CommandPrefixHandling::default(),
         );
         let draft = chat.bottom_pane.composer_draft_snapshot();
         if oversized {

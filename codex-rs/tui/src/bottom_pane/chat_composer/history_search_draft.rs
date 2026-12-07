@@ -22,10 +22,9 @@ impl ChatComposer {
         ComposerDraftSnapshot {
             vim_normal_mode: self.draft.textarea.is_vim_normal_mode(),
             text: draft.text,
-            shell_mode: self
-                .config
-                .shell_commands_enabled
-                .then_some(draft.is_bash_mode),
+            command_prefix: (self.config.shell_commands_enabled
+                || draft.command_prefix.literal_slash.is_some())
+            .then_some(draft.command_prefix),
             cursor: draft.cursor,
             text_elements: draft.text_elements,
             local_images: attachments.local_images,

@@ -32,7 +32,7 @@ impl App {
         generation: ConnectorScopeGeneration,
     ) {
         let request_handle = app_server.request_handle();
-        let app_event_tx = self.app_event_tx.clone();
+        let app_event_tx = self.chat_widget.event_sender().clone();
         let thread_id = self.current_displayed_thread_id();
         let cwd = self.chat_widget.config_ref().cwd.to_path_buf();
         tokio::spawn(async move {

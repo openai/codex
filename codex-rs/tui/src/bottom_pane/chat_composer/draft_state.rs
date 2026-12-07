@@ -3,10 +3,57 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use super::ChatComposer;
 use crate::bottom_pane::MentionBinding;
 use crate::bottom_pane::paste_burst::PasteBurst;
 use crate::bottom_pane::textarea::TextArea;
 use crate::bottom_pane::textarea::TextAreaState;
+
+/// How to interpret command prefixes when importing an entire draft.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct CommandPrefixHandling {
+    /// Keep a leading bang as text when restoring a draft outside shell mode.
+    pub(super) literal_bang: bool,
+    /// Byte offset in the saved text, including the shell prompt's virtual bang.
+    pub(super) literal_slash: Option<usize>,
+}
+
+impl CommandPrefixHandling {
+    pub(crate) const NO_SHELL: Self = Self {
+        literal_bang: true,
+        literal_slash: None,
+    };
+
+    /// Resolve the slash only after history overrides and message merging have produced the draft.
+    pub(crate) fn for_recall(text: &str, literal: bool) -> Self {
+        let leading = text.trim_start();
+        Self {
+            literal_bang: literal,
+            literal_slash: (literal && leading.starts_with('/'))
+                .then_some(text.len() - leading.len()),
+        }
+    }
+}
+
+impl ChatComposer {
+    /// Returns true if the composer currently contains no user-entered input.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.draft.textarea.is_empty() && !self.draft.is_bash_mode && self.attachments.is_empty()
+    }
+
+    pub(super) fn slash_commands_enabled(&self) -> bool {
+        let textarea = &self.draft.textarea;
+        let starts_with_literal_slash = !self.draft.is_bash_mode
+            && textarea
+                .literal_slash
+                .is_some_and(|slash| textarea.text()[..slash].trim().is_empty());
+        self.config.slash_commands_enabled && !starts_with_literal_slash
+    }
+
+    pub(super) fn is_bang_shell_command(&self) -> bool {
+        self.config.shell_commands_enabled && self.draft.is_bash_mode
+    }
+}
 
 pub(super) struct DraftState {
     /// Set only for a held character eligible to be painted over the rendered draft.
@@ -40,6 +87,16 @@ impl DraftState {
             skill_completion_space: None,
             mention_bindings: HashMap::new(),
             recent_submission_mention_bindings: Vec::new(),
+        }
+    }
+
+    pub(super) fn command_prefix(&self) -> CommandPrefixHandling {
+        CommandPrefixHandling {
+            literal_bang: !self.is_bash_mode,
+            literal_slash: self
+                .textarea
+                .literal_slash
+                .map(|slash| slash + usize::from(self.is_bash_mode)),
         }
     }
 

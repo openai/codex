@@ -1104,8 +1104,10 @@ impl App {
         } else if self.current_displayed_thread_id() == Some(thread_id)
             && let Some(cell) = resolution.history
         {
-            // Leave a running tool's cell active so completion updates it in place.
-            self.app_event_tx.send(AppEvent::InsertHistoryCell(cell));
+            // Leave the tool active and keep the result with the editor that answered.
+            self.chat_widget
+                .event_sender()
+                .send(AppEvent::InsertHistoryCell(cell));
         }
         if ThreadEventStore::op_can_change_pending_replay_state(op) {
             self.note_thread_outbound_op(thread_id, op).await;
@@ -2233,7 +2235,8 @@ impl App {
             }
         } else {
             self.skill_load_warnings.startup_complete = true;
-            self.app_event_tx.send(AppEvent::InsertHistoryCell(Box::new(
+            let widget_event_tx = self.chat_widget.event_sender();
+            widget_event_tx.send(AppEvent::InsertHistoryCell(Box::new(
                 // The per-file diagnostics already identify every affected skill.
                 history_cell::StartupWarningsCell::new(
                     warnings.into_iter().skip(/*n*/ 1).collect(),

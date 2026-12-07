@@ -287,6 +287,7 @@ mod server_version_notice;
 mod session_lifecycle;
 mod session_picker;
 mod side;
+mod side_capture;
 mod side_companion;
 mod side_focus;
 mod side_pane;
@@ -660,7 +661,7 @@ pub(crate) struct App {
     windows_sandbox: WindowsSandboxState,
 
     threads: BackendThreads,
-    background_voice: Option<Box<ChatWidget>>,
+    background_voice: Option<side_capture::BackgroundVoice>,
     /// Track title generation across thread switches and deduplicate automatic requests.
     /// Each pending Cloud title or dynamic-tool reply holds a receiver until its write finishes.
     cloud_title_shutdown: tokio::sync::watch::Sender<()>,

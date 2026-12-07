@@ -471,6 +471,7 @@ impl App {
             && matches!(&prepared, PreparedAttachment::Live(_))
         {
             // A new live attachment supersedes the old stream's close notification.
+            let _handoff = self.chat_widget.pause_input_for_resume_handoff();
             self.drain_outgoing_thread_events(Some(thread_id)).await;
             self.save_active_thread_state().await;
         }
@@ -723,12 +724,10 @@ impl App {
         }
         chat_widget.restore_kill_buffer_snapshot(self.chat_widget.take_kill_buffer_snapshot());
         crate::markdown_render::preferences::init(chat_widget.local_settings.tui.rendering);
-        let mut previous = std::mem::replace(&mut self.chat_widget, chat_widget);
+        let previous = std::mem::replace(&mut self.chat_widget, chat_widget);
         self.bind_thread_view(thread_id);
-        if previous.realtime_conversation_is_running() {
-            previous.park_voice();
-            self.background_voice = Some(Box::new(previous));
-        }
+        self.retire_widget(previous);
+        thread_links::defer_parent_input(&mut self.thread_views);
         self.refresh_agent_picker();
     }
 
@@ -878,6 +877,8 @@ impl App {
         let mut is_replay_only = mode != SelectionMode::Live;
         let mut attached_replay_only = mode == SelectionMode::ReplayOnly;
         let previous_thread_id = self.active_thread_id();
+        // A drained completion must leave queued commands with their source.
+        let handoff = self.chat_widget.pause_input_for_resume_handoff();
         // Notifications already routed to the active channel must reach the old
         // widget before its transcript state is transferred. Events routed after
         // deactivation are retained separately for that thread.
@@ -887,6 +888,7 @@ impl App {
             self.drain_outgoing_thread_events(/*reattached*/ None).await;
         }
         self.save_active_thread_state().await;
+        drop(handoff);
         self.thread_views.detach();
         let Some(mut snapshot) = self.snapshot_for_replay(thread_id).await else {
             self.add_agents_overview_error(format!(
@@ -894,6 +896,7 @@ impl App {
             ));
             if let Some(previous_thread_id) = previous_thread_id {
                 self.activate_thread_channel(previous_thread_id).await;
+                self.chat_widget.maybe_send_next_queued_input();
             }
             return Ok(());
         };
@@ -971,14 +974,7 @@ impl App {
                 .conversation_area(tui.terminal.last_known_screen_size.into())
                 .width;
             self.sync_owned_transcript(conversation_width);
-            let width = self.transcript_view.remaining_area().width.max(1);
-            let (stream, display) = self.chat_widget.take_side_display(width);
-            self.app_event_tx.send(AppEvent::ParkSideCompanion {
-                pair,
-                thread_id: old,
-                stream,
-                display,
-            });
+            self.queue_side_capture(pair, old);
         }
         if is_replay_only && let Some(session) = snapshot.session.as_mut() {
             session.read_only_history = true;

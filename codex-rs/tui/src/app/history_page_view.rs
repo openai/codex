@@ -7,7 +7,7 @@ use std::ops::Range;
 
 impl App {
     /// A page can outlive its owner. Only the displayed owner shares the terminal overlay.
-    pub(super) fn history_page_target(
+    pub(in crate::app) fn history_page_target(
         &mut self,
         thread_id: ThreadId,
     ) -> Option<(PassivePane<'_>, Option<&mut Overlay>)> {
@@ -16,6 +16,13 @@ impl App {
                 PassivePane::Resident(self.thread_views.current_mut()),
                 self.overlay.as_mut(),
             ));
+        }
+        let key = self.thread_view_key(thread_id);
+        if let Some(view) = self
+            .thread_views
+            .get_including_voice_mut(key, &mut self.background_voice)
+        {
+            return Some((PassivePane::Resident(view), None));
         }
         let peer = self.threads.side_companions.get_mut(&thread_id)?;
         Some((PassivePane::Captured(peer), None))

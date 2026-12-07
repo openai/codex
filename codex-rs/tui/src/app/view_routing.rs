@@ -1,5 +1,8 @@
-//! Deliver queued server updates to the selected thread in arrival order.
+//! Route queued server updates and widget callbacks to the selected presentation.
+//! Reopening a thread creates a new widget lifetime, even for the same native ID.
 
+use super::thread_views::ThreadView;
+use super::view_history::HistoryOutput;
 use super::*;
 
 impl App {
@@ -8,6 +11,110 @@ impl App {
             self.ensure_thread_channel(thread_id)
                 .pending_events
                 .push_back(event);
+        }
+    }
+
+    pub(super) fn request_follow_transcript(&self) {
+        self.chat_widget
+            .event_sender()
+            .send(AppEvent::FollowTranscript);
+    }
+
+    /// Unwrap before app-wide dispatch, including the outer loop's backend picker.
+    /// Events addressed to a retired widget cannot act on its replacement.
+    pub(super) fn route_thread_view_event(
+        &mut self,
+        server: &AppServerSession,
+        event: AppEvent,
+    ) -> Option<AppEvent> {
+        let AppEvent::ThreadViewEvent { view_id, mut event } = event else {
+            return Some(event);
+        };
+        if self.chat_widget.view_id() == &view_id {
+            if let AppEvent::CodexOp(AppCommand::UserTurn {
+                client_user_message_id,
+                ..
+            }) = &*event
+                && !self
+                    .chat_widget
+                    .accept_user_turn_dispatch(client_user_message_id)
+            {
+                return None;
+            }
+            return Some(*event);
+        }
+        // These events address persistent stores independently of the displayed backend.
+        if matches!(
+            &*event,
+            AppEvent::AppendMessageHistoryEntry { .. }
+                | AppEvent::LookupMessageHistoryEntry { .. }
+                | AppEvent::LookupMessageHistoryBatch { .. }
+                | AppEvent::Dot(crate::dot::Event::Send { .. })
+        ) || (event.has_independent_destination()
+            && view_id
+                .backend_id
+                .is_none_or(|id| id == server.backend_id()))
+        {
+            return Some(*event);
+        }
+        let key = view_id.parked_key()?;
+        if self
+            .thread_views
+            .get_including_voice_mut(key, &mut self.background_voice)?
+            .chat_widget
+            .view_id()
+            != &view_id
+        {
+            return None;
+        }
+        if let AppEvent::InsertHistoryCell(cell) = &mut *event
+            && key.backend_id == server.backend_id()
+        {
+            self.prepare_collab_history(server, cell.as_mut());
+            self.link_viewed_image(cell.as_mut());
+        }
+        self.thread_views
+            .get_including_voice_mut(key, &mut self.background_voice)?
+            .apply_background_event(*event);
+        None
+    }
+}
+
+impl AppEvent {
+    /// These consumers already route by origin (or own a terminal-wide resource).
+    fn has_independent_destination(&self) -> bool {
+        self.is_allowed_from_parked_voice()
+            || matches!(
+                self,
+                AppEvent::SubmitThreadOp { .. }
+                    | AppEvent::UserVerificationApproved { .. }
+                    | AppEvent::RealtimeCallCreated { .. }
+            )
+    }
+}
+
+impl ThreadView {
+    fn apply_background_event(&mut self, event: AppEvent) {
+        let mut output = HistoryOutput::default();
+        match event {
+            AppEvent::InsertHistoryCell(cell) => self.insert_history_cell(&mut output, cell),
+            AppEvent::InsertRecoveredHistoryCell { cell, order } => {
+                self.insert_recovered_history_cell(&mut output, cell, &order);
+            }
+            AppEvent::CompleteBackgroundCommand(cell) => {
+                self.complete_background_command(&mut output, cell);
+            }
+            AppEvent::ConsolidateAgentMessage { .. }
+            | AppEvent::ConsolidateProposedPlan(_)
+            | AppEvent::CorrectFlushedAgentMessage { .. } => {
+                let cwd = self.chat_widget.config_ref().cwd.clone();
+                if self.apply_stream_event(&mut output, event, &cwd).finalizes {
+                    self.chat_widget.note_stream_consolidation_completed();
+                    self.chat_widget
+                        .request_pending_usage_output_insertion_after_stream_shutdown();
+                }
+            }
+            _ => {}
         }
     }
 }

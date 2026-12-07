@@ -2,9 +2,13 @@
 //! store continues to own replay.
 
 use super::ThreadEventStore;
+use super::resize_reflow::trailing_run_start;
+use super::thread_views::ThreadView;
 use crate::app_event::CapturedSideDisplay;
+use crate::app_event::CapturedSideStream;
 use crate::app_event::CapturedSideWork;
 use crate::git_action_directives::parse_assistant_markdown;
+use crate::history_cell;
 use crate::history_cell::AgentMarkdownCell;
 use crate::history_cell::FinalMessageSeparator;
 use crate::history_cell::HistoryCell;
@@ -57,6 +61,46 @@ impl SideCompanion {
             && self
                 .view
                 .can_scroll_without_refresh(&self.cells, /*live_key*/ None)
+    }
+
+    pub(super) fn capture(view: &mut ThreadView) -> Self {
+        let width = view.transcript_view.remaining_area().width.max(1);
+        let commit_activity = view.chat_widget.has_completed_tool_activity();
+        let (stream, mut display) = view.chat_widget.take_side_display(width);
+        // This is the last callback for the retiring view. Commit its finished
+        // tool group here so it precedes any trailing stream in the transcript.
+        if commit_activity && let Some(cell) = display.active.take() {
+            view.insert_history_cell(&mut super::view_history::HistoryOutput::default(), cell);
+        }
+        view.transcript_view
+            .sync_history_tail(&view.transcript_cells);
+        let mut answer = None;
+        if let Some(stream) = stream {
+            let cells = &mut view.transcript_cells;
+            let (start, replacement): (_, Arc<dyn HistoryCell>) = match stream {
+                CapturedSideStream::Answer { cell, item } => {
+                    let start = trailing_run_start::<history_cell::AgentMessageCell>(cells);
+                    answer = item.map(|item| SideAnswer::new(item, start));
+                    (start, cell)
+                }
+                CapturedSideStream::Plan(cell) => (
+                    trailing_run_start::<history_cell::ProposedPlanStreamCell>(cells),
+                    cell,
+                ),
+            };
+            let range = start..cells.len();
+            view.transcript_view
+                .replace_group(cells, range.clone(), &replacement);
+            cells.splice(range, [replacement]);
+        }
+        view.transcript_view.document_links = false;
+        Self {
+            display,
+            parked_tail: view.transcript_cells.len(),
+            cells: std::mem::take(&mut view.transcript_cells),
+            view: std::mem::take(&mut view.transcript_view),
+            answer,
+        }
     }
 
     pub(super) fn empty(cwd: PathBuf) -> Self {

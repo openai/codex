@@ -115,7 +115,7 @@ impl App {
                             .windows_sandbox_elevated_setup_complete,
                 );
             } else if self.windows_sandbox_host() == WindowsSandboxHost::Mixed && show_nux {
-                self.app_event_tx.send(AppEvent::InsertHistoryCell(Box::new(
+                self.chat_widget.event_sender().send(AppEvent::InsertHistoryCell(Box::new(
                     history_cell::StartupWarningsCell::new(vec![
                         "Windows sandbox setup is unavailable when local and remote executors are configured together."
                             .to_string(),

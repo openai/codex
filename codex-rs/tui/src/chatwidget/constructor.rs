@@ -3,6 +3,14 @@
 use super::*;
 
 impl ChatWidget {
+    pub(crate) fn view_id(&self) -> &crate::backend_id::ThreadViewId {
+        self.app_event_tx.view_id()
+    }
+
+    pub(crate) fn event_sender(&self) -> &AppEventSender {
+        &self.app_event_tx
+    }
+
     pub(crate) fn set_dot_typing(&mut self, typing: bool) {
         use crate::dot::cell::TypingIndicator;
 
@@ -61,7 +69,7 @@ impl ChatWidget {
             session_telemetry,
         } = common;
         // Keep asynchronous widget callbacks scoped separately from the app and other widgets.
-        let app_event_tx = app_event_tx.new_scope(app_event_tx.app_event_tx.clone());
+        let app_event_tx = app_event_tx.for_widget(model_catalog.backend);
         let model = model.filter(|m| !m.trim().is_empty());
         let mut config = config;
         config.model = model.clone();

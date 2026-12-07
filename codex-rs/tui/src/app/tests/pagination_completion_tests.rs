@@ -153,18 +153,8 @@ async fn older_page_updates_the_parked_parent_without_moving_focus() -> Result<(
     app.threads
         .side_threads
         .insert(child, SideThreadState::new(thread_id));
-    let (stream, display) = app.chat_widget.take_side_display(/*width*/ 100);
-    boxed_future!(app.handle_event(
-        &mut tui,
-        &mut app_server,
-        AppEvent::ParkSideCompanion {
-            pair: child,
-            thread_id,
-            stream,
-            display
-        },
-    ))
-    .await?;
+    let pane = SideCompanion::capture(app.thread_views.current_mut());
+    app.threads.side_companions.insert(thread_id, pane);
     app.thread_views
         .current_mut()
         .chat_widget

@@ -222,7 +222,7 @@ async fn closed_origin_consumes_reply_without_falling_through() -> color_eyre::R
 
 #[tokio::test]
 async fn only_the_live_question_gets_a_reply_and_history() -> color_eyre::Result<()> {
-    let (mut app, mut events, _ops) = crate::app::tests::make_test_app_with_channels().await;
+    let (mut app, _tui, mut events) = crate::app::tests::make_routed_test_app().await?;
     let (server, mut replies, task) = connection().await?;
     let thread = ThreadId::new();
     app.bind_thread_view(Some(thread));
@@ -265,6 +265,8 @@ async fn only_the_live_question_gets_a_reply_and_history() -> color_eyre::Result
             answers: HashMap::new(),
         },
     };
+    // Ignore initial widget updates before verifying the stale reply sends nothing.
+    while events.try_recv().is_ok() {}
     assert!(
         app.try_resolve_app_server_request(thread, &answer(/*id*/ 8))
             .await?
@@ -274,10 +276,11 @@ async fn only_the_live_question_gets_a_reply_and_history() -> color_eyre::Result
         app.try_resolve_app_server_request(thread, &answer(/*id*/ 9))
             .await?
     );
-    assert!(matches!(
-        events.try_recv(),
-        Ok(AppEvent::InsertHistoryCell(_))
-    ));
+    let AppEvent::ThreadViewEvent { view_id, event } = events.try_recv()? else {
+        panic!("expected a result addressed to the answering editor");
+    };
+    assert_eq!(&view_id, app.chat_widget.view_id());
+    assert!(matches!(*event, AppEvent::InsertHistoryCell(_)));
     assert!(
         app.chat_widget
             .active_cell_transcript_lines(/*width*/ 80)

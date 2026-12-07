@@ -79,7 +79,7 @@ impl App {
         thread_id: Option<ThreadId>,
     ) {
         let request_handle = app_server.request_handle();
-        let app_event_tx = self.app_event_tx.clone();
+        let app_event_tx = self.chat_widget.event_sender().clone();
         let request_thread_id = self.mcp_inventory_request_thread_id(thread_id);
         tokio::spawn(async move {
             let result = fetch_all_mcp_server_statuses(request_handle, detail, request_thread_id)
@@ -171,7 +171,7 @@ impl App {
             return;
         }
         let request_handle = app_server.request_handle();
-        let app_event_tx = self.app_event_tx.clone();
+        let app_event_tx = self.chat_widget.event_sender().clone();
         tokio::spawn(async move {
             let result = tokio::time::timeout(
                 THREAD_USAGE_FETCH_TIMEOUT,
@@ -227,7 +227,7 @@ impl App {
             return;
         }
         let request_handle = app_server.request_handle();
-        let app_event_tx = self.app_event_tx.clone();
+        let app_event_tx = self.chat_widget.event_sender().clone();
         tokio::spawn(async move {
             let result = tokio::time::timeout(
                 WORKSPACE_HEADLINE_FETCH_TIMEOUT,
@@ -277,7 +277,7 @@ impl App {
             return;
         }
         let request_handle = app_server.request_handle();
-        let app_event_tx = self.app_event_tx.clone();
+        let app_event_tx = self.chat_widget.event_sender().clone();
         let cwd = self.chat_widget.session_cwd().clone();
         tokio::spawn(async move {
             let request_id = RequestId::String(format!("startup-skills-list-{}", Uuid::new_v4()));
@@ -301,7 +301,7 @@ impl App {
         force_refetch: bool,
     ) {
         let request_handle = app_server.request_handle();
-        let app_event_tx = self.app_event_tx.clone();
+        let app_event_tx = self.chat_widget.event_sender().clone();
         let thread_id = self.current_displayed_thread_id();
         let cwd = self.chat_widget.config_ref().cwd.to_path_buf();
         let generation = self.chat_widget.connector_scope_generation();
@@ -326,7 +326,7 @@ impl App {
     pub(super) fn fetch_plugins_list(&mut self, app_server: &AppServerSession, cwd: PathBuf) {
         self.chat_widget.on_plugins_list_fetch_started(cwd.clone());
         let request_handle = app_server.request_handle();
-        let app_event_tx = self.app_event_tx.clone();
+        let app_event_tx = self.chat_widget.event_sender().clone();
         let plugin_sharing_enabled = self.config.features.enabled(Feature::PluginSharing);
         let remote_plugin_enabled = self.config.features.enabled(Feature::RemotePlugin);
         tokio::spawn(async move {
@@ -361,7 +361,7 @@ impl App {
         target: HooksListTarget,
     ) {
         let request_handle = app_server.request_handle();
-        let app_event_tx = self.app_event_tx.clone();
+        let app_event_tx = self.chat_widget.event_sender().clone();
         tokio::spawn(async move {
             let result = fetch_hooks_list(request_handle, &target)
                 .await
@@ -377,7 +377,7 @@ impl App {
         params: PluginReadParams,
     ) {
         let request_handle = app_server.request_handle();
-        let app_event_tx = self.app_event_tx.clone();
+        let app_event_tx = self.chat_widget.event_sender().clone();
         tokio::spawn(async move {
             let result = fetch_plugin_detail(request_handle, params)
                 .await
@@ -623,7 +623,7 @@ impl App {
     pub(super) fn refresh_plugin_mentions(&mut self, app_server: &AppServerSession) {
         let cwd = self.config.cwd.to_path_buf();
         let request_handle = app_server.request_handle();
-        let app_event_tx = self.app_event_tx.clone();
+        let app_event_tx = self.chat_widget.event_sender().clone();
         if !self.config.features.enabled(Feature::Plugins) {
             app_event_tx.send(AppEvent::PluginMentionsLoaded { cwd, plugins: None });
             return;
@@ -687,7 +687,9 @@ impl App {
             });
         });
     }
+}
 
+impl super::thread_views::ThreadView {
     pub(super) fn handle_feedback_thread_event(&mut self, event: FeedbackThreadEvent) {
         match event.result {
             Ok(FeedbackReceipt::Uploaded { thread_id }) => {
@@ -711,7 +713,9 @@ impl App {
                 .add_to_history(history_cell::new_error_event(err)),
         }
     }
+}
 
+impl App {
     pub(super) async fn enqueue_thread_feedback_event(
         &mut self,
         thread_id: ThreadId,

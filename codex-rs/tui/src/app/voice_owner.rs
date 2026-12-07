@@ -82,6 +82,7 @@ impl App {
             std::mem::swap(&mut self.chat_widget, &mut owner);
             self.retain_realtime_replay_state_before_replace();
             std::mem::swap(&mut self.chat_widget, &mut owner);
+            self.thread_views.keep_pending_voice_capture(owner);
         }
     }
 

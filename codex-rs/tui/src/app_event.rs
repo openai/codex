@@ -368,6 +368,10 @@ impl std::fmt::Debug for OriginRequestHandle {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, IntoStaticStr)]
 pub(crate) enum AppEvent {
+    ThreadViewEvent {
+        view_id: crate::backend_id::ThreadViewId,
+        event: Box<AppEvent>,
+    },
     ThreadInterruptFailed(Arc<crate::app::ThreadInterruptFailure>),
     BackendCompletion {
         backend_id: BackendId,
@@ -717,6 +721,9 @@ pub(crate) enum AppEvent {
     /// Retry queued input after the transcript copy owner is released.
     TranscriptCopyClosed,
 
+    /// Release queued input after earlier editor actions have been applied.
+    ResumeQueuedInput(Arc<()>),
+
     /// Copy text through the session clipboard worker.
     CopySelection {
         feedback: Option<crate::chatwidget::StatusCopyFeedback>,
@@ -862,9 +869,7 @@ pub(crate) enum AppEvent {
     /// Move the outgoing transcript once its previously queued history edits have run.
     ParkSideCompanion {
         pair: ThreadId,
-        thread_id: ThreadId,
-        stream: Option<CapturedSideStream>,
-        display: CapturedSideDisplay,
+        owner: crate::backend_id::ThreadViewId,
     },
 
     /// Release input and drawing after the destination snapshot's queued history edits.
