@@ -105,6 +105,8 @@ impl Admission {
 pub enum MutationError {
     #[error("invalid or oversized mutation request; nothing was sent")]
     InvalidRequest,
+    #[error("Cloud conversation {thread_id} is archived.")]
+    ThreadArchived { thread_id: String },
     #[error("mutation outcome unknown; do not automatically retry: {0}")]
     OutcomeUnknown(#[source] Error),
 }

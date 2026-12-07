@@ -14,19 +14,21 @@ pub(super) enum BlockedThreadView<'a> {
 pub(crate) enum ReadOnlyThread {
     ExternalWriter,
     Archived,
+    Unarchived,
 }
 
 impl ReadOnlyThread {
     pub(super) fn message(self) -> &'static str {
         match self {
             Self::ExternalWriter => "Close it there and press R to continue here.",
+            Self::Unarchived => "Check the conversation’s status before trying to resume it again.",
             Self::Archived => "Press U to unarchive this thread and continue here.",
         }
     }
 
     pub(super) fn action(self) -> (&'static str, &'static str) {
         match self {
-            Self::ExternalWriter => ("r", "retry"),
+            Self::ExternalWriter | Self::Unarchived => ("r", "retry"),
             Self::Archived => ("u", "unarchive"),
         }
     }
@@ -53,6 +55,7 @@ impl ChatWidget {
                 .is_some_and(|binding| binding.is_press(key))
     }
 
+    #[cfg(test)]
     pub(crate) fn show_external_writer_thread(&mut self) {
         self.show_read_only_thread(ReadOnlyThread::ExternalWriter);
     }

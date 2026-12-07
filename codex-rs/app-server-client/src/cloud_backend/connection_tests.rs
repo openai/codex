@@ -1211,6 +1211,88 @@ async fn retained_native_reply_continues_across_selection_until_its_turn_finishe
 }
 
 #[tokio::test]
+async fn prepared_resume_classifies_only_the_requested_archived_thread() -> Result<()> {
+    let server = MockServer::start().await;
+    // ProtocolError.data contains {"errorType":"thread_archived","threadId":"a"}.
+    Mock::given(method("POST"))
+        .and(path(
+            "/oaiproto.codex_app_server_backend.ThreadService/UpdateConfig",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/grpc")
+                .insert_header("grpc-status", "9")
+                .insert_header("grpc-message", "private diagnostic")
+                .insert_header(
+                    "grpc-status-details-bin",
+                    "EjMqMQoeCgllcnJvclR5cGUSERoPdGhyZWFkX2FyY2hpdmVkCg8KCHRocmVhZElkEgMaAWE",
+                ),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    let mut requests = requests::Requests {
+        client: Arc::new(cloud::Client::new(
+            &codex_http_client::HttpClientFactory::new(
+                codex_http_client::OutboundProxyPolicy::ReqwestDefault,
+            ),
+            &server.uri(),
+            cloud::Credentials::new("synthetic-bearer", "synthetic-account")?,
+        )?),
+        account: serde_json::from_value(serde_json::json!({"requiresOpenaiAuth": true}))?,
+        loaded: None,
+        warned_partial_history: None,
+    };
+    let mut replies = Replies::default();
+    let (output, _events) = mpsc::unbounded_channel();
+    for (id, expected) in [
+        (
+            "a",
+            protocol::JSONRPCErrorError {
+                code: -32600,
+                message: "Cloud conversation a is archived.".into(),
+                data: Some(serde_json::json!({"errorType": "thread_archived", "threadId": "a"})),
+            },
+        ),
+        (
+            "b",
+            protocol::JSONRPCErrorError {
+                code: -32000,
+                message:
+                    "Cloud may have resumed this conversation. Check its status before retrying."
+                        .into(),
+                data: None,
+            },
+        ),
+    ] {
+        let request = protocol::ClientRequest::ThreadResume {
+            request_id: protocol::RequestId::Integer(1),
+            params: protocol::ThreadResumeParams {
+                thread_id: id.into(),
+                exclude_turns: true,
+                ..Default::default()
+            },
+        };
+        let (_scoped, history) = mpsc::channel(1);
+        let (ready, response) = oneshot::channel();
+        assert!(
+            prepare_thread_resume(
+                request,
+                history,
+                ready,
+                &mut requests,
+                &mut replies,
+                &output
+            )
+            .await
+            .is_none()
+        );
+        assert_eq!(response.await??, Err(expected));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn prepared_resume_keeps_the_previous_stream_until_handoff() -> Result<()> {
     let server = MockServer::start().await;
     let home = tempfile::tempdir()?;

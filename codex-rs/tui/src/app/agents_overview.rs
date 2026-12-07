@@ -27,10 +27,8 @@ use super::*;
 use crate::app_event::AgentsOverviewThreadRefresh;
 use crate::backend_id::BackendId;
 use crate::bottom_pane::BottomPaneView;
-use crate::chatwidget::ReadOnlyThread;
 use crate::chatwidget::ThreadInputStateRestoreMode;
 use crate::local_settings::LocalSettings;
-use crate::session_start::is_archived_session_error;
 use crate::startup_draft::StartupDraftPump;
 use codex_app_server_protocol::SessionSource;
 use codex_app_server_protocol::Thread;
@@ -1171,18 +1169,11 @@ impl App {
                         (resumed, None)
                     }
                     Err(error)
-                        if crate::app_server_session::is_active_writer_error(&error)
-                            || crate::app_server_session::model_provider_error(&error)
-                                .is_some()
-                            || is_archived_session_error(&error, root_thread_id) =>
+                        if let Some(reason) =
+                            super::archived_thread::read_only_reason(&error, root_thread_id) =>
                     {
                         provider_resume_checked = true;
                         provider_error = crate::app_server_session::model_provider_error(&error);
-                        let reason = if is_archived_session_error(&error, root_thread_id) {
-                            ReadOnlyThread::Archived
-                        } else {
-                            ReadOnlyThread::ExternalWriter
-                        };
                         let history = crate::boxed_future!(app_server.read_thread_for_viewing(
                             &resume_config,
                             &local_settings,
@@ -1299,15 +1290,7 @@ impl App {
                 self.chat_widget
                     .show_provider_error(error, /*rejected_message_id*/ None);
             } else if let Some(reason) = read_only {
-                let channel = self.ensure_thread_channel(root_thread_id);
-                match reason {
-                    ReadOnlyThread::Archived => {
-                        channel.archived = true;
-                        channel.mark_replay_only();
-                    }
-                    ReadOnlyThread::ExternalWriter => channel.mark_external_writer(),
-                }
-                self.chat_widget.show_read_only_thread(reason);
+                super::archived_thread::show_read_only_thread(self, root_thread_id, reason);
             }
             if let Some(notice) = history_notice {
                 self.chat_widget

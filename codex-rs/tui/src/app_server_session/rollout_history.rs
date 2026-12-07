@@ -48,7 +48,18 @@ impl AppServerSession {
         local_settings: &crate::local_settings::LocalSettings,
         thread_id: ThreadId,
     ) -> Result<(AppServerStartedThread, Option<&'static str>)> {
-        let mut thread = self.thread_read(thread_id, /*include_turns*/ false).await?;
+        let mut thread = if let AppServerRequestHandle::Cloud(handle) = &self.request_handle
+            && let Some(result) = handle
+                .read_native_thread_for_viewing(&thread_id.to_string())
+                .await
+        {
+            let thread = result?;
+            Self::validate_thread_response(&thread, thread_id)?;
+            self.remember_read_state(thread_id, /*state*/ None);
+            thread
+        } else {
+            self.thread_read(thread_id, /*include_turns*/ false).await?
+        };
         let mut history_notice = None;
         if let Err(error) = self
             .hydrate_initial_thread_history(
@@ -61,7 +72,9 @@ impl AppServerSession {
             )
             .await
         {
-            if thread.history_mode == ThreadHistoryMode::Legacy {
+            if thread.history_mode == ThreadHistoryMode::Legacy
+                || self.thread_params_mode() == ThreadParamsMode::Cloud
+            {
                 return Err(error);
             }
             // Summary pages retain user messages and final replies without scanning

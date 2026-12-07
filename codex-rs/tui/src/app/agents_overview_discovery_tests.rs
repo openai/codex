@@ -177,8 +177,32 @@ async fn overview_refresh_grows_visible_history_and_preserves_the_show_more_curs
     assert!(!discovery.has_more());
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum CloudOpen {
+    Active,
+    Archived,
+    ResumeUnknownAfterUnarchive,
+}
+
 #[tokio::test]
 async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -> Result<()> {
+    Box::pin(open_discovered_cloud_thread(CloudOpen::Active)).await
+}
+
+#[tokio::test]
+async fn stale_cloud_row_opens_archived_history_until_user_restores_it() -> Result<()> {
+    Box::pin(open_discovered_cloud_thread(CloudOpen::Archived)).await
+}
+
+#[tokio::test]
+async fn archived_cloud_recovery_notification_cannot_repeat_an_ambiguous_resume() -> Result<()> {
+    Box::pin(open_discovered_cloud_thread(
+        CloudOpen::ResumeUnknownAfterUnarchive,
+    ))
+    .await
+}
+
+async fn open_discovered_cloud_thread(scenario: CloudOpen) -> Result<()> {
     let (mut app, mut events, _) = make_test_app_with_channels().await;
     crate::app::test_support::use_modal_agents_overview(&mut app);
     let foreground = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
@@ -246,6 +270,8 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
     let serve = tokio::spawn(async move {
         let mut list_calls = 0;
         let mut attached = false;
+        let mut archived = scenario != CloudOpen::Active;
+        let mut attempts = 0;
         while let Some(command) = commands.recv().await {
             let reply = match command.operation {
                 CloudOperation::Request(request) => match *request {
@@ -302,7 +328,11 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
                         assert!(
                             params.thread_id == thread.id || params.thread_id == newer_thread.id
                         );
-                        if attached && params.thread_id == saved.id {
+                        if archived && params.thread_id == saved.id {
+                            let mut metadata = thread.clone();
+                            metadata.history_mode = ThreadHistoryMode::Paginated;
+                            Ok(json!({"thread": metadata}))
+                        } else if attached && params.thread_id == saved.id {
                             Ok(json!({"thread": &saved}))
                         } else {
                             Err(JSONRPCErrorError {
@@ -314,6 +344,24 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
                             })
                         }
                     }
+                    ClientRequest::ThreadTurnsList { params, .. } if archived => {
+                        assert_eq!(params.thread_id, saved.id);
+                        Ok(
+                            json!({"data": [{"id": "saved-turn", "status": "completed", "items": []}]}),
+                        )
+                    }
+                    ClientRequest::ThreadItemsList { params, .. } if archived => {
+                        assert_eq!(params.thread_id, saved.id);
+                        Ok(
+                            json!({"data": [{"turnId": "saved-turn", "item": &saved.turns[0].items[0]}]}),
+                        )
+                    }
+                    ClientRequest::ThreadUnarchive { params, .. } => {
+                        assert_eq!(params.thread_id, saved.id);
+                        assert!(archived);
+                        archived = false;
+                        Ok(json!({"thread": &saved}))
+                    }
                     _ => panic!("unexpected overview request"),
                 },
                 CloudOperation::PrepareThreadResume {
@@ -323,6 +371,31 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
                 } => {
                     assert!(!attached);
                     assert_eq!(params.thread_id, saved.id);
+                    attempts += 1;
+                    if archived {
+                        command
+                            .response
+                            .send(Ok(Err(JSONRPCErrorError {
+                                code: -32600,
+                                message: "Archived".into(),
+                                data: Some(
+                                    json!({"errorType": "thread_archived", "threadId": saved.id}),
+                                ),
+                            })))
+                            .unwrap();
+                        continue;
+                    }
+                    if scenario == CloudOpen::ResumeUnknownAfterUnarchive && attempts == 2 {
+                        command
+                            .response
+                            .send(Ok(Err(JSONRPCErrorError {
+                                code: -32000,
+                                message: "mutation outcome unknown".into(),
+                                data: None,
+                            })))
+                            .unwrap();
+                        continue;
+                    }
                     command
                         .response
                         .send(Ok(Ok(json!({
@@ -358,6 +431,16 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
             };
             command.response.send(Ok(reply)).unwrap();
         }
+        assert_eq!(
+            attempts,
+            match scenario {
+                CloudOpen::Active => 1,
+                CloudOpen::Archived => 2,
+                CloudOpen::ResumeUnknownAfterUnarchive => 3,
+            }
+        );
+        assert!(!archived);
+        assert!(attached);
         list_calls
     });
 
@@ -469,6 +552,31 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
     );
     for id in local_ids {
         assert!(app.threads.overview.threads.contains_key(&id));
+    }
+    if scenario != CloudOpen::Active {
+        assert!(channel.archived);
+        assert!(app.chat_widget.is_archived_view());
+        let server = backends.session_at_mut(backends.displayed);
+        Box::pin(app.handle_key_event(&mut tui, server, KeyCode::Char('u').into())).await;
+        app.enqueue_thread_notification(
+            thread_id,
+            ServerNotification::ThreadUnarchived(ThreadUnarchivedNotification {
+                thread_id: thread_id.to_string(),
+            }),
+        )
+        .await?;
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(event, AppEvent::ResumeUnarchivedThread(_)));
+        }
+        assert_eq!(app.current_displayed_thread_id(), Some(thread_id));
+        if scenario == CloudOpen::ResumeUnknownAfterUnarchive {
+            insta::assert_snapshot!(
+                "unarchived_cloud_resume_failed",
+                render_bottom_popup(&app.chat_widget, /*width*/ 80)
+            );
+            Box::pin(app.handle_key_event(&mut tui, server, KeyCode::Char('r').into())).await;
+        }
+        assert!(!app.chat_widget.is_read_only_view());
     }
     backends.shutdown().await?;
     assert_eq!(serve.await?, 6);

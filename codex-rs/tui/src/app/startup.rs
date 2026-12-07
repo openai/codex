@@ -693,7 +693,7 @@ impl App {
         );
         let mut start_in_agents_overview =
             matches!(&session_selection, SessionSelection::AgentsOverview);
-        let mut read_only_thread = false;
+        let mut read_only_thread = None;
         let mut provider_error = None;
         let mut history_notice = None;
         // Keep post-bootstrap launch choices (e.g. --search) for the initial thread.
@@ -826,12 +826,14 @@ impl App {
                     Ok(Ok(resumed)) => Ok(resumed),
                     Ok(Err(err))
                         if !permissions.confirm_preset
-                            && (crate::app_server_session::is_active_writer_error(&err)
-                                || crate::app_server_session::model_provider_error(&err)
-                                    .is_some()) =>
+                            && let Some(reason) = archived_thread::navigation_read_only_reason(
+                                &err,
+                                target_session.thread_id,
+                                app_server.thread_params_mode(),
+                            ) =>
                     {
                         provider_error = crate::app_server_session::model_provider_error(&err);
-                        read_only_thread = true;
+                        read_only_thread = Some(reason);
                         match startup_draft
                             .run_until(
                                 tui,
@@ -863,7 +865,7 @@ impl App {
                             .await;
                     }
                 };
-                let resumed = if read_only_thread {
+                let resumed = if read_only_thread.is_some() {
                     match resumed {
                         Ok(resumed) => Some(resumed),
                         Err(err) => {
@@ -1283,8 +1285,8 @@ See the Codex keymap documentation for supported actions and examples."
             if let Some(error) = provider_error.clone() {
                 app.chat_widget
                     .show_provider_error(error, /*rejected_message_id*/ None);
-            } else if read_only_thread {
-                app.chat_widget.show_external_writer_thread();
+            } else if let Some(reason) = read_only_thread {
+                app.chat_widget.show_read_only_thread(reason);
             }
             match startup_draft
                 .run_until(
@@ -1299,21 +1301,21 @@ See the Codex keymap documentation for supported actions and examples."
                 }
             }
             app.remember_attached_host_project(&app_server);
-            if !read_only_thread && app.scrollback_side_chats_enabled() && resuming_thread {
+            if read_only_thread.is_none() && app.scrollback_side_chats_enabled() && resuming_thread
+            {
                 app.refresh_saved_chats(&app_server, thread_id);
             }
             if let Some(error) = provider_error {
                 app.chat_widget
                     .show_provider_error(error, /*rejected_message_id*/ None);
-            } else if read_only_thread {
-                app.ensure_thread_channel(thread_id).mark_external_writer();
-                app.chat_widget.show_external_writer_thread();
+            } else if let Some(reason) = read_only_thread {
+                archived_thread::show_read_only_thread(&mut app, thread_id, reason);
             }
             if let Some(notice) = history_notice {
                 app.chat_widget
                     .add_info_message(notice.to_string(), /*hint*/ None);
             }
-            if !read_only_thread
+            if read_only_thread.is_none()
                 && should_prompt_for_paused_goal_after_startup_resume
                 && let Err(err) = startup_draft
                     .run_until(

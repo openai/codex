@@ -125,6 +125,7 @@ impl BlockedThreadNotice<'_> {
             ReadOnlyThread::ExternalWriter => {
                 ("🔒  ", "This conversation is open in another app", "    ")
             }
+            ReadOnlyThread::Unarchived => ("", "This thread was unarchived", ""),
             ReadOnlyThread::Archived => ("", "This thread was archived", ""),
         };
         let title: Line<'static> = vec![prefix.into(), title.bold()].into();

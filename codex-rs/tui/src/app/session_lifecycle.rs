@@ -2368,10 +2368,10 @@ impl App {
                 let channel = self.ensure_thread_channel(resumed_thread_id);
                 channel.history_may_be_incomplete = false;
                 self.remember_attached_host_project(app_server);
-                if !read_only && self.scrollback_side_chats_enabled() {
+                if read_only.is_none() && self.scrollback_side_chats_enabled() {
                     self.refresh_saved_chats(app_server, resumed_thread_id);
                 }
-                let resumed_turn_running = !read_only
+                let resumed_turn_running = read_only.is_none()
                     && self
                         .active_turn_id_for_thread(resumed_thread_id)
                         .await
@@ -2410,7 +2410,7 @@ impl App {
                         input.reconnect_pending |= refreshing_history || !resumed_turn_running;
                     }
                     if refreshing_history
-                        || (reconcile_input && !read_only && !resumed_turn_running)
+                        || (reconcile_input && read_only.is_none() && !resumed_turn_running)
                     {
                         self.chat_widget
                             .restore_reconnected_input(Some(input), &confirmed_message_ids);
@@ -2425,20 +2425,18 @@ impl App {
                     if let Some(settings) = pending_settings {
                         self.chat_widget.on_thread_settings_updated(settings);
                     }
-                    if was_reconnecting && !read_only && provider_error.is_none() {
+                    if was_reconnecting && read_only.is_none() && provider_error.is_none() {
                         self.chat_widget.maybe_send_next_queued_input();
                     }
                 }
-                if switched_backend && !read_only {
+                if switched_backend && read_only.is_none() {
                     self.reconcile_local_permissions();
                 }
                 if let Some(error) = provider_error {
                     self.chat_widget
                         .show_provider_error(error, /*rejected_message_id*/ None);
-                } else if read_only {
-                    self.ensure_thread_channel(resumed_thread_id)
-                        .mark_external_writer();
-                    self.chat_widget.show_external_writer_thread();
+                } else if let Some(reason) = read_only {
+                    archived_thread::show_read_only_thread(self, resumed_thread_id, reason);
                 }
                 if let Some(notice) = history_notice {
                     self.chat_widget
@@ -2464,11 +2462,11 @@ impl App {
                 {
                     self.runtime_permission_profile_override = None;
                 }
-                if !read_only {
+                if read_only.is_none() {
                     self.replay_agents_overview_requests(app_server, resumed_thread_id)
                         .await;
                 }
-                if !read_only {
+                if read_only.is_none() {
                     self.maybe_prompt_resume_paused_goal_after_resume(
                         app_server,
                         resumed_thread_id,

@@ -1,0 +1,8 @@
+---
+source: tui/src/app/agents_overview_discovery_tests.rs
+expression: "render_bottom_popup(&app.chat_widget, 80)"
+---
+  This thread was unarchived                                        r to retry
+  Check the conversation’s status before trying to resume it again.
+
+   r retry   ←/esc command center   ⌃c/q exit   ⌃t transcript

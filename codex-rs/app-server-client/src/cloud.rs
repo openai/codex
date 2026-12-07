@@ -328,6 +328,24 @@ impl CloudRequestHandle {
         client.generate(model, effort, prompt, schema).await
     }
 
+    /// Read metadata for paged history independently of the active attachment.
+    pub async fn read_native_thread_for_viewing(
+        &self,
+        thread_id: &str,
+    ) -> Option<color_eyre::Result<codex_app_server_protocol::Thread>> {
+        let client = self.native.as_ref()?;
+        Some(
+            async {
+                let mut thread = client.read_thread(thread_id).await?;
+                crate::cloud_backend::use_paginated_history(&mut thread);
+                serde_json::from_value(serde_json::to_value(thread)?).map_err(|_| {
+                    color_eyre::eyre::eyre!("The cloud returned unsupported conversation metadata.")
+                })
+            }
+            .await,
+        )
+    }
+
     /// Read the saved title even when another Cloud conversation owns the attachment.
     pub async fn read_native_thread_name(
         &self,

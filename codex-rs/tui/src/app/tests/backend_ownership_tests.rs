@@ -331,7 +331,7 @@ async fn prepared_resume_cannot_activate_through_another_backend() -> Result<()>
             task_tools_available: true,
         },
         restored_blank_session: false,
-        read_only: false,
+        read_only: None,
         history_notice: None,
         provider_error: None,
     };
@@ -450,7 +450,7 @@ async fn read_only_resume_reconciles_receipts_before_writable_retry() -> Result<
     // rather than the uncertainty already marked by direct resume.
     let idle_resume = prepared(
         &app,
-        /*read_only*/ false,
+        /*read_only*/ None,
         TurnStatus::Completed,
         vec![accepted_steer.clone()],
     );
@@ -506,7 +506,7 @@ async fn read_only_resume_reconciles_receipts_before_writable_retry() -> Result<
 
     let read_only_resume = prepared(
         &app,
-        /*read_only*/ true,
+        Some(crate::chatwidget::ReadOnlyThread::ExternalWriter),
         TurnStatus::Completed,
         vec![accepted_steer.clone()],
     );
@@ -530,7 +530,7 @@ async fn read_only_resume_reconciles_receipts_before_writable_retry() -> Result<
 
     let writable_resume = prepared(
         &app,
-        /*read_only*/ false,
+        /*read_only*/ None,
         TurnStatus::InProgress,
         vec![accepted_steer, delayed_steer],
     );

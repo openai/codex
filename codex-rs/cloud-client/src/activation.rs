@@ -249,7 +249,7 @@ impl Client {
     ///
     /// This is a mutation-capable RPC and is never retried. A timeout or disconnect
     /// can leave the thread loaded even though the caller did not receive settings.
-    /// Local rejection sends nothing; errors after dispatch leave the outcome unknown.
+    /// An explicit archived-thread rejection identifies a conversation that must be unarchived.
     pub async fn activate(&self, thread_id: &str) -> Result<ThreadActivation, MutationError> {
         if thread_id.trim().is_empty() {
             return Err(MutationError::InvalidRequest);
@@ -262,7 +262,27 @@ impl Client {
                 },
                 "/oaiproto.codex_app_server_backend.ThreadService/UpdateConfig",
             )
-            .await?;
+            .await
+            .map_err(|error| {
+                if let MutationError::OutcomeUnknown(Error::Rpc(status)) = &error
+                    && let Ok(details) = wire::ProtocolError::decode(status.details.clone())
+                    && let Some(prost_types::value::Kind::StructValue(data)) =
+                        details.data.and_then(|value| value.kind)
+                {
+                    let string = |key: &str| match data.fields.get(key)?.kind.as_ref()? {
+                        prost_types::value::Kind::StringValue(value) => Some(value.as_str()),
+                        _ => None,
+                    };
+                    if string("errorType") == Some("thread_archived")
+                        && string("threadId") == Some(thread_id)
+                    {
+                        return MutationError::ThreadArchived {
+                            thread_id: thread_id.to_owned(),
+                        };
+                    }
+                }
+                error
+            })?;
         let response = wire::UpdateConfigResponse::decode(bytes)
             .map_err(|_| MutationError::OutcomeUnknown(Error::InvalidResponse))?;
         let settings =

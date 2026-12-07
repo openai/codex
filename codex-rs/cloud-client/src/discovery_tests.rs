@@ -59,6 +59,7 @@ async fn discovery_lists_archived_threads_and_restores_the_selected_thread() {
     let mut fixture = fixture_responses(vec![
         response(vec![frame(&response_page)], tonic::Status::ok("")),
         response(vec![frame(&response_thread)], tonic::Status::ok("")),
+        response(vec![frame(&response_thread)], tonic::Status::ok("")),
     ])
     .await;
 
@@ -80,6 +81,10 @@ async fn discovery_lists_archived_threads_and_restores_the_selected_thread() {
         b"\x18\x01\x20\x02\x28\x01\x32\x00",
     )
     .await;
+
+    let viewed = fixture.client.read_thread(&row.id).await.unwrap();
+    assert_eq!(viewed, *row);
+    assert_request(&mut fixture, "ReadThread", b"\x0a\x06legacy").await;
 
     let restored = fixture.client.unarchive_thread(&row.id).await.unwrap();
     assert_eq!(restored, *row);

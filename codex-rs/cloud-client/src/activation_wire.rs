@@ -4,6 +4,20 @@ use bytes::Bytes;
 use prost::Message;
 use std::fmt;
 
+/// Only the structured data from ProtocolError is used to classify an activation rejection.
+#[derive(Clone, Message)]
+#[prost(skip_debug)]
+pub(super) struct ProtocolError {
+    #[prost(message, optional, tag = "2")]
+    pub data: Option<prost_types::Value>,
+}
+
+impl fmt::Debug for ProtocolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ProtocolError([redacted])")
+    }
+}
+
 #[derive(Clone, Message)]
 pub(super) struct UpdateConfigRequest {
     #[prost(bool, optional, tag = "7")]

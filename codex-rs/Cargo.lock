@@ -2769,6 +2769,7 @@ dependencies = [
  "hyper-util",
  "pretty_assertions",
  "prost",
+ "prost-types",
  "serde",
  "serde_json",
  "thiserror 2.0.18",

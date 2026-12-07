@@ -649,7 +649,8 @@ impl App {
             {
                 if self.chat_widget.is_archived_view()
                     && let Err(error) = app_server.thread_unarchive(thread_id).await
-                    && !crate::app_server_session::is_active_writer_error(&error)
+                    && (app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud
+                        || !crate::app_server_session::is_active_writer_error(&error))
                 {
                     // Another client may have restored it before its notification arrived.
                     let already_unarchived = error.chain().any(|cause| {
@@ -662,7 +663,7 @@ impl App {
                         .is_ok();
                     if !already_unarchived {
                         self.chat_widget
-                            .add_error_message(format!("Failed to unarchive thread: {error}"));
+                            .add_error_message(format!("Failed to unarchive thread: {error:#}"));
                         return;
                     }
                 }

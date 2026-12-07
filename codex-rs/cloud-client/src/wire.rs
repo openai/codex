@@ -46,7 +46,7 @@ impl std::fmt::Debug for ThreadName {
 }
 
 #[derive(Clone, prost::Message)]
-pub(crate) struct UnarchiveResponse {
+pub(crate) struct ThreadSnapshotResponse {
     #[prost(bytes = "bytes", optional, tag = "1")]
     pub thread: Option<Bytes>,
 }

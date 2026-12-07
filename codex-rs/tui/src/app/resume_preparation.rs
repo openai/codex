@@ -58,7 +58,7 @@ pub(super) struct PreparedResume {
     pub(super) local_settings: crate::local_settings::LocalSettings,
     pub(super) thread: AppServerStartedThread,
     pub(super) restored_blank_session: bool,
-    pub(super) read_only: bool,
+    pub(super) read_only: Option<crate::chatwidget::ReadOnlyThread>,
     pub(super) history_notice: Option<&'static str>,
     pub(super) provider_error: Option<codex_app_server_protocol::ModelProviderError>,
 }
@@ -1144,10 +1144,13 @@ impl App {
         let mut history_notice = None;
         let mut provider_error = None;
         let (resumed, read_only) = match resumed {
-            Ok(resumed) => (resumed, false),
+            Ok(resumed) => (resumed, None),
             Err(err)
-                if crate::app_server_session::is_active_writer_error(&err)
-                    || crate::app_server_session::model_provider_error(&err).is_some() =>
+                if let Some(reason) = super::archived_thread::navigation_read_only_reason(
+                    &err,
+                    thread_id,
+                    app_server.thread_params_mode(),
+                ) =>
             {
                 provider_error = crate::app_server_session::model_provider_error(&err);
                 let history = crate::boxed_future!(app_server.read_thread_for_viewing(
@@ -1158,7 +1161,7 @@ impl App {
                 match self.wait_for_opening_task(tui, history).await {
                     Ok((thread, notice)) => {
                         history_notice = notice;
-                        (thread, true)
+                        (thread, Some(reason))
                     }
                     Err(read_err) => {
                         self.add_session_picker_error(format!(

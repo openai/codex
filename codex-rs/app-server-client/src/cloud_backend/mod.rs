@@ -9,6 +9,7 @@ mod idle;
 mod parked;
 mod requests;
 pub(crate) use requests::list_turns;
+pub(crate) use requests::use_paginated_history;
 mod thread_title;
 
 use crate::AppServerClient;
@@ -868,22 +869,33 @@ async fn read_recovery_history(
 }
 
 pub(crate) fn request_result(result: Result<Value>) -> crate::RequestResult {
-    result.map_err(|error| protocol::JSONRPCErrorError {
-        code: if error
-            .downcast_ref::<requests::UnsupportedOperation>()
-            .is_some()
-        {
-            -32601
-        } else if error.is::<PreflightRejection>() || error.is::<MissingReplyAttachment>() {
-            -32602
-        } else {
-            -32000
-        },
-        message: error.to_string(),
-        // This local rejection proves the worker never sent the request.
-        data: error
-            .is::<MissingReplyAttachment>()
-            .then(|| serde_json::json!("missingReplyAttachment")),
+    result.map_err(|error| {
+        if let Some(cloud::MutationError::ThreadArchived { thread_id }) = error.downcast_ref() {
+            return protocol::JSONRPCErrorError {
+                code: -32600,
+                message: error.to_string(),
+                data: Some(
+                    serde_json::json!({"errorType": "thread_archived", "threadId": thread_id}),
+                ),
+            };
+        }
+        protocol::JSONRPCErrorError {
+            code: if error
+                .downcast_ref::<requests::UnsupportedOperation>()
+                .is_some()
+            {
+                -32601
+            } else if error.is::<PreflightRejection>() || error.is::<MissingReplyAttachment>() {
+                -32602
+            } else {
+                -32000
+            },
+            message: error.to_string(),
+            // This local rejection proves the worker never sent the request.
+            data: error
+                .is::<MissingReplyAttachment>()
+                .then(|| serde_json::json!("missingReplyAttachment")),
+        }
     })
 }
 
