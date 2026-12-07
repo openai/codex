@@ -1915,7 +1915,6 @@ async fn prepare_mcp_tool_approval(
     };
     let grant = session_approval_key.filter(|_| {
         !strict_auto_review
-            && approvals_reviewer == ApprovalsReviewer::User
             && policy.conversation_store.is_some()
             && turn_context
                 .config
