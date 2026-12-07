@@ -71,7 +71,7 @@ async fn resolve_oauth(
     .await
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "OAuth discovery timed out"))?
     .map_err(|_| io::Error::other("OAuth discovery failed"))?;
-    let Some(metadata) = metadata else {
+    let Some((metadata, resource_scopes)) = metadata else {
         if overrides.is_some() {
             return Err(io::Error::other(
                 "OAuth metadata unavailable; publish discovery metadata or set authorization_url and token_url",
@@ -103,7 +103,7 @@ async fn resolve_oauth(
         device_authorization_url,
         client_id,
         resource: overrides.resource,
-        scopes: overrides.scopes,
+        scopes: overrides.scopes.unwrap_or(resource_scopes),
         redirect_port: overrides.redirect_port,
         credentials_store: Default::default(),
     }))

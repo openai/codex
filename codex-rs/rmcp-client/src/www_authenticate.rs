@@ -196,12 +196,14 @@ fn split_unquoted_segments(header: &str) -> Option<Vec<&str>> {
 }
 
 fn valid_scope(scope: &str) -> bool {
-    scope.split(' ').all(|token| {
-        !token.is_empty()
-            && token
-                .bytes()
-                .all(|byte| matches!(byte, b'!' | b'#'..=b'[' | b']'..=b'~'))
-    })
+    scope.split(' ').all(valid_scope_token)
+}
+
+pub(crate) fn valid_scope_token(token: &str) -> bool {
+    !token.is_empty()
+        && token
+            .bytes()
+            .all(|byte| matches!(byte, b'!' | b'#'..=b'[' | b']'..=b'~'))
 }
 
 fn is_http_token(value: &str) -> bool {

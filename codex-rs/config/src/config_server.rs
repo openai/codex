@@ -21,8 +21,8 @@ pub enum ConfigServerOAuth {
 #[serde(deny_unknown_fields)]
 pub struct OAuthDiscoveryOverrides {
     pub client_id: Option<String>,
-    #[serde(default)]
-    pub scopes: Vec<String>,
+    /// Omit to discover protected-resource scopes. An empty list opts out.
+    pub scopes: Option<Vec<String>>,
     pub resource: Option<String>,
     pub redirect_port: Option<u16>,
     pub device_authorization_url: Option<String>,

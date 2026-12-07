@@ -8,6 +8,9 @@ use super::resolve_oauth;
 use codex_config::ConfigServer;
 use codex_config::ConfigServerOAuth;
 use codex_config::OAuthDiscoveryOverrides;
+use codex_config::RequirementSource;
+use codex_config::RequirementsLayerEntry;
+use codex_config::compose_requirements;
 use codex_login::AuthRouteConfig;
 use codex_login::OAuthSessionConfig;
 use codex_login::test_support::transport_default_auth_route_config;
@@ -82,12 +85,12 @@ async fn preserves_explicit_codex_client_id_and_optional_device_endpoint() {
 }
 
 #[tokio::test]
-async fn discovers_endpoints_and_uses_configured_scopes() {
+async fn discovers_resource_scopes_only_when_omitted() {
     let server = MockServer::start().await;
     let routes = transport_default_auth_route_config();
     let overrides = OAuthDiscoveryOverrides {
         client_id: Some("company-client".into()),
-        scopes: vec!["read".into(), "offline_access".into()],
+        scopes: Some(vec!["read".into(), "offline_access".into()]),
         redirect_port: Some(14567),
         resource: Some("api://gateway".into()),
         ..Default::default()
@@ -106,7 +109,6 @@ async fn discovers_endpoints_and_uses_configured_scopes() {
     Mock::given(path("/.well-known/oauth-protected-resource"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "resource": server.uri(),
-            "authorization_servers": [server.uri()],
             "scopes_supported": ["read", "admin"],
         })))
         .mount(&server)
@@ -116,7 +118,7 @@ async fn discovers_endpoints_and_uses_configured_scopes() {
         .mount(&server)
         .await;
     let scopes_only = ConfigServerOAuth::Discover(OAuthDiscoveryOverrides {
-        scopes: vec!["read".into()],
+        scopes: Some(vec!["read".into()]),
         ..Default::default()
     });
     for missing_id in [None, Some(&scopes_only)] {
@@ -132,9 +134,35 @@ async fn discovers_endpoints_and_uses_configured_scopes() {
         .unwrap()
         .unwrap();
     assert_eq!(session.client_id, overrides.client_id.unwrap());
-    assert_eq!(session.scopes, overrides.scopes);
+    assert_eq!(session.scopes, overrides.scopes.unwrap());
     assert_eq!(session.redirect_port, overrides.redirect_port);
     assert_eq!(session.resource, overrides.resource);
+
+    for (table, auth) in [("gateway", "auth"), ("config_server", "oauth")] {
+        for (setting, expected) in [("", vec!["read", "admin"]), ("scopes = []", vec![])] {
+            let requirements = compose_requirements([RequirementsLayerEntry::from_toml(
+                RequirementSource::MdmManagedPreferences {
+                    domain: "com.openai.codex".into(),
+                    key: "requirements".into(),
+                },
+                format!(
+                    r#"[{table}]
+base_url = "https://gateway.example"
+[{table}.{auth}]
+client_id = "codex"
+{setting}"#
+                ),
+            )])
+            .unwrap()
+            .unwrap();
+            let configured = requirements.config_server.unwrap().value;
+            let session = resolve_oauth(&server.uri(), &routes, configured.oauth.as_deref())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(session.scopes, expected);
+        }
+    }
 }
 
 #[tokio::test]

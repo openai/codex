@@ -903,6 +903,13 @@ execution and sandbox policies.
 
 ### Configuration server sign-in during startup
 
+When Codex discovers OAuth endpoints for `[gateway.auth]` or
+`[config_server.oauth]`, it requests all scopes listed in the protected
+resource's `scopes_supported` field. If the field is absent, Codex requests
+no scopes. Set `scopes` in the same TOML table to override that list, or
+set `scopes = []` to request none. Explicit authorization and token URLs
+skip discovery.
+
 `codex app-server --print-startup-config` reads requirements without starting
 the app server. If a required configuration server uses OAuth and needs a new
 grant, the command exits with an error whose `data` contains
