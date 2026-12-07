@@ -3,6 +3,7 @@ use core_test_support::responses;
 use core_test_support::skip_if_no_network;
 use core_test_support::test_codex_exec::test_codex_exec;
 use pretty_assertions::assert_eq;
+use serde_json::Value;
 use serde_json::json;
 
 const TRACE_REQUESTS: &str =
@@ -43,7 +44,7 @@ async fn ignores_unrelated_turn_completion_before_backfilling_primary_turn() -> 
         ]),
     )
     .await;
-    let _child_turn = responses::mount_sse_once_match(
+    let child_turn = responses::mount_sse_once_match(
         &server,
         |request: &wiremock::Request| {
             body_contains(request, CHILD_PROMPT) && !body_contains(request, SPAWN_CALL_ID)
@@ -114,6 +115,32 @@ async fn ignores_unrelated_turn_completion_before_backfilling_primary_turn() -> 
         stdout.contains("parent done"),
         "primary completion was not processed: {stdout}"
     );
+    let child = child_turn.last_request().expect("child request");
+    let metadata = &child.body_json()["client_metadata"];
+    let mut spawns = Vec::new();
+    for line in stdout.lines() {
+        let event: Value = serde_json::from_str(line)?;
+        if event["item"]["tool"] == "spawn_agent" {
+            spawns.push(event);
+        }
+    }
+    let [started, completed] = spawns.as_slice() else {
+        panic!("expected one spawn lifecycle: {stdout}");
+    };
+    let spawn = |kind: &str, status: &str| {
+        json!({"type": kind, "item": {
+            "id": started["item"]["id"].as_str().expect("spawn item ID"),
+            "type": "collab_tool_call",
+            "tool": "spawn_agent",
+            "sender_thread_id": metadata["x-codex-parent-thread-id"],
+            "receiver_thread_ids": [metadata["thread_id"]],
+            "prompt": null,
+            "agents_states": {},
+            "status": status,
+        }})
+    };
+    assert_eq!(*started, spawn("item.started", "in_progress"));
+    assert_eq!(*completed, spawn("item.completed", "completed"));
     let stderr = String::from_utf8(output.stderr)?;
     let lines = stderr.lines().collect::<Vec<_>>();
     let turn_completions = lines

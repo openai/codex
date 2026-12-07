@@ -913,6 +913,38 @@ fn collab_spawn_begin_and_end_emit_item_events() {
             status: CodexStatus::Running,
         }
     );
+
+    // V2 reports an existing child. The start alone must close the spawn even
+    // if cancellation prevents the matching completion.
+    let spawn = |id: &str| {
+        json!({
+            "type": "subAgentActivity", "kind": "started", "id": id,
+            "agentThreadId": format!("child-{id}"), "agentPath": format!("/root/{id}")
+        })
+    };
+    let live = processor.collect_thread_events(ServerNotification::ItemStarted(
+        serde_json::from_value(json!({
+            "threadId": "thread-parent", "turnId": "turn-1", "startedAtMs": 0, "item": spawn("live")
+        }))
+        .unwrap(),
+    ));
+    assert!(matches!(
+        live.events.as_slice(),
+        [ThreadEvent::ItemStarted(_), ThreadEvent::ItemCompleted(_)]
+    ));
+
+    let recovered = processor.collect_thread_events(ServerNotification::TurnCompleted(
+        serde_json::from_value(json!({
+            "threadId": "thread-parent",
+            "turn": {"id": "turn-1", "status": "completed", "items": [spawn("live"), spawn("missed")]}
+        })).unwrap(),
+    ));
+    assert!(matches!(
+        recovered.events.as_slice(),
+        [ThreadEvent::ItemStarted(_), ThreadEvent::ItemCompleted(done), ThreadEvent::TurnCompleted(_)]
+            if matches!(&done.item.details, ThreadItemDetails::CollabToolCall(call)
+                if call.receiver_thread_ids == ["child-missed"])
+    ));
 }
 
 #[test]

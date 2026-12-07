@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -10,6 +11,8 @@ use codex_app_server_protocol::McpToolCallStatus;
 use codex_app_server_protocol::PatchApplyStatus;
 use codex_app_server_protocol::PatchChangeKind;
 use codex_app_server_protocol::ServerNotification;
+use codex_app_server_protocol::SubAgentActivityKind;
+use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadTokenUsage;
 use codex_app_server_protocol::TurnStatus;
@@ -62,6 +65,7 @@ pub struct EventProcessorWithJsonOutput {
     last_message_path: Option<PathBuf>,
     next_item_id: AtomicU64,
     raw_to_exec_item_id: HashMap<String, String>,
+    spawned_thread_ids: HashSet<String>,
     running_todo_list: Option<RunningTodoList>,
     last_total_token_usage: Option<ThreadTokenUsage>,
     last_critical_error: Option<ThreadErrorEvent>,
@@ -89,6 +93,7 @@ impl EventProcessorWithJsonOutput {
             last_message_path,
             next_item_id: AtomicU64::new(0),
             raw_to_exec_item_id: HashMap::new(),
+            spawned_thread_ids: HashSet::new(),
             running_todo_list: None,
             last_total_token_usage: None,
             last_critical_error: None,
@@ -372,21 +377,39 @@ impl EventProcessorWithJsonOutput {
         }
     }
 
-    fn reconcile_unfinished_started_items(
-        &mut self,
-        turn_items: &[codex_app_server_protocol::ThreadItem],
-    ) -> Vec<ThreadEvent> {
-        turn_items
-            .iter()
-            .filter_map(|item| {
-                let raw_id = item.id().to_string();
-                if !self.raw_to_exec_item_id.contains_key(&raw_id) {
-                    return None;
-                }
-                self.map_completed_item_mut(item.payload.clone())
-                    .map(|item| ThreadEvent::ItemCompleted(ItemCompletedEvent { item }))
-            })
-            .collect()
+    // V2 reports Started only after the child exists. Emit the pair together on
+    // first sight because cancellation can prevent the second notification.
+    fn collect_spawn(&mut self, thread_id: &str, item: &ThreadItem, events: &mut Vec<ThreadEvent>) {
+        let ThreadItemPayload::SubAgentActivity {
+            kind: SubAgentActivityKind::Started,
+            agent_thread_id,
+            ..
+        } = &item.payload
+        else {
+            return;
+        };
+        if !self.spawned_thread_ids.insert(agent_thread_id.clone()) {
+            return;
+        }
+
+        let id = self.next_item_id();
+        let item = |status| ExecThreadItem {
+            id: id.clone(),
+            details: ThreadItemDetails::CollabToolCall(CollabToolCallItem {
+                tool: CollabTool::SpawnAgent,
+                sender_thread_id: thread_id.to_owned(),
+                receiver_thread_ids: vec![agent_thread_id.clone()],
+                prompt: None,
+                agents_states: HashMap::new(),
+                status,
+            }),
+        };
+        events.push(ThreadEvent::ItemStarted(ItemStartedEvent {
+            item: item(CollabToolCallStatus::InProgress),
+        }));
+        events.push(ThreadEvent::ItemCompleted(ItemCompletedEvent {
+            item: item(CollabToolCallStatus::Completed),
+        }));
     }
 
     fn recover_final_message(
@@ -491,12 +514,14 @@ impl EventProcessorWithJsonOutput {
                 CodexStatus::Running
             }
             ServerNotification::ItemStarted(notification) => {
+                self.collect_spawn(&notification.thread_id, &notification.item, &mut events);
                 if let Some(item) = self.map_started_item(notification.item.payload) {
                     events.push(ThreadEvent::ItemStarted(ItemStartedEvent { item }));
                 }
                 CodexStatus::Running
             }
             ServerNotification::ItemCompleted(notification) => {
+                self.collect_spawn(&notification.thread_id, &notification.item, &mut events);
                 if let Some(item) = self.map_completed_item_mut(notification.item.payload) {
                     if let ThreadItemDetails::AgentMessage(message) = &item.details {
                         self.final_message = Some(message.text.clone());
@@ -535,7 +560,14 @@ impl EventProcessorWithJsonOutput {
                         },
                     }));
                 }
-                events.extend(self.reconcile_unfinished_started_items(&notification.turn.items));
+                for item in &notification.turn.items {
+                    self.collect_spawn(&notification.thread_id, item, &mut events);
+                    if self.raw_to_exec_item_id.contains_key(item.id())
+                        && let Some(item) = self.map_completed_item_mut(item.payload.clone())
+                    {
+                        events.push(ThreadEvent::ItemCompleted(ItemCompletedEvent { item }));
+                    }
+                }
                 match notification.turn.status {
                     TurnStatus::Completed => {
                         if let Some(final_message) =
@@ -606,6 +638,7 @@ impl EventProcessorWithJsonOutput {
                 CodexStatus::Running
             }
             ServerNotification::TurnStarted(_) => {
+                self.spawned_thread_ids.clear();
                 events.push(ThreadEvent::TurnStarted(TurnStartedEvent {}));
                 CodexStatus::Running
             }
