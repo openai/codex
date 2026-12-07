@@ -632,20 +632,7 @@ impl App {
                     .await
                 {
                     app_server.cancel_older_history_page(thread_id, &cursor);
-                    if self.chat_widget.thread_id() == Some(thread_id) {
-                        self.transcript_view.history = TranscriptHistoryState::Failed;
-                        if self.transcript_reflow.refill_deadline.is_some() {
-                            self.transcript_reflow.schedule_immediate();
-                        }
-                        if let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut() {
-                            overlay.set_history_state(TranscriptHistoryState::Failed);
-                        }
-                        tui.frame_requester().schedule_frame();
-                    }
-                    if let Some(pane) = self.threads.side_companions.get_mut(&thread_id) {
-                        pane.view.history = TranscriptHistoryState::Failed;
-                        tui.frame_requester().schedule_frame();
-                    }
+                    self.fail_older_history_page(tui, thread_id);
                     tracing::warn!(%thread_id, error = %err, "failed to load older transcript history");
                 }
             }

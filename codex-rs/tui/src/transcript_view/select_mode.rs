@@ -190,9 +190,11 @@ impl TranscriptView {
     }
 
     /// Finish an explicit beginning traversal after the last older page is installed.
-    pub(crate) fn complete_select_beginning(&mut self, cells: &[Arc<dyn HistoryCell>]) {
+    pub(crate) fn finish_jump_to_beginning(&mut self, cells: &[Arc<dyn HistoryCell>]) {
         if self.select_mode.is_some() {
             self.move_select_cursor(cells, CursorMotion::Beginning);
+        } else {
+            self.jump_to_beginning(cells);
         }
     }
 

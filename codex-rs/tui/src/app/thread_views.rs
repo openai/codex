@@ -85,16 +85,6 @@ impl ThreadView {
             .jump_to_entry(&self.transcript_cells, index);
     }
 
-    pub(super) fn finish_jump_to_beginning(&mut self) {
-        if self.transcript_view.is_select_mode() {
-            self.transcript_view
-                .complete_select_beginning(&self.transcript_cells);
-        } else {
-            self.transcript_view
-                .jump_to_beginning(&self.transcript_cells);
-        }
-    }
-
     pub(crate) fn transcript_bookmark(&mut self) -> TranscriptBookmark {
         self.transcript_view.bookmark(&self.transcript_cells)
     }

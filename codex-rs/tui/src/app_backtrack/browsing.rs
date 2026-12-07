@@ -1,12 +1,68 @@
 //! Browsing lifecycle: retain the origin, load earlier prompts, and cancel without rewinding.
 
 use super::*;
+use crate::app::thread_views::ThreadView;
 use crate::transcript_view::TranscriptBookmark;
 
 pub(super) enum BrowsingOrigin {
     Owned(TranscriptBookmark),
     Overlay(TranscriptBookmark),
     Inline,
+}
+
+impl ThreadView {
+    pub(crate) fn update_backtrack_selection(
+        &mut self,
+        nth_user_message: usize,
+        mut overlay: Option<&mut Overlay>,
+    ) {
+        if let Some(cell_idx) = nth_user_position(&self.transcript_cells, nth_user_message) {
+            self.backtrack.nth_user_message = nth_user_message;
+            if let Some(Overlay::Transcript(t)) = overlay.as_deref_mut() {
+                t.set_highlight_cell(Some(cell_idx));
+            }
+            if overlay.is_none() {
+                self.transcript_view.set_highlight(Some(cell_idx));
+                self.transcript_view
+                    .ensure_entry_visible(&self.transcript_cells, cell_idx);
+            }
+        } else {
+            self.backtrack.nth_user_message = usize::MAX;
+            if let Some(Overlay::Transcript(t)) = overlay {
+                t.set_highlight_cell(/*cell*/ None);
+            }
+            self.transcript_view.set_highlight(/*index*/ None);
+        }
+    }
+
+    pub(crate) fn reset_backtrack_state(&mut self) {
+        self.backtrack.origin = None;
+        self.backtrack.primed = false;
+        self.backtrack.overlay_preview_active = false;
+        self.backtrack.base_id = None;
+        self.backtrack.nth_user_message = usize::MAX;
+        self.transcript_view.set_highlight(/*index*/ None);
+        self.chat_widget.clear_esc_backtrack_hint();
+    }
+
+    /// Restore the saved position. Returns whether browsing opened the overlay.
+    pub(crate) fn cancel_browsing(&mut self, overlay: Option<&mut Overlay>) -> bool {
+        let origin = self.backtrack.origin.take();
+        self.reset_backtrack_state();
+        match origin {
+            Some(BrowsingOrigin::Owned(bookmark)) => {
+                self.transcript_view.restore_bookmark(bookmark)
+            }
+            Some(BrowsingOrigin::Overlay(bookmark)) => {
+                if let Some(Overlay::Transcript(overlay)) = overlay {
+                    overlay.restore_bookmark(bookmark);
+                }
+            }
+            Some(BrowsingOrigin::Inline) => return true,
+            None => {}
+        }
+        false
+    }
 }
 
 impl App {
@@ -52,19 +108,12 @@ impl App {
     }
 
     pub(crate) fn cancel_transcript_browsing(&mut self, tui: &mut tui::Tui) {
-        let origin = self.backtrack.origin.take();
-        self.reset_backtrack_state();
-        match origin {
-            Some(BrowsingOrigin::Owned(bookmark)) => {
-                self.transcript_view.restore_bookmark(bookmark);
-            }
-            Some(BrowsingOrigin::Overlay(bookmark)) => {
-                if let Some(Overlay::Transcript(overlay)) = &mut self.overlay {
-                    overlay.restore_bookmark(bookmark);
-                }
-            }
-            Some(BrowsingOrigin::Inline) => self.close_transcript_overlay(tui),
-            None => {}
+        if self
+            .thread_views
+            .current_mut()
+            .cancel_browsing(self.overlay.as_mut())
+        {
+            self.close_transcript_overlay(tui);
         }
         tui.frame_requester().schedule_frame();
     }

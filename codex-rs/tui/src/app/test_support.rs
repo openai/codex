@@ -36,6 +36,11 @@ impl App {
         self.finish_stream_reflow(tui, reflow)
     }
 
+    pub(super) fn prepend_older_transcript_cells(&mut self, cells: Vec<Arc<dyn HistoryCell>>) {
+        super::passive_pane::PassivePane::Resident(self.thread_views.current_mut())
+            .prepend_older_transcript_cells(cells, self.overlay.as_mut());
+    }
+
     pub(super) fn join_older_activity_group(&mut self, boundary: usize, turns: &[Turn]) {
         self.thread_views.current_mut().join_older_activity_group(
             boundary,

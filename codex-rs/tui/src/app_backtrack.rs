@@ -365,25 +365,9 @@ impl App {
 
     /// Apply a computed backtrack selection to the overlay and internal counter.
     pub(crate) fn apply_backtrack_selection_internal(&mut self, nth_user_message: usize) {
-        if let Some(cell_idx) = nth_user_position(&self.transcript_cells, nth_user_message) {
-            self.backtrack.nth_user_message = nth_user_message;
-            if let Some(Overlay::Transcript(t)) = &mut self.overlay {
-                t.set_highlight_cell(Some(cell_idx));
-            }
-            if self.overlay.is_none() {
-                self.transcript_view.set_highlight(Some(cell_idx));
-                let thread_view = self.thread_views.current_mut();
-                thread_view
-                    .transcript_view
-                    .ensure_entry_visible(&thread_view.transcript_cells, cell_idx);
-            }
-        } else {
-            self.backtrack.nth_user_message = usize::MAX;
-            if let Some(Overlay::Transcript(t)) = &mut self.overlay {
-                t.set_highlight_cell(/*cell*/ None);
-            }
-            self.transcript_view.set_highlight(/*index*/ None);
-        }
+        self.thread_views
+            .current_mut()
+            .update_backtrack_selection(nth_user_message, self.overlay.as_mut());
     }
 
     /// Forwards an event to the overlay and closes it if done.
@@ -525,18 +509,6 @@ impl App {
         let selection = self.backtrack_selection(self.backtrack.nth_user_message);
         self.reset_backtrack_state();
         selection
-    }
-
-    /// Clear all backtrack-related state and composer hints.
-    pub(crate) fn reset_backtrack_state(&mut self) {
-        self.backtrack.origin = None;
-        self.backtrack.primed = false;
-        self.backtrack.overlay_preview_active = false;
-        self.backtrack.base_id = None;
-        self.backtrack.nth_user_message = usize::MAX;
-        self.transcript_view.set_highlight(/*index*/ None);
-        // In case a hint is somehow still visible (e.g., race with overlay open/close).
-        self.chat_widget.clear_esc_backtrack_hint();
     }
 
     fn backtrack_selection(&self, nth_user_message: usize) -> Option<BacktrackSelection> {

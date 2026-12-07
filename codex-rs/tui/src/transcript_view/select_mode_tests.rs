@@ -717,7 +717,7 @@ fn beginning_motion_finishes_at_the_first_grapheme_after_paging() {
     cells.insert(/*index*/ 0, cell(&["older"]));
     view.history_loaded(&cells, 0..1);
     view.history = TranscriptHistoryState::Complete;
-    view.complete_select_beginning(&cells);
+    view.finish_jump_to_beginning(&cells);
     press(&mut view, &cells, KeyCode::Char('v'));
     assert_eq!(view.selected_text(&cells).as_deref(), Some("o"));
 }

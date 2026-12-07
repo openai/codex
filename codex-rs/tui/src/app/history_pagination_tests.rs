@@ -1,10 +1,12 @@
 //! Older pages must preserve newer events and identify repeated hidden prompts precisely.
 
+use super::page_view::hidden_transcript_indices;
 use super::*;
 use crate::app::test_support::make_test_app;
 use crate::history_cell::ComputerActivityCell;
 use crate::history_cell::FinalMessageSeparator;
 use crate::history_cell::ForkedThreadHistoryCell;
+use crate::history_cell::UserHistoryCell;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::UserInput;
@@ -117,6 +119,8 @@ fn repeated_prompt_matching_removes_only_the_hidden_occurrence() {
 #[tokio::test]
 async fn resume_places_interruption_before_searches_split_across_pages() {
     let (mut app, mut events, _) = crate::app::tests::make_test_app_with_channels().await;
+    let thread_id = ThreadId::new();
+    app.bind_thread_view(Some(thread_id));
     let mut canceled = turn("canceled", TurnStatus::Interrupted, &[]);
     canceled.items_view = TurnItemsView::NotLoaded;
     let search = |query: &str| {
@@ -149,7 +153,7 @@ async fn resume_places_interruption_before_searches_split_across_pages() {
         page,
         &[canceled, audit],
         &HashSet::new(),
-        ThreadId::new(),
+        thread_id,
         &cwd,
         RawReasoningVisibility::Hidden,
         /*relocate_split_images*/ false,
@@ -174,6 +178,8 @@ async fn resume_places_interruption_before_searches_split_across_pages() {
 #[tokio::test]
 async fn generated_image_from_an_older_page_follows_its_answer() {
     let (mut app, _, _) = crate::app::tests::make_test_app_with_channels().await;
+    let thread_id = ThreadId::new();
+    app.bind_thread_view(Some(thread_id));
     app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;
     for status in [TurnStatus::Completed, TurnStatus::Interrupted] {
         let completed = status == TurnStatus::Completed;
@@ -190,7 +196,7 @@ async fn generated_image_from_an_older_page_follows_its_answer() {
             vec![(turn.id.clone(), answer)],
             std::slice::from_ref(&turn),
             &HashSet::new(),
-            ThreadId::new(),
+            thread_id,
             &cwd,
             RawReasoningVisibility::Hidden,
             /*relocate_split_images*/ false,
@@ -216,7 +222,7 @@ async fn generated_image_from_an_older_page_follows_its_answer() {
             items,
             &turns,
             &HashSet::new(),
-            ThreadId::new(),
+            thread_id,
             &cwd,
             RawReasoningVisibility::Hidden,
             /*relocate_split_images*/ true,
@@ -271,6 +277,7 @@ async fn hidden_last_item_keeps_turn_groups_and_completion_boundaries() {
         let mut app = make_test_app().await;
         let cwd = app.config.cwd.clone();
         let thread_id = ThreadId::new();
+        app.bind_thread_view(Some(thread_id));
         let expected_completions = usize::from(status == TurnStatus::Completed);
         let mut first = turn("first", status, &[]);
         first.items = vec![
@@ -356,6 +363,8 @@ async fn hidden_last_item_keeps_turn_groups_and_completion_boundaries() {
 #[tokio::test]
 async fn browsing_waits_for_a_prompt_outside_the_initial_history_window() -> Result<()> {
     let mut app = make_test_app().await;
+    let thread_id = ThreadId::new();
+    app.bind_thread_view(Some(thread_id));
     let mut tui = crate::tui::test_support::make_test_tui()?;
     tui.set_owned_screen(/*owned*/ true)?;
     app.scrollback_has_older_history = true;
@@ -425,7 +434,7 @@ async fn browsing_waits_for_a_prompt_outside_the_initial_history_window() -> Res
         &mut tui,
         &turns,
         &hidden_review_item_ids(&turns),
-        ThreadId::new(),
+        thread_id,
         &app.config.cwd.clone(),
         RawReasoningVisibility::Hidden,
     );
