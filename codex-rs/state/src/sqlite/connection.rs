@@ -98,6 +98,18 @@ pub(super) async fn connect_once(
                 .fetch_one(&mut *connection)
                 .await?;
         if empty {
+            // Start a fresh local WAL database at its usual sync level. Otherwise
+            // both header writes pay for EXTRA rollback-journal syncs before WAL.
+            if journal_mode_policy == JournalModePolicy::InitializeWal
+                && sqlx::query_scalar::<_, i64>("PRAGMA page_count")
+                    .fetch_one(&mut *connection)
+                    .await?
+                    == 0
+            {
+                sqlx::query("PRAGMA synchronous = NORMAL")
+                    .execute(&mut *connection)
+                    .await?;
+            }
             let mode: i64 = sqlx::query_scalar("PRAGMA auto_vacuum")
                 .fetch_one(&mut *connection)
                 .await?;
