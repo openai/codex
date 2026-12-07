@@ -13,8 +13,6 @@ use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use codex_diagnostics::GaugeGuard;
 use codex_protocol::dynamic_tools::DynamicToolCallResult;
-use codex_protocol::request_permissions::RequestPermissionProfile;
-use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_rmcp_client::ElicitationResponse;
 use rmcp::model::RequestId;
 use tokio::sync::oneshot;
@@ -28,7 +26,6 @@ use crate::session::command_approval::CommandApproval;
 use crate::session::prompts::Prompts;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
-use crate::session::turn_context::TurnEnvironment;
 use crate::tasks::AnySessionTask;
 use codex_protocol::protocol::Event;
 use codex_protocol::protocol::EventMsg;
@@ -129,7 +126,6 @@ pub(crate) struct RunningTask {
 #[derive(Default)]
 pub(crate) struct TurnState {
     pending_approvals: Arc<PendingApprovals>,
-    pending_request_permissions: HashMap<String, PendingRequestPermissions>,
     pending_elicitations: HashMap<(String, RequestId), oneshot::Sender<ElicitationResponse>>,
     pending_dynamic_tools: HashMap<String, oneshot::Sender<DynamicToolCallResult>>,
     pub(crate) pending_input: TurnInputQueue,
@@ -168,14 +164,6 @@ impl PendingApproval {
             decision
         }
     }
-}
-
-pub(crate) struct PendingRequestPermissions {
-    pub(crate) tx_response: oneshot::Sender<RequestPermissionsResponse>,
-    pub(crate) requested_permissions: RequestPermissionProfile,
-    pub(crate) environment: TurnEnvironment,
-    /// Background cells can request permissions after a different turn becomes active.
-    pub(crate) turn_context: Arc<TurnContext>,
 }
 
 struct RegisteredApproval {
@@ -278,25 +266,8 @@ impl TurnState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
-        self.pending_request_permissions.clear();
         self.pending_elicitations.clear();
         self.pending_dynamic_tools.clear();
-    }
-
-    pub(crate) fn insert_pending_request_permissions(
-        &mut self,
-        key: String,
-        pending_request_permissions: PendingRequestPermissions,
-    ) -> Option<PendingRequestPermissions> {
-        self.pending_request_permissions
-            .insert(key, pending_request_permissions)
-    }
-
-    pub(crate) fn remove_pending_request_permissions(
-        &mut self,
-        key: &str,
-    ) -> Option<PendingRequestPermissions> {
-        self.pending_request_permissions.remove(key)
     }
 
     pub(crate) fn insert_pending_elicitation(

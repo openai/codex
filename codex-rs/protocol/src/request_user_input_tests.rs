@@ -43,3 +43,24 @@ fn request_user_input_event_defaults_legacy_missing_is_blocking_to_true() {
         }
     );
 }
+
+#[test]
+fn live_reply_ids_do_not_cross_the_wire() {
+    use crate::request_permissions::RequestPermissionsEvent;
+
+    let id = uuid::Uuid::new_v4();
+    let mut question: RequestUserInputEvent = serde_json::from_value(json!({
+        "call_id": "q", "turn_id": "turn", "questions": [], "reply_id": id
+    }))
+    .unwrap();
+    let mut permissions: RequestPermissionsEvent = serde_json::from_value(json!({
+        "call_id": "p", "turn_id": "turn", "permissions": {}, "started_at_ms": 0, "reply_id": id
+    }))
+    .unwrap();
+    assert_eq!((question.reply_id, permissions.reply_id), (None, None));
+    question.reply_id = Some(id);
+    permissions.reply_id = Some(id);
+    for wire in [json!(question), json!(permissions)] {
+        assert!(wire.get("reply_id").is_none());
+    }
+}

@@ -73,6 +73,11 @@ pub struct RequestPermissionsResponse {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
 pub struct RequestPermissionsEvent {
+    /// Local correlation for a live prompt. A serialized event cannot address a waiter.
+    #[serde(skip)]
+    #[schemars(skip)]
+    #[ts(skip)]
+    pub reply_id: Option<uuid::Uuid>,
     /// Responses API call id for the associated tool call, if available.
     pub call_id: String,
     /// Turn ID that this request belongs to.

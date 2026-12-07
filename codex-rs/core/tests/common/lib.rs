@@ -340,12 +340,11 @@ impl AnswerPrompt for Arc<CodexThread> {
         request: &RequestPermissionsEvent,
         response: RequestPermissionsResponse,
     ) -> codex_protocol::error::Result<()> {
-        self.submit(codex_protocol::protocol::Op::RequestPermissionsResponse {
-            id: request.call_id.clone(),
-            response,
-        })
-        .await?;
-        Ok(())
+        self.permissions_reply(request)
+            .await
+            .expect("expected a live prompt")
+            .send(response)
+            .await
     }
 }
 
