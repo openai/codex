@@ -1410,7 +1410,8 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    // Keep the first keepalive tick from racing the data frame into the blocked sink.
+    #[tokio::test(start_paused = true)]
     async fn harness_connection_keeps_outbound_frame_while_send_is_backpressured()
     -> anyhow::Result<()> {
         let (websocket, control, mut outbound_rx) =

@@ -1711,9 +1711,11 @@ mod tests {
     #[tokio::test]
     async fn http_connect_accept_blocks_hooked_host_in_full_mode_without_mitm_state() {
         let mut policy = NetworkProxyConfig {
+            // Reach the MITM check without requiring public DNS for the test host.
+            allow_local_binding: Some(true),
             mitm: true,
             mitm_hooks: vec![crate::mitm_hook::MitmHookConfig {
-                host: "api.github.com".to_string(),
+                host: "hook.example.invalid".to_string(),
                 matcher: crate::mitm_hook::MitmHookMatchConfig {
                     methods: vec!["POST".to_string()],
                     path_prefixes: vec!["/repos/openai/".to_string()],
@@ -1723,13 +1725,13 @@ mod tests {
             }],
             ..Default::default()
         };
-        policy.set_allowed_domains(vec!["api.github.com".to_string()]);
+        policy.set_allowed_domains(vec!["hook.example.invalid".to_string()]);
         let state = Arc::new(network_proxy_state_for_policy(policy));
 
         let mut req = Request::builder()
             .method(Method::CONNECT)
-            .uri("https://api.github.com:8443")
-            .header("host", "api.github.com:8443")
+            .uri("https://hook.example.invalid:8443")
+            .header("host", "hook.example.invalid:8443")
             .body(Body::empty())
             .unwrap();
         req.extensions_mut().insert(state);

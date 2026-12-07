@@ -5,6 +5,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::time::Duration;
+use std::time::Instant;
 
 use codex_exec_server::HttpHeader;
 use codex_exec_server::HttpRedirectPolicy;
@@ -663,7 +664,16 @@ async fn exec_server_http_request_rejects_duplicate_stream_request_ids() -> anyh
 /// an explicit short timeout still fails the same delayed response.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_server_http_request_honors_optional_timeout() -> anyhow::Result<()> {
-    let mut server = exec_server().await?;
+    const REQUEST_TIMEOUT_MS: u64 = 10;
+    const RESPONSE_DELAY: Duration = Duration::from_millis(REQUEST_TIMEOUT_MS * 10);
+
+    let executor_log = tempfile::NamedTempFile::new()?;
+    let helper_paths = common::exec_server::test_codex_helper_paths()?;
+    let mut command = tokio::process::Command::new(helper_paths.codex_exe);
+    command.args(["exec-server", "--listen", "ws://127.0.0.1:0"]);
+    command.env("RUST_LOG", "codex_exec_server::client::http_client=warn");
+    let mut server =
+        ExecServerHarness::start_with_stderr(command, executor_log.reopen()?.into()).await?;
     initialize_exec_server(&mut server).await?;
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -689,7 +699,7 @@ async fn exec_server_http_request_honors_optional_timeout() -> anyhow::Result<()
 
     let captured = accept_http_request(&listener).await?;
     let delayed_response = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(RESPONSE_DELAY).await;
         respond_with_status_and_headers(captured.stream, "200 OK", &[], b"slow-success").await
     });
     let response: HttpRequestResponse =
@@ -697,6 +707,7 @@ async fn exec_server_http_request_honors_optional_timeout() -> anyhow::Result<()
     assert_eq!(response.body.into_inner(), b"slow-success".to_vec());
     delayed_response.await??;
 
+    let started_at = Instant::now();
     let timeout_request_id = server
         .send_request(
             "http/request",
@@ -705,7 +716,7 @@ async fn exec_server_http_request_honors_optional_timeout() -> anyhow::Result<()
                 url: delayed_url,
                 headers: Vec::new(),
                 body: None,
-                timeout_ms: Some(10),
+                timeout_ms: Some(REQUEST_TIMEOUT_MS),
                 redirect_policy: HttpRedirectPolicy::Follow,
                 request_id: "buffered-request".to_string(),
                 stream_response: false,
@@ -713,23 +724,46 @@ async fn exec_server_http_request_honors_optional_timeout() -> anyhow::Result<()
         )
         .await?;
 
-    let captured = accept_http_request(&listener).await?;
-    let delayed_timeout_response = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    // The deadline covers connecting and sending headers. Drive the peer alongside
+    // the RPC so a timeout can complete even if no request reaches the listener.
+    let delayed_timeout_response = async {
+        let captured = accept_http_request(&listener).await?;
+        tokio::time::sleep(RESPONSE_DELAY).await;
         respond_with_status_and_headers(captured.stream, "200 OK", &[], b"too-late").await
-    });
-    let error = wait_for_error_response(&mut server, timeout_request_id).await?;
+    };
+    let error = {
+        let rpc_error = wait_for_error_response(&mut server, timeout_request_id);
+        tokio::pin!(rpc_error);
+        tokio::select! {
+            result = &mut rpc_error => result?,
+            result = delayed_timeout_response => {
+                if let Err(err) = result && !is_expected_peer_disconnect(&err) {
+                    return Err(err);
+                }
+                rpc_error.await?
+            }
+        }
+    };
+    let elapsed = started_at.elapsed();
     assert_eq!(error.code, -32603);
+    assert!(
+        elapsed >= Duration::from_millis(REQUEST_TIMEOUT_MS),
+        "request failed in {elapsed:?} before the {REQUEST_TIMEOUT_MS} ms deadline: {}",
+        error.message
+    );
     assert!(
         error.message.starts_with("http/request failed: "),
         "unexpected timeout error: {}",
         error.message
     );
-    match delayed_timeout_response.await? {
-        Ok(()) => {}
-        Err(err) if is_expected_peer_disconnect(&err) => {}
-        Err(err) => return Err(err),
-    }
+    // The RPC groups all send failures together. This executor classifies its
+    // only failed send before returning the error, independently of RPC latency.
+    let logs = std::fs::read_to_string(executor_log.path())?;
+    assert!(
+        logs.contains("error_is_timeout=true"),
+        "executor did not classify the request failure as a timeout: {}",
+        error.message
+    );
 
     server.shutdown().await?;
     Ok(())
@@ -807,6 +841,9 @@ async fn accept_http_request(listener: &TcpListener) -> anyhow::Result<CapturedH
     loop {
         let mut line = String::new();
         reader.read_line(&mut line).await?;
+        if !line.ends_with('\n') {
+            return Err(std::io::Error::from(ErrorKind::UnexpectedEof).into());
+        }
         if line == "\r\n" {
             break;
         }

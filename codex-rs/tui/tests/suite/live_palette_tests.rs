@@ -33,10 +33,21 @@ printf 'λ edited' > "$1"
     )?;
     let codex = codex_utils_cargo_bin::cargo_bin("codex-tui")
         .or_else(|_| codex_utils_cargo_bin::cargo_bin("codex"))?;
-    let mut terminal =
-        PtyCodex::start_binary(&codex, &repo, home, &["--no-daemon"], Some(&editor))?;
+    let mut terminal = PtyCodex::start_binary(
+        &codex,
+        &repo,
+        home,
+        &[
+            "--no-daemon",
+            "-c",
+            r#"tui.status_line=["thread-id","run-state"]"#,
+        ],
+        Some(&editor),
+    )?;
     terminal.wait_for_startup()?;
-    terminal.wait_for_screen("GPT-5.6-Terra")?;
+    // The model name can appear before the thread attaches. Wait for its ID and
+    // run state before sending keys against a live color query.
+    terminal.wait_for_screen(" · Ready")?;
     terminal.expect_report_query(STATUS)?;
     Ok(terminal)
 }

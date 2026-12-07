@@ -123,6 +123,17 @@ async fn remote_task_search_uses_indexed_title_listing() {
         AppEventSender::new(tx),
     );
     stalled_rx.await.unwrap();
+    // The two lookups share a deadline. The server has seen the title lookup,
+    // but the recent page can still be in flight. This round trip on the same
+    // WebSocket ensures the client has received the earlier reply.
+    let round_trip = remote.request_typed::<ThreadListResponse>(ClientRequest::ThreadList {
+        request_id: RequestId::String("after-recent-page".into()),
+        params: serde_json::from_value(json!({"useStateDbOnly": true})).unwrap(),
+    });
+    tokio::time::timeout(SEARCH_TIMEOUT, round_trip)
+        .await
+        .expect("recent page round trip timed out")
+        .unwrap();
     tokio::time::pause();
     tokio::time::advance(SEARCH_TIMEOUT).await;
     let event = events.recv().await.unwrap();
