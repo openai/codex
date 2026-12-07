@@ -52,6 +52,7 @@ use codex_skills_extension::catalog::SkillPackageId;
 use codex_skills_extension::catalog::SkillResourceId;
 use codex_skills_extension::catalog::SkillSourceKind;
 use codex_skills_extension::install_with_providers;
+use core_test_support::AnswerPrompt;
 use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::apps_test_server::apps_enabled_builder;
 use core_test_support::apps_test_server::recorded_apps_tool_call_by_name;
@@ -1795,14 +1796,14 @@ async fn v1_reuses_session_and_turn_discovery_across_model_steps() -> Result<()>
     })
     .await;
     test.codex
-        .submit(Op::RequestPermissionsResponse {
-            id: request.call_id,
-            response: codex_protocol::request_permissions::RequestPermissionsResponse {
+        .answer_permissions(
+            &request,
+            codex_protocol::request_permissions::RequestPermissionsResponse {
                 permissions,
                 scope: codex_protocol::request_permissions::PermissionGrantScope::Turn,
                 strict_auto_review: false,
             },
-        })
+        )
         .await?;
     core_test_support::wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))

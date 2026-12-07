@@ -73,6 +73,7 @@ use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_protocol::turn_input::TurnStartOptions;
 use codex_protocol::user_input::UserInput;
 use codex_thread_store::LoadThreadHistoryParams;
+use core_test_support::AnswerPrompt;
 use core_test_support::PathBufExt;
 use core_test_support::PathExt;
 use core_test_support::managed_network_requirements_loader;
@@ -472,14 +473,14 @@ async fn strict_auto_review_routes_network_approval_to_guardian_when_user_review
     };
     assert_eq!(request.call_id, permission_call_id);
     test.codex
-        .submit(Op::RequestPermissionsResponse {
-            id: permission_call_id.to_string(),
-            response: RequestPermissionsResponse {
-                permissions: request.permissions,
+        .answer_permissions(
+            &request,
+            RequestPermissionsResponse {
+                permissions: request.permissions.clone(),
                 scope: PermissionGrantScope::Turn,
                 strict_auto_review: true,
             },
-        })
+        )
         .await?;
     wait_for_completion_without_network_prompt(&test).await;
 
@@ -1141,14 +1142,14 @@ async fn background_network_approval_uses_current_review_settings_and_original_e
         );
     }
     test.codex
-        .submit(Op::RequestPermissionsResponse {
-            id: permission_call_id.to_string(),
-            response: RequestPermissionsResponse {
-                permissions: request.permissions,
+        .answer_permissions(
+            &request,
+            RequestPermissionsResponse {
+                permissions: request.permissions.clone(),
                 scope: PermissionGrantScope::Turn,
                 strict_auto_review: true,
             },
-        })
+        )
         .await?;
     let assessment = wait_for_event(&test.codex, |event| {
         matches!(

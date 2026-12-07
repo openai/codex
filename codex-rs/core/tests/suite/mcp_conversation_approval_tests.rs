@@ -6,6 +6,7 @@ use codex_core::McpToolApprovalKey;
 use codex_core::McpToolApprovalStore;
 use codex_protocol::ThreadId;
 use codex_protocol::mcp_approval_meta::CONVERSATION_GRANT_KEY;
+use core_test_support::AnswerPrompt;
 use core_test_support::hooks::trust_discovered_hooks;
 use core_test_support::wait_for_successful_turn;
 use futures::future::BoxFuture;
@@ -135,9 +136,9 @@ async fn legacy_user_input_approvals_are_not_saved_by_the_host() -> Result<()> {
     })
     .await;
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: request.turn_id,
-            response: RequestUserInputResponse {
+        .answer_question(
+            &request,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     request.questions[0].id.clone(),
                     RequestUserInputAnswer {
@@ -145,7 +146,7 @@ async fn legacy_user_input_approvals_are_not_saved_by_the_host() -> Result<()> {
                     },
                 )]),
             },
-        })
+        )
         .await?;
     wait_for_successful_turn(&test.codex).await;
     assert!(host.grants.lock().unwrap().is_empty());

@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+#[cfg(unix)]
+use core_test_support::AnswerPrompt;
 use core_test_support::test_codex::local_requests;
 use std::sync::Arc;
 use std::time::Duration;
@@ -861,18 +863,18 @@ async fn remote_command_approval_skips_attribution_for_a_read_denied_script(
         })
         .await;
         // Grant the directory with a read denial on the script itself.
-        let mut permissions = request.permissions;
+        let mut permissions = request.permissions.clone();
         let file_system = permissions.file_system.as_mut().unwrap();
         file_system.entries.push(deny_script);
         test.codex
-            .submit(Op::RequestPermissionsResponse {
-                id: request.call_id,
-                response: RequestPermissionsResponse {
+            .answer_permissions(
+                &request,
+                RequestPermissionsResponse {
                     permissions,
                     scope,
                     strict_auto_review: false,
                 },
-            })
+            )
             .await?;
     }
     let prompt = wait_for_event_match(&test.codex, |event| match event {

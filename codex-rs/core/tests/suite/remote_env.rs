@@ -97,6 +97,7 @@ use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_protocol::user_input::UserInput;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
+use core_test_support::AnswerPrompt;
 use core_test_support::PathBufExt;
 use core_test_support::PathExt;
 use core_test_support::TestTargetOs;
@@ -1012,9 +1013,9 @@ async fn settings_update_does_not_retarget_active_turn_environment() -> Result<(
         [true, false, false],
     );
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: request.turn_id,
-            response: RequestUserInputResponse {
+        .answer_question(
+            &request,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     "continue".to_string(),
                     RequestUserInputAnswer {
@@ -1022,7 +1023,7 @@ async fn settings_update_does_not_retarget_active_turn_environment() -> Result<(
                     },
                 )]),
             },
-        })
+        )
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
@@ -1151,9 +1152,9 @@ async fn active_environment_update_waits_for_a_configured_executor_to_connect(
             .await?;
     }
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: request.turn_id,
-            response: RequestUserInputResponse {
+        .answer_question(
+            &request,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     "continue".to_string(),
                     RequestUserInputAnswer {
@@ -1161,7 +1162,7 @@ async fn active_environment_update_waits_for_a_configured_executor_to_connect(
                     },
                 )]),
             },
-        })
+        )
         .await?;
 
     assert!(
@@ -1382,9 +1383,9 @@ async fn deferred_executor_updates_only_its_own_context_when_startup_completes()
     });
     core_test_support::wait_for_mcp_server(&test.codex, "deferred").await?;
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: request.turn_id,
-            response: RequestUserInputResponse {
+        .answer_question(
+            &request,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     "continue".to_string(),
                     RequestUserInputAnswer {
@@ -1392,7 +1393,7 @@ async fn deferred_executor_updates_only_its_own_context_when_startup_completes()
                     },
                 )]),
             },
-        })
+        )
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
@@ -3770,9 +3771,9 @@ async fn deferred_executor_compaction_preserves_then_updates_environment_once() 
         shutdown_rx,
     ));
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: request.turn_id,
-            response: RequestUserInputResponse {
+        .answer_question(
+            &request,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     "continue".to_string(),
                     RequestUserInputAnswer {
@@ -3780,7 +3781,7 @@ async fn deferred_executor_compaction_preserves_then_updates_environment_once() 
                     },
                 )]),
             },
-        })
+        )
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
@@ -4356,7 +4357,7 @@ async fn remote_request_permissions_grant_unblocks_later_remote_exec() -> Result
         request.environment_id.as_deref(),
         Some(REMOTE_ENVIRONMENT_ID)
     );
-    let request_cwd = request.cwd.expect("request cwd");
+    let request_cwd = request.cwd.clone().expect("request cwd");
     let expected_cwd = PathUri::from_abs_path(&remote_cwd);
     assert_eq!(
         request_cwd.as_str(),
@@ -4369,10 +4370,7 @@ async fn remote_request_permissions_grant_unblocks_later_remote_exec() -> Result
     assert_eq!(request.permissions, expected_permissions);
 
     test.codex
-        .submit(Op::RequestPermissionsResponse {
-            id: "permissions-call".to_string(),
-            response: approved_response.clone(),
-        })
+        .answer_permissions(&request, approved_response.clone())
         .await?;
 
     let event = wait_for_event(&test.codex, |event| {

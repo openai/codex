@@ -24,6 +24,7 @@ use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::request_permissions::PermissionGrantScope;
 use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_protocol::user_input::UserInput;
+use core_test_support::AnswerPrompt;
 use core_test_support::create_directory_symlink;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
@@ -115,14 +116,14 @@ async fn stdin_reviews_retained_grants_after_turn_permissions_expire() -> Result
     })
     .await;
     test.codex
-        .submit(Op::RequestPermissionsResponse {
-            id: request.call_id,
-            response: RequestPermissionsResponse {
-                permissions: request.permissions,
+        .answer_permissions(
+            &request,
+            RequestPermissionsResponse {
+                permissions: request.permissions.clone(),
                 scope: PermissionGrantScope::Turn,
                 strict_auto_review: false,
             },
-        })
+        )
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
@@ -404,14 +405,14 @@ async fn strict_stdin_review_reaches_guardian_with_sandbox_prompts_disabled() ->
     })
     .await;
     test.codex
-        .submit(Op::RequestPermissionsResponse {
-            id: request.call_id,
-            response: RequestPermissionsResponse {
-                permissions: request.permissions,
+        .answer_permissions(
+            &request,
+            RequestPermissionsResponse {
+                permissions: request.permissions.clone(),
                 scope: PermissionGrantScope::Turn,
                 strict_auto_review: true,
             },
-        })
+        )
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
@@ -629,14 +630,14 @@ async fn stdin_reviews_current_grants_with_sandbox_prompts_disabled(
         match wait_for_event(&test.codex, |_| true).await {
             EventMsg::RequestPermissions(request) => {
                 test.codex
-                    .submit(Op::RequestPermissionsResponse {
-                        id: request.call_id,
-                        response: RequestPermissionsResponse {
-                            permissions: request.permissions,
+                    .answer_permissions(
+                        &request,
+                        RequestPermissionsResponse {
+                            permissions: request.permissions.clone(),
                             scope: grant_scopes.next().expect("requested grant"),
                             strict_auto_review: matches!(reviewer, StdinReviewer::Guardian),
                         },
-                    })
+                    )
                     .await?;
             }
             EventMsg::ExecApprovalRequest(request) => {

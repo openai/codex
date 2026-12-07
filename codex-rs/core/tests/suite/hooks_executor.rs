@@ -32,6 +32,7 @@ use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_protocol::user_input::UserInput;
 use codex_utils_path_uri::LegacyAppPathString;
 use codex_utils_path_uri::PathUri;
+use core_test_support::AnswerPrompt;
 use core_test_support::TestTargetOs;
 use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::apps_test_server::apps_enabled_builder;
@@ -972,14 +973,14 @@ async fn session_hooks_survive_turn_skill_discovery_failure() -> Result<()> {
     fixture
         .test
         .codex
-        .submit(Op::RequestPermissionsResponse {
-            id: request.call_id,
-            response: codex_protocol::request_permissions::RequestPermissionsResponse {
-                permissions: request.permissions,
+        .answer_permissions(
+            &request,
+            codex_protocol::request_permissions::RequestPermissionsResponse {
+                permissions: request.permissions.clone(),
                 scope: codex_protocol::request_permissions::PermissionGrantScope::Turn,
                 strict_auto_review: false,
             },
-        })
+        )
         .await?;
     wait_for_event(&fixture.test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
@@ -1065,9 +1066,9 @@ async fn executor_stop_hook_uses_plugin_policy_refreshed_during_turn() -> Result
     fixture
         .test
         .codex
-        .submit(Op::UserInputAnswer {
-            id: request.turn_id,
-            response: RequestUserInputResponse {
+        .answer_question(
+            &request,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     "continue".to_string(),
                     RequestUserInputAnswer {
@@ -1075,7 +1076,7 @@ async fn executor_stop_hook_uses_plugin_policy_refreshed_during_turn() -> Result
                     },
                 )]),
             },
-        })
+        )
         .await?;
     wait_for_event(&fixture.test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))

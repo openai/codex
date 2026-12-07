@@ -57,6 +57,7 @@ use codex_protocol::request_user_input::RequestUserInputAnswer;
 use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_protocol::user_input::UserInput;
 use codex_thread_store::InMemoryThreadStore;
+use core_test_support::AnswerPrompt;
 use core_test_support::TestTargetOs;
 use core_test_support::fs_wait;
 use core_test_support::hooks::mount_hook_mcp;
@@ -3480,14 +3481,14 @@ async fn permission_request_hook_allow_bypasses_strict_auto_review() -> Result<(
     };
     assert_eq!(request.call_id, permission_call_id);
     test.codex
-        .submit(Op::RequestPermissionsResponse {
-            id: permission_call_id.to_string(),
-            response: RequestPermissionsResponse {
-                permissions: request.permissions,
+        .answer_permissions(
+            &request,
+            RequestPermissionsResponse {
+                permissions: request.permissions.clone(),
                 scope: PermissionGrantScope::Turn,
                 strict_auto_review: true,
             },
-        })
+        )
         .await?;
 
     wait_for_event(&test.codex, |event| {
@@ -4056,9 +4057,9 @@ async fn pre_tool_use_hook_model_tracks_step_after_a_turn_update() -> Result<()>
         .await?;
     assert_eq!(outcome.await?, TurnSettingsUpdateOutcome::Applied);
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: request.turn_id,
-            response: RequestUserInputResponse {
+        .answer_question(
+            &request,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     "continue".to_string(),
                     RequestUserInputAnswer {
@@ -4066,7 +4067,7 @@ async fn pre_tool_use_hook_model_tracks_step_after_a_turn_update() -> Result<()>
                     },
                 )]),
             },
-        })
+        )
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))

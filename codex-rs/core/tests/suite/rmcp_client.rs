@@ -100,6 +100,7 @@ use codex_protocol::user_input::UserInput;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_cargo_bin::cargo_bin;
 use codex_utils_path_uri::PathUri;
+use core_test_support::AnswerPrompt;
 use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::assert_regex_match;
 use core_test_support::is_remote_test_environment;
@@ -1102,9 +1103,9 @@ async fn future_environment_mcp_policy_applies_on_the_next_turn() -> anyhow::Res
     submit_thread_settings(&fixture.codex, settings(config)).await?;
     fixture
         .codex
-        .submit(Op::UserInputAnswer {
-            id: request.turn_id,
-            response: RequestUserInputResponse {
+        .answer_question(
+            &request,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     "continue".to_string(),
                     RequestUserInputAnswer {
@@ -1112,7 +1113,7 @@ async fn future_environment_mcp_policy_applies_on_the_next_turn() -> anyhow::Res
                     },
                 )]),
             },
-        })
+        )
         .await?;
     wait_for_event(&fixture.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))

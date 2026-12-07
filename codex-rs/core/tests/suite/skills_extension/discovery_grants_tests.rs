@@ -4,6 +4,7 @@
 use super::*;
 use codex_mcp::McpServerKey;
 use codex_protocol::protocol::SKILLS_INSTRUCTIONS_OPEN_TAG;
+use core_test_support::AnswerPrompt;
 use core_test_support::exec_server::ExecServerProcess;
 use core_test_support::test_codex::TestEnv;
 use pretty_assertions::assert_eq;
@@ -420,14 +421,14 @@ async fn executor_discovery_uses_current_environment_grants(
         assert!(!plugin_is_published().await?);
     }
     thread
-        .submit(Op::RequestPermissionsResponse {
-            id: request.call_id,
-            response: RequestPermissionsResponse {
+        .answer_permissions(
+            &request,
+            RequestPermissionsResponse {
                 permissions,
                 scope,
                 strict_auto_review: false,
             },
-        })
+        )
         .await?;
     if !v2 {
         // The second permission request keeps the turn open while we inspect the live grant.
@@ -447,14 +448,14 @@ async fn executor_discovery_uses_current_environment_grants(
             scope == PermissionGrantScope::Session
         );
         thread
-            .submit(Op::RequestPermissionsResponse {
-                id: request.call_id,
-                response: RequestPermissionsResponse {
+            .answer_permissions(
+                &request,
+                RequestPermissionsResponse {
                     permissions: RequestPermissionProfile::default(),
                     scope: PermissionGrantScope::Turn,
                     strict_auto_review: false,
                 },
-            })
+            )
             .await?;
     }
     wait_for_event(&thread, |event| matches!(event, EventMsg::TurnComplete(_))).await;

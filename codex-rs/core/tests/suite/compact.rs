@@ -47,6 +47,7 @@ use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_protocol::user_input::UserInput;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
+use core_test_support::AnswerPrompt;
 use core_test_support::PathBufExt;
 use core_test_support::context_snapshot;
 use core_test_support::context_snapshot::ContextSnapshotOptions;
@@ -5610,8 +5611,9 @@ async fn paginated_compaction_cold_resume_from_bounded_suffix() -> Result<()> {
         panic!("initial turn did not start");
     };
     // Change settings while the turn is blocked, before compaction checkpoints its lineage.
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::RequestUserInput(_))
+    let request = core_test_support::wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::RequestUserInput(request) => Some(request.clone()),
+        _ => None,
     })
     .await;
     core_test_support::submit_thread_settings(
@@ -5624,9 +5626,9 @@ async fn paginated_compaction_cold_resume_from_bounded_suffix() -> Result<()> {
     .await?;
     test.codex.checkpoint_thread_settings().await?;
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: turn_id.clone(),
-            response: RequestUserInputResponse {
+        .answer_question(
+            &request,
+            RequestUserInputResponse {
                 answers: [(
                     "next".into(),
                     RequestUserInputAnswer {
@@ -5635,7 +5637,7 @@ async fn paginated_compaction_cold_resume_from_bounded_suffix() -> Result<()> {
                 )]
                 .into(),
             },
-        })
+        )
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))

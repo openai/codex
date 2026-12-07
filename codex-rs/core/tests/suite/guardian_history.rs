@@ -30,6 +30,7 @@ use codex_thread_store::ForkBoundary;
 use codex_thread_store::InMemoryThreadStore;
 use codex_thread_store::LoadThreadHistoryParams;
 use codex_thread_store::PrepareForkParams;
+use core_test_support::AnswerPrompt;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_function_call;
@@ -633,9 +634,9 @@ async fn guardian_answers_survive_compaction_and_eviction() -> Result<()> {
     })
     .await;
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: question.turn_id,
-            response: RequestUserInputResponse {
+        .answer_question(
+            &question,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     "publish".to_owned(),
                     RequestUserInputAnswer {
@@ -643,7 +644,7 @@ async fn guardian_answers_survive_compaction_and_eviction() -> Result<()> {
                     },
                 )]),
             },
-        })
+        )
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))

@@ -1,3 +1,4 @@
+use core_test_support::AnswerPrompt;
 use core_test_support::test_codex::local_requests;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -39,7 +40,6 @@ use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::EventMsg;
-use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::request_permissions::PermissionGrantScope;
@@ -671,14 +671,14 @@ async fn extension_tool_uses_granted_turn_permissions_without_host_local_persist
     };
     assert_eq!(request.call_id, permissions_call_id);
     test.codex
-        .submit(Op::RequestPermissionsResponse {
-            id: permissions_call_id.to_string(),
-            response: RequestPermissionsResponse {
-                permissions: request.permissions,
+        .answer_permissions(
+            &request,
+            RequestPermissionsResponse {
+                permissions: request.permissions.clone(),
                 scope: PermissionGrantScope::Turn,
                 strict_auto_review: false,
             },
-        })
+        )
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
@@ -894,14 +894,14 @@ async fn extension_tool_rebinds_granted_permissions_on_each_turn(
     };
     assert_eq!(request.call_id, permissions_call_id);
     test.codex
-        .submit(Op::RequestPermissionsResponse {
-            id: permissions_call_id.to_string(),
-            response: RequestPermissionsResponse {
-                permissions: request.permissions,
+        .answer_permissions(
+            &request,
+            RequestPermissionsResponse {
+                permissions: request.permissions.clone(),
                 scope: grant_scope,
                 strict_auto_review: false,
             },
-        })
+        )
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))

@@ -94,6 +94,7 @@ use codex_thread_store::LoadThreadHistoryParams;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
 use codex_utils_string::approx_token_count;
+use core_test_support::AnswerPrompt;
 use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::apps_test_server::apps_enabled_builder;
 use core_test_support::context_snapshot;
@@ -1286,14 +1287,14 @@ pub(super) async fn repository_skill_grant_history(
                 harness.write_file("nested/.git", "").await?;
             }
             test.codex
-                .submit(Op::RequestPermissionsResponse {
-                    id: request.call_id,
-                    response: RequestPermissionsResponse {
+                .answer_permissions(
+                    &request,
+                    RequestPermissionsResponse {
                         permissions: permissions.clone(),
                         scope,
                         strict_auto_review: false,
                     },
-                })
+                )
                 .await?;
         }
         wait_for_event(&test.codex, |event| {
@@ -2208,14 +2209,14 @@ async fn executor_skill_tool_reads_references_under_current_permissions(
         };
         thread
             .thread
-            .submit(Op::RequestPermissionsResponse {
-                id: request.call_id,
-                response: RequestPermissionsResponse {
+            .answer_permissions(
+                &request,
+                RequestPermissionsResponse {
                     permissions: requested_permissions,
                     scope: PermissionGrantScope::Turn,
                     strict_auto_review: false,
                 },
-            })
+            )
             .await?;
     }
     wait_for_event(&thread.thread, |event| {

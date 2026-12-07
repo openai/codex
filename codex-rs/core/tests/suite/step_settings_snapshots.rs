@@ -7,11 +7,11 @@ use codex_protocol::config_types::ServiceTier;
 use codex_protocol::openai_models::ModelsResponse;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::EventMsg;
-use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::request_user_input::RequestUserInputAnswer;
 use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_protocol::user_input::UserInput;
+use core_test_support::AnswerPrompt;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
 use core_test_support::submit_thread_settings;
@@ -120,9 +120,9 @@ async fn ordinary_settings_updates_keep_the_running_turn_snapshot() -> Result<()
     );
     assert_eq!(test.codex.thread_settings_snapshot().await, expected);
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: paused.turn_id.clone(),
-            response: RequestUserInputResponse {
+        .answer_question(
+            &paused,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     "continue".to_string(),
                     RequestUserInputAnswer {
@@ -130,7 +130,7 @@ async fn ordinary_settings_updates_keep_the_running_turn_snapshot() -> Result<()
                     },
                 )]),
             },
-        })
+        )
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))

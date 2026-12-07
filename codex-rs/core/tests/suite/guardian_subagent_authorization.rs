@@ -35,6 +35,7 @@ use codex_protocol::user_input::UserInput;
 use codex_thread_store::LoadThreadHistoryParams;
 use codex_tools::ToolName;
 use codex_tools::code_mode_name_for_tool_name;
+use core_test_support::AnswerPrompt;
 use core_test_support::ThreadIdle;
 use core_test_support::apps_test_server::HostedMessagingServer;
 use core_test_support::hooks::trust_discovered_hooks;
@@ -1203,9 +1204,9 @@ async fn run_guardian_subagent_review(
             .await?;
     }
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: question.turn_id,
-            response: RequestUserInputResponse {
+        .answer_question(
+            &question,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     "deploy".to_owned(),
                     RequestUserInputAnswer {
@@ -1213,7 +1214,7 @@ async fn run_guardian_subagent_review(
                     },
                 )]),
             },
-        })
+        )
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
