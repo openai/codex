@@ -492,6 +492,9 @@ pub struct ModelInfo {
     pub input_modalities: Vec<InputModality>,
     #[serde(default)]
     pub supports_search_tool: bool,
+    /// Opt in to the message_user namespace and tool search for asynchronous messaging.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deferred_message_user_tools: bool,
     /// Whether experimental context management may be activated at session startup.
     #[serde(default)]
     pub supports_experimental_context: bool,
@@ -1259,6 +1262,7 @@ mod tests {
             experimental_supported_tools: vec![],
             input_modalities: default_input_modalities(),
             supports_search_tool: false,
+            deferred_message_user_tools: false,
             supports_experimental_context: false,
             use_responses_lite: false,
             supports_reasoning_effort_updates: false,

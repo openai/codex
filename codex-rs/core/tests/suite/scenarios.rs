@@ -119,6 +119,7 @@ use core_test_support::responses::ev_function_call_with_namespace;
 use core_test_support::responses::ev_message_item_added;
 use core_test_support::responses::ev_output_text_delta;
 use core_test_support::responses::ev_response_created;
+use core_test_support::responses::ev_tool_search_call;
 use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
@@ -1230,10 +1231,18 @@ async fn astra_asks_an_async_question_and_receives_the_answer_while_working() ->
         vec![StreamingSseChunk {
             gate: None,
             body: sse(vec![
+                ev_response_created("search-response"),
+                ev_tool_search_call("discover-question", &json!({"query": "request user input async"})),
+                ev_completed("search-response"),
+            ]),
+        }],
+        vec![StreamingSseChunk {
+            gate: None,
+            body: sse(vec![
                 ev_response_created("question-response"),
                 ev_function_call_with_namespace(
                     "audience-question",
-                    "functions",
+                    "message_user",
                     "request_user_input_async",
                     &json!({"questions": [{"title": question, "options": ["Internal team", "Customers"]}]}).to_string(),
                 ),
@@ -1275,14 +1284,16 @@ async fn astra_asks_an_async_question_and_receives_the_answer_while_working() ->
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_config(move |config| {
             configure_scenario_catalog(config);
-            config
+            let model = config
                 .model_catalog
                 .as_mut()
                 .expect("scenario model catalog")
                 .models
                 .iter_mut()
                 .find(|model| model.slug == "gpt-6-astra")
-                .expect("Astra model")
+                .expect("Astra model");
+            model.deferred_message_user_tools = true;
+            model
                 .model_messages
                 .as_mut()
                 .expect("model messages")
@@ -1320,7 +1331,7 @@ async fn astra_asks_an_async_question_and_receives_the_answer_while_working() ->
     .await;
     tokio::time::timeout(
         Duration::from_secs(/*secs*/ 10),
-        streaming.wait_for_request_count(/*count*/ 2),
+        streaming.wait_for_request_count(/*count*/ 3),
     )
     .await?;
     wait_for_event(&test.codex, |event| {
@@ -1349,16 +1360,26 @@ async fn astra_asks_an_async_question_and_receives_the_answer_while_working() ->
         .iter()
         .map(|body| serde_json::from_slice(body))
         .collect::<serde_json::Result<Vec<serde_json::Value>>>()?;
-    for request in &requests {
-        let tool = request["input"][0]["tools"]
+    assert!(
+        requests[0]["input"][0]["tools"]
             .as_array()
-            .expect("Responses Lite tools")
+            .expect("initial Responses Lite tools")
             .iter()
-            .flat_map(|namespace| namespace["tools"].as_array().into_iter().flatten())
-            .find(|tool| tool["name"] == "request_user_input_async")
-            .expect("the async question tool should be directly visible to the model");
-        assert_eq!(tool["parameters"], parameters);
-    }
+            .all(|tool| tool["name"] != "message_user")
+    );
+    let discovered = requests[1]["input"]
+        .as_array()
+        .expect("search continuation input")
+        .iter()
+        .find(|item| item["type"] == "tool_search_output" && item["call_id"] == "discover-question")
+        .expect("discovered async question tool");
+    let tool = core_test_support::responses::namespace_child_tool(
+        discovered,
+        "message_user",
+        "request_user_input_async",
+    )
+    .expect("async question definition");
+    assert_eq!(tool["parameters"], parameters);
     let entries = requests.iter().map(SnapshotEntry::body).collect::<Vec<_>>();
     insta::assert_snapshot!(
         "astra_async_question_and_answer",

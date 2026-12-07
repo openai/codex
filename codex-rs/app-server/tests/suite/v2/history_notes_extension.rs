@@ -288,7 +288,7 @@ async fn history_notes_and_async_message_emit_control_tool_analytics() -> Result
             json!({"path": "PRIVATE_PATH", "text": "enc_write_text"}),
         ),
         (
-            "functions",
+            "message_user",
             "request_user_input_async",
             json!({"questions": [{"title": "PRIVATE_MESSAGE"}]}),
         ),
@@ -298,7 +298,7 @@ async fn history_notes_and_async_message_emit_control_tool_analytics() -> Result
             json!(["PRIVATE_INVALID_ARGUMENTS"]),
         ),
         (
-            "functions",
+            "message_user",
             "request_user_input_async",
             json!({"questions": [{"title": " "}]}),
         ),
@@ -342,6 +342,7 @@ async fn history_notes_and_async_message_emit_control_tool_analytics() -> Result
     let config = load_default_config_for_test(&codex_home).await;
     let mut model = codex_core::test_support::construct_model_info_offline("mock-model", &config);
     model.supports_experimental_context = true;
+    model.deferred_message_user_tools = true;
     model
         .experimental_supported_tools
         .push("send_user_message_async".to_string());
@@ -417,7 +418,7 @@ async fn history_notes_and_async_message_emit_control_tool_analytics() -> Result
                 "duration": params["execution_duration_ms"].is_u64(),
             }),
             json!({
-                "tool": if *namespace == "functions" { tool.to_string() } else { format!("{namespace}.{tool}") },
+                "tool": format!("{namespace}.{tool}"),
                 "thread": thread.id,
                 "turn": completed.turn.id,
                 "status": if index < 10 { "completed" } else { "failed" },

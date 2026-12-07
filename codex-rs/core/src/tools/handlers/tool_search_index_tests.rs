@@ -32,11 +32,11 @@ fn cancelling_the_first_search_preserves_the_pending_build() {
             ready.await.unwrap();
 
             let first_build = {
-                let mut search = pin!(handler.search("Create events", /*limit*/ 1));
+                let mut search = pin!(handler.search("Create events", /*limit*/ 1, |_| true));
                 assert!(futures::poll!(&mut search).is_pending());
                 handler.index.get().unwrap().clone()
             };
-            let mut search = pin!(handler.search("Create events", /*limit*/ 1));
+            let mut search = pin!(handler.search("Create events", /*limit*/ 1, |_| true));
             assert!(futures::poll!(&mut search).is_pending());
             assert!(first_build.same_channel(handler.index.get().unwrap()));
 

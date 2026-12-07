@@ -2367,6 +2367,8 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
             {
                 model.tool_mode = Some(ToolMode::CodeMode);
                 model.use_responses_lite = false;
+                model.supports_search_tool = false;
+                model.deferred_message_user_tools = true;
                 model
                     .experimental_supported_tools
                     .push("send_user_message_async".to_string());
@@ -2454,10 +2456,12 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
                     }))
                 }).into_iter().collect::<serde_json::Map<String, Value>>();
                 let channel_post = namespace_child_tool(&body, "collaboration", "post").expect("post");
+                let async_question = namespace_child_tool(&body, "message_user", "request_user_input_async")
+                    .expect("async question tool");
                 json!({
                     "model": body["model"],
-                    "async_description": tool("request_user_input_async")["description"],
-                    "async_parameters": tool("request_user_input_async")["parameters"],
+                    "async_description": async_question["description"],
+                    "async_parameters": async_question["parameters"],
                     "multi_agent_messages": multi_agent_messages,
                     "channel_post_description": channel_post["description"].as_str().expect("post description").lines().next(),
                     "channel_post_required": channel_post["parameters"]["required"],

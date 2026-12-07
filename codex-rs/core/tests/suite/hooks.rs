@@ -1277,6 +1277,73 @@ fn sse_event(event: Value) -> String {
     sse(vec![event])
 }
 
+#[test_case::test_case("send_message_to_user_async", r#"{"message":"Progress update."}"#; "send")]
+#[test_case::test_case("request_user_input_async", r#"{"questions":[{"title":"Which environment?"}]}"#; "question")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn async_messaging_hooks_keep_their_legacy_tool_name(
+    name: &'static str,
+    args: &str,
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let responses = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                responses::ev_function_call_with_namespace("message", "functions", name, args),
+                ev_completed("message-response"),
+            ]),
+            sse(vec![ev_completed("done")]),
+        ],
+    )
+    .await;
+    let test = test_codex()
+        .with_model_info_override("gpt-5.2", |model| {
+            model.deferred_message_user_tools = true;
+            model.experimental_supported_tools = vec![
+                "send_message_to_user_async".to_string(),
+                "send_user_message_async".to_string(),
+            ];
+        })
+        .with_config(|config| {
+            trust_discovered_hooks(config);
+            config.experimental_request_user_input_enabled = true;
+        })
+        .with_pre_build_hook(move |home| {
+            let matcher = format!("^{name}$");
+            write_pre_tool_use_hook(home, Some(&matcher), "context", "before delivery")
+                .expect("write pre-tool hook");
+            let hooks_path = home.join("hooks.json");
+            let mut hooks: Value =
+                serde_json::from_slice(&fs::read(&hooks_path).expect("read pre-tool hook config"))
+                    .expect("parse pre-tool hook config");
+            write_post_tool_use_hook(home, Some(&matcher), "context", "after delivery")
+                .expect("write post-tool hook");
+            let post: Value =
+                serde_json::from_slice(&fs::read(&hooks_path).expect("read post-tool hook config"))
+                    .expect("parse post-tool hook config");
+            hooks["hooks"]["PostToolUse"] = post["hooks"]["PostToolUse"].clone();
+            fs::write(hooks_path, hooks.to_string()).expect("write hook config");
+        })
+        // These command fixtures use the host Python interpreter and host log paths.
+        .build(&server)
+        .await?;
+
+    test.submit_turn("Contact the user.").await?;
+    let home = test.codex_home_path();
+    let pre = read_pre_tool_use_hook_inputs(home)?;
+    let post = read_post_tool_use_hook_inputs(home)?;
+    assert_eq!(pre.len(), 1);
+    assert_eq!(post.len(), 1);
+    assert_eq!(pre[0]["tool_name"], name);
+    assert_eq!(post[0]["tool_name"], name);
+    assert_eq!(
+        responses.requests()[1].function_call_output_text("message"),
+        Some(r#"{"accepted":true}"#.to_string())
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn stop_hook_can_block_multiple_times_in_same_turn() -> Result<()> {
     skip_if_no_network!(Ok(()));

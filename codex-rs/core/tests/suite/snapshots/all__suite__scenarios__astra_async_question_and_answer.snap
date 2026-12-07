@@ -6,11 +6,10 @@ Scenario: Astra uses the catalog question schema to ask who a launch update is f
 
 ## Window 1
 -- request 1 (request) --
-00:additional_tools/developer (3; hash=5b298ae9eaad5481):
-        - namespace/functions; hash=b1223323ed14c399
+00:additional_tools/developer (4; hash=b6145efc4f7a2c25):
+        - namespace/functions; hash=5aa1393fc14ba3fc
           - custom/exec
           - function/wait
-          - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
         - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=a097b9364047b8bb
@@ -20,6 +19,7 @@ Scenario: Astra uses the catalog question schema to ask who a launch update is f
           - function/send_message
           - function/spawn_agent
           - function/wait_agent
+        - tool_search: Search for deferred tools that are callable directly by the model. Use `exec` to discover tools a...; args=[limit, query]; hash=77525f45cabaf1fe
 01:message/developer:
     <MODEL_INSTRUCTIONS>
 02:message/developer[2]:
@@ -38,21 +38,24 @@ Scenario: Astra uses the catalog question schema to ask who a launch update is f
     Draft a short launch update. Ask me who it is for and keep working while I answer.
 07:configuration_update:reasoning={"effort":"low"}
 -- request 2 (request) --
-08:function_call/functions.request_user_input_async:{"questions":[{"options":["Internal team","Customers"],"title":"Who should receive the launch update?"}]}
-09:function_call_output:{"accepted":true}
+08:tool_search_call
+09:tool_search_output
 -- request 3 (request) --
-10:message/assistant:
+10:function_call/message_user.request_user_input_async:{"questions":[{"options":["Internal team","Customers"],"title":"Who should receive the launch update?"}]}
+11:function_call_output:{"accepted":true}
+-- request 4 (request) --
+12:message/assistant:
     I drafted a short launch update.
-11:message/user:
+13:message/user:
     <send_user_message_question_reply>
     [{"answer":"Customers","question":"Who should receive the launch update?","questionItemId":"[\\"request_user_input_async\\",\\"audience-question\\",0]"}]
     </send_user_message_question_reply>
--- request 4 (request) --
-12:message/assistant:
+-- request 5 (request) --
+14:message/assistant:
     Here is the launch update for customers.
-13:message/developer:
+15:message/developer:
     <PERMISSIONS_INSTRUCTIONS>
-14:message/user:
+16:message/user:
     <ENVIRONMENT_CONTEXT>
-15:message/user:
+17:message/user:
     Now give it an email subject.

@@ -44,6 +44,7 @@ fn test_model(model_messages: Option<ModelMessages>) -> ModelInfo {
         experimental_supported_tools: vec![],
         input_modalities: vec![],
         supports_search_tool: false,
+        deferred_message_user_tools: false,
         supports_experimental_context: false,
         use_responses_lite: false,
         supports_reasoning_effort_updates: false,

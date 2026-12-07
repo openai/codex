@@ -1030,6 +1030,9 @@
             "default_mode_request_user_input": {
               "type": "boolean"
             },
+            "defer_async_user_messaging": {
+              "type": "boolean"
+            },
             "defer_environment_context": {
               "type": "boolean"
             },
@@ -8574,6 +8577,9 @@
           "type": "boolean"
         },
         "default_mode_request_user_input": {
+          "type": "boolean"
+        },
+        "defer_async_user_messaging": {
           "type": "boolean"
         },
         "defer_environment_context": {

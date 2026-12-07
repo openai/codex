@@ -4,12 +4,45 @@ use codex_tools::JsonSchema;
 use codex_tools::ResponsesApiNamespace;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ResponsesApiTool;
+use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
 pub(crate) const MESSAGE_USER_NAMESPACE: &str = "message_user";
 pub const REQUEST_USER_INPUT_TOOL_NAME: &str = "request_user_input";
+pub(crate) const REQUEST_USER_INPUT_ASYNC_TOOL_NAME: &str = "request_user_input_async";
+pub(crate) const SEND_MESSAGE_TO_USER_ASYNC_TOOL_NAME: &str = "send_message_to_user_async";
+
+#[derive(Clone, Copy)]
+pub(in crate::tools) enum AsyncUserToolNamespace {
+    Functions,
+    MessageUser,
+}
+
+impl AsyncUserToolNamespace {
+    pub(in crate::tools) fn tool_name(self, name: &str) -> ToolName {
+        match self {
+            Self::Functions => ToolName::plain(name),
+            Self::MessageUser => ToolName::namespaced(MESSAGE_USER_NAMESPACE, name),
+        }
+    }
+
+    pub(super) fn spec(self, tool: ResponsesApiTool) -> ToolSpec {
+        match self {
+            Self::Functions => ToolSpec::Function(tool),
+            Self::MessageUser => message_user_spec(tool),
+        }
+    }
+}
+
+fn message_user_spec(tool: ResponsesApiTool) -> ToolSpec {
+    ToolSpec::Namespace(ResponsesApiNamespace {
+        name: MESSAGE_USER_NAMESPACE.to_string(),
+        description: "Ask the user questions.".to_string(),
+        tools: vec![ResponsesApiNamespaceTool::Function(tool)],
+    })
+}
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub(crate) struct RequestUserInputToolArgs {
@@ -77,21 +110,17 @@ pub fn create_request_user_input_tool(description: String) -> ToolSpec {
 
     let properties = BTreeMap::from([("questions".to_string(), questions_schema)]);
 
-    ToolSpec::Namespace(ResponsesApiNamespace {
-        name: MESSAGE_USER_NAMESPACE.to_string(),
-        description: "Ask the user questions.".to_string(),
-        tools: vec![ResponsesApiNamespaceTool::Function(ResponsesApiTool {
-            name: REQUEST_USER_INPUT_TOOL_NAME.to_string(),
-            description,
-            strict: false,
-            defer_loading: None,
-            parameters: JsonSchema::object(
-                properties,
-                Some(vec!["questions".to_string()]),
-                Some(false.into()),
-            ),
-            output_schema: None,
-        })],
+    message_user_spec(ResponsesApiTool {
+        name: REQUEST_USER_INPUT_TOOL_NAME.to_string(),
+        description,
+        strict: false,
+        defer_loading: None,
+        parameters: JsonSchema::object(
+            properties,
+            Some(vec!["questions".to_string()]),
+            Some(false.into()),
+        ),
+        output_schema: None,
     })
 }
 

@@ -387,19 +387,37 @@ impl Session {
             ));
         }
         if !crate::guardian::is_basic_session_source(&turn_context.session_source) {
-            let send_user_message_async_available = !turn_context.root_capabilities_restricted
-                && step_context
-                    .settings
-                    .model_info
-                    .experimental_supported_tools
-                    .iter()
-                    .any(|tool| tool == "send_user_message_async");
+            let model = &step_context.settings.model_info;
+            let (async_message_tool, approval_request_available) = if model
+                .deferred_message_user_tools
+            {
+                use crate::tools::handlers::request_user_input_spec::MESSAGE_USER_NAMESPACE;
+                use crate::tools::handlers::request_user_input_spec::SEND_MESSAGE_TO_USER_ASYNC_TOOL_NAME;
+                let tool = codex_tools::ToolName::namespaced(
+                    MESSAGE_USER_NAMESPACE,
+                    SEND_MESSAGE_TO_USER_ASYNC_TOOL_NAME,
+                );
+                (
+                    "message_user.send_message_to_user_async",
+                    step_context.tool_router.exposes_tool(&tool),
+                )
+            } else {
+                (
+                    "functions.send_user_message_async",
+                    !turn_context.root_capabilities_restricted
+                        && model
+                            .experimental_supported_tools
+                            .iter()
+                            .any(|tool| tool == "send_user_message_async"),
+                )
+            };
             world_state.add_section(PersistentModeState::new(
                 turn_context.config.features.persistent_execution_enabled(
                     step_context.settings.effective_reasoning_effort().as_ref(),
                 ),
                 model_messages.persistent_instructions(),
-                send_user_message_async_available,
+                approval_request_available.then_some(async_message_tool),
+                async_message_tool,
             ));
         }
         if turn_context.config.include_environment_context {

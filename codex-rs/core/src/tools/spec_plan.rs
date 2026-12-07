@@ -56,6 +56,10 @@ use crate::tools::handlers::multi_agents_v2::SendMessageHandler as SendMessageHa
 use crate::tools::handlers::multi_agents_v2::SpawnAgentHandler as SpawnAgentHandlerV2;
 use crate::tools::handlers::multi_agents_v2::StopAgentHandler;
 use crate::tools::handlers::multi_agents_v2::WaitAgentHandler as WaitAgentHandlerV2;
+use crate::tools::handlers::request_user_input_spec::AsyncUserToolNamespace;
+use crate::tools::handlers::request_user_input_spec::MESSAGE_USER_NAMESPACE;
+use crate::tools::handlers::request_user_input_spec::REQUEST_USER_INPUT_ASYNC_TOOL_NAME;
+use crate::tools::handlers::request_user_input_spec::SEND_MESSAGE_TO_USER_ASYNC_TOOL_NAME;
 use crate::tools::handlers::tool_search_spec::ToolSearchSourceListing;
 use crate::tools::handlers::view_image_spec::ViewImageToolOptions;
 use crate::tools::hosted_spec::WebSearchToolOptions;
@@ -491,8 +495,17 @@ pub(crate) fn finalize_tool_router(
     };
     if search_owned && search_exposure.is_none() {
         for tool in registry.entries_mut() {
-            if tool.exposure == ToolExposure::DeferredModelOnly && is_request_tool(tool) {
-                tool.exposure = ToolExposure::DirectModelOnly;
+            if is_request_tool(tool) {
+                tool.exposure = match tool.exposure {
+                    ToolExposure::DeferredModelOnly => ToolExposure::DirectModelOnly,
+                    ToolExposure::Deferred
+                        if tool.runtime.tool_name().name
+                            == SEND_MESSAGE_TO_USER_ASYNC_TOOL_NAME =>
+                    {
+                        ToolExposure::Direct
+                    }
+                    exposure => exposure,
+                };
             }
         }
     }
@@ -732,14 +745,38 @@ fn build_model_visible_specs(
     hosted_specs: Vec<ToolSpec>,
 ) -> Vec<ToolSpec> {
     let mut specs = Vec::new();
+    // Async messaging can still need top-level discovery when exec has its own search.
+    let needs_model_search = model_info.deferred_message_user_tools
+        && effective_tool_mode(turn_context, model_info) == ToolMode::CodeModeOnly
+        && [
+            REQUEST_USER_INPUT_ASYNC_TOOL_NAME,
+            SEND_MESSAGE_TO_USER_ASYNC_TOOL_NAME,
+        ]
+        .into_iter()
+        .any(|name| {
+            registry
+                .registered_tool(&ToolName::namespaced(MESSAGE_USER_NAMESPACE, name))
+                .is_some_and(|tool| {
+                    tool.is_trusted
+                        && tool.exposure == ToolExposure::DeferredModelOnly
+                        && tool.runtime.search_info().is_some()
+                })
+        });
     for tool in registry.entries() {
         let exposure = tool.exposure;
-        if !is_directly_visible(turn_context, model_info, tool) {
+        let tool_name = tool.runtime.tool_name();
+        let is_required_model_search = needs_model_search
+            && tool_name == ToolName::plain(TOOL_SEARCH_TOOL_NAME)
+            && tool.exposure.is_direct()
+            && matches!(tool.spec().as_ref(), ToolSpec::ToolSearch { .. });
+        let directly_visible = is_directly_visible(turn_context, model_info, tool);
+        if !directly_visible && !is_required_model_search {
             continue;
         }
-
-        let tool_name = tool.runtime.tool_name();
-        let spec = Arc::unwrap_or_clone(tool.spec());
+        let mut spec = Arc::unwrap_or_clone(tool.spec());
+        if !directly_visible && let ToolSpec::ToolSearch { description, .. } = &mut spec {
+            *description = "Search for deferred tools that are callable directly by the model. Use `exec` to discover tools available in Code Mode, including MCP tools.".to_string();
+        }
         specs.push(spec_for_model_request(
             turn_context,
             model_info,
@@ -1438,13 +1475,27 @@ fn add_core_utility_tools(
         registry.add_with_exposure(handler, exposure);
     }
 
+    let catalog_uses_message_user = context.model_info.deferred_message_user_tools;
+    let message_namespace = if catalog_uses_message_user {
+        AsyncUserToolNamespace::MessageUser
+    } else {
+        AsyncUserToolNamespace::Functions
+    };
+    let can_defer_user_messages = catalog_uses_message_user
+        && features.enabled(Feature::DeferAsyncUserMessaging)
+        && tool_search_enabled(context.model_info, registry);
+    let model_only_message_exposure = if can_defer_user_messages {
+        ToolExposure::DeferredModelOnly
+    } else {
+        ToolExposure::DirectModelOnly
+    };
     if turn_context.config.experimental_request_user_input_enabled
         && !turn_context.root_capabilities_restricted
         && context
             .model_info
             .experimental_supported_tools
             .iter()
-            // Existing model catalogs still advertise the previous name.
+            // Older catalogs use send_user_message_async for structured questions.
             .any(|tool| {
                 matches!(
                     tool.as_str(),
@@ -1454,6 +1505,7 @@ fn add_core_utility_tools(
     {
         registry.add_with_exposure(
             RequestUserInputAsyncHandler {
+                namespace: message_namespace,
                 description: model_messages
                     .request_user_input_async_description()
                     .to_string(),
@@ -1461,7 +1513,7 @@ fn add_core_utility_tools(
                     .request_user_input_async_parameters_override()
                     .map(str::to_owned),
             },
-            ToolExposure::DirectModelOnly,
+            model_only_message_exposure,
         );
     }
 
@@ -1475,13 +1527,19 @@ fn add_core_utility_tools(
     let subagent_messages = features.subagent_async_messages_enabled
         && turn_context.session_source.parent_thread_id().is_some();
     if root_messages || subagent_messages {
-        let exposure = if features.async_messages_in_code_mode {
-            ToolExposure::Direct
-        } else {
-            ToolExposure::DirectModelOnly
+        let exposure = match (
+            can_defer_user_messages,
+            features.async_messages_in_code_mode,
+        ) {
+            (true, true) => ToolExposure::Deferred,
+            (false, true) => ToolExposure::Direct,
+            (_, false) => model_only_message_exposure,
         };
         registry.add_with_exposure(
-            SendMessageToUserAsyncHandler::new(model_messages.send_message_to_user_async()),
+            SendMessageToUserAsyncHandler::new(
+                message_namespace,
+                model_messages.send_message_to_user_async(),
+            ),
             exposure,
         );
     }
