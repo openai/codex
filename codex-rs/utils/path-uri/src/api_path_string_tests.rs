@@ -450,6 +450,11 @@ fn converts_absolute_api_paths_using_the_inferred_convention() {
             PathConvention::Posix,
             "file:///workspace/file.rs",
         ),
+        (
+            "/workspace/.\t./logo\r\n%09.png",
+            PathConvention::Posix,
+            "file:///workspace/.%09./logo%0D%0A%2509.png",
+        ),
     ] {
         let path = serde_json::from_value::<LegacyAppPathString>(serde_json::json!(raw_path))
             .expect("absolute API path should deserialize");

@@ -38,9 +38,22 @@ pub(super) fn path_uri_from_segments<'a>(
     {
         normalized_segments.push("");
     }
-    {
-        let mut url_segments = url.path_segments_mut().ok()?;
-        url_segments.clear().extend(normalized_segments);
+    // URL parsing drops literal tabs and line breaks. Escape them before setting
+    // the path, along with literal percent signs and backslashes in filenames.
+    let mut path = String::new();
+    for segment in normalized_segments {
+        path.push('/');
+        for ch in segment.chars() {
+            match ch {
+                '\t' => path.push_str("%09"),
+                '\n' => path.push_str("%0A"),
+                '\r' => path.push_str("%0D"),
+                '%' => path.push_str("%25"),
+                '\\' => path.push_str("%5C"),
+                _ => path.push(ch),
+            }
+        }
     }
+    url.set_path(&path);
     PathUri::try_from(url).ok()
 }
