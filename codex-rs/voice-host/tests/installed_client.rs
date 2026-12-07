@@ -18,7 +18,16 @@ use codex_realtime_webrtc::VoiceHost;
 use codex_utils_cargo_bin::cargo_bin;
 use common::voice_host_command;
 use futures::future::BoxFuture;
+use p384::ecdsa::signature::Signer;
+use p384::ecdsa::signature::hazmat::PrehashSigner;
 use pretty_assertions::assert_eq;
+use rtc::crypto::SignatureScheme;
+use rtc::peer_connection::certificate::CertificateParams;
+use rtc::peer_connection::transport::RTCDtlsRole;
+use sha2::Digest;
+use sha2::Sha256;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use tokio::sync::Notify;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -27,11 +36,12 @@ use webrtc::peer_connection::MediaEngine;
 use webrtc::peer_connection::PeerConnection;
 use webrtc::peer_connection::PeerConnectionBuilder;
 use webrtc::peer_connection::PeerConnectionEventHandler;
+use webrtc::peer_connection::RTCCertificate;
+use webrtc::peer_connection::RTCConfigurationBuilder;
 use webrtc::peer_connection::RTCIceConnectionState;
 use webrtc::peer_connection::RTCIceGatheringState;
 use webrtc::peer_connection::RTCPeerConnectionState;
 use webrtc::peer_connection::RTCSessionDescription;
-use webrtc::peer_connection::SettingEngine;
 
 const DEADLINE: Duration = Duration::from_secs(/*secs*/ 10);
 
@@ -258,26 +268,111 @@ impl PeerConnectionEventHandler for RemoteEvents {
     }
 }
 
+// The default provider can verify this signature but cannot generate it for the test peer.
+struct P384ServerKey {
+    key: p384::ecdsa::SigningKey,
+    public: p384::EncodedPoint,
+    signed_sha256: Arc<AtomicBool>,
+}
+
+impl rtc::crypto::SigningKey for P384ServerKey {
+    fn supports(&self, scheme: SignatureScheme) -> bool {
+        // rtc-dtls uses this scheme for the DTLS 1.2 ECDSA/SHA-256 wire code (0x0403).
+        matches!(
+            scheme,
+            SignatureScheme::EcdsaP256Sha256 | SignatureScheme::EcdsaP384Sha384
+        )
+    }
+
+    fn public_key(&self) -> rtc::crypto::PublicKey<'_> {
+        rtc::crypto::PublicKey {
+            encoding: rtc::crypto::PublicKeyEncoding::EcUncompressedPoint,
+            bytes: self.public.as_bytes(),
+        }
+    }
+
+    fn sign(
+        &self,
+        scheme: SignatureScheme,
+        message: &[u8],
+    ) -> std::result::Result<Vec<u8>, rtc::crypto::CryptoError> {
+        let signature: p384::ecdsa::Signature = match scheme {
+            SignatureScheme::EcdsaP256Sha256 => {
+                self.signed_sha256.store(true, Ordering::Relaxed);
+                self.key
+                    .sign_prehash(&Sha256::digest(message))
+                    .map_err(|_| rtc::crypto::CryptoError::InvalidSignature)?
+            }
+            SignatureScheme::EcdsaP384Sha384 => self.key.sign(message),
+            other => panic!("unexpected signature scheme: {other:?}"),
+        };
+        Ok(signature.to_der().as_bytes().to_vec())
+    }
+}
+
+fn p384_certificate(signed_sha256: Arc<AtomicBool>) -> Result<RTCCertificate> {
+    let key = p384::ecdsa::SigningKey::random(&mut p384::elliptic_curve::rand_core::OsRng);
+    let public = key.verifying_key().to_encoded_point(/*compress*/ false);
+    RTCCertificate::generate_from_signing_key(
+        CertificateParams::new(vec!["localhost".to_owned()])?,
+        SignatureScheme::EcdsaP384Sha384,
+        Arc::new(P384ServerKey {
+            key,
+            public,
+            signed_sha256,
+        }),
+    )
+    .context("generate P-384 server certificate")
+}
+
+#[tokio::test]
+async fn installed_client_negotiates_with_passive_p384_server_signing_with_sha256() -> Result<()> {
+    let signed_sha256 = Arc::new(AtomicBool::new(false));
+    check_negotiation([Server::Passive(p384_certificate(signed_sha256.clone())?)]).await?;
+    assert!(
+        signed_sha256.load(Ordering::Relaxed),
+        "expected ECDSA/SHA-256 in ServerKeyExchange"
+    );
+    Ok(())
+}
+
+enum Server {
+    Udp,
+    Tcp,
+    Passive(RTCCertificate),
+}
+
 #[tokio::test]
 async fn installed_client_negotiates_and_closes_over_udp_and_tcp() -> Result<()> {
+    check_negotiation([Server::Udp, Server::Tcp]).await
+}
+
+async fn check_negotiation(servers: impl IntoIterator<Item = Server>) -> Result<()> {
     let directory = tempfile::Builder::new()
         .prefix("voice package ")
         .tempdir()?;
     let package = install_helper(directory.path())?;
     let commit = build_commit().await?;
-    for tcp in [false, true] {
+    for server in servers {
+        let tcp = matches!(server, Server::Tcp);
         let started = Instant::now();
         let (diagnostics, mut states) = mpsc::channel(/*buffer*/ 32);
         let negotiation = timeout(Duration::from_secs(/*secs*/ 30), async {
             let (sender, mut channels) = mpsc::channel(/*buffer*/ 1);
             let gathered = Arc::new(Notify::new());
-            let mut settings = SettingEngine::default();
-            settings.set_lite(/*lite*/ true);
+            let mut settings =
+                webrtc::peer_connection::SettingEngineBuilder::new().with_lite(/*lite*/ true);
+            let mut config = RTCConfigurationBuilder::default();
+            if let Server::Passive(certificate) = server {
+                settings = settings.with_answering_dtls_role(RTCDtlsRole::Server);
+                config = config.with_certificates(vec![certificate]);
+            }
             let mut media = MediaEngine::default();
             media.register_default_codecs()?;
             let builder = PeerConnectionBuilder::new()
                 .with_media_engine(media)
-                .with_setting_engine(settings)
+                .with_setting_engine(settings.build())
+                .with_configuration(config.build())
                 .with_handler(Arc::new(RemoteEvents {
                     channels: sender,
                     gathered: gathered.clone(),

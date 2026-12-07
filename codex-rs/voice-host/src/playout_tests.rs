@@ -88,7 +88,8 @@ fn jitter_buffer_preserves_packets_delivered_in_a_burst() {
             }
             gst::PadProbeReturn::Ok
         });
-    let (mut incoming, mut ingress) = Incoming::new();
+    let (mut incoming, ingress) = Incoming::new();
+    let mut ingress = ingress.into_registry().build();
     incoming.set_suppressed(/*suppressed*/ false).unwrap();
     let mut expected = Vec::new();
     // A short scheduling pause can batch valid packets beyond the 60 ms
@@ -108,7 +109,8 @@ fn jitter_buffer_preserves_packets_delivered_in_a_burst() {
                         ..Default::default()
                     },
                     payload: encoded.clone().into(),
-                }),
+                })
+                .into(),
             })
             .unwrap();
         let packet = incoming.take().unwrap().unwrap();
@@ -160,7 +162,8 @@ fn real_decoder_renders_current_rtp_and_rejects_pre_epoch_arrivals() {
     buffers.set_speaker_disabled(/*disabled*/ false).unwrap();
     let port = PlaybackPort::new(buffers.clone(), /*rate*/ 48000);
     let playout = Playout::new(port.writer()).unwrap();
-    let (mut incoming, mut ingress) = Incoming::new();
+    let (mut incoming, ingress) = Incoming::new();
+    let mut ingress = ingress.into_registry().build();
     incoming.set_suppressed(/*suppressed*/ false).unwrap();
     let audible = AtomicUsize::new(0);
     let last_callback_us = AtomicUsize::new(0);
@@ -217,7 +220,8 @@ fn real_decoder_renders_current_rtp_and_rejects_pre_epoch_arrivals() {
                             ..Default::default()
                         },
                         payload: encoded.into(),
-                    }),
+                    })
+                    .into(),
                 })
                 .unwrap();
             let mut packet = incoming.take().unwrap().unwrap();

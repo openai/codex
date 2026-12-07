@@ -12,9 +12,10 @@ use std::time::Instant;
 use rtc::interceptor::Interceptor;
 use rtc::interceptor::NoopInterceptor;
 use rtc::interceptor::Packet;
+use rtc::interceptor::Registry;
+use rtc::interceptor::Slot;
 use rtc::interceptor::StreamInfo;
 use rtc::interceptor::TaggedPacket;
-use rtc::interceptor::interceptor;
 use rtc::sansio;
 use rtc::shared::error::Error;
 use rtc::shared::marshal::Marshal;
@@ -53,10 +54,7 @@ pub(crate) struct Incoming {
     receiver: mpsc::Receiver<ReceivedRtp>,
 }
 
-#[derive(Interceptor)]
 pub(crate) struct Ingress {
-    #[next]
-    next: NoopInterceptor,
     state: Arc<State>,
     sender: mpsc::Sender<ReceivedRtp>,
     stream: Option<u32>,
@@ -71,18 +69,12 @@ impl Incoming {
             bytes: Arc::new(Semaphore::new(/*permits*/ BYTES)),
         });
         let (sender, receiver) = mpsc::channel(/*buffer*/ PACKETS);
-        (
-            Self {
-                state: state.clone(),
-                receiver,
-            },
-            Ingress {
-                next: NoopInterceptor::new(),
-                state,
-                sender,
-                stream: None,
-            },
-        )
+        let ingress = Ingress {
+            state: state.clone(),
+            sender,
+            stream: None,
+        };
+        (Self { state, receiver }, ingress)
     }
 
     pub(crate) fn set_suppressed(&self, suppressed: bool) -> Result<(), &'static str> {
@@ -116,16 +108,69 @@ impl Incoming {
     }
 }
 
-#[interceptor]
-impl Ingress {
-    #[overrides]
+/// Consume incoming media before the upstream track queue, and pass outbound packets through.
+struct RtpSink<F> {
+    receive: F,
+    outbound: NoopInterceptor,
+}
+
+pub(crate) fn rtp_registry(
+    receive: impl FnMut(rtc::rtp::Packet, Instant) + Send + Sync + 'static,
+) -> Registry {
+    Registry::new().with(
+        Slot::JitterBuffer,
+        RtpSink {
+            receive,
+            outbound: NoopInterceptor::new(),
+        },
+    )
+}
+
+impl<F: FnMut(rtc::rtp::Packet, Instant)> sansio::Protocol<TaggedPacket, TaggedPacket, ()>
+    for RtpSink<F>
+{
+    type Rout = TaggedPacket;
+    type Wout = TaggedPacket;
+    type Eout = ();
+    type Error = Error;
+    type Time = Instant;
+
     fn handle_read(&mut self, message: TaggedPacket) -> Result<(), Self::Error> {
-        let Packet::Rtp(packet) = message.message else {
-            return Ok(());
-        };
+        if let Packet::Rtp(packet) = message.message.packet {
+            (self.receive)(packet, message.now);
+        }
+        Ok(())
+    }
+
+    fn poll_read(&mut self) -> Option<TaggedPacket> {
+        None
+    }
+
+    fn handle_write(&mut self, message: TaggedPacket) -> Result<(), Self::Error> {
+        self.outbound.handle_write(message)
+    }
+
+    fn poll_write(&mut self) -> Option<TaggedPacket> {
+        self.outbound.poll_write()
+    }
+}
+
+impl<F: FnMut(rtc::rtp::Packet, Instant) + Send + Sync> Interceptor for RtpSink<F> {
+    fn bind_local_stream(&mut self, _: &StreamInfo) {}
+    fn unbind_local_stream(&mut self, _: &StreamInfo) {}
+    fn bind_remote_stream(&mut self, _: &StreamInfo) {}
+    fn unbind_remote_stream(&mut self, _: &StreamInfo) {}
+}
+
+impl Ingress {
+    pub(crate) fn into_registry(mut self) -> Registry {
+        rtp_registry(move |packet, at| self.receive(packet, at))
+    }
+
+    fn receive(&mut self, packet: rtc::rtp::Packet, at: Instant) {
         let epoch = self.state.epoch.load(Ordering::Acquire);
         if epoch % 2 == 1 || self.state.failed.load(Ordering::Acquire) {
-            return Ok(());
+            return;
         }
         let size = packet.marshal_size();
         if size > PACKET_BYTES
@@ -133,32 +178,30 @@ impl Ingress {
             || self.stream.is_some_and(|ssrc| ssrc != packet.header.ssrc)
         {
             self.state.failed.store(true, Ordering::Release);
-            return Ok(());
+            return;
         }
         self.stream = Some(packet.header.ssrc);
-        if message.now.elapsed() > Duration::from_secs(/*secs*/ 1) {
-            return Ok(());
+        if at.elapsed() > Duration::from_secs(/*secs*/ 1) {
+            return;
         }
         let Ok(packet_permit) = self.state.packets.clone().try_acquire_owned() else {
-            return Ok(());
+            return;
         };
         let Ok(bytes_permit) = self.state.bytes.clone().try_acquire_many_owned(size as u32) else {
-            return Ok(());
+            return;
         };
         let mut data = vec![0; size];
         if packet.marshal_to(&mut data).ok() != Some(size) {
             self.state.failed.store(true, Ordering::Release);
-            return Ok(());
+            return;
         }
         let _ = self.sender.try_send(ReceivedRtp {
             data,
-            at: message.now,
+            at,
             epoch,
             _packet: packet_permit,
             _bytes: bytes_permit,
         });
-        // Consume here: no second copy is retained by the upstream track-event queue.
-        Ok(())
     }
 }
 

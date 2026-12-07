@@ -53,8 +53,9 @@ async fn check_negotiation(runtime: Arc<dyn webrtc::runtime::Runtime>) {
         timeout(Duration::from_secs(/*secs*/ 30), async {
             let (sender, mut channels) = mpsc::channel(/*buffer*/ 1);
             let gathered = Arc::new(Notify::new());
-            let mut settings = webrtc::peer_connection::SettingEngine::default();
-            settings.set_lite(/*lite*/ true);
+            let settings = webrtc::peer_connection::SettingEngineBuilder::new()
+                .with_lite(/*lite*/ true)
+                .build();
             let (media, mut remote_audio) = crate::audio_track::AudioTrack::new().unwrap();
             let builder = PeerConnectionBuilder::new()
                 .with_media_engine(media)
@@ -139,6 +140,31 @@ async fn check_negotiation(runtime: Arc<dyn webrtc::runtime::Runtime>) {
             assert_eq!(
                 &received.as_ref()[received.as_ref().len() - 3..],
                 &[0xf8, 0xff, 0xfe]
+            );
+            if !tcp {
+                // The first unexpected open above left voice usable. Repeated
+                // opens eventually exhaust the lifetime budget for this peer.
+                let mut channels = Vec::new();
+                for _ in 0..MAX_REMOTE_CHANNELS {
+                    channels.push(
+                        remote
+                            .create_data_channel("unexpected", /*options*/ None)
+                            .await
+                            .unwrap(),
+                    );
+                }
+            } else {
+                channel.close().await.unwrap();
+            }
+            local.ready.wait_for(|ready| !*ready).await.unwrap();
+            // The observer drops its sender after closing the peer.
+            assert!(local.ready.changed().await.is_err());
+            assert!(
+                local
+                    .connection
+                    .create_offer(/*options*/ None)
+                    .await
+                    .is_err()
             );
             local.close().await.unwrap();
             assert!(local.ready.has_changed().is_err());

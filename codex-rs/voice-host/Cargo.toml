@@ -24,9 +24,9 @@ codex-realtime-webrtc = { workspace = true }
 futures = { workspace = true }
 libloading = "=0.8.9"
 rand = { workspace = true }
-rtc = "=0.20.3"
+rtc = "=0.21.2"
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
-webrtc = "=0.20.3"
+webrtc = "=0.21.2"
 
 [target.'cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"), all(windows, target_env = "msvc")))'.dependencies]
 cpal = "=0.18.2"
@@ -42,6 +42,8 @@ sonora = { version = "=0.2.0", default-features = false }
 anyhow = { workspace = true }
 codex-install-context = { workspace = true }
 codex-utils-cargo-bin = { workspace = true }
+p384 = { version = "0.13.1", default-features = false, features = ["ecdsa", "std"] }
+sha2 = { workspace = true }
 pretty_assertions = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "time"] }
