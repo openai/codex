@@ -78,7 +78,7 @@ pub(super) async fn test_credential_broker_network_proxy() -> anyhow::Result<Net
 async fn test_network_proxy_with_config(
     config: NetworkProxyConfig,
 ) -> anyhow::Result<NetworkProxy> {
-    let state = codex_network_proxy::build_config_state(
+    let state = ConfigState::new(
         config,
         NetworkProxyConstraints::default(),
         codex_utils_path_uri::Platform::native(),
@@ -88,10 +88,9 @@ async fn test_network_proxy_with_config(
             state,
             Arc::new(StaticReloader),
         )))
-        .managed_by_codex(/*managed_by_codex*/ false)
         .http_addr("127.0.0.1:43128".parse()?)
         .socks_addr("127.0.0.1:48081".parse()?)
-        .build()
+        .build_standalone()
         .await
 }
 
@@ -169,7 +168,7 @@ async fn capture_preserves_the_proxy_environment_bound_by_build_exec_request() -
     let mut config = proxy.current_cfg().await?;
     config.set_credential_broker_enabled(/*enabled*/ true);
     proxy
-        .replace_config_state(codex_network_proxy::build_config_state(
+        .replace_config_state(ConfigState::new(
             config,
             Default::default(),
             codex_utils_path_uri::Platform::native(),
@@ -197,7 +196,7 @@ async fn explicit_escalation_prepares_exec_without_managed_network() -> anyhow::
     let command_cwd = dir.path().join("command").abs();
     let native_sandbox_policy_cwd = dir.path().join("sandbox-policy").abs();
     let mut env = HashMap::from([("CUSTOM_ENV".to_string(), "kept".to_string())]);
-    proxy.apply_to_env(&mut env);
+    proxy.apply_to_env(&mut env).unwrap();
 
     let command = codex_sandboxing::SandboxCommand {
         program: "/bin/echo".into(),
@@ -868,7 +867,7 @@ async fn snapshot_wrapper_preserves_readonly_dummy_credentials() -> anyhow::Resu
         "GH_TOKEN".to_string(),
         "ghp_abcdefghijklmnopqrstuvwxyz0123456789".to_string(),
     )]);
-    proxy.apply_to_env(&mut env);
+    proxy.apply_to_env(&mut env).unwrap();
     let dummy = env["GH_TOKEN"].clone();
     assert_ne!(dummy, "ghp_abcdefghijklmnopqrstuvwxyz0123456789");
     for (shell_type, path) in [(ShellType::Bash, "/bin/bash"), (ShellType::Zsh, "/bin/zsh")] {
@@ -936,7 +935,7 @@ async fn snapshot_wrapper_replays_dummy_and_preserves_unbrokered_credentials() -
         ("BASH_ENV".to_string(), startup.display().to_string()),
         ("ENV".to_string(), startup.display().to_string()),
     ]);
-    proxy.apply_to_env(&mut env);
+    proxy.apply_to_env(&mut env).unwrap();
     let dummy = env["OPENAI_API_KEY"].clone();
     let dummy_alias = env["AUTH_HEADER"].clone();
     let mut alias_only_env = env.clone();

@@ -8,7 +8,6 @@ use codex_network_proxy::NetworkProxy;
 use codex_network_proxy::NetworkProxyConfig;
 use codex_network_proxy::NetworkProxyConstraints;
 use codex_network_proxy::NetworkProxyState;
-use codex_network_proxy::build_config_state;
 use pretty_assertions::assert_eq;
 use std::os::unix::net::UnixListener;
 use std::os::unix::net::UnixStream;
@@ -180,7 +179,7 @@ print('socket policy verified')
         if allow_path {
             config.set_allow_unix_sockets(vec![socket_path.to_string_lossy().into_owned()]);
         }
-        let state = build_config_state(
+        let state = ConfigState::new(
             config,
             NetworkProxyConstraints::default(),
             codex_network_proxy::Platform::native(),
@@ -191,8 +190,7 @@ print('socket policy verified')
                 state.clone(),
                 Arc::new(TestConfigReloader(state)),
             )))
-            .managed_by_codex(/*managed_by_codex*/ false)
-            .build()
+            .build_standalone()
             .await
             .expect("build managed network proxy");
         let mut prepared = network

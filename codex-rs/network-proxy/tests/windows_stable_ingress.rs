@@ -1,5 +1,6 @@
 #![cfg(target_os = "windows")]
 
+use anyhow::Context;
 use codex_network_proxy::ConfigReloader;
 use codex_network_proxy::ConfigReloaderFuture;
 use codex_network_proxy::ConfigState;
@@ -11,7 +12,6 @@ use codex_network_proxy::NetworkProtocol;
 use codex_network_proxy::NetworkProxy;
 use codex_network_proxy::NetworkProxyConfig;
 use codex_network_proxy::NetworkProxyState;
-use codex_network_proxy::build_config_state;
 use codex_windows_sandbox::ConsoleMode;
 use codex_windows_sandbox::LaunchDesktop;
 use codex_windows_sandbox::LocalSid;
@@ -83,7 +83,7 @@ async fn restricted_tokens_select_stable_routes_and_cleanup() -> anyhow::Result<
         Some(first_decider),
     )
     .await?;
-    let initial_addrs = (first.http_addr(), first.socks_addr());
+    let initial_addrs = local_addrs(&first)?;
     let first_handle = first.run().await?;
     let first_sid = first
         .network_proxy_restricting_sid(None)
@@ -102,10 +102,10 @@ async fn restricted_tokens_select_stable_routes_and_cleanup() -> anyhow::Result<
         Some(second_decider),
     )
     .await?;
-    let stable_addrs = (second.http_addr(), second.socks_addr());
+    let stable_addrs = local_addrs(&second)?;
     assert_eq!(stable_addrs.0, initial_addrs.0);
     assert_eq!(stable_addrs.1, second_requested.1);
-    assert_eq!((first.http_addr(), first.socks_addr()), stable_addrs);
+    assert_eq!(local_addrs(&first)?, stable_addrs);
     let second_handle = second.run().await?;
     let second_sid = second
         .network_proxy_restricting_sid(None)
@@ -217,7 +217,7 @@ async fn restricted_tokens_select_stable_routes_and_cleanup() -> anyhow::Result<
         None,
     )
     .await?;
-    assert_eq!((third.http_addr(), third.socks_addr()), stable_addrs);
+    assert_eq!(local_addrs(&third)?, stable_addrs);
     let third_handle = third.run().await?;
     let third_sid = third
         .network_proxy_restricting_sid(None)
@@ -284,6 +284,13 @@ fn restricted_child_exercises_http_and_socks() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn local_addrs(proxy: &NetworkProxy) -> anyhow::Result<(SocketAddr, SocketAddr)> {
+    let local = proxy
+        .local_runtime()
+        .context("shared ingress requires a local proxy")?;
+    Ok((local.http_addr(), local.socks_addr()))
+}
+
 async fn build_proxy(
     requested_addrs: (SocketAddr, SocketAddr),
     allowed_domain: &str,
@@ -302,7 +309,7 @@ async fn build_proxy(
         ..NetworkProxyConfig::default()
     };
     config.set_allowed_domains(vec![allowed_domain.to_string()]);
-    let config_state = build_config_state(
+    let config_state = ConfigState::new(
         config,
         Default::default(),
         codex_network_proxy::Platform::native(),

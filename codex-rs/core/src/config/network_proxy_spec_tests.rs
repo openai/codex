@@ -66,6 +66,7 @@ async fn saved_grant_cannot_open_loopback_under_fixed_allowlist() -> anyhow::Res
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let proxy = spec
         .start_proxy(
+            crate::NetworkProxyHosting::Local,
             &profile,
             ManagedProxyRouting::DedicatedListeners,
             DefaultFalse,
@@ -77,7 +78,10 @@ async fn saved_grant_cannot_open_loopback_under_fixed_allowlist() -> anyhow::Res
         .await?;
     let request = codex_http_client::HttpClientBuilder::new()
         .build_direct()?
-        .get(format!("http://{}/", proxy.proxy().http_addr()))
+        .get(format!(
+            "http://{}/",
+            proxy.proxy().local_runtime().unwrap().http_addr()
+        ))
         .header(http::header::HOST, listener.local_addr()?.to_string())
         .timeout(std::time::Duration::from_secs(5))
         .send();
@@ -161,8 +165,7 @@ async fn attachment_socket_grants_respect_configured_restrictions_at_remote_laun
         )?);
         let proxy = NetworkProxy::builder()
             .state(Arc::clone(&state))
-            .managed_by_codex(false)
-            .build()
+            .build_standalone()
             .await?;
         let scoped = proxy.for_execution(
             "socket-test",
@@ -965,9 +968,7 @@ async fn environment_local_binding_preserves_explicit_denials_and_inherits_omitt
                     primary_os,
                     primary_binding,
                 )?))
-                .managed_by_codex(/*managed_by_codex*/ false)
-                .build()
-                .await?;
+                .build_for_executor()?;
             for policy in [Some(owner), Some(composed.environment_policy()), None] {
                 if policy.is_none() && (controller.is_none() || owner_binding.is_some()) {
                     continue;

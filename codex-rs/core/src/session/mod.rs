@@ -565,6 +565,7 @@ pub(crate) struct SessionSpawnArgs {
     pub(crate) skills_service: Arc<HostSkillsService>,
     pub(crate) plugins_manager: Arc<PluginsManager>,
     pub(crate) mcp_manager: Arc<McpManager>,
+    pub(crate) network_proxy_hosting: crate::NetworkProxyHosting,
     pub(crate) code_mode_session_provider: Arc<dyn codex_code_mode::CodeModeSessionProvider>,
     pub(crate) extensions: Arc<codex_extension_api::ExtensionRegistry<crate::config::Config>>,
     pub(crate) conversation_history: InitialHistory,
@@ -777,6 +778,7 @@ impl Session {
             skills_service,
             plugins_manager,
             mcp_manager,
+            network_proxy_hosting,
             code_mode_session_provider,
             extensions,
             conversation_history,
@@ -1196,6 +1198,7 @@ impl Session {
             skills_service,
             plugins_manager,
             mcp_manager.clone(),
+            network_proxy_hosting,
             code_mode_session_provider,
             extensions,
             thread_extension_init,
@@ -1560,12 +1563,13 @@ impl Session {
         spec: &crate::config::NetworkProxySpec,
         exec_policy: &codex_execpolicy::Policy,
         permission_profile: &PermissionProfile,
+        hosting: crate::NetworkProxyHosting,
         windows_sandbox_type: SandboxType,
         network_policy_decider: Option<Arc<dyn codex_network_proxy::NetworkPolicyDecider>>,
         blocked_request_observer: Option<Arc<dyn codex_network_proxy::BlockedRequestObserver>>,
         managed_network_requirements_enabled: bool,
         audit_metadata: NetworkProxyAuditMetadata,
-    ) -> anyhow::Result<(StartedNetworkProxy, SessionNetworkProxyRuntime)> {
+    ) -> anyhow::Result<(StartedNetworkProxy, Option<SessionNetworkProxyRuntime>)> {
         let spec = spec
             .with_exec_policy_network_rules(exec_policy)
             .map_err(|err| {
@@ -1577,6 +1581,7 @@ impl Session {
             .unwrap_or_else(|_| spec.clone());
         let network_proxy = spec
             .start_proxy(
+                hosting,
                 permission_profile,
                 managed_proxy_routing_for_windows_sandbox(windows_sandbox_type),
                 local_binding_policy_for_sandbox(windows_sandbox_type, Some(std::env::consts::OS)),
@@ -1587,13 +1592,14 @@ impl Session {
             )
             .await
             .map_err(|err| anyhow::anyhow!("failed to start managed network proxy: {err}"))?;
-        let session_network_proxy = {
-            let proxy = network_proxy.proxy();
-            SessionNetworkProxyRuntime {
-                http_addr: proxy.http_addr().to_string(),
-                socks_addr: proxy.socks_addr().to_string(),
-            }
-        };
+        let session_network_proxy =
+            network_proxy
+                .proxy()
+                .local_runtime()
+                .map(|local| SessionNetworkProxyRuntime {
+                    http_addr: local.http_addr().to_string(),
+                    socks_addr: local.socks_addr().to_string(),
+                });
         Ok((network_proxy, session_network_proxy))
     }
 
@@ -1650,20 +1656,24 @@ impl Session {
         }
         let managed_proxy_routing =
             managed_proxy_routing_for_windows_sandbox(session_configuration.windows_sandbox_type);
+        let broker_enabled = spec.credential_broker_enabled();
         let started_proxy = self.services.network_proxy.load_full();
         let network_policy_decider = started_proxy
             .as_ref()
             .and_then(|started_proxy| started_proxy.network_policy_decider());
         if let Some(started_proxy) = started_proxy
-            && started_proxy.proxy().managed_proxy_routing() == managed_proxy_routing
+            && started_proxy
+                .proxy()
+                .local_runtime()
+                .is_none_or(|local| local.managed_proxy_routing() == managed_proxy_routing)
         {
             if let Err(err) = spec.apply_to_started_proxy(started_proxy.as_ref()).await {
                 warn!("failed to refresh managed network proxy for sandbox change: {err}");
             } else {
                 self.services
                     .turn_environments
-                    .set_snapshot_credential_broker(if spec.credential_broker_enabled() {
-                        SnapshotCredentialBrokerState::Ready(started_proxy.proxy())
+                    .set_snapshot_credential_broker(if broker_enabled {
+                        SnapshotCredentialBrokerState::for_proxy(started_proxy.proxy())
                     } else {
                         SnapshotCredentialBrokerState::Inactive
                     });
@@ -1675,21 +1685,22 @@ impl Session {
             &spec,
             current_exec_policy.as_ref(),
             &session_configuration.permission_profile(),
+            self.services.network_proxy_hosting,
             session_configuration.windows_sandbox_type,
             network_policy_decider,
-            Some(build_blocked_request_observer(Arc::clone(
-                &self.services.network_approval,
-            ))),
+            (self.services.network_proxy_hosting == crate::NetworkProxyHosting::Local).then(|| {
+                build_blocked_request_observer(Arc::clone(&self.services.network_approval))
+            }),
             self.services.managed_network_requirements_configured,
             self.services.network_proxy_audit_metadata.clone(),
         )
         .await
         {
             Ok((started_proxy, _session_network_proxy)) => {
-                if spec.credential_broker_enabled() {
+                if broker_enabled {
                     self.services
                         .turn_environments
-                        .set_snapshot_credential_broker(SnapshotCredentialBrokerState::Ready(
+                        .set_snapshot_credential_broker(SnapshotCredentialBrokerState::for_proxy(
                             started_proxy.proxy(),
                         ));
                 }
@@ -1700,7 +1711,7 @@ impl Session {
             Err(err) => {
                 self.services
                     .turn_environments
-                    .set_snapshot_credential_broker(if spec.credential_broker_enabled() {
+                    .set_snapshot_credential_broker(if broker_enabled {
                         SnapshotCredentialBrokerState::Unavailable
                     } else {
                         SnapshotCredentialBrokerState::Inactive

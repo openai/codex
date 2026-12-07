@@ -570,6 +570,74 @@ async fn thread_lists_the_environment_hook_that_blocks_a_turn() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn executor_only_proxy_rejects_local_environment_hooks() -> Result<()> {
+    skip_if_remote!(Ok(()), "requires the in-process hook executor");
+    let server = start_mock_server().await;
+    mount_response_once(&server, completed_turn_response("after-hook")).await;
+    let test = test_codex()
+        .with_thread_manager(|manager| {
+            manager.with_network_proxy_hosting(codex_core::NetworkProxyHosting::ExecutorOnly)
+        })
+        .with_config(|config| {
+            config
+                .features
+                .enable(Feature::CodexHooks)
+                .expect("enable hooks");
+            config.permissions.network = Some(
+                codex_core::config::NetworkProxySpec::from_config_and_constraints(
+                    codex_network_proxy::NetworkProxyConfig {
+                        enabled: true,
+                        allow_local_binding: Some(true),
+                        ..Default::default()
+                    },
+                    /*requirements*/ None,
+                    config.permissions.permission_profile(),
+                )
+                .expect("configure managed network"),
+            );
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    let thread = &test.codex;
+    let selection = thread
+        .environment_selections()
+        .await
+        .into_iter()
+        .next()
+        .context("local environment")?;
+    let mut config = environment_config_for_selection(&test.config, &selection);
+    config.environment_hooks = serde_json::from_value(json!({
+        "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "echo ran"}]}]
+    }))?;
+    thread.environment_ready(&selection, config).await?;
+    thread
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "run the local hook".to_string(),
+            text_elements: Vec::new(),
+        }]))
+        .await?;
+    let run = wait_for_event_match(thread, |event| match event {
+        EventMsg::HookCompleted(event) => Some(event.run.clone()),
+        _ => None,
+    })
+    .await;
+    let entries: Vec<_> = run
+        .entries
+        .iter()
+        .map(|entry| entry.text.as_str())
+        .collect();
+    assert_eq!(
+        (run.status, entries),
+        (
+            HookRunStatus::Failed,
+            vec!["network policy requires an executor-hosted proxy"]
+        )
+    );
+    wait_for_event(thread, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+    Ok(())
+}
+
 const HOOK_INPUT_PROMPT: &str = "environment-hook-prompt";
 
 #[test_case(

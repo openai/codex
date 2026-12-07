@@ -294,6 +294,7 @@ allow_local_binding = {allow_local_binding}
     core_test_support::skip_if_no_network!(Ok(()));
     let proxy = spec
         .start_proxy(
+            crate::NetworkProxyHosting::Local,
             profile,
             ManagedProxyRouting::DedicatedListeners,
             LocalBindingPolicy::DefaultFalse,
@@ -305,7 +306,10 @@ allow_local_binding = {allow_local_binding}
         .await?;
     let response = HttpClientBuilder::new()
         .build_direct()?
-        .get(format!("http://{}/", proxy.proxy().http_addr()))
+        .get(format!(
+            "http://{}/",
+            proxy.proxy().local_runtime().unwrap().http_addr()
+        ))
         .header(http::header::HOST, blocked_host)
         .timeout(Duration::from_secs(5))
         .send()

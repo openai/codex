@@ -210,8 +210,7 @@ fn policy_loading_rejects_an_invalid_entry_in_either_list() {
             config.set_allowed_domains(invalid);
         }
         assert!(
-            crate::state::build_config_state(config, Default::default(), crate::Platform::native())
-                .is_err()
+            crate::ConfigState::new(config, Default::default(), crate::Platform::native()).is_err()
         );
     }
 }

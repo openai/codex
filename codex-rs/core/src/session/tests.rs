@@ -1267,6 +1267,7 @@ async fn start_managed_network_proxy_applies_execpolicy_network_rules() -> anyho
         &spec,
         &exec_policy,
         &permission_profile,
+        crate::NetworkProxyHosting::Local,
         SandboxType::None,
         /*network_policy_decider*/ None,
         /*blocked_request_observer*/ None,
@@ -1283,9 +1284,14 @@ async fn start_managed_network_proxy_applies_execpolicy_network_rules() -> anyho
     Ok(())
 }
 
+#[test_case(crate::NetworkProxyHosting::Local; "local")]
+#[test_case(crate::NetworkProxyHosting::ExecutorOnly; "executor only")]
 #[tokio::test]
-async fn new_turn_refreshes_managed_network_proxy_for_sandbox_change() -> anyhow::Result<()> {
-    let (session, _turn_context) = make_session_and_context().await;
+async fn new_turn_refreshes_managed_network_proxy_for_sandbox_change(
+    hosting: crate::NetworkProxyHosting,
+) -> anyhow::Result<()> {
+    let (mut session, _turn_context) = make_session_and_context().await;
+    session.services.network_proxy_hosting = hosting;
     let initial_permission_profile = PermissionProfile::workspace_write();
 
     let mut network_config = NetworkProxyConfig::default();
@@ -1311,6 +1317,7 @@ async fn new_turn_refreshes_managed_network_proxy_for_sandbox_change() -> anyhow
         &spec,
         &Policy::empty(),
         &initial_permission_profile,
+        hosting,
         SandboxType::None,
         Some(Arc::clone(&network_policy_decider)),
         /*blocked_request_observer*/ None,
@@ -1366,10 +1373,18 @@ async fn new_turn_refreshes_managed_network_proxy_for_sandbox_change() -> anyhow
         started_proxy.proxy().current_cfg().await?.allowed_domains(),
         Some(vec!["*.example.com".to_string()])
     );
+    assert_eq!(
+        started_proxy.proxy().local_runtime().is_some(),
+        hosting == crate::NetworkProxyHosting::Local
+    );
     #[cfg(windows)]
-    {
+    if hosting == crate::NetworkProxyHosting::Local {
         assert_eq!(
-            started_proxy.proxy().managed_proxy_routing(),
+            started_proxy
+                .proxy()
+                .local_runtime()
+                .unwrap()
+                .managed_proxy_routing(),
             ManagedProxyRouting::DedicatedListeners
         );
         let rebuilt_policy_decider = started_proxy
@@ -6959,6 +6974,7 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         .expect("test budget policy"),
         agent_control: Arc::new(agent_control),
         network_proxy: arc_swap::ArcSwapOption::from(None),
+        network_proxy_hosting: crate::NetworkProxyHosting::default(),
         network_proxy_audit_metadata: crate::config::NetworkProxyAuditMetadata::default(),
         managed_network_requirements_configured: false,
         network_approval: Arc::clone(&network_approval),
@@ -7238,6 +7254,7 @@ async fn make_session_with_config_and_rx(
         skills_service,
         plugins_manager,
         mcp_manager,
+        crate::NetworkProxyHosting::Local,
         Arc::new(codex_code_mode::DisabledCodeModeSessionProvider),
         Arc::new(codex_extension_api::ExtensionRegistryBuilder::new().build()),
         codex_extension_api::ExtensionDataInit::default(),
@@ -7384,6 +7401,7 @@ async fn make_session_with_history_source_and_agent_control_and_rx(
         skills_service,
         plugins_manager,
         mcp_manager,
+        crate::NetworkProxyHosting::Local,
         Arc::new(codex_code_mode::DisabledCodeModeSessionProvider),
         Arc::new(codex_extension_api::ExtensionRegistryBuilder::new().build()),
         codex_extension_api::ExtensionDataInit::default(),
@@ -9264,6 +9282,7 @@ where
         .expect("test budget policy"),
         agent_control: Arc::new(agent_control),
         network_proxy: arc_swap::ArcSwapOption::from(None),
+        network_proxy_hosting: crate::NetworkProxyHosting::default(),
         network_proxy_audit_metadata: crate::config::NetworkProxyAuditMetadata::default(),
         managed_network_requirements_configured: false,
         network_approval: Arc::clone(&network_approval),

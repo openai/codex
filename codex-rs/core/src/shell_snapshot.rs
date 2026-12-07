@@ -72,6 +72,17 @@ pub(crate) enum SnapshotCredentialBrokerState {
     Ready(NetworkProxy),
 }
 
+impl SnapshotCredentialBrokerState {
+    pub(crate) fn for_proxy(proxy: NetworkProxy) -> Self {
+        if proxy.local_runtime().is_some() {
+            Self::Ready(proxy)
+        } else {
+            // Only the executor can mask credentials. Never capture a local login shell here.
+            Self::Unavailable
+        }
+    }
+}
+
 pub(crate) struct ShellSnapshotFile {
     path: AbsolutePathBuf,
     credentials: Option<SnapshotCredentials>,
@@ -664,7 +675,7 @@ async fn capture_snapshot(
     }
     credential_broker
         .network_proxy
-        .apply_to_env_for_snapshot(&mut discovery_env);
+        .apply_to_env_for_snapshot(&mut discovery_env)?;
     let discovery_metadata = credential_broker
         .network_proxy
         .credential_broker_environment(&discovery_env);
@@ -691,7 +702,7 @@ async fn capture_snapshot(
     );
     credential_broker
         .network_proxy
-        .apply_to_env_for_snapshot(&mut env);
+        .apply_to_env_for_snapshot(&mut env)?;
     let mut snapshot_allowed_env = env.clone();
     // The launcher supplies fresh CA defaults on replay. Retain overrides from shell startup.
     for key in CHILD_ONLY_CA_ENV_KEYS {
@@ -1057,7 +1068,7 @@ async fn run_script_with_timeout(
             env.remove("BASH_ENV");
             env.remove("ENV");
         }
-        credential_broker.network_proxy.apply_to_env(&mut env);
+        credential_broker.network_proxy.apply_to_env(&mut env)?;
         prepared_env = Some(env);
     }
     if let Some(sandbox) = sandbox {

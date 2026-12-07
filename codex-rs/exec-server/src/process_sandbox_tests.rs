@@ -522,6 +522,8 @@ async fn sandbox_request_preserves_executor_local_proxy_unix_socket_policy() {
             .as_ref()
             .and_then(NetworkProxyHandle::proxy)
             .expect("running executor proxy")
+            .local_runtime()
+            .unwrap()
             .http_addr(),
         proxy_addr
     );

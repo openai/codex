@@ -211,6 +211,7 @@ pub use thread_manager::GuardianPolicyLoader;
 pub use thread_manager::InternalSessionParent;
 pub use thread_manager::LoadedSuspendedAgent;
 pub use thread_manager::McpRefreshReason;
+pub use thread_manager::NetworkProxyHosting;
 pub use thread_manager::NewThread;
 pub use thread_manager::PromptCacheKey;
 pub use thread_manager::StartThreadOptions;

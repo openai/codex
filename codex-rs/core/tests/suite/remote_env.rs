@@ -1945,16 +1945,32 @@ async fn shared_executor_keeps_ready_capability_roots_scoped_to_each_attachment(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn owner_network_policy_rejects_unsupported_environment_authority() -> Result<()> {
     let server = start_mock_server().await;
-    let test = test_codex().build_with_auto_env(&server).await?;
+    let test = test_codex()
+        .with_config(|config| config.permissions.network = None)
+        .build_with_auto_env(&server)
+        .await?;
+    assert!(test.session_configured.network_proxy.is_none());
     let selections = test.codex.environment_selections().await;
     let selection = selections
         .first()
         .context("thread should select its executor environment")?;
+    // A local attachment cannot own policy even when its sandbox supports enforcement.
+    let (profile, expected) = if selection.environment_id == LOCAL_ENVIRONMENT_ID {
+        (
+            PermissionProfile::workspace_write(),
+            "attachment-owned network policy requires a remote executor",
+        )
+    } else {
+        (
+            PermissionProfile::Disabled,
+            "environment network policy requires managed network enforcement",
+        )
+    };
     let owner_config = EnvironmentConfig {
         environment_hooks: Default::default(),
         allow_login_shell: test.config.permissions.allow_login_shell,
         workspace_roots: selection.workspace_roots.clone(),
-        permission_profile: PermissionProfileSnapshot::legacy(PermissionProfile::Disabled),
+        permission_profile: PermissionProfileSnapshot::legacy(profile),
         shell_environment_policy: test.config.permissions.shell_environment_policy.clone(),
         windows_sandbox_level: WindowsSandboxLevel::from_config(&test.config),
         windows_sandbox_type: test.config.permissions.windows_sandbox_type,
@@ -1963,7 +1979,10 @@ async fn owner_network_policy_rejects_unsupported_environment_authority() -> Res
         plugins: Default::default(),
         mcp_policy: None,
         network_policy: Some(environment_policy_from_config(
-            &NetworkProxyConfig::default(),
+            &NetworkProxyConfig {
+                enabled: true,
+                ..Default::default()
+            },
             /*managed_allowed_domains_only*/ true,
         )),
         selected_capability_roots: Vec::new(),
@@ -1989,11 +2008,6 @@ async fn owner_network_policy_rejects_unsupported_environment_authority() -> Res
         .await
         .expect_err("readiness must not accept an unsupported environment policy");
 
-    let expected = if selection.environment_id == LOCAL_ENVIRONMENT_ID {
-        "attachment-owned network policy requires a remote executor"
-    } else {
-        "environment network policy requires managed network enforcement"
-    };
     for error in [preview_error.to_string(), ready_error.to_string()] {
         assert!(
             error.contains(expected),

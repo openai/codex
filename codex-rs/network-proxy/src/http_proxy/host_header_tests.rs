@@ -79,7 +79,9 @@ async fn exchange(target: RequestTarget, hosts: HostFields) -> (String, Option<S
         .await
         .unwrap();
     let handle = proxy.run().await.unwrap();
-    let mut client = TcpStream::connect(proxy.http_addr()).await.unwrap();
+    let mut client = TcpStream::connect(proxy.local_runtime().unwrap().http_addr())
+        .await
+        .unwrap();
     let first_host = format!("Host: {origin_addr}\r\n");
     let second_host = match hosts {
         HostFields::Single => String::new(),

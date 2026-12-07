@@ -240,6 +240,58 @@ async fn startup_fixture() -> (tempfile::TempDir, Config, ThreadManager) {
     (home, config, manager)
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn executor_only_masking_skips_local_shell_snapshots_across_profile_changes()
+-> anyhow::Result<()> {
+    use codex_protocol::models::PermissionProfile;
+
+    let (home, mut config, manager) = startup_fixture().await;
+    config.features.enable(Feature::ShellSnapshot)?;
+    config.features.disable(Feature::ShellSnapshotV2)?;
+    config.features.enable(Feature::CredentialMasking)?;
+    config
+        .permissions
+        .set_permission_profile(PermissionProfile::workspace_write())?;
+    let mut network = codex_network_proxy::NetworkProxyConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    network.set_credential_broker_enabled(/*enabled*/ true);
+    config.permissions.network = Some(
+        crate::config::NetworkProxySpec::from_config_and_constraints(
+            network,
+            /*requirements*/ None,
+            config.permissions.permission_profile(),
+        )?,
+    );
+    let manager = manager.with_network_proxy_hosting(NetworkProxyHosting::ExecutorOnly);
+    let started = manager
+        .start_thread_with_user_shell_override_for_tests(
+            config,
+            crate::shell::get_shell_by_model_provided_path(&PathBuf::from("/bin/bash")),
+            ClientMcpExtensions::default(),
+        )
+        .await?;
+    let session = &started.thread.session;
+    let initial = session.services.turn_environments.snapshot().await;
+    let local = initial.resolve_env(/*target*/ None)?;
+    assert!(local.shell_snapshot.clone().await.is_none());
+
+    session
+        .update_settings(SessionSettingsUpdate {
+            permission_profile: Some(PermissionProfile::read_only()),
+            ..Default::default()
+        })
+        .await?;
+    let refreshed = session.services.turn_environments.snapshot().await;
+    let local = refreshed.resolve_env(/*target*/ None)?;
+    assert!(local.shell_snapshot.clone().await.is_none());
+    assert!(!home.path().join("shell_snapshots").exists());
+    started.thread.shutdown_and_wait().await?;
+    Ok(())
+}
+
 #[tokio::test]
 #[expect(
     clippy::await_holding_invalid_type,

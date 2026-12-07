@@ -2,8 +2,6 @@ use crate::config::NetworkDomainPermissions;
 use crate::config::NetworkMode;
 use crate::config::NetworkProxyConfig;
 use crate::config::NetworkUnixSocketPermissions;
-use crate::mitm::MitmState;
-use crate::mitm::MitmUpstreamConfig;
 use crate::mitm_hook::MitmHookConfig;
 use crate::mitm_hook::compile_mitm_hooks;
 use crate::mitm_hook::validate_mitm_hook_config;
@@ -15,7 +13,6 @@ use crate::runtime::ConfigState;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::HashSet;
-use std::sync::Arc;
 
 pub use crate::runtime::BlockedRequest;
 pub use crate::runtime::BlockedRequestArgs;
@@ -58,26 +55,11 @@ pub struct PartialNetworkProxyConfig {
     pub mitm_hooks: Option<Vec<MitmHookConfig>>,
 }
 
-/// Compiles policy using the supplied executor OS, which may differ from this host.
-/// Socket paths are validated without native normalization or filesystem access.
-pub fn build_config_state(
-    config: NetworkProxyConfig,
-    constraints: NetworkProxyConstraints,
-    executor_os: crate::Platform,
-) -> anyhow::Result<ConfigState> {
-    build_config_state_with_roots(
-        config,
-        constraints,
-        executor_os,
-        &crate::certs::PlatformRoots::new(),
-    )
-}
-
-pub(crate) fn build_config_state_with_roots(
+/// Compile rules without loading or creating a CA on the controller.
+pub(crate) fn build_policy_state(
     mut config: NetworkProxyConfig,
     constraints: NetworkProxyConstraints,
     executor_os: crate::Platform,
-    platform_roots: &crate::certs::PlatformRoots,
 ) -> anyhow::Result<ConfigState> {
     if constraints.enabled == Some(false) {
         config.credential_broker = false;
@@ -113,17 +95,6 @@ pub(crate) fn build_config_state_with_roots(
     let allow_set = compile_allowlist(&allowed_domains)?;
     let review_set = compile_allowlist(&config.review_domains)?;
     let mitm_hooks = compile_mitm_hooks(&config)?;
-    let mitm = if config.mitm {
-        Some(Arc::new(MitmState::new(
-            MitmUpstreamConfig {
-                allow_upstream_proxy: config.allow_upstream_proxy,
-                external_ca: config.mitm_ca.clone(),
-            },
-            platform_roots,
-        )?))
-    } else {
-        None
-    };
     Ok(ConfigState {
         executor_os,
         config,
@@ -131,7 +102,7 @@ pub(crate) fn build_config_state_with_roots(
         allow_set,
         deny_set,
         review_set,
-        mitm,
+        mitm: None,
         mitm_hooks,
         constraints,
         blocked: std::collections::VecDeque::new(),

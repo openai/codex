@@ -147,9 +147,7 @@ async fn round_trip_preserves_supported_effective_settings() {
         state.add_allowed_domain("added.example.com").await.unwrap();
         let proxy = NetworkProxy::builder()
             .state(state)
-            .managed_by_codex(/*managed_by_codex*/ false)
-            .build()
-            .await
+            .build_for_executor()
             .unwrap();
         config.upsert_domain_permission(
             "added.example.com".into(),
@@ -429,9 +427,7 @@ async fn local_binding_is_resolved_for_each_executor() -> anyhow::Result<()> {
         state.local_binding_policy = RequireTrue;
         let proxy = NetworkProxy::builder()
             .state(Arc::new(state))
-            .managed_by_codex(false)
-            .build()
-            .await?;
+            .build_for_executor()?;
         assert_eq!(
             proxy
                 .remote_launch_config(policy, RemoteCredentialMasking::Disabled)

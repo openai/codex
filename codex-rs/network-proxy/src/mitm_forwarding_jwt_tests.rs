@@ -42,8 +42,7 @@ async fn compiled_policy(context: &MitmRequestContext) -> crate::runtime::Config
     let config = context.policy.app_state.current_cfg().await.unwrap();
     let mut policy = crate::certs::TEST_MITM_CA
         .scope(Arc::clone(&context.mitm.ca), async {
-            crate::build_config_state(config, Default::default(), crate::Platform::native())
-                .unwrap()
+            crate::ConfigState::new(config, Default::default(), crate::Platform::native()).unwrap()
         })
         .await;
     policy.mitm = Some(Arc::clone(&context.mitm));

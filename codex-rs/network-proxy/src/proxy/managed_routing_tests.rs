@@ -1,5 +1,4 @@
-//! Dedicated managed proxy routing regression coverage.
-//! Each proxy must use distinct loopback listeners while preserving HTTP and SOCKS policy.
+//! Managed proxy hosting and dedicated listener routing.
 
 use super::*;
 use crate::config::NetworkProxyConfig;
@@ -119,5 +118,71 @@ async fn dedicated_listeners_preserve_http_and_socks_policy_without_restricted_t
         handle.shutdown().await?;
     }
     origin_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn executor_policy_never_opens_a_local_ca_or_listeners() -> Result<()> {
+    // A controller must not need access to the executor's filesystem.
+    let dir = tempfile::tempdir()?;
+    let mut config = NetworkProxyConfig {
+        enabled: true,
+        mitm: true,
+        mitm_ca: Some(crate::config::NetworkMitmCaConfig {
+            certificate_file: dir.path().join("missing.crt").display().to_string(),
+            private_key_file: dir.path().join("missing.key").display().to_string(),
+        }),
+        ..Default::default()
+    };
+    let os = crate::Platform::native();
+    let state = NetworkProxyState::from_executor_policy(
+        config.clone(),
+        Default::default(),
+        os,
+        Default::default(),
+    )?;
+    let proxy = NetworkProxy::builder()
+        .state(Arc::new(state))
+        .build_for_executor()?;
+    proxy.add_denied_domain("blocked.example").await?;
+    assert_eq!(
+        proxy.current_cfg().await?.denied_domains(),
+        Some(vec!["blocked.example".to_string()])
+    );
+    proxy
+        .replace_policy(config.clone(), Default::default(), os)
+        .await?;
+    assert!(proxy.run().await.is_err());
+    assert!(
+        proxy
+            .prepare_for_optional_environment(HashMap::new(), Some("local"))
+            .is_err()
+    );
+    assert!(
+        proxy
+            .prepare_for_remote_environment(HashMap::new(), "bridge")
+            .is_err()
+    );
+    // Unsupported external CAs must still be rejected at the executor boundary.
+    assert!(
+        proxy
+            .remote_launch_config(
+                crate::LocalBindingPolicy::DefaultFalse,
+                RemoteCredentialMasking::Disabled
+            )
+            .await
+            .is_err()
+    );
+    config.mitm_ca = None;
+    config.set_credential_broker_enabled(/*enabled*/ true);
+    proxy.replace_policy(config, Default::default(), os).await?;
+    assert!(proxy.state.mitm_state().await?.is_none());
+    let launch = proxy
+        .remote_launch_config(
+            crate::LocalBindingPolicy::DefaultFalse,
+            RemoteCredentialMasking::BuiltInOnly,
+        )
+        .await?;
+    assert!(launch.proxy.credential_masking_enabled());
     Ok(())
 }

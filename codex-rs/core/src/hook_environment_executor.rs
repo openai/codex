@@ -123,8 +123,7 @@ impl EnvironmentCommandExecutor {
             environment.config().network_policy.as_ref(),
             process_id.as_str(),
             /*fallback_policy_decider*/ None,
-        )
-        .await?;
+        )?;
         let network_proxy = if let Some(network) = &network {
             let (launch, _) = remote_network_proxy_launch(environment, network, &self.turn).await?;
             launch.proxy.enabled.then_some(launch)

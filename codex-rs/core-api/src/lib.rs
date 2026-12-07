@@ -46,6 +46,7 @@ pub use codex_core::McpManager;
 pub use codex_core::NetworkDomainPermission;
 pub use codex_core::NetworkDomainPermissionEntry;
 pub use codex_core::NetworkDomainPermissions;
+pub use codex_core::NetworkProxyHosting;
 pub use codex_core::NetworkUnixSocketPermission;
 pub use codex_core::NetworkUnixSocketPermissions;
 pub use codex_core::NewThread;

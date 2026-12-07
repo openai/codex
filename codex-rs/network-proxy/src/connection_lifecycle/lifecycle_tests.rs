@@ -77,13 +77,16 @@ async fn assert_stop_closes_connections(stop: StopProxy) -> Result<()> {
         ..NetworkProxyConfig::default()
     };
     config.set_allowed_domains(vec![Ipv4Addr::LOCALHOST.to_string()]);
-    let proxy = NetworkProxy::builder()
-        .state(Arc::new(network_proxy_state_for_policy(config)))
-        .managed_by_codex(!cfg!(target_os = "windows"))
-        .http_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-        .socks_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-        .build()
-        .await?;
+    let builder = NetworkProxy::builder().state(Arc::new(network_proxy_state_for_policy(config)));
+    let proxy = if cfg!(target_os = "windows") {
+        builder
+            .http_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .socks_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .build_standalone()
+            .await?
+    } else {
+        builder.build().await?
+    };
     let handle = proxy.run().await?;
     // Environment listeners reserve ephemeral ports on every platform. Managed main
     // listeners do so off Windows, whose shared ingress has separate route tests.

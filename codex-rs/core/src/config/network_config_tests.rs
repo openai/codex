@@ -27,9 +27,9 @@ use codex_config::types::SandboxWorkspaceWrite;
 use codex_config::types::WindowsSandboxModeToml;
 use codex_config::types::WindowsToml;
 use codex_features::Feature;
+use codex_network_proxy::ConfigState;
 use codex_network_proxy::NetworkMode;
 use codex_network_proxy::NetworkProxyConstraints;
-use codex_network_proxy::build_config_state;
 use codex_network_proxy::environment_policy_from_config;
 use codex_protocol::config_types::SandboxMode;
 use codex_protocol::models::ActivePermissionProfile;
@@ -120,7 +120,7 @@ allow_local_binding = false
             let accepted =
                 !windows_only || matches!(executor_os, Platform::Windows | Platform::Unknown);
             assert_eq!(
-                build_config_state(
+                ConfigState::new(
                     expected.to_network_proxy_config(),
                     NetworkProxyConstraints::default(),
                     executor_os,
@@ -1003,7 +1003,7 @@ async fn network_requirements_start_proxy_for_legacy_and_permission_configs() ->
 }
 
 #[tokio::test]
-async fn credential_masking_respects_config_precedence() -> std::io::Result<()> {
+async fn credential_masking_respects_config_precedence() -> anyhow::Result<()> {
     for (features, requirements, expected_proxy, expected_broker) in [
         (
             "credential_masking = true\n[features.network_proxy]\nenabled = true\ncredential_broker = false",
@@ -1081,6 +1081,16 @@ auth = ["bearer"]"#,
         assert_eq!(
             (proxy.enabled, proxy.credential_broker, proxy.mitm),
             (expected_proxy, expected_broker, expected_broker),
+            "{features}; {requirements}"
+        );
+        let executor = network.executor_proxy(
+            Platform::native(),
+            Default::default(),
+            /*policy_decider*/ None,
+        )?;
+        assert_eq!(
+            executor.current_cfg().await?,
+            proxy,
             "{features}; {requirements}"
         );
         if expected_broker {

@@ -124,7 +124,8 @@ impl ShellSnapshotSandbox {
             self.windows_sandbox_level,
             self.network
                 .as_ref()
-                .map(|network| (network.http_addr(), network.socks_addr())),
+                .and_then(NetworkProxy::local_runtime)
+                .map(|local| (local.http_addr(), local.socks_addr())),
             &self.environment_id,
             &self.additional_permissions,
         ))

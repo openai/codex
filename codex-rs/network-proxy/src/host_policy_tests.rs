@@ -91,10 +91,8 @@ async fn local_and_remote_approvals_preserve_review_precedence_and_recheck_dns()
         let state = Arc::new(network_proxy_state_for_policy(config));
         let proxy = NetworkProxy::builder()
             .state(Arc::clone(&state))
-            .managed_by_codex(/*managed_by_codex*/ false)
             .policy_decider_arc(Arc::clone(&decider))
-            .build()
-            .await?;
+            .build_for_executor()?;
         let scoped = proxy.for_execution(
             "remote",
             "execution",

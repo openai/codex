@@ -2,6 +2,9 @@
 
 use super::*;
 use anyhow::Context;
+use codex_core::NetworkProxyHosting;
+use codex_core::NetworkProxyHosting::ExecutorOnly;
+use codex_core::NetworkProxyHosting::Local;
 use codex_protocol::models::PermissionProfile;
 use core_test_support::exec_server::ExecServerProcess;
 use core_test_support::managed_network_requirements_loader;
@@ -10,12 +13,14 @@ use core_test_support::skip_if_sandbox;
 use pretty_assertions::assert_eq;
 use pretty_assertions::assert_ne;
 
-#[test_case::test_case(false, false, None; "builtin_providers")]
-#[test_case::test_case(true, false, None; "configured_provider")]
-#[test_case::test_case(true, true, None; "configured_provider_login_fallback")]
-#[test_case::test_case(true, false, Some("BASH_ENV"); "configured_provider_executor_startup_fallback")]
+#[test_case::test_case(Local, false, false, None; "builtin_providers")]
+#[test_case::test_case(ExecutorOnly, false, false, None; "executor_only_proxy")]
+#[test_case::test_case(Local, true, false, None; "configured_provider")]
+#[test_case::test_case(Local, true, true, None; "configured_provider_login_fallback")]
+#[test_case::test_case(Local, true, false, Some("BASH_ENV"); "configured_provider_executor_startup_fallback")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_credential_masking_request_history(
+    hosting: NetworkProxyHosting,
     configured_provider: bool,
     use_login_shell: bool,
     executor_startup_env: Option<&'static str>,
@@ -56,6 +61,7 @@ async fn remote_credential_masking_request_history(
     let server = start_mock_server().await;
     let test = test_codex()
         .with_home(home)
+        .with_thread_manager(move |manager| manager.with_network_proxy_hosting(hosting))
         .with_exec_server_url(executor.websocket_url.clone())
         .with_cloud_config_bundle(managed_network_requirements_loader())
         .with_pre_build_hook(move |home| {
@@ -113,6 +119,10 @@ credential_masking = true
         })
         .build(&server)
         .await?;
+    assert_eq!(
+        test.session_configured.network_proxy.is_some(),
+        hosting == Local
+    );
     let mut command = if !expect_masking {
         // Keep the real credential out of the model-visible command text.
         fs::write(test.workspace_path("expected-api-key"), credential)?;

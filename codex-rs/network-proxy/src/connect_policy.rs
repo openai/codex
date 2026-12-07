@@ -444,7 +444,7 @@ mod tests {
         config.review_domains.push("localhost".into());
         state
             .replace_config_state(
-                crate::build_config_state(config, Default::default(), crate::Platform::native())
+                crate::ConfigState::new(config, Default::default(), crate::Platform::native())
                     .unwrap(),
             )
             .await

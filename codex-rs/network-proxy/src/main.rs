@@ -92,8 +92,7 @@ async fn main() -> Result<()> {
     ));
     NetworkProxy::builder()
         .state(state)
-        .managed_by_codex(/*managed_by_codex*/ false)
-        .build()
+        .build_standalone()
         .await?
         .run()
         .await?

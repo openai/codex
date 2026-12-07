@@ -539,7 +539,6 @@ async fn late_network_denial_grace_observes_cancellation_after_exit() -> anyhow:
                 network_policy: remote.config().network_policy.clone(),
             }),
         )
-        .await
         .expect("build network proxy")
         .expect("network approval");
         let callback = approval

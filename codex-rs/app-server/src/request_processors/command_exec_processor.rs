@@ -285,6 +285,7 @@ impl CommandExecRequestProcessor {
         let started_network_proxy = match network_proxy_spec.as_ref() {
             Some(spec) => match spec
                 .start_proxy(
+                    codex_core::NetworkProxyHosting::Local,
                     &network_proxy_permission_profile,
                     managed_proxy_routing_for_windows_sandbox(
                         self.config.effective_local_windows_sandbox_type(),

@@ -17,7 +17,6 @@ use codex_network_proxy::NetworkProxyConstraints;
 use codex_network_proxy::NetworkProxyHandle;
 use codex_network_proxy::NetworkProxyState;
 use codex_network_proxy::apply_environment_policy;
-use codex_network_proxy::build_config_state;
 use codex_network_proxy::environment_policy_from_config;
 use codex_network_proxy::host_and_port_from_network_addr;
 #[cfg(any(target_os = "windows", test))]
@@ -51,22 +50,10 @@ pub(crate) struct McpNetworkRoute<'a> {
 pub struct StartedNetworkProxy {
     proxy: NetworkProxy,
     network_policy_decider: Option<Arc<dyn NetworkPolicyDecider>>,
-    _handle: NetworkProxyHandle,
+    _handle: Option<NetworkProxyHandle>,
 }
 
 impl StartedNetworkProxy {
-    fn new(
-        proxy: NetworkProxy,
-        handle: NetworkProxyHandle,
-        network_policy_decider: Option<Arc<dyn NetworkPolicyDecider>>,
-    ) -> Self {
-        Self {
-            proxy,
-            network_policy_decider,
-            _handle: handle,
-        }
-    }
-
     pub fn proxy(&self) -> NetworkProxy {
         self.proxy.clone()
     }
@@ -197,6 +184,7 @@ impl NetworkProxySpec {
     #[allow(clippy::too_many_arguments)]
     pub async fn start_proxy(
         &self,
+        hosting: crate::NetworkProxyHosting,
         permission_profile: &PermissionProfile,
         managed_proxy_routing: ManagedProxyRouting,
         local_binding_policy: LocalBindingPolicy,
@@ -205,13 +193,6 @@ impl NetworkProxySpec {
         enable_network_approval_flow: bool,
         audit_metadata: NetworkProxyAuditMetadata,
     ) -> std::io::Result<StartedNetworkProxy> {
-        let launch = ManagedProxyLaunch::local(
-            self.effective_config(),
-            self.constraints.clone(),
-            audit_metadata,
-            local_binding_policy,
-        )
-        .map_err(std::io::Error::other)?;
         let active_decider: Option<Arc<dyn NetworkPolicyDecider>> =
             if !enable_network_approval_flow || self.hard_deny_allowlist_misses {
                 None
@@ -222,15 +203,55 @@ impl NetworkProxySpec {
             } else {
                 policy_decider.clone()
             };
-        let (proxy, handle) = NetworkProxy::start_managed(
-            launch,
-            managed_proxy_routing,
-            active_decider,
-            blocked_request_observer,
+        let (proxy, handle) = match hosting {
+            crate::NetworkProxyHosting::Local => {
+                let launch = ManagedProxyLaunch::local(
+                    self.runtime_config(),
+                    self.constraints.clone(),
+                    audit_metadata,
+                    local_binding_policy,
+                )
+                .map_err(std::io::Error::other)?;
+                let (proxy, handle) = NetworkProxy::start_managed(
+                    launch,
+                    managed_proxy_routing,
+                    active_decider,
+                    blocked_request_observer,
+                )
+                .await
+                .map_err(std::io::Error::other)?;
+                (proxy, Some(handle))
+            }
+            crate::NetworkProxyHosting::ExecutorOnly => (
+                self.executor_proxy(Platform::native(), audit_metadata, active_decider)?,
+                None,
+            ),
+        };
+        Ok(StartedNetworkProxy {
+            proxy,
+            network_policy_decider: policy_decider,
+            _handle: handle,
+        })
+    }
+
+    pub(crate) fn executor_proxy(
+        &self,
+        executor_os: Platform,
+        audit_metadata: NetworkProxyAuditMetadata,
+        policy_decider: Option<Arc<dyn NetworkPolicyDecider>>,
+    ) -> std::io::Result<NetworkProxy> {
+        let state = NetworkProxyState::from_executor_policy(
+            self.runtime_config(),
+            self.constraints.clone(),
+            executor_os,
+            audit_metadata,
         )
-        .await
         .map_err(std::io::Error::other)?;
-        Ok(StartedNetworkProxy::new(proxy, handle, policy_decider))
+        let mut builder = NetworkProxy::builder().state(Arc::new(state));
+        if let Some(decider) = policy_decider {
+            builder = builder.policy_decider_arc(decider);
+        }
+        builder.build_for_executor().map_err(std::io::Error::other)
     }
 
     pub(crate) fn recompute_for_permission_profile(
@@ -467,17 +488,20 @@ impl NetworkProxySpec {
         &self,
         started_proxy: &StartedNetworkProxy,
     ) -> std::io::Result<()> {
-        let state = self
-            .build_config_state_for_spec(Platform::from_platform_os(Some(std::env::consts::OS)))?;
         started_proxy
             .proxy()
-            .replace_config_state(state)
+            .replace_policy(
+                self.runtime_config(),
+                self.constraints.clone(),
+                Platform::native(),
+            )
             .await
             .map_err(|err| {
                 std::io::Error::other(format!("failed to update network proxy state: {err}"))
             })
     }
 
+    #[cfg(test)]
     pub(crate) fn build_state_with_audit_metadata(
         &self,
         audit_metadata: NetworkProxyAuditMetadata,
@@ -492,25 +516,22 @@ impl NetworkProxySpec {
         ))
     }
 
-    pub(super) fn build_config_state_for_spec(
-        &self,
-        executor_os: Platform,
-    ) -> std::io::Result<ConfigState> {
-        build_config_state(
-            self.effective_config(),
-            self.constraints.clone(),
-            executor_os,
-        )
-        .map_err(|err| std::io::Error::other(format!("failed to build network proxy state: {err}")))
-    }
-
-    fn effective_config(&self) -> NetworkProxyConfig {
+    fn runtime_config(&self) -> NetworkProxyConfig {
         let mut config = self.config.clone();
         if !self.enabled() {
             // Retained managed constraints must not let brokerage activate a disabled proxy.
             config.set_credential_broker_enabled(/*enabled*/ false);
         }
         config
+    }
+
+    pub(super) fn build_config_state_for_spec(
+        &self,
+        executor_os: Platform,
+    ) -> std::io::Result<ConfigState> {
+        ConfigState::new(self.runtime_config(), self.constraints.clone(), executor_os).map_err(
+            |err| std::io::Error::other(format!("failed to build network proxy state: {err}")),
+        )
     }
 
     fn apply_requirements(

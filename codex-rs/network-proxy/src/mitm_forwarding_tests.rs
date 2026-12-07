@@ -214,7 +214,7 @@ async fn forwards_aoss_payload_hashes_and_signatures_over_tls() {
         .await
         .expect("local proxy");
     let mut env = HashMap::from([("ALIAS".to_string(), "prefix:test-secret-key".to_string())]);
-    proxy.apply_to_env_for_snapshot(&mut env);
+    proxy.apply_to_env_for_snapshot(&mut env).unwrap();
     assert_eq!(env["AWS_ACCESS_KEY_ID"], "MASKEDACCESSKEY");
     assert_eq!(env["AWS_CA_BUNDLE"], env["SSL_CERT_FILE"]);
     assert_eq!(Path::new(&env["AWS_CA_BUNDLE"]).parent(), Some(dir.path()));

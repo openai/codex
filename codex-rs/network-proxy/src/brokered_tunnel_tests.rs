@@ -5,7 +5,6 @@ use crate::NetworkMode;
 use crate::NetworkProxyConfig;
 use crate::NetworkProxyConstraints;
 use crate::NetworkProxyState;
-use crate::build_config_state;
 use crate::connection_lifecycle::ProxyListeners;
 use crate::runtime::ConfigReloader;
 use crate::runtime::ConfigReloaderFuture;
@@ -172,7 +171,7 @@ impl TestProxy {
             ..NetworkProxyConfig::default()
         };
         config.set_allowed_domains(vec!["127.0.0.1".to_string()]);
-        let config_state = build_config_state(
+        let config_state = ConfigState::new(
             config,
             NetworkProxyConstraints::default(),
             crate::Platform::native(),

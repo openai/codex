@@ -69,9 +69,7 @@ impl ToolOrchestrator {
             &tool_ctx.step_context.environments,
             attempt.enforce_managed_network,
             network_approval_spec,
-        )
-        .await
-        {
+        ) {
             Ok(network_approval) => network_approval,
             Err(err) => return (Err(err), None),
         };

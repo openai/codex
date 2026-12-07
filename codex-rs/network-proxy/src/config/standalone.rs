@@ -3,7 +3,6 @@ use super::NetworkProxyConfig;
 use crate::ConfigState;
 use crate::NetworkProxyConstraints;
 use crate::Platform;
-use crate::build_config_state;
 use crate::validate_policy_against_constraints;
 use anyhow::Result;
 use anyhow::ensure;
@@ -105,7 +104,7 @@ impl StaticNetworkProxyConfig {
             "standalone network proxy requires network.enabled = true"
         );
         validate_policy_against_constraints(&config.network, &config.constraints)?;
-        build_config_state(config.network, config.constraints, platform)
+        ConfigState::new(config.network, config.constraints, platform)
     }
 }
 

@@ -501,6 +501,7 @@ async fn start_command_under_sandbox(
     {
         Some(
             spec.start_proxy(
+                codex_core::NetworkProxyHosting::Local,
                 &permission_profile,
                 managed_proxy_routing_for_windows_sandbox(windows_sandbox_type),
                 local_binding_policy_for_sandbox(windows_sandbox_type, Some(std::env::consts::OS)),

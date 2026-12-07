@@ -375,9 +375,7 @@ async fn persisted_permissions_initialize_proxy_with_expandable_managed_allowlis
     )?;
     let proxy = codex_network_proxy::NetworkProxy::builder()
         .state(Arc::new(state))
-        .managed_by_codex(/*managed_by_codex*/ false)
-        .build()
-        .await?;
+        .build_for_executor()?;
     proxy.add_allowed_domain("newly-approved.example").await?;
     assert_eq!(
         proxy.current_cfg().await?.allowed_domains(),

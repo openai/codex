@@ -872,6 +872,7 @@ impl Session {
         skills_service: Arc<HostSkillsService>,
         plugins_manager: Arc<PluginsManager>,
         mcp_manager: Arc<McpManager>,
+        network_proxy_hosting: crate::NetworkProxyHosting,
         code_mode_session_provider: Arc<dyn codex_code_mode::CodeModeSessionProvider>,
         extensions: Arc<codex_extension_api::ExtensionRegistry<crate::config::Config>>,
         mut thread_extension_init: ExtensionDataInit,
@@ -1827,9 +1828,11 @@ impl Session {
                     spec,
                     current_exec_policy.as_ref(),
                     config.permissions.permission_profile(),
+                    network_proxy_hosting,
                     config.effective_local_windows_sandbox_type(),
                     network_policy_decider.as_ref().map(Arc::clone),
-                    Some(build_blocked_request_observer(Arc::clone(&network_approval))),
+                    (network_proxy_hosting == crate::NetworkProxyHosting::Local)
+                        .then(|| build_blocked_request_observer(Arc::clone(&network_approval))),
                     managed_network_requirements_configured,
                     network_proxy_audit_metadata.clone(),
                 )
@@ -1840,7 +1843,7 @@ impl Session {
                         managed_network_requirements_enabled,
                 ))
                 .await?;
-                (Some(network_proxy), Some(session_network_proxy))
+                (Some(network_proxy), session_network_proxy)
             } else {
                 (None, None)
             };
@@ -1852,7 +1855,7 @@ impl Session {
                     .is_some_and(crate::config::NetworkProxySpec::credential_broker_enabled)
             {
                 turn_environments.set_snapshot_credential_broker(
-                    SnapshotCredentialBrokerState::Ready(network_proxy.proxy()),
+                    SnapshotCredentialBrokerState::for_proxy(network_proxy.proxy()),
                 );
             }
 
@@ -2157,6 +2160,7 @@ impl Session {
                 budget_policy,
                 agent_control,
                 network_proxy: arc_swap::ArcSwapOption::from(network_proxy.map(Arc::new)),
+                network_proxy_hosting,
                 network_proxy_audit_metadata,
                 managed_network_requirements_configured,
                 network_approval: Arc::clone(&network_approval),

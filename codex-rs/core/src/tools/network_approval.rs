@@ -1232,7 +1232,7 @@ pub(crate) fn build_network_policy_decider(
     })
 }
 
-pub(crate) async fn begin_network_approval(
+pub(crate) fn begin_network_approval(
     session: &Arc<Session>,
     turn: &TurnContext,
     environments: &TurnEnvironmentSnapshot,
@@ -1265,9 +1265,6 @@ pub(crate) async fn begin_network_approval(
     let environment = environments
         .turn_environments()
         .find(|environment| environment.selection.environment_id == environment_id);
-    let executor_owns_proxy = network_policy.is_some()
-        && turn.config.permissions.network.is_none()
-        && environment.is_some_and(|environment| environment.environment().is_remote());
     let Some(proxy) = execution_network_proxy(
         session,
         turn,
@@ -1278,17 +1275,18 @@ pub(crate) async fn begin_network_approval(
         network_policy.as_ref(),
         &registration_id,
         fallback_policy_decider,
-    )
-    .await?
+    )?
     else {
         return Ok(None);
     };
+    let executor_owns_proxy = proxy.local_runtime().is_none()
+        && environment.is_some_and(|environment| environment.environment().is_remote());
     let cancellation_token = CancellationToken::new();
     let registration = session
         .services
         .network_approval
         .register_call(ActiveNetworkApprovalCall {
-            registration_id: registration_id.clone(),
+            registration_id,
             turn_id: turn.sub_id.clone(),
             root_turn_id: turn.turn_metadata_state.root_turn_id(),
             trigger,
@@ -1314,7 +1312,7 @@ pub(crate) async fn begin_network_approval(
 /// Resolve the issuing environment's network policy under controller requirements and
 /// return a proxy with unique execution attribution. Does not register an approval flow.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn execution_network_proxy(
+pub(crate) fn execution_network_proxy(
     session: &Session,
     turn: &TurnContext,
     environment: Option<&TurnEnvironment>,
@@ -1368,29 +1366,20 @@ pub(crate) async fn execution_network_proxy(
                     )
                 })?
         } else {
-            // This carrier never listens: the executor starts the real per-command proxy.
+            // Session validation admits attachment-owned policy only for remote executors.
+            // Without a session proxy, the executor hosts the per-command listeners.
             let executor_os = Platform::from_platform_os(
                 environment.and_then(|environment| environment.executor_platform_os.as_deref()),
             );
-            let state = owner_spec
-                .build_state_with_audit_metadata(
-                    session.services.network_proxy_audit_metadata.clone(),
+            owner_spec
+                .executor_proxy(
                     executor_os,
-                    codex_network_proxy::LocalBindingPolicy::DefaultFalse,
+                    session.services.network_proxy_audit_metadata.clone(),
+                    /*policy_decider*/ None,
                 )
                 .map_err(|error| {
                     ToolError::Rejected(format!(
                         "failed to build environment network policy: {error}"
-                    ))
-                })?;
-            NetworkProxy::builder()
-                .state(Arc::new(state))
-                .managed_by_codex(/*managed_by_codex*/ false)
-                .build()
-                .await
-                .map_err(|error| {
-                    ToolError::Rejected(format!(
-                        "failed to build execution-scoped network proxy: {error}"
                     ))
                 })?
         }
@@ -1449,6 +1438,14 @@ pub(crate) async fn remote_network_proxy_launch(
         )
         .await
         .map_err(|err| ToolError::Codex(CodexErr::Io(io::Error::other(err))))?;
+    if launch.proxy.enabled
+        && !environment.environment().is_remote()
+        && network.local_runtime().is_none()
+    {
+        return Err(ToolError::Rejected(
+            "network policy requires an executor-hosted proxy".to_string(),
+        ));
+    }
     if launch.proxy.enabled && !network_proxy.launch {
         return Err(ToolError::Rejected(
             "selected exec-server does not support executor-local network proxy launches"

@@ -92,6 +92,7 @@ pub(crate) struct SessionServices {
     pub(crate) local_agent_runtime: LocalAgentRuntime,
     pub(crate) budget_policy: crate::rollout_budget::ThreadBudgetPolicy,
     pub(crate) network_proxy: ArcSwapOption<StartedNetworkProxy>,
+    pub(crate) network_proxy_hosting: crate::NetworkProxyHosting,
     pub(crate) network_proxy_audit_metadata: NetworkProxyAuditMetadata,
     pub(crate) managed_network_requirements_configured: bool,
     pub(crate) network_approval: Arc<NetworkApprovalService>,

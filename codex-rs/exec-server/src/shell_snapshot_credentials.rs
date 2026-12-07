@@ -125,7 +125,9 @@ pub(super) async fn prepare(
             discovered.insert(key.clone(), value.clone());
         }
     }
-    proxy.apply_to_env_for_snapshot(&mut discovered);
+    proxy
+        .apply_to_env_for_snapshot(&mut discovered)
+        .map_err(|_| unsupported())?;
     let discovered_metadata = proxy.credential_broker_environment(&discovered);
     snapshot.environment.extend(configured.clone());
     snapshot.environment.retain(|key, _| {
@@ -133,7 +135,9 @@ pub(super) async fn prepare(
             && !key.starts_with(SNAPSHOT_BROKERED_UNSET_ENV_PREFIX)
             && !key.starts_with(CONFIGURED_VALUE_PREFIX)
     });
-    proxy.apply_to_env(&mut snapshot.environment);
+    proxy
+        .apply_to_env(&mut snapshot.environment)
+        .map_err(|_| unsupported())?;
     proxy
         .handle_unmasked_credentials(
             &mut snapshot.environment,
