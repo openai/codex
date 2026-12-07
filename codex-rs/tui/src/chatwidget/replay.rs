@@ -445,6 +445,7 @@ impl ChatWidget {
             }
             let Turn {
                 id: turn_id,
+                client_turn_id,
                 root_turn_id,
                 items,
                 status,
@@ -680,6 +681,7 @@ impl ChatWidget {
                         thread_id: self.thread_id.map(|id| id.to_string()).unwrap_or_default(),
                         turn: Turn {
                             id: turn_id,
+                            client_turn_id,
                             root_turn_id,
                             items_view: codex_app_server_protocol::TurnItemsView::NotLoaded,
                             items: Vec::new(),

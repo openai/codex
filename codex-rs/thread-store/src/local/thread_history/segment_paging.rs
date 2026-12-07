@@ -108,6 +108,7 @@ pub(super) async fn page_turn_rows(
         query.push(
             r#"SELECT
     turn_id,
+    client_turn_id,
     root_turn_id,
     rollout_ordinal,
     status,

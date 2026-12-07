@@ -386,6 +386,7 @@ async fn check_thread_title_generation(scenario: TitleScenario) -> color_eyre::R
         .turns
         .push(Turn {
             id: "existing-turn".to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             items: vec![ThreadItem::untimed(title_user_message(
                 "user-message",

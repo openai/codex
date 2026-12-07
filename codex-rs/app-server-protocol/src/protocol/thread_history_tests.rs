@@ -978,6 +978,7 @@ fn replays_file_backed_image_generation_end_events_into_turn_history() {
             turns[0],
             Turn {
                 id: "turn-image".into(),
+                client_turn_id: None,
                 root_turn_id: None,
                 status: TurnStatus::Completed,
                 error: None,
@@ -2161,6 +2162,14 @@ fn active_turn_metadata_snapshot_tracks_turn_lifecycle() {
     );
     assert_eq!(builder.active_turn_snapshot().unwrap().items.len(), 1);
     assert_eq!(
+        builder
+            .active_turn_snapshot()
+            .unwrap()
+            .client_turn_id
+            .as_deref(),
+        Some(client_turn_id)
+    );
+    assert_eq!(
         builder.active_turn_snapshot().unwrap().root_turn_id,
         expected.root_turn_id
     );
@@ -2189,7 +2198,9 @@ fn active_turn_metadata_snapshot_tracks_turn_lifecycle() {
         Some(Turn::from(expected.clone()))
     );
     assert_eq!(builder.active_turn_snapshot().unwrap().items.len(), 1);
-    assert_eq!(builder.finish()[0].root_turn_id, expected.root_turn_id);
+    let turns = builder.finish();
+    assert_eq!(turns[0].root_turn_id, expected.root_turn_id);
+    assert_eq!(turns[0].client_turn_id.as_deref(), Some(client_turn_id));
 }
 
 #[test]
@@ -2388,6 +2399,7 @@ fn late_turn_complete_with_embedded_error_preserves_active_turn() {
         vec![
             Turn {
                 id: "turn-a".into(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: TurnItemsView::Full,
                 items: vec![ThreadItem::untimed(ThreadItemPayload::UserMessage {
@@ -2413,6 +2425,7 @@ fn late_turn_complete_with_embedded_error_preserves_active_turn() {
             },
             Turn {
                 id: "turn-b".into(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: TurnItemsView::Full,
                 items: vec![ThreadItem::untimed(ThreadItemPayload::UserMessage {
@@ -2499,6 +2512,7 @@ fn preserves_compaction_only_turn() {
         turns,
         vec![Turn {
             id: "turn-compact".into(),
+            client_turn_id: None,
             root_turn_id: None,
             status: TurnStatus::Completed,
             error: None,
@@ -2734,6 +2748,7 @@ fn out_of_turn_error_does_not_create_or_fail_a_turn() {
         turns[0],
         Turn {
             id: "turn-a".into(),
+            client_turn_id: None,
             root_turn_id: None,
             status: TurnStatus::Completed,
             error: None,
@@ -2831,6 +2846,7 @@ fn turn_complete_with_embedded_error_marks_turn_failed() {
         build_turns_from_rollout_items(&items),
         vec![Turn {
             id: "turn-a".into(),
+            client_turn_id: None,
             root_turn_id: None,
             items_view: TurnItemsView::Full,
             items: vec![ThreadItem::untimed(ThreadItemPayload::UserMessage {

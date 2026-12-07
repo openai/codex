@@ -254,6 +254,7 @@ mod tests {
             name: None,
             turns: vec![Turn {
                 id: "turn-1".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items: items.into_iter().map(ThreadItem::untimed).collect(),
                 items_view: TurnItemsView::Full,

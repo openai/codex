@@ -10,6 +10,7 @@ use color_eyre::eyre::bail;
 pub(super) fn turn(summary: cloud::TurnSummary) -> Result<protocol::Turn> {
     Ok(protocol::Turn {
         id: summary.id,
+        client_turn_id: None,
         root_turn_id: None,
         items: Vec::new(),
         items_view: protocol::TurnItemsView::NotLoaded,

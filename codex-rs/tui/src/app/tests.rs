@@ -10252,6 +10252,7 @@ async fn resizing_empty_transcript_schedules_settled_size_recheck() {
 pub(super) fn test_turn(turn_id: &str, status: TurnStatus, items: Vec<ThreadItemPayload>) -> Turn {
     Turn {
         id: turn_id.to_string(),
+        client_turn_id: None,
         root_turn_id: None,
         items_view: codex_app_server_protocol::TurnItemsView::Full,
         items: items.into_iter().map(ThreadItem::untimed).collect(),
@@ -12076,6 +12077,7 @@ async fn replay_thread_snapshot_replays_turn_history_in_order() {
             turns: vec![
                 Turn {
                     id: "turn-1".to_string(),
+                    client_turn_id: None,
                     root_turn_id: None,
                     items_view: codex_app_server_protocol::TurnItemsView::Full,
                     items: vec![ThreadItem::untimed(ThreadItemPayload::UserMessage {
@@ -12094,6 +12096,7 @@ async fn replay_thread_snapshot_replays_turn_history_in_order() {
                 },
                 Turn {
                     id: "turn-2".to_string(),
+                    client_turn_id: None,
                     root_turn_id: None,
                     items_view: codex_app_server_protocol::TurnItemsView::Full,
                     items: vec![

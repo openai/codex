@@ -13137,6 +13137,13 @@ class Turn(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
     )
+    client_turn_id: Annotated[
+        str | None,
+        Field(
+            alias="clientTurnId",
+            description="Opaque identifier supplied by the caller when starting this turn, if any.",
+        ),
+    ] = None
     completed_at: Annotated[
         int | None,
         Field(

@@ -18,6 +18,7 @@ fn payloads(turn: &Turn, items: &[ThreadItem]) -> Vec<(String, ThreadItemPayload
 fn turn(id: &str, status: TurnStatus, item_ids: &[&str]) -> Turn {
     Turn {
         id: id.to_string(),
+        client_turn_id: None,
         root_turn_id: None,
         items: item_ids
             .iter()

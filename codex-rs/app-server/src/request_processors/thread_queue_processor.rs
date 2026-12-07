@@ -249,6 +249,7 @@ impl ThreadQueueRequestProcessor {
         Ok(ThreadQueueStartResponse {
             turn: Turn {
                 id: turn_id,
+                client_turn_id: None,
                 root_turn_id: Some(root_turn_id),
                 items: vec![],
                 items_view: TurnItemsView::NotLoaded,

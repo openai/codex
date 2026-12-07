@@ -3710,6 +3710,7 @@ async fn image_submission_is_portable_for_new_turns_and_steers() {
             chat.replay_cloud_recovery(
                 vec![Turn {
                     id: "turn".into(),
+                    client_turn_id: None,
                     root_turn_id: None,
                     items_view: codex_app_server_protocol::TurnItemsView::Full,
                     items: vec![codex_app_server_protocol::ThreadItem::untimed(

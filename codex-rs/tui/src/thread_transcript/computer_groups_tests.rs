@@ -24,6 +24,7 @@ fn computer(id: &str) -> ThreadItemPayload {
 fn turn(id: &str, items: Vec<ThreadItemPayload>) -> Turn {
     Turn {
         id: id.to_string(),
+        client_turn_id: None,
         root_turn_id: None,
         items: items.into_iter().map(ThreadItem::untimed).collect(),
         items_view: TurnItemsView::Full,

@@ -401,6 +401,8 @@ impl<'de> Deserialize<'de> for Thread {
 pub struct Turn {
     /// Identifier for this turn. Codex-generated turn IDs are UUIDv7.
     pub id: String,
+    /// Opaque identifier supplied by the caller when starting this turn, if any.
+    pub client_turn_id: Option<String>,
     /// ID of the first turn in the chain of work that led to this turn.
     /// Pass this as `rootTurnId` when starting work on behalf of this turn.
     /// May be null in older history or a `review/start` response.

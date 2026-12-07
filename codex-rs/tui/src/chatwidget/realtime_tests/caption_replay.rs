@@ -11,6 +11,7 @@ async fn replay_preserves_typed_updates_before_voice_steers_the_turn() {
     chat.replay_thread_turns(
         vec![Turn {
             id: "typed-then-voice".into(),
+            client_turn_id: None,
             root_turn_id: None,
             items: vec![
                 ThreadItem::untimed(user_item("Typed question")),
@@ -81,6 +82,7 @@ async fn in_progress_voice_replay_restores_the_late_reasoning_guard() {
     chat.replay_thread_turns(
         vec![Turn {
             id: "saved-voice-turn".into(),
+            client_turn_id: None,
             root_turn_id: None,
             items: vec![ThreadItem::untimed(voice_request.clone())],
             items_view: TurnItemsView::Full,

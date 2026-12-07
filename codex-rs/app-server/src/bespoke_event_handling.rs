@@ -173,6 +173,7 @@ pub(crate) async fn apply_bespoke_event_handling(
                 let turn = state.active_turn_metadata_snapshot().map(Turn::from);
                 turn.unwrap_or_else(|| Turn {
                     id: payload.turn_id.clone(),
+                    client_turn_id: payload.client_turn_id,
                     root_turn_id: payload.root_turn_id.clone(),
                     items: Vec::new(),
                     items_view: TurnItemsView::NotLoaded,
@@ -1201,6 +1202,7 @@ pub(crate) async fn apply_bespoke_event_handling(
                     event_turn_id,
                     TurnCompletionMetadata {
                         status: TurnStatus::Interrupted,
+                        client_turn_id: aborted.client_turn_id,
                         root_turn_id: aborted.root_turn_id,
                         error: aborted.error.map(TurnError::from),
                         last_agent_message: None,
@@ -1370,6 +1372,7 @@ async fn handle_turn_plan_update(
 
 struct TurnCompletionMetadata {
     status: TurnStatus,
+    client_turn_id: Option<String>,
     root_turn_id: Option<String>,
     error: Option<TurnError>,
     last_agent_message: Option<ThreadItem>,
@@ -1392,6 +1395,7 @@ async fn emit_turn_completed_with_status(
         thread_id: conversation_id.to_string(),
         turn: Turn {
             id: event_turn_id,
+            client_turn_id: turn_completion_metadata.client_turn_id,
             root_turn_id: turn_completion_metadata.root_turn_id,
             items,
             items_view,
@@ -1564,6 +1568,7 @@ async fn handle_turn_complete(
         event_turn_id,
         TurnCompletionMetadata {
             status,
+            client_turn_id: turn_complete_event.client_turn_id,
             root_turn_id: turn_complete_event.root_turn_id,
             error,
             last_agent_message,
@@ -1590,6 +1595,7 @@ async fn handle_turn_interrupted(
         event_turn_id,
         TurnCompletionMetadata {
             status: TurnStatus::Interrupted,
+            client_turn_id: turn_aborted_event.client_turn_id,
             root_turn_id: turn_aborted_event.root_turn_id,
             error: turn_aborted_event.error.map(TurnError::from),
             last_agent_message: None,
@@ -3029,6 +3035,7 @@ mod tests {
 
     #[tokio::test]
     async fn turn_started_omits_active_snapshot_items() -> Result<()> {
+        let client_turn_id = "caller:thread/turn-1";
         let codex_home = TempDir::new()?;
         let config = load_default_config_for_test(&codex_home).await;
         let thread_manager = Arc::new(
@@ -3054,7 +3061,7 @@ mod tests {
                 &EventMsg::TurnStarted(codex_protocol::protocol::TurnStartedEvent {
                     turn_attribution: None,
                     turn_id: "turn-1".to_string(),
-                    client_turn_id: None,
+                    client_turn_id: Some(client_turn_id.to_string()),
                     root_turn_id: None,
                     trace_id: None,
                     started_at: Some(42),
@@ -3092,7 +3099,7 @@ mod tests {
                 msg: EventMsg::TurnStarted(codex_protocol::protocol::TurnStartedEvent {
                     turn_attribution: None,
                     turn_id: "turn-1".to_string(),
-                    client_turn_id: None,
+                    client_turn_id: Some(client_turn_id.to_string()),
                     root_turn_id: None,
                     trace_id: None,
                     started_at: Some(42),
@@ -3113,6 +3120,7 @@ mod tests {
         match msg {
             ServerNotification::TurnStarted(n) => {
                 assert_eq!(n.turn.id, "turn-1");
+                assert_eq!(n.turn.client_turn_id.as_deref(), Some(client_turn_id));
                 assert_eq!(n.turn.items_view, TurnItemsView::NotLoaded);
                 assert!(n.turn.items.is_empty());
             }
@@ -3354,6 +3362,7 @@ mod tests {
     async fn test_handle_turn_complete_emits_completed_without_error() -> Result<()> {
         let conversation_id = ThreadId::new();
         let event_turn_id = "complete1".to_string();
+        let client_turn_id = "caller:completed";
         let (tx, mut rx) = mpsc::channel(CHANNEL_CAPACITY);
         let outgoing = Arc::new(OutgoingMessageSender::new(
             tx,
@@ -3376,7 +3385,10 @@ mod tests {
             &thread_state,
         )
         .await;
-        let event = turn_complete_event(&event_turn_id);
+        let event = TurnCompleteEvent {
+            client_turn_id: Some(client_turn_id.to_string()),
+            ..turn_complete_event(&event_turn_id)
+        };
         {
             let mut state = thread_state.lock().await;
             state.track_current_turn_event(
@@ -3384,7 +3396,7 @@ mod tests {
                 &EventMsg::TurnStarted(codex_protocol::protocol::TurnStartedEvent {
                     turn_attribution: None,
                     turn_id: event_turn_id.clone(),
-                    client_turn_id: None,
+                    client_turn_id: Some(client_turn_id.to_string()),
                     root_turn_id: None,
                     trace_id: None,
                     started_at: Some(42),
@@ -3455,6 +3467,7 @@ mod tests {
         match msg {
             ServerNotification::TurnCompleted(n) => {
                 assert_eq!(n.turn.id, event_turn_id);
+                assert_eq!(n.turn.client_turn_id.as_deref(), Some(client_turn_id));
                 assert_eq!(n.turn.status, TurnStatus::Completed);
                 assert_eq!(n.turn.items_view, TurnItemsView::Summary);
                 assert!(matches!(
@@ -3477,6 +3490,7 @@ mod tests {
     async fn test_handle_turn_interrupted_emits_interrupted_without_error() -> Result<()> {
         let conversation_id = ThreadId::new();
         let event_turn_id = "interrupt1".to_string();
+        let client_turn_id = "caller:interrupted";
         let thread_state = new_thread_state();
         thread_state
             .lock()
@@ -3509,6 +3523,7 @@ mod tests {
             event_turn_id.clone(),
             TurnAbortedEvent {
                 root_turn_id: Some("root-a".to_string()),
+                client_turn_id: Some(client_turn_id.to_string()),
                 ..turn_aborted_event(&event_turn_id)
             },
             &outgoing,
@@ -3520,6 +3535,7 @@ mod tests {
         match msg {
             ServerNotification::TurnCompleted(n) => {
                 assert_eq!(n.turn.id, event_turn_id);
+                assert_eq!(n.turn.client_turn_id.as_deref(), Some(client_turn_id));
                 assert_eq!(n.turn.root_turn_id.as_deref(), Some("root-a"));
                 assert_eq!(n.turn.status, TurnStatus::Interrupted);
                 assert_eq!(n.turn.error, None);

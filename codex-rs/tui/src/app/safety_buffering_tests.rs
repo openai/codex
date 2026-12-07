@@ -4,6 +4,7 @@ use codex_app_server_protocol::TurnItemsView;
 fn turn(id: &str, status: TurnStatus) -> Turn {
     Turn {
         id: id.to_string(),
+        client_turn_id: None,
         root_turn_id: None,
         items: Vec::new(),
         items_view: TurnItemsView::Full,

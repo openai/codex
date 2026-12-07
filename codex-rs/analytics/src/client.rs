@@ -1108,6 +1108,7 @@ fn session_event_to_analytics_notification(
 fn analytics_turn(turn_id: &str, status: TurnStatus) -> Turn {
     Turn {
         id: turn_id.to_string(),
+        client_turn_id: None,
         root_turn_id: None,
         items: Vec::new(),
         items_view: TurnItemsView::NotLoaded,

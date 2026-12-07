@@ -52,6 +52,7 @@ pub(super) struct RolloutHistoryPosition {
 pub(super) struct StoredTurnRow {
     pub position: RolloutHistoryPosition,
     pub turn_id: String,
+    pub client_turn_id: Option<String>,
     pub root_turn_id: Option<String>,
     pub status: StoredTurnStatus,
     pub error: Option<StoredTurnError>,
@@ -140,6 +141,7 @@ pub(in crate::local) async fn list_turns(
         };
         turns.push(StoredTurn {
             turn_id: turn.turn_id,
+            client_turn_id: turn.client_turn_id,
             root_turn_id: turn.root_turn_id,
             items,
             items_view: params.items_view,
@@ -326,6 +328,7 @@ pub(super) fn stored_turn_row(row: sqlx::sqlite::SqliteRow) -> ThreadStoreResult
             rollout_ordinal: row.try_get("rollout_ordinal")?,
         },
         turn_id: row.try_get("turn_id")?,
+        client_turn_id: row.try_get("client_turn_id")?,
         root_turn_id: row.try_get("root_turn_id")?,
         status,
         error,

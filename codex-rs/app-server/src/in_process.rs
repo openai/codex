@@ -1262,6 +1262,7 @@ mod tests {
                 thread_id: "thread-1".to_string(),
                 turn: Turn {
                     id: "turn-1".to_string(),
+                    client_turn_id: None,
                     root_turn_id: None,
                     items: Vec::new(),
                     items_view: TurnItemsView::NotLoaded,

@@ -47,6 +47,7 @@ async fn usage_notice_preserves_composer_geometry_on_recovery() -> Result<()> {
                     thread_id: ThreadId::new().to_string(),
                     turn: Turn {
                         id: "turn".into(),
+                        client_turn_id: None,
                         root_turn_id: None,
                         items_view: TurnItemsView::Full,
                         items: Vec::new(),

@@ -367,6 +367,7 @@ async fn apply_change_set(
 INSERT INTO thread_turns (
     thread_id,
     turn_id,
+    client_turn_id,
     root_turn_id,
     rollout_ordinal,
     rollout_byte_offset,
@@ -377,7 +378,7 @@ INSERT INTO thread_turns (
     started_at,
     completed_at,
     duration_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(thread_id, turn_id) DO UPDATE SET
     root_turn_id = COALESCE(thread_turns.root_turn_id, excluded.root_turn_id),
     rollout_end_ordinal = excluded.rollout_end_ordinal,
@@ -393,6 +394,7 @@ WHERE thread_turns.rollout_end_ordinal IS NULL
         )
         .bind(thread_id)
         .bind(turn_id.as_str())
+        .bind(turn.client_turn_id)
         .bind(turn.root_turn_id)
         .bind(rollout_ordinal)
         .bind(rollout_byte_offset)
