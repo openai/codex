@@ -33,6 +33,7 @@ pub struct SpawnAgentToolOptions {
     pub expose_service_tier: bool,
     pub multi_agent_version: MultiAgentVersion,
     pub model_catalog_in_context: bool,
+    pub hide_model_catalog_in_context: bool,
     pub usage_hint_text: Option<String>,
 }
 
@@ -47,6 +48,7 @@ impl Default for SpawnAgentToolOptions {
             expose_service_tier: false,
             multi_agent_version: MultiAgentVersion::Disabled,
             model_catalog_in_context: false,
+            hide_model_catalog_in_context: false,
             usage_hint_text: None,
         }
     }
@@ -97,6 +99,9 @@ pub fn create_spawn_agent_tool_v1(options: SpawnAgentToolOptions) -> ToolSpec {
             description: spawn_agent_tool_description(
                 available_models_description.as_deref(),
                 options.model_catalog_in_context,
+                (!options.hide_agent_type_model_reasoning
+                    && !options.hide_model_catalog_in_context)
+                    .then_some(SPAWN_AGENT_MODEL_CATALOG_GUIDANCE),
                 inherited_model_guidance,
                 return_value_description,
                 options.usage_hint_text,
@@ -149,8 +154,7 @@ pub fn create_spawn_agent_tool_v2(
         description: spawn_agent_tool_description_v2(
             available_models_description.as_deref(),
             options.model_catalog_in_context,
-            options
-                .expose_spawn_agent_model_overrides
+            (options.expose_spawn_agent_model_overrides && !options.hide_model_catalog_in_context)
                 .then_some(SPAWN_AGENT_MODEL_CATALOG_GUIDANCE),
             inherited_model_guidance,
             options.usage_hint_text,
@@ -722,13 +726,12 @@ fn hide_spawn_agent_metadata_options(properties: &mut BTreeMap<String, JsonSchem
 fn spawn_agent_tool_description(
     available_models_description: Option<&str>,
     model_catalog_in_context: bool,
+    model_catalog_guidance: Option<&str>,
     inherited_model_guidance: Option<&str>,
     return_value_description: &str,
     usage_hint_text: Option<String>,
 ) -> String {
-    let model_catalog_guidance = inherited_model_guidance
-        .map(|_| SPAWN_AGENT_MODEL_CATALOG_GUIDANCE)
-        .unwrap_or_default();
+    let model_catalog_guidance = model_catalog_guidance.unwrap_or_default();
     let inherited_model_guidance = inherited_model_guidance.unwrap_or_default();
 
     let tool_description = if model_catalog_in_context {

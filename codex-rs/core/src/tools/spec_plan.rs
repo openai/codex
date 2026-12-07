@@ -1669,6 +1669,10 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
             .config
             .multi_agent_v2
             .expose_spawn_agent_service_tier;
+        let hide_model_catalog_in_context = turn_context
+            .config
+            .features
+            .enabled(Feature::HideModelCatalogInContext);
         if multi_agent_v2_enabled(turn_context) {
             let model_messages = ResolvedModelMessages::from_model(context.model_info);
             let v3 = turn_context.multi_agent_version == MultiAgentVersion::V3;
@@ -1746,6 +1750,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                             available_models: turn_context.available_models.clone(),
                             expose_service_tier,
                             multi_agent_version: turn_context.multi_agent_version,
+                            hide_model_catalog_in_context,
                             model_catalog_in_context: turn_context
                                 .config
                                 .features
@@ -1852,6 +1857,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                 SpawnAgentHandler::new(SpawnAgentToolOptions {
                     available_models: turn_context.available_models.clone(),
                     multi_agent_version: turn_context.multi_agent_version,
+                    hide_model_catalog_in_context,
                     model_catalog_in_context: turn_context
                         .config
                         .features

@@ -609,6 +609,10 @@ impl Session {
                     .config
                     .features
                     .enabled(Feature::ModelCatalogInContext)
+                && !turn_context
+                    .config
+                    .features
+                    .enabled(Feature::HideModelCatalogInContext)
             {
                 ModelCatalogState::new(
                     &turn_context.available_models,

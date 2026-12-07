@@ -1156,6 +1156,9 @@
             "guardianv3": {
               "$ref": "#/definitions/FeatureToml_for_GuardianV3ConfigToml"
             },
+            "hide_model_catalog_in_context": {
+              "type": "boolean"
+            },
             "hooks": {
               "type": "boolean"
             },
@@ -8704,6 +8707,9 @@
         },
         "guardianv3": {
           "$ref": "#/definitions/FeatureToml_for_GuardianV3ConfigToml"
+        },
+        "hide_model_catalog_in_context": {
+          "type": "boolean"
         },
         "hooks": {
           "type": "boolean"

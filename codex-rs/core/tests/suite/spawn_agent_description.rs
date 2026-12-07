@@ -166,11 +166,13 @@ async fn model_catalog_flag_controls_refresh(
     Ok(())
 }
 
-#[test_case(false; "schema")]
-#[test_case(true; "context")]
+#[test_case(false, true; "schema")]
+#[test_case(true, false; "context")]
+#[test_case(true, true; "hidden")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn expanded_spawn_model_catalog_and_error_preserve_the_visible_limit(
     model_catalog_in_context: bool,
+    hide_model_catalog_in_context: bool,
 ) -> Result<()> {
     let server = start_mock_server().await;
     let long_description = "x".repeat(300);
@@ -239,6 +241,13 @@ async fn expanded_spawn_model_catalog_and_error_preserve_the_visible_limit(
                 .features
                 .set_enabled(Feature::ModelCatalogInContext, model_catalog_in_context)
                 .unwrap();
+            config
+                .features
+                .set_enabled(
+                    Feature::HideModelCatalogInContext,
+                    hide_model_catalog_in_context,
+                )
+                .expect("configure world-state listing");
             config.multi_agent_v2.hide_spawn_agent_metadata = false;
         })
         .build_with_auto_env(&server)
@@ -248,25 +257,29 @@ async fn expanded_spawn_model_catalog_and_error_preserve_the_visible_limit(
 
     let requests = responses.requests();
     assert_eq!(requests.len(), 2);
-    let listing = if model_catalog_in_context {
-        requests[0]
-            .message_input_texts("developer")
-            .into_iter()
-            .find(|message| message.starts_with("<model_catalog>"))
-            .expect("model catalog context")
-    } else {
-        spawn_agent_description(&requests[0].body_json(), MULTI_AGENT_V2_NAMESPACE)
-            .expect("spawn_agent description")
-    };
+    let description = spawn_agent_description(&requests[0].body_json(), MULTI_AGENT_V2_NAMESPACE)
+        .expect("spawn_agent description");
+    let catalog = requests[0]
+        .message_input_texts("developer")
+        .into_iter()
+        .find(|message| message.starts_with("<model_catalog>"));
+    let show_catalog = model_catalog_in_context && !hide_model_catalog_in_context;
+    assert_eq!(catalog.is_some(), show_catalog);
+    assert_eq!(description.contains("<model_catalog>"), show_catalog);
+    let expected = (1..=16)
+        .map(|index| format!("picker-model-{index:02}"))
+        .collect::<Vec<_>>();
+    let listing = catalog.as_deref().unwrap_or(&description);
     let listed = listing
         .lines()
         .filter_map(|line| line.strip_prefix("- `"))
         .filter_map(|line| line.split_once('`').map(|(slug, _)| slug.to_string()))
         .collect::<Vec<_>>();
-    let expected = (1..=16)
-        .map(|index| format!("picker-model-{index:02}"))
-        .collect::<Vec<_>>();
-    assert_eq!(listed, expected);
+    if model_catalog_in_context && hide_model_catalog_in_context {
+        assert!(listed.is_empty());
+    } else {
+        assert_eq!(listed, expected);
+    }
     if model_catalog_in_context {
         assert!(!listing.contains(&"x".repeat(251)));
     } else {
