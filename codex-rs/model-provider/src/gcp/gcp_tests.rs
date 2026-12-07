@@ -2,6 +2,7 @@ use codex_models_manager::ModelsManagerConfig;
 use codex_protocol::config_types::ModelProviderAuthInfo;
 use codex_protocol::openai_models::ApplyPatchToolType;
 use codex_protocol::openai_models::ModelOrigin;
+use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::MultiAgentVersion;
 use pretty_assertions::assert_eq;
 
@@ -237,7 +238,7 @@ async fn credential_files_scope_token_caches_and_refreshes() {
 }
 
 #[tokio::test]
-async fn bundled_vertex_models_filter_catalog_and_normalize_unsupported_tool_metadata() {
+async fn bundled_vertex_models_filter_catalog_and_normalize_tool_metadata() {
     let provider = GcpModelProvider::new(
         ModelProviderInfo::create_gcp_provider(),
         /*auth_manager*/ None,
@@ -267,8 +268,6 @@ async fn bundled_vertex_models_filter_catalog_and_normalize_unsupported_tool_met
     })
     .collect();
     for model in &mut expected {
-        model.use_responses_lite = false;
-        model.tool_mode = Some(ToolMode::Direct);
         model.apply_patch_tool_type = None;
     }
 
@@ -292,8 +291,11 @@ async fn bundled_vertex_models_filter_catalog_and_normalize_unsupported_tool_met
 }
 
 #[tokio::test]
-async fn configured_vertex_models_filter_catalog_and_normalize_tool_metadata_without_cache() {
-    for model in ["gpt-6.1-sol", "gpt-6.1-terra"] {
+async fn configured_vertex_models_preserve_catalog_tool_mode_and_response_format() {
+    for (model, use_responses_lite, tool_mode) in [
+        ("gpt-6.1-sol", false, ToolMode::Direct),
+        ("gpt-6.1-terra", true, ToolMode::CodeModeOnly),
+    ] {
         let provider = GcpModelProvider::new(
             ModelProviderInfo::create_gcp_provider(),
             /*auth_manager*/ None,
@@ -304,13 +306,11 @@ async fn configured_vertex_models_filter_catalog_and_normalize_tool_metadata_wit
             .into_iter()
             .find(|info| info.slug == model)
             .expect("bundled model catalog should contain the supported Vertex model");
-        configured_model.use_responses_lite = true;
-        configured_model.tool_mode = Some(ToolMode::CodeModeOnly);
+        configured_model.use_responses_lite = use_responses_lite;
+        configured_model.tool_mode = Some(tool_mode);
         configured_model.apply_patch_tool_type = Some(ApplyPatchToolType::Freeform);
         configured_model.multi_agent_version = Some(MultiAgentVersion::V2);
         let mut expected_model = configured_model.clone();
-        expected_model.use_responses_lite = false;
-        expected_model.tool_mode = Some(ToolMode::Direct);
         expected_model.apply_patch_tool_type = None;
         let mut unsupported_model = configured_model.clone();
         unsupported_model.slug = "gpt-6-sol".to_string();

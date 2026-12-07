@@ -629,10 +629,6 @@ async fn provider_automatic_compaction_uses_v2_responses_endpoint(
                     config.model_reasoning_summary = Some(ReasoningSummary::Detailed);
                     config
                         .features
-                        .enable(Feature::IncrementalToolsLegacyGcp)
-                        .expect("enable incremental tools on Vertex");
-                    config
-                        .features
                         .enable(Feature::RemoteCompactionV2)
                         .expect("test config should allow feature update");
                 }),
@@ -763,8 +759,10 @@ async fn provider_automatic_compaction_uses_v2_responses_endpoint(
             for request in &response_requests {
                 assert_eq!(request.body_json()["reasoning"].get("summary"), None);
                 assert_eq!(
-                    request.header("x-openai-internal-codex-responses-lite"),
-                    None
+                    request
+                        .header("x-openai-internal-codex-responses-lite")
+                        .as_deref(),
+                    Some("true")
                 );
                 assert!(!request.inputs_of_type("additional_tools").is_empty());
             }

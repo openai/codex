@@ -12,9 +12,7 @@ use codex_protocol::dynamic_tools::DynamicToolFunctionSpec;
 use codex_protocol::dynamic_tools::DynamicToolNamespaceSpec;
 use codex_protocol::dynamic_tools::DynamicToolNamespaceTool;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
-use codex_protocol::openai_models::ApplyPatchToolType;
 use codex_protocol::openai_models::ReasoningEffort;
-use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::MultiAgentVersion;
@@ -25,7 +23,6 @@ use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
-use serde_json::Value;
 use serde_json::json;
 use test_case::test_case;
 use wiremock::Mock;
@@ -94,25 +91,32 @@ async fn vertex_credential_file_is_retained_when_refreshing_after_401() -> Resul
     Ok(())
 }
 
-#[test_case("gpt-6.1-sol", false; "sol")]
-#[test_case("gpt-6.1-terra", false; "terra")]
-#[test_case("gpt-6.2-astra", false; "astra_62")]
-#[test_case("gpt-6.2-sol", false; "sol_62")]
-#[test_case("gpt-6.1-sol", true; "sol_incremental")]
+#[test_case("gpt-6-astra", true; "astra")]
+#[test_case("gpt-6-luna", true; "luna")]
+#[test_case("gpt-6.1-sol", true; "sol")]
+#[test_case("gpt-6.1-terra", true; "terra")]
+#[test_case("gpt-6.2-astra", true; "astra_62")]
+#[test_case("gpt-6.2-sol", true; "sol_62")]
+#[test_case("gpt-6.1-sol", false; "sol_without_incremental_tools")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn vertex_requests_use_command_auth_with_namespaces_and_tool_search(
+async fn vertex_requests_use_responses_lite_and_code_mode_only(
     model: &str,
     incremental_tools: bool,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = responses::start_mock_server().await;
-    let response = responses::mount_sse_once(
+    let response = responses::mount_sse_sequence(
         &server,
-        responses::sse(vec![
-            responses::ev_response_created("resp-1"),
-            responses::ev_completed("resp-1"),
-        ]),
+        ["resp-1", "resp-2"]
+            .into_iter()
+            .map(|id| {
+                responses::sse(vec![
+                    responses::ev_response_created(id),
+                    responses::ev_completed(id),
+                ])
+            })
+            .collect(),
     )
     .await;
     let auth_fixture = ProviderAuthCommandFixture::fixed_token("vertex-access-token")?;
@@ -124,26 +128,18 @@ async fn vertex_requests_use_command_auth_with_namespaces_and_tool_search(
     provider.auth = Some(auth_fixture.auth());
 
     let mut test = test_codex()
-        .with_model_info_override(model, |model| {
-            model.use_responses_lite = true;
-            model.tool_mode = Some(ToolMode::CodeModeOnly);
-            model.apply_patch_tool_type = Some(ApplyPatchToolType::Freeform);
-            model.supports_search_tool = true;
-            model.multi_agent_version = Some(MultiAgentVersion::V2);
-        })
         .with_model(model)
         .with_config(move |config| {
             config.model_provider_id = GCP_PROVIDER_ID.to_string();
             config.model_provider = provider;
             config.base_instructions = Some("Vertex test instructions".to_string());
-            config
-                .features
-                .set_enabled(Feature::IncrementalToolsLegacyGcp, incremental_tools)
-                .expect("configure incremental tools on Vertex");
-            config
-                .features
-                .set_enabled(Feature::IncrementalToolsLegacy, !incremental_tools)
-                .expect("configure independent Bedrock flag");
+            config.allow_persistent_dynamic_tool_updates = true;
+            if !incremental_tools {
+                config
+                    .features
+                    .disable(Feature::IncrementalTools)
+                    .expect("disable Responses Lite incremental tools");
+            }
         })
         .build_with_auto_env(&server)
         .await?;
@@ -152,7 +148,7 @@ async fn vertex_requests_use_command_auth_with_namespaces_and_tool_search(
         "properties": {},
         "additionalProperties": false,
     });
-    let dynamic_tool = DynamicToolSpec::Namespace(DynamicToolNamespaceSpec {
+    let mut records = DynamicToolNamespaceSpec {
         name: "records".to_string(),
         description: "Record tools.".to_string(),
         tools: vec![
@@ -165,15 +161,15 @@ async fn vertex_requests_use_command_auth_with_namespaces_and_tool_search(
             DynamicToolNamespaceTool::Function(DynamicToolFunctionSpec {
                 name: "lookup".to_string(),
                 description: "Look up a record.".to_string(),
-                input_schema: input_schema.clone(),
+                input_schema,
                 defer_loading: true,
             }),
         ],
-    });
+    };
     let thread = test
         .thread_manager
         .start_thread(StartThreadOptions {
-            dynamic_tools: vec![dynamic_tool],
+            dynamic_tools: vec![DynamicToolSpec::Namespace(records.clone())],
             ..test.start_thread_options().await
         })
         .await?;
@@ -181,8 +177,17 @@ async fn vertex_requests_use_command_auth_with_namespaces_and_tool_search(
     test.session_configured = thread.session_configured;
 
     test.submit_turn("Look up a record").await?;
+    let DynamicToolNamespaceTool::Function(status) = &mut records.tools[0];
+    status.name = "updated_status".to_string();
+    test.codex
+        .replace_dynamic_tools(vec![DynamicToolSpec::Namespace(records)])
+        .await?;
+    test.submit_turn("Refresh the record status").await?;
 
-    let request = response.single_request();
+    let requests = response.requests();
+    let [request, updated_request] = requests.as_slice() else {
+        anyhow::bail!("expected two Vertex requests, got {}", requests.len());
+    };
     assert_eq!(
         request.path(),
         "/v1/projects/example-project/locations/global/publishers/openai/v1/responses"
@@ -192,63 +197,60 @@ async fn vertex_requests_use_command_auth_with_namespaces_and_tool_search(
         Some("Bearer vertex-access-token")
     );
     assert_eq!(
-        request.header("x-openai-internal-codex-responses-lite"),
-        None
+        request
+            .header("x-openai-internal-codex-responses-lite")
+            .as_deref(),
+        Some("true")
     );
-    let additional_tools = request.inputs_of_type("additional_tools");
-    assert_eq!(additional_tools.len(), usize::from(incremental_tools));
     let body = request.body_json();
     assert_eq!(body["model"], model);
+    assert_eq!(body["reasoning"]["context"], "all_turns");
+    assert_eq!(body["parallel_tool_calls"], false);
+    assert_eq!(body.get("tools"), None);
     assert_eq!(request.instructions_text(), "Vertex test instructions");
-    let top_level_tools = body["tools"]
-        .as_array()
-        .context("Vertex request should include model tools")?;
-    let tools = if incremental_tools {
-        assert!(top_level_tools.is_empty());
-        additional_tools[0]["tools"]
-            .as_array()
-            .context("Vertex request should include incremental model tools")?
-    } else {
-        top_level_tools
-    };
     assert_eq!(
         test.codex.multi_agent_version(),
         Some(MultiAgentVersion::V2)
     );
-    assert!(tools.iter().any(|tool| tool["name"] == "collaboration"));
-    let namespace = tools.iter().find(|tool| tool["name"] == "records");
+    let initial_declarations = request.inputs_of_type("additional_tools");
+    let (initial_declaration, exec) = initial_declarations
+        .iter()
+        .find_map(|declaration| {
+            responses::namespace_child_tool(declaration, "functions", "exec")
+                .map(|exec| (declaration, exec))
+        })
+        .context("Vertex request should advertise functions.exec")?;
+    let description = exec["description"].as_str().context("exec description")?;
+    assert_eq!(exec["type"], "custom");
+    assert!(description.contains("exec_command("));
+    assert!(description.contains("records__status("));
+    assert!(!description.contains("records__lookup("));
+    assert!(initial_declarations.iter().any(|declaration| {
+        declaration["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "collaboration"))
+    }));
+    assert!(initial_declarations.iter().all(|declaration| {
+        responses::namespace_child_tool(declaration, "functions", "exec_command").is_none()
+            && responses::namespace_child_tool(declaration, "records", "status").is_none()
+    }));
+
+    let updated_declarations = updated_request.inputs_of_type("additional_tools");
     assert_eq!(
-        namespace,
-        Some(&json!({
-            "type": "namespace",
-            "name": "records",
-            "description": "Record tools.",
-            "tools": [{
-                "type": "function",
-                "name": "status",
-                "description": "Get record service status.",
-                "strict": false,
-                "parameters": input_schema,
-            }],
-        }))
+        updated_declarations.contains(initial_declaration),
+        incremental_tools,
+        "only incremental tools retain the original declaration after replacement"
     );
-    assert!(
-        tools
-            .iter()
-            .any(|tool| tool["type"] == "tool_search" && tool["execution"] == "client"),
-        "Vertex request should expose client-side tool search: {tools:?}"
-    );
-    assert!(
-        if incremental_tools {
-            responses::namespace_child_tool(&additional_tools[0], "functions", "exec_command")
-                .is_some()
-        } else {
-            tools
-                .iter()
-                .any(|tool| tool.get("name").and_then(Value::as_str) == Some("exec_command"))
-        },
-        "Vertex request should preserve the exec_command function tool: {tools:?}"
-    );
+    let updated_exec = updated_declarations
+        .iter()
+        .rev()
+        .find_map(|declaration| responses::namespace_child_tool(declaration, "functions", "exec"))
+        .context("Vertex request should advertise the replacement functions.exec")?;
+    let updated_description = updated_exec["description"]
+        .as_str()
+        .context("updated exec description")?;
+    assert!(updated_description.contains("records__updated_status("));
+    assert!(!updated_description.contains("records__status("));
 
     Ok(())
 }
@@ -310,7 +312,12 @@ async fn vertex_requests_omit_reasoning_summaries(model: &str) -> Result<()> {
 
     let body = response.single_request().body_json();
     assert_eq!(body["model"], model);
-    assert_eq!(body["reasoning"], json!({"effort": "high"}));
+    let expected_reasoning = if model == "gpt-6.1-sol" {
+        json!({"effort": "high", "context": "all_turns"})
+    } else {
+        json!({"effort": "high"})
+    };
+    assert_eq!(body["reasoning"], expected_reasoning);
     assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
     assert_eq!(body.get("stream_options"), None);
 
@@ -379,10 +386,11 @@ async fn vertex_guardian_requests_use_luna() -> Result<()> {
         vec![
             responses::sse(vec![
                 responses::ev_response_created("parent-tool"),
-                responses::ev_function_call(
+                responses::ev_custom_tool_call_with_namespace(
                     "reviewed-tool",
-                    "exec_command",
-                    r#"{"cmd":"true","sandbox_permissions":"require_escalated","justification":"test"}"#,
+                    "functions",
+                    "exec",
+                    r#"text(await tools.exec_command({cmd: "true", sandbox_permissions: "require_escalated", justification: "test"}));"#,
                 ),
                 responses::ev_completed("parent-tool"),
             ]),
