@@ -207,6 +207,7 @@ impl TileStyle {
         );
         TranscriptImage {
             protocol: self.protocol,
+            survives_history_insertion: self.protocol.survives_history_insertion(),
             columns: WIDTH,
             rows: HEIGHT,
             pixels: tile,

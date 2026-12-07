@@ -108,6 +108,13 @@ impl SidebarImage {
             Line::from("Image preview unavailable in this terminal").render(body, buf);
             return None;
         };
+        let survives_history_insertion = protocol.survives_history_insertion();
+        // Send pixels directly so the thread cannot recover a temporary PNG. iTerm2 still
+        // needs its placements cleared before history scrolls, even with a direct upload.
+        let protocol = match protocol {
+            ImageProtocol::KittyLocalFile => ImageProtocol::Kitty,
+            other => other,
+        };
         let (width, height) = self.source_size;
         let (max_width, max_height) = match protocol {
             ImageProtocol::Sixel => (160, 80),
@@ -122,6 +129,7 @@ impl SidebarImage {
         let rows = pixel_height.div_ceil(ch) as u16;
         if !self.fitted.as_ref().is_some_and(|image| {
             image.protocol == protocol
+                && image.survives_history_insertion == survives_history_insertion
                 && image.cell_width == cw
                 && image.cell_height == ch
                 && image.columns == columns
@@ -136,6 +144,7 @@ impl SidebarImage {
                 .to_rgba8();
             self.fitted = Some(Arc::new(TranscriptImage {
                 protocol,
+                survives_history_insertion,
                 columns,
                 rows,
                 pixels,

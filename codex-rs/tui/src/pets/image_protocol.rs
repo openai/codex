@@ -108,6 +108,15 @@ pub fn kitty_transmit_png_with_id(
     placement: KittyPlacement,
 ) -> Result<String> {
     let png = fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    kitty_transmit_png_bytes(&png, columns, rows, placement)
+}
+
+pub(crate) fn kitty_transmit_png_bytes(
+    png: &[u8],
+    columns: u16,
+    rows: u16,
+    placement: KittyPlacement,
+) -> Result<String> {
     let payload = general_purpose::STANDARD.encode(png);
     let chunks = payload
         .as_bytes()

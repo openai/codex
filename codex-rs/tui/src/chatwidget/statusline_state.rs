@@ -274,7 +274,7 @@ impl ChatWidget {
         // enforcement. Only the embedded server can disambiguate those projections.
         if state.thread.permissions.is_none()
             && let Some(snapshot) = self.confirmed_permissions.as_deref()
-            && let Ok(Some(live)) = owner.model_preview_permissions(state.thread.id).await
+            && let Ok(Some(live)) = owner.live_thread_permissions(state.thread.id).await
             && let Ok(cwd) = snapshot.cwd.to_abs_path()
             && let Ok(projected) = live.profile.to_legacy_sandbox_policy(cwd.as_path())
             && Some(projected)

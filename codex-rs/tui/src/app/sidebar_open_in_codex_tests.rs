@@ -15,8 +15,6 @@ use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ThreadSettingsUpdateParams;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
-use codex_exec_server::EnvironmentManager;
-use codex_exec_server::ExecServerRuntimeOptions;
 use codex_utils_path_uri::PathUri;
 use core_test_support::context_snapshot;
 use core_test_support::context_snapshot::ContextSnapshotOptions;
@@ -63,19 +61,6 @@ async fn open_in_codex_scenario() -> Result<()> {
     enable_side_retention(&mut app)?;
     app.local_settings.tui.animations = false;
 
-    #[cfg(target_os = "linux")]
-    let linux_sandbox_exe = Some(core_test_support::find_codex_linux_sandbox_exe()?);
-    #[cfg(not(target_os = "linux"))]
-    let linux_sandbox_exe = None;
-    let environment = EnvironmentManager::create_for_tests_with_local(
-        /*exec_server_url*/ None,
-        ExecServerRuntimeOptions::new(
-            core_test_support::exec_server_helper_exe()?,
-            linux_sandbox_exe,
-        )?,
-    )
-    .await;
-    app.environment_manager = Arc::new(environment);
     let mut server = crate::start_app_server_for_picker(
         crate::backend_id::BackendId::new(),
         &config,
@@ -101,37 +86,10 @@ async fn open_in_codex_scenario() -> Result<()> {
     let caller = server.start_thread(&config).await?;
     let caller_id = caller.session.thread_id;
 
-    let outside = dunce::canonicalize(home.path())?.join("outside.txt");
-    std::fs::write(&outside, "outside")?;
-    let escape = config.cwd.join("escape.txt");
-    std::os::unix::fs::symlink(&outside, &escape)?;
-    let system_escape = config.cwd.join("hosts.txt");
-    std::os::unix::fs::symlink("/etc/hosts", &system_escape)?;
-    let fs = server.file_system();
-    let permissions = server.model_preview_permissions(caller_id).await?.unwrap();
-    let environment = app.environment_manager.try_local_environment().unwrap();
-    let read_preview = async |path: &std::path::Path| {
-        let uri = PathUri::from_host_native_path(path)?;
-        super::sidebar_document::model_read::read(
-            &fs,
-            &environment,
-            caller_id,
-            &AppServerPath::from_app_server(uri.inferred_native_path_string()),
-            &uri,
-            &permissions,
-        )
-        .await
-    };
-    for denied in [outside.as_path(), escape.as_path(), system_escape.as_path()] {
-        assert!(
-            read_preview(denied).await.is_err(),
-            "preview must reject {denied:?}"
-        );
-    }
-    let oversized = config.cwd.join("large.md");
-    std::fs::File::create(&oversized)?.set_len(8 * 1024 * 1024 + 1)?;
-    let error = read_preview(oversized.as_path()).await.unwrap_err();
-    assert!(error.to_string().contains("8 MiB"), "{error}");
+    let outside = home.path().join("outside.md");
+    std::fs::write(&outside, "# Outside the workspace")?;
+    std::os::unix::fs::symlink(&outside, config.cwd.join("linked.md"))?;
+
     let background = server.start_thread(&config).await?;
     let background_id = background.session.thread_id;
     let switch_to =
@@ -302,12 +260,14 @@ async fn open_in_codex_scenario() -> Result<()> {
     .await?;
     assert_eq!(app.chat_widget.composer_text_with_pending(), "Keep typing");
     assert_eq!(app.current_displayed_thread_id(), Some(caller_id));
-    let screen = side_frame(&mut app, &mut tui, size)?;
-    let sidebar = screen
-        .lines()
-        .filter_map(|line| line.split_once('│').map(|(_, content)| content.trim_end()))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let sidebar_text = |app: &mut App, tui: &mut tui::Tui| -> Result<String> {
+        Ok(side_frame(app, tui, size)?
+            .lines()
+            .filter_map(|line| line.split_once('│').map(|(_, content)| content.trim_end()))
+            .collect::<Vec<_>>()
+            .join("\n"))
+    };
+    let sidebar = sidebar_text(&mut app, &mut tui)?;
     insta::assert_snapshot!("open_in_codex_sidebar", sidebar.trim_end());
 
     assert!(
@@ -328,13 +288,16 @@ async fn open_in_codex_scenario() -> Result<()> {
         slots.available_permits(),
         crate::open_in_codex::MAX_PENDING_DOCUMENTS
     );
-    assert!(app.model_preview_load.is_some());
-    let error = finish_document_request(&mut app, &mut tui, &mut server)
-        .await
-        .expect_err("cached preview must be reauthorized");
+    // The viewer can still show the file when the thread cannot read it with its own tools.
+    let tab = app.model_preview_load.expect("model preview loading");
+    finish_document_request(&mut app, &mut tui, &mut server).await?;
     assert!(
-        error.to_string().contains("permissions do not allow"),
-        "{error}"
+        app.sidebar_mut()
+            .documents
+            .get_mut(&tab)
+            .unwrap()
+            .reader()
+            .is_some()
     );
     assert!(visible_content(&app) == Some(SidebarContent::Chat(background_id)));
 
@@ -404,36 +367,27 @@ async fn open_in_codex_scenario() -> Result<()> {
         watch
     );
 
-    // A backend without an in-process permissions reader requires an explicit open.
+    // A daemon also shows the file immediately, even through a symlink outside the workspace.
     let pane = app.sidebar_mut();
     pane.remove_document(note_tab);
     pane.agents.detail = None;
     pane.show(SidebarContent::Chooser, PaneFocus::Main);
     let mut daemon_view = server.request_view();
-    boxed_future!(app.handle_event(&mut tui, &mut daemon_view, preview("note.md"))).await?;
+    boxed_future!(app.handle_event(&mut tui, &mut daemon_view, preview("linked.md"))).await?;
     boxed_future!(app.handle_tui_event(&mut tui, &mut daemon_view, TuiEvent::Draw)).await?;
+    finish_document_request(&mut app, &mut tui, &mut daemon_view).await?;
+    assert_eq!(app.panel_focus(), Some(PaneFocus::Main));
     let Some(SidebarContent::Document(tab)) = visible_content(&app) else {
-        panic!("model request should show a confirmation tab");
+        panic!("model request should show the file");
     };
     let doc = &app.sidebar().unwrap().documents[&tab];
-    assert!(doc.awaits_open());
     assert!(doc.watch.is_none());
     assert_eq!(
         slots.available_permits(),
         crate::open_in_codex::MAX_PENDING_DOCUMENTS
     );
-    let wide = Size::new(/*width*/ 360, /*height*/ size.height);
-    let screen = side_frame(&mut app, &mut tui, wide)?;
-    let sidebar = screen
-        .replace(config.cwd.as_path().to_str().unwrap(), "<workspace>")
-        .lines()
-        .filter_map(|line| {
-            line.split_once('│')
-                .map(|(_, content)| content.trim_end().to_owned())
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    insta::assert_snapshot!("open_in_codex_confirmation", sidebar.trim_end());
+    let sidebar = sidebar_text(&mut app, &mut tui)?;
+    insta::assert_snapshot!("open_in_codex_daemon", sidebar.trim_end());
 
     assert!(
         !app.handle_document_input(&mut tui, &mut daemon_view, &enter)
@@ -454,6 +408,39 @@ async fn open_in_codex_scenario() -> Result<()> {
     finish_document_request(&mut app, &mut tui, &mut daemon_view).await?;
 
     app.sidebar_mut().remove_document(tab);
+
+    // The same image exceeds the snapshot budget but opens in the live reader.
+    let png = image::codecs::png::PngEncoder::new_with_quality(
+        std::fs::File::create(config.cwd.join("large.png"))?,
+        image::codecs::png::CompressionType::Uncompressed,
+        image::codecs::png::FilterType::NoFilter,
+    );
+    image::DynamicImage::new_rgb8(2048, 1400).write_with_encoder(png)?;
+    app.sidebar_mut()
+        .show(SidebarContent::Chooser, PaneFocus::Main);
+    boxed_future!(app.handle_event(&mut tui, &mut server, preview("large.png"))).await?;
+    boxed_future!(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Draw)).await?;
+    let large_tab = app.model_preview_load.expect("oversized snapshot loading");
+    let error = finish_document_request(&mut app, &mut tui, &mut server)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("8 MiB"), "{error}");
+    let sidebar = sidebar_text(&mut app, &mut tui)?;
+    assert!(sidebar.contains("Preview exceeds 8 MiB"), "{sidebar}");
+    assert!(sidebar.contains("press Enter"), "{sidebar}");
+    assert!(app.sidebar().unwrap().documents[&large_tab].watch.is_none());
+    app.sidebar_mut()
+        .show(SidebarContent::Document(large_tab), PaneFocus::Sidebar);
+    assert!(
+        app.handle_document_input(&mut tui, &mut server, &enter)
+            .await
+    );
+    finish_document_request(&mut app, &mut tui, &mut server).await?;
+    assert!(app.sidebar().unwrap().documents[&large_tab].watch.is_some());
+    let sidebar = sidebar_text(&mut app, &mut tui)?;
+    assert!(sidebar.contains("PNG · 2048 × 1400"), "{sidebar}");
+    app.sidebar_mut().remove_document(large_tab);
+
     let other = config.cwd.join("other.md");
     std::fs::write(&other, "Next preview")?;
     app.sidebar_mut()

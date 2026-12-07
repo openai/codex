@@ -900,6 +900,36 @@ fn visible_sidebar_row(tui: &crate::tui::Tui, sidebar: Rect, row: u16) -> String
         .to_owned()
 }
 
+#[test]
+fn closing_a_preview_waits_for_image_decoding() -> Result<()> {
+    let path = PathUri::parse("file:///preview.jpg")?;
+    let bytes = std::fs::read(codex_utils_cargo_bin::find_resource!(
+        "tests/fixtures/progressive-squares.jpg"
+    )?)?;
+    tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(/*val*/ 1)
+        .build()?
+        .block_on(async {
+            // Occupy the only blocking worker so the decode cannot finish before the tab closes.
+            let (release, wait) = oneshot::channel::<()>();
+            let worker = tokio::task::spawn_blocking(move || wait.blocking_recv());
+            let (close, canceled) = oneshot::channel();
+            let mut load = std::pin::pin!(load_model_document(
+                std::future::ready(Ok(bytes)),
+                canceled,
+                &path,
+                /*location*/ None,
+            ));
+            assert!(futures::poll!(&mut load).is_pending());
+            drop(close);
+            assert!(futures::poll!(&mut load).is_pending());
+            release.send(()).unwrap();
+            worker.await??;
+            assert!(matches!(load.await?, DocumentContent::Image(_)));
+            Ok(())
+        })
+}
+
 #[tokio::test]
 async fn binary_preview_notice_depends_on_contents() -> Result<()> {
     // Empty ZIP end-of-central-directory record with a one-byte, non-UTF-8 comment.

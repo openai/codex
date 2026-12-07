@@ -7,6 +7,7 @@ use super::Tui;
 use crate::custom_terminal::Terminal;
 use crate::insert_history::HistoryLineWrapPolicy;
 use crate::pets::ImageProtocol;
+use crate::sidebar_image::SidebarImage;
 use crate::terminal_hyperlinks::plain_hyperlink_lines;
 use crate::transcript_image::ImagePlacement;
 use crate::transcript_image::TranscriptImage;
@@ -36,6 +37,7 @@ fn preview_at(protocol: ImageProtocol, y: u16) -> ImagePlacement {
     ImagePlacement {
         image: Arc::new(TranscriptImage {
             protocol,
+            survives_history_insertion: protocol.survives_history_insertion(),
             columns: 2,
             rows: 1,
             pixels: image::RgbaImage::from_pixel(
@@ -144,13 +146,12 @@ fn inline_history_erases_preview_before_scrolling_and_preserves_draft() {
 
 /// Capture history output and the following frame separately from the initial Kitty upload.
 fn kitty_history_output(
-    protocol: ImageProtocol,
+    preview: ImagePlacement,
     viewport: Rect,
     scrollback: ScrollbackStrategy,
 ) -> (String, String) {
     let mut terminal = inline_terminal(viewport);
     let size = terminal.last_known_screen_size;
-    let preview = preview_at(protocol, viewport.top());
     let draw = |frame: &mut crate::custom_terminal::Frame<'_>| {
         let mut placement = preview.registration();
         placement.area.y = frame.area().top();
@@ -182,8 +183,11 @@ fn direct_kitty_preview_survives_history_above_the_viewport() {
     let viewport = Rect::new(
         /*x*/ 0, /*y*/ 4, /*width*/ 32, /*height*/ 4,
     );
-    let (flush, redraw) =
-        kitty_history_output(ImageProtocol::Kitty, viewport, ScrollbackStrategy::Standard);
+    let (flush, redraw) = kitty_history_output(
+        preview_at(ImageProtocol::Kitty, viewport.top()),
+        viewport,
+        ScrollbackStrategy::Standard,
+    );
     assert!(flush.contains("streamed response"));
     assert!(!flush.contains("_G"), "{flush:?}");
     assert!(!redraw.contains("_G"), "{redraw:?}");
@@ -195,7 +199,7 @@ fn iterm2_file_preview_is_deleted_before_history_and_uploaded_on_the_next_draw()
         /*x*/ 0, /*y*/ 4, /*width*/ 32, /*height*/ 4,
     );
     let (flush, redraw) = kitty_history_output(
-        ImageProtocol::KittyLocalFile,
+        preview_at(ImageProtocol::KittyLocalFile, viewport.top()),
         viewport,
         ScrollbackStrategy::Standard,
     );
@@ -206,6 +210,30 @@ fn iterm2_file_preview_is_deleted_before_history_and_uploaded_on_the_next_draw()
     assert!(before_history.contains(&delete), "{flush:?}");
     assert!(!flush.contains("_Ga=T,"), "{flush:?}");
     assert!(redraw.contains("_Ga=T,t=f,"), "{redraw:?}");
+}
+
+#[test]
+fn iterm2_sidebar_preview_is_erased_before_history_and_redrawn_from_memory() {
+    let viewport = Rect::new(
+        /*x*/ 0, /*y*/ 4, /*width*/ 32, /*height*/ 4,
+    );
+    let path =
+        codex_utils_cargo_bin::find_resource!("tests/fixtures/progressive-squares.jpg").unwrap();
+    let mut sidebar = SidebarImage::decode(&std::fs::read(path).unwrap()).unwrap();
+    let preview = sidebar
+        .paint(
+            viewport,
+            &mut ratatui::buffer::Buffer::empty(viewport),
+            Some(ImageProtocol::KittyLocalFile),
+            Some((8, 16)),
+        )
+        .unwrap();
+    let (flush, redraw) = kitty_history_output(preview, viewport, ScrollbackStrategy::Standard);
+    let (before_history, _) = flush
+        .split_once("\x1b[1;4r")
+        .expect("history scroll region");
+    assert!(before_history.contains("_Ga=d,"), "{flush:?}");
+    assert!(redraw.contains("_Ga=T,t=d,"), "{redraw:?}");
 }
 
 #[test]
@@ -230,7 +258,11 @@ fn direct_kitty_preview_is_repainted_when_history_can_move_the_viewport() {
             ScrollbackStrategy::FullScreen,
         ),
     ] {
-        let (flush, redraw) = kitty_history_output(ImageProtocol::Kitty, viewport, scrollback);
+        let (flush, redraw) = kitty_history_output(
+            preview_at(ImageProtocol::Kitty, viewport.top()),
+            viewport,
+            scrollback,
+        );
         let (before_history, _) = flush.split_once("streamed response").expect("history line");
         assert!(
             before_history.contains("_Ga=d,"),

@@ -5103,7 +5103,7 @@ async fn approve_for_me_updates_only_the_initially_resumed_thread() -> Result<()
         ))
         .await?;
         resume(&mut server, builder.build().await?).await?;
-        let live = server.model_preview_permissions(first).await?.unwrap();
+        let live = server.live_thread_permissions(first).await?.unwrap();
         let policy = live.profile.file_system_sandbox_policy();
         assert!(!policy.can_read_local_path_with_cwd(&home.join("private"), cwd.as_path()));
         assert!(policy.can_read_local_path_with_cwd(&home.join("public"), cwd.as_path()));

@@ -366,9 +366,23 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
             paused.contains("TUI is reconnecting; tool was not sent"),
             "{paused}"
         );
+        // Leave the completion on the old receiver. The same backend ID survives reconnect.
+        let preview = app
+            .open_document_tab(
+                &session,
+                id,
+                codex_app_server_client::AppServerPath::from_app_server("plan.md"),
+                codex_utils_path_uri::PathUri::parse("file:///workspace/plan.md")?,
+                /*location*/ None,
+                crate::app::sidebar_document::DocumentOrigin::Model,
+            )
+            .expect("pending model preview");
+        app.model_preview_load = Some(preview);
         app.finish_reconnect(&mut tui, &mut session, &mut events, connected, "2.1.0")
             .await?;
         assert_eq!(session.backend_id(), backend_id);
+        assert!(app.model_preview_load.is_none());
+        assert!(!app.threads.sidebars[&Some(id)].documents[&preview].model_loading());
         assert!(
             app.threads
                 .pending_app_server_requests

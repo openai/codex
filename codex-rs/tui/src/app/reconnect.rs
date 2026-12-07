@@ -484,6 +484,8 @@ impl App {
         self.app_event_tx = self.app_event_tx.new_scope(tx);
         self.app_server_backend_id = Some(session.backend_id());
         *app_event_rx = rx;
+        // Snapshot completions target the discarded receiver, even on the same backend.
+        self.model_preview_load = None;
         self.retain_unconfirmed_dot_sends();
         self.pending_thread_switch_resets = 0;
         self.backtrack.revert_queued = false;
@@ -496,6 +498,7 @@ impl App {
             for (tab, doc) in &mut pane.documents {
                 if let Some(parent) = parent
                     && doc.backend == session.backend_id()
+                    && !doc.model_loading()
                 {
                     doc.subscribe(*tab, *parent, &session, self.app_event_tx.clone());
                 } else {

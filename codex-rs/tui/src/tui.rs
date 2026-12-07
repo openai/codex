@@ -1589,7 +1589,7 @@ impl Tui {
                 && terminal.virtual_image_base.is_none();
             if retained_images.iter().any(|placement| {
                 !preserves_viewport
-                    || !placement.image.protocol.survives_history_insertion()
+                    || !placement.image.survives_history_insertion
                     || placement.area.intersection(viewport) != placement.area
             }) {
                 terminal.clear_frame_images(retained_images)?;

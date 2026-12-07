@@ -12,6 +12,24 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
 #[tokio::test]
+async fn snapshot_stops_at_the_first_byte_over_the_limit() -> Result<()> {
+    let exact = tokio::io::repeat(0).take(MAX_SNAPSHOT_BYTES);
+    assert_eq!(
+        read_snapshot_bytes(exact).await?.len() as u64,
+        MAX_SNAPSHOT_BYTES
+    );
+
+    let mut growing = tokio::io::repeat(0).take(MAX_SNAPSHOT_BYTES + 2);
+    let error = read_snapshot_bytes(&mut growing).await.unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<ManualOpen>(),
+        Some(&ManualOpen::TooLarge)
+    );
+    assert_eq!(growing.limit(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn remote_preview_validates_workspace_text_and_file_size() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let endpoint = crate::resolve_remote_addr(&format!("ws://{}", listener.local_addr()?))?;
@@ -112,6 +130,32 @@ async fn remote_preview_validates_workspace_text_and_file_size() -> Result<()> {
     );
     let path = AppServerPath::from_app_server("notes.md");
     let fs = session.file_system();
+    // The local daemon also uses a socket. Only its paths refer to this machine.
+    // The mock has no bounded read RPC and rejects unexpected filesystem requests.
+    #[cfg(unix)]
+    {
+        let file = tempfile::NamedTempFile::new()?;
+        std::fs::write(file.path(), "local snapshot")?;
+        let path = AppServerPath::from_app_server(file.path().to_string_lossy().into_owned());
+        let resolved = fs.resolve_thread_file(source, &path).await?;
+        let error = session
+            .read_model_snapshot(source, &path, &resolved)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<ManualOpen>(),
+            Some(&ManualOpen::Remote)
+        );
+
+        let mut local_daemon = session.request_view();
+        local_daemon.thread_params_mode = ThreadParamsMode::Embedded;
+        assert_eq!(
+            local_daemon
+                .read_model_snapshot(source, &path, &resolved)
+                .await?,
+            b"local snapshot"
+        );
+    }
     let image = AppServerPath::from_app_server("collage.jpg");
     let resolved_image = fs.resolve_thread_file(source, &image).await?;
     let read_image = || fs.read_preview_file(source, &image, &resolved_image);

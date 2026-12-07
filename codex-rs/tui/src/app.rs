@@ -1137,9 +1137,8 @@ impl App {
             TuiEvent::Draw | TuiEvent::Resume | TuiEvent::Resize(_) | TuiEvent::FocusGained
         );
         if draws_history && self.model_preview_load.is_none() {
-            self.model_preview_load = self
-                .start_queued_model_document(tui, app_server, screen_size.width)
-                .await;
+            self.model_preview_load =
+                self.start_queued_model_document(tui, app_server, screen_size.width);
         }
         // Reflow and paint must agree on width. Final inserts still use the last
         // painted width until consolidation completes. Offline sessions drop those events.

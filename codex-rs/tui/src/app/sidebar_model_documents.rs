@@ -4,12 +4,11 @@ use super::side_pane::MIN_SPLIT_WIDTH;
 use super::sidebar::PaneFocus;
 use super::sidebar::SidebarContent;
 use super::sidebar::SidebarPane;
-use super::sidebar_document::Document;
 use super::sidebar_document::DocumentOrigin;
 use super::*;
 
 impl App {
-    pub(super) async fn start_queued_model_document(
+    pub(super) fn start_queued_model_document(
         &mut self,
         tui: &tui::Tui,
         server: &AppServerSession,
@@ -28,8 +27,6 @@ impl App {
                 pane.close.is_some()
                     || pane.focus_document_request.is_some()
                     || pane.agents.pending_link.is_some()
-                    || matches!(pane.visible_content(), Some(SidebarContent::Document(id))
-                        if pane.documents.get(&id).is_some_and(Document::awaits_open))
             })
         {
             return None;
@@ -43,14 +40,13 @@ impl App {
             .pop_front()?;
         // Another request may be ready even when this one doesn't start a read.
         tui.frame_requester().schedule_frame();
-        let permissions = server.model_preview_permissions(source).await;
         let id = self.open_document_tab(
             server,
             source,
             document.original_path,
             document.path,
             document.location,
-            DocumentOrigin::Model { permissions },
+            DocumentOrigin::Model,
         )?;
         // Leave a live companion selected so its composer remains visible.
         if self.sidebar_parent() == Some(source)

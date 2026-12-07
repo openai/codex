@@ -58,6 +58,8 @@ impl PartialEq for ImagePlacement {
 
 pub(crate) struct TranscriptImage {
     pub(crate) protocol: ImageProtocol,
+    /// The terminal determines placement stability even when we override the upload protocol.
+    pub(crate) survives_history_insertion: bool,
     pub(crate) columns: u16,
     pub(crate) rows: u16,
     pub(crate) pixels: RgbaImage,
@@ -169,6 +171,7 @@ impl PreparedImage {
         }
         let image = Arc::new(TranscriptImage {
             protocol,
+            survives_history_insertion: protocol.survives_history_insertion(),
             columns: pixels.width().div_ceil(cell_width) as u16,
             rows: pixels.height().div_ceil(cell_height) as u16,
             pixels,
@@ -235,17 +238,28 @@ impl TranscriptImage {
         // terminal below are fatal; the existing text entry remains usable without its preview.
         let payload = (|| -> Result<_> {
             Ok(match self.protocol {
-                ImageProtocol::Kitty | ImageProtocol::KittyLocalFile => {
+                ImageProtocol::Kitty => {
+                    let mut png = std::io::Cursor::new(Vec::new());
+                    DynamicImage::ImageRgba8(cropped).write_to(&mut png, ImageFormat::Png)?;
+                    crate::pets::kitty_transmit_png_bytes(
+                        png.get_ref(),
+                        self.columns,
+                        area.height,
+                        placement,
+                    )?
+                    .into_bytes()
+                }
+                ImageProtocol::KittyLocalFile => {
                     let mut png = tempfile::Builder::new().suffix(".png").tempfile()?;
                     DynamicImage::ImageRgba8(cropped).write_to(&mut png, ImageFormat::Png)?;
                     png.flush()?;
-                    let transmit = if self.protocol == ImageProtocol::KittyLocalFile {
-                        crate::pets::kitty_transmit_png_file_with_id
-                    } else {
-                        crate::pets::kitty_transmit_png_with_id
-                    };
-                    let command = transmit(png.path(), self.columns, area.height, placement)?;
-                    file = (self.protocol == ImageProtocol::KittyLocalFile).then_some(png);
+                    let command = crate::pets::kitty_transmit_png_file_with_id(
+                        png.path(),
+                        self.columns,
+                        area.height,
+                        placement,
+                    )?;
+                    file = Some(png);
                     command.into_bytes()
                 }
                 ImageProtocol::Sixel => {

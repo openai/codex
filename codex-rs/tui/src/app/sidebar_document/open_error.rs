@@ -1,4 +1,5 @@
 //! Show the attempted path even when its tab label is truncated.
+use crate::app_server_session::fs::ManualOpen;
 use crate::app_server_session::fs::PreviewUnavailable;
 use crate::style;
 use crate::style::StatusTone;
@@ -12,6 +13,12 @@ use ratatui::text::Line;
 use ratatui::text::Span;
 
 fn describe_error(error: &Report) -> (Span<'static>, String) {
+    if let Some(reason) = error.downcast_ref::<ManualOpen>() {
+        return (
+            reason.to_string().set_style(style::secondary_text_style()),
+            "In the sidebar, press Enter to open live.".to_owned(),
+        );
+    }
     if let Some(unavailable) = error.downcast_ref::<PreviewUnavailable>() {
         let heading = match unavailable {
             PreviewUnavailable::InvalidUtf8 | PreviewUnavailable::Binary => {
