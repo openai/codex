@@ -423,14 +423,46 @@ impl SourcePage {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum HistorySort {
-    Created,
     #[default]
+    Relevance,
+    Created,
     Updated,
 }
 
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum TitleMatch {
+    Exact,
+    Prefix,
+    Contains,
+    Other,
+}
+
 impl HistorySort {
+    pub(super) fn order_key(
+        self,
+        thread: &Thread,
+        query: &str,
+    ) -> (TitleMatch, std::cmp::Reverse<i64>) {
+        let tier = if self == Self::Relevance {
+            let title = super::agents_overview_view::display_title(thread).to_lowercase();
+            if title == query {
+                TitleMatch::Exact
+            } else if title.starts_with(query) {
+                TitleMatch::Prefix
+            } else if title.contains(query) {
+                TitleMatch::Contains
+            } else {
+                TitleMatch::Other
+            }
+        } else {
+            TitleMatch::Other
+        };
+        (tier, std::cmp::Reverse(self.timestamp(thread)))
+    }
+
     pub(super) fn label(self) -> &'static str {
         match self {
+            Self::Relevance => "Relevance",
             Self::Created => "Created",
             Self::Updated => "Updated",
         }
@@ -439,14 +471,14 @@ impl HistorySort {
     fn sort_key(self) -> ThreadSortKey {
         match self {
             Self::Created => ThreadSortKey::CreatedAt,
-            Self::Updated => ThreadSortKey::UpdatedAt,
+            Self::Relevance | Self::Updated => ThreadSortKey::UpdatedAt,
         }
     }
 
     pub(super) fn timestamp(self, thread: &Thread) -> i64 {
         match self {
             Self::Created => thread.created_at,
-            Self::Updated => thread.updated_at,
+            Self::Relevance | Self::Updated => thread.updated_at,
         }
     }
 }
@@ -516,6 +548,8 @@ pub(super) struct HistorySearch {
     pub(super) scan_id: Uuid,
     /// Visible before the sort changed, but not yet encountered in the new order.
     pub(super) retained: HashSet<ThreadId>,
+    /// Follow the best match during the initial fill until the user navigates.
+    pub(super) initial_selection: Option<ThreadId>,
     pub(super) cursor: HistoryCursor,
     /// Notifications received after the scan started take precedence over buffered pages.
     pub(super) archive_changes: HashSet<ThreadId>,
@@ -555,7 +589,7 @@ impl App {
         let shared = &overview.view_state;
         let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
         let query = state.search.to_lowercase();
-        let sort = state.search_sort;
+        let sort = state.effective_search_sort();
         let Some(search) = state.history.as_mut().filter(|search| search.scan_id == id) else {
             return;
         };
@@ -597,7 +631,7 @@ impl App {
         &mut self,
         id: Uuid,
         backend_id: BackendId,
-        rows: Vec<(Thread, bool)>,
+        mut rows: Vec<(Thread, bool)>,
         mut cursor: HistoryCursor,
         ok: bool,
     ) {
@@ -606,6 +640,7 @@ impl App {
             .view_state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let query = state.search.to_lowercase();
         let Some(search) = state.history.as_mut().filter(|s| s.scan_id == id) else {
             return;
         };
@@ -615,6 +650,21 @@ impl App {
             && !cursor.refresh_pins
         {
             self.threads.overview.archived_pins = pins;
+        }
+        let dashboard = &self.threads.overview;
+        // Consume dashboard rows at the front of each buffer with this page.
+        // They already occupy a visible slot, so they need no Show more action.
+        for source in &mut cursor.discovery.sources {
+            while let Some(row) = source.rows.pop_front_if(|(thread, _)| {
+                ThreadId::from_string(&thread.id).is_ok_and(|id| {
+                    dashboard.threads.get(&id).is_some_and(Option::is_some)
+                        && cursor.archived == dashboard.archived_threads.contains(&id)
+                })
+            }) {
+                if matches_query(&row.0, &query) {
+                    rows.push(row);
+                }
+            }
         }
         for (thread, unread) in rows {
             let Ok(id) = ThreadId::from_string(&thread.id) else {

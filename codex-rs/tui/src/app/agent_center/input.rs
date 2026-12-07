@@ -85,7 +85,7 @@ impl AgentsOverviewView {
 
     pub(super) fn search_sort_key(&self, key: KeyEvent) -> bool {
         key.code == KeyCode::Tab
-            && key.modifiers.is_empty()
+            && KeyModifiers::SHIFT.contains(key.modifiers)
             && self.keymap.action_for(key).is_none()
             && !self.center_shortcut_keys.is_pressed(key)
     }
@@ -101,10 +101,27 @@ impl AgentsOverviewView {
                     && state.rename_target.is_none()
                     && state.connection_notice.is_none()
                 {
-                    state.search_sort = match state.search_sort {
-                        HistorySort::Updated => HistorySort::Created,
-                        HistorySort::Created => HistorySort::Updated,
+                    let choices = [
+                        HistorySort::Relevance,
+                        HistorySort::Created,
+                        HistorySort::Updated,
+                    ];
+                    let choices = if state.search.is_empty() {
+                        &choices[1..]
+                    } else {
+                        &choices[..]
                     };
+                    let current = state.effective_search_sort();
+                    let index = choices
+                        .iter()
+                        .position(|&sort| sort == current)
+                        .unwrap_or_default();
+                    let step = if key.modifiers.contains(KeyModifiers::SHIFT) {
+                        choices.len() - 1
+                    } else {
+                        1
+                    };
+                    state.search_sort = choices[(index + step) % choices.len()];
                     if let Some(search) = &mut state.history {
                         *search = HistorySearch {
                             id: search.id,

@@ -2172,3 +2172,116 @@ async fn finish_history_search(
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn relevance_reranks_on_show_more_without_paging_again_for_a_visible_pin() -> Result<()> {
+    let (mut app, mut events, _) = make_test_app_with_channels().await;
+    let owner = BackendId::new();
+    let (mut cloud, mut commands, _server_events) =
+        overview_session_stub(owner, ThreadParamsMode::Cloud);
+    app.app_server_backend_id = Some(owner);
+    app.backend_registry.connect(&cloud);
+
+    // Newest first. The exact title is on page two, followed by a cached dashboard row.
+    let ids: [_; 21] = std::array::from_fn(|_| ThreadId::new());
+    let rows: Vec<_> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, &id)| {
+            let title = match i {
+                0 => "Preview only",
+                1 => "Contains needle",
+                2 => "Needle newer",
+                3 => "needle older",
+                19 => "NEEDLE",
+                20 => "Cached needle",
+                _ => "Other",
+            };
+            let mut row = overview_thread(
+                id,
+                /*parent_thread_id*/ None,
+                title,
+                ThreadStatus::NotLoaded,
+            );
+            row.preview = "needle".into();
+            row.updated_at -= i as i64;
+            row
+        })
+        .collect();
+    let [metadata, contains, newer, older, .., exact, pin] = ids;
+    let mut cached = rows[20].clone();
+    app.threads
+        .overview
+        .threads
+        .insert(pin, Some(cached.clone()));
+    let mut view = app.agents_overview_view(vec![cached.clone()], Some(pin));
+    app.agents_overview.visible_thread_ids = view.thread_ids();
+    view.handle_key_event(KeyCode::Char('/').into());
+    view.handle_paste("nEeDlE".into());
+    app.chat_widget.show_bottom_pane_view(Box::new(view));
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.pause_events();
+    for (cursor, data, next) in [
+        (None, &rows[..10], Some("next")),
+        (Some("next"), &rows[10..], None),
+    ] {
+        let serve_page = async {
+            next_cloud_page(&mut commands, cursor)
+                .await
+                .response
+                .send(Ok(Ok(json!({"data":data, "nextCursor":next}))))
+                .unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (result, ()) = tokio::join!(
+                finish_history_search(&mut app, &mut tui, &mut cloud, &mut events),
+                serve_page
+            );
+            result
+        })
+        .await??;
+        assert_eq!(app.overview_selected_thread_id(), Some(newer));
+        let view = app.agents_overview_view(vec![cached.clone()], Some(newer));
+        let order: Vec<_> = view
+            .visible_indices()
+            .into_iter()
+            .map(|i| view.rows[i].thread_id)
+            .collect();
+        let rendered = super::command_center::screen(&view, /*width*/ 88, /*height*/ 40);
+        assert_eq!(
+            rendered.contains("Show more matches"),
+            next.is_some(),
+            "{rendered}"
+        );
+        if next.is_some() {
+            assert_eq!(&order[..5], &[newer, older, contains, pin, metadata]);
+            assert_eq!(order.len(), 11);
+            // A live rename can outrank the selection after the first fill.
+            cached.name = Some("Needle".into());
+            app.threads
+                .overview
+                .threads
+                .insert(pin, Some(cached.clone()));
+            app.repaint_agents_overview();
+            assert_eq!(app.overview_selected_thread_id(), Some(newer));
+            // Pin the cached row before encountering it again at the end of page two.
+            app.agents_overview
+                .pins_by_backend
+                .insert(owner, Some(vec![pin]));
+            app.repaint_agents_overview();
+            assert_eq!(app.overview_selected_thread_id(), Some(newer));
+            view.load_search_matches(/*additional*/ 10);
+        } else {
+            assert_eq!(&order[..6], &[pin, exact, newer, older, contains, metadata]);
+            assert_eq!(order.len(), 21);
+        }
+    }
+
+    app.chat_widget.handle_key_event(KeyCode::Enter.into());
+    let opened = std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
+        AppEvent::SelectAgentsOverviewThread { thread_id } => Some(thread_id),
+        _ => None,
+    });
+    assert_eq!(opened, Some(newer));
+    Ok(())
+}

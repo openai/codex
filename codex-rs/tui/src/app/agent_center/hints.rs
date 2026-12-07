@@ -177,7 +177,7 @@ impl AgentsOverviewView {
         {
             hints.push((
                 "Tab".into(),
-                format!("sort ({})", state.search_sort.label()),
+                format!("sort ({})", state.effective_search_sort().label()),
             ));
         }
         let cancel = if help {

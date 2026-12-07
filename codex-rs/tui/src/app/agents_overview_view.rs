@@ -125,7 +125,7 @@ pub(super) struct AgentsOverviewRow {
     pub(super) has_voice: bool,
 }
 
-fn display_title(thread: &Thread) -> &str {
+pub(super) fn display_title(thread: &Thread) -> &str {
     let title = thread.name.as_deref().unwrap_or(&thread.preview);
     title.trim().lines().next().unwrap_or("Untitled task")
 }
@@ -232,6 +232,14 @@ impl AgentsOverviewViewState {
         input.set_cursor(input.text().len());
         input.enter_vim_insert_mode();
         self.input = input;
+    }
+
+    pub(super) fn effective_search_sort(&self) -> HistorySort {
+        if self.search.is_empty() && self.search_sort == HistorySort::Relevance {
+            HistorySort::Updated
+        } else {
+            self.search_sort
+        }
     }
 
     pub(super) fn restart_history_search(&mut self) {
@@ -409,6 +417,26 @@ impl AgentsOverviewView {
         }
     }
 
+    pub(super) fn select_first_ranked_match(&mut self, selected: Option<ThreadId>) {
+        let state = self.state();
+        let Some(search) = &state.history else {
+            return;
+        };
+        if state.effective_search_sort() != HistorySort::Relevance
+            || state.show_more_selected
+            || state.rename_target.is_some()
+        {
+            return;
+        }
+        if selected.is_some() && (search.loading || selected != search.initial_selection) {
+            return;
+        }
+        drop(state);
+        if let Some(&first) = self.selectable_indices().first() {
+            self.selected = first;
+        }
+    }
+
     pub(super) fn thread_ids(&self) -> Vec<ThreadId> {
         self.rows.iter().map(|row| row.thread_id).collect()
     }
@@ -582,6 +610,9 @@ impl AgentsOverviewView {
                 .first()
                 .copied()
                 .unwrap_or(usize::MAX);
+            if let Some(search) = &mut self.state().history {
+                search.initial_selection = self.rows.get(self.selected).map(|row| row.thread_id);
+            }
         }
         true
     }
@@ -833,6 +864,9 @@ impl AgentsOverviewView {
         }
         if key.kind == crossterm::event::KeyEventKind::Release {
             return;
+        }
+        if let Some(search) = &mut self.state().history {
+            search.initial_selection = None;
         }
         self.follow_keyboard_selection();
         if self.state().restoring {

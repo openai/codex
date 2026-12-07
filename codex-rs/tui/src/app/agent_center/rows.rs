@@ -178,8 +178,8 @@ impl AgentsOverviewView {
             (label, dot, opening)
         };
         let reference = chrono::Utc::now();
-        let sort = if state.searching {
-            state.search_sort
+        let sort = if state.searching && state.search_sort == HistorySort::Created {
+            HistorySort::Created
         } else {
             HistorySort::Updated
         };

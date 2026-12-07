@@ -170,24 +170,21 @@ impl AgentsOverviewView {
         if let Some(ranks) = &self.pinned_thread_ranks {
             pinned.sort_by_key(|index| ranks.get(&self.rows[*index].thread_id).copied());
         }
-        let date_key = |index: usize| {
-            let thread = &self.rows[index].thread;
-            std::cmp::Reverse(if state.searching {
-                state.search_sort.timestamp(thread)
-            } else {
-                thread.updated_at
-            })
+        let sort = if state.searching {
+            state.effective_search_sort()
+        } else {
+            super::HistorySort::Updated
         };
+        let order_key = |index: usize| sort.order_key(&self.rows[index].thread, &search);
         match state.grouping {
-            AgentsOverviewGrouping::Project => {
-                visible.sort_by_key(|index| (&self.project_groups[*index].key, date_key(*index)))
-            }
-            AgentsOverviewGrouping::Directory => {
-                visible.sort_by_key(|index| (&self.directory_group_keys[*index], date_key(*index)))
-            }
+            AgentsOverviewGrouping::Project => visible
+                .sort_by_cached_key(|index| (&self.project_groups[*index].key, order_key(*index))),
+            AgentsOverviewGrouping::Directory => visible.sort_by_cached_key(|index| {
+                (&self.directory_group_keys[*index], order_key(*index))
+            }),
             AgentsOverviewGrouping::Status => {
                 if state.searching {
-                    visible.sort_by_key(|index| date_key(*index));
+                    visible.sort_by_cached_key(|index| order_key(*index));
                 }
                 pinned.extend(visible);
                 // Stable grouping preserves pin order, then the supplied newest-first order.
@@ -201,8 +198,9 @@ impl AgentsOverviewView {
                 });
                 return pinned;
             }
-            AgentsOverviewGrouping::Model => visible
-                .sort_by_key(|index| (model_name(&self.rows[*index].thread), date_key(*index))),
+            AgentsOverviewGrouping::Model => visible.sort_by_cached_key(|index| {
+                (model_name(&self.rows[*index].thread), order_key(*index))
+            }),
         }
         pinned.extend(visible);
         if state.searching {
