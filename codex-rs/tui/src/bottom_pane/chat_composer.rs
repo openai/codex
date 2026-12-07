@@ -1962,15 +1962,23 @@ impl ChatComposer {
 
     /// Insert an attachment placeholder and track it for the next submission.
     pub fn attach_image(&mut self, path: PathBuf) {
-        self.attach_image_at(path, self.draft.textarea.edit_target());
+        self.attach_images([path]);
     }
 
-    fn attach_image_at(&mut self, path: PathBuf, target: super::textarea::EditTarget) {
+    pub(super) fn attach_images(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        self.attach_images_at(paths, self.draft.textarea.edit_target());
+    }
+
+    fn attach_images_at(
+        &mut self,
+        paths: impl IntoIterator<Item = PathBuf>,
+        target: super::textarea::EditTarget,
+    ) {
         self.dismiss_sparkle();
         let started_edit = self.begin_direct_edit();
         let elements_before = self.draft.textarea.element_payloads();
         self.attachments
-            .attach_image(&mut self.draft.textarea, path, target);
+            .attach_images(&mut self.draft.textarea, paths, target);
         self.reconcile_deleted_elements(elements_before);
         if started_edit {
             self.finish_edit();
@@ -9498,8 +9506,10 @@ mod tests {
             "image_placeholder_multiple",
             /*enhanced_keys_supported*/ false,
             |composer| {
-                composer.attach_image(PathBuf::from("/tmp/image1.png"));
-                composer.attach_image(PathBuf::from("/tmp/image2.png"));
+                composer.attach_images([
+                    PathBuf::from("/tmp/image1.png"),
+                    PathBuf::from("/tmp/image2.png"),
+                ]);
             },
         );
     }

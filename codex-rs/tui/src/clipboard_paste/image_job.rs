@@ -1,8 +1,9 @@
 //! One session-owned image reader survives chat switches, so an uninterruptible
-//! native read cannot start a backlog. The draft owns cancellation and the file
-//! to unlink, including while the worker still has it open for writing.
+//! native read cannot start a backlog. The draft owns cancellation and the files
+//! to unlink, including while the worker still has one open for writing.
 
 use super::PasteImageError;
+#[cfg(target_os = "linux")]
 use super::PastedImages;
 use crate::tui::FrameRequester;
 use std::sync::mpsc;
@@ -18,12 +19,22 @@ pub(crate) struct ImageJob {
     pub(crate) deadline: Instant,
     _cancel: tokio_util::sync::DropGuard,
     response: mpsc::Receiver<Progress>,
-    file: Option<TempPath>,
+    files: Vec<TempPath>,
 }
 
 pub(crate) enum Progress {
     Writing(TempPath),
     Done(Result<(), PasteImageError>),
+}
+
+impl Progress {
+    pub(crate) fn done(result: Result<(), PasteImageError>, deadline: Instant) -> Self {
+        // The file iterator can stop at the deadline with only part of the batch staged.
+        match result {
+            Ok(()) if Instant::now() >= deadline => Self::Done(Err(PasteImageError::TimedOut)),
+            result => Self::Done(result),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -55,23 +66,24 @@ impl ImageWorker {
         std::thread::Builder::new()
             .name("clipboard-image".into())
             .spawn(move || {
-                let native = super::paste_image_as_png();
+                let active = || !cancel.is_cancelled() && Instant::now() < deadline;
+                let own = |path| {
+                    if !active() {
+                        return Err(std::io::Error::other("clipboard image paste cancelled"));
+                    }
+                    sender
+                        .send(Progress::Writing(path))
+                        .map_err(std::io::Error::other)
+                };
+                let result = super::read_clipboard_images(active)
+                    .and_then(|images| super::stage_images(images, own));
                 #[cfg(target_os = "linux")]
-                let native =
-                    native.or_else(|err| super::try_wsl_clipboard_fallback(err, deadline, &cancel));
-                if cancel.is_cancelled() || Instant::now() >= deadline {
-                    return;
-                }
-                let result = native.and_then(|(png, _)| {
-                    PastedImages::stage(png.as_slice(), ".png", |path| {
-                        sender
-                            .send(Progress::Writing(path))
-                            .map_err(std::io::Error::other)
-                    })
-                    .map_err(PasteImageError::from)
+                let result = result.or_else(|err| {
+                    let png = super::try_wsl_clipboard_fallback(err, deadline, &cancel)?;
+                    PastedImages::stage(png.as_slice(), ".png", own).map_err(PasteImageError::from)
                 });
                 drop(running);
-                if sender.send(Progress::Done(result)).is_ok() {
+                if sender.send(Progress::done(result, deadline)).is_ok() {
                     frames.schedule_frame();
                 }
             })?;
@@ -97,7 +109,7 @@ impl ImageJob {
             cancel: cancel.clone(),
             deadline,
             response,
-            file: None,
+            files: Vec::new(),
             _cancel: cancel.drop_guard(),
         };
         (job, sender)
@@ -106,20 +118,16 @@ impl ImageJob {
     pub(crate) fn poll(
         &mut self,
         frames: &FrameRequester,
-    ) -> Option<Result<TempPath, PasteImageError>> {
+    ) -> Option<Result<Vec<TempPath>, PasteImageError>> {
         if Instant::now() >= self.deadline {
             return Some(Err(PasteImageError::TimedOut));
         }
         frames.schedule_frame_in(self.deadline.saturating_duration_since(Instant::now()));
         loop {
             match self.response.try_recv() {
-                Ok(Progress::Writing(path)) => self.file = Some(path),
+                Ok(Progress::Writing(path)) => self.files.push(path),
                 Ok(Progress::Done(Ok(()))) => {
-                    return Some(
-                        self.file
-                            .take()
-                            .ok_or_else(|| PasteImageError::IoError("missing image file".into())),
-                    );
+                    return Some(Ok(std::mem::take(&mut self.files)));
                 }
                 Ok(Progress::Done(Err(err))) => return Some(Err(err)),
                 Err(mpsc::TryRecvError::Empty) => return None,

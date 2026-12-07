@@ -577,7 +577,7 @@ fn an_attachment_ends_the_sparkle_even_after_the_composer_is_cleared() {
         let mut pane = pane();
         pane.mark_fresh_task_for_sparkle("astra", &enabled());
         assert!(!dots(&draw(&pane.composer, /*width*/ 80, now).0).is_empty());
-        pane.attach_image(crate::test_support::test_path_buf("/tmp/image.png"));
+        pane.attach_images([crate::test_support::test_path_buf("/tmp/image.png")]);
         assert!(!pane.composer.is_empty());
         assert!(dots(&draw(&pane.composer, /*width*/ 80, now).0).is_empty());
         pane.on_ctrl_c();

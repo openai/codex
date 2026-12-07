@@ -22,7 +22,9 @@ fn edit_offset(tracked: &Range<usize>, edit: &Range<usize>, inserted: usize) -> 
 
 impl TextArea {
     /// Restore the newer caret and mouse gesture if delivery edits a disjoint range.
-    pub(crate) fn insert_image_at(&mut self, target: EditTarget, label: &str) {
+    /// Return the insertion point for the next image, independent of the restored caret.
+    pub(crate) fn insert_image_at(&mut self, target: EditTarget, label: &str) -> EditTarget {
+        let end = target.start() + label.len();
         let current = self.edit_target();
         let delta =
             edit_offset(&current.range, &target.range, label.len()).filter(|_| current != target);
@@ -34,6 +36,7 @@ impl TextArea {
             self.mouse_selection = selection;
             self.shift_selection_origin(/*from*/ 0, delta);
         }
+        EditTarget { range: end..end }
     }
 
     pub(crate) fn reserve_image_paste(&mut self, cancel: CancellationToken) {

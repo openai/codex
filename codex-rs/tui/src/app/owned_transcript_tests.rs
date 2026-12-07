@@ -2367,13 +2367,13 @@ async fn composer_thumbnails_follow_draft_deletion_and_resize() -> Result<()> {
         app.chat_widget
             .set_pet_image_support_for_tests(PetImageSupport::Supported(ImageProtocol::Kitty));
         app.chat_widget
-            .attach_image(portrait.clone(), ClipboardPasteContext::Composer);
+            .attach_images([portrait.clone()], ClipboardPasteContext::Composer);
         app.chat_widget.handle_key_event(KeyCode::Home.into());
         app.chat_widget
-            .attach_image(banner.clone(), ClipboardPasteContext::Composer);
+            .attach_images([banner.clone()], ClipboardPasteContext::Composer);
         app.chat_widget.handle_key_event(KeyCode::End.into());
         app.chat_widget
-            .attach_image(banner.clone(), ClipboardPasteContext::Composer);
+            .attach_images([banner.clone()], ClipboardPasteContext::Composer);
 
         let narrow = Size::new(/*width*/ 20, /*height*/ 24);
         let mut frames = crate::tui::test_support::record_frame_requests(&mut tui);

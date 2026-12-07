@@ -876,7 +876,10 @@ async fn handoff_image_survives_model_rejection_and_submission_failure() {
     set_test_model_catalog(&mut source, models);
     source.sync_image_paste_enabled();
     source
-        .attach_clipboard_image(b"image", crate::chatwidget::ClipboardPasteContext::Composer)
+        .attach_clipboard_images(
+            std::iter::once_with(|| panic!("a rejected paste should not process the batch")),
+            crate::chatwidget::ClipboardPasteContext::Composer,
+        )
         .unwrap();
     assert!(source.composer_draft_snapshot().local_images.is_empty());
     let path = PathBuf::from("image.png");
@@ -887,7 +890,7 @@ async fn handoff_image_survives_model_rejection_and_submission_failure() {
     let KeyEventAction::PasteImage { context, .. } = action else {
         panic!("expected handoff image paste");
     };
-    source.attach_image(path.clone(), context);
+    source.attach_images([path.clone()], context);
     let draft = source.composer_draft_snapshot();
     assert_eq!(
         draft.local_images,
@@ -972,7 +975,9 @@ async fn local_clipboard_image_does_not_turn_a_held_bang_into_a_shell_command() 
     let KeyEventAction::PasteImage { context, .. } = paste else {
         panic!("expected a clipboard image request");
     };
-    chat.attach_clipboard_image(b"image", context).unwrap();
+    let image = image::DynamicImage::new_rgba8(/*width*/ 1, /*height*/ 1);
+    chat.attach_clipboard_images([image.clone()], context)
+        .unwrap();
     let image_path = chat.bottom_pane.composer_local_image_paths()[0].clone();
     chat.handle_key_event(KeyCode::Enter.into());
 
@@ -993,7 +998,7 @@ async fn local_clipboard_image_does_not_turn_a_held_bang_into_a_shell_command() 
     let Op::UserTurn { items, .. } = next_submit_op(&mut operations) else {
         panic!("expected submitted user turn");
     };
-    assert_eq!(std::fs::read(&image_path).unwrap(), b"image");
+    assert_eq!(image::open(&image_path).unwrap(), image);
     // Queueing the operation alone must not make the copy permanent.
     chat.app_event_tx.pasted_images.clear();
     assert!(!image_path.exists());
@@ -3646,7 +3651,7 @@ async fn image_preparation_failure_restores_full_input_without_submitting() {
         let pixels = image::RgbImage::new(/*width*/ 2, /*height*/ 2);
         pixels.save(&path).unwrap();
         chat.set_remote_image_urls(vec!["https://example.com/remote.png".into()]);
-        chat.bottom_pane.attach_image(path.clone());
+        chat.bottom_pane.attach_images([path.clone()]);
         chat.handle_paste(" describe $file".into());
         chat.bottom_pane.set_composer_text_with_mention_bindings(
             chat.bottom_pane.composer_text(),

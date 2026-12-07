@@ -568,7 +568,7 @@ async fn interrupt_after_steer_commit_follows_the_displayed_preview() -> Result<
                 let path = app.config.codex_home.join("image.png");
                 image::RgbImage::new(/*width*/ 2, /*height*/ 2).save(&path)?;
                 app.chat_widget
-                    .attach_image(path.into(), ClipboardPasteContext::Composer);
+                    .attach_images([path.into()], ClipboardPasteContext::Composer);
                 app.chat_widget.handle_key_event(KeyCode::Enter.into());
             }
             if show_preview {

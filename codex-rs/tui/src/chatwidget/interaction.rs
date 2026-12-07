@@ -458,33 +458,37 @@ impl ChatWidget {
         false
     }
 
-    /// Attach a local image, deferring model validation while the draft awaits its destination.
+    /// Attach a clipboard paste, deferring model validation while the draft awaits its destination.
     ///
-    /// Ordinary paste still checks the active model. Handoff only retains the attachment locally;
+    /// Ordinary paste still checks the active model. Handoff retains the attachments locally and
     /// submission validates the destination model and backend before admission.
-    pub(super) fn attach_clipboard_image(
+    pub(super) fn attach_clipboard_images(
         &mut self,
-        png: &[u8],
+        images: impl IntoIterator<Item = image::DynamicImage>,
         context: ClipboardPasteContext,
     ) -> Result<(), PasteImageError> {
         if !self.can_attach_clipboard_image(context) {
             return Ok(());
         }
-        let path = self
-            .app_event_tx
-            .pasted_images
-            .copy(png, std::path::Path::new("image.png"))
-            .map_err(|err| PasteImageError::IoError(err.to_string()))?;
-        self.attach_image(path, context);
+        let mut files = Vec::new();
+        crate::clipboard_paste::stage_images(images, |path| {
+            files.push(path);
+            Ok(())
+        })?;
+        let paths = self.app_event_tx.pasted_images.register_clipboard(files);
+        self.attach_images(paths, context);
         Ok(())
     }
 
-    pub(crate) fn attach_image(&mut self, path: PathBuf, context: ClipboardPasteContext) {
-        tracing::info!("attach_image path={path:?}");
+    pub(crate) fn attach_images(
+        &mut self,
+        paths: impl IntoIterator<Item = PathBuf>,
+        context: ClipboardPasteContext,
+    ) {
         if context == ClipboardPasteContext::DraftHandoff && !self.has_active_view() {
             self.bottom_pane.settle_before_handoff_image();
         }
-        self.bottom_pane.attach_image(path);
+        self.bottom_pane.attach_images(paths);
         self.refresh_startup_recovery();
         self.request_redraw();
     }

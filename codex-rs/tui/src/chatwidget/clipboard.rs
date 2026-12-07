@@ -85,9 +85,9 @@ impl ChatWidget {
         };
         let context = pending.context;
         match result {
-            Ok(path) => {
+            Ok(paths) => {
                 if self.can_attach_clipboard_image(context) {
-                    self.bottom_pane.finish_image_paste(path);
+                    self.bottom_pane.finish_image_paste(paths);
                     self.refresh_startup_recovery();
                 }
             }
@@ -152,7 +152,8 @@ impl ChatWidget {
         context: ClipboardPasteContext,
         text_fallback: Option<KeyCode>,
     ) -> Result<(), PasteImageError> {
-        let result = crate::clipboard_paste::paste_image_as_png();
+        let result = crate::clipboard_paste::read_clipboard_images(|| true)
+            .and_then(|images| self.attach_clipboard_images(images, context));
         self.suppress_image_paste_until = Instant::now() + IMAGE_PASTE_REPEAT_WINDOW;
         if context == ClipboardPasteContext::DraftHandoff
             && text_fallback.is_some()
@@ -163,14 +164,7 @@ impl ChatWidget {
             // Settle typing before capturing the asynchronous text target.
             self.bottom_pane.prepare_composer_clipboard_paste();
         }
-        let (png, info) = result?;
-        tracing::debug!(
-            "pasted image size={}x{} format={}",
-            info.width,
-            info.height,
-            info.encoded_format.label()
-        );
-        self.attach_clipboard_image(&png, context)
+        result
     }
 
     pub(crate) fn show_paste_pending(&mut self) {

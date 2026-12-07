@@ -2464,8 +2464,8 @@ impl BottomPane {
         !self.has_active_view() && self.composer.image_paste_is_current()
     }
 
-    pub(crate) fn finish_image_paste(&mut self, path: tempfile::TempPath) {
-        self.composer.finish_image_paste(path);
+    pub(crate) fn finish_image_paste(&mut self, paths: Vec<tempfile::TempPath>) {
+        self.composer.finish_image_paste(paths);
     }
 
     pub(crate) fn is_in_paste_burst(&self) -> bool {
@@ -2542,9 +2542,9 @@ impl BottomPane {
             .flush_pending_input_with_shell_prefix(ShellPrefixHandling::Literal);
     }
 
-    pub(crate) fn attach_image(&mut self, path: PathBuf) {
+    pub(crate) fn attach_images(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
         if !self.has_active_view() {
-            self.composer.attach_image(path);
+            self.composer.attach_images(paths);
             self.request_redraw();
         }
     }
@@ -2927,7 +2927,8 @@ mod tests {
         let mut pane = test_pane(AppEventSender::new(tx));
         pane.composer.handle_key_event(KeyCode::Char('a').into());
         pane.prepare_composer_clipboard_paste();
-        pane.attach_image(std::path::PathBuf::from("example.png"));
+        pane.attach_images([PathBuf::from("first.png"), PathBuf::from("second.png")]);
+        assert_eq!(pane.composer.current_text(), "a[Image #1][Image #2]");
         pane.composer.handle_key_event(KeyCode::F(7).into());
         assert_eq!(pane.composer.current_text(), "a");
         assert!(pane.composer.local_image_paths().is_empty());

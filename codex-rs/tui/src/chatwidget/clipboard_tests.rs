@@ -22,7 +22,8 @@ async fn image_job_typing_submission_timeout_and_stale_completion() {
         view.lines().last().unwrap().trim().to_owned()
     };
     chat.apply_external_edit("before ".into());
-    let complete = pending(&mut chat, Instant::now() + Duration::from_secs(/*secs*/ 30));
+    let deadline = Instant::now() + Duration::from_secs(/*secs*/ 30);
+    let complete = pending(&mut chat, deadline);
     chat.handle_key_event(KeyCode::Char('x').into());
     chat.handle_key_event(KeyCode::Backspace.into());
     insta::assert_snapshot!(hint(&chat), @"Paste pending.");
@@ -30,15 +31,29 @@ async fn image_job_typing_submission_timeout_and_stale_completion() {
     insta::assert_snapshot!(hint(&chat), @"Paste pending. Review the draft before sending.");
     chat.handle_paste("after".into());
     assert_eq!(chat.composer_text_with_pending(), "before after");
-    let staged = tempfile::NamedTempFile::new().unwrap().into_temp_path();
-    let accepted_path = staged.to_path_buf();
-    complete.send(Progress::Writing(staged)).unwrap();
-    complete.send(Progress::Done(Ok(()))).unwrap();
+    let first = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+    let second = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+    let accepted_paths = vec![first.to_path_buf(), second.to_path_buf()];
+    complete.send(Progress::Writing(first)).unwrap();
+    chat.finish_image_paste(&TuiEvent::Draw, /*visible*/ true);
+    assert_eq!(chat.composer_text_with_pending(), "before after");
+    complete.send(Progress::Writing(second)).unwrap();
+    complete.send(Progress::done(Ok(()), deadline)).unwrap();
     chat.finish_image_paste(&TuiEvent::Draw, /*visible*/ true);
     assert!(!hint(&chat).contains("Paste pending"));
-    assert_eq!(chat.composer_text_with_pending(), "before [Image #1]after");
+    assert_eq!(
+        chat.bottom_pane.composer_local_image_paths(),
+        accepted_paths
+    );
+    assert_eq!(
+        chat.composer_text_with_pending(),
+        "before [Image #1][Image #2]after"
+    );
     chat.handle_paste("!".into());
-    assert_eq!(chat.composer_text_with_pending(), "before [Image #1]after!");
+    assert_eq!(
+        chat.composer_text_with_pending(),
+        "before [Image #1][Image #2]after!"
+    );
 
     for event in [TuiEvent::FocusLost, TuiEvent::Draw] {
         let complete = pending(&mut chat, Instant::now() + Duration::from_secs(/*secs*/ 30));
@@ -55,13 +70,27 @@ async fn image_job_typing_submission_timeout_and_stale_completion() {
         assert!(!discarded_path.exists());
     }
 
+    // The worker can time out between files while the UI is still polling.
+    let complete = pending(&mut chat, Instant::now() + Duration::from_secs(/*secs*/ 30));
+    let staged = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+    let discarded_path = staged.to_path_buf();
+    complete.send(Progress::Writing(staged)).unwrap();
+    complete
+        .send(Progress::done(Ok(()), Instant::now()))
+        .unwrap();
+    chat.finish_image_paste(&TuiEvent::Draw, /*visible*/ true);
+    assert!(!discarded_path.exists());
+    assert_eq!(chat.composer_text_with_pending(), "new draft");
+    let timeout = drain_insert_history(&mut events);
+
     let _complete = pending(&mut chat, Instant::now());
     chat.finish_image_paste(&TuiEvent::Draw, /*visible*/ true);
     assert!(!hint(&chat).contains("Paste pending"));
     let messages = drain_insert_history(&mut events);
+    assert_eq!(timeout, messages);
     insta::assert_snapshot!(messages.iter().flatten().join("\n"), @"■ Failed to paste image: clipboard image read timed out");
     assert_eq!(chat.composer_text_with_pending(), "new draft");
-    assert!(accepted_path.exists());
+    assert!(accepted_paths.iter().all(|path| path.exists()));
     chat.app_event_tx.pasted_images.clear();
-    assert!(!accepted_path.exists());
+    assert!(accepted_paths.iter().all(|path| !path.exists()));
 }
