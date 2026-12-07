@@ -406,7 +406,7 @@ fn web_search_completion_preserves_query_and_action() {
                 item: ExecThreadItem {
                     id: "item_0".to_string(),
                     details: ThreadItemDetails::WebSearch(WebSearchItem {
-                        id: "search-1".to_string(),
+                        call_id: "search-1".to_string(),
                         query: "rust async await".to_string(),
                         action: WebSearchAction::Search {
                             query: Some("rust async await".to_string()),
@@ -462,8 +462,9 @@ fn web_search_page_actions_and_results_survive_json_output() {
             ));
 
             let mut expected_item = json!({
-                "id": "search-1",
+                "id": "item_0",
                 "type": "web_search",
+                "call_id": "search-1",
                 "query": url,
                 "action": expected_action,
             });
@@ -514,6 +515,13 @@ fn web_search_start_and_completion_reuse_item_id() {
         ),
     ));
 
+    // Serializing to a JSON value would silently overwrite duplicate keys.
+    for event in started.events.iter().chain(&completed.events) {
+        let line = serde_json::to_string(event).expect("serialize web search event");
+        let decoded = serde_json::from_str::<ThreadEvent>(&line).expect("decode web search event");
+        assert_eq!(&decoded, event);
+    }
+
     assert_eq!(
         started,
         CollectedThreadEvents {
@@ -521,7 +529,7 @@ fn web_search_start_and_completion_reuse_item_id() {
                 item: ExecThreadItem {
                     id: "item_0".to_string(),
                     details: ThreadItemDetails::WebSearch(WebSearchItem {
-                        id: "search-1".to_string(),
+                        call_id: "search-1".to_string(),
                         query: String::new(),
                         action: WebSearchAction::Other,
                         results: None,
@@ -538,7 +546,7 @@ fn web_search_start_and_completion_reuse_item_id() {
                 item: ExecThreadItem {
                     id: "item_0".to_string(),
                     details: ThreadItemDetails::WebSearch(WebSearchItem {
-                        id: "search-1".to_string(),
+                        call_id: "search-1".to_string(),
                         query: "rust async await".to_string(),
                         action: WebSearchAction::Search {
                             query: Some("rust async await".to_string()),

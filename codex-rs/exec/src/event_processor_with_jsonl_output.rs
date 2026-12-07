@@ -305,7 +305,7 @@ impl EventProcessorWithJsonOutput {
             ThreadItemPayload::WebSearch(item) => Some(ExecThreadItem {
                 id: make_id(),
                 details: ThreadItemDetails::WebSearch(WebSearchItem {
-                    id: item.id,
+                    call_id: item.id,
                     query: item.query,
                     action: match item.action {
                         Some(ApiWebSearchAction::Search { query, queries }) => {
