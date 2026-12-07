@@ -72,6 +72,7 @@ use codex_app_server_protocol::AgentMessageDelivery;
 use codex_app_server_protocol::ClientNotification;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ConfigWarningNotification;
+use codex_app_server_protocol::ErrorNotification;
 use codex_app_server_protocol::InitializeParams;
 use codex_app_server_protocol::ItemCompletedNotification;
 use codex_app_server_protocol::JSONRPCErrorError;
@@ -113,7 +114,31 @@ pub const DEFAULT_IN_PROCESS_CHANNEL_CAPACITY: usize = CHANNEL_CAPACITY;
 
 type PendingClientRequestResponse = std::result::Result<Result, JSONRPCErrorError>;
 
-fn server_notification_requires_delivery(notification: &ServerNotification) -> bool {
+fn server_notification_requires_delivery(
+    client_name: &str,
+    notification: &ServerNotification,
+) -> bool {
+    // Exec drains events in the background and needs both signals to distinguish
+    // setup failures from errors in a running review. Other embedders may wait for
+    // an RPC reply before draining events, so preserve their backpressure policy.
+    if client_name == "codex_exec"
+        && matches!(
+            notification,
+            ServerNotification::Error(ErrorNotification {
+                will_retry: false,
+                ..
+            }) | ServerNotification::ItemCompleted(ItemCompletedNotification {
+                item: codex_app_server_protocol::ThreadItem {
+                    payload: ThreadItemPayload::EnteredReviewMode { .. },
+                    ..
+                },
+                ..
+            })
+        )
+    {
+        return true;
+    }
+
     matches!(
         notification,
         ServerNotification::ProcessOutputDelta(_)
@@ -854,7 +879,10 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
                         }
                         OutgoingMessage::AppServerNotification(envelope) => {
                             let notification = envelope.notification;
-                            if server_notification_requires_delivery(&notification) {
+                            if server_notification_requires_delivery(
+                                &args.initialize.client_info.name,
+                                &notification,
+                            ) {
                                 pending_event = Some((
                                     InProcessServerEvent::ServerNotification(Box::new(notification)),
                                     queued_message.write_complete_tx,
@@ -948,6 +976,7 @@ mod tests {
     use codex_app_server_protocol::ThreadStartResponse;
     use codex_app_server_protocol::Turn;
     use codex_app_server_protocol::TurnCompletedNotification;
+    use codex_app_server_protocol::TurnError;
     use codex_app_server_protocol::TurnItemsView;
     use codex_app_server_protocol::TurnStatus;
     use codex_core::config::ConfigBuilder;
@@ -1196,7 +1225,39 @@ mod tests {
 
     #[test]
     fn guaranteed_delivery_helpers_cover_required_server_notifications() {
+        let error = ServerNotification::Error(ErrorNotification {
+            thread_id: "thread-1".to_string(),
+            turn_id: "turn-1".to_string(),
+            will_retry: false,
+            error: TurnError {
+                message: "Git failed".to_string(),
+                codex_error_info: None,
+                additional_details: None,
+                misalignment: None,
+            },
+        });
+        let entered = ServerNotification::ItemCompleted(ItemCompletedNotification::new(
+            "thread-1".to_string(),
+            "turn-1".to_string(),
+            ThreadItemPayload::EnteredReviewMode {
+                id: "item-1".to_string(),
+                review: "main".to_string(),
+            },
+            /*started_at_ms*/ None,
+            /*completed_at_ms*/ 0,
+        ));
+        for notification in [error, entered] {
+            assert!(server_notification_requires_delivery(
+                "codex_exec",
+                &notification
+            ));
+            assert!(!server_notification_requires_delivery(
+                "test",
+                &notification
+            ));
+        }
         assert!(server_notification_requires_delivery(
+            "test",
             &ServerNotification::TurnCompleted(TurnCompletedNotification {
                 thread_id: "thread-1".to_string(),
                 turn: Turn {
@@ -1213,11 +1274,13 @@ mod tests {
             })
         ));
         assert!(server_notification_requires_delivery(
+            "test",
             &ServerNotification::ThreadQueueChanged(ThreadQueueChangedNotification {
                 thread_id: "thread-1".to_string(),
             })
         ));
         assert!(server_notification_requires_delivery(
+            "test",
             &ServerNotification::ExternalAgentConfigImportCompleted(
                 ExternalAgentConfigImportCompletedNotification {
                     import_id: "import".to_string(),
@@ -1226,6 +1289,7 @@ mod tests {
             )
         ));
         assert!(server_notification_requires_delivery(
+            "test",
             &ServerNotification::ThreadAttachmentUpdated(ThreadAttachmentUpdatedNotification {
                 thread_id: "thread-1".to_string(),
                 attachment_type: "pull_request".to_string(),
@@ -1235,6 +1299,7 @@ mod tests {
             })
         ));
         assert!(server_notification_requires_delivery(
+            "test",
             &ServerNotification::ItemCompleted(ItemCompletedNotification::new(
                 "thread-1".to_string(),
                 "turn-1".to_string(),

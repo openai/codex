@@ -1,3 +1,4 @@
+use codex_exec::ThreadEvent;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
 use core_test_support::test_codex_exec::test_codex_exec;
@@ -158,6 +159,35 @@ async fn ignores_unrelated_turn_completion_before_backfilling_primary_turn() -> 
         "only the primary completion should issue an extra request: {stderr}"
     );
 
+    Ok(())
+}
+
+#[test]
+fn failed_review_target_ends_turn_with_git_error() -> anyhow::Result<()> {
+    let test = test_codex_exec();
+    let result = test
+        .cmd()
+        .env("GIT_DIR", test.cwd_path().join("missing"))
+        .args(["-c", "features.api_key_model_discovery=false"])
+        .args(["--skip-git-repo-check", "--json"])
+        .args(["review", "--base", "main"])
+        .timeout(std::time::Duration::from_secs(30))
+        .assert()
+        .code(1);
+    let events = std::str::from_utf8(&result.get_output().stdout)?
+        .lines()
+        .map(serde_json::from_str::<ThreadEvent>)
+        .collect::<Result<Vec<_>, _>>()?;
+    let [
+        ..,
+        ThreadEvent::Error(error),
+        ThreadEvent::TurnFailed(failed),
+    ] = events.as_slice()
+    else {
+        anyhow::bail!("expected a terminal review failure, got {events:?}");
+    };
+    assert!(error.message.contains("not a git repository"));
+    assert_eq!(failed.error, *error);
     Ok(())
 }
 

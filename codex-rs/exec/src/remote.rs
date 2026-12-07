@@ -335,6 +335,7 @@ async fn run_turn(
         ExecTurn {
             thread_id: thread.id,
             turn_id: response.turn.id,
+            pending_review: None,
             ephemeral: thread.ephemeral,
             history_mode: thread.history_mode,
         },
