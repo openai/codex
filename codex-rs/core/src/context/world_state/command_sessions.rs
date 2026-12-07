@@ -103,30 +103,36 @@ impl ContextualUserFragment for CommandSessionsState {
     fn body(&self) -> ContentItem {
         // Only harness-assigned IDs and fixed lifecycle labels belong in this
         // developer fragment. At most 16 entries keep it below 2 KiB.
-        let mut text = String::from(
-            "Current command sessions for this thread (supersedes earlier snapshots). Exited sessions retain results for write_stdin. In-use sessions are temporarily busy with a tool interaction or result finalization.\n",
-        );
-        if self.polling_unavailable {
-            text.push_str("write_stdin is unavailable with the current tool set.\n");
+        let mut parts = Vec::new();
+        for (status, label) in [
+            (CommandSessionStatus::Running, "running"),
+            (CommandSessionStatus::Exited, "exited; poll to collect"),
+        ] {
+            let ids = self
+                .sessions
+                .values()
+                .filter(|s| s.status == status)
+                .map(|s| {
+                    if s.in_use {
+                        format!("{} (in use)", s.session_id)
+                    } else {
+                        s.session_id.to_string()
+                    }
+                })
+                .collect::<Vec<_>>();
+            if !ids.is_empty() {
+                parts.push(format!("{label} {}", ids.join(" ")));
+            }
         }
-        if self.sessions.is_empty() && self.omitted == 0 {
-            text.push_str("None.");
-        }
-        for session in self.sessions.values() {
-            let id = session.session_id;
-            let status = match session.status {
-                CommandSessionStatus::Running => "running",
-                CommandSessionStatus::Exited => "exited; poll to collect",
-            };
-            let in_use = if session.in_use { "; in use" } else { "" };
-            text.push_str(&format!("{id}: {status}{in_use}\n"));
+        if parts.is_empty() {
+            parts.push("none".to_string());
         }
         if self.omitted > 0 {
-            let omitted = self.omitted;
-            text.push_str(&format!(
-                "{omitted} additional sessions omitted; this snapshot is incomplete."
-            ));
+            parts.push(format!("{} omitted", self.omitted));
         }
-        input_text(format!("\n{}\n", text.trim_end()))
+        if self.polling_unavailable {
+            parts.push("write_stdin unavailable".to_string());
+        }
+        input_text(parts.join(" | "))
     }
 }
