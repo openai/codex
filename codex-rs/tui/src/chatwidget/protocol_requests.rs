@@ -33,20 +33,29 @@ impl ChatWidget {
             ServerRequest::McpServerElicitationRequest { request_id, params } => {
                 self.on_elicitation_request(request_id, params);
             }
-            ServerRequest::PermissionsRequestApproval { params, .. } => {
+            ServerRequest::PermissionsRequestApproval { request_id, params } => {
                 // TODO(anp): Remove this native-path localization error path once core permission
                 // paths remain PathUri after crossing the app-server boundary.
-                match request_permissions_from_params(params) {
+                match PermissionsApprovalRequest::from_params(
+                    /*thread_label*/ None, request_id, params,
+                ) {
                     Ok(event) => self.on_request_permissions(event),
                     Err(err) => {
-                        self.add_error_message(format!(
-                            "failed to localize requested filesystem paths: {err}"
-                        ));
+                        self.add_error_message(format!("invalid permission request: {err}"));
                     }
                 }
             }
-            ServerRequest::ToolRequestUserInput { params, .. } => {
-                self.on_request_user_input(params);
+            ServerRequest::ToolRequestUserInput { request_id, params } => {
+                let Ok(thread_id) = ThreadId::from_string(&params.thread_id) else {
+                    self.add_error_message("Invalid thread ID in user input request".to_string());
+                    return;
+                };
+                self.on_request_user_input(UserInputRequest {
+                    request_id,
+                    thread_id,
+                    questions: params.questions,
+                    is_blocking: params.is_blocking,
+                });
             }
             ServerRequest::DynamicToolCall { .. }
             | ServerRequest::AttestationGenerate { .. }

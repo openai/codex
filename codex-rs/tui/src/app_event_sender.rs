@@ -138,7 +138,7 @@ impl AppEventSender {
     pub(crate) fn user_input_answer(
         &self,
         thread_id: ThreadId,
-        id: String,
+        id: AppServerRequestId,
         response: ToolRequestUserInputResponse,
     ) {
         self.send(AppEvent::SubmitThreadOp {
@@ -162,7 +162,7 @@ impl AppEventSender {
     pub(crate) fn request_permissions_response(
         &self,
         thread_id: ThreadId,
-        id: String,
+        id: AppServerRequestId,
         response: RequestPermissionsResponse,
     ) {
         self.send(AppEvent::SubmitThreadOp {

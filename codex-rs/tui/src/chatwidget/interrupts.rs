@@ -7,11 +7,11 @@ use std::collections::VecDeque;
 use crate::app::app_server_requests::ResolvedAppServerRequest;
 use crate::approval_events::ApplyPatchApprovalRequestEvent;
 use crate::approval_events::ExecApprovalRequestEvent;
+use crate::bottom_pane::PermissionsApprovalRequest;
+use crate::bottom_pane::UserInputRequest;
 use codex_app_server_protocol::McpServerElicitationRequestParams;
 use codex_app_server_protocol::RequestId as AppServerRequestId;
 use codex_app_server_protocol::ThreadItemPayload;
-use codex_app_server_protocol::ToolRequestUserInputParams;
-use codex_protocol::request_permissions::RequestPermissionsEvent;
 
 use super::ChatWidget;
 
@@ -23,8 +23,8 @@ pub(crate) enum QueuedInterrupt {
         request_id: AppServerRequestId,
         params: McpServerElicitationRequestParams,
     },
-    RequestPermissions(RequestPermissionsEvent),
-    RequestUserInput(ToolRequestUserInputParams),
+    RequestPermissions(PermissionsApprovalRequest),
+    RequestUserInput(UserInputRequest),
     ItemStarted(ThreadItemPayload),
     ItemCompleted(ThreadItemPayload),
 }
@@ -78,12 +78,12 @@ impl InterruptManager {
             .push_back(QueuedInterrupt::Elicitation { request_id, params });
     }
 
-    pub(crate) fn push_request_permissions(&mut self, ev: RequestPermissionsEvent) {
+    pub(crate) fn push_request_permissions(&mut self, ev: PermissionsApprovalRequest) {
         self.queue
             .push_back(QueuedInterrupt::RequestPermissions(ev));
     }
 
-    pub(crate) fn push_user_input(&mut self, ev: ToolRequestUserInputParams) {
+    pub(crate) fn push_user_input(&mut self, ev: UserInputRequest) {
         self.queue.push_back(QueuedInterrupt::RequestUserInput(ev));
     }
 
@@ -157,12 +157,12 @@ impl QueuedInterrupt {
                 } if params.server_name == server_name.as_str() && request_id == resolved_request_id)
             }
             QueuedInterrupt::RequestPermissions(ev) => {
-                matches!(request, ResolvedAppServerRequest::PermissionsApproval { id, .. }
-                    if ev.call_id == id.as_str())
+                matches!(request, ResolvedAppServerRequest::PermissionsApproval { request_id, .. }
+                    if &ev.request_id == request_id)
             }
             QueuedInterrupt::RequestUserInput(ev) => {
-                matches!(request, ResolvedAppServerRequest::UserInput { call_id }
-                    if ev.item_id == call_id.as_str())
+                matches!(request, ResolvedAppServerRequest::UserInput { request_id }
+                    if &ev.request_id == request_id)
             }
             QueuedInterrupt::ItemStarted(_) | QueuedInterrupt::ItemCompleted(_) => false,
         }
@@ -180,14 +180,12 @@ mod tests {
 
     use super::*;
 
-    fn user_input(call_id: &str, turn_id: &str) -> ToolRequestUserInputParams {
-        ToolRequestUserInputParams {
-            thread_id: "thread-1".to_string(),
-            item_id: call_id.to_string(),
-            turn_id: turn_id.to_string(),
+    fn user_input(request_id: &str) -> UserInputRequest {
+        UserInputRequest {
+            request_id: AppServerRequestId::String(request_id.to_string()),
+            thread_id: codex_protocol::ThreadId::new(),
             questions: Vec::new(),
             is_blocking: true,
-            auto_resolution_ms: None,
         }
     }
 
@@ -231,13 +229,13 @@ mod tests {
     #[test]
     fn remove_resolved_prompt_removes_matching_user_input_only() {
         let mut manager = InterruptManager::new();
-        manager.push_user_input(user_input("call-a", "turn"));
-        manager.push_user_input(user_input("call-b", "turn"));
+        manager.push_user_input(user_input("call-a"));
+        manager.push_user_input(user_input("call-b"));
         assert!(manager.has_pending_prompt());
 
         assert!(
             manager.remove_resolved_prompt(&ResolvedAppServerRequest::UserInput {
-                call_id: "call-b".to_string(),
+                request_id: AppServerRequestId::String("call-b".to_string()),
             })
         );
 
@@ -246,10 +244,13 @@ mod tests {
         let Some(QueuedInterrupt::RequestUserInput(remaining)) = manager.queue.front() else {
             panic!("expected remaining queued user input");
         };
-        assert_eq!(remaining.item_id, "call-a");
+        assert_eq!(
+            remaining.request_id,
+            AppServerRequestId::String("call-a".into())
+        );
         assert!(
             manager.remove_resolved_prompt(&ResolvedAppServerRequest::UserInput {
-                call_id: "call-a".to_string(),
+                request_id: AppServerRequestId::String("call-a".to_string()),
             })
         );
         assert!(!manager.has_pending_prompt());

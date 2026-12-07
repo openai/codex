@@ -903,8 +903,11 @@ impl App {
         let view = self.thread_views.current_mut();
         view.transcript_view
             .sync_patch_approval(view.chat_widget.current_patch_approval());
-        // A chooser action must never decide a modal that has not been painted yet.
-        if (self.conversation_frame.panel_area().is_some()
+        // Input for a chooser or the previous prompt must not decide an unseen request.
+        let queued_prompt_needs_draw =
+            !self.overlay_owns_input() && self.chat_widget.queued_prompt_needs_draw();
+        if (queued_prompt_needs_draw
+            || self.conversation_frame.panel_area().is_some()
             || self.sidebar().is_some_and(|pane| pane.close.is_some()))
             && self.chat_widget.has_active_modal()
             && matches!(
@@ -1468,6 +1471,10 @@ impl App {
                     self.refresh_agents_overview_usage(app_server, tui.frame_requester());
                     let rendered_area =
                         self.render_chat_frame(tui, screen_size, /*preserve_pet*/ true)?;
+                    if queued_prompt_needs_draw {
+                        // A redraw can win the race with input buffered for the old prompt.
+                        self.finish_thread_input_drain(tui, ThreadTransition::DiscardTypeahead);
+                    }
                     if tui.is_owned_screen()
                         && self.transcript_view.history
                             != crate::pager_overlay::TranscriptHistoryState::Failed

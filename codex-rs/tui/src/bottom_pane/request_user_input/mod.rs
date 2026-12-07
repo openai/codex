@@ -22,7 +22,6 @@ use ratatui::text::Line;
 mod layout;
 pub(super) mod render;
 
-use crate::app_event::AppEvent;
 use crate::app_event_sender::AppEventSender;
 use crate::bottom_pane::CancellationEvent;
 use crate::bottom_pane::ChatComposer;
@@ -33,7 +32,6 @@ use crate::bottom_pane::scroll_state::ScrollState;
 use crate::bottom_pane::selection_popup_common::GenericDisplayRow;
 use crate::bottom_pane::selection_popup_common::measure_rows_height;
 use crate::footer_hint::shortcut;
-use crate::history_cell;
 use crate::key_hint::KeyBinding;
 use crate::key_hint::KeyBindingListExt;
 use crate::key_hint::ShortcutHint;
@@ -45,10 +43,10 @@ use crate::render::renderable::Renderable;
 
 #[cfg(test)]
 use crate::app_command::AppCommand as Op;
+use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ToolRequestUserInputAnswer;
 #[cfg(test)]
 use codex_app_server_protocol::ToolRequestUserInputOption;
-use codex_app_server_protocol::ToolRequestUserInputParams;
 use codex_app_server_protocol::ToolRequestUserInputQuestion;
 use codex_app_server_protocol::ToolRequestUserInputResponse;
 use codex_protocol::ThreadId;
@@ -137,11 +135,21 @@ struct AnswerState {
     notes_visible: bool,
 }
 
+/// A question keeps its original thread and RPC ID through queueing and dismissal.
+#[derive(Clone, Debug)]
+pub(crate) struct UserInputRequest {
+    pub request_id: RequestId,
+    pub thread_id: ThreadId,
+    pub questions: Vec<ToolRequestUserInputQuestion>,
+    pub is_blocking: bool,
+}
+
 pub(crate) struct RequestUserInputOverlay {
     app_event_tx: AppEventSender,
-    request: ToolRequestUserInputParams,
+    request: UserInputRequest,
     // Queue of incoming requests to process after the current one.
-    queue: VecDeque<ToolRequestUserInputParams>,
+    queue: VecDeque<UserInputRequest>,
+    queued_prompt_needs_draw: bool,
     // Reuse the shared chat composer so notes/freeform answers match the
     // primary input styling and behavior.
     composer: ChatComposer,
@@ -164,7 +172,7 @@ pub(crate) struct RequestUserInputOverlay {
 impl RequestUserInputOverlay {
     #[cfg(test)]
     pub(crate) fn new(
-        request: ToolRequestUserInputParams,
+        request: UserInputRequest,
         app_event_tx: AppEventSender,
         has_input_focus: bool,
         enhanced_keys_supported: bool,
@@ -181,7 +189,7 @@ impl RequestUserInputOverlay {
     }
 
     pub(crate) fn new_with_keymap(
-        request: ToolRequestUserInputParams,
+        request: UserInputRequest,
         app_event_tx: AppEventSender,
         has_input_focus: bool,
         enhanced_keys_supported: bool,
@@ -205,6 +213,7 @@ impl RequestUserInputOverlay {
             app_event_tx,
             request,
             queue: VecDeque::new(),
+            queued_prompt_needs_draw: false,
             composer,
             answers: Vec::new(),
             current_idx: 0,
@@ -250,7 +259,10 @@ impl RequestUserInputOverlay {
 
     fn advance_queue_or_complete_at(&mut self, now: Instant) {
         if let Some(next) = self.queue.pop_front() {
+            // Finish any buffered text in the outgoing draft before resetting it.
+            self.composer.flush_pending_input();
             self.request = next;
+            self.queued_prompt_needs_draw = true;
             self.request_started_at = now;
             self.auto_resolution_snoozed = false;
             self.reset_for_request();
@@ -307,7 +319,7 @@ impl RequestUserInputOverlay {
         ) {
             return false;
         }
-        self.submit_empty_auto_resolution(now);
+        self.submit_response(HashMap::new(), now);
         true
     }
 
@@ -859,7 +871,6 @@ impl RequestUserInputOverlay {
 
     /// Build the response payload and dispatch it to the app.
     fn submit_answers(&mut self) {
-        self.confirm_unanswered = None;
         self.save_current_draft();
         let mut answers = HashMap::new();
         for (idx, question) in self.request.questions.iter().enumerate() {
@@ -892,60 +903,32 @@ impl RequestUserInputOverlay {
                 },
             );
         }
-        let Ok(thread_id) = ThreadId::from_string(&self.request.thread_id) else {
-            tracing::error!("user input request had an invalid thread ID");
-            return;
-        };
-        self.app_event_tx.user_input_answer(
-            thread_id,
-            self.request.turn_id.clone(),
-            ToolRequestUserInputResponse {
-                answers: answers.clone(),
-            },
-        );
-        self.app_event_tx.send(AppEvent::InsertHistoryCell(Box::new(
-            history_cell::RequestUserInputResultCell {
-                questions: self.request.questions.clone(),
-                answers,
-                interrupted: false,
-            },
-        )));
-        self.advance_queue_or_complete_at(Instant::now());
+        self.submit_response(answers, Instant::now());
     }
 
-    fn submit_empty_auto_resolution(&mut self, now: Instant) {
+    fn submit_response(
+        &mut self,
+        answers: HashMap<String, ToolRequestUserInputAnswer>,
+        now: Instant,
+    ) {
         self.confirm_unanswered = None;
-        let answers: HashMap<String, ToolRequestUserInputAnswer> = HashMap::new();
-        let Ok(thread_id) = ThreadId::from_string(&self.request.thread_id) else {
-            tracing::error!("user input request had an invalid thread ID");
-            return;
-        };
         self.app_event_tx.user_input_answer(
-            thread_id,
-            self.request.turn_id.clone(),
-            ToolRequestUserInputResponse {
-                answers: answers.clone(),
-            },
+            self.request.thread_id,
+            self.request.request_id.clone(),
+            ToolRequestUserInputResponse { answers },
         );
-        self.app_event_tx.send(AppEvent::InsertHistoryCell(Box::new(
-            history_cell::RequestUserInputResultCell {
-                questions: self.request.questions.clone(),
-                answers,
-                interrupted: false,
-            },
-        )));
         self.advance_queue_or_complete_at(now);
     }
 
     fn dismiss_resolved_request(&mut self, request: &ResolvedAppServerRequest) -> bool {
-        let ResolvedAppServerRequest::UserInput { call_id } = request else {
+        let ResolvedAppServerRequest::UserInput { request_id } = request else {
             return false;
         };
 
         let queue_len = self.queue.len();
         self.queue
-            .retain(|queued_request| queued_request.item_id != *call_id);
-        if self.request.item_id == *call_id {
+            .retain(|queued_request| queued_request.request_id != *request_id);
+        if self.request.request_id == *request_id {
             self.advance_queue_or_complete_at(Instant::now());
             return true;
         }
@@ -1500,7 +1483,12 @@ impl BottomPaneView for RequestUserInputOverlay {
         self.composer.is_in_paste_burst()
     }
 
+    fn queued_prompt_needs_draw(&self) -> bool {
+        self.queued_prompt_needs_draw
+    }
+
     fn pre_draw_tick(&mut self, now: Instant) -> bool {
+        self.queued_prompt_needs_draw = false;
         self.maybe_auto_resolve_at(now)
     }
 
@@ -1513,8 +1501,8 @@ impl BottomPaneView for RequestUserInputOverlay {
 
     fn try_consume_user_input_request(
         &mut self,
-        request: ToolRequestUserInputParams,
-    ) -> Option<ToolRequestUserInputParams> {
+        request: UserInputRequest,
+    ) -> Option<UserInputRequest> {
         self.queue.push_back(request);
         None
     }
@@ -1703,22 +1691,20 @@ mod tests {
     }
 
     fn request_event(
-        turn_id: &str,
+        request_id: &str,
         questions: Vec<ToolRequestUserInputQuestion>,
-    ) -> ToolRequestUserInputParams {
-        ToolRequestUserInputParams {
-            thread_id: "00000000-0000-0000-0000-000000000001".to_string(),
-            item_id: "call-1".to_string(),
-            turn_id: turn_id.to_string(),
+    ) -> UserInputRequest {
+        UserInputRequest {
+            request_id: RequestId::String(request_id.to_string()),
+            thread_id: ThreadId::from_string("00000000-0000-0000-0000-000000000001").unwrap(),
             questions,
             is_blocking: true,
-            auto_resolution_ms: None,
         }
     }
 
     fn expect_user_input_answer(
         event: AppEvent,
-    ) -> (ThreadId, String, ToolRequestUserInputResponse) {
+    ) -> (ThreadId, RequestId, ToolRequestUserInputResponse) {
         let AppEvent::SubmitThreadOp {
             thread_id,
             op: Op::UserInputAnswer { id, response },
@@ -1730,12 +1716,11 @@ mod tests {
     }
 
     fn request_event_with_auto_resolution(
-        turn_id: &str,
+        request_id: &str,
         questions: Vec<ToolRequestUserInputQuestion>,
-    ) -> ToolRequestUserInputParams {
-        let mut request = request_event(turn_id, questions);
+    ) -> UserInputRequest {
+        let mut request = request_event(request_id, questions);
         request.is_blocking = false;
-        request.auto_resolution_ms = Some(60_000);
         request
     }
 
@@ -1781,10 +1766,16 @@ mod tests {
         ));
 
         overlay.submit_answers();
-        assert_eq!(overlay.request.turn_id, "turn-2");
+        assert_eq!(
+            overlay.request.request_id,
+            RequestId::String("turn-2".into())
+        );
 
         overlay.submit_answers();
-        assert_eq!(overlay.request.turn_id, "turn-3");
+        assert_eq!(
+            overlay.request.request_id,
+            RequestId::String("turn-3".into())
+        );
     }
 
     #[test]
@@ -1797,22 +1788,14 @@ mod tests {
             /*enhanced_keys_supported*/ false,
             /*disable_paste_burst*/ false,
         );
-        overlay.try_consume_user_input_request(ToolRequestUserInputParams {
-            thread_id: "thread-1".to_string(),
-            item_id: "call-2".to_string(),
-            turn_id: "turn-2".to_string(),
-            questions: vec![question_with_options("q2", "Second")],
-            is_blocking: true,
-            auto_resolution_ms: None,
-        });
-        overlay.try_consume_user_input_request(ToolRequestUserInputParams {
-            thread_id: "thread-1".to_string(),
-            item_id: "call-3".to_string(),
-            turn_id: "turn-3".to_string(),
-            questions: vec![question_with_options("q3", "Third")],
-            is_blocking: true,
-            auto_resolution_ms: None,
-        });
+        overlay.try_consume_user_input_request(request_event(
+            "call-2",
+            vec![question_with_options("q2", "Second")],
+        ));
+        overlay.try_consume_user_input_request(request_event(
+            "call-3",
+            vec![question_with_options("q3", "Third")],
+        ));
 
         overlay.handle_key_event(KeyEvent::from(KeyCode::Esc));
 
@@ -1845,8 +1828,7 @@ mod tests {
         let (tx, mut rx) = test_sender();
         let mut request = request_event("turn-1", vec![question_with_options("q1", "First")]);
         request.is_blocking = false;
-        assert_eq!(request.auto_resolution_ms, None);
-        let expected_thread_id = request.thread_id.clone();
+        let expected_thread_id = request.thread_id;
         let mut pane = crate::bottom_pane::tests::test_pane(tx);
         pane.show_selection_view(crate::bottom_pane::SelectionViewParams {
             view_id: Some("picker"),
@@ -1871,8 +1853,8 @@ mod tests {
 
         let event = rx.try_recv().expect("expected UserInputAnswer event");
         let (thread_id, id, response) = expect_user_input_answer(event);
-        assert_eq!(thread_id.to_string(), expected_thread_id);
-        assert_eq!(id, "turn-1");
+        assert_eq!(thread_id, expected_thread_id);
+        assert_eq!(id, RequestId::String("turn-1".into()));
         assert_eq!(response.answers, HashMap::new());
     }
 
@@ -2013,15 +1995,11 @@ mod tests {
 
         let event = rx.try_recv().expect("expected UserInputAnswer event");
         let (thread_id, id, response) = expect_user_input_answer(event);
-        assert_eq!(thread_id.to_string(), overlay.request.thread_id);
-        assert_eq!(id, "turn-1");
+        assert_eq!(thread_id, overlay.request.thread_id);
+        assert_eq!(id, RequestId::String("turn-1".into()));
         assert_eq!(response.answers, HashMap::new());
 
-        let event = rx.try_recv().expect("expected history cell event");
-        assert!(
-            matches!(event, AppEvent::InsertHistoryCell(_)),
-            "expected history cell event"
-        );
+        assert!(rx.try_recv().is_err(), "history waits for a live reply");
     }
 
     #[test]
@@ -2101,7 +2079,10 @@ mod tests {
 
         assert!(overlay.pre_draw_tick(now));
 
-        assert_eq!(overlay.request.turn_id, "turn-2");
+        assert_eq!(
+            overlay.request.request_id,
+            RequestId::String("turn-2".into())
+        );
         assert!(!overlay.auto_resolution_snoozed);
         assert_eq!(
             overlay.auto_resolution_timing_at(now),
@@ -2117,14 +2098,7 @@ mod tests {
     fn resolved_request_dismisses_overlay_without_emitting_events() {
         let (tx, mut rx) = test_sender();
         let mut overlay = RequestUserInputOverlay::new(
-            ToolRequestUserInputParams {
-                thread_id: "thread-1".to_string(),
-                item_id: "call-1".to_string(),
-                turn_id: "turn-1".to_string(),
-                questions: vec![question_with_options("q1", "First")],
-                is_blocking: true,
-                auto_resolution_ms: None,
-            },
+            request_event("call-1", vec![question_with_options("q1", "First")]),
             tx,
             /*has_input_focus*/ true,
             /*enhanced_keys_supported*/ false,
@@ -2133,7 +2107,7 @@ mod tests {
 
         assert!(
             overlay.dismiss_app_server_request(&ResolvedAppServerRequest::UserInput {
-                call_id: "call-1".to_string(),
+                request_id: RequestId::String("call-1".to_string()),
             })
         );
         assert!(overlay.done, "resolved request should close the overlay");
@@ -2147,37 +2121,34 @@ mod tests {
     fn resolved_current_request_advances_to_next_same_turn_prompt() {
         let (tx, mut rx) = test_sender();
         let mut overlay = RequestUserInputOverlay::new(
-            ToolRequestUserInputParams {
-                thread_id: "thread-1".to_string(),
-                item_id: "call-1".to_string(),
-                turn_id: "turn-1".to_string(),
-                questions: vec![question_with_options("q1", "First")],
-                is_blocking: true,
-                auto_resolution_ms: None,
-            },
+            request_event("call-1", vec![question_without_options("q1", "First")]),
             tx,
             /*has_input_focus*/ true,
             /*enhanced_keys_supported*/ false,
             /*disable_paste_burst*/ false,
         );
-        overlay.try_consume_user_input_request(ToolRequestUserInputParams {
-            thread_id: "thread-1".to_string(),
-            item_id: "call-2".to_string(),
-            turn_id: "turn-1".to_string(),
-            questions: vec![question_with_options("q2", "Second")],
-            is_blocking: true,
-            auto_resolution_ms: None,
-        });
+        overlay.try_consume_user_input_request(request_event(
+            "call-2",
+            vec![question_without_options("q2", "Second")],
+        ));
 
+        for ch in "private answer".chars() {
+            overlay.handle_key_event(KeyEvent::from(KeyCode::Char(ch)));
+        }
+        assert!(overlay.is_in_paste_burst());
         assert!(
             overlay.dismiss_app_server_request(&ResolvedAppServerRequest::UserInput {
-                call_id: "call-1".to_string(),
+                request_id: RequestId::String("call-1".to_string()),
             })
         );
 
+        overlay.composer.flush_pending_input();
+        assert_eq!(overlay.composer.current_text(), "");
         assert!(!overlay.done, "newer same-turn prompt should stay pending");
-        assert_eq!(overlay.request.item_id, "call-2");
-        assert_eq!(overlay.request.turn_id, "turn-1");
+        assert_eq!(
+            overlay.request.request_id,
+            RequestId::String("call-2".into())
+        );
         assert_eq!(overlay.request.questions[0].id, "q2");
         assert!(
             rx.try_recv().is_err(),
@@ -2189,57 +2160,44 @@ mod tests {
     fn resolved_queued_request_removes_only_that_prompt() {
         let (tx, mut rx) = test_sender();
         let mut overlay = RequestUserInputOverlay::new(
-            ToolRequestUserInputParams {
-                thread_id: "00000000-0000-0000-0000-000000000001".to_string(),
-                item_id: "call-1".to_string(),
-                turn_id: "turn-1".to_string(),
-                questions: vec![question_with_options("q1", "First")],
-                is_blocking: true,
-                auto_resolution_ms: None,
-            },
+            request_event("call-1", vec![question_with_options("q1", "First")]),
             tx,
             /*has_input_focus*/ true,
             /*enhanced_keys_supported*/ false,
             /*disable_paste_burst*/ false,
         );
-        overlay.try_consume_user_input_request(ToolRequestUserInputParams {
-            thread_id: "thread-1".to_string(),
-            item_id: "call-2".to_string(),
-            turn_id: "turn-1".to_string(),
-            questions: vec![question_with_options("q2", "Second")],
-            is_blocking: true,
-            auto_resolution_ms: None,
-        });
-        overlay.try_consume_user_input_request(ToolRequestUserInputParams {
-            thread_id: "thread-1".to_string(),
-            item_id: "call-3".to_string(),
-            turn_id: "turn-1".to_string(),
-            questions: vec![question_with_options("q3", "Third")],
-            is_blocking: true,
-            auto_resolution_ms: None,
-        });
+        overlay.try_consume_user_input_request(request_event(
+            "call-2",
+            vec![question_with_options("q2", "Second")],
+        ));
+        overlay.try_consume_user_input_request(request_event(
+            "call-3",
+            vec![question_with_options("q3", "Third")],
+        ));
 
         assert!(
             overlay.dismiss_app_server_request(&ResolvedAppServerRequest::UserInput {
-                call_id: "call-2".to_string(),
+                request_id: RequestId::String("call-2".to_string()),
             })
         );
 
-        assert_eq!(overlay.request.item_id, "call-1");
+        assert_eq!(
+            overlay.request.request_id,
+            RequestId::String("call-1".into())
+        );
         assert!(
             rx.try_recv().is_err(),
             "dismissing a stale queued request should not emit an event"
         );
         overlay.submit_answers();
-        assert_eq!(overlay.request.item_id, "call-3");
+        assert_eq!(
+            overlay.request.request_id,
+            RequestId::String("call-3".into())
+        );
         assert_eq!(overlay.request.questions[0].id, "q3");
         assert!(
             rx.try_recv().is_ok(),
             "submitting the still-current prompt should emit an answer"
-        );
-        assert!(
-            rx.try_recv().is_ok(),
-            "submitting the still-current prompt should emit a history cell"
         );
     }
 
@@ -2258,8 +2216,8 @@ mod tests {
 
         let event = rx.try_recv().expect("expected AppEvent");
         let (thread_id, id, response) = expect_user_input_answer(event);
-        assert_eq!(thread_id.to_string(), overlay.request.thread_id);
-        assert_eq!(id, "turn-1");
+        assert_eq!(thread_id, overlay.request.thread_id);
+        assert_eq!(id, RequestId::String("turn-1".into()));
         let answer = response.answers.get("q1").expect("answer missing");
         assert_eq!(answer.answers, Vec::<String>::new());
     }
@@ -2393,7 +2351,7 @@ mod tests {
         pane.push_user_input_request(request.clone());
         assert!(
             pane.dismiss_app_server_request(&ResolvedAppServerRequest::UserInput {
-                call_id: request.item_id.clone(),
+                request_id: request.request_id.clone(),
             })
         );
         assert!(!pane.key_chord_reset_requested);

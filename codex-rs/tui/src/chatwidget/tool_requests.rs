@@ -265,7 +265,7 @@ impl ChatWidget {
         );
     }
 
-    pub(super) fn on_request_user_input(&mut self, ev: ToolRequestUserInputParams) {
+    pub(super) fn on_request_user_input(&mut self, ev: UserInputRequest) {
         self.defer_or_handle(
             ev,
             InterruptManager::push_user_input,
@@ -273,7 +273,7 @@ impl ChatWidget {
         );
     }
 
-    pub(super) fn on_request_permissions(&mut self, ev: RequestPermissionsEvent) {
+    pub(super) fn on_request_permissions(&mut self, ev: PermissionsApprovalRequest) {
         self.defer_or_handle(
             ev,
             InterruptManager::push_request_permissions,
@@ -439,7 +439,7 @@ impl ChatWidget {
         self.request_redraw();
     }
 
-    pub(crate) fn handle_request_user_input_now(&mut self, ev: ToolRequestUserInputParams) {
+    pub(crate) fn handle_request_user_input_now(&mut self, ev: UserInputRequest) {
         self.flush_answer_stream_with_separator();
         let question_count = ev.questions.len();
         let summary = Notification::user_input_request_summary(&ev.questions);
@@ -453,18 +453,8 @@ impl ChatWidget {
         self.request_redraw();
     }
 
-    pub(crate) fn handle_request_permissions_now(&mut self, ev: RequestPermissionsEvent) {
+    pub(crate) fn handle_request_permissions_now(&mut self, ev: PermissionsApprovalRequest) {
         self.flush_answer_stream_with_separator();
-        let request = ApprovalRequest::Permissions(PermissionsApprovalRequest {
-            thread_id: self.thread_id.unwrap_or_default(),
-            thread_label: None,
-            call_id: ev.call_id,
-            environment_id: ev.environment_id,
-            reason: ev.reason,
-            permissions: ev.permissions,
-        });
-        self.bottom_pane
-            .push_approval_request(request, &self.config.features);
-        self.request_redraw();
+        self.push_approval_request(ApprovalRequest::Permissions(ev));
     }
 }

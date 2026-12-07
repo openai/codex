@@ -562,10 +562,9 @@ async fn request_user_input_notification_overrides_pending_agent_turn_complete_n
     chat.notify(Notification::AgentTurnComplete {
         response: "done".to_string(),
     });
-    chat.handle_request_user_input_now(ToolRequestUserInputParams {
-        thread_id: "thread-1".to_string(),
-        item_id: "call-1".to_string(),
-        turn_id: "turn-1".to_string(),
+    chat.handle_request_user_input_now(crate::bottom_pane::UserInputRequest {
+        request_id: codex_app_server_protocol::RequestId::String("call-1".to_string()),
+        thread_id: codex_protocol::ThreadId::new(),
         questions: vec![ToolRequestUserInputQuestion {
             id: "reasoning_scope".to_string(),
             header: "Reasoning scope".to_string(),
@@ -578,7 +577,6 @@ async fn request_user_input_notification_overrides_pending_agent_turn_complete_n
             }]),
         }],
         is_blocking: true,
-        auto_resolution_ms: None,
     });
 
     assert_matches!(
@@ -595,10 +593,9 @@ async fn delayed_user_input_notifies_and_is_discarded_on_disconnect() {
 
     chat.handle_paste("draft".to_string());
     chat.open_terminal_title_setup();
-    chat.handle_request_user_input_now(ToolRequestUserInputParams {
-        thread_id: "thread-1".to_string(),
-        item_id: "call-1".to_string(),
-        turn_id: "turn-1".to_string(),
+    chat.handle_request_user_input_now(crate::bottom_pane::UserInputRequest {
+        request_id: codex_app_server_protocol::RequestId::String("call-1".to_string()),
+        thread_id: codex_protocol::ThreadId::new(),
         questions: vec![ToolRequestUserInputQuestion {
             id: "reasoning_scope".to_string(),
             header: "Reasoning scope".to_string(),
@@ -611,7 +608,6 @@ async fn delayed_user_input_notifies_and_is_discarded_on_disconnect() {
             }]),
         }],
         is_blocking: true,
-        auto_resolution_ms: None,
     });
 
     assert_matches!(

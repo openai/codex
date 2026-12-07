@@ -180,11 +180,11 @@ pub(crate) enum AppCommand {
         response: UserVerificationResponse,
     },
     UserInputAnswer {
-        id: String,
+        id: AppServerRequestId,
         response: ToolRequestUserInputResponse,
     },
     RequestPermissionsResponse {
-        id: String,
+        id: AppServerRequestId,
         response: RequestPermissionsResponse,
     },
     ReloadUserConfig,
@@ -352,12 +352,15 @@ impl AppCommand {
         }
     }
 
-    pub(crate) fn user_input_answer(id: String, response: ToolRequestUserInputResponse) -> Self {
+    pub(crate) fn user_input_answer(
+        id: AppServerRequestId,
+        response: ToolRequestUserInputResponse,
+    ) -> Self {
         Self::UserInputAnswer { id, response }
     }
 
     pub(crate) fn request_permissions_response(
-        id: String,
+        id: AppServerRequestId,
         response: RequestPermissionsResponse,
     ) -> Self {
         Self::RequestPermissionsResponse { id, response }

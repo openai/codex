@@ -928,9 +928,39 @@ async fn unattended_modals_survive_unfinished_terminal_input() -> Result<()> {
     .await?;
     assert!(!app.chat_widget.has_active_modal());
 
+    app.startup_protected_input_boundary = false;
+    // Denying permissions can expose another approval. The old prompt's input
+    // must not approve that command, even if the next draw wins the race.
+    app.chat_widget
+        .push_approval_request(ApprovalRequest::Permissions(PermissionsApprovalRequest {
+            thread_id,
+            thread_label: None,
+            request_id: AppServerRequestId::Integer(3),
+            environment_id: None,
+            reason: None,
+            permissions: Default::default(),
+        }));
+    app.chat_widget.handle_server_request(
+        exec_approval_request(thread_id, "turn-1", "next", /*approval_id*/ None),
+        /*replay_kind*/ None,
+    );
+    let esc = TuiEvent::Key(KeyCode::Esc.into());
+    app.handle_tui_event(&mut tui, &mut app_server, esc).await?;
+    crossterm::event::buffer_input(b"y")?;
+    app.handle_tui_event(&mut tui, &mut app_server, TuiEvent::Draw)
+        .await?;
+    assert!(!crossterm::event::poll(std::time::Duration::ZERO)?);
+    let repeat = KeyEvent::new_with_kind(KeyCode::Esc, KeyModifiers::NONE, KeyEventKind::Repeat);
+    app.handle_tui_event(&mut tui, &mut app_server, TuiEvent::Key(repeat))
+        .await?;
+    assert!(app.chat_widget.has_active_modal());
+    let accept = TuiEvent::Key(KeyCode::Char('y').into());
+    app.handle_tui_event(&mut tui, &mut app_server, accept)
+        .await?;
+    assert!(!app.chat_widget.has_active_modal());
+
     // Replay the cached request with the startup boundary already ended.
     while app_event_rx.try_recv().is_ok() {}
-    app.startup_protected_input_boundary = false;
     app.config.features.enable(Feature::TuiWorkspace)?;
     app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;
     tui.set_owned_screen(/*owned*/ true)?;
@@ -1113,6 +1143,7 @@ async fn startup_draft_handoff_protects_delayed_question_until_resolved() -> Res
         .restore_startup_draft_when_ready(&mut pending_startup_draft);
 
     let mut request = request_user_input_request(thread_id, "turn-1", "call-1");
+    let request_id = request.id().clone();
     let ServerRequest::ToolRequestUserInput { params, .. } = &mut request else {
         panic!("expected a user input request");
     };
@@ -1142,9 +1173,7 @@ async fn startup_draft_handoff_protects_delayed_question_until_resolved() -> Res
     assert!(!app.chat_widget.has_active_view());
     assert!(app.chat_widget.has_pending_protected_request());
     app.chat_widget.dismiss_app_server_request(
-        &crate::app::app_server_requests::ResolvedAppServerRequest::UserInput {
-            call_id: "call-1".to_string(),
-        },
+        &crate::app::app_server_requests::ResolvedAppServerRequest::UserInput { request_id },
     );
     assert!(!app.chat_widget.has_pending_protected_request());
     assert_eq!(app.chat_widget.composer_text_with_pending(), "x");

@@ -8,7 +8,6 @@ use codex_app_server_protocol::ThreadItemPayload;
 
 #[derive(Debug, Default)]
 pub(super) struct PendingInteractiveReplayState {
-    // In arrival order so an answer addressed to a turn resolves its oldest question.
     requests: Vec<(AppServerRequestId, PendingInteractiveRequest)>,
 }
 
@@ -28,11 +27,11 @@ enum PendingInteractiveRequest {
     },
     RequestPermissions {
         turn_id: String,
-        item_id: String,
+        request_id: AppServerRequestId,
     },
     RequestUserInput {
         turn_id: String,
-        item_id: String,
+        request_id: AppServerRequestId,
     },
 }
 
@@ -57,13 +56,15 @@ impl PendingInteractiveRequest {
                     request_id: request_id.clone(),
                 }
             }
-            ServerRequest::PermissionsRequestApproval { params, .. } => Self::RequestPermissions {
+            ServerRequest::PermissionsRequestApproval { request_id, params } => {
+                Self::RequestPermissions {
+                    turn_id: params.turn_id.clone(),
+                    request_id: request_id.clone(),
+                }
+            }
+            ServerRequest::ToolRequestUserInput { request_id, params } => Self::RequestUserInput {
                 turn_id: params.turn_id.clone(),
-                item_id: params.item_id.clone(),
-            },
-            ServerRequest::ToolRequestUserInput { params, .. } => Self::RequestUserInput {
-                turn_id: params.turn_id.clone(),
-                item_id: params.item_id.clone(),
+                request_id: request_id.clone(),
             },
             _ => return None,
         })
@@ -103,24 +104,21 @@ impl PendingInteractiveReplayState {
         use PendingInteractiveRequest as Request;
 
         let op = op.into();
-        if let AppCommand::UserInputAnswer { id, .. } = &op {
-            if let Some(index) = self.requests.iter().position(|(_, request)| {
-                matches!(request, Request::RequestUserInput { turn_id, .. } if turn_id == id)
-            }) {
-                let (_, answered) = self.requests.remove(index);
-                self.requests.retain(|(_, request)| request != &answered);
-            }
-            return;
-        }
         self.requests.retain(|(_, request)| match (&op, request) {
             (AppCommand::ExecApproval { id, .. }, Request::ExecApproval { approval_id, .. }) => {
                 id != approval_id
             }
-            (AppCommand::PatchApproval { id, .. }, Request::PatchApproval { item_id, .. })
+            (AppCommand::PatchApproval { id, .. }, Request::PatchApproval { item_id, .. }) => {
+                id != item_id
+            }
+            (
+                AppCommand::UserInputAnswer { id, .. },
+                Request::RequestUserInput { request_id, .. },
+            )
             | (
                 AppCommand::RequestPermissionsResponse { id, .. },
-                Request::RequestPermissions { item_id, .. },
-            ) => id != item_id,
+                Request::RequestPermissions { request_id, .. },
+            ) => id != request_id,
             (
                 AppCommand::ResolveElicitation {
                     server_name,
@@ -241,13 +239,13 @@ mod tests {
     use std::collections::BTreeMap;
     use std::collections::HashMap;
 
-    fn request_user_input_request(call_id: &str, turn_id: &str) -> ServerRequest {
+    fn request_user_input_request(request_id: i64, item_id: &str) -> ServerRequest {
         ServerRequest::ToolRequestUserInput {
-            request_id: AppServerRequestId::Integer(1),
+            request_id: AppServerRequestId::Integer(request_id),
             params: ToolRequestUserInputParams {
                 thread_id: "thread-1".to_string(),
-                turn_id: turn_id.to_string(),
-                item_id: call_id.to_string(),
+                turn_id: "turn-1".to_string(),
+                item_id: item_id.to_string(),
                 questions: Vec::new(),
                 is_blocking: true,
                 auto_resolution_ms: None,
@@ -352,7 +350,7 @@ mod tests {
     #[test]
     fn thread_event_snapshot_keeps_pending_request_user_input() {
         let mut store = ThreadEventStore::new(/*capacity*/ 8);
-        let request = request_user_input_request("call-1", "turn-1");
+        let request = request_user_input_request(/*request_id*/ 1, "call-1");
 
         store.push_request(request);
 
@@ -372,10 +370,10 @@ mod tests {
     #[test]
     fn thread_event_snapshot_drops_resolved_request_user_input_after_user_answer() {
         let mut store = ThreadEventStore::new(/*capacity*/ 8);
-        store.push_request(request_user_input_request("call-1", "turn-1"));
+        store.push_request(request_user_input_request(/*request_id*/ 1, "call-1"));
 
         store.note_outbound_op(&Op::UserInputAnswer {
-            id: "turn-1".to_string(),
+            id: AppServerRequestId::Integer(1),
             response: ToolRequestUserInputResponse {
                 answers: HashMap::new(),
             },
@@ -391,7 +389,7 @@ mod tests {
     #[test]
     fn thread_event_snapshot_drops_resolved_request_user_input_after_server_resolution() {
         let mut store = ThreadEventStore::new(/*capacity*/ 8);
-        store.push_request(request_user_input_request("call-1", "turn-1"));
+        store.push_request(request_user_input_request(/*request_id*/ 1, "call-1"));
 
         store.push_notification(request_resolved(AppServerRequestId::Integer(1)));
 
@@ -463,16 +461,16 @@ mod tests {
     #[test]
     fn thread_event_snapshot_drops_answered_request_user_input_for_multi_prompt_turn() {
         let mut store = ThreadEventStore::new(/*capacity*/ 8);
-        store.push_request(request_user_input_request("call-1", "turn-1"));
+        store.push_request(request_user_input_request(/*request_id*/ 1, "call-1"));
 
         store.note_outbound_op(&Op::UserInputAnswer {
-            id: "turn-1".to_string(),
+            id: AppServerRequestId::Integer(1),
             response: ToolRequestUserInputResponse {
                 answers: HashMap::new(),
             },
         });
 
-        store.push_request(request_user_input_request("call-2", "turn-1"));
+        store.push_request(request_user_input_request(/*request_id*/ 2, "call-2"));
 
         let snapshot = store.snapshot();
         assert_eq!(snapshot.events.len(), 1);
@@ -488,29 +486,23 @@ mod tests {
     }
 
     #[test]
-    fn thread_event_snapshot_keeps_newer_request_user_input_pending_when_same_turn_has_queue() {
+    fn answering_the_second_question_preserves_the_first_even_with_the_same_item_id() {
         let mut store = ThreadEventStore::new(/*capacity*/ 8);
-        store.push_request(request_user_input_request("call-1", "turn-1"));
-        store.push_request(request_user_input_request("call-2", "turn-1"));
-
+        let first = request_user_input_request(/*request_id*/ 1, "same");
+        store.push_request(first.clone());
+        store.push_request(request_user_input_request(/*request_id*/ 2, "same"));
         store.note_outbound_op(&Op::UserInputAnswer {
-            id: "turn-1".to_string(),
+            id: AppServerRequestId::Integer(2),
             response: ToolRequestUserInputResponse {
                 answers: HashMap::new(),
             },
         });
-
         let snapshot = store.snapshot();
         assert_eq!(snapshot.events.len(), 1);
-        assert!(matches!(
-            snapshot.events.first(),
-            Some(ThreadBufferedEvent::Request(request))
-                if matches!(
-                    request.as_ref(),
-                    ServerRequest::ToolRequestUserInput { params, .. }
-                        if params.item_id == "call-2"
-                )
-        ));
+        let Some(ThreadBufferedEvent::Request(request)) = snapshot.events.first() else {
+            panic!("expected the unanswered request");
+        };
+        assert_eq!(request.as_ref(), &first);
     }
 
     #[test]
@@ -617,7 +609,7 @@ mod tests {
     #[test]
     fn request_user_input_does_not_count_as_pending_thread_approval() {
         let mut store = ThreadEventStore::new(/*capacity*/ 8);
-        store.push_request(request_user_input_request("call-1", "turn-1"));
+        store.push_request(request_user_input_request(/*request_id*/ 1, "call-1"));
 
         assert_eq!(store.has_pending_thread_approvals(), false);
     }

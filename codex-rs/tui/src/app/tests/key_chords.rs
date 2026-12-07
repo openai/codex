@@ -21,7 +21,6 @@ use crate::pager_overlay::TranscriptHistoryState;
 use crate::tui::Tui;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ToolRequestUserInputOption;
-use codex_app_server_protocol::ToolRequestUserInputParams;
 use codex_app_server_protocol::ToolRequestUserInputQuestion;
 use codex_app_server_protocol::TurnStatus;
 use codex_config::types::KeybindingSpec;
@@ -1162,10 +1161,9 @@ async fn physical_chords_route_list_and_mixed_request_input_modals() -> Result<(
     );
 
     app.chat_widget
-        .handle_request_user_input_now(ToolRequestUserInputParams {
-            thread_id: "thread-1".to_string(),
-            turn_id: "turn-1".to_string(),
-            item_id: "call-1".to_string(),
+        .handle_request_user_input_now(crate::bottom_pane::UserInputRequest {
+            thread_id: codex_protocol::ThreadId::new(),
+            request_id: codex_app_server_protocol::RequestId::Integer(1),
             questions: vec![ToolRequestUserInputQuestion {
                 id: "choice".to_string(),
                 header: "Pick one".to_string(),
@@ -1183,7 +1181,6 @@ async fn physical_chords_route_list_and_mixed_request_input_modals() -> Result<(
                 ),
             }],
             is_blocking: true,
-            auto_resolution_ms: None,
         });
     let contexts = app.chat_widget.keymap_contexts();
     assert!(contexts.contains(KeymapContext::Chat));
