@@ -192,6 +192,7 @@ impl TranscriptOverlay {
         let mut delay = None;
         tui.draw(u16::MAX, |frame| {
             delay = self.paint(frame, frame.area());
+            frame.image_placements.extend(self.view.image_placements());
         })?;
         if let Some(delay) = delay {
             tui.frame_requester().schedule_frame_in(delay);
@@ -389,8 +390,8 @@ impl TranscriptOverlay {
     }
 
     pub(crate) fn replace_cells(&mut self, cells: Vec<Arc<dyn HistoryCell>>) {
-        self.cells = cells;
         self.view.restart_search();
+        self.cells = cells;
         self.view.history_loaded(&self.cells, 0..0);
         self.highlight_cell = self
             .highlight_cell

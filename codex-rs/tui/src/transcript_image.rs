@@ -104,7 +104,7 @@ impl PreparedImage {
         Self::fit_for_cells(&source, columns, protocol, kind, cell_size)
     }
 
-    fn fit_for_cells(
+    pub(crate) fn fit_for_cells(
         preview: &Preview,
         columns: u16,
         protocol: ImageProtocol,

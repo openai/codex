@@ -142,6 +142,11 @@ pub(super) struct CellPresentation {
 }
 
 impl TranscriptView {
+    fn rich_image_protocol(&self, mode: HistoryRenderMode) -> Option<crate::pets::ImageProtocol> {
+        self.image_protocol
+            .filter(|_| mode == HistoryRenderMode::Rich)
+    }
+
     fn content_presentation(
         &mut self,
         cell: &dyn HistoryCell,
@@ -164,9 +169,7 @@ impl TranscriptView {
             expanded: disclosure && (full_content || manually_expanded),
             disclosure,
             detailed: full_content,
-            image_protocol: self
-                .image_protocol
-                .filter(|_| mode == HistoryRenderMode::Rich && reveal_image),
+            image_protocol: self.rich_image_protocol(mode).filter(|_| reveal_image),
         }
     }
 
@@ -541,6 +544,12 @@ impl LayoutCache {
             entry.layout.text().len()
                 + entry.layout.mapping_bytes
                 + images::retained_bytes(&entry.layout)
+                + entry
+                    .layout
+                    .embedded_images
+                    .iter()
+                    .map(|(_, _, image)| image.pixels.len())
+                    .sum::<usize>()
                 + entry
                     .layout
                     .image

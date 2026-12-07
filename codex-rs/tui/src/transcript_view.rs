@@ -228,22 +228,27 @@ impl TranscriptView {
         self.finish_collapse_layout(cells);
     }
 
-    fn paint_rows(
-        &mut self,
-        area: Rect,
-        buf: &mut Buffer,
-        cells: &[Arc<dyn HistoryCell>],
-        content: RenderContent,
-    ) {
+    fn begin_frame(&mut self, area: Rect, cells: &[Arc<dyn HistoryCell>]) -> u16 {
         let previous_viewport_height =
             self.area.height + u16::from(self.prompt_header_target.is_some());
         self.composer_tip = None;
         self.prompt_header_target = None;
         self.cache.begin_frame(area.height, self.cell_size);
         self.sync_history_tail(cells);
-        let current_cells = cells;
+        self.cell_size = self.cache.cell_size();
+        previous_viewport_height
+    }
+
+    fn paint_rows(
+        &mut self,
+        area: Rect,
+        buf: &mut Buffer,
+        current_cells: &[Arc<dyn HistoryCell>],
+        content: RenderContent,
+    ) {
+        let previous_viewport_height = self.begin_frame(area, current_cells);
         let snapshot = self.snapshot_cells();
-        let cells = snapshot.as_deref().unwrap_or(cells);
+        let cells = snapshot.as_deref().unwrap_or(current_cells);
         let suppressed_prompt_header = self.suppressed_prompt_header.take();
         Clear.render(area, buf);
         let previous_height = self.area.height;
@@ -516,10 +521,7 @@ impl TranscriptView {
                 let top = start.max(visible.row);
                 let bottom = (start + usize::from(image.rows)).min(visible.row + rows.len());
                 if top >= bottom
-                    || !image.fits(
-                        self.area.width.saturating_sub(indent),
-                        self.cache.cell_size(),
-                    )
+                    || !image.fits(self.area.width.saturating_sub(indent), self.cell_size)
                 {
                     continue;
                 }
@@ -798,7 +800,7 @@ impl TranscriptView {
         cells: &[Arc<dyn HistoryCell>],
         index: usize,
         row: usize,
-        layout: &TextLayout,
+        layout: &Arc<TextLayout>,
     ) {
         let offset = layout.position_at(row, /*column*/ 0);
         self.position = Position::Reading(Anchor {

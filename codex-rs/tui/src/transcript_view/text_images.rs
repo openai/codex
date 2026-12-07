@@ -112,6 +112,15 @@ pub(in crate::transcript_view) fn regions(
             let row = layout.rows.len().checked_sub(distance)?;
             Some((row, indent, inline.image.as_ref()?))
         })
+        .chain(
+            layout
+                .embedded_images
+                .iter()
+                .filter_map(|(distance, indent, image)| {
+                    let row = layout.rows.len().checked_sub(*distance)?;
+                    Some((row, *indent, image))
+                }),
+        )
         .chain(trailing)
 }
 
