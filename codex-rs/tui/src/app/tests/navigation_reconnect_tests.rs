@@ -651,12 +651,11 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
                     crate::boxed_future!(app.handle_event(&mut tui, &mut session, event)).await?;
                 }
             }
-            let channel = app.threads.thread_event_channels.get(&id).unwrap();
             let event = ThreadBufferedEvent::Notification(Box::new(
                 agent_message_delta_notification(id, "new-turn", "new-item", "fresh delivery"),
             ));
-            channel.sender.send(event).await?;
-            assert!(app.active_thread_rx_mut().unwrap().try_recv().is_ok());
+            app.deliver_view_event(id, event);
+            assert!(app.pop_active_thread_event().is_some());
         }
         session.shutdown().await?;
         let methods = server.await??;

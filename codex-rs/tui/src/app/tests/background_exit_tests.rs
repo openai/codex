@@ -282,8 +282,6 @@ async fn daemon_disconnect_exit_summary_before_and_after_turn_completion() -> Re
     ");
 
     // Quit before the widget consumes a server-initiated follow-up.
-    app.ensure_thread_channel(thread_id);
-    app.set_thread_active(thread_id, /*active*/ true).await;
     app.enqueue_thread_notification(thread_id, turn_started_notification(thread_id, "turn-2"))
         .await?;
     let lines = app

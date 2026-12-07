@@ -159,6 +159,7 @@ async fn misalignment_continuation_requires_current_review_and_submits_once() ->
             .as_mut()
             .unwrap()
             .detailed_explanation = None;
+        // Seed only the replay store to exercise its independent review guard.
         // Reject both a newer turn and withdrawn findings followed by an empty duplicate.
         for notifications in [
             vec![turn_completed_notification(
@@ -181,8 +182,11 @@ async fn misalignment_continuation_requires_current_review_and_submits_once() ->
             ],
         ] {
             for notification in notifications {
-                app.enqueue_thread_notification(thread_id, notification)
-                    .await?;
+                app.ensure_thread_channel(thread_id)
+                    .store
+                    .lock()
+                    .await
+                    .push_notification(notification);
             }
             app.continue_misalignment(&mut server, Arc::clone(&review))
                 .await;
@@ -215,18 +219,18 @@ async fn misalignment_continuation_requires_current_review_and_submits_once() ->
             continue;
         }
         // A settings error is not a new turn and must not silently disable Continue.
-        app.enqueue_thread_notification(
-            thread_id,
-            error_notification(
+        app.ensure_thread_channel(thread_id)
+            .store
+            .lock()
+            .await
+            .push_notification(error_notification(
                 thread_id,
                 "settings-update",
                 AppServerTurnError {
                     codex_error_info: Some(AppServerCodexErrorInfo::BadRequest),
                     ..policy_error()
                 },
-            ),
-        )
-        .await?;
+            ));
         app.continue_misalignment(&mut server, Arc::clone(&review))
             .await;
         app.continue_misalignment(&mut server, Arc::clone(&review))

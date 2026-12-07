@@ -188,8 +188,6 @@ use std::time::Instant;
 use tokio::select;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc;
-use tokio::sync::mpsc::error::TryRecvError;
-use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -325,6 +323,7 @@ mod user_verification;
 mod user_verification_errors;
 mod user_verification_requests;
 mod view_history;
+mod view_routing;
 mod voice_owner;
 #[cfg(test)]
 #[path = "app/warnings_tests.rs"]
@@ -344,6 +343,7 @@ use self::side::SideParentStatusChange;
 use self::side::SideThreadState;
 use self::side_companion::SideCompanion;
 use self::startup_prompts::*;
+pub(crate) use self::thread_events::ThreadInterruptFailure;
 use self::thread_events::*;
 use self::thread_views::ThreadView;
 use self::thread_views::ThreadViews;

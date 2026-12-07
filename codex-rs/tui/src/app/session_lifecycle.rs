@@ -467,9 +467,9 @@ impl App {
                 ..
             }
         );
-        let replace_active = self.active_thread_id() == Some(thread_id)
-            && matches!(&prepared, PreparedAttachment::Live(_));
-        if replace_active {
+        if self.active_thread_id() == Some(thread_id)
+            && matches!(&prepared, PreparedAttachment::Live(_))
+        {
             // A new live attachment supersedes the old stream's close notification.
             self.drain_outgoing_thread_events(Some(thread_id)).await;
             self.save_active_thread_state().await;
@@ -477,9 +477,6 @@ impl App {
         let live = self
             .install_thread_attachment(app_server, thread_id, prepared, ChannelMode::ReplaceLive)
             .await;
-        if replace_active {
-            self.set_thread_active(thread_id, /*active*/ true).await;
-        }
         self.ensure_thread_channel(thread_id).archived = archived;
         Ok(live)
     }
@@ -883,14 +880,14 @@ impl App {
         // Notifications already routed to the active channel must reach the old
         // widget before its transcript state is transferred. Events routed after
         // deactivation are retained separately for that thread.
-        // A live same-thread replacement already drained its old receiver. On failed
+        // A live same-thread replacement already drained its old queue. On failed
         // reattachment leave a queued close to the normal shutdown/failover handler.
         if previous_thread_id != Some(thread_id) {
             self.drain_outgoing_thread_events(/*reattached*/ None).await;
         }
         self.save_active_thread_state().await;
         self.thread_views.detach();
-        let Some(mut snapshot) = self.activate_thread_for_replay(thread_id).await else {
+        let Some(mut snapshot) = self.snapshot_for_replay(thread_id).await else {
             self.add_agents_overview_error(format!(
                 "Agent thread {thread_id} is no longer available."
             ));
@@ -961,7 +958,7 @@ impl App {
         self.recap.seed_from_progress(recap_progress, now);
         self.schedule_recap_check(thread_id, now);
 
-        // Draining the old receiver can queue history insertions and stream consolidation.
+        // Draining the previous thread’s events can queue history insertions and stream consolidation.
         // Park the transcript after those events and before the destination's reset and replay.
         if self.side_retention_enabled(tui)
             && self.pending_thread_switch_resets == 0
@@ -1368,6 +1365,7 @@ impl App {
                         server_request_thread_id(request) == Some(thread_id)
                     }
                     ThreadBufferedEvent::HistoryEntryResponse(_)
+                    | ThreadBufferedEvent::InterruptFailure(_)
                     | ThreadBufferedEvent::FeedbackSubmission(_) => true,
                 });
                 let previous_pending =
@@ -1875,9 +1873,7 @@ impl App {
     }
 
     pub(super) async fn drain_outgoing_thread_events(&mut self, reattached: Option<ThreadId>) {
-        while let Some(receiver) = self.active_thread_rx_mut()
-            && let Ok(event) = receiver.try_recv()
-        {
+        while let Some(event) = self.pop_active_thread_event() {
             if let Some(id) = reattached
                 && self.pending_shutdown_exit_thread_id != Some(id)
                 && let ThreadBufferedEvent::Notification(notification) = &event

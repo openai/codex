@@ -146,6 +146,7 @@ impl App {
                     | AppEvent::TranscriptCopyClosed
                     | AppEvent::ConfirmDaemonUpdate(_)
                     | AppEvent::RunDaemonUpdate(_)
+                    | AppEvent::ThreadInterruptFailed(_)
                     | AppEvent::InsertHistoryCell(_)
                     | AppEvent::InsertRecoveredHistoryCell { .. }
                     | AppEvent::CompleteBackgroundCommand(_)
@@ -296,6 +297,9 @@ impl App {
         };
         match event {
             AppEvent::BackendCompletion { .. } => {}
+            AppEvent::ThreadInterruptFailed(failure) => {
+                self.report_interrupt_failure(failure);
+            }
             AppEvent::OpenDaemonMenu => {
                 let policy_error = if self.daemon_cli_executable.is_some()
                     && !matches!(self.app_server_target, AppServerTarget::Remote { .. } | AppServerTarget::Cloud)
@@ -1091,7 +1095,7 @@ impl App {
                 self.chat_widget.set_queue_autosend_suppressed(/*suppressed*/ true);
                 self.abort_thread_event_listener(thread_id);
                 if let Some(channel) = self.threads.thread_event_channels.get_mut(&thread_id) {
-                    while let Ok(event) = channel.receiver.try_recv() {
+                    for event in channel.pending_events.drain(..) {
                         if let ThreadBufferedEvent::Notification(notification) = event {
                             self.thread_views.current_mut().chat_widget.handle_server_notification(*notification, Some(ReplayKind::ThreadSnapshot));
                         }

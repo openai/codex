@@ -14,16 +14,16 @@ async fn clearing_focus_keeps_unread_events_on_the_original_thread() -> Result<(
         .await?;
 
     app.clear_active_thread().await;
-    assert!(app.active_thread_rx().is_none());
+    assert!(app.active_thread_channel().is_none());
     assert_eq!(app.current_displayed_thread_id(), Some(first));
     assert_eq!(app.thread_views.current_key(), Some(owner.thread(first)));
     app.activate_thread_channel(second).await;
-    assert!(app.active_thread_rx().unwrap().is_empty());
+    assert!(!app.has_queued_thread_events());
     assert_eq!(app.current_displayed_thread_id(), Some(second));
 
     app.clear_active_thread().await;
     app.activate_thread_channel(first).await;
-    let event = app.active_thread_rx_mut().unwrap().try_recv()?;
+    let event = app.pop_active_thread_event().expect("queued event");
     let ThreadBufferedEvent::Notification(notification) = event else {
         panic!("expected the original notification");
     };
@@ -492,13 +492,13 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
             Box::pin(thread_links::open_thread_link(&mut app, &mut tui, &mut app_server, target)).await?;
             Box::pin(app.select_agent_thread(&mut tui, &mut app_server, intermediate)).await?;
             assert_eq!(app.active_thread_id(), Some(intermediate));
-            while app.active_thread_rx_mut().unwrap().try_recv().is_ok() {}
+            while app.pop_active_thread_event().is_some() {}
             let event = ThreadBufferedEvent::Notification(Box::new(
                 agent_message_delta_notification(intermediate, "turn", "item", "fresh delivery"),
             ));
-            app.threads.thread_event_channels[&intermediate].sender.send(event).await?;
+            app.deliver_view_event(intermediate, event);
             let ThreadBufferedEvent::Notification(notification) =
-                app.active_thread_rx_mut().unwrap().try_recv()?
+                app.pop_active_thread_event().expect("queued event")
             else {
                 panic!("expected an agent message notification");
             };

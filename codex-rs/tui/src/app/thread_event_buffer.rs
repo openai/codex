@@ -87,6 +87,7 @@ impl ThreadEventStore {
                         self.evicted_active_turn = Some(Box::new(started.turn));
                     }
                 }
+                ThreadBufferedEvent::InterruptFailure(_) => self.buffer_truncated = true,
                 ThreadBufferedEvent::Request(request) => self
                     .pending_interactive_replay
                     .note_evicted_server_request(request.as_ref()),

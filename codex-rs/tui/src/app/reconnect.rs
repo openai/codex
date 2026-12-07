@@ -637,13 +637,10 @@ impl App {
             );
             store.pending_interactive_replay = Default::default();
             store.pending_interrupt_turn_id = None;
-            store.active = false;
             if let Some(session) = &mut store.session {
                 session.read_only_history = true;
             }
-            store
-                .buffer
-                .retain(|event| matches!(event, ThreadBufferedEvent::Notification(_)));
+            store.retain_notifications();
             if let Some(input) = store.input_state.as_mut() {
                 input.reconnect_pending = true;
             }
@@ -695,7 +692,7 @@ impl App {
             self.threads.thread_event_channels.insert(id, channel);
         }
         if let Some(id) = displayed
-            && let Some(snapshot) = self.activate_thread_for_replay(id).await
+            && let Some(snapshot) = self.snapshot_for_replay(id).await
         {
             self.recap.seed_from_turns(&snapshot.turns, Instant::now());
             if let Err(err) = self

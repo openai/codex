@@ -537,7 +537,6 @@ async fn switching_agent_threads_preserves_backend_voice_and_routes_pending_spee
         test_thread_session(source, app.config.cwd.to_path_buf()),
         Vec::new(),
     );
-    source_channel.store.lock().await.active = true;
     app.threads
         .thread_event_channels
         .insert(source, source_channel);

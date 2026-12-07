@@ -221,7 +221,7 @@ async fn command_start_before_message_completion_does_not_duplicate_preamble() -
         if replay {
             app.save_active_thread_state().await;
             let snapshot = app
-                .activate_thread_for_replay(thread_id)
+                .snapshot_for_replay(thread_id)
                 .await
                 .expect("thread should retain its buffered notifications");
             app.render_thread_snapshot(

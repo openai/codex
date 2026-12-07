@@ -343,6 +343,7 @@ fn is_user_turn(event: &AppEvent) -> bool {
 #[tokio::test]
 async fn failed_cloud_interrupt_can_be_retried_on_the_same_turn() -> Result<()> {
     let mut app = make_test_app().await;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
     let id = ThreadId::new();
     app.enqueue_primary_thread_session(
         test_thread_session(id, app.config.cwd.to_path_buf()),
@@ -356,6 +357,8 @@ async fn failed_cloud_interrupt_can_be_retried_on_the_same_turn() -> Result<()> 
         codex_app_server_client::AppServerClient::Cloud(client),
         crate::ThreadParamsMode::Cloud,
     );
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    app.app_event_tx = AppEventSender::new(tx);
     for retry in [false, true] {
         app.try_submit_active_thread_op_via_app_server(&mut server, id, &AppCommand::Interrupt)
             .await?;
@@ -373,14 +376,13 @@ async fn failed_cloud_interrupt_can_be_retried_on_the_same_turn() -> Result<()> 
                 .unwrap();
         } else {
             drop(command.response);
-            let event = tokio::time::timeout(
-                Duration::from_secs(/*secs*/ 1),
-                app.active_thread_rx_mut().unwrap().recv(),
-            )
-            .await?
-            .unwrap();
-            assert!(
-                matches!(event, ThreadBufferedEvent::Notification(n) if matches!(*n, ServerNotification::Warning(_)))
+            let event = tokio::time::timeout(Duration::from_secs(/*secs*/ 1), events.recv())
+                .await?
+                .unwrap();
+            Box::pin(app.handle_event(&mut tui, &mut server, event)).await?;
+            assert_matches!(
+                app.pop_active_thread_event(),
+                Some(ThreadBufferedEvent::InterruptFailure(_))
             );
         }
     }
@@ -2037,12 +2039,11 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
                 ] {
                     app.enqueue_thread_notification(id, event).await?;
                 }
-                let rx = app.active_thread_rx_mut().unwrap();
                 assert!(
-                    matches!(rx.try_recv(), Ok(ThreadBufferedEvent::Notification(event))
+                    matches!(app.pop_active_thread_event(), Some(ThreadBufferedEvent::Notification(event))
                     if matches!(event.as_ref(), ServerNotification::TurnStarted(event) if event.turn.id == "new-after-recovery"))
                 );
-                assert!(rx.try_recv().is_err());
+                assert!(!app.has_queued_thread_events());
             }
             continue;
         };
@@ -3217,7 +3218,7 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
                 completed(other, ongoing, directive.clone()),
             ] {
                 app.enqueue_thread_notification(other, notification).await?;
-                let event = app.active_thread_rx_mut().unwrap().recv().await.unwrap();
+                let event = app.pop_active_thread_event().unwrap();
                 app.handle_thread_event_now(event);
             }
             drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
@@ -3263,7 +3264,7 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
                 ),
             ] {
                 app.enqueue_thread_notification(other, notification).await?;
-                let event = app.active_thread_rx_mut().unwrap().recv().await.unwrap();
+                let event = app.pop_active_thread_event().unwrap();
                 app.handle_thread_event_now(event);
             }
             drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
@@ -3299,7 +3300,7 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
                 turn_completed_notification(other, ongoing, TurnStatus::Completed),
             ] {
                 app.enqueue_thread_notification(other, notification).await?;
-                let event = app.active_thread_rx_mut().unwrap().recv().await.unwrap();
+                let event = app.pop_active_thread_event().unwrap();
                 app.handle_thread_event_now(event);
             }
             drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
@@ -3374,7 +3375,7 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
     ] {
         app.enqueue_thread_notification(original, notification)
             .await?;
-        let event = app.active_thread_rx_mut().unwrap().recv().await.unwrap();
+        let event = app.pop_active_thread_event().unwrap();
         app.handle_thread_event_now(event);
     }
     app.enqueue_thread_notification(
@@ -3438,7 +3439,7 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
     ] {
         app.enqueue_thread_notification(original, duplicate).await?;
     }
-    assert!(app.active_thread_rx_mut().unwrap().try_recv().is_err());
+    assert!(!app.has_queued_thread_events());
     assert!(app.chat_widget.is_task_running_for_test());
 
     assert!(!app.chat_widget.needs_question_answer_history());
@@ -3489,7 +3490,7 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
     ] {
         app.enqueue_thread_notification(original, notification)
             .await?;
-        let event = app.active_thread_rx_mut().unwrap().recv().await.unwrap();
+        let event = app.pop_active_thread_event().unwrap();
         app.handle_thread_event_now(event);
     }
     drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;

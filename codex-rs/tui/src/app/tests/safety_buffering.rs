@@ -102,10 +102,7 @@ fn submit_prompt(app: &mut App, prompt: &str) {
 }
 
 fn drain_active_thread_events(app: &mut App) {
-    while let Some(event) = app
-        .active_thread_rx_mut()
-        .and_then(|receiver| receiver.try_recv().ok())
-    {
+    while let Some(event) = app.pop_active_thread_event() {
         app.handle_thread_event_now(event);
     }
 }

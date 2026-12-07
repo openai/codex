@@ -1002,3 +1002,103 @@ pub(super) async fn drain_history(
             .collect::<Vec<_>>(),
     ))
 }
+
+#[tokio::test]
+async fn interrupt_failure_reaches_its_original_store_while_another_backend_is_offline()
+-> Result<()> {
+    let mut app = make_test_app().await;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    let owner = server.backend_id();
+    app.backend_event_generations.insert(owner, Uuid::new_v4());
+    // The server rejects this interrupt because it has no matching thread.
+    let id = ThreadId::new();
+    app.try_submit_active_thread_op_via_app_server(&mut server, id, &AppCommand::Interrupt)
+        .await?;
+    let source = app.threads.thread_event_channels.remove(&id).unwrap().store;
+
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    app.app_event_tx = AppEventSender::new(tx);
+    app.app_server_backend_id = Some(crate::backend_id::BackendId::new());
+    app.reconnect.offline = true;
+    app.ensure_thread_channel(id);
+    app.bind_thread_view(Some(id));
+    let completion = tokio::time::timeout(
+        Duration::from_secs(/*secs*/ 5),
+        app.saved_openings.next_event(&mut events),
+    )
+    .await?
+    .unwrap();
+    assert_matches!(
+        source.lock().await.buffer.front(),
+        Some(ThreadBufferedEvent::InterruptFailure(_))
+    );
+    let Some(event @ AppEvent::ThreadInterruptFailed(_)) =
+        app.accept_backend_completion(completion)
+    else {
+        panic!("expected an interrupt failure on the surviving backend");
+    };
+    app.handle_event(&mut tui, &mut server, event).await?;
+    assert_eq!(source.lock().await.buffer.len(), 1);
+    assert!(!app.has_queued_thread_events());
+    let replacement = &app.threads.thread_event_channels[&id].store;
+    assert!(replacement.lock().await.buffer.is_empty());
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupt_failure_displays_once_when_replay_beats_live_delivery() -> Result<()> {
+    enum Delivery {
+        Disconnect,
+        Live,
+        Replay,
+    }
+    for delivery in [Delivery::Disconnect, Delivery::Live, Delivery::Replay] {
+        let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+        let mut tui = crate::tui::test_support::make_test_tui()?;
+        let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+        let owner = server.backend_id();
+        app.backend_event_generations.insert(owner, Uuid::new_v4());
+        let id = ThreadId::new();
+        app.bind_thread_view(Some(id));
+        app.try_submit_active_thread_op_via_app_server(&mut server, id, &AppCommand::Interrupt)
+            .await?;
+        let completion = tokio::time::timeout(
+            Duration::from_secs(/*secs*/ 5),
+            app.saved_openings.next_event(&mut events),
+        )
+        .await?
+        .unwrap();
+        // Runtime warnings are distinct rows. Startup warnings coalesce identical messages.
+        app.handle_thread_event_now(ThreadBufferedEvent::Notification(Box::new(
+            turn_started_notification(id, "turn"),
+        )));
+        let source = Arc::clone(&app.threads.thread_event_channels[&id].store);
+        source.lock().await.rebase_buffer_after_session_refresh();
+        let snapshot = source.lock().await.snapshot();
+        assert_eq!(snapshot.events.len(), 1);
+        if matches!(delivery, Delivery::Disconnect) {
+            app.cancel_dynamic_tools_for_backend(owner);
+            assert!(app.accept_backend_completion(completion).is_none());
+        } else {
+            let event = app.accept_backend_completion(completion).unwrap();
+            app.handle_event(&mut tui, &mut server, event).await?;
+            assert!(app.has_queued_thread_events());
+        }
+        if !matches!(delivery, Delivery::Live) {
+            app.replay_thread_snapshot(snapshot, /*resume_restored_queue*/ false);
+        }
+        app.drain_active_thread_events(&mut tui).await?;
+        let history = drain_history(&mut app, &mut tui, &mut server, &mut events).await?;
+        assert_eq!(
+            history.matches("Failed to interrupt turn:").count(),
+            1,
+            "{history}"
+        );
+        source.lock().await.rebase_buffer_after_session_refresh();
+        assert!(source.lock().await.buffer.is_empty());
+        server.shutdown().await?;
+    }
+    Ok(())
+}

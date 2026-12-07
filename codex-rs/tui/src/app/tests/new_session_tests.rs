@@ -1403,7 +1403,7 @@ async fn replacement_failure_keeps_current_task_and_restores_input() -> Result<(
         .await;
         assert_eq!(app.chat_widget.thread_id(), Some(current));
         assert_eq!(app.active_thread_id(), Some(current));
-        assert!(app.active_thread_rx().is_some());
+        assert!(app.active_thread_channel().is_some());
         assert_eq!(app.config, original_config);
         assert_eq!(
             app.chat_widget.composer_text_with_pending(),
@@ -1479,7 +1479,7 @@ async fn replacement_failure_keeps_current_task_and_restores_input() -> Result<(
             );
             assert_eq!(app.config, original_config);
             assert_eq!(app.active_thread_id(), Some(current));
-            assert!(app.active_thread_rx().is_some());
+            assert!(app.active_thread_channel().is_some());
             assert_eq!(app.chat_widget.thread_id(), Some(current));
             assert_eq!(
                 app.chat_widget.composer_text_with_pending(),
@@ -1823,7 +1823,7 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
     assert_eq!(app.runtime_working_directory_override, None);
     assert!(app.finish_docked_task_opening(&tui, resumed_id));
     assert!(app.startup_protected_input_boundary);
-    while let Ok(event) = app.active_thread_rx_mut().unwrap().try_recv() {
+    while let Some(event) = app.pop_active_thread_event() {
         app.handle_thread_event_now(event);
     }
     if !running {
@@ -2590,7 +2590,7 @@ async fn returning_to_cloud_replays_a_turn_identified_after_navigation() -> Resu
 }
 
 #[tokio::test]
-async fn fresh_session_saves_input_restored_by_a_late_interrupt() -> Result<()> {
+async fn fresh_session_saves_input_restored_by_a_queued_interrupt() -> Result<()> {
     use crate::app::session_lifecycle::PreparedFreshSession;
     use crate::app::session_lifecycle::ThreadAttachPresentation;
     use codex_app_server_client::AppServerClient;
@@ -2610,7 +2610,11 @@ async fn fresh_session_saves_input_restored_by_a_late_interrupt() -> Result<()> 
         .apply_external_edit("queued follow-up".into());
     app.chat_widget.handle_key_event(KeyCode::Tab.into());
     app.chat_widget.apply_external_edit("source draft".into());
-    let events = app.ensure_thread_channel(source).sender.clone();
+    app.enqueue_thread_notification(
+        source,
+        turn_completed_notification(source, "running", TurnStatus::Interrupted),
+    )
+    .await?;
 
     let mut session = test_thread_session(ThreadId::new(), cwd);
     session.model_provider_id = app.chat_widget.quota_provider_id().to_owned();
@@ -2647,12 +2651,6 @@ async fn fresh_session_saves_input_restored_by_a_late_interrupt() -> Result<()> 
                 matches!(command.operation, CloudOperation::UnsubscribeIfIdle { thread_id, .. }
                 if thread_id == source.to_string())
             );
-            events
-                .send(ThreadBufferedEvent::Notification(Box::new(
-                    turn_completed_notification(source, "running", TurnStatus::Interrupted),
-                )))
-                .await
-                .unwrap();
             command
                 .response
                 .send(Ok(Ok(serde_json::Value::Null)))

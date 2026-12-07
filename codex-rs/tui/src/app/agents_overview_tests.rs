@@ -3546,7 +3546,7 @@ async fn check_resume_round_trip(round_trip: ResumeRoundTrip) -> Result<()> {
                 ),
             )
             .await?;
-            assert!(app.active_thread_rx().is_some_and(|rx| !rx.is_empty()));
+            assert!(app.has_queued_thread_events());
         }
         let view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
         app.chat_widget.show_bottom_pane_view(Box::new(view));

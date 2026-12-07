@@ -7,6 +7,7 @@
 
 use super::*;
 use std::borrow::Cow;
+use std::sync::atomic::Ordering;
 
 #[derive(Debug, Clone)]
 pub(super) struct ThreadEventSnapshot {
@@ -24,6 +25,29 @@ pub(super) enum ThreadBufferedEvent {
     Request(Box<ServerRequest>),
     HistoryEntryResponse(HistoryLookupResponse),
     FeedbackSubmission(FeedbackThreadEvent),
+    InterruptFailure(Arc<ThreadInterruptFailure>),
+}
+
+/// A snapshot can display this warning before the app loop receives its live copy.
+/// Only replaying the event consumes live delivery, not inspecting a snapshot.
+#[derive(Debug)]
+pub(crate) struct ThreadInterruptFailure {
+    pub(super) key: crate::backend_id::ThreadKey,
+    pub(super) source: std::sync::Weak<Mutex<ThreadEventStore>>,
+    pub(super) warning: codex_app_server_protocol::WarningNotification,
+    pub(super) displayed: AtomicBool,
+}
+
+impl ThreadInterruptFailure {
+    pub(super) fn display(&self, widget: &mut ChatWidget, replay: Option<ReplayKind>) {
+        // A replay rebuilds the transcript. Live delivery can arrive on either side of it.
+        if !self.displayed.swap(true, Ordering::Relaxed) || replay.is_some() {
+            widget.handle_server_notification(
+                ServerNotification::Warning(self.warning.clone()),
+                replay,
+            );
+        }
+    }
 }
 
 pub(super) fn confirmed_user_message_ids<'a>(
@@ -115,7 +139,6 @@ pub(super) struct ThreadEventStore {
     pub(super) pending_interrupt_turn_id: Option<String>,
     pub(super) input_state: Option<ThreadInputState>,
     pub(super) capacity: usize,
-    pub(super) active: bool,
     /// Output received since deactivation can change the transcript rebuilt on replay.
     pub(super) replay_may_have_output: bool,
     pub(super) buffered_agent_message_delta_bytes: usize,
@@ -146,6 +169,9 @@ impl ThreadEventStore {
                     | ServerNotification::McpServerStatusUpdated(_)
                     | ServerNotification::McpServerOauthLoginCompleted(_)
             ),
+            ThreadBufferedEvent::InterruptFailure(failure) => {
+                !failure.displayed.load(Ordering::Relaxed)
+            }
             ThreadBufferedEvent::HistoryEntryResponse(_) => false,
         }
     }
@@ -167,7 +193,6 @@ impl ThreadEventStore {
             pending_interrupt_turn_id: None,
             input_state: None,
             capacity,
-            active: false,
             replay_may_have_output: false,
             buffered_agent_message_delta_bytes: 0,
             delegated_turns: VecDeque::new(),
@@ -436,6 +461,7 @@ impl ThreadEventStore {
                 ThreadBufferedEvent::Request(_)
                 | ThreadBufferedEvent::Notification(_)
                 | ThreadBufferedEvent::HistoryEntryResponse(_)
+                | ThreadBufferedEvent::InterruptFailure(_)
                 | ThreadBufferedEvent::FeedbackSubmission(_) => None,
             })
             .collect()
@@ -447,6 +473,15 @@ impl ThreadEventStore {
         item_id: &str,
     ) -> Option<Vec<codex_app_server_protocol::FileUpdateChange>> {
         file_change_changes(self.buffer.iter(), &self.turns, turn_id, item_id)
+    }
+
+    pub(super) fn retain_notifications(&mut self) {
+        self.buffer.retain(|event| {
+            matches!(
+                event,
+                ThreadBufferedEvent::Notification(_) | ThreadBufferedEvent::InterruptFailure(_)
+            )
+        });
     }
 
     /// A continuous attachment's snapshot ends exactly where the unread events
@@ -462,8 +497,7 @@ impl ThreadEventStore {
         // Requests and input follow their existing navigation handoff.
         self.input_state = None;
         self.pending_interactive_replay = PendingInteractiveReplayState::default();
-        self.buffer
-            .retain(|event| matches!(event, ThreadBufferedEvent::Notification(_)));
+        self.retain_notifications();
         Some(self.snapshot())
     }
 
@@ -483,6 +517,7 @@ impl ThreadEventStore {
                         .should_replay_snapshot_request(request.as_ref()),
                     ThreadBufferedEvent::Notification(_)
                     | ThreadBufferedEvent::HistoryEntryResponse(_)
+                    | ThreadBufferedEvent::InterruptFailure(_)
                     | ThreadBufferedEvent::FeedbackSubmission(_) => true,
                 })
                 .cloned()
@@ -707,8 +742,8 @@ fn file_change_item_changes(
 pub(super) struct ThreadEventChannel {
     /// Set on backend handoff so a retained channel is detached through its owning session.
     pub(super) backend_id: Option<crate::backend_id::BackendId>,
-    pub(super) sender: mpsc::Sender<ThreadBufferedEvent>,
-    pub(super) receiver: mpsc::Receiver<ThreadBufferedEvent>,
+    /// Pending work for the foreground app loop, independent of bounded replay.
+    pub(super) pending_events: VecDeque<ThreadBufferedEvent>,
     pub(super) store: Arc<Mutex<ThreadEventStore>>,
     /// Live Attach restored delivery without reading the history from the gap.
     pub(super) history_may_be_incomplete: bool,
@@ -721,11 +756,13 @@ pub(super) struct ThreadEventChannel {
 
 impl ThreadEventChannel {
     pub(super) fn new(capacity: usize) -> Self {
-        let (sender, receiver) = mpsc::channel(capacity);
+        Self::with_store(Arc::new(Mutex::new(ThreadEventStore::new(capacity))))
+    }
+
+    pub(super) fn with_store(store: Arc<Mutex<ThreadEventStore>>) -> Self {
         Self {
-            sender,
-            receiver,
-            store: Arc::new(Mutex::new(ThreadEventStore::new(capacity))),
+            pending_events: VecDeque::new(),
+            store,
             backend_id: None,
             history_may_be_incomplete: false,
             recovered_cloud_history: false,
@@ -761,20 +798,9 @@ impl ThreadEventChannel {
         session: ThreadSessionState,
         turns: Vec<Turn>,
     ) -> Self {
-        let (sender, receiver) = mpsc::channel(capacity);
-        Self {
-            sender,
-            receiver,
-            store: Arc::new(Mutex::new(ThreadEventStore::new_with_session(
-                capacity, session, turns,
-            ))),
-            backend_id: None,
-            history_may_be_incomplete: false,
-            recovered_cloud_history: false,
-            confirmed_cloud_turn: None,
-            attachment: ThreadEventAttachment::Live,
-            archived: false,
-        }
+        Self::with_store(Arc::new(Mutex::new(ThreadEventStore::new_with_session(
+            capacity, session, turns,
+        ))))
     }
 }
 

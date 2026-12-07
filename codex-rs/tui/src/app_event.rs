@@ -366,6 +366,7 @@ impl std::fmt::Debug for OriginRequestHandle {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, IntoStaticStr)]
 pub(crate) enum AppEvent {
+    ThreadInterruptFailed(Arc<crate::app::ThreadInterruptFailure>),
     BackendCompletion {
         backend_id: BackendId,
         generation: Uuid,

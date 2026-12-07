@@ -11,7 +11,6 @@ use crate::chatwidget::ThreadInputStateRestoreMode;
 use codex_app_server_protocol::ThreadStartedNotification;
 use codex_app_server_protocol::TurnInterruptParams;
 use codex_app_server_protocol::TurnInterruptResponse;
-use codex_app_server_protocol::WarningNotification;
 use codex_utils_path_uri::PathUri;
 
 // Leave time for side-thread cleanup and unsubscribe inside the two-second exit budget.
@@ -121,41 +120,30 @@ impl App {
             .or_insert_with(|| ThreadEventChannel::new(THREAD_EVENT_CHANNEL_CAPACITY))
     }
 
-    pub(super) async fn set_thread_active(&mut self, thread_id: ThreadId, active: bool) {
-        if let Some(channel) = self.threads.thread_event_channels.get_mut(&thread_id) {
-            let mut store = channel.store.lock().await;
-            store.active = active;
-        }
+    pub(super) fn active_thread_channel(&self) -> Option<&ThreadEventChannel> {
+        self.threads
+            .thread_event_channels
+            .get(&self.active_thread_id()?)
     }
 
-    pub(super) fn active_thread_rx(&self) -> Option<&mpsc::Receiver<ThreadBufferedEvent>> {
-        Some(
-            &self
-                .threads
-                .thread_event_channels
-                .get(&self.active_thread_id()?)?
-                .receiver,
-        )
+    pub(super) fn has_queued_thread_events(&self) -> bool {
+        self.active_thread_channel()
+            .is_some_and(|channel| !channel.pending_events.is_empty())
     }
 
-    pub(super) fn active_thread_rx_mut(
-        &mut self,
-    ) -> Option<&mut mpsc::Receiver<ThreadBufferedEvent>> {
-        let thread_id = self.active_thread_id()?;
-        Some(
-            &mut self
-                .threads
-                .thread_event_channels
-                .get_mut(&thread_id)?
-                .receiver,
-        )
+    pub(super) fn pop_active_thread_event(&mut self) -> Option<ThreadBufferedEvent> {
+        let id = self.active_thread_id()?;
+        self.threads
+            .thread_event_channels
+            .get_mut(&id)?
+            .pending_events
+            .pop_front()
     }
 
     pub(super) async fn activate_thread_channel(&mut self, thread_id: ThreadId) {
         if self.active_thread_id().is_some() {
             return;
         }
-        self.set_thread_active(thread_id, /*active*/ true).await;
         if let Some(startup_pane) = self.threads.sidebars.remove(&None)
             && let std::collections::hash_map::Entry::Vacant(entry) =
                 self.threads.sidebars.entry(Some(thread_id))
@@ -194,10 +182,7 @@ impl App {
         let recap_progress = self.recap.progress();
         if let Some(channel) = self.threads.thread_event_channels.get_mut(&active_id) {
             let mut store = channel.store.lock().await;
-            if store.active {
-                store.replay_may_have_output = false;
-            }
-            store.active = false;
+            store.replay_may_have_output = false;
             store.input_state = input_state;
             store.merge_recap_progress(recap_progress);
         }
@@ -227,21 +212,16 @@ impl App {
         }
     }
 
-    pub(super) async fn activate_thread_for_replay(
-        &mut self,
+    pub(super) async fn snapshot_for_replay(
+        &self,
         thread_id: ThreadId,
     ) -> Option<ThreadEventSnapshot> {
         let channel = self.threads.thread_event_channels.get(&thread_id)?;
-        let mut store = channel.store.lock().await;
-        store.active = true;
-        Some(store.snapshot())
+        Some(channel.store.lock().await.snapshot())
     }
 
     pub(super) async fn clear_active_thread(&mut self) {
-        if let Some(active_id) = self.active_thread_id() {
-            self.thread_views.detach();
-            self.set_thread_active(active_id, /*active*/ false).await;
-        }
+        self.thread_views.detach();
         self.refresh_pending_thread_approvals().await;
     }
 
@@ -833,10 +813,9 @@ impl App {
                     .active_turn_id_for_thread(thread_id)
                     .await
                     .unwrap_or_default();
-                let (thread_event_tx, thread_event_store) = {
-                    let channel = self.ensure_thread_channel(thread_id);
-                    (channel.sender.clone(), Arc::clone(&channel.store))
-                };
+                let key = app_server.backend_id().thread(thread_id);
+                let thread_event_store = Arc::clone(&self.ensure_thread_channel(thread_id).store);
+                let app_event_tx = self.backend_completion_sender(key.backend_id);
                 self.reset_backtrack_state();
                 if !turn_id.is_empty() {
                     let mut store = thread_event_store.lock().await;
@@ -879,12 +858,16 @@ impl App {
                                     continue;
                                 }
                                 tracing::warn!(error = %error, "turn/interrupt failed in TUI");
-                                let notification =
-                                    ServerNotification::Warning(WarningNotification {
+                                let failure = Arc::new(ThreadInterruptFailure {
+                                    key,
+                                    source: Arc::downgrade(&thread_event_store),
+                                    warning: codex_app_server_protocol::WarningNotification {
                                         thread_id: Some(thread_id.to_string()),
                                         message: format!("Failed to interrupt turn: {error}"),
-                                    });
-                                let should_send = {
+                                    },
+                                    displayed: Default::default(),
+                                });
+                                {
                                     let mut store = thread_event_store.lock().await;
                                     if matches!(request_handle, AppServerRequestHandle::Cloud(_))
                                         && store.pending_interrupt_turn_id.as_ref()
@@ -892,18 +875,11 @@ impl App {
                                     {
                                         store.pending_interrupt_turn_id = None;
                                     }
-                                    store.push_notification_ref(&notification);
-                                    store.active
-                                };
-                                if should_send
-                                    && let Err(error) = thread_event_tx
-                                        .send(ThreadBufferedEvent::Notification(Box::new(
-                                            notification,
-                                        )))
-                                        .await
-                                {
-                                    tracing::warn!(error = %error, "thread event channel closed");
+                                    store.push_buffered_event(
+                                        ThreadBufferedEvent::InterruptFailure(Arc::clone(&failure)),
+                                    );
                                 }
+                                app_event_tx.send(AppEvent::ThreadInterruptFailed(failure));
                                 break;
                             }
                         }
@@ -1204,6 +1180,19 @@ impl App {
         }
     }
 
+    pub(super) fn report_interrupt_failure(&mut self, failure: Arc<ThreadInterruptFailure>) {
+        let id = failure.key.thread_id;
+        if let Some(store) = failure.source.upgrade()
+            && self
+                .threads
+                .thread_event_channels
+                .get(&id)
+                .is_some_and(|channel| Arc::ptr_eq(&channel.store, &store))
+        {
+            self.deliver_view_event(id, ThreadBufferedEvent::InterruptFailure(failure));
+        }
+    }
+
     pub(super) async fn enqueue_thread_notification(
         &mut self,
         thread_id: ThreadId,
@@ -1213,6 +1202,7 @@ impl App {
         if self.threads.abandoned_side_threads.contains(&thread_id) {
             return Ok(());
         }
+        let focused = self.active_thread_id() == Some(thread_id);
         // Cloud attaches before reading history. The live stream can repeat events
         // from the snapshot, including a completion that would release queued input.
         if matches!(self.app_server_target, AppServerTarget::Cloud)
@@ -1222,7 +1212,7 @@ impl App {
                     | ServerNotification::TurnCompleted(_)
                     | ServerNotification::ItemCompleted(_)
             )
-            && self.active_thread_id() == Some(thread_id)
+            && focused
             && let Some(channel) = self.threads.thread_event_channels.get(&thread_id)
             && channel.recovered_cloud_history
         {
@@ -1374,10 +1364,7 @@ impl App {
         let is_turn_started = matches!(notification, ServerNotification::TurnStarted(_));
         let is_thread_closed = matches!(notification, ServerNotification::ThreadClosed(_));
         let notification_status_change = SideParentStatusChange::for_notification(&notification);
-        let (sender, store) = {
-            let channel = self.ensure_thread_channel(thread_id);
-            (channel.sender.clone(), Arc::clone(&channel.store))
-        };
+        let store = Arc::clone(&self.ensure_thread_channel(thread_id).store);
         let (mut notification, previous_pending_status, pending_status, turn_stopped) = {
             let mut guard = store.lock().await;
             if guard.session.is_none()
@@ -1392,10 +1379,7 @@ impl App {
             }
             let previous_pending_status = guard.side_parent_pending_status();
             let was_running = guard.active_turn_id().is_some();
-            let notification = if guard.active {
-                guard.push_notification_ref(&notification);
-                Some(notification)
-            } else {
+            if !focused {
                 if self
                     .background_voice
                     .as_ref()
@@ -1435,6 +1419,11 @@ impl App {
                         | ServerNotification::RawResponseItemCompleted(_)
                         | ServerNotification::RawResponseCompleted(_)
                 );
+            }
+            let notification = if focused {
+                guard.push_notification_ref(&notification);
+                Some(notification)
+            } else {
                 guard.push_notification(notification);
                 None
             };
@@ -1488,19 +1477,10 @@ impl App {
         }
 
         if let Some(notification) = notification {
-            match sender.try_send(ThreadBufferedEvent::Notification(Box::new(notification))) {
-                Ok(()) => {}
-                Err(TrySendError::Full(event)) => {
-                    tokio::spawn(async move {
-                        if let Err(err) = sender.send(event).await {
-                            tracing::warn!("thread {thread_id} event channel closed: {err}");
-                        }
-                    });
-                }
-                Err(TrySendError::Closed(_)) => {
-                    tracing::warn!("thread {thread_id} event channel closed");
-                }
-            }
+            self.deliver_view_event(
+                thread_id,
+                ThreadBufferedEvent::Notification(Box::new(notification)),
+            );
         }
         if let Some(status) = pending_status {
             self.set_side_parent_status(thread_id, Some(status));
@@ -1622,32 +1602,16 @@ impl App {
         } else {
             None
         };
-        let (sender, store) = {
-            let channel = self.ensure_thread_channel(thread_id);
-            (channel.sender.clone(), Arc::clone(&channel.store))
-        };
-
-        let (should_send, pending_status) = {
+        let store = Arc::clone(&self.ensure_thread_channel(thread_id).store);
+        let pending_status = {
             let mut guard = store.lock().await;
             guard.push_request(request.clone());
-            (guard.active, guard.side_parent_pending_status())
+            guard.side_parent_pending_status()
         };
         let request_status = SideParentStatus::for_request(&request);
 
-        if should_send {
-            match sender.try_send(ThreadBufferedEvent::Request(Box::new(request))) {
-                Ok(()) => {}
-                Err(TrySendError::Full(event)) => {
-                    tokio::spawn(async move {
-                        if let Err(err) = sender.send(event).await {
-                            tracing::warn!("thread {thread_id} event channel closed: {err}");
-                        }
-                    });
-                }
-                Err(TrySendError::Closed(_)) => {
-                    tracing::warn!("thread {thread_id} event channel closed");
-                }
-            }
+        if self.active_thread_id() == Some(thread_id) {
+            self.deliver_view_event(thread_id, ThreadBufferedEvent::Request(Box::new(request)));
         } else if self.active_side_parent_thread_id().is_none()
             && let Some(request) = inactive_interactive_request
         {
@@ -1665,38 +1629,17 @@ impl App {
         thread_id: ThreadId,
         event: HistoryLookupResponse,
     ) -> Result<()> {
-        let (sender, store) = {
-            let channel = self.ensure_thread_channel(thread_id);
-            (channel.sender.clone(), Arc::clone(&channel.store))
-        };
-
-        let should_send = {
+        let store = Arc::clone(&self.ensure_thread_channel(thread_id).store);
+        {
             let mut guard = store.lock().await;
-            let should_send = guard.active;
-            // Active batch responses remain queued in the receiver across a concurrent detach, so
-            // retaining another deep copy for thread replay only accumulates already-delivered
-            // history data. Inactive responses still need the buffer because they are not sent.
-            if !should_send || !matches!(&event, HistoryLookupResponse::Batch { .. }) {
+            // A live view already owns its received history entries.
+            if self.active_thread_id() != Some(thread_id)
+                || !matches!(&event, HistoryLookupResponse::Batch { .. })
+            {
                 guard.push_buffered_event(ThreadBufferedEvent::HistoryEntryResponse(event.clone()));
             }
-            should_send
-        };
-
-        if should_send {
-            match sender.try_send(ThreadBufferedEvent::HistoryEntryResponse(event)) {
-                Ok(()) => {}
-                Err(TrySendError::Full(event)) => {
-                    tokio::spawn(async move {
-                        if let Err(err) = sender.send(event).await {
-                            tracing::warn!("thread {thread_id} event channel closed: {err}");
-                        }
-                    });
-                }
-                Err(TrySendError::Closed(_)) => {
-                    tracing::warn!("thread {thread_id} event channel closed");
-                }
-            }
         }
+        self.deliver_view_event(thread_id, ThreadBufferedEvent::HistoryEntryResponse(event));
         Ok(())
     }
 
@@ -1938,6 +1881,9 @@ impl App {
                     self.enqueue_thread_history_entry_response(thread_id, event)
                         .await?;
                 }
+                ThreadBufferedEvent::InterruptFailure(failure) => {
+                    self.report_interrupt_failure(failure)
+                }
                 ThreadBufferedEvent::FeedbackSubmission(event) => {
                     self.enqueue_thread_feedback_event(thread_id, event).await;
                 }
@@ -2054,12 +2000,7 @@ impl App {
             .retain_mut(ThreadEventStore::event_survives_session_refresh);
     }
 
-    /// Opens the `/subagents` picker after refreshing cached labels for known threads.
-    ///
-    /// The picker state is derived from long-lived thread channels plus best-effort metadata
-    /// refreshes from the backend. Refresh failures are treated as "thread is only inspectable by
-    /// historical id now" and converted into closed picker entries instead of deleting them, so
-    /// the stable traversal order remains intact for review and keyboard navigation.
+    /// Apply queued events up to the next frame deadline.
     pub(super) async fn drain_active_thread_events(&mut self, tui: &mut tui::Tui) -> Result<()> {
         let frame_deadline = Instant::now() + tui::TARGET_FRAME_INTERVAL;
         self.drain_active_thread_events_until(tui, frame_deadline)
@@ -2071,18 +2012,9 @@ impl App {
         tui: &mut tui::Tui,
         frame_deadline: Instant,
     ) -> Result<()> {
-        while let Some(rx) = self.active_thread_rx_mut() {
-            match rx.try_recv() {
-                Ok(event) => {
-                    self.handle_thread_event_now_recovering_file_changes(event)
-                        .await
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    self.clear_active_thread().await;
-                    break;
-                }
-            }
+        while let Some(event) = self.pop_active_thread_event() {
+            self.handle_thread_event_now_recovering_file_changes(event)
+                .await;
             if Instant::now() >= frame_deadline {
                 break;
             }
@@ -2281,9 +2213,9 @@ impl App {
 
     pub(super) fn should_handle_active_thread_events(
         waiting_for_initial_session_configured: bool,
-        has_active_thread_receiver: bool,
+        has_queued_events: bool,
     ) -> bool {
-        has_active_thread_receiver && !waiting_for_initial_session_configured
+        has_queued_events && !waiting_for_initial_session_configured
     }
 
     pub(super) fn should_stop_waiting_for_initial_session(
@@ -2403,6 +2335,9 @@ impl App {
             ThreadBufferedEvent::HistoryEntryResponse(event) => {
                 self.chat_widget.handle_history_entry_response(event);
             }
+            ThreadBufferedEvent::InterruptFailure(failure) => {
+                failure.display(&mut self.chat_widget, /*replay*/ None)
+            }
             ThreadBufferedEvent::FeedbackSubmission(event) => {
                 self.handle_feedback_thread_event(event);
             }
@@ -2432,6 +2367,9 @@ impl App {
             }
             ThreadBufferedEvent::HistoryEntryResponse(event) => {
                 self.chat_widget.handle_history_entry_response(event)
+            }
+            ThreadBufferedEvent::InterruptFailure(failure) => {
+                failure.display(&mut self.chat_widget, Some(ReplayKind::ThreadSnapshot))
             }
             ThreadBufferedEvent::FeedbackSubmission(event) => {
                 self.handle_feedback_thread_event(event);
