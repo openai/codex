@@ -274,6 +274,11 @@ where
         terminal
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) fn set_screen_size_for_test(&mut self, size: Size) {
+        self.screen_size_override = Some(size);
+    }
+
     /// Get a Frame object which provides a consistent view into the terminal state for rendering.
     pub fn get_frame(&mut self) -> Frame<'_> {
         Frame {

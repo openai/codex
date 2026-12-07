@@ -166,6 +166,16 @@ pub(crate) struct PetImageRenderState {
     spare_kitty_id: Option<u32>,
 }
 
+impl PetImageRenderState {
+    pub(crate) fn has_sixel_area(&self) -> bool {
+        self.last_sixel_clear_area.is_some()
+    }
+
+    pub(crate) fn forget_sixel_area(&mut self) {
+        self.last_sixel_clear_area = None;
+    }
+}
+
 fn render_pet_image(
     writer: &mut impl Write,
     state: &mut PetImageRenderState,
