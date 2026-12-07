@@ -2508,7 +2508,7 @@ async fn dot_receipt_update_keeps_indexed_cells_correct_after_history_insertion(
 }
 
 #[tokio::test]
-async fn dot_status_stays_by_the_draft_and_typing_stays_out_of_history() -> Result<()> {
+async fn dot_status_stays_by_the_draft_and_background_updates_stay_out_of_history() -> Result<()> {
     use crate::dot::live::Activity;
     use crate::dot::live::Batch;
     use crate::dot::live::Update;
@@ -2534,12 +2534,18 @@ async fn dot_status_stays_by_the_draft_and_typing_stays_out_of_history() -> Resu
         offsets: Default::default(),
     };
     Box::pin(app.handle_dot(&mut tui, &mut server, Event::Live(generation, batch))).await?;
+    app.chat_widget.handle_server_notification(
+        ServerNotification::SkillsChanged(codex_app_server_protocol::SkillsChangedNotification {}),
+        /*replay_kind*/ None,
+    );
     app.chat_widget
         .add_info_message("Return to your coding thread".into(), /*hint*/ None);
     let mut history = Vec::new();
     while let Ok(event) = events.try_recv() {
         if let AppEvent::InsertHistoryCell(cell) = event {
             history.extend(cell.raw_lines().into_iter().map(|line| line.to_string()));
+        } else if matches!(event, AppEvent::CodexOp(_)) {
+            app.handle_event(&mut tui, &mut server, event).await?;
         }
     }
     assert_eq!(history, ["• Return to your coding thread"]);
