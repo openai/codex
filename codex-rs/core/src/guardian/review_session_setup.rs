@@ -69,6 +69,10 @@ impl PreparedGuardianContext {
         key.root_evidence = context.root_evidence.clone();
         key.root_review_version = root_review_version;
         key.parent_reset_version = history.reset_version;
+        key.encrypted_namespace = context
+            .encrypted_mcp_call
+            .as_ref()
+            .map(|call| (call.connector_id.clone(), Arc::clone(&call.declaration)));
         let inference = crate::guardian::GuardianInferenceContext::for_config(
             &context.turn().config,
             &parent.services.thread_extension_data,
@@ -203,6 +207,10 @@ impl PreparedGuardianContext {
     ) -> GuardianReviewSession {
         let session = Arc::clone(&thread.session);
         let extensions = &session.services.thread_extension_data;
+        // Compaction can replay encrypted history between verdicts on this reviewer.
+        if let Some((_, declaration)) = &context.encrypted_namespace {
+            extensions.insert_arc(Arc::clone(declaration));
+        }
         if extensions
             .get::<crate::guardian_review::ShadowReviewSession>()
             .is_none()

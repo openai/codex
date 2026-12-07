@@ -11,6 +11,19 @@ use std::collections::HashMap;
 
 use crate::AppInfo;
 
+/// The caller must also verify that the tool belongs to the host-owned Apps server.
+pub fn connector_supports_encrypted_arguments(
+    plugins: &PluginsConfigToml,
+    connector_id: Option<&str>,
+) -> bool {
+    let connectors: &[(&str, &str)] = &[];
+    connectors.iter().any(|(id, plugin)| {
+        Some(*id) == connector_id
+            && plugins.plugins.get(*plugin).and_then(|p| p.enabled) == Some(true)
+            && plugins.allows_plugin(plugin)
+    })
+}
+
 /// The effective enablement and approval policy for one app tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppToolPolicy {

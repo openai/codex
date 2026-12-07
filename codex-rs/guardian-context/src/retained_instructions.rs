@@ -222,13 +222,18 @@ impl SectionContributor for RetainedUserInstructionsSection {
 }
 
 impl ComposedContext {
-    /// Keeps the bounded originals available to restore after reviewer compaction.
+    /// Encrypted MCP calls also need their account details and handling instructions.
     pub fn retained_instructions(&self) -> Self {
         Self {
             sections: self
                 .sections
                 .iter()
-                .filter(|section| section.id == "retained_user_instructions")
+                .filter(|section| {
+                    section.id == "retained_user_instructions"
+                        || (section.id == "planned_action"
+                            && (self.encrypted_mcp_action
+                                || matches!(section.delivery, SectionDelivery::Message(_))))
+                })
                 .cloned()
                 .collect(),
             ..Default::default()

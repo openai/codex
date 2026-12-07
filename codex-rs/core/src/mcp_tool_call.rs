@@ -177,6 +177,7 @@ pub(crate) async fn handle_mcp_tool_call(
     invocation_tool_name: ToolName,
     source: &crate::tools::context::ToolCallSource,
     arguments: String,
+    encrypted_call: Option<crate::guardian::EncryptedMcpCall>,
     observe_server_result: impl FnOnce(&PreparedMcpCall, &CallToolResult),
 ) -> Result<CompletedMcpToolCall, FunctionCallError> {
     let turn_context = &step_context.turn;
@@ -250,7 +251,9 @@ pub(crate) async fn handle_mcp_tool_call(
     };
     let item_metadata = McpToolCallItemMetadata::from_tool_metadata(&server, Some(&metadata));
 
-    let Some(approval_policy) = mcp_tool_approval_policy(&sess, &prepared_call, &metadata) else {
+    let Some(approval_policy) =
+        mcp_tool_approval_policy(&sess, &prepared_call, &metadata, encrypted_call)
+    else {
         let result = notify_mcp_tool_call_skip(
             sess.as_ref(),
             turn_context.as_ref(),
@@ -284,7 +287,7 @@ pub(crate) async fn handle_mcp_tool_call(
         prepared_call.server_key(),
         &invocation,
         metadata,
-        GuardianReviewContext::from(step_context),
+        approval_policy.review_context(step_context),
         capture_environment_permissions(prepared_call.permission_source()),
         requested_reviewer,
     );
@@ -1373,6 +1376,7 @@ struct McpToolApprovalPolicy {
     conversation_store: Option<Arc<dyn McpToolApprovalStore>>,
     mode: AppToolApproval,
     allow_persistent: bool,
+    encrypted_call: Option<crate::guardian::EncryptedMcpCall>,
 }
 
 enum McpToolApprovalApplication {
@@ -1406,6 +1410,12 @@ impl McpToolApprovalApplication {
 }
 
 impl McpToolApprovalPolicy {
+    fn review_context(&self, step_context: &Arc<StepContext>) -> GuardianReviewContext {
+        let mut context = GuardianReviewContext::from(step_context);
+        context.encrypted_mcp_call = self.encrypted_call.clone();
+        context
+    }
+
     fn current_store(
         &self,
         sess: &Session,
@@ -1840,7 +1850,20 @@ async fn prepare_mcp_tool_approval(
     requested_reviewer: ApprovalsReviewer,
 ) -> McpToolApprovalRequirement {
     let turn_context = &step_context.turn;
-    let strict_auto_review = turn_context.strict_auto_review_enabled();
+    let strict_auto_review = turn_context.strict_auto_review_enabled()
+        || (policy.encrypted_call.is_some()
+            && [
+                turn_context.config.config_layer_stack.requirements(),
+                sess.get_config().await.config_layer_stack.requirements(),
+            ]
+            .iter()
+            .any(|requirements| {
+                requirements.auto_review_required_for_model(&step_context.settings.model_info.slug)
+                    || requirements
+                        .approvals_reviewer
+                        .can_set(&ApprovalsReviewer::User)
+                        .is_err()
+            }));
     if !strict_auto_review
         && mcp_permission_prompt_is_auto_approved(
             config.approval_policy.value(),
@@ -1882,6 +1905,14 @@ async fn prepare_mcp_tool_approval(
         metadata.link_id.as_deref(),
         Some((&invocation.tool, metadata.tool_title.as_deref())),
     );
+    // Once routed to Guardian, an encrypted call needs a native verdict.
+    // A hook or manual fallback would only see ciphertext.
+    let requires_guardian_verdict = strict_auto_review
+        || (policy.encrypted_call.is_some()
+            && crate::guardian::routes_approval_policy_to_guardian(
+                config.approval_policy.value(),
+                approvals_reviewer,
+            ));
     let action = ApprovalAction::McpToolCall {
         id: call_id.to_string(),
         environment_id: environment_id.to_owned(),
@@ -1914,7 +1945,7 @@ async fn prepare_mcp_tool_approval(
         prompt_permissions: capture_environment_permissions(permission_source),
     };
     let grant = session_approval_key.filter(|_| {
-        !strict_auto_review
+        !requires_guardian_verdict
             && policy.conversation_store.is_some()
             && turn_context
                 .config
@@ -1924,7 +1955,7 @@ async fn prepare_mcp_tool_approval(
     McpToolApprovalRequirement::Required {
         grant: grant.map(Box::new),
         action: Box::new(action),
-        strict_auto_review,
+        strict_auto_review: requires_guardian_verdict,
     }
 }
 
@@ -1978,7 +2009,7 @@ async fn maybe_request_mcp_tool_approval(
     };
     let approval_context = ApprovalContext {
         exec_requirement: None,
-        review_context: GuardianReviewContext::from(step_context),
+        review_context: policy.review_context(step_context),
         cancellation_token: Some(cancellation_token.clone()),
         call_id: call_id.to_string(),
         tool_name: invocation_tool_name.clone(),
@@ -2313,7 +2344,19 @@ fn mcp_tool_approval_policy(
     sess: &Session,
     call: &PreparedMcpCall,
     metadata: &McpToolApprovalMetadata,
+    encrypted_call: Option<crate::guardian::EncryptedMcpCall>,
 ) -> Option<McpToolApprovalPolicy> {
+    let encrypted = codex_tools::has_encrypted_arguments(&call.tool_info().tool.input_schema);
+    if encrypted != encrypted_call.is_some()
+        || (encrypted
+            && (!call.is_host_owned_apps()
+                || !codex_connectors::connector_supports_encrypted_arguments(
+                    &call.config().plugins,
+                    metadata.connector_id.as_deref(),
+                )))
+    {
+        return None;
+    }
     let mode = if call.server_name() == CODEX_APPS_MCP_SERVER_NAME {
         let policy = app_tool_policy(call.config(), metadata, call.tool_info().tool.name.as_ref());
         if !policy.enabled {
@@ -2349,6 +2392,7 @@ fn mcp_tool_approval_policy(
     Some(McpToolApprovalPolicy {
         mode,
         conversation_store,
+        encrypted_call,
         // Saved config is keyed by a bare server name, so it cannot express this exact owner.
         allow_persistent: !call.is_selected_plugin_server()
             && call

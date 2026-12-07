@@ -83,6 +83,8 @@ for line in sys.stdin:
         result = {"protocolVersion": request["params"]["protocolVersion"],
                   "capabilities": {"tools": {}, **({"resources": {}} if resource else {})},
                   "serverInfo": {"name": "guardian-elicitation-test", "version": "1"}}
+    elif method == "tools/list" and len(sys.argv) > 5:
+        result = {"tools": json.loads(sys.argv[5])}
     elif method == "tools/list":
         result = {"tools": [{"name": "browser_js" if browser else "js" if multiple or rewrite else "request_approval",
                   "inputSchema": ({"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}

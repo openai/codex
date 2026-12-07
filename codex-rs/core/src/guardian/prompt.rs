@@ -91,6 +91,42 @@ pub(super) struct CollectedGuardianPrompt {
     pub(super) node_repl_evidence_sequence: u64,
 }
 
+pub(super) fn planned_action(
+    request: &GuardianApprovalRequest,
+    reason: Option<String>,
+    context: Option<&GuardianReviewContext>,
+    elastic: Option<&codex_guardian_context::ElasticBudgetConfig>,
+) -> anyhow::Result<codex_guardian_context::PlannedAction> {
+    use codex_guardian_context::PlannedActionKind;
+    use codex_guardian_reviewer::build_guardian_planned_action;
+
+    let Some(call) = context.and_then(|c| c.encrypted_mcp_call.as_ref()) else {
+        return build_guardian_planned_action(
+            request,
+            reason,
+            context.and_then(|c| c.enclosing_invocation_id.as_deref()),
+            elastic,
+        );
+    };
+    // Keep MCP account and permission context. Deliver arguments only on the native item.
+    let mut metadata = request.clone();
+    let GuardianApprovalRequest::McpToolCall { arguments, .. } = &mut metadata else {
+        anyhow::bail!("Encrypted review requires an MCP action");
+    };
+    *arguments = None;
+    let mut action = build_guardian_planned_action(
+        &metadata, reason, /*enclosing_invocation_id*/ None, elastic,
+    )?;
+    let PlannedActionKind::Command { json } = action.kind else {
+        anyhow::bail!("Missing MCP action metadata");
+    };
+    action.kind = PlannedActionKind::EncryptedMcp {
+        call: Box::new(call.call.as_ref().clone()),
+        metadata: json,
+    };
+    Ok(action)
+}
+
 pub(super) async fn collect_guardian_prompt_items_with_parent_turn(
     session: &Session,
     transcript_history: GuardianTranscriptHistory<'_>,
@@ -128,10 +164,10 @@ pub(super) async fn collect_guardian_prompt_items_with_parent_turn(
         .as_deref()
         .map(codex_guardian_context::collect_verified_answer_candidates)
         .unwrap_or_default();
-    let planned_action = codex_guardian_reviewer::build_guardian_planned_action(
+    let planned_action = planned_action(
         &request,
         reasons.retry.or(reasons.approval),
-        parent_context.and_then(|context| context.enclosing_invocation_id.as_deref()),
+        parent_context,
         budget_config.guardian_sync_elastic_budget.as_ref(),
     )?;
     let permissions = super::permissions::for_request(&request, parent_context)?;

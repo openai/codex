@@ -734,6 +734,11 @@ pub struct ResolvedMcpServer {
 }
 
 impl ResolvedMcpServer {
+    /// Whether this registration is the host-owned Apps server, rather than a server using its name.
+    pub fn is_host_owned_apps(&self) -> bool {
+        self.source.is_host_owned_apps(self.name(), &self.config)
+    }
+
     pub fn name(&self) -> &str {
         self.key.name()
     }

@@ -288,6 +288,7 @@ impl McpHandler {
             tool_name,
             source,
             payload,
+            native_call,
             ..
         } = invocation;
 
@@ -298,6 +299,46 @@ impl McpHandler {
                     "mcp handler received unsupported payload".to_string(),
                 ));
             }
+        };
+
+        // Only encrypted MCP tools retain the native call. Never replay pre-hook
+        // arguments for a changed payload or a different encryption schema.
+        let encrypted_call = if let Some(call) = native_call {
+            if !matches!(call.as_ref(), codex_protocol::models::ResponseItem::FunctionCall {
+                name, namespace, arguments, call_id: original_id, ..
+            } if arguments == &payload && original_id == call_id.as_str()
+                && ToolName::new(namespace.clone(), name).with_default_namespace() == self.tool_name())
+                || prepared.is_some_and(|p| {
+                    p.tool_info().tool.input_schema != self.definition.tool_info.tool.input_schema
+                })
+            {
+                return Err(FunctionCallError::RespondToModel(
+                    "Encrypted MCP call or schema changed before approval".to_owned(),
+                ));
+            }
+            // Encrypted tools are declared up front. Reuse the issuing namespace so
+            // a later review can also decrypt earlier calls to sibling tools.
+            let specs = step_context.tool_router.model_visible_specs();
+            let namespace = specs
+                .iter()
+                .find_map(|spec| match spec {
+                    ToolSpec::Namespace(ns) if ns.name == self.tool_info().callable_namespace => {
+                        Some(ns)
+                    }
+                    _ => None,
+                })
+                .ok_or_else(|| {
+                    FunctionCallError::RespondToModel(
+                        "Missing encrypted MCP declaration".to_owned(),
+                    )
+                })?;
+            Some(crate::guardian::EncryptedMcpCall {
+                call,
+                connector_id: self.tool_info().connector_id.clone(),
+                declaration: Arc::new(namespace.clone()),
+            })
+        } else {
+            None
         };
 
         // Capture presentation policy from the same config snapshot used for execution.
@@ -330,6 +371,7 @@ impl McpHandler {
             tool_name,
             &source,
             payload,
+            encrypted_call,
             |call, raw| {
                 // Recovery may have selected an independent credential after dispatch.
                 result_capture = capture.and_then(|capture| {

@@ -239,6 +239,8 @@ pub struct CodexResponsesMetadata {
     pub(crate) guardian_recorded_items: bool,
     /// Guardian parent reference; projected only onto a Guardian request.
     pub(crate) parent_response_id: Option<String>,
+    /// Deferred schema for encrypted evidence in a Guardian turn. Never sent as metadata.
+    pub(crate) guardian_replay_tool: Option<std::sync::Arc<codex_tools::ResponsesApiNamespace>>,
     /// Transport-only parent pin; never projected into headers or body metadata.
     pub(crate) parent_routing_affinity: Option<codex_http_client::ChatGptRoutingAffinity>,
     pub(crate) installation_id: String,
@@ -316,6 +318,7 @@ impl CodexResponsesMetadata {
             request_country: RequestCountry::default(),
             parent_response_id: None,
             parent_routing_affinity: None,
+            guardian_replay_tool: None,
             guardian_recorded_items: false,
             installation_id,
             session_id,

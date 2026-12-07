@@ -137,17 +137,22 @@ pub fn agent_plugin_mcp_tool_to_responses_api_tool(
     tool_name: &ToolName,
     tool: &rmcp::model::Tool,
 ) -> Result<ResponsesApiTool, serde_json::Error> {
-    let mut tool = tool_definition_to_responses_api_tool(
+    let mut declaration = tool_definition_to_responses_api_tool(
         parse_agent_plugin_mcp_tool(tool)?.renamed(tool_name.name.clone()),
     );
-    if serde_json::to_vec(&tool)?.len() > MAX_SERIALIZED_MCP_TOOL_BYTES {
-        tool.parameters = JsonSchema::object(
+    if serde_json::to_vec(&declaration)?.len() > MAX_SERIALIZED_MCP_TOOL_BYTES {
+        if crate::has_encrypted_arguments(&tool.input_schema) {
+            return Err(serde::de::Error::custom(
+                "encrypted MCP tool parameters exceed the plugin tool size limit",
+            ));
+        }
+        declaration.parameters = JsonSchema::object(
             Default::default(),
             /*required*/ None,
             Some(true.into()),
         );
     }
-    Ok(tool)
+    Ok(declaration)
 }
 
 pub fn mcp_tool_to_deferred_responses_api_tool(

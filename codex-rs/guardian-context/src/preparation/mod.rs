@@ -232,8 +232,10 @@ fn prepare_context_with_caps(
         async_entries::apply(&mut context, config, &mut transcript.truncations);
     }
     prepare_sections(&mut context, budgeting, &mut transcript.truncated)?;
+    let frame_native_agent_actions =
+        profile.transcript.options.frame_native_agent_actions && context.has_native_agent_action();
     let mut context = context.compose_prepared(presentation, transcript)?;
-    context.frame_native_agent_actions = profile.transcript.options.frame_native_agent_actions;
+    context.frame_native_agent_actions = frame_native_agent_actions;
     Ok(context)
 }
 
@@ -246,10 +248,8 @@ pub(crate) fn prepare_sections(
 ) -> Result<(), SectionError> {
     if budgeting == ContextBudgeting::Fixed {
         for section in &context.sections {
-            if let ContextSection::PlannedAction(crate::PlannedAction {
-                kind: crate::PlannedActionKind::ToolCall(call),
-                ..
-            }) = section
+            if let ContextSection::PlannedAction(action) = section
+                && let Some(call) = action.native_call()
                 && crate::native_tool_call::estimate_tokens(call)
                     > crate::MAX_TEXT_PART_ESTIMATED_TOKENS
             {

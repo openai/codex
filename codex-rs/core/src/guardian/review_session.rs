@@ -145,6 +145,8 @@ pub struct GuardianReviewSessionReuseKey {
     // history rewrites that invalidate existing reviewer context.
     parent_history_version: u64,
     parent_reset_version: u64,
+    // Reuse encrypted history only with the same connector and namespace schemas.
+    encrypted_namespace: Option<(Option<String>, Arc<codex_tools::ResponsesApiNamespace>)>,
     // Never carry a recorded decision into a review with different or absent root evidence.
     root_evidence: Option<Arc<codex_app_server_protocol::GuardianRootEvidence>>,
     root_review_version: Option<(crate::codex_thread::GuardianAuthorizationVersion, u64)>,
@@ -184,6 +186,7 @@ impl GuardianReviewSessionReuseKey {
             root_evidence: None,
             root_review_version: None,
             parent_reset_version: 0,
+            encrypted_namespace: None,
             parent_history_version: match ReviewContextPolicy::for_context(
                 context_mode,
                 &spawn_config.features,

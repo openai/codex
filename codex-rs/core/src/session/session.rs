@@ -824,10 +824,20 @@ impl Session {
     pub(crate) fn with_window_and_fork_metadata(
         &self,
         turn_context: &TurnContext,
-        responses_metadata: CodexResponsesMetadata,
+        mut responses_metadata: CodexResponsesMetadata,
         window_number: u64,
         context_window_id: ContextWindowId,
     ) -> CodexResponsesMetadata {
+        if matches!(
+            responses_metadata.request_kind,
+            Some(CodexResponsesRequestKind::Turn | CodexResponsesRequestKind::Compaction(_))
+        ) && crate::guardian::is_basic_session_source(&turn_context.session_source)
+        {
+            responses_metadata.guardian_replay_tool = self
+                .services
+                .thread_extension_data
+                .get::<codex_tools::ResponsesApiNamespace>();
+        }
         CodexResponsesMetadata {
             history_initialization: Some(self.history_initialization),
             window_number: Some(window_number),

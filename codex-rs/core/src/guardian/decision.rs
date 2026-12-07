@@ -136,10 +136,12 @@ pub(crate) fn decide_approval(
                     .can_set(&ApprovalsReviewer::User)
                     .is_err()
             });
-        let full_access = context.environments().has_full_access(
+        let has_full_access = context.environments().has_full_access(
             context.approval_policy,
             &turn.config.permissions.effective_permission_profile(),
         );
+        let requires_encrypted_review = require_guardian && context.encrypted_mcp_call.is_some();
+        let full_access = has_full_access && !requires_encrypted_review;
         let attached_reviewer = if full_access {
             None
         } else {

@@ -1091,26 +1091,14 @@ async fn review_guardian_mcp_elicitation(
                 .effective_permission_profile(),
         )
     };
-    // Full Access skips inference, not the active-turn and cancellation checks.
-    if (user_cua_execution || full_access)
-        && matches!(
-            &request.elicitation,
-            Elicitation::Mcp(rmcp::model::ElicitRequestParams::FormElicitationParams {
-                requested_schema, ..
-            }) if requested_schema.properties.is_empty()
-        )
-    {
-        let decision = if cancellation_token.is_cancelled() {
-            ReviewDecision::Abort
-        } else {
-            ReviewDecision::Approved
-        };
-        return Ok(Some(mcp_elicitation_response_from_guardian_decision(
-            decision,
-            turn_context.model_info(),
-        )));
-    }
-
+    let strict_auto_review = matches!(
+        request
+            .elicitation
+            .meta()
+            .and_then(|meta| meta.get(MCP_ELICITATION_STRICT_AUTO_REVIEW_KEY)),
+        Some(Value::Bool(true))
+    );
+    let connector_id = elicitation_connector_id(&request.elicitation);
     // The invocation identifies the tool event, but a nested elicitation can
     // review a different action and connector than the enclosing JavaScript.
     let (originating_call_id, guardian_scope, invocation_trace) = if let Some(call_id) = call_id
@@ -1157,16 +1145,6 @@ async fn review_guardian_mcp_elicitation(
                 /*reviewed_action_root_turn_id*/ None,
             )
         });
-    let review_config = &review_context.turn().config;
-    let requirements = review_config.config_layer_stack.requirements();
-    let strict_auto_review = matches!(
-        request
-            .elicitation
-            .meta()
-            .and_then(|meta| meta.get(MCP_ELICITATION_STRICT_AUTO_REVIEW_KEY)),
-        Some(Value::Bool(true))
-    );
-    let connector_id = elicitation_connector_id(&request.elicitation);
     // A live Browser invocation can review a nested action with its own identity.
     // Other hosted connectors must still review their registered outer invocation.
     let review_outer_invocation =
@@ -1190,6 +1168,46 @@ async fn review_guardian_mcp_elicitation(
     } else {
         None
     };
+    // A live call ID for another tool cannot authorize a strict encrypted request.
+    if strict_auto_review
+        && verified_invocation.is_none()
+        && request.server_name == CODEX_APPS_MCP_SERVER_NAME
+        && codex_connectors::connector_supports_encrypted_arguments(
+            &mcp_config.plugins,
+            connector_id,
+        )
+    {
+        return Ok(None);
+    }
+    let encrypted_review = strict_auto_review && review_context.encrypted_mcp_call.is_some();
+    // A strict encrypted invocation needs a native verdict even with Full Access.
+    if !encrypted_review
+        && (user_cua_execution || full_access)
+        && matches!(
+            &request.elicitation,
+            Elicitation::Mcp(rmcp::model::ElicitRequestParams::FormElicitationParams {
+                requested_schema, ..
+            }) if requested_schema.properties.is_empty()
+        )
+    {
+        let decision = if cancellation_token.is_cancelled() {
+            ReviewDecision::Abort
+        } else {
+            ReviewDecision::Approved
+        };
+        return Ok(Some(mcp_elicitation_response_from_guardian_decision(
+            decision,
+            turn_context.model_info(),
+        )));
+    }
+
+    // Only strict review of the verified outer invocation uses its original arguments.
+    // An elicitation about a different action must not inherit the native call.
+    if !strict_auto_review || verified_invocation.is_none() {
+        review_context.encrypted_mcp_call = None;
+    }
+    let review_config = &review_context.turn().config;
+    let requirements = review_config.config_layer_stack.requirements();
     let tool = verified_invocation.map(|(_, invocation, metadata)| {
         (invocation.tool.as_str(), metadata.tool_title.as_deref())
     });
@@ -1380,7 +1398,7 @@ async fn review_guardian_mcp_elicitation(
             plugin_attribution_override: None,
             approval_request_source: codex_analytics::GuardianApprovalRequestSource::MainTurn,
             external_cancel: Some(cancellation_token),
-            require_synchronous_review,
+            require_synchronous_review: require_synchronous_review || encrypted_review,
         },
     )
     .instrument(review_span)

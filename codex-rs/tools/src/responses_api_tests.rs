@@ -159,7 +159,7 @@ fn agent_plugin_mcp_tool_uses_fallback_for_oversized_schema() {
     let properties: serde_json::Map<String, serde_json::Value> = (0..1_024)
         .map(|index| (format!("property_{index}"), json!({"type": "string"})))
         .collect();
-    let tool = rmcp::model::Tool::new(
+    let mut tool = rmcp::model::Tool::new(
         "oversized",
         "Large schema",
         std::sync::Arc::new(rmcp::model::object(json!({
@@ -174,6 +174,13 @@ fn agent_plugin_mcp_tool_uses_fallback_for_oversized_schema() {
             .parameters,
         JsonSchema::object(BTreeMap::new(), /*required*/ None, Some(true.into()))
     );
+
+    // The parameter schema fits its own budget, but the whole declaration is too large.
+    tool.input_schema = std::sync::Arc::new(rmcp::model::object(json!({
+        "type": "object", "properties": {"text": {"type": "string", "encrypted": true}}
+    })));
+    let oversized_name = ToolName::plain("x".repeat(super::MAX_SERIALIZED_MCP_TOOL_BYTES));
+    assert!(agent_plugin_mcp_tool_to_responses_api_tool(&oversized_name, &tool).is_err());
 }
 
 #[test]

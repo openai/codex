@@ -423,6 +423,7 @@ impl McpToolApprovalPolicy {
     fn for_server(mode: AppToolApproval) -> Self {
         Self {
             conversation_store: None,
+            encrypted_call: None,
             mode,
             allow_persistent: true,
         }

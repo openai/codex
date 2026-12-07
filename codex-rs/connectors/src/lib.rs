@@ -33,6 +33,7 @@ pub use app_tool_policy::AppToolPolicyInput;
 pub use app_tool_policy::app_is_enabled;
 pub use app_tool_policy::apps_config_from_layer_stack;
 pub use app_tool_policy::apps_config_origins_from_layer_stack;
+pub use app_tool_policy::connector_supports_encrypted_arguments;
 pub use connector_runtime::AppsCatalogLoad;
 pub use connector_runtime::AppsCatalogPersistence;
 pub use connector_runtime::AppsDiscoveryRevision;

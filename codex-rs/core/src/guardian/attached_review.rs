@@ -142,10 +142,10 @@ impl AttachedApproval {
                 model.session_kind(),
                 model.has_prior_review_context(),
             );
-            let action = codex_guardian_reviewer::build_guardian_planned_action(
+            let action = crate::guardian::prompt::planned_action(
                 &approval.request,
                 reasons.retry.clone().or_else(|| reasons.approval.clone()),
-                approval.context.enclosing_invocation_id.as_deref(),
+                Some(&approval.context),
                 config.spawn_config.guardian_sync_elastic_budget.as_ref(),
             )
             .map_err(GuardianReviewSessionOutcome::PromptBuildFailed)?;

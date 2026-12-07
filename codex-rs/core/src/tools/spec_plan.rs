@@ -258,16 +258,25 @@ fn apply_mcp_tool_exposure_policy(
     let apps_config = apps_config_from_layer_stack(&turn_context.config.config_layer_stack);
     let catalog = &mcp.config().mcp_server_catalog;
     let strict = code_mode_only_strict_3p_tools(turn_context, model_info);
+    let can_call_encrypted_tools = turn_context.config.model_provider_id
+        == codex_model_provider_info::OPENAI_PROVIDER_ID
+        && !strict
+        && !crate::guardian::is_basic_session_source(&turn_context.session_source);
+
     for tool in mcp.tools() {
         let tool_name = tool.canonical_tool_name();
         // Disabled, denied, app-only and over-budget MCP tools are absent from this set.
         if !registered_mcp_tools.contains(&tool_name) {
             continue;
         }
+        let encrypted = codex_tools::has_encrypted_arguments(&tool.tool.input_schema);
         let Some(server) = catalog.server(tool.server_key()) else {
+            if encrypted {
+                registry.remove(&tool_name);
+            }
             continue;
         };
-        omitted_exposures_by_tool
+        let omitted = omitted_exposures_by_tool
             .entry(tool_name)
             .or_insert_with(|| {
                 let connector_omissions = (tool.server_name() == CODEX_APPS_MCP_SERVER_NAME)
@@ -295,6 +304,20 @@ fn apply_mcp_tool_exposure_policy(
                 }
                 omitted
             });
+        if encrypted {
+            let supported_connector = server.is_host_owned_apps()
+                && codex_connectors::connector_supports_encrypted_arguments(
+                    &mcp.config().plugins,
+                    tool.connector_id.as_deref(),
+                );
+            let direct_allowed = !omitted.contains(ToolExposures::DIRECT);
+            if can_call_encrypted_tools && supported_connector && direct_allowed {
+                // Responses needs a native declaration with encryption markers before tool_search.
+                *omitted |= ToolExposures::CODE_MODE | ToolExposures::DEFERRED;
+            } else {
+                registry.remove(&tool.canonical_tool_name());
+            }
+        }
     }
 
     for tool in registry.entries_mut() {

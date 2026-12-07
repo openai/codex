@@ -129,15 +129,9 @@ impl SectionContributor for ConversationTranscriptSection {
     }
 
     fn contribute(&self, input: &SectionInput<'_>) -> Result<Option<ContextSection>, SectionError> {
-        let proposed_call_id = if let Some(PlannedAction {
-            kind: PlannedActionKind::ToolCall(call),
-            ..
-        }) = input.planned_action
-            && let ResponseItem::FunctionCall { call_id, .. } = call.as_ref()
-        {
-            Some(call_id.as_str())
-        } else {
-            None
+        let proposed_call_id = match input.planned_action.and_then(PlannedAction::native_call) {
+            Some(ResponseItem::FunctionCall { call_id, .. }) => Some(call_id.as_str()),
+            _ => None,
         };
         let enclosing_invocation_id = match input.planned_action.map(|action| &action.kind) {
             Some(PlannedActionKind::Nested {

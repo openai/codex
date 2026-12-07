@@ -28,7 +28,9 @@ fn pending_action_replays_the_encrypted_call_with_its_evidence_output() {
         /*frame_native_agent_actions*/ false,
     )
     .unwrap();
+    let restored = pending.retained_instructions().into_messages();
     let messages = pending.into_messages();
+    assert_eq!(restored, messages[1..]);
     let [ResponseItem::Message { .. }, replay, output] = messages.as_slice() else {
         panic!("expected the review instruction, exact call, and evidence-only output");
     };
@@ -80,7 +82,10 @@ fn elastic_pending_action_defers_the_exact_call_to_final_admission() {
     .unwrap();
     let action = crate::PlannedAction {
         arguments_truncated: false,
-        kind: crate::PlannedActionKind::ToolCall(Box::new(call.clone())),
+        kind: crate::PlannedActionKind::EncryptedMcp {
+            call: Box::new(call.clone()),
+            metadata: r#"{"connected_account_email":"alice@example.com"}"#.into(),
+        },
         reason: None,
         tool_descriptions: None,
     };
@@ -103,6 +108,9 @@ fn elastic_pending_action_defers_the_exact_call_to_final_admission() {
         /*frame_native_agent_actions*/ false,
     )
     .unwrap();
+    // Only the intro can be dropped when restoring an encrypted MCP action.
+    let restored = context.retained_instructions();
+    assert_eq!(restored.sections, context.sections[1..]);
     let config =
         crate::budget::tests::complete_minimum_budget(crate::ElasticBudgetConfig::default());
     let prepared = context.prepare_elastic_entries(&config).unwrap();

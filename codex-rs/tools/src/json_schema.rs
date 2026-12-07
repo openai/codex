@@ -23,6 +23,36 @@ const DEFINITION_TABLE_KEYS: [&str; 2] = ["$defs", "definitions"];
 const SCHEMA_CHILD_KEYS: [&str; 4] = ["items", "anyOf", "oneOf", "allOf"];
 const COMPOSITION_SCHEMA_KEYS: [&str; 3] = ["anyOf", "oneOf", "allOf"];
 
+/// Responses only follows properties and items when selecting values to encrypt.
+pub fn has_encrypted_arguments(schema: &serde_json::Map<String, JsonValue>) -> bool {
+    let encrypted = |value: &JsonValue| value.as_object().is_some_and(has_encrypted_arguments);
+    schema.get("encrypted").and_then(JsonValue::as_bool) == Some(true)
+        || schema.get("items").is_some_and(encrypted)
+        || schema
+            .get("properties")
+            .and_then(JsonValue::as_object)
+            .is_some_and(|properties| properties.values().any(encrypted))
+}
+
+/// Reject encryption markers lost during normalization or compaction.
+fn preserves_encryption(original: &JsonValue, normalized: &JsonValue) -> bool {
+    let Some(schema) = original.as_object() else {
+        return true;
+    };
+    if schema.get("encrypted").and_then(JsonValue::as_bool) == Some(true) {
+        return normalized.get("encrypted").and_then(JsonValue::as_bool) == Some(true);
+    }
+    schema
+        .iter()
+        .all(|(key, value)| match (key.as_str(), value) {
+            ("properties", JsonValue::Object(properties)) => properties
+                .iter()
+                .all(|(name, child)| preserves_encryption(child, &normalized["properties"][name])),
+            ("items", JsonValue::Object(_)) => preserves_encryption(value, &normalized["items"]),
+            _ => true,
+        })
+}
+
 /// Parse catalog parameters without normalization or compaction.
 /// Consumers own fallback and transport-specific requirements.
 pub fn parse_catalog_tool_parameters(parameters: &str) -> Result<JsonSchema, &'static str> {
@@ -38,7 +68,11 @@ pub fn parse_catalog_tool_parameters(parameters: &str) -> Result<JsonSchema, &'s
 pub fn parse_tool_input_schema(input_schema: &JsonValue) -> Result<JsonSchema, serde_json::Error> {
     let (mut value, _) = prepare_tool_input_schema(input_schema);
     let schema = compact_large_tool_schema(&mut value, DEFAULT_COMPACT_TOOL_SCHEMA_BYTES)?;
-    validate_tool_input_schema(schema)
+    validate_tool_input_schema(
+        input_schema,
+        schema,
+        Some(DEFAULT_COMPACT_TOOL_SCHEMA_BYTES),
+    )
 }
 
 /// Remember types inferred for Responses so Code Mode can distinguish them
@@ -57,7 +91,7 @@ pub(crate) fn parse_external_tool_input_schema(
             .is_some_and(|node| node["type"].is_string())
     });
     schema.inferred_type_paths = inferred_types.into_boxed_slice();
-    validate_tool_input_schema(schema)
+    validate_tool_input_schema(input_schema, schema, Some(budget))
 }
 
 /// Parse a trusted tool `input_schema` without running large-schema compaction.
@@ -65,7 +99,11 @@ pub fn parse_tool_input_schema_without_compaction(
     input_schema: &JsonValue,
 ) -> Result<JsonSchema, serde_json::Error> {
     let (schema, _) = prepare_tool_input_schema(input_schema);
-    validate_tool_input_schema(serde_json::from_value(schema)?)
+    validate_tool_input_schema(
+        input_schema,
+        serde_json::from_value(schema)?,
+        /*max_bytes*/ None,
+    )
 }
 
 fn prepare_tool_input_schema(input_schema: &JsonValue) -> (JsonValue, Vec<PointerBuf>) {
@@ -75,12 +113,30 @@ fn prepare_tool_input_schema(input_schema: &JsonValue) -> (JsonValue, Vec<Pointe
     (schema, inferred_types)
 }
 
-fn validate_tool_input_schema(schema: JsonSchema) -> Result<JsonSchema, serde_json::Error> {
+fn validate_tool_input_schema(
+    original: &JsonValue,
+    schema: JsonSchema,
+    max_bytes: Option<usize>,
+) -> Result<JsonSchema, serde_json::Error> {
     if matches!(
         schema.schema_type,
         Some(JsonSchemaType::Single(JsonSchemaPrimitiveType::Null))
     ) {
         return Err(singleton_null_schema_error());
+    }
+    if original.as_object().is_some_and(has_encrypted_arguments) {
+        if !preserves_encryption(original, &serde_json::to_value(&schema)?) {
+            return Err(serde::de::Error::custom(
+                "tool schema discarded encryption markers",
+            ));
+        }
+        if let Some(max_bytes) = max_bytes
+            && codex_utils_string::serialized_json_bytes(&schema)? > max_bytes
+        {
+            return Err(serde::de::Error::custom(format!(
+                "encrypted tool parameters exceed the {max_bytes}-byte schema budget"
+            )));
+        }
     }
     Ok(schema)
 }
@@ -182,7 +238,7 @@ fn sanitize_json_schema(value: &mut JsonValue) -> Vec<PointerBuf> {
                 {
                     schema_types.push(JsonSchemaPrimitiveType::Number);
                 } else {
-                    map.clear();
+                    map.retain(|key, value| key == "encrypted" && value.as_bool() == Some(true));
                     return inferred_types;
                 }
                 inferred_types.push(PointerBuf::new());
