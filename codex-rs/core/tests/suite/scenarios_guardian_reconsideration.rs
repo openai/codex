@@ -124,9 +124,7 @@ async fn guardian_denial_reconsideration() -> Result<()> {
     let mut requests = mock.requests();
     assert_eq!(requests.len(), 7);
     let instructions = requests[2].instructions_text();
-    assert!(instructions.contains("derive your policy assessment"));
     assert!(instructions.contains("Report the decision only through `p_deny`"));
-    assert!(!instructions.contains("For decisions that aren't clearly low-risk"));
     assert_eq!(
         requests[2].body_json()["text"]["format"]["schema"]["required"],
         serde_json::json!(["p_deny"])

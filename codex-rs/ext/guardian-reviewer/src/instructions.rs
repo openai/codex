@@ -44,19 +44,11 @@ pub fn reviewer_instructions(
     retrieval_guidance: Option<&str>,
 ) -> String {
     let extra_policy = extra_policy.unwrap_or_default();
-    // Both bundled and catalog templates contain the original verdict instructions.
-    // Adapt only the template, before inserting tenant or extra policy.
-    let scored_template = deny_threshold_basis_points.map(|_| {
-        policy_template
-            .replace("derive `outcome` from the security policy", "derive your policy assessment from the security policy")
-            .replace("Derive `outcome` only after assigning", "Derive your policy assessment only after assigning")
-            .replace("- For decisions that aren't clearly low-risk, `rationale` should be one concise sentence with the main reason for the outcome oriented around the intrinsic risk.", "")
-    });
     let mut instructions = GuardianPolicyInstructions::new(
         transcript_format,
         tenant_policy_config,
         extra_policy,
-        scored_template.as_deref().unwrap_or(policy_template),
+        policy_template,
         &guardian_output_contract_prompt(deny_threshold_basis_points),
     )
     .render()
