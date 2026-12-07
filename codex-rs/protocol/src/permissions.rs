@@ -343,6 +343,19 @@ struct PreparedReadDenyMatcher {
     invalid_pattern: bool,
 }
 
+fn read_check<P: ?Sized>(
+    denials: Option<ReadDenyMatcher>,
+    grants_read: impl Fn(&P) -> bool,
+    denies_read: impl Fn(&ReadDenyMatcher, &P) -> bool,
+) -> impl Fn(&P) -> bool {
+    move |path| {
+        grants_read(path)
+            && !denials
+                .as_ref()
+                .is_some_and(|matcher| denies_read(matcher, path))
+    }
+}
+
 impl ReadDenyMatcher {
     /// Builds a matcher for executor-owned URI paths without host projection.
     pub fn from_context(
@@ -1048,13 +1061,23 @@ impl FileSystemSandboxPolicy {
 
     /// Checks native read grants and compiles explicit deny rules once for the supplied cwd.
     pub fn local_read_path_matcher(&self, cwd: &Path) -> Result<impl Fn(&Path) -> bool, String> {
-        let denials = ReadDenyMatcher::try_new_for_local_paths(self, cwd)?;
-        Ok(move |path: &Path| {
-            self.can_read_local_path_with_cwd(path, cwd)
-                && !denials
-                    .as_ref()
-                    .is_some_and(|matcher| matcher.is_local_path_read_denied(path))
-        })
+        Ok(read_check(
+            ReadDenyMatcher::try_new_for_local_paths(self, cwd)?,
+            move |path| self.can_read_local_path_with_cwd(path, cwd),
+            ReadDenyMatcher::is_local_path_read_denied,
+        ))
+    }
+
+    /// Checks executor-owned paths lexically and denies reads when a deny glob is malformed.
+    pub fn read_path_matcher(
+        &self,
+        context: &FileSystemSandboxPolicyContext<'_>,
+    ) -> impl Fn(&PathUri) -> bool {
+        read_check(
+            ReadDenyMatcher::from_context(self, context),
+            move |path| self.can_read_path(path, context),
+            move |matcher, path| matcher.is_read_denied_uri(path, context),
+        )
     }
 
     /// Native-path compatibility adapter for local executor boundaries.
