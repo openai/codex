@@ -279,8 +279,11 @@ fn parse_feature_requirements(
         if key == Feature::Personality.key() || key == Feature::PluginDiscoveryPrefetch.key() {
             continue;
         }
-        if key == Feature::Worktrees.key()
-            || key == Feature::RealtimeConversation.key()
+        if [
+            Feature::Worktrees.key(),
+            Feature::RealtimeConversation.key(),
+        ]
+        .contains(&key.as_str())
         {
             push_feature_requirement_warning(
                 &mut startup_warnings,
