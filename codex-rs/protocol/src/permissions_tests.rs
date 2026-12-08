@@ -374,6 +374,7 @@ fn uri_deny_and_metadata_matcher_use_executor_paths() {
             FileSystemAccessMode::Read,
         ),
         unreadable_glob_entry(r"C:\workspace\**\*.env".to_string()),
+        unreadable_glob_entry(r"C:\workspace\**\id_rsa".to_string()),
     ]);
     let prepared = policy
         .prepare_deny_read_matcher(&context, InvalidDenyReadGlobBehavior::ReturnError)
@@ -382,6 +383,16 @@ fn uri_deny_and_metadata_matcher_use_executor_paths() {
     assert!(prepared.denied_roots.is_empty());
     assert!(FileSystemSandboxPolicy::matches_prepared_read_deny(
         &path("file:///c:/WORKSPACE/app/.ENV"),
+        &context,
+        &prepared,
+    ));
+    assert!(FileSystemSandboxPolicy::matches_prepared_read_deny(
+        &path("file:///C:/workspace/keys/ID_RSA"),
+        &context,
+        &prepared,
+    ));
+    assert!(!FileSystemSandboxPolicy::matches_prepared_read_deny(
+        &path("file:///C:/workspace/keys/id_rsa.pub"),
         &context,
         &prepared,
     ));
@@ -398,6 +409,26 @@ fn uri_deny_and_metadata_matcher_use_executor_paths() {
             .metadata_write_denial(&path("file:///C:/workspace/.codex/config")),
         Some(ProtectedMetadata::Codex),
     );
+}
+
+#[test]
+fn posix_deny_globs_match_literal_backslashes_on_any_host() {
+    let cwd = PathUri::parse("file:///repo").expect("executor cwd");
+    let context = FileSystemSandboxPolicyContext {
+        cwd: &cwd,
+        workspace_roots: std::slice::from_ref(&cwd),
+        user_home_dir: None,
+        temporary_directories: None,
+    };
+    let policy = default_policy_with_unreadable_glob("**/*.".to_string());
+    let matcher = ReadDenyMatcher::from_context(&policy, &context).expect("deny matcher");
+
+    // On a Windows host, globset's extension shortcut treats the end of this
+    // POSIX filename as a parent directory and misses the trailing dot.
+    let denied = PathUri::parse("file:///repo/a%5C..").expect("POSIX filename");
+    let allowed = PathUri::parse("file:///repo/a%5C.txt").expect("POSIX filename");
+    assert!(matcher.is_read_denied_uri(&denied, &context));
+    assert!(!matcher.is_read_denied_uri(&allowed, &context));
 }
 
 #[test]

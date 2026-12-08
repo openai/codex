@@ -11,8 +11,10 @@ use codex_utils_path_uri::LegacyAppPathString;
 use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
 use globset::Candidate;
+use globset::Glob;
 use globset::GlobBuilder;
 use globset::GlobMatcher;
+use globset::GlobSet;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
@@ -339,8 +341,50 @@ pub struct ReadDenyMatcher {
 /// Prepared PathUri deny roots and globs for repeated executor-owned read checks.
 struct PreparedReadDenyMatcher {
     denied_roots: Vec<PathUri>,
-    deny_read_matchers: Vec<GlobMatcher>,
+    deny_globs: Option<CompiledDenyGlobs>,
     invalid_pattern: bool,
+}
+
+enum CompiledDenyGlobs {
+    Set(GlobSet),
+    Individual(Vec<GlobMatcher>),
+}
+
+impl CompiledDenyGlobs {
+    fn compile(globs: &[Glob], convention: PathConvention) -> Option<Self> {
+        if globs.is_empty() {
+            return None;
+        }
+        // Windows rules are case-insensitive, so GlobSet uses regexes. Its case-sensitive
+        // filename shortcuts can disagree with individual matches on POSIX paths.
+        if convention == PathConvention::Windows
+            && let Ok(set) = GlobSet::new(globs)
+        {
+            return Some(Self::Set(set));
+        }
+        // A combined set can also exceed the regex size limit for individually valid rules.
+        Some(Self::Individual(
+            globs.iter().map(Glob::compile_matcher).collect(),
+        ))
+    }
+
+    fn is_match(&self, path: &PathUri, convention: PathConvention) -> bool {
+        let path = match convention {
+            PathConvention::Posix => path.decoded_path_bytes(),
+            PathConvention::Windows => Cow::Owned(
+                path.inferred_native_path_string()
+                    .replace('\\', "/")
+                    .into_bytes(),
+            ),
+        };
+        let candidate = Candidate::from_bytes(path.as_ref());
+        match self {
+            Self::Set(set) => set.is_match_candidate(&candidate),
+            Self::Individual(matchers) => matchers
+                .iter()
+                .any(|matcher| matcher.is_match_candidate(&candidate)),
+        }
+    }
 }
 
 fn read_check<P: ?Sized>(
@@ -1126,11 +1170,11 @@ impl FileSystemSandboxPolicy {
         let Some(convention) = context.cwd.infer_path_convention() else {
             return Ok(PreparedReadDenyMatcher {
                 denied_roots,
-                deny_read_matchers: Vec::new(),
+                deny_globs: None,
                 invalid_pattern: true,
             });
         };
-        let mut deny_read_matchers = Vec::new();
+        let mut globs = Vec::new();
         let mut invalid_pattern = false;
         let patterns = match self.deny_read_globs(context) {
             Ok(patterns) => patterns,
@@ -1138,7 +1182,7 @@ impl FileSystemSandboxPolicy {
                 InvalidDenyReadGlobBehavior::FailClosed => {
                     return Ok(PreparedReadDenyMatcher {
                         denied_roots,
-                        deny_read_matchers: Vec::new(),
+                        deny_globs: None,
                         invalid_pattern: true,
                     });
                 }
@@ -1146,8 +1190,8 @@ impl FileSystemSandboxPolicy {
             },
         };
         for pattern in patterns {
-            match build_glob_matcher(&pattern, convention) {
-                Ok(matcher) => deny_read_matchers.push(matcher),
+            match build_read_deny_glob(&pattern, convention) {
+                Ok(glob) => globs.push(glob),
                 Err(err) => match invalid_glob_behavior {
                     InvalidDenyReadGlobBehavior::FailClosed => invalid_pattern = true,
                     InvalidDenyReadGlobBehavior::ReturnError => {
@@ -1158,7 +1202,7 @@ impl FileSystemSandboxPolicy {
         }
         Ok(PreparedReadDenyMatcher {
             denied_roots,
-            deny_read_matchers,
+            deny_globs: CompiledDenyGlobs::compile(&globs, convention),
             invalid_pattern,
         })
     }
@@ -1177,24 +1221,15 @@ impl FileSystemSandboxPolicy {
         {
             return true;
         }
-        if prepared.invalid_pattern {
-            return true;
-        }
-        prepared
-            .denied_roots
-            .iter()
-            .any(|root| path.starts_with(root))
-            || prepared.deny_read_matchers.iter().any(|matcher| {
-                let path = match convention {
-                    PathConvention::Posix => path.decoded_path_bytes(),
-                    PathConvention::Windows => Cow::Owned(
-                        path.inferred_native_path_string()
-                            .replace('\\', "/")
-                            .into_bytes(),
-                    ),
-                };
-                matcher.is_match_candidate(&Candidate::from_bytes(path.as_ref()))
-            })
+        prepared.invalid_pattern
+            || prepared
+                .denied_roots
+                .iter()
+                .any(|root| path.starts_with(root))
+            || prepared
+                .deny_globs
+                .as_ref()
+                .is_some_and(|globs| globs.is_match(path, convention))
     }
 
     fn deny_read_globs(
@@ -2276,7 +2311,7 @@ fn absolute_root_path_for_cwd(cwd: &AbsolutePathBuf) -> AbsolutePathBuf {
         .unwrap_or_else(|err| panic!("cwd root must be an absolute path: {err}"))
 }
 
-fn build_glob_matcher(pattern: &str, convention: PathConvention) -> Result<GlobMatcher, String> {
+fn build_read_deny_glob(pattern: &str, convention: PathConvention) -> Result<Glob, String> {
     // Keep `*` and `?` within a single path component and preserve an unclosed
     // `[` as a literal so matcher behavior stays aligned with config parsing.
     let pattern = if convention == PathConvention::Windows {
@@ -2290,7 +2325,6 @@ fn build_glob_matcher(pattern: &str, convention: PathConvention) -> Result<GlobM
         .backslash_escape(convention == PathConvention::Posix)
         .case_insensitive(convention == PathConvention::Windows)
         .build()
-        .map(|glob| glob.compile_matcher())
         .map_err(|err| err.to_string())
 }
 
