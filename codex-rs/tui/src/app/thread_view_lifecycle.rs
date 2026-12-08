@@ -169,6 +169,12 @@ impl App {
         self.statusline_picker = None;
         self.pending_right_click_paste = None;
         self.chat_widget.cancel_image_paste();
+        self.chat_widget.cancel_composer_primary();
+        self.chat_widget
+            .rendered_selection
+            .borrow_mut()
+            .view
+            .cancel_primary();
         self.sync_dot_availability();
         self.config_notification_test_pending = None;
         if !self.chat_widget.realtime_conversation_is_running() {

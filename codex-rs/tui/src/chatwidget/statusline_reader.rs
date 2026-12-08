@@ -87,7 +87,8 @@ impl StatuslineReadEvent {
 
 impl ChatWidget {
     pub(crate) fn selected_statusline_provider(&self) -> Option<&StatusLineProviderId> {
-        if self.statusline_disconnected
+        if !self.app_event_tx.view_focused()
+            || self.statusline_disconnected
             || self.read_only_history
             || self
                 .app_event_tx
@@ -121,7 +122,10 @@ impl ChatWidget {
     pub(super) fn refresh_provider_footer(&mut self) -> bool {
         let Some(selection) = self.selected_statusline_provider() else {
             self.statusline_read = None;
-            return false;
+            // Captured panes keep the last custom footer without running its reader.
+            return !self.app_event_tx.view_focused()
+                && self.custom_statusline_enabled()
+                && self.configured_statusline_provider().is_some();
         };
         if self
             .statusline_read

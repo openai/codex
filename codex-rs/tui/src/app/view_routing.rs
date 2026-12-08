@@ -24,6 +24,7 @@ impl App {
     /// Events addressed to a retired widget cannot act on its replacement.
     pub(super) fn route_thread_view_event(
         &mut self,
+        tui: &tui::Tui,
         server: &AppServerSession,
         event: AppEvent,
     ) -> Option<AppEvent> {
@@ -75,7 +76,7 @@ impl App {
         }
         self.thread_views
             .get_including_voice_mut(key, &mut self.background_voice)?
-            .apply_background_event(*event);
+            .apply_background_event(tui, *event);
         None
     }
 }
@@ -94,8 +95,8 @@ impl AppEvent {
 }
 
 impl ThreadView {
-    fn apply_background_event(&mut self, event: AppEvent) {
-        let mut output = HistoryOutput::default();
+    fn apply_background_event(&mut self, tui: &tui::Tui, event: AppEvent) {
+        let mut output = HistoryOutput::for_view(tui, self);
         match event {
             AppEvent::InsertHistoryCell(cell) => self.insert_history_cell(&mut output, cell),
             AppEvent::InsertRecoveredHistoryCell { cell, order } => {
@@ -114,7 +115,34 @@ impl ThreadView {
                         .request_pending_usage_output_insertion_after_stream_shutdown();
                 }
             }
-            _ => {}
+            AppEvent::FollowTranscript => self.transcript_view.jump_to_latest(),
+            AppEvent::StatusLineBranchUpdated { cwd, branch } => {
+                self.chat_widget.set_status_line_branch(cwd, branch);
+            }
+            AppEvent::StatusLineGitSummaryUpdated { task, summary } => {
+                self.chat_widget.set_status_line_git_summary(task, summary);
+            }
+            AppEvent::StatusLineWorkspaceHeadlineUpdated { request_id, result } => {
+                self.chat_widget
+                    .set_status_line_workspace_headline(request_id, result);
+            }
+            AppEvent::BackgroundTerminalsLoaded {
+                request_id,
+                terminals,
+            } => {
+                self.chat_widget
+                    .restore_background_terminals(request_id, terminals);
+            }
+            AppEvent::ThreadUsageLoaded {
+                thread_id,
+                request_id,
+                result,
+            } => {
+                self.chat_widget
+                    .finish_thread_usage_refresh(thread_id, request_id, result);
+            }
+            _ => return,
         }
+        self.chat_widget.request_redraw();
     }
 }

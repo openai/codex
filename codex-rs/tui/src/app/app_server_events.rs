@@ -641,7 +641,6 @@ impl App {
                 self.agents_overview.pending_usage = None;
                 self.agents_overview.usage_disabled = false;
                 self.repaint_agents_overview();
-                self.chat_widget.invalidate_security_setup();
                 if let Some(crate::pager_overlay::Overlay::Analytics(view)) = &mut self.overlay {
                     view.refresh();
                 }
@@ -668,14 +667,27 @@ impl App {
                     .auth_mode
                     .is_some_and(AuthMode::has_chatgpt_account);
                 self.account_email_request_id = None;
-                self.chat_widget.clear_account_models();
+                let selected = self.thread_views.current_key();
+                for (key, widget) in self.displayed_backend_editors(owner) {
+                    widget.invalidate_security_setup();
+                    widget.clear_account_models();
+                    // The notification describes the connection account. A parked editor
+                    // can receive it only if its own provider uses that account.
+                    if key == selected
+                        || (widget.requires_openai_auth && widget.uses_account_quota())
+                    {
+                        widget.update_account_state(
+                            account_display.clone(),
+                            notification.plan_type,
+                            has_chatgpt_account,
+                            has_codex_backend_auth,
+                        );
+                    } else {
+                        widget.invalidate_account_state();
+                        widget.refresh_status_surfaces();
+                    }
+                }
                 self.model_catalog = self.chat_widget.model_catalog();
-                self.chat_widget.update_account_state(
-                    account_display,
-                    notification.plan_type,
-                    has_chatgpt_account,
-                    has_codex_backend_auth,
-                );
                 if self.chat_widget.has_chatgpt_account() {
                     self.refresh_account_email(app_server_client);
                     crate::security_setup::prefetch(
@@ -710,16 +722,11 @@ impl App {
                 return;
             }
             ServerNotification::AppListUpdated(notification) => {
+                let apps = notification.data.iter().cloned();
+                let connectors = apps.map(app_info_from_api).collect::<Vec<_>>();
                 if self.current_displayed_thread_id().is_some() {
                     self.chat_widget
-                        .refresh_connector_directory_after_notification(
-                            notification
-                                .data
-                                .iter()
-                                .cloned()
-                                .map(app_info_from_api)
-                                .collect(),
-                        );
+                        .refresh_connector_directory_after_notification(&connectors);
                 }
                 return;
             }

@@ -56,7 +56,7 @@ impl App {
         app_server: &'a mut AppServerSession,
         event: AppEvent,
     ) -> futures::future::LocalBoxFuture<'a, Result<AppRunControl>> {
-        let Some(event) = self.route_thread_view_event(app_server, event) else {
+        let Some(event) = self.route_thread_view_event(tui, app_server, event) else {
             return Box::pin(async { Ok(AppRunControl::Continue) });
         };
         // Opening a Dot constructs a chat widget. Poll it without the larger dispatcher frame.
@@ -1663,9 +1663,18 @@ impl App {
                     });
             }
             AppEvent::AccountEmailLoaded { request_id, email, workspace, plan_type } => {
-                if self.account_email_request_id == Some(request_id) {
-                    self.account_email_request_id = None;
-                    self.chat_widget.on_account_email_loaded(email, workspace, plan_type);
+                if let Some(request) = self.account_email_request_id.take_if(|r| r.id == request_id)
+                    && request.backend_id == app_server.backend_id()
+                {
+                    let selected = self.thread_views.current_key();
+                    for (key, widget) in self.displayed_backend_editors(request.backend_id) {
+                        if widget.quota_provider_id() == request.provider_id
+                            && widget.config_ref().model_providers.get(&request.provider_id) == request.provider.as_ref()
+                            && (key == selected || (request.uses_openai_auth && widget.requires_openai_auth))
+                        {
+                            widget.on_account_email_loaded(email.clone(), workspace.clone(), plan_type);
+                        }
+                    }
                 }
             }
             AppEvent::SecuritySetupLoaded { request_id, identity, notice } => {

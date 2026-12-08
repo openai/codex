@@ -47,9 +47,23 @@ impl ThreadViews {
         })
     }
 
+    /// During a cold handoff the retiring view may also own the voice session.
+    pub(super) fn iter_including_voice_mut<'a>(
+        &'a mut self,
+        voice: &'a mut Option<BackgroundVoice>,
+    ) -> impl Iterator<Item = (Option<ThreadKey>, &'a mut ThreadView)> {
+        let voice = voice.as_mut().and_then(|voice| {
+            let key = voice.view_id().parked_key()?;
+            self.get(key)
+                .is_none()
+                .then_some((Some(key), voice.0.as_mut()))
+        });
+        self.iter_mut().chain(voice)
+    }
+
     pub(super) fn keep_pending_voice_capture(&mut self, voice: BackgroundVoice) {
         if let Some(key) = voice.view_id().parked_key()
-            && self.get_mut(key).is_none()
+            && self.get(key).is_none()
         {
             self.insert(key, *voice.0);
         }

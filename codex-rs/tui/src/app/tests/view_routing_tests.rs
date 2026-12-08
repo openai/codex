@@ -5,7 +5,10 @@
 use super::*;
 use crate::app::passive_pane::PassivePane;
 use crate::app::thread_views::ThreadView;
+use crate::backend_id::ThreadKey;
+use crate::bottom_pane::QueuedInputAction;
 use crate::tui::test_support::make_test_tui;
+use codex_app_server_client::AppServerEvent;
 use pretty_assertions::assert_eq;
 
 fn widget(app: &App, tui: &mut tui::Tui) -> ChatWidget {
@@ -35,6 +38,14 @@ async fn live_app() -> Result<(
     let (app, tui, events) = make_routed_test_app().await?;
     let server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     Ok((app, tui, server, events))
+}
+
+fn add_parked_widget(app: &mut App, tui: &mut tui::Tui) -> (ThreadKey, AppEventSender) {
+    let key = app.thread_view_key(ThreadId::new());
+    let widget = widget(app, tui);
+    let sender = widget.event_sender().clone();
+    app.thread_views.insert(key, ThreadView::new(widget));
+    (key, sender)
 }
 
 fn row(text: &str) -> AppEvent {
@@ -74,6 +85,125 @@ async fn callbacks_follow_the_original_widget_until_replaced() -> Result<()> {
 }
 
 #[tokio::test]
+async fn parked_editors_apply_account_updates_only_to_compatible_providers() -> Result<()> {
+    use codex_app_server_protocol::AccountUpdatedNotification;
+    use codex_protocol::account::PlanType;
+
+    let (mut app, mut tui, server, _events) = Box::pin(live_app()).await?;
+    let compatible = server.backend_id().thread(ThreadId::new());
+    let external = server.backend_id().thread(ThreadId::new());
+    let provider = app.config.model_providers["openai"].clone();
+    app.config.model_providers.insert("alias".into(), provider);
+    for (key, provider, requires_openai_auth) in [
+        (compatible, "alias", true),
+        (external, "amazon-bedrock", false),
+    ] {
+        let mut widget = widget(&app, &mut tui);
+        let mut session = test_thread_session(key.thread_id, app.config.cwd.to_path_buf());
+        session.model_provider_id = provider.into();
+        widget.handle_thread_session(session);
+        widget.requires_openai_auth = requires_openai_auth;
+        widget.update_account_state(
+            /*status_account_display*/ None, /*plan_type*/ None,
+            /*has_chatgpt_account*/ false, /*has_codex_backend_auth*/ false,
+        );
+        app.thread_views.insert(key, ThreadView::new(widget));
+    }
+    let generation = |app: &App| {
+        app.thread_views
+            .get(external)
+            .unwrap()
+            .chat_widget
+            .connector_scope_generation()
+    };
+    let before = generation(&app);
+    let notification = ServerNotification::AccountUpdated(AccountUpdatedNotification {
+        reason: None,
+        auth_mode: Some(codex_app_server_protocol::AuthMode::Chatgpt),
+        plan_type: Some(PlanType::Plus),
+    });
+    app.handle_app_server_event(
+        &server,
+        AppServerEvent::ServerNotification(Box::new(notification)),
+    )
+    .await;
+    assert_ne!(generation(&app), before);
+    let account = |key| {
+        let widget = &app.thread_views.get(key).unwrap().chat_widget;
+        (
+            widget.current_plan_type(),
+            widget.has_chatgpt_account(),
+            widget.has_codex_backend_auth(),
+        )
+    };
+    assert_eq!(account(compatible), (Some(PlanType::Plus), true, true));
+    assert_eq!(account(external), (None, false, false));
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn parked_tool_preserves_native_output_order() -> Result<()> {
+    use codex_app_server_protocol::DynamicToolCallOutputContentItem;
+    use codex_app_server_protocol::DynamicToolCallStatus;
+
+    let (mut app, mut tui, mut server, mut events) = Box::pin(live_app()).await?;
+    let (key, sender) = add_parked_widget(&mut app, &mut tui);
+
+    let item = |status, result: Option<&str>| ThreadItemPayload::DynamicToolCall {
+        id: "search".into(),
+        namespace: None,
+        tool: "search".into(),
+        arguments: serde_json::json!({}),
+        status,
+        success: None,
+        duration_ms: None,
+        content_items: result
+            .map(|text| vec![DynamicToolCallOutputContentItem::InputText { text: text.into() }]),
+    };
+    let tool = history_cell::DynamicToolCallCell::from_item(item(
+        DynamicToolCallStatus::InProgress,
+        /*result*/ None,
+    ))
+    .unwrap();
+    sender.send(AppEvent::InsertHistoryCell(Box::new(tool.clone())));
+    sender.send(row("after search"));
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    assert!(tui.pending_history_lines_for_test().is_empty());
+
+    // Give the native flush the parked view's cells and journal to drain on return.
+    let parked = app.thread_views.get_mut(key).expect("parked conversation");
+    assert_eq!(parked.transcript_cells.len(), 2);
+    let native_history = std::mem::take(&mut parked.native_history);
+    let transcript_cells = std::mem::take(&mut parked.transcript_cells);
+    let selected = app.thread_views.current_mut();
+    selected.native_history = native_history;
+    selected.transcript_cells = transcript_cells;
+    app.flush_native_history(&mut tui);
+    assert!(tui.pending_history_lines_for_test().is_empty());
+
+    assert!(tool.update_from_item(item(
+        DynamicToolCallStatus::Completed,
+        Some("search result")
+    )));
+    app.flush_native_history(&mut tui);
+    app.flush_native_history(&mut tui);
+    let output = tui
+        .pending_history_lines_for_test()
+        .iter()
+        .map(rendered_line_text)
+        .filter_map(|line| {
+            ["search result", "after search"]
+                .into_iter()
+                .find(|marker| line.contains(*marker))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(output, ["search result", "after search"]);
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn widget_callbacks_preserve_connection_and_view_addresses() -> Result<()> {
     let mut app = make_test_app().await;
     let mut tui = make_test_tui()?;
@@ -82,13 +212,87 @@ async fn widget_callbacks_preserve_connection_and_view_addresses() -> Result<()>
     app.backend_event_generations.insert(owner, generation);
     let (tx, mut events) = mpsc::unbounded_channel();
     app.app_event_tx = AppEventSender::for_app(tx).for_connection(owner, generation);
-    let widget = widget(&app, &mut tui);
-    let sender = widget.event_sender().clone();
+    let (key, sender) = add_parked_widget(&mut app, &mut tui);
+    let widget = &app.thread_views.get(key).unwrap().chat_widget;
     sender.send(AppEvent::FollowTranscript);
     assert_matches!(app.accept_backend_completion(events.try_recv()?), Some(AppEvent::ThreadViewEvent { view_id, .. }) if &view_id == widget.view_id());
     app.backend_event_generations.insert(owner, Uuid::new_v4());
     sender.send(AppEvent::FollowTranscript);
     assert!(app.accept_backend_completion(events.try_recv()?).is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn parked_editors_invalidate_account_data_and_ignore_stale_connector_results() -> Result<()> {
+    use crate::app_event::ConnectorsSnapshot;
+    use codex_app_server_protocol::AccountUpdatedNotification;
+
+    let (mut app, mut tui, mut server, _events) = Box::pin(live_app()).await?;
+    let own = server.backend_id().thread(ThreadId::new());
+    let other = crate::backend_id::BackendId::new().thread(own.thread_id);
+    let event = |notification| AppServerEvent::ServerNotification(Box::new(notification));
+    let account = ServerNotification::AccountUpdated(AccountUpdatedNotification {
+        reason: None,
+        auth_mode: Some(codex_app_server_protocol::AuthMode::Chatgpt),
+        plan_type: Some(codex_protocol::account::PlanType::Plus),
+    });
+    app.handle_app_server_event(&server, event(account.clone()))
+        .await;
+    let docs = r#"{"id":"docs","name":"Docs","isAccessible":true}"#;
+    let installed = ConnectorsSnapshot {
+        connectors: vec![serde_json::from_str(docs)?],
+    };
+    let mut session = test_thread_session(own.thread_id, app.config.cwd.to_path_buf());
+    for key in [own, other] {
+        let mut widget = widget(&app, &mut tui);
+        widget.handle_thread_session(session.clone());
+        widget.on_connector_mentions_loaded(
+            widget.connector_scope_generation(),
+            Ok(installed.clone()),
+        );
+        widget.insert_str("$");
+        assert!(render_bottom_popup(&widget, /*width*/ 80).contains("Docs"));
+        app.thread_views.insert(key, ThreadView::new(widget));
+    }
+    fn parked(app: &App, key: ThreadKey) -> &ChatWidget {
+        &app.thread_views.get(key).unwrap().chat_widget
+    }
+    let scope = |app: &App, key| {
+        let widget = parked(app, key);
+        (
+            widget.security_setup_request_id,
+            widget.connector_scope_generation(),
+        )
+    };
+    let (old_request, old_generation) = scope(&app, own);
+    let other_scope = scope(&app, other);
+    // Another account can report the same display and plan.
+    app.handle_app_server_event(&server, event(account)).await;
+    assert_eq!(scope(&app, other), other_scope);
+    let (request, generation) = scope(&app, own);
+    assert_ne!(request, old_request);
+    assert_ne!(generation, old_generation);
+
+    let identity = AppEvent::AccountEmailLoaded {
+        request_id: app.account_email_request_id.as_ref().unwrap().id,
+        email: Some("account@example.test".into()),
+        workspace: None,
+        plan_type: codex_protocol::account::PlanType::Plus,
+    };
+    // The selected provider changes before the original account read completes.
+    session.thread_id = ThreadId::new();
+    session.model_provider_id = "custom".into();
+    app.chat_widget.handle_thread_session(session);
+    app.handle_event(&mut tui, &mut server, identity).await?;
+    let display = |key| parked(&app, key).status_account_display();
+    assert_eq!(display(other), app.chat_widget.status_account_display());
+    assert_ne!(display(other), display(own));
+
+    let widget = &mut app.thread_views.get_mut(own).unwrap().chat_widget;
+    widget.on_connector_mentions_loaded(old_generation, Ok(installed));
+    assert!(!render_bottom_popup(widget, /*width*/ 80).contains("Docs"));
+    assert!(render_bottom_popup(parked(&app, other), /*width*/ 80).contains("Docs"));
+    server.shutdown().await?;
     Ok(())
 }
 
@@ -101,7 +305,6 @@ async fn restoring_or_replacing_an_editor_recovers_undispatched_input_once() -> 
 }
 
 async fn check_input_recovery(prompt: &str, replace: bool) -> Result<()> {
-    use crate::bottom_pane::QueuedInputAction;
     let mode = crate::chatwidget::ThreadInputStateRestoreMode {
         preserve_in_flight_turn: false,
     };
@@ -167,7 +370,7 @@ async fn check_input_recovery(prompt: &str, replace: bool) -> Result<()> {
             items,
             client_user_message_id,
             ..
-        })) = app.route_thread_view_event(&server, event)
+        })) = app.route_thread_view_event(&tui, &server, event)
         {
             assert_matches!(items.as_slice(), [UserInput::Text { text, .. }] if text == prompt);
             submitted.push(client_user_message_id);
@@ -204,7 +407,7 @@ async fn switching_as_a_turn_finishes_keeps_its_queued_side_command() -> Result<
     )));
     app.chat_widget.queue_user_message_with_options(
         "/side investigate this".into(),
-        crate::bottom_pane::QueuedInputAction::ParseSlash,
+        QueuedInputAction::ParseSlash,
         Vec::new(),
     );
     app.enqueue_thread_notification(
@@ -310,13 +513,13 @@ async fn cold_side_capture_includes_earlier_callbacks_and_pages_only_from_its_ow
 
 #[tokio::test]
 async fn local_history_reads_keep_their_address_after_switching_backends() -> Result<()> {
-    let (mut app, _tui, server, mut events) = Box::pin(live_app()).await?;
+    let (mut app, tui, server, mut events) = Box::pin(live_app()).await?;
     let origin = crate::backend_id::BackendId::new();
     let sender = app.app_event_tx.for_widget(Some(origin));
     while events.try_recv().is_ok() {}
     let mut route = |event| {
         sender.send(event);
-        app.route_thread_view_event(&server, events.try_recv().unwrap())
+        app.route_thread_view_event(&tui, &server, events.try_recv().unwrap())
     };
     let id = ThreadId::new();
     let entry = AppEvent::LookupMessageHistoryEntry {

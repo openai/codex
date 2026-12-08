@@ -1695,7 +1695,7 @@ See the Codex keymap documentation for supported actions and examples."
                     }
                     Some(event) = app.saved_openings.next_event(&mut app_event_rx) => {
                         let Some(event) = app.accept_backend_completion(event) else { continue };
-                        let Some(event) = app.route_thread_view_event(backends.session_at(displayed_session), event) else { continue };
+                        let Some(event) = app.route_thread_view_event(tui, backends.session_at(displayed_session), event) else { continue };
                         if let AppEvent::ArchiveFinished { backend_id, thread_id, result: Ok(()) } = &event
                             && *backend_id != displayed_owner
                             && let Some(slot) = backends.slot(*backend_id)

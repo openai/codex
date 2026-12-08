@@ -167,15 +167,27 @@ impl ThreadViews {
         view
     }
 
+    pub(super) fn get(&self, key: ThreadKey) -> Option<&ThreadView> {
+        self.views.get(&ViewAddress::Thread(key)).map(Box::as_ref)
+    }
+
     pub(super) fn get_mut(&mut self, key: ThreadKey) -> Option<&mut ThreadView> {
         self.views
             .get_mut(&ViewAddress::Thread(key))
             .map(Box::as_mut)
     }
 
-    pub(super) fn insert(&mut self, key: ThreadKey, view: ThreadView) {
+    pub(super) fn iter_mut(
+        &mut self,
+    ) -> impl Iterator<Item = (Option<ThreadKey>, &mut ThreadView)> {
+        self.views
+            .iter_mut()
+            .map(|(address, view)| (address.key(), view.as_mut()))
+    }
+
+    pub(super) fn insert(&mut self, key: ThreadKey, mut view: ThreadView) {
         if self.current_key() != Some(key) {
-            view.chat_widget.view_id().set_parked_key(Some(key));
+            view.chat_widget.park_view(key);
         }
         self.views.insert(ViewAddress::Thread(key), Box::new(view));
     }
@@ -208,6 +220,20 @@ impl App {
 
     pub(super) fn current_displayed_thread_id(&self) -> Option<ThreadId> {
         self.thread_views.current_key().map(|key| key.thread_id)
+    }
+
+    /// Foreground notifications also affect parked editors on the same server.
+    pub(super) fn displayed_backend_editors(
+        &mut self,
+        owner: BackendId,
+    ) -> impl Iterator<Item = (Option<ThreadKey>, &mut ChatWidget)> {
+        let selected = self.thread_views.current_key();
+        self.thread_views
+            .iter_including_voice_mut(&mut self.background_voice)
+            .filter(move |(key, _)| {
+                *key == selected || key.is_some_and(|key| key.backend_id == owner)
+            })
+            .map(|(key, view)| (key, &mut view.chat_widget))
     }
 
     pub(super) fn thread_view_key(&self, thread_id: ThreadId) -> ThreadKey {

@@ -278,18 +278,10 @@ impl ChatWidget {
         self.has_codex_backend_auth
     }
 
-    pub(crate) fn update_account_state(
-        &mut self,
-        status_account_display: Option<StatusAccountDisplay>,
-        plan_type: Option<PlanType>,
-        has_chatgpt_account: bool,
-        has_codex_backend_auth: bool,
-    ) {
+    pub(crate) fn invalidate_account_state(&mut self) {
         // Account-update notifications are the identity boundary. The visible account fields can
         // be identical across two accounts, so always invalidate account-scoped requests and data.
         self.dismiss_stale_model_picker();
-        let api_key_changed = self.status_account_display == Some(StatusAccountDisplay::ApiKey)
-            || status_account_display == Some(StatusAccountDisplay::ApiKey);
         self.invalidate_permission_discovery();
         self.permission_discovery = None;
         self.invalidate_connector_scope();
@@ -313,9 +305,22 @@ impl ChatWidget {
         self.status_line_workspace_headline_last_requested_at = None;
         self.status_line_workspace_messages_disabled = false;
         self.clear_thread_usage_state();
+        self.quota_plan = None;
+        self.plan_type = self.account_plan;
+    }
+
+    pub(crate) fn update_account_state(
+        &mut self,
+        status_account_display: Option<StatusAccountDisplay>,
+        plan_type: Option<PlanType>,
+        has_chatgpt_account: bool,
+        has_codex_backend_auth: bool,
+    ) {
+        let api_key_changed = self.status_account_display == Some(StatusAccountDisplay::ApiKey)
+            || status_account_display == Some(StatusAccountDisplay::ApiKey);
+        self.invalidate_account_state();
         self.status_account_display = status_account_display;
         self.account_plan = plan_type;
-        self.quota_plan = None;
         self.plan_type = plan_type;
         self.has_chatgpt_account = has_chatgpt_account;
         if api_key_changed

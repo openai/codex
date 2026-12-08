@@ -65,33 +65,55 @@ impl App {
     }
 
     pub(super) fn finish_clipboard(&mut self, tui: &mut tui::Tui, event: &TuiEvent) {
-        self.thread_views
-            .current_mut()
-            .chat_widget
-            .finish_image_paste(event, self.overlay.is_none());
-        let current = tui.is_owned_screen() && self.overlay.is_none();
+        let composer_open = self.overlay.is_none();
+        self.chat_widget.finish_image_paste(event, composer_open);
+        let current = tui.is_owned_screen() && composer_open;
         let composer_visible = current;
         let composer_visible = composer_visible || self.dot_composer_focused();
         if let Some(completion) = tui.clipboard.poll() {
-            if let Some(characters) = self
-                .chat_widget
-                .finish_clipboard(completion, composer_visible)
-            {
-                self.transcript_view
-                    .show_copy_feedback(&completion.1, characters);
-            }
-            {
-                let mut selection = self.chat_widget.rendered_selection.borrow_mut();
-                let crate::rendered_selection::RenderedSelection { view, cells, .. } =
-                    &mut *selection;
-                view.finish_copy(cells, completion, current);
-            }
             let passive = self
                 .conversation_frame
                 .side_pane()
-                .map(|panes| panes.passive_thread);
+                .map(|panes| self.thread_view_key(panes.passive_thread));
+            let selected = self.thread_views.current_key();
+            let mut follow_selected = false;
+            for (key, thread) in self
+                .thread_views
+                .iter_including_voice_mut(&mut self.background_voice)
+            {
+                let focused = key == selected;
+                if let Some(characters) = thread
+                    .chat_widget
+                    .finish_clipboard(completion, focused && composer_visible)
+                {
+                    thread
+                        .transcript_view
+                        .show_copy_feedback(&completion.1, characters);
+                }
+                let mut selection = thread.chat_widget.rendered_selection.borrow_mut();
+                let crate::rendered_selection::RenderedSelection { view, cells, .. } =
+                    &mut *selection;
+                view.finish_copy(cells, completion, current && focused);
+                let visible = current && (focused || key == passive);
+                let follow = thread.transcript_view.finish_copy(
+                    &thread.transcript_cells,
+                    completion,
+                    visible,
+                ) == Some(true);
+                if focused {
+                    follow_selected = follow;
+                } else {
+                    thread.backtrack.finish_pending_select_exit_key(
+                        completion.0,
+                        /*select_mode_closed*/ false,
+                    );
+                    if follow {
+                        thread.transcript_view.finish_select_copy();
+                    }
+                }
+            }
             for (id, companion) in &mut self.threads.side_companions {
-                let visible = current && passive == Some(*id);
+                let visible = current && passive.is_some_and(|key| key.thread_id == *id);
                 if companion
                     .view
                     .finish_copy(&companion.cells, completion, visible)
@@ -105,19 +127,13 @@ impl App {
             for (owner, pane) in &mut self.threads.sidebars {
                 pane.finish_document_copy(completion, panel_visible && parent == *owner);
             }
-            let thread_view = self.thread_views.current_mut();
-            let follow = thread_view.transcript_view.finish_copy(
-                &thread_view.transcript_cells,
-                completion,
-                current,
-            );
             let pending_exit_key = if current {
                 self.backtrack
                     .finish_pending_select_exit_key(completion.0, /*select_mode_closed*/ true)
             } else {
                 None
             };
-            if follow == Some(true) {
+            if follow_selected {
                 if self.backtrack.overlay_preview_active {
                     self.close_transcript_overlay(tui);
                 }
@@ -130,18 +146,24 @@ impl App {
             self.chat_widget.cancel_composer_primary();
         }
         if !current || reset {
-            self.transcript_view.cancel_primary();
+            for (_, thread) in self
+                .thread_views
+                .iter_including_voice_mut(&mut self.background_voice)
+            {
+                thread.transcript_view.cancel_primary();
+                thread
+                    .chat_widget
+                    .rendered_selection
+                    .borrow_mut()
+                    .view
+                    .cancel_primary();
+            }
             for companion in self.threads.side_companions.values_mut() {
                 companion.view.cancel_primary();
             }
             for pane in self.threads.sidebars.values_mut() {
                 pane.cancel_hidden_document_primary(/*visible*/ false);
             }
-            self.chat_widget
-                .rendered_selection
-                .borrow_mut()
-                .view
-                .cancel_primary();
         }
     }
 }

@@ -11,6 +11,11 @@ impl ChatWidget {
         &self.app_event_tx
     }
 
+    pub(crate) fn park_view(&mut self, key: crate::backend_id::ThreadKey) {
+        self.view_id().set_parked_key(Some(key));
+        self.statusline_read = None;
+    }
+
     pub(crate) fn set_dot_typing(&mut self, label: Option<&crate::dot::typing::Label>) {
         use crate::dot::cell::TypingIndicator;
 
@@ -243,7 +248,7 @@ impl ChatWidget {
             suppress_image_paste_until: Instant::now(),
             copy_last_response_binding,
             running_commands: HashMap::new(),
-            collab_agent_metadata: HashMap::new(),
+            collab_agent_metadata: Arc::default(),
             pending_collab_spawn_requests: HashMap::new(),
             suppressed_exec_calls: HashSet::new(),
             last_unified_wait: None,

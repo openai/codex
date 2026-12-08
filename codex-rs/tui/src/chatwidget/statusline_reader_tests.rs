@@ -189,7 +189,30 @@ async fn statusline_reader_waits_for_the_displayed_thread_and_keeps_its_result()
     .await;
     let [replacement] = read_events(&mut rx).try_into().unwrap();
     assert_eq!(footer(&chat).as_deref(), Some("Initializing status line…"));
-    let token = replacement.token;
+    chat.handle_statusline_read(
+        finish(
+            replacement.token,
+            Some(UiNode::String("Ready while parked".into())),
+        ),
+        &server,
+        &metrics,
+        &app_config,
+    )
+    .await;
+    let previous = chat.statusline_read.as_ref().unwrap().cancel.clone();
+    chat.park_view(server.backend_id().thread(chat.thread_id.unwrap()));
+    assert!(previous.is_cancelled());
+    let cwd = chat.session_cwd().to_path_buf();
+    chat.status_line_branch_cwd = Some(cwd.clone());
+    chat.set_status_line_branch(cwd, Some("late-branch".into()));
+    assert!(chat.statusline_read.is_none());
+    assert_eq!(footer(&chat).as_deref(), Some("Ready while parked"));
+    assert!(read_events(&mut rx).is_empty());
+    chat.view_id().set_parked_key(/*key*/ None);
+    chat.refresh_status_line();
+    let [returned] = read_events(&mut rx).try_into().unwrap();
+    assert_ne!(returned.token, replacement.token);
+    let token = returned.token;
     chat.thread_id = Some(ThreadId::new());
     chat.refresh_status_line();
     chat.handle_statusline_read(

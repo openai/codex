@@ -98,8 +98,12 @@ impl AppEventSender {
         &self.view
     }
 
+    pub(crate) fn view_focused(&self) -> bool {
+        self.view.parked_key().is_none()
+    }
+
     pub(crate) fn routes_to_view(&self) -> bool {
-        self.view_routing == ViewRouting::View
+        self.view_routing == ViewRouting::View || !self.view_focused()
     }
 
     #[cfg(test)]

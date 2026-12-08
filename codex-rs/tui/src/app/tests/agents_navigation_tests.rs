@@ -683,6 +683,11 @@ async fn collab_history_resolves_replayed_and_live_names_in_background() -> Resu
     parked.cells = app.transcript_cells.clone();
     let parked_id = ThreadId::new();
     app.threads.side_companions.insert(parked_id, parked);
+    let (widget, _, _, _) = boxed_future!(make_chatwidget_manual_with_sender()).await;
+    let mut editor = crate::app::thread_views::ThreadView::new(widget);
+    editor.transcript_cells = app.transcript_cells.clone();
+    let editor_key = app.thread_view_key(ThreadId::new());
+    app.thread_views.insert(editor_key, editor);
     // The wait is queued before the name arrives, but inserted after the lookup completes.
     app.handle_thread_event_now(ThreadBufferedEvent::Notification(Box::new(
         ServerNotification::ItemStarted(ItemStartedNotification::new(
@@ -734,6 +739,11 @@ async fn collab_history_resolves_replayed_and_live_names_in_background() -> Resu
 
     • Waiting for Kepler [explorer]
     ");
+    let editor = app.thread_views.get(editor_key).expect("parked editor");
+    assert_eq!(
+        text(editor.transcript_cells[0].transcript_hyperlink_lines(/*width*/ 80)),
+        "• Spawned Kepler [explorer]"
+    );
     assert_eq!(
         text(
             app.threads.side_companions[&parked_id].cells[0]

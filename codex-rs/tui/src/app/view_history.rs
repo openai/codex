@@ -9,11 +9,23 @@ use crate::terminal_hyperlinks::HyperlinkLine;
 #[derive(Default)]
 pub(super) struct HistoryOutput<'a> {
     pub(super) overlay: Option<&'a mut Overlay>,
-    /// Width for native scrollback writes. Absent in fullscreen and parked views.
+    /// Width for native history, including entries queued in a parked view.
     pub(super) native_width: Option<u16>,
     pub(super) print: Option<HistoryPrint>,
     pub(super) refresh_backtrack: bool,
     pub(super) redraw: bool,
+}
+
+impl HistoryOutput<'_> {
+    pub(super) fn for_view(tui: &tui::Tui, view: &ThreadView) -> Self {
+        Self {
+            native_width: (!tui.is_owned_screen()).then(|| {
+                view.chat_widget
+                    .history_wrap_width(tui.terminal.last_known_screen_size.width)
+            }),
+            ..Default::default()
+        }
+    }
 }
 
 pub(super) enum HistoryPrint {
@@ -35,13 +47,9 @@ impl App {
         update: impl FnOnce(&mut ThreadView, &mut HistoryOutput<'_>) -> T,
     ) -> T {
         let view = self.thread_views.current_mut();
-        let width = view
-            .chat_widget
-            .history_wrap_width(tui.terminal.last_known_screen_size.width);
         let mut output = HistoryOutput {
             overlay: self.overlay.as_mut(),
-            native_width: (!tui.is_owned_screen()).then_some(width),
-            ..Default::default()
+            ..HistoryOutput::for_view(tui, view)
         };
         let result = update(view, &mut output);
         let HistoryOutput {
