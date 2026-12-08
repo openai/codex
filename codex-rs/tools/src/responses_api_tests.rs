@@ -92,6 +92,7 @@ fn dynamic_tool_to_responses_api_tool_preserves_defer_loading() {
             "required": ["order_id"],
             "additionalProperties": false,
         }),
+        output_schema: None,
         defer_loading: true,
     };
 

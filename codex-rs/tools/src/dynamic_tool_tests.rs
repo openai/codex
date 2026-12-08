@@ -18,6 +18,7 @@ fn parse_dynamic_tool_sanitizes_input_schema() {
                 }
             }
         }),
+        output_schema: None,
         defer_loading: false,
     };
 
@@ -49,6 +50,7 @@ fn parse_dynamic_tool_preserves_defer_loading() {
             "type": "object",
             "properties": {}
         }),
+        output_schema: None,
         defer_loading: true,
     };
 

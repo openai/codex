@@ -2862,6 +2862,7 @@ async fn spawn_agent_without_fork_from_paginated_parent_stays_fresh_and_paginate
             name: "echo".to_string(),
             description: "Return the supplied message.".to_string(),
             input_schema: serde_json::json!({"type": "object", "properties": {"message": {"type": "string"}}}),
+            output_schema: None,
             defer_loading: false,
         },
     )];

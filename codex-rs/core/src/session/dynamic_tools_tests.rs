@@ -24,6 +24,7 @@ async fn dynamic_tools_updates_preserve_submission_order_after_caller_stops_wait
             name: "check_release".into(),
             description: "Check the release.".into(),
             input_schema: json!({"type": "object", "properties": {}}),
+            output_schema: None,
             defer_loading: false,
         },
     )];
@@ -86,6 +87,7 @@ async fn dynamic_tools_update_requires_host_opt_in_only_for_persistent_threads()
             name: "check_release".into(),
             description: "Check the release.".into(),
             input_schema: json!({"type": "object", "properties": {}}),
+            output_schema: None,
             defer_loading: false,
         },
     )];
@@ -128,6 +130,7 @@ async fn dynamic_tools_update_keeps_catalog_when_persistence_fails() {
             name: "check_release".into(),
             description: "Check the release.".into(),
             input_schema: json!({"type": "object", "properties": {}}),
+            output_schema: None,
             defer_loading: false,
         },
     )];

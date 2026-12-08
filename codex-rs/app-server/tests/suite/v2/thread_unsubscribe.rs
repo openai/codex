@@ -289,6 +289,7 @@ async fn thread_unsubscribe_during_turn_keeps_turn_running(
                     "properties": {},
                     "additionalProperties": false,
                 }),
+                output_schema: None,
                 defer_loading: false,
             })]),
             ..thread_params

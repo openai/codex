@@ -45,6 +45,7 @@ async fn crowded_hints_keep_late_namespaces_discoverable(
                         name: "search_records".to_string(),
                         description: "Search records in this service.".to_string(),
                         input_schema: input_schema.clone(),
+                        output_schema: None,
                         defer_loading: true,
                     },
                 )],

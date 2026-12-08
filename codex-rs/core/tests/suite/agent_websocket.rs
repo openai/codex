@@ -593,6 +593,7 @@ async fn detached_host_child_inherits_root_service_tier_at_prewarm_and_each_step
         name: "hold_turn".into(),
         description: "Wait for the client to release this turn.".into(),
         input_schema: json!({"type": "object", "properties": {}}),
+        output_schema: None,
         defer_loading: false,
     })];
     options.thread_extension_init = thread_extension_init;

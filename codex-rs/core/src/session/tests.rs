@@ -4005,6 +4005,7 @@ async fn start_new_context_window_persists_checkpoint_state(clear_tools: bool) {
             name: "check_release".into(),
             description: "Check the release.".into(),
             input_schema: json!({"type": "object", "properties": {}}),
+            output_schema: None,
             defer_loading: false,
         },
     )];

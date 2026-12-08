@@ -123,6 +123,7 @@ async fn fresh_v2_subagent_can_call_parent_dynamic_tool_when_enabled() -> Result
             "required": ["message"],
             "additionalProperties": false,
         }),
+        output_schema: None,
         defer_loading: false,
     };
     test.codex.shutdown_and_wait().await?;

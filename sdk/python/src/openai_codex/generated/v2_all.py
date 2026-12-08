@@ -1336,6 +1336,13 @@ class FunctionDynamicToolNamespaceTool(BaseModel):
     description: str
     input_schema: Annotated[Any, Field(alias="inputSchema")]
     name: str
+    output_schema: Annotated[
+        Any | None,
+        Field(
+            alias="outputSchema",
+            description="JSON Schema for the `structuredContent` payload. Supply this for tools that return `structuredContent` on success and `errorMessage` on failure in Code Mode.",
+        ),
+    ] = None
     type: Annotated[Literal["function"], Field(title="FunctionDynamicToolNamespaceToolType")]
 
 
@@ -1351,6 +1358,13 @@ class FunctionDynamicToolSpec(BaseModel):
     description: str
     input_schema: Annotated[Any, Field(alias="inputSchema")]
     name: str
+    output_schema: Annotated[
+        Any | None,
+        Field(
+            alias="outputSchema",
+            description="JSON Schema for the `structuredContent` payload. Supply this for tools that return `structuredContent` on success and `errorMessage` on failure in Code Mode.",
+        ),
+    ] = None
     type: Annotated[Literal["function"], Field(title="FunctionDynamicToolSpecType")]
 
 

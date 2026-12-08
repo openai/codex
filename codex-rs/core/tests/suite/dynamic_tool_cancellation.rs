@@ -95,6 +95,7 @@ async fn interrupt_completes_cancelled_dynamic_call(hook: Option<HookEventName>)
                 name: "gate".to_string(),
                 description: "Wait for a host reply.".to_string(),
                 input_schema: json!({"type": "object"}),
+                output_schema: None,
                 defer_loading: false,
             })],
             ..StartThreadOptions::new(test.config.clone())
@@ -190,6 +191,7 @@ async fn terminated_cell_persists_failure_and_excludes_late_reply_from_context()
                 name: "lookup".to_string(),
                 description: "Look up a value.".to_string(),
                 input_schema: json!({"type": "object"}),
+                output_schema: None,
                 defer_loading: false,
             })],
             history_mode: Some(ThreadHistoryMode::Paginated),

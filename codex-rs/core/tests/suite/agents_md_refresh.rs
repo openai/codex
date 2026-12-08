@@ -93,6 +93,7 @@ async fn concurrent_preparation_preserves_warnings_and_errors(
             name: "update_plan".to_string(),
             description: "Collides with the built-in planning tool.".to_string(),
             input_schema: json!({"type": "object", "properties": {}}),
+            output_schema: None,
             defer_loading: false,
         })]
     } else {

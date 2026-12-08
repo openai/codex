@@ -362,6 +362,7 @@ mod thread_processor_behavior_tests {
             name: name.into(),
             description: "test".to_string(),
             input_schema,
+            output_schema: None,
             defer_loading,
         };
         match namespace {
@@ -470,6 +471,7 @@ mod thread_processor_behavior_tests {
                 "properties": {},
                 "additionalProperties": false
             }),
+            output_schema: None,
             defer_loading: true,
         };
         let tools = vec![DynamicToolSpec::Namespace(

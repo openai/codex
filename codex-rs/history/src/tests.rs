@@ -1462,6 +1462,7 @@ fn dynamic_tools_updates_survive_replay_and_explicit_clear() -> Result<()> {
             name: "check_release".into(),
             description: "Check the release.".into(),
             input_schema: json!({"type": "object", "properties": {}}),
+            output_schema: None,
             defer_loading: false,
         },
     );

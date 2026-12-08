@@ -221,6 +221,7 @@ async fn recorded_tool_audio_transcript_reaches_guardian() -> Result<()> {
             name: "recording".into(),
             description: "Return an audio clip.".into(),
             input_schema: json!({"type":"object", "properties":{}}),
+            output_schema: None,
             defer_loading: false,
         })])
         .await?;
@@ -422,6 +423,7 @@ async fn tool_audio_store_id_survives_rollout_and_next_request(
             name: "recording".into(),
             description: "Return an audio clip.".into(),
             input_schema: json!({"type":"object","properties":{},"additionalProperties":false}),
+            output_schema: None,
             defer_loading: false,
         })])
         .await?;

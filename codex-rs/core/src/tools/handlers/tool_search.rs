@@ -523,6 +523,7 @@ mod tests {
             name: "lookup".to_string(),
             description: "Search current records".to_string(),
             input_schema: serde_json::json!({"type": "object", "properties": {}}),
+            output_schema: None,
             defer_loading: true,
         };
 
@@ -580,6 +581,7 @@ mod tests {
                 "required": ["mode"],
                 "additionalProperties": false,
             }),
+            output_schema: None,
             defer_loading: true,
         }];
         let mcp_tools = [

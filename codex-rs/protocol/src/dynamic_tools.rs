@@ -22,6 +22,10 @@ pub struct DynamicToolFunctionSpec {
     pub name: String,
     pub description: String,
     pub input_schema: JsonValue,
+    /// JSON Schema for the `structuredContent` payload. Supply this for tools
+    /// that return `structuredContent` on success and `errorMessage` on failure in Code Mode.
+    #[ts(optional)]
+    pub output_schema: Option<JsonValue>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub defer_loading: bool,
 }
@@ -109,6 +113,7 @@ struct LegacyDynamicToolSpec {
     name: String,
     description: String,
     input_schema: JsonValue,
+    output_schema: Option<JsonValue>,
     defer_loading: Option<bool>,
     expose_to_context: Option<bool>,
 }
@@ -146,6 +151,7 @@ pub fn normalize_dynamic_tool_specs(
                 name: tool.name,
                 description: tool.description,
                 input_schema: tool.input_schema,
+                output_schema: tool.output_schema,
                 defer_loading: tool.defer_loading.unwrap_or_else(|| {
                     tool.expose_to_context
                         .map(|visible| !visible)

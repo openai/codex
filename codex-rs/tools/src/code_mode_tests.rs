@@ -90,6 +90,7 @@ fn code_mode_restores_only_omitted_mcp_types_that_survive_compaction() {
             name: "sample".into(),
             description: "Read sample data.".into(),
             input_schema: source.clone(),
+            output_schema: None,
             defer_loading: true,
         })
         .unwrap();

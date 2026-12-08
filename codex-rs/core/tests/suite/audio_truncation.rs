@@ -107,6 +107,7 @@ async fn dynamic_tool_audio_exceeding_the_output_budget_is_omitted(
                     "properties": {},
                     "additionalProperties": false,
                 }),
+                output_schema: None,
                 defer_loading: false,
             },
         )],

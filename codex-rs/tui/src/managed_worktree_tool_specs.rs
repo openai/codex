@@ -14,6 +14,6 @@ pub(crate) fn specs() -> Vec<DynamicToolSpec> {
             json!({"cursor":{"type":"string","maxLength":512}}), vec![]),
     ].into_iter().map(|(name, description, properties, required)| DynamicToolSpec::Function(DynamicToolFunctionSpec {
         name: name.to_owned(), description: description.to_owned(),
-        input_schema: json!({"type":"object", "additionalProperties":false, "properties":properties,"required":required}), defer_loading: true,
+        input_schema: json!({"type":"object", "additionalProperties":false, "properties":properties,"required":required}), output_schema: None, defer_loading: true,
     })).collect()
 }

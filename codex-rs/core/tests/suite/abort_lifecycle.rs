@@ -91,6 +91,7 @@ async fn abort_lifecycle_finishes_before_terminal_event(
                 name: "gate".to_string(),
                 description: "Wait for the host.".to_string(),
                 input_schema: serde_json::json!({"type": "object", "properties": {}}),
+                output_schema: None,
                 defer_loading: false,
             })],
             ..StartThreadOptions::new(test.config.clone())

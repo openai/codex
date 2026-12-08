@@ -104,6 +104,7 @@ async fn sampling_records_tool_registrations_once_across_stream_retry() -> Resul
                         name: name.to_string(),
                         description: format!("Workspace {name}."),
                         input_schema: input_schema.clone(),
+                        output_schema: None,
                         defer_loading,
                     })
                 })

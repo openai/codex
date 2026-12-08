@@ -872,6 +872,7 @@ mod tests {
                         name: tool_name.name.clone(),
                         description: "test".to_string(),
                         input_schema: serde_json::json!({"type": "object"}),
+                        output_schema: None,
                         defer_loading: false,
                     },
                 )

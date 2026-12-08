@@ -443,6 +443,7 @@ fn dynamic_tool(namespace: Option<&str>, name: &str, defer_loading: bool) -> Dyn
             "properties": {},
             "additionalProperties": false,
         }),
+        output_schema: None,
         defer_loading,
     };
     match namespace {

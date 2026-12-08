@@ -179,6 +179,7 @@ async fn country_settings_follow_step_and_turn_lifetimes(live_update: bool) -> R
         name: "check_status".into(),
         description: "Check status.".into(),
         input_schema: json!({"type": "object", "properties": {}}),
+        output_schema: None,
         defer_loading: false,
     })];
     let thread = test.thread_manager.start_thread(options).await?.thread;
@@ -279,6 +280,7 @@ async fn budget_is_checked_again_after_tool_call(exhausted: bool) -> Result<()> 
         name: TOOL_NAME.into(),
         description: "Check the release status.".into(),
         input_schema: json!({"type": "object", "properties": {}}),
+        output_schema: None,
         defer_loading: false,
     })];
     let thread = test.thread_manager.start_thread(options).await?.thread;

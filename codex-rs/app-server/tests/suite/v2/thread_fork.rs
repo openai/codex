@@ -2908,6 +2908,7 @@ async fn inheriting_fork_preserves_parent_config(history_mode: ThreadHistoryMode
                 name: "parent_tool".into(),
                 description: "The parent's client-provided tool description.".into(),
                 input_schema: json!({"type": "object", "properties": {}}),
+                output_schema: None,
                 defer_loading: false,
             })]),
             ..Default::default()

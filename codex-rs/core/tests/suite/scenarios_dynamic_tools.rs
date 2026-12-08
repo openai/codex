@@ -29,6 +29,7 @@ fn tool(name: &str) -> DynamicToolSpec {
         name: name.to_string(),
         description: format!("Check {name}."),
         input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        output_schema: None,
         defer_loading: false,
     })
 }

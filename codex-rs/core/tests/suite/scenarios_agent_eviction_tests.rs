@@ -82,6 +82,7 @@ async fn idle_eviction_preserves_worker_context_for_followup(
                     "type": "object", "properties": {"message": {"type": "string"}},
                     "required": ["message"], "additionalProperties": false,
                 }),
+                output_schema: None,
                 defer_loading: false,
             })],
             environments: Some(Vec::new()),

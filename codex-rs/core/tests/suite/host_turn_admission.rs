@@ -97,6 +97,7 @@ fn hold_tool() -> DynamicToolSpec {
         name: "hold_turn".into(),
         description: "Wait for the test to release this turn.".into(),
         input_schema: json!({"type": "object", "properties": {}}),
+        output_schema: None,
         defer_loading: false,
     })
 }

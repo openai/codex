@@ -1231,6 +1231,7 @@ async fn code_mode_excludes_mcp_servers_using_their_configured_identity() -> Res
                                     "properties": {},
                                     "additionalProperties": false,
                                 }),
+                                output_schema: None,
                                 defer_loading: false,
                             },
                         )],
@@ -8958,6 +8959,7 @@ async fn code_mode_uses_the_first_dynamic_tool_for_a_normalized_name() -> Result
                             "properties": {},
                             "additionalProperties": false,
                         }),
+                        output_schema: None,
                         defer_loading: false,
                     })
                 })
@@ -9220,6 +9222,22 @@ async fn code_mode_renders_local_refs_in_outbound_exec_description() -> Result<(
                         }
                     }
                 }),
+                output_schema: Some(serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "results": {"type": "array", "items": {"$ref": "#/$defs/Result"}}
+                    },
+                    "required": ["results"],
+                    "additionalProperties": false,
+                    "$defs": {
+                        "Result": {
+                            "type": "object",
+                            "properties": {"text": {"type": "string"}},
+                            "required": ["text"],
+                            "additionalProperties": false
+                        }
+                    }
+                })),
                 defer_loading: false,
             })],
             ..StartThreadOptions::new(base_test.config.clone())
@@ -9243,6 +9261,10 @@ async fn code_mode_renders_local_refs_in_outbound_exec_description() -> Result<(
         })
         .expect("Code Mode exec should remain available");
     assert!(exec_description.contains("query?: string | { clauses?: Array<"));
+    assert!(
+        exec_description
+            .contains("Promise<CallToolResult<{ results: Array<{ text: string; }>; }>>")
+    );
 
     Ok(())
 }
@@ -9296,6 +9318,7 @@ async fn code_mode_search_normalizes_and_calls_deferred_dynamic_tools(
                             name: "hidden-dynamic-tool".to_string(),
                             description: "A blocked hidden dynamic tool.".to_string(),
                             input_schema: serde_json::json!({ "type": "object" }),
+                            output_schema: None,
                             defer_loading: true,
                         },
                     )],
@@ -9315,6 +9338,7 @@ async fn code_mode_search_normalizes_and_calls_deferred_dynamic_tools(
                                 "required": ["city"],
                                 "additionalProperties": false,
                             }),
+                            output_schema: None,
                             defer_loading: true,
                         },
                     )],
@@ -9536,6 +9560,7 @@ async fn code_mode_excludes_configured_nested_tool_namespaces() -> Result<()> {
                             "properties": {},
                             "additionalProperties": false,
                         }),
+                        output_schema: None,
                         defer_loading: false,
                     },
                 )],

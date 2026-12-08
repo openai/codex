@@ -97,6 +97,7 @@ async fn host_spawn_fixture(
         name: "host_spawn".into(),
         description: "Ask the host to start a child from this invocation.".into(),
         input_schema: json!({"type": "object", "properties": {}}),
+        output_schema: None,
         defer_loading: false,
     })];
     test.codex.shutdown_and_wait().await?;
