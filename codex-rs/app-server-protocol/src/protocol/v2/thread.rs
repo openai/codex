@@ -11,6 +11,7 @@ use super::ThreadRealtimeItem;
 use super::ThreadSection;
 use super::ThreadSectionAppearance;
 use super::ThreadSource;
+use super::ThreadTurnMetadataPage;
 use super::Turn;
 use super::TurnEnvironmentParams;
 use super::TurnError;
@@ -576,7 +577,7 @@ pub struct TurnsPage {
 impl From<ThreadTurnsListResponse> for TurnsPage {
     fn from(response: ThreadTurnsListResponse) -> Self {
         Self {
-            data: response.data,
+            data: response.data.into_iter().map(|entry| entry.turn).collect(),
             next_cursor: response.next_cursor,
             backwards_cursor: response.backwards_cursor,
         }
@@ -2009,15 +2010,38 @@ pub struct ThreadTurnsListParams {
     #[ts(optional = nullable)]
     pub sort_direction: Option<SortDirection>,
     /// How much item detail to include for each returned turn; defaults to summary.
+    /// With experimental API enabled, summary turns can also carry saved metadata.
     #[ts(optional = nullable)]
     pub items_view: Option<TurnItemsView>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS, ExperimentalApi)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadTurnsListTurn {
+    #[serde(flatten)]
+    pub turn: Turn,
+    /// First page of metadata for this turn. Null means metadata is unavailable.
+    /// An empty page with no continuation means extraction found no records.
+    /// Continue via `thread/metadata/list` with this turn ID and the page's cursor.
+    #[experimental("thread/turns/list.metadata")]
+    pub metadata: Option<ThreadTurnMetadataPage>,
+}
+
+impl From<Turn> for ThreadTurnsListTurn {
+    fn from(turn: Turn) -> Self {
+        Self {
+            turn,
+            metadata: None,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 pub struct ThreadTurnsListResponse {
-    pub data: Vec<Turn>,
+    pub data: Vec<ThreadTurnsListTurn>,
     /// Opaque cursor to pass to the next call to continue after the last turn.
     /// if None, there are no more turns to return.
     pub next_cursor: Option<String>,

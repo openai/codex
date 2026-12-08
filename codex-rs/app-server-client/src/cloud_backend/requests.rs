@@ -63,7 +63,7 @@ pub(crate) async fn list_turns(
         data: page
             .data
             .into_iter()
-            .map(|entry| events::turn(entry.summary))
+            .map(|entry| events::turn(entry.summary).map(Into::into))
             .collect::<Result<_>>()?,
         next_cursor: page.next_cursor,
         backwards_cursor: page.backwards_cursor,

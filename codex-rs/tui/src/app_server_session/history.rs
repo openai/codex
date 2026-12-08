@@ -21,10 +21,10 @@ use codex_app_server_protocol::ThreadItemsListResponse;
 use codex_app_server_protocol::ThreadRevertParams;
 use codex_app_server_protocol::ThreadRevertResponse;
 use codex_app_server_protocol::ThreadTurnsListParams;
-use codex_app_server_protocol::ThreadTurnsListResponse;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStatus;
+use codex_app_server_protocol::TurnsPage;
 use codex_protocol::ThreadId;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
@@ -492,7 +492,7 @@ impl AppServerSession {
         thread_id: ThreadId,
         cursor: Option<String>,
         limit: u32,
-    ) -> impl Future<Output = Result<ThreadTurnsListResponse>> + use<> {
+    ) -> impl Future<Output = Result<TurnsPage>> + use<> {
         let request_id = self.next_request_id();
         let handle = self.request_handle();
         async move {
@@ -773,8 +773,8 @@ impl AppServerSession {
 
 async fn join_initial_pages(
     items: impl Future<Output = Result<ThreadItemsListResponse>>,
-    turns: impl Future<Output = Result<ThreadTurnsListResponse>>,
-) -> Result<(ThreadItemsListResponse, ThreadTurnsListResponse)> {
+    turns: impl Future<Output = Result<TurnsPage>>,
+) -> Result<(ThreadItemsListResponse, TurnsPage)> {
     use codex_app_server_client::PreparedResumeEnded;
     use codex_app_server_client::TypedRequestError;
 

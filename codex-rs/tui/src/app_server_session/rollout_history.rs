@@ -23,8 +23,8 @@ use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadResumeResponse;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadTurnsListParams;
-use codex_app_server_protocol::ThreadTurnsListResponse;
 use codex_app_server_protocol::TurnItemsView;
+use codex_app_server_protocol::TurnsPage;
 use codex_config::ConfigLayerSource;
 use codex_protocol::ThreadId;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -81,7 +81,7 @@ impl AppServerSession {
             // every tool item when the item-paging endpoint is unavailable.
             tracing::warn!("Failed to page read-only thread history; trying summary pages");
             let request_id = self.next_request_id();
-            let page: ThreadTurnsListResponse = self
+            let page: TurnsPage = self
                 .request_handle
                 .request_typed(ClientRequest::ThreadTurnsList {
                     request_id,

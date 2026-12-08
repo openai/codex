@@ -1,10 +1,15 @@
 #![cfg(test)]
 
+use super::super::CACHE_FILE;
 use super::*;
 use codex_app_server_protocol::ThreadHistoryChangeSet;
 use codex_app_server_protocol::ThreadHistoryItemChange;
 use codex_app_server_protocol::ThreadItem;
+use codex_state::SqlitePoolWriteExt;
 use codex_thread_store::LocalThreadStoreConfig;
+use codex_thread_store::StoredTurn;
+use codex_thread_store::StoredTurnItemsView;
+use codex_thread_store::StoredTurnStatus;
 use codex_utils_absolute_path::test_support::PathExt;
 use pretty_assertions::assert_eq;
 use serde_json::json;
@@ -91,5 +96,35 @@ async fn only_continuous_successful_writes_can_publish() -> Result<()> {
             .await?,
         0
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn reader_recovers_after_cache_creation_and_stays_available_during_writes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cache = TurnCache::new(SqliteConfig::new_for_testing(dir.path().abs()));
+    let turns = [StoredTurn {
+        metadata_position: Some(1),
+        cursor: None,
+        turn_id: "turn".into(),
+        client_turn_id: None,
+        root_turn_id: None,
+        items: vec![],
+        items_view: StoredTurnItemsView::Summary,
+        status: StoredTurnStatus::Completed,
+        error: None,
+        started_at: None,
+        completed_at: None,
+        duration_ms: None,
+    }];
+    assert!(cache.open_reader(&turns).await.is_none());
+    assert!(!dir.path().join(CACHE_FILE).exists());
+
+    let tx = cache.writer().await?.begin_immediate().await?;
+    let reader = cache.open_reader(&turns).await.expect("read during write");
+    assert!(cache.open_reader(&turns).await.is_none());
+    drop(reader);
+    assert!(cache.open_reader(&turns).await.is_some());
+    tx.rollback().await?;
     Ok(())
 }

@@ -76,7 +76,6 @@ use codex_app_server_protocol::ThreadStartResponse;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadStatusChangedNotification;
 use codex_app_server_protocol::ThreadTurnsListParams;
-use codex_app_server_protocol::ThreadTurnsListResponse;
 use codex_app_server_protocol::ThreadUnsubscribeParams;
 use codex_app_server_protocol::TurnCompletedNotification;
 use codex_app_server_protocol::TurnEnvironmentParams;
@@ -84,6 +83,7 @@ use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::TurnStatus;
+use codex_app_server_protocol::TurnsPage;
 use codex_app_server_protocol::UserInput;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_core::ARCHIVED_SESSIONS_SUBDIR;
@@ -4832,7 +4832,7 @@ async fn cold_paginated_resume_restores_usage_without_loading_turns(compacted: b
             items_view: Some(TurnItemsView::NotLoaded),
         })
         .await?;
-    let turns: ThreadTurnsListResponse =
+    let turns: TurnsPage =
         timeout(DEFAULT_READ_TIMEOUT, app_server.read_response(turns_id)).await??;
     assert_eq!(notification.turn_id, turns.data[0].id);
 
@@ -4958,7 +4958,7 @@ async fn cold_paginated_resume_omits_usage_when_its_turn_is_ambiguous(
             items_view: Some(TurnItemsView::NotLoaded),
         })
         .await?;
-    let turns: ThreadTurnsListResponse =
+    let turns: TurnsPage =
         timeout(DEFAULT_READ_TIMEOUT, app_server.read_response(turns_id)).await??;
     assert_eq!(turns.data[0].id, interrupted_turn_id);
     assert!(

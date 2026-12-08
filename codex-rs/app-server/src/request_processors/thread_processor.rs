@@ -27,6 +27,7 @@ use crate::error_code::method_not_found;
 use crate::thread_sample::SampleTask;
 use crate::thread_sample::SampleThread;
 use crate::thread_sample::generate_sample;
+use crate::turn_metadata::TurnCache;
 use codex_app_server_protocol::SelectedCapabilityRoot;
 use codex_app_server_protocol::ThreadHistoryMode as ApiThreadHistoryMode;
 use codex_app_server_protocol::ThreadItem;
@@ -34,6 +35,7 @@ use codex_app_server_protocol::ThreadItemOutputDeferral;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadItemsListAnchor;
 use codex_app_server_protocol::ThreadItemsListCursor;
+use codex_app_server_protocol::ThreadMetadataListParams;
 use codex_app_server_protocol::ThreadRevertParams;
 use codex_app_server_protocol::ThreadRevertResponse;
 use codex_app_server_protocol::ThreadRevertedNotification;
@@ -45,6 +47,7 @@ use codex_app_server_protocol::ThreadSectionAppearance;
 use codex_app_server_protocol::ThreadSectionChangedNotification;
 use codex_app_server_protocol::ThreadSectionMoveParams;
 use codex_app_server_protocol::ThreadSectionMoveResponse;
+use codex_app_server_protocol::ThreadTurnsListTurn;
 use codex_config::types::WindowsSandboxModeToml;
 use codex_extension_api::ExtensionDataInit;
 use codex_extension_api::ThreadIdleCause;
@@ -554,6 +557,7 @@ fn validate_dynamic_tools(tools: &[DynamicToolSpec]) -> Result<(), String> {
 
 #[derive(Clone)]
 pub(crate) struct ThreadRequestProcessor {
+    turn_cache: Arc<TurnCache>,
     pub(super) auth_manager: Arc<AuthManager>,
     pub(crate) thread_manager: Arc<ThreadManager>,
     pub(super) outgoing: Arc<OutgoingMessageSender>,
@@ -616,8 +620,8 @@ impl ThreadRequestProcessor {
         initial_config_warnings: Vec<ConfigWarningNotification>,
         sample_responses: Arc<crate::thread_sample::SampleResponseRegistry>,
     ) -> Self {
-        crate::turn_metadata::TurnCache::start(config.sqlite_config(), &thread_store);
         Self {
+            turn_cache: TurnCache::start(config.sqlite_config(), &thread_store),
             auth_manager,
             thread_manager,
             outgoing,
@@ -1055,10 +1059,29 @@ impl ThreadRequestProcessor {
     pub(crate) async fn thread_turns_list(
         &self,
         params: ThreadTurnsListParams,
+        experimental_api_enabled: bool,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        self.thread_turns_list_response_inner(params)
+        self.thread_turns_list_response_inner(params, experimental_api_enabled)
             .await
             .map(|response| Some(response.into()))
+    }
+
+    fn local_store(&self) -> Option<&LocalThreadStore> {
+        self.thread_store.as_any().downcast_ref()
+    }
+
+    pub(crate) async fn thread_metadata_list(
+        &self,
+        params: ThreadMetadataListParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let store = self
+            .local_store()
+            .ok_or_else(|| unsupported_thread_store_operation("list_metadata"))?;
+        self.turn_cache
+            .list(store, params)
+            .await
+            .map(|response| Some(response.into()))
+            .map_err(paginated_history_list_error)
     }
 
     pub(crate) async fn thread_items_list(
@@ -3489,6 +3512,7 @@ impl ThreadRequestProcessor {
     async fn thread_turns_list_response_inner(
         &self,
         params: ThreadTurnsListParams,
+        experimental_api_enabled: bool,
     ) -> Result<ThreadTurnsListResponse, JSONRPCErrorError> {
         let ThreadTurnsListParams {
             thread_id,
@@ -3516,6 +3540,7 @@ impl ThreadRequestProcessor {
                         limit,
                         sort_direction,
                         items_view,
+                        experimental_api_enabled,
                     )
                     .await;
             }
@@ -3638,6 +3663,7 @@ impl ThreadRequestProcessor {
         limit: Option<u32>,
         sort_direction: Option<SortDirection>,
         items_view: Option<TurnItemsView>,
+        experimental_api_enabled: bool,
     ) -> Result<ThreadTurnsListResponse, JSONRPCErrorError> {
         let items_view = items_view.unwrap_or(TurnItemsView::Summary);
         let page_size = thread_turns_page_size(limit);
@@ -3652,44 +3678,52 @@ impl ThreadRequestProcessor {
             TurnItemsView::Summary => StoredTurnItemsView::Summary,
             TurnItemsView::Full => StoredTurnItemsView::NotLoaded,
         };
-        let page = self
-            .thread_store
-            .list_turns(StoreListTurnsParams {
-                thread_id,
-                include_archived: true,
-                cursor,
-                page_size,
-                sort_direction,
-                items_view: stored_items_view,
-            })
-            .await
-            .map_err(|err| match err {
-                ThreadStoreError::InvalidRequest { message } => invalid_request(message),
-                ThreadStoreError::Unsupported { operation } => {
-                    unsupported_thread_store_operation(operation)
-                }
-                ThreadStoreError::ThreadNotFound { thread_id } => {
-                    invalid_request(format!("no rollout found for thread id {thread_id}"))
-                }
-                err => internal_error(format!("failed to list thread history: {err}")),
-            })?;
+        let params = StoreListTurnsParams {
+            thread_id,
+            include_archived: true,
+            cursor,
+            page_size,
+            sort_direction,
+            items_view: stored_items_view,
+        };
+        let page = if experimental_api_enabled
+            && items_view == TurnItemsView::Summary
+            && let Some(store) = self.local_store()
+        {
+            store
+                .list_turns_with_sources(params, /*turn_id*/ None)
+                .await
+        } else {
+            self.thread_store.list_turns(params).await
+        }
+        .map_err(paginated_history_list_error)?;
+        let mut cache = self.turn_cache.open_reader(&page.turns).await;
         let mut turns = Vec::with_capacity(page.turns.len());
         for turn in page.turns {
+            let metadata = TurnCache::records(
+                cache.as_deref_mut(),
+                thread_id,
+                &turn,
+                /*after*/ None,
+                /*limit*/ 16,
+            )
+            .await;
             let mut turn = stored_turn_to_api_turn(turn, items_view)?;
             if matches!(items_view, TurnItemsView::Full) {
                 turn.items = self
                     .paginated_turn_full_items(thread_id, turn.id.as_str())
                     .await?;
             }
-            turns.push(turn);
+            turns.push(ThreadTurnsListTurn { turn, metadata });
         }
+        drop(cache);
         let loaded_thread = self.thread_manager.get_thread(thread_id).await.ok();
         let has_live_running_thread = match loaded_thread.as_ref() {
             Some(thread) => matches!(thread.agent_status().await, AgentStatus::Running),
             None => false,
         };
         normalize_thread_turns_status(
-            &mut turns,
+            turns.iter_mut().map(|entry| &mut entry.turn),
             self.thread_watch_manager
                 .loaded_status_for_thread(&thread_id.to_string())
                 .await,
@@ -3759,9 +3793,10 @@ impl ThreadRequestProcessor {
                     Some(THREAD_TURNS_MAX_LIMIT as u32),
                     Some(SortDirection::Asc),
                     Some(TurnItemsView::Full),
+                    /*experimental_api_enabled*/ false,
                 )
                 .await?;
-            turns.extend(page.data);
+            turns.extend(page.data.into_iter().map(|entry| entry.turn));
             let Some(next_cursor) = page.next_cursor else {
                 return Ok(turns);
             };
@@ -3785,6 +3820,7 @@ impl ThreadRequestProcessor {
             params.limit,
             params.sort_direction,
             params.items_view,
+            /*experimental_api_enabled*/ false,
         )
         .await
         .map(Into::into)
@@ -6560,7 +6596,7 @@ fn build_thread_turns_page_response(
     apply_thread_turns_items_view(&mut turns, options.items_view);
     let page = paginate_thread_turns(turns, options.cursor, options.limit, options.sort_direction)?;
     Ok(ThreadTurnsListResponse {
-        data: page.turns,
+        data: page.turns.into_iter().map(Into::into).collect(),
         next_cursor: page.next_cursor,
         backwards_cursor: page.backwards_cursor,
     })
@@ -6615,8 +6651,8 @@ fn reconstruct_thread_turns_for_turns_list(
     turns
 }
 
-pub(super) fn normalize_thread_turns_status(
-    turns: &mut [Turn],
+pub(super) fn normalize_thread_turns_status<'a>(
+    turns: impl IntoIterator<Item = &'a mut Turn>,
     loaded_status: ThreadStatus,
     has_live_in_progress_turn: bool,
 ) {

@@ -29,11 +29,11 @@ use codex_app_server_protocol::ThreadSettingsUpdatedNotification;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStartResponse;
 use codex_app_server_protocol::ThreadTurnsListParams;
-use codex_app_server_protocol::ThreadTurnsListResponse;
 use codex_app_server_protocol::TurnCompletedNotification;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::TurnStatus;
+use codex_app_server_protocol::TurnsPage;
 use codex_app_server_protocol::UserInput;
 use codex_features::Feature;
 use codex_protocol::config_types::CollaborationMode;
@@ -755,7 +755,7 @@ async fn turn_ids_from_cursor(
     cursor: Option<String>,
     sort_direction: Option<SortDirection>,
 ) -> Result<Vec<String>> {
-    let ThreadTurnsListResponse { data, .. } = mcp
+    let TurnsPage { data, .. } = mcp
         .request(|request_id| ClientRequest::ThreadTurnsList {
             request_id,
             params: ThreadTurnsListParams {

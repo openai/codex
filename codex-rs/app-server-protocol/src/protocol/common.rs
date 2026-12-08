@@ -953,6 +953,12 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadTurnsListResponse,
     },
+    #[experimental("thread/metadata/list")]
+    ThreadMetadataList => "thread/metadata/list" {
+        params: v2::ThreadMetadataListParams,
+        serialization: None,
+        response: v2::ThreadMetadataListResponse,
+    },
     ThreadItemsList => "thread/items/list" {
         params: v2::ThreadItemsListParams,
         inspect_params: true,

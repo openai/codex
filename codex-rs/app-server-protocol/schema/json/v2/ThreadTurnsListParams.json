@@ -51,7 +51,7 @@
           "type": "null"
         }
       ],
-      "description": "How much item detail to include for each returned turn; defaults to summary."
+      "description": "How much item detail to include for each returned turn; defaults to summary. With experimental API enabled, summary turns can also carry saved metadata."
     },
     "limit": {
       "description": "Optional turn page size.",

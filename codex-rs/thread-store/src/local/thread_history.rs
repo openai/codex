@@ -34,6 +34,12 @@ pub(super) use turn_lookup::find_source_turn;
 pub(super) use turn_lookup::find_visible_turn;
 pub(super) use turn_lookup::first_user_preview;
 
+#[derive(Default)]
+pub(super) struct TurnReadOptions<'a> {
+    pub include_sources: bool,
+    pub turn_id: Option<&'a str>,
+}
+
 /// A valid complete rollout line with its absolute byte span in durable JSONL.
 ///
 /// `start_byte_offset..end_byte_offset` includes the terminating newline.

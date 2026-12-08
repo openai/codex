@@ -12,6 +12,7 @@ use tokio::sync::OnceCell;
 
 use crate::turn_metadata_extractors::FORMAT;
 
+mod reader;
 mod schema;
 mod worker;
 
@@ -20,6 +21,7 @@ const CACHE_FILE: &str = "turn_metadata_1.sqlite";
 pub(crate) struct TurnCache {
     sqlite: SqliteConfig,
     writer: OnceCell<SqlitePool>,
+    reader: OnceCell<SqlitePool>,
 }
 
 struct TurnItem {
@@ -40,6 +42,7 @@ impl TurnCache {
         Self {
             sqlite,
             writer: OnceCell::new(),
+            reader: OnceCell::new(),
         }
     }
 

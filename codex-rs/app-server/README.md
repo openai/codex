@@ -62,6 +62,47 @@ resolved memory version, including thread-specific configuration overrides.
 It is `null` when memory use is disabled or the selected summary is missing,
 unreadable, or blank. It never falls back to the other memory version.
 
+# Thread metadata pages (experimental)
+
+Clients using `experimentalApi: true` can request `thread/turns/list` with
+`itemsView: "summary"` to get compact facts for completed turns in local
+paginated history. Each turn's `metadata` contains `data` and `nextCursor`.
+An empty array with a null cursor means the worker found zero facts.
+A null `metadata` means the client needs the original items for coverage.
+
+The worker extracts facts as items are saved. It exposes them only after
+observing the whole turn through completion. A missed update or a restart
+mid-turn leaves that turn on the full-item path. Saved results for completed
+turns survive a restart. The worker never backfills already indexed history
+and stays disabled on detected NFS storage.
+
+Both APIs read the same projected history as the turn list. If a later edit
+has reached the rollout file but has yet to appear in history, clients can
+still see the earlier metadata. Once history includes the edit, that turn
+requires its original items.
+
+Each entry contains `turnId`, a nullable `sourceItemId`, `firstSeenOrdinal`
+and a typed `record`. One item can produce several entries across pages.
+Use `thread/items/read` with the source item ID for details.
+
+## Listing records and continuing a summary
+
+Call `thread/metadata/list` with `threadId` to page through turns from newest
+to oldest, in source order within each turn. Pass `turnId` to scope the list.
+To continue an embedded page, pass its turn ID and `nextCursor` as `cursor`.
+Keep the same scope across requests. Refresh to see new turns and changes
+at positions already passed.
+
+Each response contains `data`, `nextCursor` and `unavailableTurnIds`. Collect
+these IDs across pages to identify turns requiring full items, including
+active turns. Follow `nextCursor` even on an empty page. The method requires
+local paginated history and returns an unsupported-operation error for
+threads awaiting migration.
+
+Each embedded page contains up to 16 records. A standalone list page scans
+up to 16 turns and returns up to `limit` records (default and maximum 128).
+A single record can be large, so the response size in bytes varies.
+
 # Local history by account
 
 Pass `currentAccountOnly: true` on `thread/list` or `thread/search` to scope local

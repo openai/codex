@@ -385,6 +385,7 @@ async fn turn_interrupt_resolves_pending_command_approval_request() -> Result<()
     let [saved] = page.data.as_slice() else {
         anyhow::bail!("expected the interrupted turn in history");
     };
+    let saved = &saved.turn;
     assert_eq!(saved.id, turn.id);
     assert_eq!(saved.status, TurnStatus::Interrupted);
     let commands = saved

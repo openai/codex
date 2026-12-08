@@ -2238,14 +2238,122 @@
       },
       "type": "object"
     },
-    "TrustedContacts": {
-      "enum": [
-        "check",
-        "skip"
+    "ThreadMetadataEntry": {
+      "properties": {
+        "firstSeenOrdinal": {
+          "description": "Rollout ordinal of the originating item or completion event.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "record": {
+          "$ref": "#/definitions/ThreadTurnMetadataRecord"
+        },
+        "sourceItemId": {
+          "description": "Original history item for disclosure. Null for facts captured at turn completion.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "firstSeenOrdinal",
+        "record",
+        "turnId"
       ],
-      "type": "string"
+      "type": "object"
     },
-    "Turn": {
+    "ThreadTurnMetadataPage": {
+      "description": "A page of facts. Multiple entries can refer to the same original item.",
+      "properties": {
+        "data": {
+          "items": {
+            "$ref": "#/definitions/ThreadMetadataEntry"
+          },
+          "type": "array"
+        },
+        "nextCursor": {
+          "description": "Continue with `thread/metadata/list` in the same scope. Null marks the end.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    },
+    "ThreadTurnMetadataRecord": {
+      "oneOf": [
+        {
+          "description": "Search occurrences and result links can span multiple entries for the same item.",
+          "properties": {
+            "links": {
+              "items": {
+                "$ref": "#/definitions/ThreadTurnSearchLink"
+              },
+              "type": "array"
+            },
+            "queries": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "query": {
+              "description": "The search action's singular query, carried only on the item's first record.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "enum": [
+                "webSearch"
+              ],
+              "title": "WebSearchThreadTurnMetadataRecordType",
+              "type": "string"
+            },
+            "viewedUrl": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "links",
+            "queries",
+            "type"
+          ],
+          "title": "WebSearchThreadTurnMetadataRecord",
+          "type": "object"
+        }
+      ]
+    },
+    "ThreadTurnSearchLink": {
+      "properties": {
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "type": "object"
+    },
+    "ThreadTurnsListTurn": {
       "properties": {
         "clientTurnId": {
           "description": "Opaque identifier supplied by the caller when starting this turn, if any.",
@@ -2326,6 +2434,13 @@
         "status"
       ],
       "type": "object"
+    },
+    "TrustedContacts": {
+      "enum": [
+        "check",
+        "skip"
+      ],
+      "type": "string"
     },
     "TurnError": {
       "properties": {
@@ -2739,7 +2854,7 @@
     },
     "data": {
       "items": {
-        "$ref": "#/definitions/Turn"
+        "$ref": "#/definitions/ThreadTurnsListTurn"
       },
       "type": "array"
     },

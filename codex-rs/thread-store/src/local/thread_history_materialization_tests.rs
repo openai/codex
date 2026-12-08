@@ -1782,9 +1782,7 @@ async fn committed_projection_delivers_all_items_in_one_batch() {
 #[tokio::test]
 async fn terminal_turn_does_not_change_after_later_records() {
     let home = TempDir::new().expect("temp dir");
-    let store = projection_store(home.path()).await;
-    let thread_id = ThreadId::default();
-    create_paginated_thread(&store, thread_id).await;
+    let (store, thread_id) = readable_projection_store(home.path()).await;
 
     store
         .append_items(AppendThreadItemsParams {
@@ -1796,38 +1794,61 @@ async fn terminal_turn_does_not_change_after_later_records() {
         })
         .await
         .expect("append terminal turn");
-    store
-        .append_items(AppendThreadItemsParams {
-            thread_id,
-            items: vec![
-                turn_started_with_root("turn-1", "wrong-root"),
-                completed_item(
+    let metadata_position = async || {
+        store
+            .list_turns_with_sources(
+                ListTurnsParams {
                     thread_id,
-                    "turn-1",
-                    TurnItem::UserMessage(UserMessageItem {
-                        id: "late-user".to_string(),
-                        client_id: None,
-                        content: Vec::new(),
-                    }),
-                ),
-            ],
-        })
+                    include_archived: false,
+                    cursor: None,
+                    page_size: 1,
+                    sort_direction: SortDirection::Asc,
+                    items_view: StoredTurnItemsView::Summary,
+                },
+                /*turn_id*/ None,
+            )
+            .await
+            .unwrap()
+            .turns[0]
+            .metadata_position
+    };
+    assert_eq!(metadata_position().await, Some(2));
+    // Persist the edit before projecting it, as can happen while the writer is busy.
+    let (recorder, _, _) = crate::local::live_writer::live_writer_parts(&store, thread_id)
+        .await
+        .expect("live recorder");
+    recorder
+        .record_canonical_items(&[
+            turn_started_with_root("turn-1", "wrong-root"),
+            completed_item(
+                thread_id,
+                "turn-1",
+                TurnItem::UserMessage(UserMessageItem {
+                    id: "late-user".to_string(),
+                    client_id: None,
+                    content: Vec::new(),
+                }),
+            ),
+        ])
         .await
         .expect("append later records");
+    recorder.flush().await.expect("flush unprojected history");
+    assert_eq!(metadata_position().await, Some(2));
+    store
+        .persist_thread(thread_id, PersistContext::Standard)
+        .await
+        .expect("project later records");
+    assert_eq!(metadata_position().await, None);
 
     let pool = codex_state::open_thread_history_db(&codex_state::SqliteConfig::new_for_testing(
         home.path().abs(),
     ))
     .await
     .expect("open thread history db");
-    let rollout_path = store
-        .live_rollout_path(thread_id)
-        .await
-        .expect("rollout path");
     let (turn_start_byte_offset, _) =
-        rollout_line_byte_offsets(rollout_path.as_path(), /*ordinal*/ 1);
+        rollout_line_byte_offsets(recorder.rollout_path(), /*ordinal*/ 1);
     let (_, turn_end_byte_offset) =
-        rollout_line_byte_offsets(rollout_path.as_path(), /*ordinal*/ 2);
+        rollout_line_byte_offsets(recorder.rollout_path(), /*ordinal*/ 2);
     let turn = sqlx::query_as::<
         _,
         (
@@ -1872,10 +1893,8 @@ WHERE thread_id = ? AND turn_id = ?
     );
 }
 
-#[tokio::test]
-async fn summary_items_use_final_answers_and_ignore_nonterminal_messages() {
-    let home = TempDir::new().expect("temp dir");
-    let config = test_config(home.path());
+async fn readable_projection_store(home: &Path) -> (LocalThreadStore, ThreadId) {
+    let config = test_config(home);
     let thread_id = ThreadId::default();
     let runtime = codex_state::StateRuntime::init(
         config.sqlite.clone(),
@@ -1885,7 +1904,7 @@ async fn summary_items_use_final_answers_and_ignore_nonterminal_messages() {
     .expect("state runtime");
     let builder = codex_state::ThreadMetadataBuilder::new(
         thread_id,
-        home.path().join("missing-rollout.jsonl"),
+        home.join("missing-rollout.jsonl"),
         Utc::now(),
         SessionSource::Cli,
     )
@@ -1900,6 +1919,13 @@ async fn summary_items_use_final_answers_and_ignore_nonterminal_messages() {
         .persist_thread(thread_id, PersistContext::Standard)
         .await
         .expect("persist session metadata");
+    (store, thread_id)
+}
+
+#[tokio::test]
+async fn summary_items_use_final_answers_and_ignore_nonterminal_messages() {
+    let home = TempDir::new().expect("temp dir");
+    let (store, thread_id) = readable_projection_store(home.path()).await;
 
     store
         .append_items(AppendThreadItemsParams {

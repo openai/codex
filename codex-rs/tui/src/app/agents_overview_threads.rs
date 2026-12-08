@@ -29,7 +29,7 @@ use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadReadResponse;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadTurnsListParams;
-use codex_app_server_protocol::ThreadTurnsListResponse;
+use codex_app_server_protocol::TurnsPage;
 use codex_protocol::ThreadId;
 use futures::StreamExt;
 use std::collections::HashMap;
@@ -644,7 +644,7 @@ impl App {
                                 // Legacy turn listing replays the entire rollout, even for one turn.
                                 if response.thread.history_mode == ThreadHistoryMode::Paginated
                                     && let Ok(turns) = request_handle
-                                        .request_typed::<ThreadTurnsListResponse>(
+                                        .request_typed::<TurnsPage>(
                                             ClientRequest::ThreadTurnsList {
                                                 request_id: RequestId::String(
                                                     Uuid::new_v4().to_string(),

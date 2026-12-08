@@ -6,6 +6,7 @@ use sqlx::Row;
 
 use super::super::LocalThreadStore;
 use super::super::rollout_lineage::LineageWalk;
+use super::TurnReadOptions;
 use super::segment_paging::page_item_rows;
 use super::segment_paging::page_turn_rows;
 use super::segment_paging::validate_page_size;
@@ -50,6 +51,7 @@ pub(super) struct RolloutHistoryPosition {
 }
 
 pub(super) struct StoredTurnRow {
+    pub metadata_position: Option<i64>,
     pub position: RolloutHistoryPosition,
     pub turn_id: String,
     pub client_turn_id: Option<String>,
@@ -103,6 +105,7 @@ pub(super) struct StoredThreadItemRow {
 pub(in crate::local) async fn list_turns(
     store: &LocalThreadStore,
     params: ListTurnsParams,
+    options: TurnReadOptions<'_>,
 ) -> ThreadStoreResult<TurnPage> {
     prepare_paginated_read(
         store,
@@ -115,16 +118,20 @@ pub(in crate::local) async fn list_turns(
     validate_page_size(params.page_size)?;
     let pool = store.thread_history_db().await?;
     let mut lineage = LineageWalk::for_history_page(store, params.thread_id);
-    let page = page_turn_rows(
-        pool,
-        params.thread_id,
-        &mut lineage,
-        params.cursor.as_deref(),
-        params.page_size,
-        params.sort_direction,
-        params.items_view,
-    )
-    .await?;
+    let page_options = TurnReadOptions {
+        include_sources: options.include_sources
+            && store.turn_metadata_enabled().await
+            && lineage.is_standalone().await?,
+        ..options
+    };
+    let page = page_turn_rows(pool, &mut lineage, &params, page_options).await?;
+    if let Some(turn_id) = options.turn_id
+        && page.rows.is_empty()
+    {
+        return Err(ThreadStoreError::InvalidRequest {
+            message: format!("turn not found: {turn_id}"),
+        });
+    }
     let mut turns = Vec::with_capacity(page.rows.len());
     for turn in page.rows {
         let items = match params.items_view {
@@ -140,7 +147,22 @@ pub(in crate::local) async fn list_turns(
             }
             StoredTurnItemsView::Summary => turn.summary_items,
         };
+        let cursor = if options.include_sources
+            && options.turn_id.is_none()
+            && params.items_view == StoredTurnItemsView::NotLoaded
+        {
+            Some(serialize_cursor(
+                params.thread_id,
+                CursorScope::Turns,
+                turn.position.rollout_ordinal,
+                /*include_anchor*/ true,
+            )?)
+        } else {
+            None
+        };
         turns.push(StoredTurn {
+            metadata_position: turn.metadata_position,
+            cursor,
             turn_id: turn.turn_id,
             client_turn_id: turn.client_turn_id,
             root_turn_id: turn.root_turn_id,
@@ -373,6 +395,7 @@ pub(super) fn stored_turn_row(row: sqlx::sqlite::SqliteRow) -> ThreadStoreResult
         .transpose()
         .map_err(super::thread_history_error)?;
     Ok(StoredTurnRow {
+        metadata_position: row.try_get("metadata_position")?,
         position: RolloutHistoryPosition {
             rollout_ordinal: row.try_get("rollout_ordinal")?,
         },

@@ -406,7 +406,7 @@ impl CloudRequestHandle {
                     refresh: receive,
                 })
                 .await;
-            let page: codex_app_server_protocol::ThreadTurnsListResponse =
+            let page: codex_app_server_protocol::TurnsPage =
                 crate::decode_typed_response("thread/turns/list", response)?;
             if let Some(turn) = page.data.iter().find(|turn| turn.id == turn_id) {
                 let finished = turn.status != codex_app_server_protocol::TurnStatus::InProgress;

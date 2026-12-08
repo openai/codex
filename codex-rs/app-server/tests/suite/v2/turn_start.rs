@@ -130,7 +130,7 @@ const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 const TEST_ORIGINATOR: &str = "codex_vscode";
 const MULTI_AGENT_V2_NAMESPACE: &str = "collaboration";
 const INVALID_REQUEST_ERROR_CODE: i64 = -32600;
-const TINY_PNG_BYTES: &[u8] = &[
+pub(super) const TINY_PNG_BYTES: &[u8] = &[
     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
     0, 0, 31, 21, 196, 137, 0, 0, 0, 11, 73, 68, 65, 84, 120, 156, 99, 96, 0, 2, 0, 0, 5, 0, 1,
     122, 94, 171, 63, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
@@ -855,7 +855,8 @@ async fn each_scheduled_run_has_its_own_prompt_after_restart() -> Result<()> {
         .await?;
     let page: ThreadTurnsListResponse = mcp.read_response(page_id).await?;
     assert_eq!(page.data.len(), turn_ids.len());
-    for (turn, expected_id) in page.data.iter().zip(turn_ids.iter().rev()) {
+    for (entry, expected_id) in page.data.iter().zip(turn_ids.iter().rev()) {
+        let turn = &entry.turn;
         assert_eq!(&turn.id, expected_id);
         let [record, reply] = &turn.items[..] else {
             panic!(
@@ -3662,8 +3663,9 @@ async fn run_turn_start_exec_approval_rejection_v2(
         .await?;
     let page: ThreadTurnsListResponse = mcp.read_response(page_id).await?;
     assert_eq!(page.data.len(), 1);
-    assert_eq!(page.data[0].id, turn.id);
-    let commands = page.data[0]
+    let saved = &page.data[0].turn;
+    assert_eq!(saved.id, turn.id);
+    let commands = saved
         .items
         .iter()
         .filter(|item| matches!(item.payload, ThreadItemPayload::CommandExecution { .. }))

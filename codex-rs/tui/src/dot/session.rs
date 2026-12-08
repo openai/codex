@@ -7,8 +7,8 @@ use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadReadResponse;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadTurnsListParams;
-use codex_app_server_protocol::ThreadTurnsListResponse;
 use codex_app_server_protocol::TurnStatus;
+use codex_app_server_protocol::TurnsPage;
 use codex_protocol::ThreadId;
 use uuid::Uuid;
 
@@ -58,7 +58,7 @@ pub(crate) async fn resolve(server: &AppServerRequestHandle, id: ThreadId) -> Li
         ThreadStatus::Active { .. } => "Running",
         ThreadStatus::SystemError => "Failed",
         ThreadStatus::Idle | ThreadStatus::NotLoaded => {
-            let last: Result<ThreadTurnsListResponse, _> = server
+            let last: Result<TurnsPage, _> = server
                 .request_typed(ClientRequest::ThreadTurnsList {
                     request_id: request(),
                     params: ThreadTurnsListParams {

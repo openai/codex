@@ -45,7 +45,6 @@ use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadStatusChangedNotification;
 use codex_app_server_protocol::ThreadTurnsListParams;
-use codex_app_server_protocol::ThreadTurnsListResponse;
 use codex_app_server_protocol::ThreadUnarchiveParams;
 use codex_app_server_protocol::ThreadUnarchiveResponse;
 use codex_app_server_protocol::Turn;
@@ -53,6 +52,7 @@ use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::TurnToolOutput;
+use codex_app_server_protocol::TurnsPage;
 use codex_app_server_protocol::UserInput;
 use codex_features::Feature;
 use codex_features::Features;
@@ -411,7 +411,7 @@ async fn execute_inner(
             }
             let thread = read_thread(&handle, &arguments.thread_id).await?;
             let paginated = thread.history_mode == ThreadHistoryMode::Paginated;
-            let page: Result<ThreadTurnsListResponse, TypedRequestError> = handle
+            let page: Result<TurnsPage, TypedRequestError> = handle
                 .request_typed(ClientRequest::ThreadTurnsList {
                     request_id: RequestId::String(format!("tui-dynamic-{}", Uuid::new_v4())),
                     params: ThreadTurnsListParams {
@@ -642,7 +642,7 @@ async fn execute_inner(
             let before_turn_id = if same_thread_id(&thread_id, &params.thread_id) {
                 Some(params.turn_id)
             } else if matches!(thread.status, ThreadStatus::Active { .. }) {
-                let page: Result<ThreadTurnsListResponse, TypedRequestError> = handle
+                let page: Result<TurnsPage, TypedRequestError> = handle
                     .request_typed(ClientRequest::ThreadTurnsList {
                         request_id: RequestId::String(format!("tui-dynamic-{}", Uuid::new_v4())),
                         params: ThreadTurnsListParams {
@@ -866,21 +866,19 @@ async fn execute_inner(
                         Ok(Ok(thread)) => {
                             let turns_page = tokio::time::timeout_at(
                                 target_deadline,
-                                handle.request_typed::<ThreadTurnsListResponse>(
-                                    ClientRequest::ThreadTurnsList {
-                                        request_id: RequestId::String(format!(
-                                            "tui-dynamic-{}",
-                                            Uuid::new_v4()
-                                        )),
-                                        params: ThreadTurnsListParams {
-                                            thread_id: thread.id.clone(),
-                                            cursor: None,
-                                            limit: Some(1),
-                                            sort_direction: Some(SortDirection::Desc),
-                                            items_view: Some(TurnItemsView::Summary),
-                                        },
+                                handle.request_typed::<TurnsPage>(ClientRequest::ThreadTurnsList {
+                                    request_id: RequestId::String(format!(
+                                        "tui-dynamic-{}",
+                                        Uuid::new_v4()
+                                    )),
+                                    params: ThreadTurnsListParams {
+                                        thread_id: thread.id.clone(),
+                                        cursor: None,
+                                        limit: Some(1),
+                                        sort_direction: Some(SortDirection::Desc),
+                                        items_view: Some(TurnItemsView::Summary),
                                     },
-                                ),
+                                }),
                             )
                             .await;
                             let latest_turn = match turns_page {

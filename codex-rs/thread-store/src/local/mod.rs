@@ -526,7 +526,20 @@ impl LocalThreadStore {
 
     /// Lists projection-backed turns without enabling app-server routing yet.
     pub async fn list_turns(&self, params: ListTurnsParams) -> ThreadStoreResult<TurnPage> {
-        thread_history::list_turns(self, params).await
+        thread_history::list_turns(self, params, thread_history::TurnReadOptions::default()).await
+    }
+
+    /// Reads each completed turn's source position in the same snapshot as its summary.
+    pub async fn list_turns_with_sources(
+        &self,
+        params: ListTurnsParams,
+        turn_id: Option<&str>,
+    ) -> ThreadStoreResult<TurnPage> {
+        let options = thread_history::TurnReadOptions {
+            include_sources: true,
+            turn_id,
+        };
+        thread_history::list_turns(self, params, options).await
     }
 
     /// Lists projection-backed items without enabling app-server routing yet.
