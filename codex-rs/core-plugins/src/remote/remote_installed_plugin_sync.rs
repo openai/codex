@@ -265,6 +265,7 @@ pub(crate) async fn sync_remote_installed_plugin_bundles_once_with_snapshot(
         let bundle = match crate::remote_bundle::validate_remote_plugin_bundle(
             &plugin.id,
             &marketplace_name,
+            plugin.scope,
             &plugin.name,
             release_version,
             &plugin.release.archive_download,

@@ -438,6 +438,7 @@ pub struct RemotePluginShareSummary {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemotePluginDetail {
+    pub(crate) scope: RemotePluginScope,
     pub marketplace_name: String,
     pub marketplace_display_name: String,
     pub summary: RemotePluginSummary,
@@ -1676,6 +1677,7 @@ async fn build_remote_plugin_detail(
         effective_remote_plugin_apps_and_mcp_servers(&plugin.release, auth);
 
     Ok(RemotePluginDetail {
+        scope: plugin.scope,
         marketplace_name,
         marketplace_display_name: scope.marketplace_display_name().to_string(),
         summary: build_remote_plugin_summary(&plugin, installed_plugin.as_ref())?,

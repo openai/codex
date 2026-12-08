@@ -376,12 +376,18 @@ async fn assert_digest_error(app: &mut TestAppServer, id: i64) -> Result<()> {
 #[tokio::test]
 async fn share_checkout_verifies_before_writing_local_files() -> Result<()> {
     let fixture = PluginArchiveSigningFixture::load()?;
-    for tampered in [true, false] {
+    for (signed, tampered, outcome) in [
+        (true, true, "digest_mismatch"),
+        (true, false, "verified"),
+        (false, false, "not_required"),
+    ] {
         let server = MockServer::start().await;
         let codex_home = TempDir::new()?;
         let home = TempDir::new()?;
         let mut plugin = catalog_plugin(&server, "1.2.3");
-        plugin["release"]["signing"] = fixture.signing.clone();
+        if signed {
+            plugin["release"]["signing"] = fixture.signing.clone();
+        }
         plugin["scope"] = json!("WORKSPACE");
         plugin["discoverability"] = json!("PRIVATE");
         plugin["share_url"] = json!("https://chatgpt.example/plugins/share/share-key-1");
@@ -404,13 +410,14 @@ async fn share_checkout_verifies_before_writing_local_files() -> Result<()> {
         .mount(&server)
         .await;
         signing_keys(ResponseTemplate::new(200).set_body_json(&fixture.signing_keys_response))
-            .expect(u64::from(!tampered))
+            .expect(u64::from(signed && !tampered))
             .mount(&server)
             .await;
         let home_env = home.path().to_string_lossy();
         let mut app = app_server(&server, codex_home.path())
             .await?
             .without_auto_env()
+            .with_json_logging("codex_otel.log_only=info")
             .with_env_overrides(&[("HOME", Some(&home_env)), ("USERPROFILE", Some(&home_env))])
             .build_initialized()
             .await?;
@@ -444,6 +451,11 @@ async fn share_checkout_verifies_before_writing_local_files() -> Result<()> {
                 json!(checkout)
             );
         }
+        let event = app
+            .wait_for_json_log_event("codex.plugins.archive_verification", DEFAULT_TIMEOUT)
+            .await?;
+        assert_eq!(event["fields"]["plugin_scope"], "workspace");
+        assert_eq!(event["fields"]["outcome"], outcome);
     }
     Ok(())
 }

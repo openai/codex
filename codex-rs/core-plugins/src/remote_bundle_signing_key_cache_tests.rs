@@ -63,6 +63,7 @@ async fn signed_downloads_reuse_keys_only_within_the_same_plugin_manager() -> an
     let bundle = validate_remote_plugin_bundle(
         "plugins~Plugin_00000000000000000000000000000000",
         REMOTE_GLOBAL_MARKETPLACE_NAME,
+        RemotePluginScope::Global,
         "sample",
         Some("1.0.0"),
         &download,

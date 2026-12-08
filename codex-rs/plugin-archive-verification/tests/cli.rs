@@ -171,6 +171,7 @@ remote_plugin = true
         ("event.name", "codex.plugins.archive_verification"),
         ("outcome", "digest_mismatch"),
         ("archive_kind", "unknown"),
+        ("plugin_scope", "marketplace"),
         ("plugin_release_id", RELEASE_ID),
     ];
     assert_eq!(attributes.len(), fields.len());

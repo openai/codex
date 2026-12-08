@@ -220,9 +220,11 @@ impl RemotePluginArchiveDownload {
 
     /// Checks the downloaded bytes before they can be extracted. The key request must
     /// use the authorized Plugin Service route and return its resolved authentication headers.
+    /// The catalog scope labels telemetry only; it never selects trusted keys.
     pub async fn verify<Fut>(
         &self,
         archive_bytes: Vec<u8>,
+        plugin_scope: &'static str,
         service_base_url: &str,
         signing_key_cache: &SigningKeyCache,
         key_request: impl FnOnce(String) -> Fut,
@@ -275,12 +277,16 @@ impl RemotePluginArchiveDownload {
             Ok((_, outcome)) => outcome.as_str(),
             Err(failure) => {
                 let reason = failure.as_str();
-                tracing::warn!(reason, "plugin archive verification failed");
+                tracing::warn!(reason, plugin_scope, "plugin archive verification failed");
                 reason
             }
         };
         if let Some(metrics) = codex_otel::global() {
-            let tags = [("outcome", outcome), ("archive_kind", archive_kind)];
+            let tags = [
+                ("outcome", outcome),
+                ("archive_kind", archive_kind),
+                ("plugin_scope", plugin_scope),
+            ];
             let _ = metrics.counter(ARCHIVE_VERIFICATION_EVENT, /*inc*/ 1, &tags);
             let _ = metrics.record_duration(
                 "codex.plugins.archive_verification.duration_ms",
@@ -295,6 +301,7 @@ impl RemotePluginArchiveDownload {
             event.name = ARCHIVE_VERIFICATION_EVENT,
             outcome,
             archive_kind,
+            plugin_scope,
             plugin_release_id = self.release_id().map(|id| id.0.as_str()),
         );
         result

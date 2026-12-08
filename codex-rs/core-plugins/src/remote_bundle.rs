@@ -2,6 +2,7 @@ use crate::error_subtype::http_status_sub_error_type;
 use crate::plugin_bundle_archive::PluginBundleUnpackError;
 use crate::plugin_bundle_archive::unpack_plugin_bundle_tar_gz;
 use crate::remote::REMOTE_GLOBAL_MARKETPLACE_NAME;
+use crate::remote::RemotePluginScope;
 use crate::remote::RemotePluginServiceConfig;
 use crate::remote::prepare_signing_key_request;
 use crate::store::PluginInstallResult;
@@ -50,6 +51,7 @@ const TEST_ALLOW_LOOPBACK_HTTP_REMOTE_PLUGIN_BUNDLES_ENV: &str =
 pub struct ValidatedRemotePluginBundle {
     pub plugin_id: PluginId,
     pub plugin_version: String,
+    scope: RemotePluginScope,
     remote_plugin_id: String,
     app_manifest: Option<JsonValue>,
     bundle_download_url: String,
@@ -200,6 +202,7 @@ impl RemotePluginBundleInstallError {
 pub fn validate_remote_plugin_bundle(
     remote_plugin_id: &str,
     remote_marketplace_name: &str,
+    scope: RemotePluginScope,
     plugin_name: &str,
     release_version: Option<&str>,
     archive_download: &RemotePluginArchiveDownload,
@@ -255,6 +258,7 @@ pub fn validate_remote_plugin_bundle(
     Ok(ValidatedRemotePluginBundle {
         plugin_id,
         plugin_version,
+        scope,
         remote_plugin_id: remote_plugin_id.to_string(),
         app_manifest,
         bundle_download_url,
@@ -338,10 +342,16 @@ pub(crate) async fn download_remote_plugin_bundle(
         /*max_bytes*/ REMOTE_PLUGIN_BUNDLE_MAX_DOWNLOAD_BYTES,
     )
     .await?;
+    let plugin_scope = match bundle.scope {
+        RemotePluginScope::Global => "marketplace",
+        RemotePluginScope::Workspace => "workspace",
+        RemotePluginScope::User => "user",
+    };
     bundle
         .archive_download
         .verify(
             bytes,
+            plugin_scope,
             &config.chatgpt_base_url,
             &config.signing_key_cache,
             |url| prepare_signing_key_request(config, url, auth),
@@ -740,6 +750,7 @@ mod tests {
         let bundle = validate_remote_plugin_bundle(
             REMOTE_PLUGIN_ID,
             "openai-curated-remote",
+            RemotePluginScope::Global,
             "linear",
             Some("1.2.3"),
             &archive_download("https://example.com/linear.tar.gz?sig=signed-token"),
@@ -762,6 +773,7 @@ mod tests {
         let err = validate_remote_plugin_bundle(
             REMOTE_PLUGIN_ID,
             "openai-curated-remote",
+            RemotePluginScope::Global,
             "linear",
             /*release_version*/ None,
             &archive_download("https://example.com/linear.tar.gz"),
@@ -780,6 +792,7 @@ mod tests {
         let err = validate_remote_plugin_bundle(
             REMOTE_PLUGIN_ID,
             "openai-curated-remote",
+            RemotePluginScope::Global,
             "linear",
             Some("../1.2.3"),
             &archive_download("https://example.com/linear.tar.gz"),
@@ -798,6 +811,7 @@ mod tests {
         let err = validate_remote_plugin_bundle(
             REMOTE_PLUGIN_ID,
             "openai-curated-remote",
+            RemotePluginScope::Global,
             "linear",
             Some("1.2.3"),
             &RemotePluginArchiveDownload::default(),
@@ -816,6 +830,7 @@ mod tests {
         let err = validate_remote_plugin_bundle(
             REMOTE_PLUGIN_ID,
             "openai-curated-remote",
+            RemotePluginScope::Global,
             "linear",
             Some("1.2.3"),
             &archive_download("http://example.com/linear.tar.gz"),
@@ -947,6 +962,7 @@ mod tests {
         let bundle = validate_remote_plugin_bundle(
             REMOTE_PLUGIN_ID,
             "workspace-shared-with-me",
+            RemotePluginScope::Workspace,
             "linear",
             Some("backend-version"),
             &archive_download("https://example.com/linear.tar.gz"),
@@ -1132,6 +1148,7 @@ mod tests {
         validate_remote_plugin_bundle(
             REMOTE_PLUGIN_ID,
             "openai-curated-remote",
+            RemotePluginScope::Global,
             "linear",
             Some("1.2.3"),
             &archive_download("https://example.com/linear.tar.gz"),

@@ -153,6 +153,7 @@ impl PluginsManager {
         let bundle = remote_bundle::validate_remote_plugin_bundle(
             &remote_plugin_id,
             &detail.marketplace_name,
+            detail.scope,
             &detail.summary.name,
             detail.release_version.as_deref(),
             &detail.archive_download,

@@ -54,6 +54,7 @@ pub(crate) async fn fetch_measurement_reference_bundle(
     let bundle = crate::remote_bundle::validate_remote_plugin_bundle(
         &plugin.id,
         REMOTE_GLOBAL_MARKETPLACE_NAME,
+        plugin.scope,
         &plugin.name,
         plugin.release.version.as_deref(),
         &plugin.release.archive_download,

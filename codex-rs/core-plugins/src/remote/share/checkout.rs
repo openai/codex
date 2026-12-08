@@ -83,6 +83,7 @@ pub async fn checkout_remote_plugin_share(
         let bundle = crate::remote_bundle::validate_remote_plugin_bundle(
             remote_plugin_id,
             &detail.marketplace_name,
+            detail.scope,
             &plugin_name,
             detail.release_version.as_deref(),
             &detail.archive_download,
