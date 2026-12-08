@@ -9,7 +9,6 @@ use std::sync::Arc;
 use codex_config::McpServerTransportConfig;
 use codex_rmcp_client::ParentSocket;
 use serde::Deserialize;
-#[cfg(any(unix, test))]
 use serde_json::Value;
 
 use crate::McpServerSource;
@@ -31,9 +30,8 @@ pub struct ParentMcpBindings(Arc<[Binding]>);
 impl ParentMcpBindings {
     /// Ignore inherited bindings unless the process that advertised them is our immediate parent.
     pub fn from_launcher() -> Self {
-        #[cfg(unix)]
         if let Ok(pid) = std::env::var("CODEX_MCP_PARENT_PID")
-            && pid.parse::<u32>().ok() == Some(std::os::unix::process::parent_id())
+            && pid.parse().is_ok_and(ParentSocket::is_launcher)
             && let Ok(json) = std::env::var("CODEX_MCP_PARENT_BINDING")
             && let Ok(value) = serde_json::from_str(&json)
         {
@@ -42,7 +40,6 @@ impl ParentMcpBindings {
         Self::default()
     }
 
-    #[cfg(any(unix, test))]
     fn from_value(value: Value) -> Self {
         let entries = match value {
             Value::Array(entries) => entries,
