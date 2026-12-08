@@ -16,12 +16,13 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=bf604f2645a8cbf9):
-        - namespace/functions; hash=0c67f1c1582ac0d3
+00:additional_tools/developer (2; hash=b44756f2b8b84f6a):
+        - namespace/functions; hash=d4e82db084513a6a
           - function/exec_command
           - function/write_stdin
           - custom/apply_patch
           - function/view_image
+          - function/list_agent_models
         - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
 01:message/developer:
     You are Codex, a coding agent based on GPT-5. You and the user share one workspace, and your job is to c...rate with them until their goal is genuinely handled. [hash=2a3efec66e7f8963]
@@ -93,12 +94,13 @@ Settings:
 ## Window 2 (after request 3: input repeated)
 Settings: same as window 1
 -- request 4 (turn) --
-00:additional_tools/developer (2; hash=bf604f2645a8cbf9):
-        - namespace/functions; hash=0c67f1c1582ac0d3
+00:additional_tools/developer (2; hash=b44756f2b8b84f6a):
+        - namespace/functions; hash=d4e82db084513a6a
           - function/exec_command
           - function/write_stdin
           - custom/apply_patch
           - function/view_image
+          - function/list_agent_models
         - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
 01:message/developer:
     You are Codex, a coding agent based on GPT-5. You and the user share one workspace, and your job is to c...rate with them until their goal is genuinely handled. [hash=2a3efec66e7f8963]

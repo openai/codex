@@ -45,5 +45,7 @@ Scenario: First post-resume turn where resumed config model differs from rollout
     <PERMISSIONS_INSTRUCTIONS>
 07:message/user:
     <ENVIRONMENT_CONTEXT>
-08:message/user:
+08:message/developer:
+    <model_catalog_change>The subagent model catalog changed. Earlier listings are stale. Call list_agent_mo... before selecting an override.</model_catalog_change> [hash=14160b27c0dd6da7]
+09:message/user:
     resume and change personality

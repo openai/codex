@@ -15,11 +15,12 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
-  tools (6; hash=1394538eceb56000):
+  tools (7; hash=716bf2531e74a571):
     - function/exec_command: Runs a command in a PTY, returning output or a session ID for ongoing interaction.; args=[cmd, justification, login, max_output_tokens, prefix_rule, sandbox_permissions, shell, tty, workdir, yield_time_ms]; hash=24f4b6739dd5d940
     - function/write_stdin: Writes characters to an existing unified exec session and returns recent output.; args=[chars, max_output_tokens, session_id, yield_time_ms]; hash=7fb62d8a3e2df4e2
     - custom/apply_patch: The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the pat...; hash=dea9f12b0111a4ba
     - function/view_image: View a local image file from the filesystem when visual inspection is needed. Use this for images...; args=[path]; hash=1908de9c0be7118a
+    - function/list_agent_models: List currently available spawn_agent models, descriptions, supported reasoning efforts, defaults,...; args=[]; hash=dbf997f288246fa8
     - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
     - web_search; hash=f103e327c6870a46
 -- request 1 (turn) --
@@ -54,8 +55,8 @@ Settings: relative to window 1
   reasoning: {"context":"all_turns","effort":"medium"}
   tools: <removed>
 -- request 4 (turn) --
-00:additional_tools/developer (1; hash=736a55652dc9ecbb):
-        - namespace/functions; hash=8b783706d3dcdd1d
+00:additional_tools/developer (1; hash=2e69c682b61f5611):
+        - namespace/functions; hash=6adb19769ee45b67
           - custom/exec
           - function/wait
 01:message/developer:
@@ -185,8 +186,8 @@ Settings: relative to window 2
 ## Window 4 (after request 6: input diverged at item 00)
 Settings: same as window 2
 -- request 7 (turn) --
-00:additional_tools/developer (1; hash=736a55652dc9ecbb):
-        - namespace/functions; hash=8b783706d3dcdd1d
+00:additional_tools/developer (1; hash=2e69c682b61f5611):
+        - namespace/functions; hash=6adb19769ee45b67
           - custom/exec
           - function/wait
 01:message/developer:
@@ -217,8 +218,8 @@ Settings: same as window 2
 ## Window 5 (after request 8: input diverged at item 03)
 Settings: same as window 2
 -- request 9 (turn) --
-00:additional_tools/developer (1; hash=736a55652dc9ecbb):
-        - namespace/functions; hash=8b783706d3dcdd1d
+00:additional_tools/developer (1; hash=2e69c682b61f5611):
+        - namespace/functions; hash=6adb19769ee45b67
           - custom/exec
           - function/wait
 01:message/developer:
@@ -345,8 +346,8 @@ Settings: same as window 3
 ## Window 7 (after request 10: input diverged at item 00)
 Settings: same as window 2
 -- request 11 (turn) --
-00:additional_tools/developer (1; hash=736a55652dc9ecbb):
-        - namespace/functions; hash=8b783706d3dcdd1d
+00:additional_tools/developer (1; hash=2e69c682b61f5611):
+        - namespace/functions; hash=6adb19769ee45b67
           - custom/exec
           - function/wait
 01:message/developer:

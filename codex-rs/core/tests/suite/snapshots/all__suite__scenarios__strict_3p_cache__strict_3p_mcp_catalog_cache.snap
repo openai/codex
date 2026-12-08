@@ -21,9 +21,10 @@ Settings:
           - custom/exec
           - function/wait
           - function/request_user_input_async
+          - function/list_agent_models
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=a097b9364047b8bb
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents

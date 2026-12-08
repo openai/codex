@@ -16,14 +16,15 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=6c0a12723c8d571d):
-        - namespace/functions; hash=5fb898be48fd57d5
+00:additional_tools/developer (2; hash=37da8388471b816a):
+        - namespace/functions; hash=d271b8f5fba01520
           - custom/exec
           - function/wait
           - function/exec_command
           - function/write_stdin
           - custom/apply_patch
           - function/view_image
+          - function/list_agent_models
         - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
 01:message/developer:
     <MODEL_INSTRUCTIONS>
@@ -49,14 +50,15 @@ Settings:
 ## Window 2 (after request 3: input diverged at item 02)
 Settings: same as window 1
 -- request 4 (turn) --
-00:additional_tools/developer (2; hash=6c0a12723c8d571d):
-        - namespace/functions; hash=5fb898be48fd57d5
+00:additional_tools/developer (2; hash=37da8388471b816a):
+        - namespace/functions; hash=d271b8f5fba01520
           - custom/exec
           - function/wait
           - function/exec_command
           - function/write_stdin
           - custom/apply_patch
           - function/view_image
+          - function/list_agent_models
         - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
 01:message/developer:
     <MODEL_INSTRUCTIONS>

@@ -6,11 +6,12 @@ Scenario: A V3 worker finishes without sending an automatic result. After evicti
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=f6cda1df82377a17):
-        - namespace/functions; hash=f0a225819133ae09
+00:additional_tools/developer (2; hash=97a542c8ed905b8d):
+        - namespace/functions; hash=9b075e9ca3d3fdbc
           - custom/exec
           - function/wait
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=5a8e688fb27f3fd9
+          - function/list_agent_models
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=8402035bdfa22044
           - function/list_agents
           - function/send_message
           - function/spawn_agent
@@ -50,11 +51,12 @@ Scenario: A V3 worker finishes without sending an automatic result. After evicti
 
 ## Window 2 (after request 6: input diverged at item 03)
 -- request 7 (turn) --
-00:additional_tools/developer (2; hash=f6cda1df82377a17):
-        - namespace/functions; hash=f0a225819133ae09
+00:additional_tools/developer (2; hash=97a542c8ed905b8d):
+        - namespace/functions; hash=9b075e9ca3d3fdbc
           - custom/exec
           - function/wait
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=5a8e688fb27f3fd9
+          - function/list_agent_models
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=8402035bdfa22044
           - function/list_agents
           - function/send_message
           - function/spawn_agent

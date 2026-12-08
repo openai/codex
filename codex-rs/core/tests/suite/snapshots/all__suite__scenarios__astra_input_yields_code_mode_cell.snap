@@ -6,14 +6,15 @@ Scenario: Astra continues after new user input yields a running code cell, then 
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=1626afe5654bfa62):
-        - namespace/functions; hash=0d7ad249e9aff9ae
+00:additional_tools/developer (3; hash=7164782ed84f7f7a):
+        - namespace/functions; hash=a3e16f8a70af6313
           - custom/exec
           - function/wait
           - function/request_user_input_async
+          - function/list_agent_models
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=a097b9364047b8bb
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents

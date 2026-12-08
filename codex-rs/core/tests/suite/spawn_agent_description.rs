@@ -154,15 +154,15 @@ async fn wait_for_model_available(manager: &SharedModelsManager, slug: &str) {
     }
 }
 
-#[test_case(MultiAgentVersion::V1, false; "v1_default")]
-#[test_case(MultiAgentVersion::V2, false; "v2_default")]
+#[test_case(MultiAgentVersion::V1, false; "v1_description")]
+#[test_case(MultiAgentVersion::V2, false; "v2_description")]
 #[test_case(MultiAgentVersion::V2, true; "v2_context")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn model_catalog_flag_controls_refresh(
     multi_agent_version: MultiAgentVersion,
     model_catalog_in_context: bool,
 ) -> Result<()> {
-    // The V1 opt-in case also snapshots the full request history in scenarios.rs.
+    // The V1 context case also snapshots the full request history in scenarios.rs.
     model_catalog_refresh_requests(multi_agent_version, model_catalog_in_context).await?;
     Ok(())
 }
@@ -372,12 +372,18 @@ pub(super) async fn model_catalog_refresh_requests(
                     multi_agent_version == MultiAgentVersion::V2,
                 )
                 .expect("set multi-agent version");
-            if model_catalog_in_context {
-                config
-                    .features
-                    .enable(Feature::ModelCatalogInContext)
-                    .expect("enable context catalogs");
-            }
+            config
+                .features
+                .disable(Feature::ModelCatalogLookup)
+                .expect("disable model lookup");
+            config
+                .features
+                .disable(Feature::HideModelCatalogInContext)
+                .expect("show the inline catalog");
+            config
+                .features
+                .set_enabled(Feature::ModelCatalogInContext, model_catalog_in_context)
+                .expect("set inline catalog placement");
             config.multi_agent_v2.hide_spawn_agent_metadata = false;
             config.base_instructions = Some("Test model instructions.".to_string());
             config.include_environment_context = false;

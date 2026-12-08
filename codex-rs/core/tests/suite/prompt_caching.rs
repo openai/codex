@@ -271,7 +271,13 @@ async fn prompt_tools_are_consistent_across_requests(
     if expected_update_plan_enabled {
         expected_tools_names.push("update_plan");
     }
-    expected_tools_names.extend(["apply_patch", "view_image", "tool_search", "web_search"]);
+    expected_tools_names.extend([
+        "apply_patch",
+        "view_image",
+        "list_agent_models",
+        "tool_search",
+        "web_search",
+    ]);
     let body0 = req1.single_request().body_json();
 
     assert_eq!(req1.single_request().instructions_text(), base_instructions);

@@ -3258,7 +3258,6 @@ async fn v1_multi_agent_tools_defer_when_tool_search_available() {
         });
         set_feature(turn, Feature::Collab, /*enabled*/ true);
         set_feature(turn, Feature::MultiAgentV2, /*enabled*/ false);
-        set_feature(turn, Feature::ModelCatalogLookup, /*enabled*/ true);
     })
     .await;
 
@@ -3302,7 +3301,6 @@ async fn v1_multi_agent_tools_defer_when_tool_search_available() {
 async fn model_lookup_requires_spawn_overrides() {
     let plan = probe(|turn| {
         set_feature(turn, Feature::MultiAgentV2, /*enabled*/ true);
-        set_feature(turn, Feature::ModelCatalogLookup, /*enabled*/ true);
         update_config(turn, |config| {
             config.multi_agent_v2.expose_spawn_agent_model_overrides = false;
         });
@@ -3513,6 +3511,7 @@ async fn code_mode_only_can_expose_namespaced_multi_agent_v2_as_normal_tools() {
         vec![
             "exec",
             "wait",
+            "list_agent_models",
             "agents",
             // Hosted Responses tool.
             "web_search",
@@ -3920,6 +3919,7 @@ async fn hosted_web_search_and_standalone_image_generation_follow_runtime_gates(
             codex_code_mode::PUBLIC_TOOL_NAME,
             codex_code_mode::WAIT_TOOL_NAME,
             // Multi-agent v2 tools.
+            "list_agent_models",
             MULTI_AGENT_V2_NAMESPACE,
             // Hosted Responses tools.
             "web_search",

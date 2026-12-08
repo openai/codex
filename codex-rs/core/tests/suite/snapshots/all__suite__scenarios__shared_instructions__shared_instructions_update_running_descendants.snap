@@ -169,7 +169,7 @@ Scenario: A host updates and clears shared instructions for surviving descendant
 08:message/user:
     continue with the current instructions
 
-## Window 3 (after request 8: input diverged at item 01, settings changed (prompt_cache_key))
+## Window 3 (after request 8: input diverged at item 01, settings changed (prompt_cache_key, tools))
 -- request 9 (turn) --
 00:message/developer:
     You are Codex, a coding agent based on GPT-5. You and the user share one workspace, and your job is to c...rate with them until their goal is genuinely handled. [hash=2a3efec66e7f8963]

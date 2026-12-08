@@ -16,12 +16,13 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=d3237aa851df409b):
-        - namespace/functions; hash=0c67f1c1582ac0d3
+00:additional_tools/developer (3; hash=1eceb48fc2f46310):
+        - namespace/functions; hash=d4e82db084513a6a
           - function/exec_command
           - function/write_stdin
           - custom/apply_patch
           - function/view_image
+          - function/list_agent_models
         - namespace/image_gen: Tools in the image_gen namespace.; hash=7f9a214246396279
           - function/imagegen
         - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7

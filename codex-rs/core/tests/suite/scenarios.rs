@@ -4189,10 +4189,6 @@ async fn list_agent_models_returns_spawn_choices(expose_tiers: bool, snapshot: &
                 .expect("enable V2");
             config
                 .features
-                .enable(Feature::ModelCatalogLookup)
-                .expect("enable lookup");
-            config
-                .features
                 .disable(Feature::UltrafastMode)
                 .expect("disable ultrafast");
             config.include_environment_context = false;

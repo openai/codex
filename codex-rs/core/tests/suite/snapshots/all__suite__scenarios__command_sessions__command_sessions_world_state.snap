@@ -6,14 +6,15 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=f814e03c6810ca5b):
-        - namespace/functions; hash=261d473e36580e83
+00:additional_tools/developer (3; hash=8ca66568be8108a5):
+        - namespace/functions; hash=9ddca5e8a8f1647a
           - custom/exec
           - function/wait
           - function/request_user_input_async
+          - function/list_agent_models
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=132d0256c7f80203
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
@@ -53,14 +54,15 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 2 (after request 3: settings changed (model))
 -- request 4 (turn) --
-00:additional_tools/developer (3; hash=f814e03c6810ca5b):
-        - namespace/functions; hash=261d473e36580e83
+00:additional_tools/developer (3; hash=8ca66568be8108a5):
+        - namespace/functions; hash=9ddca5e8a8f1647a
           - custom/exec
           - function/wait
           - function/request_user_input_async
+          - function/list_agent_models
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=132d0256c7f80203
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
@@ -114,14 +116,15 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 3 (after request 5: input diverged at item 00, settings changed (model))
 -- request 6 (turn) --
-00:additional_tools/developer (3; hash=4abf3c606b845f96):
-        - namespace/functions; hash=48938c16e1891a20
+00:additional_tools/developer (3; hash=4a97a2e52d768f86):
+        - namespace/functions; hash=d15cda816acf5849
           - custom/exec
           - function/wait
           - function/request_user_input_async
+          - function/list_agent_models
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=132d0256c7f80203
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents

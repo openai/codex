@@ -16,8 +16,8 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (4; hash=383451c467a42b4a):
-        - namespace/functions; hash=55e10e5227f03de4
+00:additional_tools/developer (4; hash=9c0d08dcb01fe65a):
+        - namespace/functions; hash=96636d25dfff0735
           - function/exec_command
           - function/write_stdin
           - function/list_mcp_resources
@@ -25,9 +25,10 @@ Settings:
           - function/read_mcp_resource
           - custom/apply_patch
           - function/view_image
+          - function/list_agent_models
         - namespace/message_user: Ask the user questions.; hash=153f54647537e468
           - function/request_user_input
-        - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=c041c3bd4f63167c
+        - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=0fa86590d898695f
           - function/close_agent
           - function/resume_agent
           - function/send_input

@@ -16,14 +16,15 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=6c0a12723c8d571d):
-        - namespace/functions; hash=5fb898be48fd57d5
+00:additional_tools/developer (2; hash=37da8388471b816a):
+        - namespace/functions; hash=d271b8f5fba01520
           - custom/exec
           - function/wait
           - function/exec_command
           - function/write_stdin
           - custom/apply_patch
           - function/view_image
+          - function/list_agent_models
         - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
 01:message/developer:
     <MODEL_INSTRUCTIONS>
@@ -46,14 +47,15 @@ Settings:
 Settings: relative to window 1
   model: "updated-tools-model"
 -- request 3 (turn) --
-00:additional_tools/developer (2; hash=6c0a12723c8d571d):
-        - namespace/functions; hash=5fb898be48fd57d5
+00:additional_tools/developer (2; hash=37da8388471b816a):
+        - namespace/functions; hash=d271b8f5fba01520
           - custom/exec
           - function/wait
           - function/exec_command
           - function/write_stdin
           - custom/apply_patch
           - function/view_image
+          - function/list_agent_models
         - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
 01:message/developer:
     <MODEL_INSTRUCTIONS>
@@ -93,14 +95,15 @@ Settings: relative to window 1
 ## Window 3 (after request 5: input diverged at item 00)
 Settings: same as window 2
 -- request 6 (turn) --
-00:additional_tools/developer (2; hash=8a1b654eb64ceb41):
-        - namespace/functions; hash=7af8a1efaf3f4b77
+00:additional_tools/developer (2; hash=005141bea89e106e):
+        - namespace/functions; hash=75f2fe8f6b8843de
           - custom/exec
           - function/wait
           - function/exec_command
           - function/write_stdin
           - custom/apply_patch
           - function/view_image
+          - function/list_agent_models
         - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
 01:message/developer:
     <MODEL_INSTRUCTIONS>
