@@ -23,6 +23,7 @@ use crate::discover_v2::capability_manager::CapabilityManager;
 use crate::environment_config::ReadEnvironmentConfigError;
 use crate::environment_config::read_environment_config;
 use crate::local_process::Termination;
+use crate::noise_relay::stream_handler::DirectNoiseAttachment;
 use crate::protocol::CapabilityRootsDiscoverParams;
 use crate::protocol::CapabilityRootsDiscoverResponse;
 use crate::protocol::EnvironmentConfigReadParams;
@@ -87,6 +88,7 @@ mod missing_watch;
 
 pub(crate) struct ExecServerHandler {
     pub(super) executor_registration: Option<Arc<ExecutorRegistration>>,
+    pub(super) direct_attachment: Option<DirectNoiseAttachment>,
     session_registry: Arc<SessionRegistry>,
     capability_manager: Arc<CapabilityManager>,
     notifications: RpcNotificationSender,
@@ -113,6 +115,7 @@ impl ExecServerHandler {
     ) -> Self {
         Self {
             executor_registration: None,
+            direct_attachment: None,
             session_registry,
             capability_manager,
             notifications,
@@ -160,6 +163,7 @@ impl ExecServerHandler {
                 params.resume_session_id.clone(),
                 self.notifications.clone(),
                 self.runtime_paths.clone(),
+                self.direct_attachment.clone(),
             )
             .await
         {

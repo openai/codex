@@ -14,6 +14,7 @@ use crate::connection::CHANNEL_CAPACITY;
 use crate::connection::JsonRpcConnection;
 use crate::connection::JsonRpcConnectionEvent;
 use crate::discover_v2::capability_manager::CapabilityManager;
+use crate::noise_relay::stream_handler::DirectNoiseAttachment;
 use crate::rpc::RpcCallError;
 use crate::rpc::RpcNotificationSender;
 use crate::rpc::RpcServerOutboundMessage;
@@ -81,6 +82,7 @@ impl ConnectionProcessor {
             self.clone(),
             transport,
             /*executor_registration*/ None,
+            /*direct_attachment*/ None,
         )
         .await;
     }
@@ -89,12 +91,14 @@ impl ConnectionProcessor {
         &self,
         connection: JsonRpcConnection,
         executor_registration: Option<Arc<ExecutorRegistration>>,
+        direct_attachment: Option<DirectNoiseAttachment>,
     ) {
         run_connection(
             connection,
             self.clone(),
             ConnectionTransport::Relay,
             executor_registration,
+            direct_attachment,
         )
         .await;
     }
@@ -110,6 +114,7 @@ async fn run_connection(
     processor: ConnectionProcessor,
     transport: ConnectionTransport,
     executor_registration: Option<Arc<ExecutorRegistration>>,
+    direct_attachment: Option<DirectNoiseAttachment>,
 ) {
     let ConnectionProcessor {
         capability_manager,
@@ -140,6 +145,7 @@ async fn run_connection(
         http_client_factory,
     );
     handler.executor_registration = executor_registration;
+    handler.direct_attachment = direct_attachment;
     let handler = Arc::new(handler);
 
     let outbound_task = tokio::spawn(async move {
@@ -231,6 +237,8 @@ async fn run_connection(
     }
 
     if *disconnected_rx.borrow() {
+        // A superseded peer may still be sending while we drain queued replies.
+        incoming_rx.close();
         complete_queued_client_responses(&requests, &mut incoming_rx);
     }
     requests.close();
@@ -561,6 +569,7 @@ mod tests {
             },
             crate::telemetry::ConnectionTransport::Stdio,
             /*executor_registration*/ None,
+            /*direct_attachment*/ None,
         ));
         (client_writer, BufReader::new(client_reader).lines(), task)
     }

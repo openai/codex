@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use codex_exec_server_protocol::JSONRPCError;
+use codex_exec_server_protocol::JSONRPCErrorError;
 use codex_exec_server_protocol::JSONRPCNotification;
 use codex_exec_server_protocol::JSONRPCRequest;
 use codex_exec_server_protocol::JSONRPCResponse;
@@ -95,19 +96,24 @@ impl RequestDispatcher {
 
     pub(super) async fn handle_malformed_message(&self, reason: String) -> RequestTaskResult {
         warn!("ignoring malformed exec-server message: {reason}");
-        if self
-            .outgoing_tx
-            .send(RpcServerOutboundMessage::Error {
-                request_id: RequestId::Integer(-1),
-                error: invalid_request(reason),
-            })
+        if !self
+            .send_error(RequestId::Integer(-1), invalid_request(reason))
             .await
-            .is_err()
         {
             return RequestTaskResult::ConnectionClosed;
         }
 
         RequestTaskResult::Completed
+    }
+
+    async fn send_error(&self, request_id: RequestId, error: JSONRPCErrorError) -> bool {
+        let mut disconnected = self.disconnected_rx.clone();
+        let message = RpcServerOutboundMessage::Error { request_id, error };
+        tokio::select! {
+            biased;
+            _ = disconnected.changed() => false,
+            result = self.outgoing_tx.send(message) => result.is_ok(),
+        }
     }
 
     pub(super) async fn handle_notification(
@@ -186,18 +192,11 @@ impl RequestDispatcher {
                 "rpc.dispatch_offset_ns",
                 i64::try_from(queued_at.elapsed().as_nanos()).unwrap_or(i64::MAX),
             );
-            if self
-                .outgoing_tx
-                .send(RpcServerOutboundMessage::Error {
-                    request_id: request.id,
-                    error: method_not_found(format!(
-                        "exec-server stub does not implement `{}` yet",
-                        request.method
-                    )),
-                })
-                .await
-                .is_err()
-            {
+            let error = method_not_found(format!(
+                "exec-server stub does not implement `{}` yet",
+                request.method
+            ));
+            if !self.send_error(request.id, error).await {
                 request_span.record("result", "disconnected");
                 self.telemetry.request_completed(
                     method,

@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::Weak;
 
 use bytes::Bytes;
 use codex_exec_server_protocol::JSONRPCMessage;
@@ -7,11 +8,13 @@ use codex_protocol::protocol::W3cTraceContext;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use crate::ExecServerError;
 use crate::connection::JsonRpcConnection;
 use crate::connection::JsonRpcConnectionEvent;
 use crate::connection::JsonRpcTransport;
+use crate::noise_channel::NoiseChannelPublicKey;
 use crate::noise_relay::message_framing::frame_jsonrpc_message;
 use crate::server::ConnectionProcessor;
 use crate::telemetry::ExecutorRegistration;
@@ -22,6 +25,16 @@ pub(crate) struct NoiseStreamConnection<I, O> {
     pub(crate) disconnected_rx: watch::Receiver<bool>,
     pub(crate) writer_task: JoinHandle<()>,
     pub(crate) executor_registration: Option<Arc<ExecutorRegistration>>,
+    pub(crate) direct_attachment: Option<DirectNoiseAttachment>,
+}
+
+/// The ERS-authorized Noise peer and the disconnect signal for its inbound stream.
+#[derive(Clone)]
+pub(crate) struct DirectNoiseAttachment {
+    pub(crate) harness_key: NoiseChannelPublicKey,
+    pub(crate) detached: CancellationToken,
+    // The relay owns the sender. This handle must not keep a dead stream alive.
+    pub(crate) disconnect: Weak<watch::Sender<bool>>,
 }
 
 pub(crate) struct NoiseOutboundMessage {
@@ -88,6 +101,7 @@ impl NoiseStreamHandler for ConnectionProcessor {
                 transport: JsonRpcTransport::Plain,
             },
             connection.executor_registration,
+            connection.direct_attachment,
         )
         .await;
     }
