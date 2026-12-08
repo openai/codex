@@ -58,6 +58,17 @@ async fn background_launches_keep_consoles_hidden_when_containment_fails() -> an
         .env(PHASE, "hold");
     let mut holder = full_job.spawn_contained(&mut holder_command)?;
 
+    let probe = || {
+        let mut command = Command::new(&executable);
+        command
+            .args(["--exact", TEST_NAME, "--nocapture"])
+            .env(PHASE, "probe")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    };
+
     for (case, job, expected_containment) in [
         (
             "creation failure",
@@ -67,14 +78,7 @@ async fn background_launches_keep_consoles_hidden_when_containment_fails() -> an
         ("assignment failure", Ok(full_job), false),
         ("contained", JobObject::create(), true),
     ] {
-        let mut command = Command::new(&executable);
-        command
-            .args(["--exact", TEST_NAME, "--nocapture"])
-            .env(PHASE, "probe")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let (child, job) = JobObject::spawn_background_with_job(&mut command, job)?;
+        let (child, job) = JobObject::spawn_background_with_job(&mut probe(), job)?;
         assert_eq!(job.is_some(), expected_containment, "{case}");
         let output =
             tokio::time::timeout(Duration::from_secs(/*secs*/ 10), child.wait_with_output())
@@ -83,5 +87,19 @@ async fn background_launches_keep_consoles_hidden_when_containment_fails() -> an
         assert!(String::from_utf8_lossy(&output.stdout).contains("background probe completed"));
     }
     tokio::time::timeout(Duration::from_secs(/*secs*/ 10), holder.wait()).await??;
+
+    // A running child may have already done work. Assignment failure must return that same child.
+    let mut attempted_pid = 0;
+    let (child, job) = JobObject::spawn_running_background_with(&mut probe(), |_, handle| {
+        // SAFETY: the child owns this live process handle throughout the assignment attempt.
+        attempted_pid = unsafe { winapi::um::processthreadsapi::GetProcessId(handle.cast()) };
+        Err(io::Error::other("forced assignment failure"))
+    })?;
+    assert!(job.is_none());
+    assert_eq!(child.id(), Some(attempted_pid));
+    let output =
+        tokio::time::timeout(Duration::from_secs(/*secs*/ 10), child.wait_with_output()).await??;
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("background probe completed"));
     Ok(())
 }

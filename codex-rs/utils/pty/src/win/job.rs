@@ -196,6 +196,29 @@ impl JobObject {
         }
     }
 
+    /// Starts a running background process and immediately attempts job assignment.
+    /// Unlike a suspended launch, a parent crash cannot strand it suspended.
+    pub fn spawn_running_background(command: &mut Command) -> io::Result<(Child, Option<Self>)> {
+        Self::spawn_running_background_with(command, Self::assign_process)
+    }
+
+    fn spawn_running_background_with(
+        command: &mut Command,
+        assign: impl FnOnce(&Self, RawHandle) -> io::Result<()>,
+    ) -> io::Result<(Child, Option<Self>)> {
+        let job = Self::create().ok();
+        let child = command
+            .creation_flags(CREATE_NO_WINDOW)
+            .kill_on_drop(true)
+            .spawn()?;
+        let job = job.filter(|job| {
+            child
+                .raw_handle()
+                .is_some_and(|handle| assign(job, handle).is_ok())
+        });
+        Ok((child, job))
+    }
+
     /// Starts a console-free background process, falling back when containment is unavailable.
     /// The returned job owns the contained process tree when assignment succeeds.
     pub fn spawn_background(command: &mut Command) -> io::Result<(Child, Option<Self>)> {
