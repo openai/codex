@@ -181,9 +181,10 @@ async fn build_and_install_compaction(
                 match fallback_result {
                     Ok(attempt) => (attempt, fallback_turn_context),
                     Err(fallback_error)
-                        if crate::responses_retry::is_terminal_sampling_outcome(
-                            &fallback_error,
-                        ) =>
+                        if crate::tasks::ends_turn_as_interrupted(&fallback_error)
+                            || crate::responses_retry::is_terminal_sampling_outcome(
+                                &fallback_error,
+                            ) =>
                     {
                         return Err(fallback_error);
                     }

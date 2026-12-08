@@ -156,7 +156,7 @@ pub(super) async fn run_remote_compact_v2_attempt(
                 base_instructions,
                 input,
                 metadata,
-                CompactionRequestTransport::Foreground(client_session),
+                CompactionRequestTransport::Foreground(client_session, compaction_metadata.phase()),
                 None,
             )
         }

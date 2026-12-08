@@ -4108,6 +4108,54 @@ async fn pre_sampling_compact_advised_errors_fall_back_then_retry_on_selected_mo
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupt_during_compaction_fallback_retry_aborts_the_turn() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = start_mock_server().await;
+    let request_log = mount_response_sequence(
+        &server,
+        vec![
+            sse_response(responses::sse_completed("before-switch")),
+            invalid_request_response("previous model rejected compaction"),
+            wiremock::ResponseTemplate::new(/*s*/ 503)
+                .insert_header("Retry-After", "60")
+                .set_body_json(json!({ "error": { "code": "server_is_overloaded" } })),
+        ],
+    )
+    .await;
+    let test = test_codex()
+        .with_model_info_override("gpt-5.4", |model| model.comp_hash = Some("a".into()))
+        .with_model_info_override("gpt-5.2", |model| model.comp_hash = Some("b".into()))
+        .with_model("gpt-5.4")
+        .with_config(|config| config.model_provider.request_max_retries = Some(0))
+        .build_with_auto_env(&server)
+        .await?;
+
+    test.submit_text_turn("before switch").await?;
+    test.codex
+        .start_or_steer_turn(disabled_permission_user_turn(
+            "after switch",
+            test.cwd.path().to_path_buf(),
+            "gpt-5.2".into(),
+        ))
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::StreamError(_))
+    })
+    .await;
+    assert_eq!(request_log.requests()[2].body_json()["model"], "gpt-5.2");
+
+    test.codex.submit(Op::Interrupt).await?;
+    wait_for_event(&test.codex, |event| match event {
+        EventMsg::Error(error) => panic!("unexpected compaction failure: {error:?}"),
+        EventMsg::TurnAborted(_) => true,
+        _ => false,
+    })
+    .await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manual_local_compaction_retries_only_when_the_error_allows_it() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -4138,9 +4186,100 @@ async fn manual_local_compaction_retries_only_when_the_error_allows_it() -> Resu
     Ok(())
 }
 
+#[test_case::test_case(openai_model_provider; "remote")]
+#[test_case::test_case(local_compaction_provider; "local")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupt_during_pre_turn_compaction_network_wait_preserves_prompt(
+    provider: fn(&MockServer) -> ModelProviderInfo,
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = start_mock_server().await;
+    // Reserve the port without listening so the connection fails deterministically.
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.bind("127.0.0.1:0".parse()?)?;
+    let mut provider = provider(&server);
+    provider.base_url = Some(format!("http://{}/v1", socket.local_addr()?));
+    provider.request_max_retries = Some(0);
+    provider.stream_max_retries = Some(0);
+    let test = test_codex()
+        .with_config(move |config| {
+            config.model_provider = provider;
+            config.model_auto_compact_token_limit = Some(100);
+        })
+        .build_with_auto_env(&server)
+        .await?;
+
+    test.codex
+        .inject_response_items(vec![responses::user_message_item(&"x".repeat(1_000))])
+        .await?;
+    let prompt = "continue after compaction";
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: prompt.into(),
+            text_elements: Vec::new(),
+        }]))
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::ItemStarted(item) if matches!(item.item, TurnItem::ContextCompaction(_)))
+    })
+    .await;
+    let message = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::StreamError(error) => Some(error.message.clone()),
+        EventMsg::Error(error) => panic!("unexpected compaction failure: {error:?}"),
+        _ => None,
+    })
+    .await;
+    assert_eq!(message, "Reconnecting... waiting for network");
+    test.codex.submit(Op::Interrupt).await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnAborted(_))
+    })
+    .await;
+
+    let response = mount_sse_once(&server, sse(vec![ev_completed("resumed")])).await;
+    let resumed = test_codex().restart_with_auto_env(&server, &test).await?;
+    resumed.submit_text_turn("after restart").await?;
+    let messages = response.single_request().message_input_texts("user");
+    assert_eq!(messages.iter().filter(|text| *text == prompt).count(), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn post_turn_remote_compaction_keeps_its_shorter_retry_limit() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = start_mock_server().await;
+    mount_sse_once(
+        &server,
+        sse(vec![
+            ev_assistant_message("answer", FINAL_REPLY),
+            ev_completed_with_tokens("r1", /*total_tokens*/ 500),
+        ]),
+    )
+    .await;
+    let attempts = responses::mount_response_handler(&server, |_| {
+        sse_response(sse(vec![responses::ev_response_created("incomplete")]))
+    })
+    .await;
+    let test = test_codex()
+        .with_config(|config| {
+            config.model_auto_compact_token_limit = Some(200);
+            config.model_post_turn_compact_threshold_percent = 50;
+            config.model_provider.stream_max_retries = Some(5);
+        })
+        .build_with_auto_env(&server)
+        .await?;
+
+    test.submit_text_turn("answer before compacting").await?;
+    assert_eq!(attempts.requests().len(), 3);
+    Ok(())
+}
+
 /// Manual compaction keeps the configured retry limit even when the server supplies advice.
 #[test_case::test_case(0; "no_retries")]
 #[test_case::test_case(2; "two_retries")]
+#[test_case::test_case(5; "five_retries")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manual_remote_compact_advice_respects_retry_limit(max_retries: u64) {
     skip_if_no_network!();

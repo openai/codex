@@ -2188,7 +2188,6 @@ async fn run_sampling_request(
         Arc::clone(&step_context),
         turn_diff_tracker,
     );
-    let max_retries = turn_context.provider.info().stream_max_retries();
     let incremental_tools = sess
         .current_window_uses_incremental_tools(&step_context)
         .await;
@@ -2338,7 +2337,6 @@ async fn run_sampling_request(
         }
         let retry = handle_response_stream_error(
             &mut retry_state,
-            max_retries,
             err,
             client_session,
             &sess,
