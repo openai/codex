@@ -1,4 +1,6 @@
+use crate::manifest::LoadedPluginManifest;
 use crate::manifest::ManifestCache;
+use crate::manifest::PluginManifestFormat;
 use crate::manifest::PluginManifestInterface;
 use codex_app_server_protocol::PluginAuthPolicy;
 use codex_app_server_protocol::PluginInstallPolicy;
@@ -74,10 +76,7 @@ impl MarketplacePluginManifestFallback {
         self.has_metadata.then_some(self.contents())
     }
 
-    pub(crate) fn parse_for_plugin_root(
-        &self,
-        plugin_root: &Path,
-    ) -> Option<crate::manifest::PluginManifest> {
+    fn parse_for_plugin_root(&self, plugin_root: &Path) -> Option<crate::manifest::PluginManifest> {
         crate::manifest::parse_plugin_manifest(
             plugin_root,
             &fallback_plugin_manifest_path(plugin_root),
@@ -90,12 +89,7 @@ impl MarketplacePluginManifestFallback {
         // Materialized sources have no plugin root before install. Parse against a host-native
         // synthetic absolute root, then discard path-bearing fields so listings expose metadata only.
         let plugin_root = Path::new(if cfg!(windows) { r"C:\" } else { "/" });
-        let mut manifest = crate::manifest::parse_plugin_manifest(
-            plugin_root,
-            &fallback_plugin_manifest_path(plugin_root),
-            &self.contents,
-        )
-        .ok()?;
+        let mut manifest = self.parse_for_plugin_root(plugin_root)?;
         manifest.paths = crate::manifest::PluginManifestPaths {
             onboarding_skill: None,
             skills: Vec::new(),
@@ -544,17 +538,12 @@ impl MarketplacePluginEntry {
             marketplace_plugin_manifest_fallback(name, category.as_deref(), &manifest_fields);
 
         let manifest = match &source {
-            MarketplacePluginSource::Local { path } => {
-                if codex_utils_plugins::find_plugin_manifest_path(path.as_path()).is_some() {
-                    manifest_cache
-                        .load(path.as_path())
-                        .map(|loaded| loaded.manifest)
-                } else if manifest_fallback.has_metadata {
-                    manifest_fallback.parse_for_plugin_root(path.as_path())
-                } else {
-                    None
-                }
-            }
+            MarketplacePluginSource::Local { path } => load_local_manifest(
+                manifest_cache,
+                path.as_path(),
+                manifest_fallback.has_metadata.then_some(&manifest_fallback),
+            )
+            .map(|loaded| loaded.manifest),
             MarketplacePluginSource::Git { .. } | MarketplacePluginSource::Npm { .. }
                 if manifest_fallback.has_metadata =>
             {
@@ -1134,6 +1123,20 @@ fn resolve_marketplace_interface(
     } else {
         None
     }
+}
+
+pub(crate) fn load_local_manifest(
+    cache: &ManifestCache,
+    plugin_root: &Path,
+    fallback: Option<&MarketplacePluginManifestFallback>,
+) -> Option<LoadedPluginManifest> {
+    if let Some(path) = codex_utils_plugins::find_plugin_manifest_path(plugin_root) {
+        return cache.load_from_path(plugin_root, &path);
+    }
+    Some(LoadedPluginManifest {
+        manifest: fallback?.parse_for_plugin_root(plugin_root)?,
+        format: PluginManifestFormat::Legacy,
+    })
 }
 
 fn fallback_plugin_manifest_path(plugin_root: &Path) -> PathBuf {

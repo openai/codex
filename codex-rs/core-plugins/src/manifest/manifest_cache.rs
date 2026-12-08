@@ -58,7 +58,15 @@ impl ManifestCache {
 
     pub(crate) fn load(&self, plugin_root: &Path) -> Option<LoadedPluginManifest> {
         let manifest_path = find_plugin_manifest_path(plugin_root)?;
-        let contents = fs::read_to_string(&manifest_path).ok()?;
+        self.load_from_path(plugin_root, &manifest_path)
+    }
+
+    pub(crate) fn load_from_path(
+        &self,
+        plugin_root: &Path,
+        manifest_path: &Path,
+    ) -> Option<LoadedPluginManifest> {
+        let contents = fs::read_to_string(manifest_path).ok()?;
         let is_agent_plugin =
             manifest_path == plugin_root.join(AGENT_PLUGIN_MANIFEST_RELATIVE_PATH);
         let overlay = if is_agent_plugin {
@@ -72,7 +80,7 @@ impl ManifestCache {
         match parse_resolved_plugin_manifest(
             self,
             plugin_root,
-            &manifest_path,
+            manifest_path,
             &contents,
             overlay
                 .as_ref()

@@ -381,16 +381,18 @@ plugins = true
 "#,
     );
 
+    let marketplace_path =
+        AbsolutePathBuf::try_from(repo_root.join(".agents/plugins/marketplace.json")).unwrap();
+    let listed = find_marketplace_plugin(&marketplace_path, "sample-plugin").unwrap();
+    assert!(listed.manifest.is_none());
+
     let config = load_config(tmp.path(), &repo_root).await;
     let err = test_plugins_manager(tmp.path().to_path_buf())
         .read_plugin_for_config(
             &config,
             &PluginReadRequest {
                 plugin_name: "sample-plugin".to_string(),
-                marketplace_path: AbsolutePathBuf::try_from(
-                    repo_root.join(".agents/plugins/marketplace.json"),
-                )
-                .unwrap(),
+                marketplace_path,
             },
         )
         .await
