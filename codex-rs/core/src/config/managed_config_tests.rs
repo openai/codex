@@ -1018,7 +1018,7 @@ fn retired_feature_requirements_do_not_pin_configured_values(
     Ok(())
 }
 
-#[test_case::test_case("", ApprovalsReviewer::AutoReview; "workspace")]
+#[test_case::test_case("", ApprovalsReviewer::User; "workspace")]
 #[test_case::test_case("approval_policy = 'never'", ApprovalsReviewer::User; "never")]
 #[test_case::test_case("model_provider = 'ollama'", ApprovalsReviewer::User; "other_provider")]
 #[test_case::test_case("approvals_reviewer = 'user'", ApprovalsReviewer::User; "explicit_manual")]
@@ -1066,7 +1066,7 @@ async fn approvals_reviewer_stays_manual_outside_workspace_write(
 
 #[test_case::test_case("default_permissions = ':workspace'", "allowed_approvals_reviewers = ['user']", ApprovalsReviewer::User; "require_manual")]
 #[test_case::test_case("default_permissions = ':read-only'", "allowed_approvals_reviewers = ['guardian_subagent']", ApprovalsReviewer::AutoReview; "require_auto_review")]
-#[test_case::test_case("default_permissions = ':workspace'\napproval_policy = 'never'", "allowed_approval_policies = ['on-request']", ApprovalsReviewer::AutoReview; "effective_approval_policy")]
+#[test_case::test_case("default_permissions = ':workspace'\napproval_policy = 'never'", "allowed_approval_policies = ['on-request']", ApprovalsReviewer::User; "effective_approval_policy")]
 #[tokio::test]
 async fn approvals_reviewer_defaults_follow_requirements(
     contents: &str,

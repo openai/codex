@@ -4667,30 +4667,11 @@ impl Config {
                 &mut constrained_approvals_reviewer,
                 &mut startup_warnings,
             )?;
-        } else {
-            let effective_profile = constrained_permission_profile
-                .get()
-                .clone()
-                .materialize_project_roots_with_workspace_roots(&workspace_roots);
-            let reviewer = if model_provider_id == OPENAI_PROVIDER_ID
-                && features.enabled(Feature::GuardianApproval)
-                && sandbox_mode_requirement_for_permission_profile(&effective_profile)
-                    == SandboxModeRequirement::WorkspaceWrite
-                && crate::guardian::routes_approval_policy_to_guardian(
-                    constrained_approval_policy.value(),
-                    ApprovalsReviewer::AutoReview,
-                )
-            {
-                ApprovalsReviewer::AutoReview
-            } else {
-                ApprovalsReviewer::User
-            };
-            if let Err(err) = constrained_approvals_reviewer.set(reviewer) {
-                tracing::warn!(
-                    error = %err,
-                    "default approvals reviewer is disallowed by requirements; falling back to required default"
-                );
-            }
+        } else if let Err(err) = constrained_approvals_reviewer.set(ApprovalsReviewer::User) {
+            tracing::warn!(
+                error = %err,
+                "default approvals reviewer is disallowed by requirements; falling back to required default"
+            );
         }
         apply_requirement_constrained_value(
             "web_search_mode",
