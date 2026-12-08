@@ -110,6 +110,12 @@ pub struct CodexHarnessMetadata {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub file_audio_transcripts: BTreeMap<String, Arc<str>>,
 
+    /// One slot per retained inline recording, in content order. A missing value
+    /// marks unsupported user audio, a storage omission or an optional standalone miss.
+    /// Never sent to the parent model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline_audio_transcripts: Vec<Option<Arc<str>>>,
+
     /// Tool audio file IDs whose completed speech did not fit the transcript budget.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub omitted_tool_audio_transcripts: BTreeSet<String>,

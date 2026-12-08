@@ -6,6 +6,7 @@ use anyhow::Context as _;
 use codex_attachment_store::UploadContent;
 use codex_attachment_store::UploadRequest;
 use codex_core::config::Constrained;
+use codex_core::context::AudioTranscriber;
 use codex_core::context::AudioTranscriptProvider;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::models::AudioReference;
@@ -158,8 +159,10 @@ async fn recorded_audio_transcript_reaches_guardian() -> Result<()> {
     Ok(())
 }
 
+#[test_case(true; "file")]
+#[test_case(false; "inline")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn recorded_tool_audio_transcript_reaches_guardian() -> Result<()> {
+async fn recorded_tool_audio_transcript_reaches_guardian(file_backed: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(
         Ok(()),
@@ -197,19 +200,37 @@ async fn recorded_tool_audio_transcript_reaches_guardian() -> Result<()> {
         ],
     )
     .await;
+    let provider = if file_backed {
+        AudioTranscriptProvider::new(move |file_id| {
+            (file_id == "file_tool_audio").then(|| Arc::<str>::from(transcript))
+        })
+    } else {
+        AudioTranscriptProvider::with_transcriber(move |_| {
+            let resolve: AudioTranscriber = Box::new(move |recordings, slots| {
+                assert_eq!(recordings.len(), 1);
+                assert_eq!(recordings[0].mime, "audio/wav");
+                slots[0] = Some(transcript.into());
+                Box::pin(std::future::ready(()))
+            });
+            Box::pin(std::future::ready(Some(resolve)))
+        })
+    };
     let test = test_codex()
         .with_image_store(Arc::new(TestAudioDurationStore::default()))
-        .with_thread_extension(AudioTranscriptProvider::new(move |file_id| {
-            (file_id == "file_tool_audio").then(|| Arc::<str>::from(transcript))
-        }))
+        .with_thread_extension(provider)
         .with_model_info_override("gpt-5.5", |model| {
             model.input_modalities.push(InputModality::Audio);
             model.tool_mode = Some(ToolMode::Direct);
             model.auto_review_model_override = Some("gpt-5.6-luna".to_owned());
         })
-        .with_config(|config| {
+        .with_config(move |config| {
             config.allow_persistent_dynamic_tool_updates = true;
-            assert!(config.features.enable(Feature::FileBackedToolAudio).is_ok());
+            assert!(
+                config
+                    .features
+                    .set_enabled(Feature::FileBackedToolAudio, file_backed)
+                    .is_ok()
+            );
             config.approvals_reviewer = ApprovalsReviewer::AutoReview;
             config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
             config.model_provider.stream_max_retries = Some(0);
@@ -236,14 +257,13 @@ async fn recorded_tool_audio_transcript_reaches_guardian() -> Result<()> {
     })
     .await;
     assert_eq!(call.tool, "recording");
+    let audio_url = super::super::audio_truncation::pcm_wav_data_url(/*sample_count*/ 4_000);
     test.codex
         .submit(Op::DynamicToolResponse {
             id: call.call_id,
             response: DynamicToolResponse {
                 content_items: vec![DynamicToolCallOutputContentItem::InputAudio {
-                    audio_url: super::super::audio_truncation::pcm_wav_data_url(
-                        /*sample_count*/ 4_000,
-                    ),
+                    audio_url: audio_url.clone(),
                 }],
                 success: true,
             },
@@ -259,10 +279,12 @@ async fn recorded_tool_audio_transcript_reaches_guardian() -> Result<()> {
     let requests = mock.requests();
     assert_eq!(requests.len(), 4);
     let output = requests[1].function_call_output(call_id);
-    assert_eq!(
-        output["output"],
-        json!([{"type":"input_audio", "file_id":"file_tool_audio"}]),
-    );
+    let expected = if file_backed {
+        json!([{"type":"input_audio", "file_id":"file_tool_audio"}])
+    } else {
+        json!([{"type":"input_audio", "audio_url":audio_url}])
+    };
+    assert_eq!(output["output"], expected);
     let guardian = &requests[2];
     assert_eq!(
         guardian.body_json()["client_metadata"]["x-openai-subagent"],
@@ -275,7 +297,7 @@ async fn recorded_tool_audio_transcript_reaches_guardian() -> Result<()> {
     }
 
     let mut snapshot = context_snapshot::format_request_history_snapshot(
-        "File-backed tool audio goes to the main model and its tool-attributed transcript goes to Guardian.",
+        "Inline and file-backed tool audio send the same tool-attributed transcript to Guardian.",
         &requests,
         &ContextSnapshotOptions::default()
             .rewrite_known_segments()

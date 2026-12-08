@@ -73,7 +73,7 @@ impl AudioPreparationError {
 pub fn prepare_response_items(items: &mut [ResponseItem]) {
     for item in items {
         match item {
-            ResponseItem::Message { content, .. } => prepare_message_content(content),
+            ResponseItem::Message { content, .. } => prepare_message_content(content, drop),
             ResponseItem::FunctionCallOutput { output, .. }
             | ResponseItem::CustomToolCallOutput { output, .. } => {
                 if let Some(content) = output.content_items_mut() {
@@ -99,17 +99,22 @@ pub fn prepare_response_items(items: &mut [ResponseItem]) {
     }
 }
 
-fn prepare_message_content(items: &mut [ContentItem]) {
+/// Yields validated inline clips in message order, skipping invalid and file-backed parts.
+pub fn prepare_message_content(items: &mut [ContentItem], mut retain: impl FnMut(PreparedAudio)) {
     for item in items {
         if let ContentItem::InputAudio {
             audio: AudioReference::Inline { audio_url },
         } = item
-            && let Err(error) = prepare_audio(audio_url)
         {
-            warn!(%error, "failed to prepare message audio");
-            *item = ContentItem::InputText {
-                text: error.placeholder().to_string(),
-            };
+            match prepare_inline_audio(audio_url) {
+                Ok(audio) => retain(audio),
+                Err(error) => {
+                    warn!(%error, "failed to prepare message audio");
+                    *item = ContentItem::InputText {
+                        text: error.placeholder().to_string(),
+                    };
+                }
+            }
         }
     }
 }
@@ -119,7 +124,7 @@ fn prepare_tool_output_content(items: &mut [FunctionCallOutputContentItem]) {
         if let FunctionCallOutputContentItem::InputAudio {
             audio: AudioReference::Inline { audio_url },
         } = item
-            && let Err(error) = prepare_audio(audio_url)
+            && let Err(error) = prepare_inline_audio(audio_url)
         {
             warn!(%error, "failed to prepare tool output audio");
             *item = FunctionCallOutputContentItem::InputText {
@@ -312,22 +317,24 @@ fn opus_packet_samples(packet: &[u8]) -> Option<u64> {
     (1..=5760).contains(&samples).then_some(samples)
 }
 
-/// Validate the data URL and measure its decoded duration in the same pass.
-pub fn prepare_and_measure_inline_audio(
-    audio_url: &mut String,
-) -> Result<usize, AudioPreparationError> {
-    let (mime, bytes) = decode_audio(audio_url)?;
-    normalize_validated_header(audio_url, mime);
-    Ok(token_count_from_samples(
-        audio_url,
-        decoded_sample_count(mime, &bytes),
-    ))
+/// A validated recording. Reuse the decoded bytes for measurement and transcription.
+pub struct PreparedAudio {
+    pub mime: &'static str,
+    pub bytes: Vec<u8>,
 }
 
-fn prepare_audio(audio_url: &mut String) -> Result<(), AudioPreparationError> {
-    let (mime, _) = decode_audio(audio_url)?;
+impl PreparedAudio {
+    pub fn token_count(&self, audio_url: &str) -> usize {
+        token_count_from_samples(audio_url, decoded_sample_count(self.mime, &self.bytes))
+    }
+}
+
+pub fn prepare_inline_audio(
+    audio_url: &mut String,
+) -> Result<PreparedAudio, AudioPreparationError> {
+    let (mime, bytes) = decode_audio(audio_url)?;
     normalize_validated_header(audio_url, mime);
-    Ok(())
+    Ok(PreparedAudio { mime, bytes })
 }
 
 // The standard base64 decoder has already validated the payload, including padding.

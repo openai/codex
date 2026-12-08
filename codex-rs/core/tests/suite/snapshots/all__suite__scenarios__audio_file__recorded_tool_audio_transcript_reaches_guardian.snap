@@ -3,7 +3,7 @@ source: core/tests/suite/scenarios_audio_file_tests.rs
 assertion_line: 292
 expression: snapshot
 ---
-Scenario: File-backed tool audio goes to the main model and its tool-attributed transcript goes to Guardian.
+Scenario: Inline and file-backed tool audio send the same tool-attributed transcript to Guardian.
 
 ## Window 1
 -- request 1 (turn) --

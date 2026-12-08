@@ -17,7 +17,6 @@ use super::AudioTrim;
 use super::Clip;
 use super::Edits;
 use super::apply_edits;
-use super::audio_parts;
 use super::install_checkpoint;
 use super::locate_clips;
 use super::required_for_turn;
@@ -54,7 +53,12 @@ pub(crate) fn retry_compaction(
 ) -> bool {
     if !combined_limit(error)
         || *retries >= MAX_AUDIO_RETRIES
-        || input.iter().flat_map(audio_parts).take(2).count() < 2
+        || input
+            .iter()
+            .flat_map(ResponseItem::audio_parts)
+            .take(2)
+            .count()
+            < 2
     {
         return false;
     }
@@ -64,7 +68,8 @@ pub(crate) fn retry_compaction(
             if required_for_turn(item, turn_start, sampled) {
                 return None;
             }
-            audio_parts(&item.item)
+            item.item
+                .audio_parts()
                 .next()
                 .map(|(part, _)| (index, part))
         });
@@ -121,7 +126,10 @@ impl Submitted {
         }
         let mut candidates = self.clips.iter().filter_map(|clip| {
             let (item, part) = clip.source;
-            let (_, audio) = audio_parts(&items[item].item).find(|(index, _)| *index == part)?;
+            let (_, audio) = items[item]
+                .item
+                .audio_parts()
+                .find(|(index, _)| *index == part)?;
             (only
                 || self.history.file_audio_durations.responses_samples(audio)
                     > codex_utils_audio::MAX_AUDIO_SECONDS

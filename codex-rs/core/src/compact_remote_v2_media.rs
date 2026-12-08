@@ -111,6 +111,23 @@ pub(super) fn truncate_message_to_token_budget(
     set_annotated_content(&mut envelope.item, retained)?;
     retain_referenced_audio_transcripts(&mut envelope);
     if let Some(metadata) = &mut envelope.metadata {
+        // Inline transcripts are positional. Only the discarded prefix remains
+        // in `content`, including any older clips separated by charged media.
+        let slots = &mut metadata.inline_audio_transcripts;
+        if !slots.is_empty() {
+            let dropped = content
+                .iter()
+                .filter(|part| {
+                    matches!(
+                        part.content(),
+                        ContentItem::InputAudio {
+                            audio: AudioReference::Inline { .. }
+                        }
+                    )
+                })
+                .count();
+            slots.drain(..dropped.min(slots.len()));
+        }
         metadata.mark_retained_sources_incomplete();
     }
     Some(envelope)

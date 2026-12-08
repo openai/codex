@@ -805,6 +805,7 @@ fn build_compacted_history_with_limit(
             let mut harness_metadata = message.harness_metadata.cloned();
             if let Some(metadata) = &mut harness_metadata {
                 metadata.file_audio_transcripts.clear();
+                metadata.inline_audio_transcripts.clear();
             }
             let preserve_content = tokens <= remaining
                 && content

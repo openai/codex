@@ -31,6 +31,8 @@ use crate::outgoing_message::ThreadScopedOutgoingMessageSender;
 use crate::thread_state::ThreadListenerCommand;
 use crate::thread_state::ThreadStateManager;
 
+mod audio_transcripts;
+
 pub(crate) struct ThreadExtensionDependencies {
     pub(crate) thread_state_manager: ThreadStateManager,
     pub(crate) sample_responses: Arc<crate::thread_sample::SampleResponseRegistry>,
@@ -74,6 +76,8 @@ pub(crate) fn thread_extensions(
     let mut builder = ExtensionRegistryBuilder::<Config>::with_event_sink(Arc::clone(&event_sink));
     builder.context_only_input_source("automation_run");
     builder.thread_lifecycle_contributor(Arc::new(thread_state_manager));
+    // A thread can override the server's feature defaults in either direction.
+    builder.thread_lifecycle_contributor(Arc::new(audio_transcripts::LocalAudioTranscripts));
     if config
         .features
         .enabled(codex_features::Feature::MultiEnvCopyFile)

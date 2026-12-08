@@ -3223,6 +3223,7 @@ async fn drain_in_flight(
     in_flight: &mut (impl Stream<Item = CodexResult<ResponseItemEnvelope>> + Unpin),
     sess: Arc<Session>,
     step_context: &StepContext,
+    tool_cancellation: &CancellationToken,
 ) {
     let turn_context = &step_context.turn;
     while let Some(res) = in_flight.next().await {
@@ -3234,12 +3235,8 @@ async fn drain_in_flight(
                     &envelope.item,
                 )
                 .await;
-                sess.record_annotated_conversation_items(
-                    turn_context,
-                    &step_context.settings.model_info,
-                    vec![envelope],
-                )
-                .await;
+                sess.record_step_items(step_context, vec![envelope], tool_cancellation)
+                    .await;
             }
             Err(err) => {
                 error_or_panic(format!("in-flight tool future failed during drain: {err}"));
@@ -4186,7 +4183,13 @@ async fn try_run_sampling_request(
             turn.id = %turn_context.sub_id,
         );
         let mut outputs = futures::stream::iter(completed_tools).chain(in_flight);
-        drain_in_flight(&mut outputs, Arc::clone(&sess), &step_context).await;
+        drain_in_flight(
+            &mut outputs,
+            Arc::clone(&sess),
+            &step_context,
+            tool_cancellation,
+        )
+        .await;
     }
 
     if should_emit_token_count {

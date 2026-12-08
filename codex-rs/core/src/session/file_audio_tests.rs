@@ -119,8 +119,12 @@ fn transient_upload_failure_retains_inline_audio_but_invalid_attachments_are_omi
         ),
     ] {
         let result = Err(AttachmentStoreError::new(kind, "upload failed"));
-        let part =
-            tool_audio_after_upload(result, "audio/wav", "data:audio/x-wav;base64,QQ==".into());
+        let part = tool_audio_after_upload(
+            result,
+            "audio/wav",
+            "data:audio/x-wav;base64,QQ==".into(),
+            &mut None,
+        );
         assert_eq!(serde_json::to_value(part).unwrap(), expected);
     }
 }
@@ -137,9 +141,9 @@ async fn prepared_tool_output(
         .unwrap(),
         metadata: Some(metadata),
     };
-    prepare_new_items(
-        std::slice::from_mut(&mut item),
-        &codex_attachment_store::InlineAttachmentStore,
+    prepare_new_item(
+        &mut item,
+        Some(&codex_attachment_store::InlineAttachmentStore),
         "thread",
         /*ephemeral*/ false,
         limit,
@@ -217,9 +221,9 @@ async fn producer_bounded_audio_keeps_siblings_after_a_transcript_miss() {
         (file_id == "file_healthy_clip").then(|| Arc::from("Healthy recording."))
     });
 
-    prepare_new_items(
-        std::slice::from_mut(&mut envelope),
-        &codex_attachment_store::InlineAttachmentStore,
+    prepare_new_item(
+        &mut envelope,
+        Some(&codex_attachment_store::InlineAttachmentStore),
         "thread",
         /*ephemeral*/ false,
         /*default_token_limit*/ 24_000,
@@ -229,7 +233,7 @@ async fn producer_bounded_audio_keeps_siblings_after_a_transcript_miss() {
         serde_json::to_value(&envelope.item).unwrap()["output"],
         json!([first, healthy, caption])
     );
-    capture_tool_audio(&provider, &mut envelope);
+    capture_tool_audio(&provider, &mut envelope, BTreeMap::new());
 
     assert_eq!(
         serde_json::to_value(envelope.item).unwrap()["output"],

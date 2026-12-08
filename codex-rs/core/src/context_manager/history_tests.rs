@@ -97,11 +97,15 @@ fn standalone_tool_audio_transcripts_preserve_the_tool_namespace() {
             "type": "function_call_output",
             "name": "recording",
             "namespace": namespace,
-            "output": [{"type": "input_audio", "file_id": "recording-file"}],
+            "output": [
+                {"type": "input_audio", "audio_url": "data:audio/wav;base64,AA=="},
+                {"type": "input_audio", "file_id": "recording-file"}
+            ],
         }))
         .unwrap(),
         metadata: Some(CodexHarnessMetadata {
             file_audio_transcripts: [("recording-file".to_owned(), Arc::from(transcript))].into(),
+            inline_audio_transcripts: vec![None],
             tool_audio_budget_applied: true,
             ..Default::default()
         }),
@@ -136,9 +140,11 @@ fn tool_audio_evidence_deduplicates_files_and_reports_one_budget_omission() {
         "output": [
             {"type": "input_audio", "file_id": "first"},
             {"type": "input_audio", "file_id": "first"},
+            {"type": "input_audio", "audio_url": "data:audio/wav;base64,AA=="},
             {"type": "input_audio", "file_id": "omitted"},
             {"type": "input_audio", "file_id": "omitted"},
             {"type": "input_audio", "file_id": "also-omitted"},
+            {"type": "input_audio", "audio_url": "data:audio/wav;base64,AQ=="},
             {"type": "input_audio", "file_id": "silent"},
         ],
     }))
@@ -153,6 +159,7 @@ fn tool_audio_evidence_deduplicates_files_and_reports_one_budget_omission() {
         ]
         .into(),
         omitted_tool_audio_transcripts: ["omitted".to_owned(), "also-omitted".to_owned()].into(),
+        inline_audio_transcripts: vec![Some("Inline speech.".into()), None],
         tool_audio_budget_applied: true,
         ..Default::default()
     };
@@ -178,6 +185,7 @@ fn tool_audio_evidence_deduplicates_files_and_reports_one_budget_omission() {
         tool_audio,
         [
             ("recordings", Some("Speech from the first recording.")),
+            ("recordings", Some("Inline speech.")),
             ("recordings", None),
             ("recordings", Some("")),
         ]

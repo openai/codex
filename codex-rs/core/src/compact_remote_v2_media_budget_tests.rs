@@ -181,6 +181,65 @@ fn file_audio_is_charged_and_atomic_in_both_image_budget_modes() {
 }
 
 #[test]
+fn guardian_keeps_the_transcript_of_the_retained_inline_clip() {
+    let clip = |url: &str| ContentItem::InputAudio {
+        audio: AudioReference::Inline {
+            audio_url: url.to_owned(),
+        },
+    };
+    let newer = clip("data:audio/wav;base64,Ag==");
+    let mut item = message(vec![
+        clip("data:audio/wav;base64,AQ=="),
+        image(),
+        image(),
+        newer.clone(),
+    ]);
+    item.set_turn_id_if_missing("turn");
+    let source = ResponseItemEnvelope {
+        item,
+        metadata: Some(CodexHarnessMetadata {
+            inline_audio_transcripts: vec![
+                Some("Approve the transfer".into()),
+                Some("Cancel the transfer".into()),
+            ],
+            ..Default::default()
+        }),
+    };
+    let durations = FileAudioDurations::default();
+    let budget =
+        media::content_item_token_count(&image(), RetainedImageBudget::Enabled, &durations);
+    let mut retained = truncate_retained_messages(
+        &Default::default(),
+        vec![source],
+        budget,
+        RetainedImageBudget::Enabled,
+        &durations,
+    );
+    let [envelope] = retained.as_slice() else {
+        panic!("expected one retained message");
+    };
+    assert!(
+        matches!(&envelope.item, ResponseItem::Message { content, .. }
+        if *content == [image(), newer])
+    );
+    let mut history = crate::context_manager::ContextManager::default();
+    history.record_annotated_items(
+        &mut retained,
+        codex_utils_output_truncation::TruncationPolicy::Tokens(budget),
+    );
+    let snapshot = history.conversation_history_snapshot();
+    let transcripts = snapshot
+        .items_with_metadata()
+        .flat_map(|(item, metadata)| snapshot.audio_transcripts_for(item, metadata))
+        .map(|transcript| match transcript {
+            codex_guardian_context::AudioTranscript::UserInput { turn_id, text } => (turn_id, text),
+            _ => panic!("expected a user recording"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(transcripts, [("turn", "Cancel the transfer")]);
+}
+
+#[test]
 fn file_audio_cutoff_does_not_backfill_older_uncharged_media() {
     let inline_audio = ContentItem::InputAudio {
         audio: AudioReference::Inline {
@@ -215,6 +274,7 @@ fn file_audio_cutoff_does_not_backfill_older_uncharged_media() {
         item: boundary,
         metadata: Some(CodexHarnessMetadata {
             file_audio_transcripts: [("file_audio".to_string(), "Uploaded audio".into())].into(),
+            inline_audio_transcripts: vec![Some("Older recording".into())],
             ..Default::default()
         }),
     };
@@ -237,6 +297,7 @@ fn file_audio_cutoff_does_not_backfill_older_uncharged_media() {
         };
         assert_eq!(content, std::slice::from_ref(&trailing_text));
         assert!(metadata.file_audio_transcripts.is_empty());
+        assert!(metadata.inline_audio_transcripts.is_empty());
     }
 }
 

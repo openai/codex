@@ -16,7 +16,6 @@ use codex_protocol::error::Result as CodexResult;
 use codex_protocol::items::ContextCompactionItem;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::AudioReference;
-use codex_protocol::models::ContentItem;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::InputModality;
@@ -36,6 +35,9 @@ use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
 
 mod retry;
+#[cfg(test)]
+#[path = "compact_audio_tests.rs"]
+mod tests;
 pub(crate) use retry::Recovery;
 pub(crate) use retry::combined_limit;
 pub(crate) use retry::retry_compaction;
@@ -46,36 +48,10 @@ pub(crate) fn applies(turn: &TurnContext, modalities: &[InputModality]) -> bool 
     turn.provider.info().is_openai() && modalities.contains(&InputModality::Audio)
 }
 
-fn audio_parts(item: &ResponseItem) -> impl DoubleEndedIterator<Item = (usize, &AudioReference)> {
-    let (message, tool): (&[ContentItem], &[FunctionCallOutputContentItem]) = match item {
-        ResponseItem::Message { content, .. } => (content, &[]),
-        ResponseItem::FunctionCallOutput { output, .. }
-        | ResponseItem::CustomToolCallOutput { output, .. } => {
-            (&[], output.content_items().unwrap_or_default())
-        }
-        _ => (&[], &[]),
-    };
-    message
-        .iter()
-        .enumerate()
-        .filter_map(|(index, part)| match part {
-            ContentItem::InputAudio { audio } => Some((index, audio)),
-            _ => None,
-        })
-        .chain(
-            tool.iter()
-                .enumerate()
-                .filter_map(|(index, part)| match part {
-                    FunctionCallOutputContentItem::InputAudio { audio } => Some((index, audio)),
-                    _ => None,
-                }),
-        )
-}
-
 pub(crate) fn has_audio(prompt: &[ResponseItemEnvelope]) -> bool {
     prompt
         .iter()
-        .any(|entry| audio_parts(&entry.item).next().is_some())
+        .any(|entry| entry.item.audio_parts().next().is_some())
 }
 
 type Edits = BTreeMap<usize, Vec<usize>>;
@@ -94,7 +70,7 @@ fn excess_audio<'a>(
             if required(item_index) != reserve {
                 continue;
             }
-            for (part_index, audio) in audio_parts(item).rev() {
+            for (part_index, audio) in item.audio_parts().rev() {
                 let cost = durations.responses_samples(audio).saturating_mul(2);
                 // A lone recording is subject to the provider's own validation.
                 if reserve || remaining == MAX_HYDRATED_AUDIO_BYTES || cost <= remaining {
@@ -130,7 +106,7 @@ fn locate_clips(history: &ContextManager, prompt: &[ResponseItemEnvelope]) -> Op
         .iter()
         .enumerate()
         .flat_map(|(i, entry)| {
-            audio_parts(&entry.item).map(move |(j, audio)| {
+            entry.item.audio_parts().map(move |(j, audio)| {
                 (
                     i,
                     j,
@@ -141,7 +117,7 @@ fn locate_clips(history: &ContextManager, prompt: &[ResponseItemEnvelope]) -> Op
         });
     let mut clips = Vec::new();
     for (i, entry) in prompt.iter().enumerate() {
-        for (j, audio) in audio_parts(&entry.item) {
+        for (j, audio) in entry.item.audio_parts() {
             let sequence = entry.metadata.as_ref()?.history_sequence?;
             let (item, part, _, _) = sources
                 .find(|(_, _, seq, candidate)| *seq == Some(sequence) && *candidate == audio)?;
@@ -170,6 +146,21 @@ fn apply_edits(items: &mut Vec<ResponseItemEnvelope>, edits: Edits) {
         let Some(parts) = edits.get(&position) else {
             return true;
         };
+        // Budget edits address content parts, including files and text. Match
+        // them to inline-only transcript slots before the part indices change.
+        if let Some(metadata) = &mut envelope.metadata
+            && !metadata.inline_audio_transcripts.is_empty()
+        {
+            let mut inline = envelope
+                .item
+                .audio_parts()
+                .filter(|(_, audio)| matches!(audio, AudioReference::Inline { .. }));
+            metadata.inline_audio_transcripts.retain(|_| {
+                inline
+                    .next()
+                    .is_some_and(|(index, _)| !parts.contains(&index))
+            });
+        }
         match &mut envelope.item {
             ResponseItem::Message { .. } => {
                 let Some(mut content) = to_annotated_content(&mut envelope.item) else {

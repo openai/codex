@@ -12,6 +12,8 @@ use crate::TranscriptContent;
 pub enum AudioTranscript<'a> {
     /// Speech from audio submitted on a user turn.
     UserInput { turn_id: &'a str, text: &'a str },
+    /// A mixed prompt includes a recording outside the host's transcription scope.
+    UnavailableUserInput { turn_id: &'a str },
     /// Speech from audio returned by a tool call.
     ToolOutput {
         call_id: &'a str,
@@ -35,6 +37,12 @@ pub(crate) fn collect_audio_transcript(
                 "audio transcript (recording submitted on user turn {turn_id:?})"
             )),
             Some(text),
+        ),
+        AudioTranscript::UnavailableUserInput { turn_id } => (
+            ConversationTranscriptEntryKind::UserAudioTranscript(format!(
+                "audio unavailable (recording submitted on user turn {turn_id:?})"
+            )),
+            Some("At least one recording on this turn has no transcript."),
         ),
         AudioTranscript::ToolOutput { call_id, text } if options.include_tool_outputs => (
             ConversationTranscriptEntryKind::ToolAudioTranscript(format!(

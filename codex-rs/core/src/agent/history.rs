@@ -235,6 +235,7 @@ impl LocalAgentRuntime {
                 tool_audio_budget_applied: parent_metadata.tool_audio_budget_applied,
                 image_replay_sources: parent_metadata.image_replay_sources,
                 file_audio_transcripts: parent_metadata.file_audio_transcripts,
+                inline_audio_transcripts: parent_metadata.inline_audio_transcripts,
                 omitted_tool_audio_transcripts: parent_metadata.omitted_tool_audio_transcripts,
                 inherited_user_message: true,
                 ..Default::default()
