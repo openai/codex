@@ -403,6 +403,8 @@ fn bind_windows_cwd_relative_deny_read_globs(
 fn normalize_helper_policy_root_aliases(
     file_system: &mut FileSystemSandboxPolicy,
 ) -> io::Result<()> {
+    #[cfg(windows)]
+    let started = std::time::Instant::now();
     for entry in &mut file_system.entries {
         if let FileSystemPath::Path { path } = &mut entry.path
             && let Ok(native) = path.to_abs_path()
@@ -416,6 +418,11 @@ fn normalize_helper_policy_root_aliases(
             *path = normalized.into();
         }
     }
+    #[cfg(windows)]
+    tracing::debug!(
+        alias_ms = started.elapsed().as_millis(),
+        "normalized filesystem helper policy roots"
+    );
     Ok(())
 }
 
