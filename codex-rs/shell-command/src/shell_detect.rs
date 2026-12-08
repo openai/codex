@@ -36,8 +36,19 @@ impl DetectedShell {
     }
 }
 
+#[cfg(windows)]
+fn is_powershell_exe(path: &std::path::Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        name.eq_ignore_ascii_case("pwsh.exe") || name.eq_ignore_ascii_case("powershell.exe")
+    })
+}
+
 pub fn detect_shell_type(shell_path: impl AsRef<std::path::Path>) -> Option<ShellType> {
     let shell_path = shell_path.as_ref();
+    #[cfg(windows)]
+    if is_powershell_exe(shell_path) {
+        return Some(ShellType::PowerShell);
+    }
     match shell_path.as_os_str().to_str() {
         Some("zsh") => Some(ShellType::Zsh),
         Some("sh") => Some(ShellType::Sh),
@@ -357,11 +368,66 @@ pub fn get_shell(shell_type: ShellType) -> Option<DetectedShell> {
 }
 
 pub fn default_user_shell() -> DetectedShell {
-    default_user_shell_from_path(get_user_shell_path())
+    #[cfg(windows)]
+    let path = std::env::var_os("CODEX_POWERSHELL_PATH").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let path = get_user_shell_path();
+    default_user_shell_from_path(path)
+}
+
+// Desktop's bundle lives on a drive. Reject share and device paths before probing them.
+#[cfg(windows)]
+fn is_desktop_powershell_path(path: &std::path::Path) -> bool {
+    use std::path::Component;
+    use std::path::Prefix;
+
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        && path.is_absolute()
+        && is_powershell_exe(path)
+}
+
+// Ask the Windows loader to validate the image without running a shell during discovery.
+#[cfg(windows)]
+fn is_windows_image(path: &std::path::Path) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Memory::CreateFileMappingW;
+    use windows_sys::Win32::System::Memory::PAGE_READONLY;
+    use windows_sys::Win32::System::Memory::SEC_IMAGE_NO_EXECUTE;
+
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    // SAFETY: file stays open through the call. The unnamed mapping has no views.
+    unsafe {
+        let image = CreateFileMappingW(
+            file.as_raw_handle(),
+            std::ptr::null(),
+            PAGE_READONLY | SEC_IMAGE_NO_EXECUTE,
+            0,
+            0,
+            std::ptr::null(),
+        );
+        !image.is_null() && CloseHandle(image) != 0
+    }
 }
 
 pub fn default_user_shell_from_path(user_shell_path: Option<PathBuf>) -> DetectedShell {
     if cfg!(windows) {
+        #[cfg(windows)]
+        if let Some(path) = user_shell_path
+            && is_desktop_powershell_path(&path)
+            && !targets_inaccessible_windows_apps_powershell(&path)
+            && is_windows_image(&path)
+        {
+            return DetectedShell {
+                shell_type: ShellType::PowerShell,
+                shell_path: path,
+            };
+        }
         get_shell(ShellType::PowerShell).unwrap_or_else(ultimate_fallback_shell)
     } else {
         let user_default_shell = user_shell_path
@@ -386,6 +452,37 @@ pub fn default_user_shell_from_path(user_shell_path: Option<PathBuf>) -> Detecte
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_shell_tracks_powershell_installation_and_removal() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        for path in [
+            r"\\server\share\pwsh.exe",
+            r"\\?\UNC\server\share\pwsh.exe",
+            r"\\.\pipe\pwsh.exe",
+            r"C:pwsh.exe",
+        ] {
+            assert!(!is_desktop_powershell_path(std::path::Path::new(path)));
+        }
+        let path = dir.path().join("PwSh.EXE");
+        let fallback = default_user_shell_from_path(None);
+        assert_eq!(default_user_shell_from_path(Some(path.clone())), fallback);
+        std::fs::write(&path, b"MZ")?;
+        assert_eq!(default_user_shell_from_path(Some(path.clone())), fallback);
+        std::fs::copy(std::env::current_exe()?, &path)?;
+        assert_eq!(detect_shell_type(&path), Some(ShellType::PowerShell));
+        assert_eq!(
+            default_user_shell_from_path(Some(path.clone())),
+            DetectedShell {
+                shell_type: ShellType::PowerShell,
+                shell_path: path.clone(),
+            }
+        );
+        std::fs::remove_file(&path)?;
+        assert_eq!(default_user_shell_from_path(Some(path)), fallback);
+        Ok(())
+    }
 
     #[test]
     fn elevated_sandbox_filter_rejects_store_and_script_powershell_paths() {
