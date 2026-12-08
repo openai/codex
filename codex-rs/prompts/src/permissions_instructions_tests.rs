@@ -91,6 +91,28 @@ fn builds_permissions_from_profile() {
 }
 
 #[test]
+fn full_disk_write_keeps_never_warning_when_network_is_restricted() {
+    let profile = PermissionProfile::from_runtime_permissions(
+        &FileSystemSandboxPolicy::unrestricted(),
+        NetworkSandboxPolicy::Restricted,
+    );
+    let text = PermissionsInstructions::from_permission_profile(
+        &profile,
+        AskForApproval::Never,
+        user_approval_context(),
+        &Policy::empty(),
+        &test_path_buf("/workspace"),
+        /*paths*/ None,
+        /*exec_permission_approvals_enabled*/ false,
+        /*request_permissions_tool_enabled*/ false,
+    )
+    .body()
+    .expect_text();
+
+    assert!(text.contains("Do not provide the `sandbox_permissions`"));
+}
+
+#[test]
 fn builds_permissions_from_profile_with_executor_denied_reads() {
     let paths = FileSystemSandboxPolicyContext {
         cwd: &"file:///C:/workspace".parse().unwrap(),

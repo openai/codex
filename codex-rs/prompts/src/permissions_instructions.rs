@@ -189,12 +189,16 @@ impl PermissionsInstructions {
         }
         let approval = match (
             context.sandbox_mode,
+            context.network_access,
             context.approval_policy,
             approval_context.messages.never,
         ) {
-            (SandboxMode::DangerFullAccess, AskForApproval::Never, ResolvedMessage::Bundled(_)) => {
-                FULL_ACCESS_APPROVAL_POLICY_NEVER.to_string()
-            }
+            (
+                SandboxMode::DangerFullAccess,
+                NetworkAccess::Enabled,
+                AskForApproval::Never,
+                ResolvedMessage::Bundled(_),
+            ) => FULL_ACCESS_APPROVAL_POLICY_NEVER.to_string(),
             _ => approval_text(
                 context.approval_policy,
                 approval_context,
