@@ -1,17 +1,18 @@
 //! Derives ordered facts from one projected item. Unsupported items leave the turn unavailable.
 
-use codex_app_server_protocol::ThreadItemPayload;
-use codex_app_server_protocol::ThreadTurnMetadataRecord;
-use codex_app_server_protocol::UserInput;
+use crate::ThreadItemPayload;
+use crate::ThreadTurnMetadataRecord;
+use crate::UserInput;
 
 mod web_search;
 
-// Each independently mergeable extractor contributes one bit to the cache format.
-pub(crate) const FORMAT: i64 = 4096;
+/// Version of the shared extraction rules; each extractor contributes one bit.
+pub const FORMAT: i64 = 4096;
 
 type Records = Vec<ThreadTurnMetadataRecord>;
 
-pub(super) fn extract(item: ThreadItemPayload, in_summary: bool) -> Option<Records> {
+/// Derive ordered metadata records, or return `None` when the item cannot be represented.
+pub fn extract(item: ThreadItemPayload, in_summary: bool) -> Option<Vec<ThreadTurnMetadataRecord>> {
     if item.id().is_empty() {
         return None;
     }

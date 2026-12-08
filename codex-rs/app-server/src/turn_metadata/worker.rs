@@ -8,6 +8,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::TurnStatus;
+use codex_app_server_protocol::extract_turn_metadata;
 use codex_protocol::ThreadId;
 use codex_state::SqliteConfig;
 use codex_thread_store::LocalThreadStore;
@@ -18,7 +19,6 @@ use tokio::sync::mpsc;
 use super::Contribution;
 use super::TurnCache;
 use super::TurnItem;
-use crate::turn_metadata_extractors::extract;
 
 #[derive(Default)]
 pub(super) struct ActiveTurn {
@@ -147,7 +147,7 @@ pub(super) async fn extract_item_metadata(items: Vec<TurnItem>) -> Result<Vec<Co
                 let item_id = item.payload.id().to_owned();
                 // The cache stores the item ID on every fact. Bound the
                 // repeated ID size without capping the number of facts.
-                let records = extract(item.payload, item.in_summary)
+                let records = extract_turn_metadata(item.payload, item.in_summary)
                     .filter(|facts| facts.len() <= 1 || item_id.len() <= 256);
                 Ok(Contribution {
                     ordinal: item.ordinal,
