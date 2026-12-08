@@ -58,6 +58,7 @@ mod daemon_update_recovery;
 mod daybreak_access;
 mod dynamic_tools;
 mod environment_add;
+mod environment_attach;
 mod environment_info;
 mod environment_status;
 mod exec_server_test_support;

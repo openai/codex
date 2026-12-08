@@ -2,6 +2,8 @@ use super::thread_input::can_accept_direct_input;
 use super::thread_input::ensure_direct_input_allowed;
 use super::*;
 use codex_app_server_protocol::ImageReference as V2ImageReference;
+use codex_app_server_protocol::ThreadEnvironmentAttachParams;
+use codex_app_server_protocol::ThreadEnvironmentAttachResponse;
 use codex_app_server_protocol::ThreadGuardianAssessment;
 use codex_app_server_protocol::ThreadGuardianReviewParams;
 use codex_app_server_protocol::ThreadGuardianReviewResponse;
@@ -301,6 +303,36 @@ impl TurnRequestProcessor {
         self.thread_settings_update_inner(request_id, params)
             .await
             .map(|response| Some(response.into()))
+    }
+
+    pub(crate) async fn thread_environment_attach(
+        &self,
+        request_id: &ConnectionRequestId,
+        params: ThreadEnvironmentAttachParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let (_, thread) = self.load_thread(&params.thread_id).await?;
+        let environment = resolve_turn_environment_requests(
+            self.thread_manager.as_ref(),
+            Some(vec![TurnEnvironmentParams {
+                environment_id: params.environment_id,
+                cwd: params.cwd,
+                runtime_workspace_roots: None,
+            }]),
+        )?
+        .and_then(|mut requests| requests.pop())
+        .ok_or_else(|| internal_error("missing resolved environment for attach"))?;
+        thread
+            .attach_environment(
+                params.turn_id,
+                environment,
+                self.request_trace_context(request_id).await,
+            )
+            .await
+            .map_err(|err| match err.details() {
+                CodexErrorDetails::InvalidRequest(message) => invalid_request(message.clone()),
+                _ => internal_error(format!("failed to attach environment: {err}")),
+            })?;
+        Ok(Some(ThreadEnvironmentAttachResponse {}.into()))
     }
 
     pub(crate) async fn turn_settings_update(

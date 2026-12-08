@@ -645,6 +645,27 @@ impl ThreadEnvironments {
         self.apply_configured_selections(&self.configured_snapshot_now().all_selections(), retry);
     }
 
+    /// Publish both lists under their locks. Reuse the prepared bindings for the active turn.
+    pub(crate) fn update_thread_selections(
+        &self,
+        active: &[TurnEnvironmentSelection],
+        inherited: &[TurnEnvironmentSelection],
+    ) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut configured = self
+            .configured
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let retry = StartupRetry::AfterSelectionUpdate;
+        self.update_selections_with_bindings(
+            &mut configured,
+            inherited,
+            &state.environments,
+            retry,
+        );
+        self.update_selections_with_bindings(&mut state, active, &configured.environments, retry);
+    }
+
     /// Retains configured bindings without changing the active turn's attachments.
     pub(crate) fn update_configured_selections(&self, environments: &[TurnEnvironmentSelection]) {
         self.apply_configured_selections(environments, StartupRetry::AfterSelectionUpdate);

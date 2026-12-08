@@ -13,6 +13,7 @@ use tokio::sync::oneshot;
 
 /// Turn input crosses this queue only after the submitting host has resolved its attachments.
 pub(crate) enum SubmissionOp {
+    AttachEnvironment(Box<super::environment_attach::EnvironmentAttach>),
     Protocol(Box<Op>),
     Answer(Box<super::prompts::QueuedAnswer>),
     StopWorker(oneshot::Sender<std::sync::Arc<super::worker_stop::WorkerSlots>>),
@@ -33,7 +34,10 @@ impl SubmissionOp {
     pub(crate) fn as_protocol(&self) -> Option<&Op> {
         match self {
             Self::Protocol(op) => Some(op),
-            Self::TurnInput { .. } | Self::StopWorker(_) | Self::Answer(_) => None,
+            Self::TurnInput { .. }
+            | Self::StopWorker(_)
+            | Self::Answer(_)
+            | Self::AttachEnvironment(_) => None,
         }
     }
 
@@ -43,6 +47,7 @@ impl SubmissionOp {
             Self::Answer(reply) => reply.kind(),
             Self::TurnInput { .. } => "turn_input",
             Self::StopWorker(_) => "stop_worker",
+            Self::AttachEnvironment(_) => "attach_environment",
         }
     }
 }
@@ -53,6 +58,7 @@ impl std::fmt::Debug for SubmissionOp {
             Self::Protocol(op) => std::fmt::Debug::fmt(op, f),
             Self::Answer(_) => f.write_str("Answer"),
             Self::StopWorker(_) => f.write_str("StopWorker"),
+            Self::AttachEnvironment(_) => f.write_str("AttachEnvironment"),
             Self::TurnInput { request, .. } => f
                 .debug_struct("TurnInput")
                 .field("requested_settings", &request.thread_settings)

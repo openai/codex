@@ -691,7 +691,19 @@ requested fork boundary.
 
 `turn/settings/update` can replace the environments used by later steps of the running turn; an already-started step and future turns are unchanged. `thread/settings/update` changes the selection for future turns without affecting the running turn. Both accept the same `environments` list as `turn/start`: omission or `null` keeps the selection, and `[]` clears it. A thread settings request that provides `cwd` without an explicit environment list selects the default environments for that directory. Selected environments inherit the thread's configuration.
 
-`thread/settings/update` returns success after Core accepts the update, including an unchanged selection. Rejections are returned as request errors. `thread/settings/updated` reports effective changes, including the ordered `environments` selection, and is not a per-request acknowledgment. Updating both scopes requires two separate requests; they are not atomic.
+`thread/settings/update` returns success after Core accepts the update, including an unchanged selection. Rejections are returned as request errors. `thread/settings/updated` reports effective changes, including the ordered `environments` selection, and is not a per-request acknowledgment. When using these settings APIs, each request updates one scope independently.
+
+A trusted stdio host can use the experimental `thread/environment/attach` RPC to add a
+prepared executor to a running thread, including a native child. Pass `threadId`, its active
+`turnId`, the registered `environmentId` and `cwd`. The RPC returns `{}` after adding the
+environment to both the active turn and the thread's defaults. The addition is visible from
+the next model step and inherited by subsequent turns.
+
+If a thread has A, the host can attach B and then C in one tool call. The thread can then
+target A, B or C by passing `environment_id` to `exec_command`. Each thread has its own
+selection. A request can complete after the tool call is canceled if the turn is still active.
+The host manages executor lifetime and supplies the selections when restoring a thread
+in a new session.
 
 # Deprecated thread personality setting
 
