@@ -526,7 +526,7 @@ pub trait SyncImagePreparer: Sync {
 /// Model and reviewer facts resolved before preparing any synchronous request.
 /// Image capability is independent of the model context window used for all evidence.
 pub struct SyncPreparation<'a> {
-    /// Fixed remains the production default until elastic rollout is enabled.
+    /// The resolved synchronous policy. None selects fixed budgeting.
     pub elastic: Option<&'a ElasticBudgetConfig>,
     pub reviewer_history: &'a [ResponseItemEnvelope],
     pub context_window: Option<i64>,

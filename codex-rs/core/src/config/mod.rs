@@ -4587,10 +4587,15 @@ impl Config {
                 FeatureToml::Config(guardian) => Some(guardian),
                 FeatureToml::Enabled(_) => None,
             });
-        let guardian_sync_elastic_budget = guardian
-            .filter(|guardian| guardian.sync_elastic_budgeting == Some(true))
-            .map(|guardian| resolve_elastic_budget(guardian.sync_elastic_sections.as_ref(), "sync"))
-            .transpose()?;
+        let guardian_sync_elastic_budget = match guardian.and_then(|g| g.sync_elastic_budgeting) {
+            None => Some(codex_guardian_context::ElasticBudgetConfig::synchronous()
+                .map_err(std::io::Error::other)?),
+            Some(false) => None,
+            Some(true) => Some(resolve_elastic_budget(
+                guardian.and_then(|g| g.sync_elastic_sections.as_ref()),
+                "sync",
+            )?),
+        };
         let guardian_async_elastic_budget = guardian
             .filter(|guardian| guardian.async_elastic_budgeting == Some(true))
             .map(|guardian| resolve_elastic_budget(guardian.async_elastic_sections.as_ref(), "async"))

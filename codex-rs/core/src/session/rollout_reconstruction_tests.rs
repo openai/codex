@@ -124,17 +124,26 @@ async fn recorded_questions_share_queued_input_order_across_resume() {
     assert_eq!(session.reserve_user_input_order().await, 3);
 }
 
+fn message_retention(
+    session: &Session,
+    turn: &TurnContext,
+) -> Option<codex_history::MessageRetention> {
+    Some(codex_history::MessageRetention {
+        thread_id: session.thread_id(),
+        policy: turn.config.guardian_retention_policy()?,
+    })
+}
+
 #[tokio::test]
 async fn sender_context_follows_its_delivery_through_checkpoint_and_rollback() {
     let (session, turn_context) = make_session_and_context().await;
-
     let mut live = ContextManager::for_session(
-        /*root_capabilities_restricted*/ false,
-        &crate::config::ManagedFeatures::from(codex_features::Features::with_defaults()),
-        /*reuse_parent_compaction*/ true,
-        codex_guardian_context::ContextBudgeting::Fixed,
+        turn_context.root_capabilities_restricted,
+        &turn_context.config.features,
+        turn_context.config.guardian_reuses_parent_compaction(),
+        turn_context.config.guardian_context_budgeting(),
         thread_context_ids(),
-        /*retention*/ None,
+        message_retention(&session, &turn_context),
     );
     let mut items = Vec::new();
     let mut snapshots = Vec::new();
@@ -1579,7 +1588,8 @@ async fn reconstruct_history_legacy_compaction_without_replacement_history_does_
         },
         acceptance_order: None,
     };
-    let mut retained = codex_history::RetainedContext::default();
+    let mut retained =
+        codex_history::RetainedContext::new(message_retention(&session, &turn_context));
     retained.record_user_message(
         codex_history::RetainedUserMessage {
             phase: None,

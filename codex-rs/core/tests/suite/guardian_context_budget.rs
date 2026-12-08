@@ -62,6 +62,7 @@ async fn independent_review_preserves_oversized_instruction_order() -> Result<()
             model.auto_review_model_override = Some("gpt-5.6-luna".to_owned());
         })
         .with_config(|config| {
+            config.guardian_sync_elastic_budget = None;
             config
                 .features
                 .disable(Feature::GuardianReuseParentCompaction)
@@ -276,6 +277,7 @@ async fn review_respects_complete_context_budget(
             model.auto_review_model_override = Some("gpt-5.6-luna".to_owned());
         })
         .with_config(move |config| {
+            config.guardian_sync_elastic_budget = None;
             config
                 .features
                 .enable(Feature::TokenBudget)
@@ -685,6 +687,7 @@ async fn oversized_action_preserves_review_policy_and_next_review(
             });
         })
         .with_config(|config| {
+            config.guardian_sync_elastic_budget = None;
             config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
             config.approvals_reviewer = ApprovalsReviewer::AutoReview;
         });

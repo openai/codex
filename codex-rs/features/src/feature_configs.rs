@@ -193,7 +193,8 @@ pub struct GuardianV2ConfigToml {
     /// Section limits validated when asynchronous elastic budgeting is enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub async_elastic_sections: Option<BTreeMap<String, GuardianElasticSectionConfigToml>>,
-    /// Enable elastic allocation for synchronous Guardian requests. Defaults to false.
+    /// Synchronous Guardian requests use the built-in elastic budget by default.
+    /// Set false for fixed budgeting or true to use `sync_elastic_sections`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sync_elastic_budgeting: Option<bool>,
     /// Named section limits, decoded and validated by Guardian when the switch is enabled.

@@ -739,6 +739,7 @@ async fn run_guardian_subagent_review(
                 .expect("write messaging rewrite hook");
         })
         .with_config(move |config| {
+            config.guardian_sync_elastic_budget = None;
             if block_post_hook {
                 config.model_provider.name = "Local compaction test provider".to_owned();
                 config

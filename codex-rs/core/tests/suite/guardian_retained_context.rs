@@ -447,6 +447,7 @@ async fn retained_instructions_keep_identity_across_compaction_and_resume(
         .with_history_mode(ThreadHistoryMode::Paginated)
         .with_config(move |config| {
             config.experimental_thread_store = ThreadStoreConfig::Local;
+            config.guardian_sync_elastic_budget = None;
 
             // Exercise local compaction's rebuilt user messages, not an opaque checkpoint.
             config.model_provider.name = "Local compaction test provider".to_owned();
@@ -681,6 +682,7 @@ async fn legacy_checkpoint_recovers_root_excerpt_before_discarding_backup(
         .with_history_mode(history_mode)
         .with_config(|config| {
             config.experimental_thread_store = ThreadStoreConfig::Local;
+            config.guardian_sync_elastic_budget = None;
 
             config
                 .features
@@ -865,6 +867,7 @@ async fn standalone_fork_retains_inherited_user_instructions(
         .with_history_mode(history_mode)
         .with_config(|config| {
             config.experimental_thread_store = ThreadStoreConfig::Local;
+            config.guardian_sync_elastic_budget = None;
             config
                 .features
                 .disable(Feature::TokenBudget)

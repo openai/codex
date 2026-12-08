@@ -75,9 +75,7 @@ async fn cross_host_sender_context(history_mode: ThreadHistoryMode, elastic: boo
         .with_history_mode(history_mode)
         .with_config(move |config| {
             super::configure_scenario_catalog(config);
-            if elastic {
-                config.guardian_sync_elastic_budget = Some(budget);
-            }
+            config.guardian_sync_elastic_budget = elastic.then_some(budget);
             config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
             config.approvals_reviewer = ApprovalsReviewer::AutoReview;
         })

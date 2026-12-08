@@ -467,6 +467,7 @@ async fn guardian_history_uses_deltas_between_eviction_batches(
     let server = start_mock_server().await;
     let mut test = test_codex()
         .with_config(move |config| {
+            config.guardian_sync_elastic_budget = None;
             config
                 .features
                 .enable(Feature::TokenBudget)
@@ -833,25 +834,17 @@ async fn guardian_storage_policy_applies_before_capture_and_resume(
     const HISTORY_ENTRIES: usize = 140;
     const FIXED_ENTRY_LIMIT: usize = 128;
     const FIXED_ASSISTANT_LIMIT: usize = 8;
-    const ENTRY_TOKENS: usize = 900;
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
-    let mut policy = guardian_context::ElasticBudgetConfig::default();
-    let skills_minimum = guardian_context::DEFAULT_MAX_INPUT_TOKENS
-        - usize::try_from(policy.total_minimum_tokens())?
-        + ENTRY_TOKENS;
-    policy.sections.insert(
-        guardian_context::ElasticSection::TrustedSkills,
-        guardian_context::ElasticSectionLimits::new(skills_minimum, ENTRY_TOKENS)?,
-    );
     let mut test = test_codex()
         .with_config(move |config| {
             config
                 .features
                 .disable(Feature::GuardianReuseParentCompaction)
                 .expect("unconstrained feature");
-            config.guardian_sync_elastic_budget =
-                (budgeting == guardian_context::ContextBudgeting::Elastic).then_some(policy);
+            if budgeting == guardian_context::ContextBudgeting::Fixed {
+                config.guardian_sync_elastic_budget = None;
+            }
         })
         .build_with_auto_env(&server)
         .await?;

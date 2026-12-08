@@ -616,14 +616,12 @@ async fn guardians_retain_evidence_after_compaction_and_resume(
                     .split_once(">>> TRUSTED USER ANSWERS START")
                     .unwrap_or_else(|| panic!("missing {consumer} answers at step {index}: {text}"))
                     .1;
-                match evidence_size {
-                    EvidenceSize::Normal | EvidenceSize::OversizedInstruction => {
-                        assert!(answers.contains("assistant: Can I keep using the browser?"));
-                        assert!(answers.contains(&format!("user: {USER_INPUT_RESTRICTION}")));
-                    }
-                    EvidenceSize::OversizedAnswer => {
-                        assert!(answers.contains("some verified user answers are unavailable"));
-                    }
+                // The long answer fits the sync elastic budget but exceeds the async limit.
+                if rejects_incomplete_score && consumer == "async" {
+                    assert!(answers.contains("some verified user answers are unavailable"));
+                } else {
+                    assert!(answers.contains("assistant: Can I keep using the browser?"));
+                    assert!(answers.contains(&format!("user: {answer}")));
                 }
             }
         }
@@ -652,11 +650,15 @@ async fn guardians_retain_evidence_after_compaction_and_resume(
             .await?;
         }
         if rejects_incomplete_score || oversized_instruction {
-            let notice = match evidence_size {
+            let (notice, sync_evidence) = match evidence_size {
                 EvidenceSize::OversizedInstruction => {
-                    "some retained user instructions are unavailable"
+                    let notice = "some retained user instructions are unavailable";
+                    (notice, notice)
                 }
-                EvidenceSize::OversizedAnswer => "some verified user answers are unavailable",
+                EvidenceSize::OversizedAnswer => (
+                    "some verified user answers are unavailable",
+                    answer.as_str(),
+                ),
                 EvidenceSize::Normal => unreachable!("incomplete evidence fixture"),
             };
             let completed = app_server
@@ -680,7 +682,7 @@ async fn guardians_retain_evidence_after_compaction_and_resume(
                     .last()
                     .expect("initial sync review")
                     .to_string()
-                    .contains(notice)
+                    .contains(sync_evidence)
             );
             classifier.allow_luna.notify_one();
             break;

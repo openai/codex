@@ -1255,6 +1255,8 @@ async fn apps_prompt_with_auto_review_routes_actual_mcp_approval_to_guardian(
                 let limits = ElasticSectionLimits::new(minimum, entry_tokens).unwrap();
                 budget.sections.insert(section, limits);
                 config.guardian_sync_elastic_budget = Some(budget);
+            } else {
+                config.guardian_sync_elastic_budget = None;
             }
             if work_link_reviewer {
                 config.apps_mcp_product_sku = Some("tpp".to_string());

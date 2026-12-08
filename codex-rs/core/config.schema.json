@@ -2477,7 +2477,7 @@
           "type": "number"
         },
         "sync_elastic_budgeting": {
-          "description": "Enable elastic allocation for synchronous Guardian requests. Defaults to false.",
+          "description": "Synchronous Guardian requests use the built-in elastic budget by default. Set false for fixed budgeting or true to use `sync_elastic_sections`.",
           "type": "boolean"
         },
         "sync_elastic_sections": {

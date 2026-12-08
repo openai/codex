@@ -3782,7 +3782,7 @@ async fn spawn_agent_fork_strips_parent_usage_hints_from_compacted_history() {
         !history_contains_text(history.raw_items(), "parent-private-release"),
         "a subagent must not inherit parent-local approval messages",
     );
-    let mut inherited_context = codex_history::RetainedContext::default();
+    let mut inherited_context = history.retained_context().empty_with_same_limits();
     inherited_context.reserve_order();
     assert_eq!(history.retained_context(), &inherited_context);
     assert!(

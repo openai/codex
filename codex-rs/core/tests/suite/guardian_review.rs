@@ -1214,6 +1214,7 @@ async fn guardian_session_prewarms_and_is_reused_for_first_review(
         .with_auth(auth)
         .with_config(move |config| {
             config.model_provider.base_url = Some(backend_base_url);
+            config.guardian_sync_elastic_budget = None;
             let rules_dir = config.codex_home.join("rules");
             fs::create_dir_all(&rules_dir).expect("create execution policy directory");
             let policy_justification = format!(

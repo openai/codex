@@ -7886,6 +7886,7 @@ async fn code_mode_node_repl_text_evidence_is_visible_only_to_guardian(
             model.node_repl_auto_review_required = auto_review_required
         })
         .with_config(move |config| {
+            config.guardian_sync_elastic_budget = None;
             config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
             config.approvals_reviewer = ApprovalsReviewer::AutoReview;
             if reviewer_constraint.is_some_and(|value| value != "large_prompt") || check_detail {
@@ -8208,6 +8209,7 @@ async fn direct_cua_screenshots_reach_synchronous_guardian(
             model.node_repl_auto_review_required = false
         })
         .with_config(move |config| {
+            config.guardian_sync_elastic_budget = None;
             config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
             config.approvals_reviewer = ApprovalsReviewer::AutoReview;
             for feature in [

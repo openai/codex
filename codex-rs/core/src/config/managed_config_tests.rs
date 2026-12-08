@@ -205,7 +205,7 @@ async fn load_config_uses_auto_review_guardian_policy_config(
 #[test_case::test_case("sync")]
 #[test_case::test_case("async")]
 #[tokio::test]
-async fn elastic_budget_is_opt_in_and_validated(target: &str) {
+async fn explicit_elastic_budget_validates_sections_when_enabled(target: &str) {
     let excessive_minimum = codex_guardian_context::DEFAULT_MAX_INPUT_TOKENS + 1;
     let minimum_mismatch = format!(
         r#"[features.guardianv2.sync_elastic_sections.root_conversation_messages]
@@ -291,8 +291,20 @@ async fn transcript_audio_elastic_budget_loads_for_both_reviewers() {
 }
 
 #[tokio::test]
+async fn only_sync_uses_elastic_budgeting_by_default() {
+    let config = super::test_config().await;
+    config
+        .guardian_sync_elastic_budget
+        .unwrap()
+        .validate()
+        .unwrap();
+    assert_eq!(config.guardian_async_elastic_budget, None);
+}
+
+#[tokio::test]
 async fn async_elastic_opt_in_preserves_fixed_capture() {
     let mut config = super::test_config().await;
+    config.guardian_sync_elastic_budget = None;
     config.guardian_async_elastic_budget =
         Some(core_test_support::guardian::elastic_budget_config());
     assert_eq!(

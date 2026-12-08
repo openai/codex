@@ -63,6 +63,7 @@ pub(crate) async fn handoff_scenario(native_history: bool) -> Result<Vec<Respons
         })
         .with_extensions(Arc::new(extensions.build()))
         .with_config(move |config| {
+            config.guardian_sync_elastic_budget = None;
             for feature in [
                 Feature::Collab,
                 Feature::MultiAgentV2,
