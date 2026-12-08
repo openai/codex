@@ -1,0 +1,89 @@
+---
+source: core/tests/suite/scenarios_audio_recovery_tests.rs
+assertion_line: 96
+expression: "context_snapshot::format_request_history_snapshot(\"Each combined rejection permanently evicts one historical occurrence. Follow-up and restart keep the same surviving clips.\",\n&requests, &ContextSnapshotOptions::default().rewrite_known_segments(),)"
+---
+Scenario: Each combined rejection permanently evicts one historical occurrence. Follow-up and restart keep the same surviving clips.
+
+## Window 1
+-- request 1 (turn) --
+00:message/developer:
+    <MODEL_INSTRUCTIONS>
+01:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        </tools>
+02:message/user:
+    <ENVIRONMENT_CONTEXT>
+03:message/user[4]:
+    [01] Preserve this transcript.
+    [02] <input_audio:file_id>
+    [03] <input_audio:file_id>
+    [04] <input_audio:file_id>
+-- request 2 (turn) --
+04:reasoning:summary=Earlier reasoning:encrypted=true
+05:message/assistant:
+    Heard it.
+06:message/user[2]:
+    [01] Preserve this transcript.
+    [02] <input_audio:file_id>
+
+## Window 2 (after request 2: input diverged at item 03)
+-- request 3 (turn) --
+00:message/developer:
+    <MODEL_INSTRUCTIONS>
+01:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        </tools>
+02:message/user:
+    <ENVIRONMENT_CONTEXT>
+03:message/user[3]:
+    [01] Preserve this transcript.
+    [02] <input_audio:file_id>
+    [03] <input_audio:file_id>
+04:message/assistant:
+    Heard it.
+05:message/user[2]:
+    [01] Preserve this transcript.
+    [02] <input_audio:file_id>
+
+## Window 3 (after request 3: input diverged at item 03)
+-- request 4 (turn) --
+00:message/developer:
+    <MODEL_INSTRUCTIONS>
+01:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        </tools>
+02:message/user:
+    <ENVIRONMENT_CONTEXT>
+03:message/user[2]:
+    [01] Preserve this transcript.
+    [02] <input_audio:file_id>
+04:message/assistant:
+    Heard it.
+05:message/user[2]:
+    [01] Preserve this transcript.
+    [02] <input_audio:file_id>
+-- request 5 (turn) --
+06:message/assistant:
+    Heard it.
+07:message/user:
+    Continue.
+-- request 6 (turn) --
+08:message/assistant:
+    Heard it.
+09:message/user:
+    <ENVIRONMENT_CONTEXT>
+10:message/user:
+    After restart.

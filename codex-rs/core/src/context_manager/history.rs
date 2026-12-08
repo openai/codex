@@ -1025,6 +1025,14 @@ impl ContextManager {
         self.items
     }
 
+    /// Appends and late duration lookups can change an audio plan without
+    /// advancing the rewrite generation. Both buffers are copy-on-write.
+    pub(crate) fn same_audio_input(&self, snapshot: &Self) -> bool {
+        self.history_version == snapshot.history_version
+            && Arc::ptr_eq(&self.items, &snapshot.items)
+            && Arc::ptr_eq(&self.file_audio_durations, &snapshot.file_audio_durations)
+    }
+
     pub(crate) fn history_version(&self) -> u64 {
         self.history_version
     }

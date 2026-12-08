@@ -89,6 +89,7 @@ use installation::run_compaction;
 
 #[path = "compact_remote_v2_media.rs"]
 mod media;
+pub(crate) use media::media_range;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RetainedImageBudget {

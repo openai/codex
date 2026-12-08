@@ -16,6 +16,68 @@ fn compact_response() -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_compact_v2_trims_aggregate_audio_before_summarizing() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let harness = TestCodexHarness::with_auto_env_builder(
+        test_codex()
+            .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
+            .with_model_info_override("gpt-5.5", |model| {
+                model.input_modalities.push(InputModality::Audio);
+            }),
+    )
+    .await?;
+    let message: ResponseItem = serde_json::from_value(json!({
+        "type": "message", "role": "user", "content": [
+            {"type": "input_text", "text": "Two recordings"},
+            {"type": "input_audio", "file_id": "older"},
+            {"type": "input_audio", "file_id": "newer"}
+        ]
+    }))?;
+    let codex = harness
+        .test()
+        .thread_manager
+        .start_thread(StartThreadOptions {
+            initial_history: InitialHistory::Forked(vec![RolloutItem::ResponseItem(
+                message.into(),
+            )]),
+            ..StartThreadOptions::new(harness.test().config.clone())
+        })
+        .await?
+        .thread;
+    let mock = responses::mount_response_sequence(
+        harness.server(),
+        vec![
+            wiremock::ResponseTemplate::new(404)
+                .set_body_string("Invalid input: Unknown `file_id` in input content."),
+            responses::sse_response(compact_response()),
+            responses::sse_response(sse(vec![responses::ev_completed("after")])),
+        ],
+    )
+    .await;
+    codex.submit(Op::Compact).await?;
+    wait_for_turn_complete(&codex).await;
+    codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "What did you hear?".into(),
+            text_elements: Vec::new(),
+        }]))
+        .await?;
+    wait_for_turn_complete(&codex).await;
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 3);
+    for (index, (request, id)) in requests.iter().zip(["newer", "older", "older"]).enumerate() {
+        assert_eq!(request.message_input_audio_file_ids("user"), [id]);
+        assert!(request.body_contains_text("Two recordings"));
+        assert_eq!(
+            request.inputs_of_type("compaction_trigger").len(),
+            usize::from(index < 2)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_compact_v2_token_estimate_ignores_message_bookkeeping_and_json_escaping()
 -> Result<()> {
     skip_if_no_network!(Ok(()));

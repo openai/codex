@@ -510,6 +510,10 @@ impl Session {
         records.push(receipt.clone());
         let context = self.new_inject_items_context().await;
         {
+            // A checkpoint freezes history before it publishes the replacement.
+            // Order the receipt and live append together on either side of it.
+            // Never wait for this permit while holding the realtime history lock.
+            let _checkpoint = super::thread_settings::acquire_persistence_lock(self).await;
             let active = self.active_turn.lock().await;
             let mut state = self.state.lock().await;
             self.live_thread_for_persistence("retain realtime context")

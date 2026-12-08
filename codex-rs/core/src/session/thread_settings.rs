@@ -151,7 +151,7 @@ pub(super) fn prepare_update(
     }
 }
 
-/// Acquires the shared permit before capturing or changing persistent settings.
+/// Orders checkpoint publication with settings and history writes that must survive replay.
 pub(super) async fn acquire_persistence_lock(session: &Session) -> SemaphorePermit<'_> {
     session
         .thread_settings_persistence

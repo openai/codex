@@ -102,13 +102,9 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
         ApiError::AccessProgramNotEnabled { message } => {
             CodexErrorDetails::AccessProgramNotEnabled(ProviderRejection::Stream(message)).into()
         }
-        ApiError::InvalidAudioInput {
-            message,
-            per_recording,
-        } => CodexErr::new(CodexErrorDetails::InvalidAudioInput {
-            message,
-            per_recording,
-        }),
+        ApiError::InvalidAudioInput { message, kind } => {
+            CodexErr::new(CodexErrorDetails::InvalidAudioInput { message, kind })
+        }
         ApiError::ModelNotFound {
             message,
             status,

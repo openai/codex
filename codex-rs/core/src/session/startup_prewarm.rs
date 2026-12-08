@@ -479,12 +479,22 @@ async fn schedule_startup_prewarm_inner(
     };
     let prompt_input = if let Some(snapshot) = history {
         // Use the same history projection and tool metadata as a sampling request.
+        let durations = Arc::clone(&snapshot.file_audio_durations);
         let mut history = snapshot
             .for_prompt(
                 &step_context.settings.model_info.input_modalities,
                 session.services.image_store.as_ref(),
             )
             .await;
+        if (!restoring || history.iter().any(has_file_image))
+            && crate::compact_audio::applies(
+                &step_context.turn,
+                &step_context.settings.model_info.input_modalities,
+            )
+            && crate::compact_audio::request_exceeds_budget(&history, &durations)
+        {
+            return Ok(client_session);
+        }
         session
             .services
             .executed_tool_calls

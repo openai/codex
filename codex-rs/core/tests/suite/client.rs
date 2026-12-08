@@ -670,16 +670,17 @@ async fn sends_local_audio_to_responses() -> anyhow::Result<()> {
     // Client-selected attachments live on the app-server host, even with a remote executor.
     let temp_dir = tempfile::tempdir()?;
     let audio_path = temp_dir.path().join("recording.wav");
-    std::fs::write(&audio_path, b"audio")?;
+    let local = super::audio_truncation::pcm_wav_data_url(/*sample_count*/ 4_000);
+    std::fs::write(&audio_path, codex_utils_audio::decode_audio(&local)?.1)?;
 
     let unsupported = temp_dir.path().join("clip.flac");
     std::fs::write(&unsupported, b"audio")?;
     let missing = temp_dir.path().join("missing.wav");
-    let inline = "data:audio/wav;base64,YXVkaW8=";
+    let inline = super::audio_truncation::pcm_wav_data_url(/*sample_count*/ 8_000);
     let input = vec![
         UserInput::Audio {
             audio: AudioReference::Inline {
-                audio_url: inline.into(),
+                audio_url: inline.clone(),
             },
         },
         UserInput::LocalAudio {
@@ -742,7 +743,7 @@ async fn sends_local_audio_to_responses() -> anyhow::Result<()> {
             },
             {
                 "type": "input_audio",
-                "audio_url": "data:audio/wav;base64,YXVkaW8=",
+                "audio_url": local,
             },
             {
                 "type": "input_text",

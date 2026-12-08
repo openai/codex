@@ -18,6 +18,7 @@ use codex_history::ResponseItemEnvelope;
 use codex_protocol::models::AudioReference;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ResponseItem;
+use codex_utils_audio::RESPONSES_SAMPLE_RATE;
 use codex_utils_audio::estimate_file_audio_tokens;
 use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::approx_token_count;
@@ -34,6 +35,29 @@ pub(crate) struct FileAudioDurations(BTreeMap<String, Duration>);
 impl FileAudioDurations {
     pub(crate) fn tokens(&self, file_id: &str) -> usize {
         estimate_file_audio_tokens(self.0.get(file_id).copied())
+    }
+
+    /// Reserve the full per-recording allowance when duration is unavailable.
+    pub(crate) fn responses_samples(&self, audio: &AudioReference) -> u64 {
+        let samples = match audio {
+            AudioReference::File { file_id } => self.0.get(file_id).map(|duration| {
+                let scaled = duration.as_nanos() * u128::from(RESPONSES_SAMPLE_RATE);
+                u64::try_from(scaled.div_ceil(1_000_000_000)).unwrap_or(u64::MAX)
+            }),
+            AudioReference::Inline { audio_url } => {
+                if matches!(
+                    tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()),
+                    Ok(tokio::runtime::RuntimeFlavor::MultiThread)
+                ) {
+                    codex_utils_audio::cached_audio_sample_count(audio_url)
+                } else {
+                    codex_utils_audio::audio_sample_count(audio_url)
+                }
+            }
+        };
+        samples
+            .filter(|s| *s > 0)
+            .unwrap_or(codex_utils_audio::MAX_AUDIO_SECONDS * RESPONSES_SAMPLE_RATE)
     }
 }
 

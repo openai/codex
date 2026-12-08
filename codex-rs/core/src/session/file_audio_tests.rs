@@ -48,6 +48,62 @@ fn history_sums_measured_and_unknown_file_audio() {
 }
 
 #[test]
+fn decoded_audio_budget_combines_messages_and_custom_tool_parts() {
+    use serde_json::json;
+
+    let mut first = ResponseItemEnvelope::new(
+        serde_json::from_value(json!({
+            "type": "custom_tool_call_output", "call_id": "tool", "output": [
+                {"type": "input_audio", "file_id": "old"},
+                {"type": "input_text", "text": "transcript"},
+                {"type": "input_audio", "file_id": "recent"}
+            ]
+        }))
+        .unwrap(),
+    );
+    let metadata = first.metadata.get_or_insert_default();
+    metadata
+        .file_audio_transcripts
+        .insert("old".to_string(), "private evidence".into());
+    metadata
+        .omitted_tool_audio_transcripts
+        .insert("recent".to_string());
+    let message = ResponseItemEnvelope::new(
+        serde_json::from_value(json!({
+            "type": "message", "role": "user", "content": [{"type":"input_audio","file_id":"user"}]
+        }))
+        .unwrap(),
+    );
+    let mut items = vec![first, message];
+    // At 24 kHz, 1,398.101333 seconds round up to exactly 33,554,432 samples.
+    let mut durations = FileAudioDurations(BTreeMap::from([
+        ("old".to_owned(), Duration::from_secs(1)),
+        ("recent".to_owned(), Duration::from_secs(600)),
+        ("user".to_owned(), Duration::from_micros(797_101_333)),
+    ]));
+    let original = items.clone();
+    crate::compact_audio::trim_request(&mut items, &durations);
+    assert_eq!(items, original);
+
+    durations
+        .0
+        .insert("user".into(), Duration::from_micros(797_101_334));
+    crate::compact_audio::trim_request(&mut items, &durations);
+    let mut expected = original;
+    let ResponseItem::CustomToolCallOutput { output, .. } = &mut expected[0].item else {
+        unreachable!();
+    };
+    output.content_items_mut().unwrap().remove(0);
+    expected[0]
+        .metadata
+        .as_mut()
+        .unwrap()
+        .file_audio_transcripts
+        .clear();
+    assert_eq!(items, expected);
+}
+
+#[test]
 fn transient_upload_failure_retains_inline_audio_but_invalid_attachments_are_omitted() {
     use codex_attachment_store::AttachmentStoreError;
     use codex_attachment_store::AttachmentStoreErrorKind;

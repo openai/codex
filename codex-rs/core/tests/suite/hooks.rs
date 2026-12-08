@@ -27,10 +27,12 @@ use codex_model_provider_info::built_in_model_providers;
 use codex_models_manager::bundled_models_response;
 use codex_protocol::items::parse_hook_prompt_fragment;
 use codex_protocol::mcp::ClientMcpExtensions;
+use codex_protocol::models::AudioReference;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::NetworkPermissions;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelsResponse;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::permissions::NetworkSandboxPolicy;
@@ -83,6 +85,7 @@ use core_test_support::skip_if_no_network;
 use core_test_support::skip_if_wine_exec;
 use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::start_streaming_sse_server;
+use core_test_support::test_codex::local_requests;
 use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::turn_permission_fields;
 use core_test_support::test_target_os;
@@ -2632,6 +2635,80 @@ async fn mid_turn_auto_compact_session_start_hook_stop_blocks_continuation() -> 
         vec!["compact"],
     );
 
+    Ok(())
+}
+
+#[test_case::test_case(DynamicCompactSessionStartHook::Stop)]
+#[test_case::test_case(DynamicCompactSessionStartHook::IndexedContexts)]
+#[tokio::test]
+async fn audio_compaction_runs_session_start_before_sampling(
+    hook: DynamicCompactSessionStartHook,
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let mock = responses::mount_response_handler(&server, |_| {
+        responses::sse_response(sse(vec![ev_completed("accepted")]))
+    })
+    .await;
+    let stops = matches!(hook, DynamicCompactSessionStartHook::Stop);
+    let test = test_codex()
+        .with_pre_build_hook(move |home| {
+            write_dynamic_compact_session_start_hook(home, hook).expect("write compact hook");
+        })
+        .with_config(trust_discovered_hooks)
+        .with_model_info_override("gpt-5.5", |model| {
+            model.input_modalities.push(InputModality::Audio);
+        })
+        .build_with_remote_and_local_env(&server)
+        .await?;
+
+    // SessionStart runs the Python fixture on the host. A remote Windows
+    // workspace cannot be the hook process's working directory.
+    let mut environments = local_requests(test.cwd_path().try_into()?);
+    let executor = test.executor_environment();
+    if executor.environment().is_remote() {
+        environments.environment_requests.push(executor.request());
+    }
+
+    // Two unmeasured uploads exceed the decoded audio budget.
+    for file_id in ["file_first", "file_second"] {
+        test.codex
+            .start_or_steer_turn(
+                TurnInputRequest::user_input(vec![UserInput::Audio {
+                    audio: AudioReference::File {
+                        file_id: file_id.into(),
+                    },
+                }])
+                .with_thread_settings(ThreadSettingsOverrides {
+                    environments: Some(environments.clone()),
+                    ..Default::default()
+                }),
+            )
+            .await?;
+        let event = wait_for_event(&test.codex, |event| {
+            matches!(event, EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_))
+        })
+        .await;
+        assert!(matches!(event, EventMsg::TurnComplete(done) if done.error.is_none()));
+    }
+    let requests = mock.requests();
+    if stops {
+        assert_eq!(requests.len(), 1);
+    } else {
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests[1]
+                .message_input_texts("developer")
+                .iter()
+                .any(|message| message == "compact hook context 1")
+        );
+    }
+    test.submit_text_turn("Continue after compaction.").await?;
+    assert_eq!(mock.requests().len(), requests.len() + 1);
+    assert_eq!(
+        read_session_start_hook_inputs(test.codex_home_path())?.len(),
+        1
+    );
     Ok(())
 }
 

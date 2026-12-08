@@ -156,6 +156,9 @@ mod dynamic_tools;
 #[path = "scenarios_audio_file_tests.rs"]
 mod audio_file;
 
+#[path = "scenarios_audio_recovery_tests.rs"]
+mod audio_recovery;
+
 #[path = "scenarios_restored_history_prewarm.rs"]
 mod restored_history_prewarm;
 
