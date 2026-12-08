@@ -46,6 +46,7 @@ use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ServerRequest;
 use codex_app_server_protocol::SessionSource;
 use codex_app_server_protocol::SortDirection;
+use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadActiveFlag;
 use codex_app_server_protocol::ThreadForkParams;
 use codex_app_server_protocol::ThreadForkResponse;
@@ -77,11 +78,15 @@ use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadStatusChangedNotification;
 use codex_app_server_protocol::ThreadTurnsListParams;
 use codex_app_server_protocol::ThreadUnsubscribeParams;
+use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnCompletedNotification;
 use codex_app_server_protocol::TurnEnvironmentParams;
+use codex_app_server_protocol::TurnInterruptParams;
+use codex_app_server_protocol::TurnInterruptResponse;
 use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
+use codex_app_server_protocol::TurnStartedNotification;
 use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::TurnsPage;
 use codex_app_server_protocol::UserInput;
@@ -140,6 +145,7 @@ use core_test_support::skip_if_no_network;
 use core_test_support::skip_if_remote;
 use core_test_support::skip_if_wine_exec;
 use core_test_support::streaming_sse::StreamingSseChunk;
+use core_test_support::streaming_sse::StreamingSseServer;
 use core_test_support::streaming_sse::start_streaming_sse_server;
 use pretty_assertions::assert_eq;
 use serde_json::json;
@@ -5682,176 +5688,183 @@ async fn thread_resume_checkpoints_settings_without_advancing_recency() -> Resul
     Ok(())
 }
 
+async fn start_text_turn(
+    app: &mut TestAppServer,
+    thread_id: &str,
+    text: &str,
+    cwd: Option<&Path>,
+) -> Result<Turn> {
+    let TurnStartResponse { turn } = app
+        .request(|request_id| ClientRequest::TurnStart {
+            request_id,
+            params: TurnStartParams {
+                thread_id: thread_id.to_string(),
+                input: vec![UserInput::Text {
+                    text: text.to_string(),
+                    text_elements: Vec::new(),
+                }],
+                cwd: cwd.map(Path::to_path_buf),
+                ..Default::default()
+            },
+        })
+        .await?;
+    Ok(turn)
+}
+
+async fn expect_turn_completed(
+    app: &mut TestAppServer,
+    thread_id: &str,
+    turn_id: &str,
+    status: TurnStatus,
+) -> Result<()> {
+    let completed: TurnCompletedNotification = timeout(
+        DEFAULT_READ_TIMEOUT,
+        app.read_notification("turn/completed"),
+    )
+    .await??;
+    assert_eq!(completed.thread_id, thread_id);
+    assert_eq!(completed.turn.id, turn_id);
+    assert_eq!(completed.turn.status, status);
+    Ok(())
+}
+
+async fn start_seeded_thread(app: &mut TestAppServer, cwd: Option<&Path>) -> Result<Thread> {
+    let ThreadStartResponse { thread, .. } = app
+        .start_thread(ThreadStartParams {
+            model: Some("gpt-5.4".to_string()),
+            cwd: cwd.map(|path| path.to_string_lossy().into_owned()),
+            ..Default::default()
+        })
+        .await?;
+    let seed = start_text_turn(app, &thread.id, "seed history", cwd).await?;
+    expect_turn_completed(app, &thread.id, &seed.id, TurnStatus::Completed).await?;
+    Ok(thread)
+}
+
+struct RunningTurn {
+    app: TestAppServer,
+    thread: Thread,
+    turn: Turn,
+    release: oneshot::Sender<()>,
+    server: StreamingSseServer,
+    home: TempDir,
+}
+
+impl RunningTurn {
+    async fn start(prompt: &str) -> Result<Self> {
+        // Hold the second response until the test resumes or interrupts this turn.
+        let (release, gate) = oneshot::channel();
+        let (server, _) = start_streaming_sse_server(vec![
+            vec![StreamingSseChunk {
+                gate: None,
+                body: create_final_assistant_message_sse_response("Done")?,
+            }],
+            vec![StreamingSseChunk {
+                gate: Some(gate),
+                body: responses::sse(vec![
+                    responses::ev_response_created("resp-2"),
+                    responses::ev_assistant_message("msg-2", "Done"),
+                    responses::ev_completed("resp-2"),
+                ]),
+            }],
+        ])
+        .await;
+        let home = TempDir::new()?;
+        mock_responses_config(server.uri()).write(home.path())?;
+        let mut app = TestAppServer::builder()
+            .with_codex_home(home.path())
+            .build_initialized()
+            .await?;
+        let thread = start_seeded_thread(&mut app, /*cwd*/ None).await?;
+        app.clear_message_buffer();
+        let turn = start_text_turn(&mut app, &thread.id, prompt, /*cwd*/ None).await?;
+        let started: TurnStartedNotification =
+            timeout(DEFAULT_READ_TIMEOUT, app.read_notification("turn/started")).await??;
+        assert_eq!(started.thread_id, thread.id);
+        assert_eq!(started.turn.id, turn.id);
+        timeout(
+            DEFAULT_READ_TIMEOUT,
+            server.wait_for_request_count(/*count*/ 2),
+        )
+        .await?;
+        Ok(Self {
+            app,
+            thread,
+            turn,
+            release,
+            server,
+            home,
+        })
+    }
+
+    async fn interrupt(mut self) -> Result<()> {
+        let _: TurnInterruptResponse = self
+            .app
+            .request(|request_id| ClientRequest::TurnInterrupt {
+                request_id,
+                params: TurnInterruptParams {
+                    thread_id: self.thread.id.clone(),
+                    turn_id: self.turn.id.clone(),
+                },
+            })
+            .await?;
+        expect_turn_completed(
+            &mut self.app,
+            &self.thread.id,
+            &self.turn.id,
+            TurnStatus::Interrupted,
+        )
+        .await?;
+        self.server.shutdown().await;
+        Ok(())
+    }
+}
+
 #[tokio::test]
 async fn thread_resume_keeps_in_flight_turn_streaming() -> Result<()> {
-    let server = create_mock_responses_server_repeating_assistant("Done").await;
-    let codex_home = TempDir::new()?;
-    mock_responses_config(&server.uri()).write(codex_home.path())?;
-
-    let mut primary = TestAppServer::builder()
-        .with_codex_home(codex_home.path())
-        .build_initialized()
-        .await?;
-
-    let start_id = primary
-        .send_thread_start_request_with_auto_env(ThreadStartParams {
-            model: Some("gpt-5.4".to_string()),
-            ..Default::default()
-        })
-        .await?;
-    let ThreadStartResponse { thread, .. } =
-        timeout(DEFAULT_READ_TIMEOUT, primary.read_response(start_id)).await??;
-
-    let seed_turn_id = primary
-        .send_turn_start_request(TurnStartParams {
-            thread_id: thread.id.clone(),
-            client_user_message_id: None,
-            input: vec![UserInput::Text {
-                text: "seed history".to_string(),
-                text_elements: Vec::new(),
-            }],
-            ..Default::default()
-        })
-        .await?;
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_response_message(RequestId::Integer(seed_turn_id)),
-    )
-    .await??;
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_notification_message("turn/completed"),
-    )
-    .await??;
-    primary.clear_message_buffer();
-
-    let turn_id = primary
-        .send_turn_start_request(TurnStartParams {
-            thread_id: thread.id.clone(),
-            client_user_message_id: None,
-            input: vec![UserInput::Text {
-                text: "respond with docs".to_string(),
-                text_elements: Vec::new(),
-            }],
-            ..Default::default()
-        })
-        .await?;
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_response_message(RequestId::Integer(turn_id)),
-    )
-    .await??;
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_notification_message("turn/started"),
-    )
-    .await??;
-
-    let resume_id = primary
-        .send_thread_resume_request(ThreadResumeParams {
-            thread_id: thread.id,
-            ..Default::default()
-        })
-        .await?;
+    let mut running = RunningTurn::start("respond with docs").await?;
     let ThreadResumeResponse {
         thread: resumed_thread,
         ..
-    } = timeout(DEFAULT_READ_TIMEOUT, primary.read_response(resume_id)).await??;
+    } = running
+        .app
+        .request(|request_id| ClientRequest::ThreadResume {
+            request_id,
+            params: ThreadResumeParams {
+                thread_id: running.thread.id.clone(),
+                ..Default::default()
+            },
+        })
+        .await?;
     assert_ne!(resumed_thread.status, ThreadStatus::NotLoaded);
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_notification_message("turn/completed"),
+    assert_eq!(resumed_thread.id, running.thread.id);
+    assert!(
+        resumed_thread
+            .turns
+            .iter()
+            .any(|turn| turn.id == running.turn.id && turn.status == TurnStatus::InProgress)
+    );
+    running.release.send(()).expect("release running turn");
+    expect_turn_completed(
+        &mut running.app,
+        &running.thread.id,
+        &running.turn.id,
+        TurnStatus::Completed,
     )
-    .await??;
-
+    .await?;
+    running.server.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn thread_resume_rejects_history_when_thread_is_running() -> Result<()> {
-    let server = responses::start_mock_server().await;
-    let first_body = responses::sse(vec![
-        responses::ev_response_created("resp-1"),
-        responses::ev_assistant_message("msg-1", "Done"),
-        responses::ev_completed("resp-1"),
-    ]);
-    let second_response = responses::sse_response(responses::sse(vec![
-        responses::ev_response_created("resp-2"),
-        responses::ev_assistant_message("msg-2", "Done"),
-        responses::ev_completed("resp-2"),
-    ]))
-    .set_delay(std::time::Duration::from_millis(500));
-    let _first_response_mock = responses::mount_sse_once(&server, first_body).await;
-    let _second_response_mock = responses::mount_response_once(&server, second_response).await;
-    let codex_home = TempDir::new()?;
-    mock_responses_config(&server.uri()).write(codex_home.path())?;
-
-    let mut primary = TestAppServer::builder()
-        .with_codex_home(codex_home.path())
-        .build_initialized()
-        .await?;
-
-    let start_id = primary
-        .send_thread_start_request_with_auto_env(ThreadStartParams {
-            model: Some("gpt-5.4".to_string()),
-            ..Default::default()
-        })
-        .await?;
-    let ThreadStartResponse { thread, .. } =
-        timeout(DEFAULT_READ_TIMEOUT, primary.read_response(start_id)).await??;
-
-    let seed_turn_id = primary
-        .send_turn_start_request(TurnStartParams {
-            thread_id: thread.id.clone(),
-            client_user_message_id: None,
-            input: vec![UserInput::Text {
-                text: "seed history".to_string(),
-                text_elements: Vec::new(),
-            }],
-            ..Default::default()
-        })
-        .await?;
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_response_message(RequestId::Integer(seed_turn_id)),
-    )
-    .await??;
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_notification_message("turn/completed"),
-    )
-    .await??;
-    primary.clear_message_buffer();
-
-    let thread_id = thread.id.clone();
-    let running_turn_request_id = primary
-        .send_turn_start_request(TurnStartParams {
-            thread_id: thread_id.clone(),
-            client_user_message_id: None,
-            input: vec![UserInput::Text {
-                text: "keep running".to_string(),
-                text_elements: Vec::new(),
-            }],
-            ..Default::default()
-        })
-        .await?;
-    let running_turn_resp: JSONRPCResponse = timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_response_message(RequestId::Integer(running_turn_request_id)),
-    )
-    .await??;
-    let TurnStartResponse { turn: running_turn } =
-        to_response::<TurnStartResponse>(running_turn_resp)?;
-    assert_eq!(running_turn.items_view, TurnItemsView::NotLoaded);
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_notification_message("turn/started"),
-    )
-    .await??;
+    let mut running = RunningTurn::start("keep running").await?;
+    let primary = &mut running.app;
+    assert_eq!(running.turn.items_view, TurnItemsView::NotLoaded);
 
     let resume_id = primary
         .send_thread_resume_request(ThreadResumeParams {
-            thread_id: thread_id.clone(),
+            thread_id: running.thread.id.clone(),
             history: Some(vec![ResponseItem::Message {
                 status: None,
                 encrypted_content: None,
@@ -5879,97 +5892,22 @@ async fn thread_resume_rejects_history_when_thread_is_running() -> Result<()> {
         resume_err.error.message
     );
 
-    primary
-        .interrupt_turn_and_wait_for_aborted(thread_id, running_turn.id, DEFAULT_READ_TIMEOUT)
-        .await?;
-
-    Ok(())
+    running.interrupt().await
 }
 
 #[tokio::test]
 async fn thread_resume_rejects_mismatched_path_for_running_thread_id() -> Result<()> {
-    let server = responses::start_mock_server().await;
-    let first_body = responses::sse(vec![
-        responses::ev_response_created("resp-1"),
-        responses::ev_assistant_message("msg-1", "Done"),
-        responses::ev_completed("resp-1"),
-    ]);
-    let second_response = responses::sse_response(responses::sse(vec![
-        responses::ev_response_created("resp-2"),
-        responses::ev_assistant_message("msg-2", "Done"),
-        responses::ev_completed("resp-2"),
-    ]))
-    .set_delay(std::time::Duration::from_millis(500));
-    let _first_response_mock = responses::mount_sse_once(&server, first_body).await;
-    let _second_response_mock = responses::mount_response_once(&server, second_response).await;
-    let codex_home = TempDir::new()?;
-    mock_responses_config(&server.uri()).write(codex_home.path())?;
-
-    let mut primary = TestAppServer::builder()
-        .with_codex_home(codex_home.path())
-        .build_initialized()
-        .await?;
-
-    let start_id = primary
-        .send_thread_start_request_with_auto_env(ThreadStartParams {
-            model: Some("gpt-5.4".to_string()),
-            ..Default::default()
-        })
-        .await?;
-    let ThreadStartResponse { thread, .. } =
-        timeout(DEFAULT_READ_TIMEOUT, primary.read_response(start_id)).await??;
-
-    let seed_turn_id = primary
-        .send_turn_start_request(TurnStartParams {
-            thread_id: thread.id.clone(),
-            client_user_message_id: None,
-            input: vec![UserInput::Text {
-                text: "seed history".to_string(),
-                text_elements: Vec::new(),
-            }],
-            ..Default::default()
-        })
-        .await?;
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_response_message(RequestId::Integer(seed_turn_id)),
-    )
-    .await??;
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_notification_message("turn/completed"),
-    )
-    .await??;
-    primary.clear_message_buffer();
-
-    let thread_id = thread.id.clone();
-    let running_turn_request_id = primary
-        .send_turn_start_request(TurnStartParams {
-            thread_id: thread_id.clone(),
-            client_user_message_id: None,
-            input: vec![UserInput::Text {
-                text: "keep running".to_string(),
-                text_elements: Vec::new(),
-            }],
-            ..Default::default()
-        })
-        .await?;
-    let running_turn_resp: JSONRPCResponse = timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_response_message(RequestId::Integer(running_turn_request_id)),
-    )
-    .await??;
-    let TurnStartResponse { turn: running_turn } =
-        to_response::<TurnStartResponse>(running_turn_resp)?;
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_notification_message("turn/started"),
-    )
-    .await??;
+    let mut running = RunningTurn::start("keep running").await?;
+    let primary = &mut running.app;
+    let codex_home = &running.home;
 
     #[cfg(windows)]
     {
-        let active_path = thread.path.as_ref().expect("thread should have path");
+        let active_path = running
+            .thread
+            .path
+            .as_ref()
+            .expect("thread should have path");
         let active_path_display = active_path.as_os_str().to_string_lossy();
         let equivalent_path = if let Some(path) = active_path_display.strip_prefix(r"\\?\UNC\") {
             PathBuf::from(format!(r"\\{path}"))
@@ -5980,21 +5918,17 @@ async fn thread_resume_rejects_mismatched_path_for_running_thread_id() -> Result
         } else {
             PathBuf::from(format!(r"\\?\{active_path_display}"))
         };
-        let normalized_resume_id = primary
-            .send_thread_resume_request(ThreadResumeParams {
-                thread_id: thread_id.clone(),
-                path: Some(equivalent_path),
-                ..Default::default()
+        let ThreadResumeResponse { thread, .. } = primary
+            .request(|request_id| ClientRequest::ThreadResume {
+                request_id,
+                params: ThreadResumeParams {
+                    thread_id: running.thread.id.clone(),
+                    path: Some(equivalent_path),
+                    ..Default::default()
+                },
             })
             .await?;
-        let normalized_resume_resp: JSONRPCResponse = timeout(
-            DEFAULT_READ_TIMEOUT,
-            primary.read_stream_until_response_message(RequestId::Integer(normalized_resume_id)),
-        )
-        .await??;
-        let ThreadResumeResponse { thread, .. } =
-            to_response::<ThreadResumeResponse>(normalized_resume_resp)?;
-        assert_eq!(thread.id, thread_id);
+        assert_eq!(thread.id, running.thread.id);
     }
 
     let stale_thread_id = Uuid::new_v4().to_string();
@@ -6030,7 +5964,7 @@ async fn thread_resume_rejects_mismatched_path_for_running_thread_id() -> Result
 
     let stale_resume_id = primary
         .send_thread_resume_request(ThreadResumeParams {
-            thread_id: thread_id.clone(),
+            thread_id: running.thread.id.clone(),
             path: Some(stale_path),
             ..Default::default()
         })
@@ -6046,11 +5980,7 @@ async fn thread_resume_rejects_mismatched_path_for_running_thread_id() -> Result
         stale_resume_err.error.message
     );
 
-    primary
-        .interrupt_turn_and_wait_for_aborted(thread_id, running_turn.id, DEFAULT_READ_TIMEOUT)
-        .await?;
-
-    Ok(())
+    running.interrupt().await
 }
 
 #[tokio::test]
@@ -6367,37 +6297,7 @@ async fn thread_resume_can_skip_turns_when_thread_is_running() -> Result<()> {
         .build_initialized()
         .await?;
 
-    let start_id = primary
-        .send_thread_start_request_with_auto_env(ThreadStartParams {
-            model: Some("gpt-5.4".to_string()),
-            ..Default::default()
-        })
-        .await?;
-    let ThreadStartResponse { thread, .. } =
-        timeout(DEFAULT_READ_TIMEOUT, primary.read_response(start_id)).await??;
-
-    let turn_id = primary
-        .send_turn_start_request(TurnStartParams {
-            thread_id: thread.id.clone(),
-            client_user_message_id: None,
-            input: vec![UserInput::Text {
-                text: "seed history".to_string(),
-                text_elements: Vec::new(),
-            }],
-            ..Default::default()
-        })
-        .await?;
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_response_message(RequestId::Integer(turn_id)),
-    )
-    .await??;
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_notification_message("turn/completed"),
-    )
-    .await??;
-
+    let thread = start_seeded_thread(&mut primary, /*cwd*/ None).await?;
     let resume_id = primary
         .send_thread_resume_request(ThreadResumeParams {
             thread_id: thread.id.clone(),
@@ -6447,36 +6347,7 @@ async fn thread_resume_replays_pending_command_execution_request_approval() -> R
         .build_initialized()
         .await?;
 
-    let start_id = primary
-        .send_thread_start_request_with_auto_env(ThreadStartParams {
-            model: Some("gpt-5.4".to_string()),
-            ..Default::default()
-        })
-        .await?;
-    let ThreadStartResponse { thread, .. } =
-        timeout(DEFAULT_READ_TIMEOUT, primary.read_response(start_id)).await??;
-
-    let seed_turn_id = primary
-        .send_turn_start_request(TurnStartParams {
-            thread_id: thread.id.clone(),
-            client_user_message_id: None,
-            input: vec![UserInput::Text {
-                text: "seed history".to_string(),
-                text_elements: Vec::new(),
-            }],
-            ..Default::default()
-        })
-        .await?;
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_response_message(RequestId::Integer(seed_turn_id)),
-    )
-    .await??;
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_notification_message("turn/completed"),
-    )
-    .await??;
+    let thread = start_seeded_thread(&mut primary, /*cwd*/ None).await?;
     primary.clear_message_buffer();
 
     let running_turn_id = primary
@@ -6587,38 +6458,7 @@ async fn thread_resume_replays_pending_file_change_request_approval() -> Result<
         .build_initialized()
         .await?;
 
-    let start_id = primary
-        .send_thread_start_request_with_auto_env(ThreadStartParams {
-            model: Some("gpt-5.4".to_string()),
-            cwd: Some(workspace.to_string_lossy().into_owned()),
-            ..Default::default()
-        })
-        .await?;
-    let ThreadStartResponse { thread, .. } =
-        timeout(DEFAULT_READ_TIMEOUT, primary.read_response(start_id)).await??;
-
-    let seed_turn_id = primary
-        .send_turn_start_request(TurnStartParams {
-            thread_id: thread.id.clone(),
-            client_user_message_id: None,
-            input: vec![UserInput::Text {
-                text: "seed history".to_string(),
-                text_elements: Vec::new(),
-            }],
-            cwd: Some(workspace.clone()),
-            ..Default::default()
-        })
-        .await?;
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_response_message(RequestId::Integer(seed_turn_id)),
-    )
-    .await??;
-    timeout(
-        DEFAULT_READ_TIMEOUT,
-        primary.read_stream_until_notification_message("turn/completed"),
-    )
-    .await??;
+    let thread = start_seeded_thread(&mut primary, Some(&workspace)).await?;
     primary.clear_message_buffer();
 
     let running_turn_id = primary
