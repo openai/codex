@@ -81,32 +81,43 @@ runs:
       shell: bash
       run: echo "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
 
-    - name: Configure curl retries for DotSlash
-      shell: bash
-      run: mkdir -p "$RUNNER_TEMP/dotslash-curl" && echo retry-all-errors > "$RUNNER_TEMP/dotslash-curl/.curlrc"
-
     - name: Install DotSlash
-      if: runner.os != 'Windows' || runner.arch != 'ARM64'
-      uses: meta/install-dotslash@1e4e7b3e07eaca387acb98f1d4720e0bee8dbb6a # v2
-      env:
-        CURL_HOME: ${{ runner.temp }}/dotslash-curl
-
-    - name: Install native DotSlash (Windows ARM64)
-      if: runner.os == 'Windows' && runner.arch == 'ARM64'
       shell: bash
       run: |
         set -euo pipefail
-        # DotSlash selects resource architecture from its own executable.
-        destination="$RUNNER_TEMP/install-dotslash-arm64/bin"
-        archive="$RUNNER_TEMP/dotslash-windows-arm64.v0.5.9.tar.gz"
+        version=v0.5.9
+        case "$RUNNER_OS/$RUNNER_ARCH" in
+          Linux/X64)
+            platform=ubuntu-22.04.x86_64
+            sha256=ba6b6908c69db8264efdb8ee32f4906284ea3b77247c611339b5f60160cc5691 ;;
+          Linux/ARM64)
+            platform=ubuntu-22.04.arm64
+            sha256=6e358adfd2125ab3f49967107a60a2683231d4f07f0e136735328fa1f21809b2 ;;
+          macOS/X64|macOS/ARM64)
+            platform=macos
+            sha256=67963df97f5ce512f900a85950add6e883722c3460ee5d752a6e62665fd2f986 ;;
+          Windows/X64)
+            platform=windows
+            sha256=c925840a9bf9105a187cd120278cb023c51dac0cecb3234855152422751b7b41 ;;
+          Windows/ARM64)
+            platform=windows-arm64
+            sha256=43d49d3472808738993ccf95a36dda8cc2869996d9a397bb02bde1e39b16146b ;;
+          *) echo "Unsupported DotSlash runner: $RUNNER_OS/$RUNNER_ARCH" >&2; exit 1 ;;
+        esac
+        asset="dotslash-$platform.$version.tar.gz"
+        destination="$RUNNER_TEMP/install-dotslash/bin"
         mkdir -p "$destination"
-        curl --location --silent --show-error --fail --retry 5 --retry-all-errors \
-          https://github.com/facebook/dotslash/releases/download/v0.5.9/dotslash-windows-arm64.v0.5.9.tar.gz \
-          --output "$archive"
-        echo "43d49d3472808738993ccf95a36dda8cc2869996d9a397bb02bde1e39b16146b  $archive" | sha256sum --check
-        tar xzf "$archive" -O --force-local > "$destination/dotslash.exe"
+        cd "$RUNNER_TEMP"
+        curl --fail --location --silent --show-error --retry 5 --retry-all-errors \
+          "https://github.com/facebook/dotslash/releases/download/$version/$asset" --output "$asset"
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          echo "$sha256  $asset" | shasum -a 256 --check
+        else
+          echo "$sha256  $asset" | sha256sum --check
+        fi
+        tar xzf "$asset" -C install-dotslash/bin
+        "$destination/dotslash" --version
         echo "$destination" >> "$GITHUB_PATH"
-        "$destination/dotslash.exe" --version
 
     - name: Install just
       uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21

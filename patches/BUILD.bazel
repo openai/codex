@@ -3,6 +3,7 @@ exports_files([
     "protobuf_windows_arm64_seh.patch",
     "opusic-sys_presume_neon.patch",
     "llvm_mingw_import_warnings.patch",
+    "llvm_musl_download_mirror.patch",
     "rules_rust_declared_msvc_linker.patch",
     "rules_rs_bindgen_v0_0_4.patch",
     "abseil_windows_gnullvm_thread_identity.patch",

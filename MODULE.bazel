@@ -32,7 +32,10 @@ archive_override(
     module_name = "llvm",
     integrity = "sha256-KTjljFEA8dmXkOoVz6Wv3yqkMfqrbS5iDv/ef4GYsu0=",
     patch_strip = 1,
-    patches = ["//patches:llvm_mingw_import_warnings.patch"],
+    patches = [
+        "//patches:llvm_mingw_import_warnings.patch",
+        "//patches:llvm_musl_download_mirror.patch",
+    ],
     strip_prefix = "hermetic-llvm-d27493f0386c9d4d28f7b12630cb91b0cdfd20f1",
     urls = ["https://github.com/hermeticbuild/hermetic-llvm/archive/d27493f0386c9d4d28f7b12630cb91b0cdfd20f1.tar.gz"],
 )
