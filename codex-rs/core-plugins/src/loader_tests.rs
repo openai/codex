@@ -14,29 +14,24 @@ use codex_skills::SkillLoadFuture;
 use codex_utils_plugins::AGENT_PLUGIN_SCHEMA_URI;
 use pretty_assertions::assert_eq;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
+use std::time::Duration;
 use tempfile::TempDir;
+use tokio::sync::Barrier;
 
-// Yield at the skill loader so the buffered stream can poll its other plugin loads.
-struct OverlapTrackingSkillRootLoader {
+// Hold each plugin's skill scan until all configured plugins have reached it.
+struct BarrierSkillRootLoader {
     delegate: Arc<dyn SkillRootLoader<PluginSkillRoot>>,
-    active: AtomicUsize,
-    max_active: AtomicUsize,
+    ready: Barrier,
 }
 
-impl SkillRootLoader<PluginSkillRoot> for OverlapTrackingSkillRootLoader {
+impl SkillRootLoader<PluginSkillRoot> for BarrierSkillRootLoader {
     fn load_roots(
         &self,
         request: SkillRootLoadRequest<PluginSkillRoot>,
     ) -> SkillLoadFuture<'_, LoadedSkills> {
         Box::pin(async move {
-            let active = self.active.fetch_add(1, Ordering::Relaxed) + 1;
-            self.max_active.fetch_max(active, Ordering::Relaxed);
-            tokio::task::yield_now().await;
-            let result = self.delegate.load_roots(request).await;
-            self.active.fetch_sub(1, Ordering::Relaxed);
-            result
+            self.ready.wait().await;
+            self.delegate.load_roots(request).await
         })
     }
 }
@@ -60,10 +55,7 @@ fn user_layer(path: AbsolutePathBuf, config: &str) -> ConfigLayerEntry {
 async fn concurrent_plugin_loads_preserve_mcp_precedence_and_hook_warnings() {
     let temp_dir = TempDir::new().expect("tempdir");
     let mut config = String::new();
-    // Exercise more than one buffer of actual file reads, with conflicting MCP definitions.
-    let names: Vec<_> = (0..MAX_CONCURRENT_PLUGIN_LOADS + 2)
-        .map(|index| format!("plugin-{index:02}"))
-        .collect();
+    let names: Vec<_> = (0..10).map(|index| format!("plugin-{index:02}")).collect();
     // Declare plugin-00 last. Its name sorts first, so its shared MCP server should win.
     for name in names.iter().rev() {
         let root = temp_dir
@@ -118,28 +110,26 @@ async fn concurrent_plugin_loads_preserve_mcp_precedence_and_hook_warnings() {
             .await,
         );
     }
-    let overlap_loader = OverlapTrackingSkillRootLoader {
+    let skill_loader = BarrierSkillRootLoader {
         delegate: Arc::clone(&skill_root_loader),
-        active: AtomicUsize::new(0),
-        max_active: AtomicUsize::new(0),
+        ready: Barrier::new(names.len()),
     };
-    let loaded = load_plugins_from_layer_stack(
-        &stack,
-        &config.plugins,
-        RemoteInstalledPluginsSnapshot::default(),
-        &store,
-        /*plugin_skill_snapshots*/ None,
-        Some(Product::Codex),
-        /*remote_global_catalog_active*/ false,
-        &overlap_loader,
+    let loaded = tokio::time::timeout(
+        Duration::from_secs(10),
+        load_plugins_from_layer_stack(
+            &stack,
+            &config.plugins,
+            RemoteInstalledPluginsSnapshot::default(),
+            &store,
+            /*plugin_skill_snapshots*/ None,
+            Some(Product::Codex),
+            /*remote_global_catalog_active*/ false,
+            &skill_loader,
+        ),
     )
-    .await;
+    .await
+    .expect("all configured plugins should reach the skill loader together");
     assert_eq!(loaded, expected);
-    assert!(
-        (2..=MAX_CONCURRENT_PLUGIN_LOADS)
-            .contains(&overlap_loader.max_active.load(Ordering::Relaxed)),
-        "plugin skill loads should overlap without exceeding the buffer",
-    );
     assert!(loaded.iter().all(|plugin| plugin.has_enabled_skills));
     assert!(
         loaded
