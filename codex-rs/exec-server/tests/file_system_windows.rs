@@ -465,6 +465,56 @@ async fn file_system_remote_fs_helper_respects_windows_sandbox_write_policy(
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_mxc_metadata_batch_preserves_junction_denials() -> Result<()> {
+    if !codex_sandboxing::windows_mxc_available() {
+        eprintln!("skipping junction test because MXC is unavailable");
+        return Ok(());
+    }
+
+    let context = create_file_system_context(FileSystemImplementation::Local).await?;
+    let fs = &context.file_system;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("repo");
+    let readable = root.join("readable");
+    // Both targets inherit the root read grant. Only the explicit deny distinguishes them.
+    let denied = root.join("denied");
+    std::fs::create_dir_all(&readable)?;
+    std::fs::create_dir(&denied)?;
+    create_directory_junction(&readable, &root.join("allowed"))?;
+    create_directory_junction(&denied, &root.join("blocked"))?;
+
+    let root = PathUri::from_host_native_path(&root)?;
+    let policy = FileSystemSandboxPolicy::restricted(vec![
+        FileSystemSandboxEntry::new(root.clone().into(), FileSystemAccessMode::Read),
+        FileSystemSandboxEntry::new(
+            PathUri::from_host_native_path(&denied)?.into(),
+            FileSystemAccessMode::Deny,
+        ),
+    ]);
+    let mut sandbox = FileSystemSandboxContext::from_permission_profile(
+        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted),
+        root.clone(),
+    );
+    sandbox.windows_sandbox_selection = WindowsSandboxSelection::Mxc;
+
+    let paths = [root.join("blocked")?, root.join("allowed")?];
+    let denied_error = fs
+        .get_metadata(&paths[0], GetMetadataOptions::default(), Some(&sandbox))
+        .await
+        .expect_err("ordinary metadata must reject the denied junction");
+    let results = fs
+        .get_metadata_batch(&paths, GetMetadataOptions::default(), Some(&sandbox))
+        .await?;
+    assert_eq!(results.len(), paths.len());
+    assert_eq!(
+        results[0].as_ref().expect_err("denied junction").kind(),
+        denied_error.kind()
+    );
+    assert!(results[1].as_ref().expect("readable junction").is_directory);
+    Ok(())
+}
+
 /// An elevated filesystem helper must enforce relative deny globs from the policy cwd.
 #[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
