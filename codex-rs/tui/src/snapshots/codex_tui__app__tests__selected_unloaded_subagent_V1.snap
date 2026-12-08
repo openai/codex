@@ -1,9 +1,11 @@
 ---
 source: tui/src/app/tests.rs
-assertion_line: 2769
-expression: "render_bottom_popup(&app.chat_widget, 80)"
+expression: "format!(\"{composer}\\n\\n{exit}\")"
 ---
 › Ask Codex to do anything
 
   GPT-6.2-Sol default · /tmp/project · child-0 [worker]
   ← for agents · ? for shortcuts
+
+To continue this session, run:
+  codex resume CHILD_ID

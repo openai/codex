@@ -1,5 +1,5 @@
 //! Exit output distinguishes a disconnected client from a stopped embedded server.
-//! Persisted sessions offer a direct UUID command and an optional named picker hint.
+//! After embedded shutdown, a parent-owned sub-agent can only be reopened through its root.
 
 use super::*;
 use crate::RemoteAppServerEndpoint;
@@ -45,7 +45,39 @@ impl App {
 
     pub(super) fn exit_info(&self, exit_reason: ExitReason) -> AppExitInfo {
         let displayed_thread_id = self.chat_widget.thread_id();
-        let thread_id = displayed_thread_id.or(self.primary_thread_id);
+        let displayed = displayed_thread_id.or(self.primary_thread_id);
+        let (thread_id, thread_name, rollout_path) =
+            if matches!(self.app_server_target, AppServerTarget::Embedded)
+                && displayed.is_some_and(|id| self.threads.agent_navigation.is_parent_owned(id))
+            {
+                // The thread store sees renames after startup. Fall back to the initial session
+                // if the store is busy during shutdown.
+                let store = self
+                    .primary_thread_id
+                    .and_then(|id| self.threads.thread_event_channels.get(&id))
+                    .and_then(|channel| channel.store.try_lock().ok());
+                let primary = store
+                    .as_ref()
+                    .and_then(|store| store.session.as_ref())
+                    .or(self.primary_session_configured.as_ref())
+                    .filter(|session| {
+                        !self
+                            .threads
+                            .agent_navigation
+                            .is_parent_owned(session.thread_id)
+                    });
+                (
+                    self.primary_thread_id.or(displayed),
+                    primary.and_then(|session| session.thread_name.clone()),
+                    primary.and_then(|session| session.rollout_path.clone()),
+                )
+            } else {
+                (
+                    displayed,
+                    self.chat_widget.thread_name(),
+                    self.chat_widget.rollout_path(),
+                )
+            };
         let disconnect_info = thread_id.and_then(|thread_id| {
             let command = match &self.app_server_target {
                 AppServerTarget::Embedded | AppServerTarget::Cloud => return None,
@@ -100,11 +132,7 @@ impl App {
         AppExitInfo {
             token_usage: self.token_usage(),
             thread_id,
-            resume_hint: resumable_thread(
-                thread_id,
-                self.chat_widget.thread_name(),
-                self.chat_widget.rollout_path().as_deref(),
-            ),
+            resume_hint: resumable_thread(thread_id, thread_name, rollout_path.as_deref()),
             disconnect_info,
             update_action: self.pending_update_action,
             exit_reason,
@@ -191,7 +219,7 @@ impl AppExitInfo {
             if let Some(thread_name) = thread.thread_name.filter(|name| !name.is_empty()) {
                 lines.push(format!(
                     "Or run {} and select {}.",
-                    color_command("codex resume".to_string()),
+                    color_command("codex resume --all".to_string()),
                     color_command(thread_name),
                 ));
             }

@@ -1,9 +1,12 @@
 ---
 source: tui/src/app/tests.rs
-assertion_line: 2769
-expression: "render_bottom_popup(&app.chat_widget, 80)"
+expression: "format!(\"{composer}\\n\\n{exit}\")"
 ---
 › Viewing sub-agent — direct input is disabled
 
   GPT-6.2-Sol default · /tmp/project · child-1 [worker]
   ← for agents · ? for shortcuts
+
+To continue this session, run:
+  codex resume ROOT_ID
+Or run codex resume --all and select Review changes.

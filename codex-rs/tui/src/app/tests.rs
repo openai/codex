@@ -2937,6 +2937,8 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
         .await?;
         app.enqueue_primary_thread_session(root.session, root.turns)
             .await?;
+        app.submit_active_thread_op(&mut app_server, Op::set_thread_name("Review changes".into()))
+            .await?;
         let mut tui = crate::tui::test_support::make_test_tui()?;
         for (index, (child_thread_id, multi_agent_version)) in child_thread_ids
             .iter()
@@ -2956,9 +2958,16 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
                 app.threads.agent_navigation.is_parent_owned(child_thread_id),
                 multi_agent_version == MultiAgentVersion::V2
             );
+            let composer = normalize_snapshot_paths(render_bottom_popup(&app.chat_widget, /*width*/ 80));
+            let exit = app
+                .exit_info(ExitReason::UserRequested)
+                .format_exit_messages(/*color_enabled*/ false)
+                .join("\n")
+                .replace(&root_thread_id.to_string(), "ROOT_ID")
+                .replace(&child_thread_id.to_string(), "CHILD_ID");
             assert_app_snapshot!(
                 format!("selected_unloaded_subagent_{multi_agent_version:?}"),
-                normalize_snapshot_paths(render_bottom_popup(&app.chat_widget, /*width*/ 80))
+                format!("{composer}\n\n{exit}")
             );
             let saved_message = format!("Saved work from child-{index}");
             while let Ok(event) = app_event_rx.try_recv() {
@@ -3083,6 +3092,7 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
         )
         .await?;
         while app_event_rx.try_recv().is_ok() {}
+        assert_eq!(app.exit_info(ExitReason::UserRequested).resume_hint, None);
         app.chat_widget
             .restore_user_message_to_composer("direct resume stays view-only".into());
         let draft = app.chat_widget.composer_text_with_pending();
