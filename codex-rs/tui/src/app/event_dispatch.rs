@@ -1401,10 +1401,10 @@ impl App {
             AppEvent::ImagesPrepared(id) => {
                 self.chat_widget.on_images_prepared(id);
             }
-            // A queued refresh can outlive the switch to a Dot. Resuming a coding
-            // thread already reloads its skills. Cloud has no skills catalog.
+            // Starting or resuming a coding thread reloads its skills.
+            // Cloud has no skills catalog.
             AppEvent::CodexOp(AppCommand::ListSkills { .. })
-                if self.chat_widget.dot_room.is_some()
+                if self.active_thread_id().is_none()
                     || app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud => {}
             AppEvent::CodexOp(AppCommand::ListSkills { cwd, force_reload: true })
                 if self.awaiting_side_replay(tui)
