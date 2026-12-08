@@ -162,6 +162,7 @@ impl Room {
                         .insert(message.id.clone(), Arc::clone(fresh));
                 }
                 Window::Room | Window::OlderRoom => {
+                    self.sync.typing.recover_user(fresh, &self.viewer);
                     self.confirm_send(&message);
                     if window == Window::Room {
                         self.sync.announced.remove(&message.id);
@@ -277,6 +278,9 @@ impl App {
         if thread_view.chat_widget.dot_room.as_ref() != Some(&room.profile.messaging_room_id) {
             return;
         }
+        thread_view
+            .chat_widget
+            .set_dot_typing(room.sync.typing.label());
         room.prune_preview_names();
         room.refresh_reply_draft(&mut thread_view.chat_widget.dot_reply);
         let mut messages = messages_with_receipt(

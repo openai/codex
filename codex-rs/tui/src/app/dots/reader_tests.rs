@@ -1,8 +1,12 @@
 #![cfg(test)]
 
+use super::directory_tests::next_directory_event;
 use super::*;
 use crate::app::test_support::make_test_app;
 use crate::chatwidget::tests::helpers::render_bottom_popup;
+use crate::dot::live::AddedMessage;
+use crate::dot::live::Batch;
+use crate::dot::live::Update;
 use codex_app_server_client::AppServerEvent;
 use codex_app_server_protocol::AccountUpdateReason;
 use codex_app_server_protocol::AccountUpdatedNotification;
@@ -1107,6 +1111,36 @@ pub(super) async fn connect_with_stable_fixture_login(
     Ok((server, rpc))
 }
 
+fn message_batch(message: &serde_json::Value) -> Batch {
+    let payload = serde_json::json!({"message": message});
+    Batch {
+        updates: vec![Update::Added(AddedMessage::from_payload(&payload))],
+        offsets: Default::default(),
+    }
+}
+
+async fn finish_dot_refresh(
+    app: &mut App,
+    tui: &mut tui::Tui,
+    server: &mut AppServerSession,
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
+) -> Result<()> {
+    loop {
+        let event = next_directory_event(events, |e| {
+            matches!(e, Event::PageUpdated(..) | Event::Refreshed(..))
+        })
+        .await;
+        if let Event::PageUpdated(_, Err(error)) | Event::Refreshed(_, Err(error)) = &event {
+            color_eyre::eyre::bail!("{error:#}");
+        }
+        let refreshed = matches!(event, Event::Refreshed(..));
+        Box::pin(app.handle_dot(tui, server, event)).await?;
+        if refreshed {
+            return Ok(());
+        }
+    }
+}
+
 #[tokio::test]
 async fn deleted_dot_message_on_an_older_page_does_not_survive_reopening() -> Result<()> {
     use chrono::TimeZone as _;
@@ -1218,16 +1252,20 @@ async fn deleted_dot_message_on_an_older_page_does_not_survive_reopening() -> Re
                 {"aeon_id": "dot", "account_user_id": "dot-member"}
             ]
         })))
-        .expect(1)
+        .expect(1..)
         .mount(&http)
         .await;
-    Mock::given(method("GET"))
-        .and(path(&messages_path))
-        .and(query_param_is_missing("before"))
-        .and(query_param_is_missing("after"))
+    let latest = || {
+        Mock::given(method("GET"))
+            .and(path(&messages_path))
+            .and(query_param_is_missing("before"))
+            .and(query_param_is_missing("after"))
+    };
+    latest()
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "items": [newest], "prev_cursor": "older"
         })))
+        .up_to_n_times(1)
         .expect(1)
         .mount(&http)
         .await;
@@ -1268,6 +1306,13 @@ async fn deleted_dot_message_on_an_older_page_does_not_survive_reopening() -> Re
     assert!(text.contains("Still visible"), "{text}");
     assert!(!text.contains("Deleted message"), "{text}");
 
+    latest()
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"items": [newest]})))
+        .up_to_n_times(3)
+        .expect(3)
+        .mount(&http)
+        .await;
+
     // A live edit to the older page must refresh that message in place.
     use crate::dot::live::Batch;
     use crate::dot::live::Update;
@@ -1307,16 +1352,8 @@ async fn deleted_dot_message_on_an_older_page_does_not_survive_reopening() -> Re
             offsets: Default::default(),
         };
         Box::pin(app.handle_dot(&mut tui, &mut server, Event::Live(generation, batch))).await?;
-        loop {
-            if let AppEvent::Dot(event @ Event::PageUpdated(..)) =
-                tokio::time::timeout(Duration::from_secs(10), events.recv())
-                    .await?
-                    .expect("queued Dot event")
-            {
-                Box::pin(app.handle_dot(&mut tui, &mut server, event)).await?;
-                break;
-            }
-        }
+        let page = next_directory_event(&mut events, |e| matches!(e, Event::PageUpdated(..))).await;
+        Box::pin(app.handle_dot(&mut tui, &mut server, page)).await?;
         if parked {
             assert_eq!(app.chat_widget.composer_text_with_pending(), "Coding draft");
             assert!(app.transcript_cells.is_empty());
@@ -1338,6 +1375,7 @@ async fn deleted_dot_message_on_an_older_page_does_not_survive_reopening() -> Re
                 /*target*/ None,
             )
             .await?;
+            finish_dot_refresh(&mut app, &mut tui, &mut server, &mut events).await?;
             assert_eq!(
                 app.threads.dots.room.as_ref().unwrap().generation,
                 generation
@@ -1371,59 +1409,33 @@ async fn deleted_dot_message_on_an_older_page_does_not_survive_reopening() -> Re
     // A same-timestamp message can sort behind the cursor.
     let tied = message("tied", 3, "Late-visible message");
     let generation = app.threads.dots.room.as_ref().unwrap().generation;
-    let after_tied = Mock::given(method("GET"))
+    Mock::given(method("GET"))
         .and(path(&messages_path))
         .and(query_param("after", "newest"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"items": []})))
-        .with_priority(1)
         .expect(1)
-        .mount_as_scoped(&http)
-        .await;
-    let overlap = Mock::given(method("GET"))
-        .and(path(&messages_path))
-        .and(query_param_is_missing("after"))
-        .and(query_param_is_missing("before"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"items": [tied, newest]})))
-        .with_priority(1)
-        .expect(1)
-        .mount_as_scoped(&http)
-        .await;
-    Mock::given(method("GET"))
-        .and(path(format!("/messaging/rooms/{room}")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": room, "aeon_id": "dot", "members": [
-                {"account_user_id": "viewer"},
-                {"aeon_id": "dot", "account_user_id": "dot-member"}
-            ]
-        })))
-        .with_priority(1)
         .mount(&http)
         .await;
-    let batch = Batch {
-        updates: vec![Update::Added(Some(serde_json::from_value(tied)?))],
+    // Even a connected room can receive both a stale delta and a stale snapshot.
+    let subscription = Batch {
+        updates: vec![Update::Subscribed { gap: false }],
         offsets: Default::default(),
     };
+    Box::pin(app.handle_dot(&mut tui, &mut server, Event::Live(generation, subscription))).await?;
+    finish_dot_refresh(&mut app, &mut tui, &mut server, &mut events).await?;
+    let batch = message_batch(&tied);
     Box::pin(app.handle_dot(&mut tui, &mut server, Event::Live(generation, batch))).await?;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while let Some(event) = events.recv().await {
-            match event {
-                AppEvent::Dot(
-                    Event::PageUpdated(_, Err(error)) | Event::Refreshed(_, Err(error)),
-                ) => {
-                    return Err(color_eyre::eyre::eyre!("{error:#}"));
-                }
-                AppEvent::Dot(event @ Event::PageUpdated(..)) => {
-                    Box::pin(app.handle_dot(&mut tui, &mut server, event)).await?;
-                }
-                AppEvent::Dot(event @ Event::Refreshed(..)) => {
-                    return Box::pin(app.handle_dot(&mut tui, &mut server, event)).await;
-                }
-                _ => {}
-            }
-        }
-        color_eyre::eyre::bail!("Dot history events ended before refreshing the tied message");
-    })
-    .await??;
+    finish_dot_refresh(&mut app, &mut tui, &mut server, &mut events).await?;
+    let room_state = app.threads.dots.room.as_ref().unwrap();
+    assert!(!room_state.messages.iter().any(|m| m.id == "tied"));
+    latest()
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"items": [tied, newest]})))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&http)
+        .await;
+    Box::pin(app.handle_dot(&mut tui, &mut server, Event::Retry(generation))).await?;
+    finish_dot_refresh(&mut app, &mut tui, &mut server, &mut events).await?;
     assert_eq!(
         app.threads
             .dots
@@ -1436,7 +1448,65 @@ async fn deleted_dot_message_on_an_older_page_does_not_survive_reopening() -> Re
             .count(),
         1
     );
-    drop((after_tied, overlap));
+
+    // A missed push while unfocused has no announcement to retry.
+    let missed = message("missed", 4, "Stored while away");
+    latest()
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"items": [newest, missed]})))
+        .expect(1..)
+        .mount(&http)
+        .await;
+    app.observe_dot_input(&tui, &TuiEvent::FocusGained);
+    finish_dot_refresh(&mut app, &mut tui, &mut server, &mut events).await?;
+    let room_state = app.threads.dots.room.as_ref().unwrap();
+    assert_eq!(room_state.messages.last().unwrap().id, "missed");
+    assert_ne!(room_state.sync.observed.as_deref(), Some("missed"));
+
+    // Even an equal-version echo after a send acknowledgement must repair an earlier gap.
+    let mut live = message("live", 6, "Already acknowledged");
+    live["account_user_id"] = json!("viewer");
+    live["updated_at"] = live["created_at"].clone();
+    let acknowledged = serde_json::from_value(live.clone())?;
+    app.merge_dot_messages(&mut tui, generation, vec![acknowledged]);
+    let gap = message("gap", 5, "Missed before the burst");
+    Mock::given(method("GET"))
+        .and(path(&messages_path))
+        .and(query_param("after", "missed"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"items":[gap, live]})))
+        .expect(1)
+        .mount(&http)
+        .await;
+    let batch = message_batch(&live);
+    Box::pin(app.handle_dot(&mut tui, &mut server, Event::Live(generation, batch))).await?;
+    let room_state = app.threads.dots.room.as_ref().unwrap();
+    assert_eq!(room_state.messages.last().unwrap().id, "live");
+    assert_eq!(room_state.sync.after.as_deref(), Some("missed"));
+    Box::pin(app.handle_dot(&mut tui, &mut server, Event::Retry(generation))).await?;
+    let page = next_directory_event(&mut events, |e| matches!(e, Event::PageUpdated(..))).await;
+    Box::pin(app.handle_dot(&mut tui, &mut server, page)).await?;
+    let room_state = app.threads.dots.room.as_ref().unwrap();
+    let tail = room_state
+        .messages
+        .iter()
+        .rev()
+        .take(3)
+        .map(|m| m.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(tail, ["live", "gap", "missed"]);
+
+    // An add and a removal can share a reconnect batch. The new row needs a targeted read.
+    let mut removed = message("removed", 7, "Removed during reconnect");
+    removed["updated_at"] = removed["created_at"].clone();
+    let mut batch = message_batch(&removed);
+    batch.updates.push(Update::Changed("removed".into()));
+    Box::pin(app.handle_dot(&mut tui, &mut server, Event::Live(generation, batch))).await?;
+    let event = next_directory_event(&mut events, |e| {
+        matches!(e, Event::PageUpdated(..) | Event::Refreshed(..))
+    })
+    .await;
+    Box::pin(app.handle_dot(&mut tui, &mut server, event)).await?;
+    let room_state = app.threads.dots.room.as_ref().unwrap();
+    assert!(!room_state.messages.iter().any(|m| m.id == "removed"));
 
     let primary_generation = app.threads.dots.room.as_ref().unwrap().generation;
     let shared_room = Uuid::new_v4();
@@ -1485,7 +1555,7 @@ async fn deleted_dot_message_on_an_older_page_does_not_survive_reopening() -> Re
                 primary_generation,
                 vec![serde_json::from_value(message(
                     "parked-1",
-                    5,
+                    7,
                     "Message received while in Shared Dot",
                 ))?],
             );
@@ -2433,6 +2503,108 @@ async fn queued_dot_send_rechecks_account_after_waiting() -> Result<()> {
     Ok(())
 }
 
+fn heartbeat(progress: serde_json::Value) -> Update {
+    let payload = serde_json::json!({
+        "source": {"role": "user", "account_user_id": "dot-member"},
+        "typing": false, "progress": progress
+    });
+    Update::Typing(crate::dot::typing::Heartbeat::from_payload(&payload).unwrap())
+}
+
+#[tokio::test]
+async fn live_dot_messages_render_before_history_and_reconcile_both_send_orders() -> Result<()> {
+    use serde_json::json;
+
+    let mut app = make_test_app().await;
+    let (server, client) = connect_fixture_dot(&mut app).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    install_fixture_dot(&mut app, &mut tui, client);
+    let room = app.threads.dots.room.as_ref().unwrap();
+    let generation = room.generation;
+    let sends = room.sends.generation;
+    let incoming = |id: &str, second: u8, text: &str, request: Option<Uuid>| {
+        let at = format!("2026-01-01T00:00:{second:02}Z");
+        json!({
+            "id": id, "role": "user", "account_user_id": "viewer", "request_id": request,
+            "created_at": at, "updated_at": at, "content": {"text": text}
+        })
+    };
+    let rows = |app: &App| {
+        app.transcript_cells
+            .iter()
+            .flat_map(|cell| cell.raw_lines())
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+    };
+    let desktop = incoming("desktop", 0, "From Desktop", /*request*/ None);
+    app.dot_live_batch(&mut tui, generation, message_batch(&desktop));
+    assert_eq!(rows(&app), ["From Desktop"]);
+    tui.set_owned_screen(/*owned*/ true)?;
+    let area = ratatui::layout::Rect::new(0, 0, 80, 10);
+    app.render_transcript(area, &mut ratatui::buffer::Buffer::empty(area));
+    app.observe_dot_input(&tui, &TuiEvent::Paste("draft".into()));
+    app.acknowledge_visible_dot(&tui);
+    let room = app.threads.dots.room.as_ref().unwrap();
+    assert_eq!(room.sync.observed.as_deref(), Some("desktop"));
+    assert!(
+        room.sync.read_task.is_none(),
+        "catch up before marking the tail read"
+    );
+    let mut edit = desktop.clone();
+    edit["content"]["text"] = json!("Edited on Desktop");
+    edit["updated_at"] = json!("2026-01-01T00:00:10Z");
+    app.merge_dot_messages(&mut tui, generation, vec![serde_json::from_value(edit)?]);
+    app.dot_live_batch(&mut tui, generation, message_batch(&desktop));
+
+    for (second, text) in [(1, "Push first"), (2, "Ack first")] {
+        let request = Uuid::new_v4();
+        let sent = incoming(text, second, text, Some(request));
+        let local = incoming(&format!("local:{request}"), second, text, Some(request));
+        let room = app.threads.dots.room.as_mut().unwrap();
+        let pending = Arc::new(serde_json::from_value::<Message>(local)?);
+        room.pending_sends.push(pending.into());
+        if second == 1 {
+            app.dot_live_batch(&mut tui, generation, message_batch(&sent));
+            let room = app.threads.dots.room.as_ref().unwrap();
+            assert!(room.pending_sends.is_empty());
+        }
+        let acknowledged = serde_json::from_value(sent.clone())?;
+        app.finish_dot_send(&mut tui, sends, request, Ok(acknowledged));
+        let mut echo = message_batch(&sent);
+        echo.updates.push(heartbeat(json!({
+            "request_id": text, "revision": second, "inline": {"emoji": "💭"}
+        })));
+        app.dot_live_batch(&mut tui, generation, echo);
+        let room = app.threads.dots.room.as_ref().unwrap();
+        assert!(room.sync.typing.label().is_some(), "{text}");
+    }
+    let room = app.threads.dots.room.as_ref().unwrap();
+    assert!(room.sync.after.is_none());
+    assert_eq!(rows(&app), ["Edited on Desktop", "Push first", "Ack first"]);
+
+    // The socket missed the next request. Its progress may beat history.
+    let progress =
+        heartbeat(json!({"request_id":"recovered","revision":3,"inline":{"emoji":"💭"}}));
+    app.dot_live_batch(
+        &mut tui,
+        generation,
+        Batch {
+            updates: vec![progress],
+            offsets: Default::default(),
+        },
+    );
+    assert!(!render_bottom_popup(&app.chat_widget, /*width*/ 76).contains("💭"));
+    let recovered = incoming("recovered", 3, "From history", /*request*/ None);
+    app.merge_dot_messages(
+        &mut tui,
+        generation,
+        vec![serde_json::from_value(recovered)?],
+    );
+    assert!(render_bottom_popup(&app.chat_widget, /*width*/ 76).contains("💭"));
+    server.shutdown().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn dot_receipt_update_keeps_indexed_cells_correct_after_history_insertion() -> Result<()> {
     let mut app = make_test_app().await;
@@ -2512,6 +2684,7 @@ async fn dot_status_stays_by_the_draft_and_background_updates_stay_out_of_histor
     use crate::dot::live::Activity;
     use crate::dot::live::Batch;
     use crate::dot::live::Update;
+    use serde_json::json;
 
     let mut app = make_test_app().await;
     let (mut server, client) = connect_fixture_dot(&mut app).await?;
@@ -2526,10 +2699,8 @@ async fn dot_status_stays_by_the_draft_and_background_updates_stay_out_of_histor
     let batch = Batch {
         updates: vec![
             Update::Activity(Some(Activity::Working)),
-            Update::Typing {
-                member: "dot-member".into(),
-                typing: true,
-            },
+            heartbeat(json!({"request_id": "request", "revision": 1,
+                "inline": {"image": {"type": "emoji", "emoji": "💭"}}})),
         ],
         offsets: Default::default(),
     };
@@ -2554,7 +2725,6 @@ async fn dot_status_stays_by_the_draft_and_background_updates_stay_out_of_histor
     let visible = screen
         .lines()
         .filter_map(|line| {
-            let line = line.trim();
             if line.contains("● ● ●") || line.contains("Dot draft") {
                 Some(line)
             } else {
@@ -2563,14 +2733,114 @@ async fn dot_status_stays_by_the_draft_and_background_updates_stay_out_of_histor
         })
         .collect::<Vec<_>>()
         .join("\n");
-    insta::assert_snapshot!(visible, @r"
-    ● ● ●
+
+    // The HTTP refresh can store the reply before its dismissal reaches the socket.
+    let body = json!({
+        "id": "reply", "account_user_id": "dot-member", "role": "user",
+        "created_at": "2026-01-01T00:00:00Z", "content": {"text": "On it"}
+    });
+    app.merge_dot_messages(
+        &mut tui,
+        generation,
+        vec![serde_json::from_value(body.clone())?],
+    );
+    let dismissal = json!({"hide_indicator": true, "message": body});
+    let reply = || Update::Added(AddedMessage::from_payload(&dismissal));
+    let mut show = |updates| {
+        let batch = Batch {
+            updates,
+            offsets: Default::default(),
+        };
+        app.dot_live_batch(&mut tui, generation, batch);
+        render_bottom_popup(&app.chat_widget, /*width*/ 76)
+            .lines()
+            .find(|line| line.contains("● ● ●"))
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+    let interim = show(vec![
+        Update::Added(AddedMessage::from_payload(&json!({"message":body}))),
+        Update::Added(AddedMessage::from_payload(
+            &json!({"message":body, "hide_indicator":false}),
+        )),
+    ]);
+    assert_eq!(show(vec![reply()]), "");
+    let image = json!({"image":{"type":"url","url":"https://example.com/icon.png"}});
+    let stale = heartbeat(json!({"request_id":"request","revision":2,"inline":image}));
+    assert_eq!(show(vec![stale]), "");
+    let continuing = |revision, inline| {
+        heartbeat(json!({
+            "request_id":"request", "revision":revision, "after_reply_message_id":"reply", "inline":inline
+        }))
+    };
+    let working = show(vec![continuing(3, image.clone())]);
+    assert_eq!(show(vec![reply()]), working);
+    let label = json!({"image": image["image"], "emoji": "📬", "text": "Checking\nmail"});
+    let labeled = show(vec![continuing(4, label)]);
+    let next = heartbeat(json!({
+        "request_id":"request", "revision":5, "after_reply_message_id":"second",
+        "inline":{"text":"", "short_text":"Checking repairs"}
+    }));
+    let waiting = show(vec![next]);
+    let second = Update::Added(AddedMessage::from_payload(&json!({
+        "hide_indicator": true,
+        "message":{"id":"second", "account_user_id":"dot-member", "created_at":"2026-01-01T00:00:01Z"}
+    })));
+    let resumed = show(vec![second]);
+    let stop = heartbeat(json!({"request_id":"request", "revision":6, "inline":null}));
+    let stopped = show(vec![stop, continuing(4, image)]);
+    assert_eq!(
+        [interim, waiting, resumed, stopped],
+        [
+            "💭  ● ● ●",
+            "📬  ● ● ● Checking mail",
+            "● ● ● Checking repairs",
+            ""
+        ]
+    );
+
+    // Progress can arrive before the corresponding message from another device.
+    let request = |id: &str, at: &str| {
+        Update::Added(AddedMessage::from_payload(&json!({
+            "message": {"id": id, "account_user_id": "viewer", "created_at": at}
+        })))
+    };
+    let early = heartbeat(json!({
+        "request_id":"next", "revision":7, "inline":{"emoji":"💭"}
+    }));
+    assert_eq!(
+        show(vec![request("request", "2026-01-01T00:00:01Z"), early]),
+        ""
+    );
+    assert_eq!(
+        show(vec![request("next", "2026-01-01T00:00:02Z")]),
+        "💭  ● ● ●"
+    );
+    assert_eq!(show(vec![Update::Disconnected]), "");
+
+    // A first, late progress update must respect an already displayed reply.
+    let late = heartbeat(json!({"request_id":"request", "revision":1, "inline":{"emoji":"💭"}}));
+    assert_eq!(
+        show(vec![
+            Update::Activity(Some(Activity::Working)),
+            request("request", "2025-12-31T23:59:59Z"),
+            reply(),
+            late
+        ]),
+        ""
+    );
+
+    insta::assert_snapshot!(format!("{visible}\n---\n{working}\n{labeled}"), @"
+              💭  ● ● ●
     › Dot draft
     Dot · working · ⌃/ to switch · ⌃c to close
+    ---
+    ● ● ●
+    📬  ● ● ● Checking mail
     ");
+    assert_eq!(app.chat_widget.composer_text_with_pending(), "Dot draft");
 
-    app.chat_widget.set_dot_typing(/*typing*/ false);
-    assert!(!render_bottom_popup(&app.chat_widget, /*width*/ 76).contains("● ● ●"));
     server.shutdown().await?;
     Ok(())
 }

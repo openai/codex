@@ -8,6 +8,7 @@ pub(crate) use replies::ComposerQuote;
 pub(crate) mod session;
 mod session_chip;
 pub(crate) mod transport;
+pub(crate) mod typing;
 
 #[cfg(test)]
 #[path = "dot_tests.rs"]
@@ -64,7 +65,7 @@ pub(crate) enum Event {
     Older(Uuid, anyhow::Result<transport::Page>),
     Live(Uuid, live::Batch),
     Retry(Uuid),
-    TypingExpired(Uuid, std::time::Instant),
+    TypingExpired(Uuid, tokio::time::Instant),
     PageUpdated(Uuid, anyhow::Result<transport::Page>),
     ReadFinished(Uuid, chrono::DateTime<chrono::Utc>, bool),
     Loaded(Uuid, anyhow::Result<Option<Box<LoadedRoom>>>),

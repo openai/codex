@@ -1,6 +1,11 @@
 #![cfg(test)]
 use super::irc::DotMessageCell;
 use super::transport::Message;
+use super::typing::Heartbeat;
+use super::typing::Label;
+use super::typing::State;
+use crate::app_event::AppEvent;
+use crate::app_event_sender::AppEventSender;
 use crate::chatwidget::ChatWidget;
 use crate::history_cell::HistoryCell;
 use crate::render::renderable::Renderable;
@@ -30,7 +35,25 @@ async fn typing_pulse_keeps_its_phase_across_heartbeats() {
     let widget = &mut app.chat_widget;
     widget.local_settings.tui.animations = true;
     widget.local_settings.tui.effects.progress = true;
-    widget.set_dot_typing(/*typing*/ true);
+    let generation = uuid::Uuid::new_v4();
+    let mut state = State::default();
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let tx = AppEventSender::new(tx);
+    let mut update = |widget: &mut ChatWidget, revision, inline| {
+        let beat = Heartbeat::from_payload(&json!({
+            "source": {"role":"user","account_user_id":"dot"},
+            "typing": false,
+            "progress": {"request_id":"request","revision":revision,"inline":inline}
+        }))
+        .unwrap();
+        state.receive(beat, generation, &tx);
+        widget.set_dot_typing(state.label());
+    };
+    update(
+        widget,
+        1,
+        json!({"image":{"type":"url","url":"https://example.com/icon.png"}}),
+    );
 
     let render = |widget: &ChatWidget| {
         let width = 76;
@@ -44,15 +67,25 @@ async fn typing_pulse_keeps_its_phase_across_heartbeats() {
     tokio::time::advance(Duration::from_millis(100)).await;
     let advanced = render(widget);
     assert_ne!(initial, advanced);
-    widget.set_dot_typing(/*typing*/ true);
+    update(widget, 2, json!({"emoji":"unsupported"}));
     assert_eq!(render(widget), advanced);
 
-    widget.set_dot_typing(/*typing*/ false);
+    update(widget, 3, json!({"emoji":"💭"}));
+    assert_ne!(render(widget), advanced);
+    update(widget, 4, json!({"image":{"type":"unknown"}}));
+    assert_eq!(render(widget), advanced);
+    tokio::time::advance(Duration::from_secs(6)).await;
+    let AppEvent::Dot(super::Event::TypingExpired(id, until)) = events.recv().await.unwrap() else {
+        panic!("expected a typing deadline")
+    };
+    assert_eq!(id, generation);
+    assert!(state.expire(until));
+    widget.set_dot_typing(state.label());
     assert!(widget.active_cell_transcript_key().is_none());
     let without_typing = render(widget);
 
     widget.local_settings.tui.animations = false;
-    widget.set_dot_typing(/*typing*/ true);
+    widget.set_dot_typing(Some(&Label::default()));
     let reduced_motion = render(widget);
     assert_eq!(reduced_motion.area.height, without_typing.area.height + 1);
     let dots = reduced_motion
@@ -263,8 +296,6 @@ fn moving_down_reveals_the_message_at_the_bottom_edge() {
 
 #[test]
 fn reaction_picker_previews_the_target_and_confirms_pasted_emoji() {
-    use crate::app_event::AppEvent;
-    use crate::app_event_sender::AppEventSender;
     use crate::bottom_pane::BottomPaneView;
     use crate::bottom_pane::CenteredView;
     use crate::bottom_pane::ListSelectionView;

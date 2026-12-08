@@ -14,7 +14,7 @@ use wiremock::matchers::method;
 use wiremock::matchers::path;
 use wiremock::matchers::query_param;
 
-async fn next_directory_event(
+pub(super) async fn next_directory_event(
     events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
     matches_event: impl Fn(&Event) -> bool,
 ) -> Event {

@@ -25,7 +25,11 @@ async fn dot_websocket_reconnect_resumes_the_saved_checkpoint() {
             }, {
                 "topic_id": TOPIC, "offset": received,
                 "payload": {"type": "calpico-message-add", "payload": {
-                    "room_id": "room", "message": {"id": received, "created_at": "2026-01-01T00:00:00Z"}
+                    "room_id": "room", "message": {
+                        "id": received, "created_at": "2026-01-01T00:00:00Z",
+                        "updated_at": "2026-01-01T00:00:00Z", "role": "user", "account_user_id": "viewer",
+                        "content": expected.map(|_| json!({"text":"Sent on desktop"}))
+                    }
                 }}
             }]);
             server.send(Message::text(reply.to_string())).await.unwrap();
@@ -45,6 +49,13 @@ async fn dot_websocket_reconnect_resumes_the_saved_checkpoint() {
         match batch.updates.as_slice() {
             [Update::Subscribed { gap }, Update::Added(Some(message))] => {
                 assert_eq!((*gap, message.id.as_str()), (expected.is_none(), received));
+                assert_eq!(
+                    message
+                        .body
+                        .as_ref()
+                        .and_then(|m| m.content.text.as_deref()),
+                    expected.map(|_| "Sent on desktop")
+                );
             }
             _ => panic!("expected a subscription and new message"),
         }

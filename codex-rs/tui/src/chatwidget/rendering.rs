@@ -395,10 +395,7 @@ impl ChatWidget {
             && self.no_modal_or_popup_active()
         {
             let mut column = FlexRenderable::new();
-            column.push(
-                /*flex*/ 0,
-                RenderableItem::Owned(Box::new(Paragraph::new(indicator.raw_lines()))),
-            );
+            column.push(/*flex*/ 0, RenderableItem::Borrowed(indicator));
             column.push(/*flex*/ 0, self.composer_pane_renderable(options));
             return RenderableItem::Owned(Box::new(column));
         }

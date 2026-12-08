@@ -1,8 +1,9 @@
-//! Listen for room changes while the Dot is visible. Only stored history establishes
-//! delivery. A reconnect always reads it again, so a missed push cannot duplicate a send.
+//! Listen for room changes while the Dot is open. Complete message pushes can be
+//! displayed immediately. History fills gaps and remains the source of paging cursors.
 use super::Event;
 use super::transport::Client;
 use super::transport::Receipt;
+use super::typing::Heartbeat;
 use crate::app_event::AppEvent;
 use crate::app_event_sender::AppEventSender;
 use chrono::DateTime;
@@ -83,16 +84,37 @@ pub(crate) enum Update {
     Changed(String),
     Receipt(Receipt),
     ViewerRead(DateTime<Utc>),
-    Typing { member: String, typing: bool },
+    Typing(Heartbeat),
     Activity(Option<Activity>),
     Refresh,
 }
 
 #[derive(Deserialize)]
 pub(crate) struct AddedMessage {
+    #[serde(skip)]
+    pub hide_indicator: bool,
     pub id: String,
     pub created_at: DateTime<Utc>,
     pub account_user_id: Option<String>,
+    #[serde(skip)]
+    pub body: Option<Box<super::transport::Message>>,
+}
+
+impl AddedMessage {
+    pub(crate) fn from_payload(data: &Value) -> Option<Self> {
+        let value = &data["message"];
+        let mut added = Self::deserialize(value).ok()?;
+        added.hide_indicator = data["hide_indicator"] == true;
+        // History tolerates missing content on other roles. A partial add still needs a read.
+        if !added.id.is_empty()
+            && value["content"].get("text").is_some()
+            && let Ok(message) = super::transport::Message::deserialize(value)
+            && message.updated_at.is_some()
+        {
+            added.body = Some(Box::new(message));
+        }
+        Some(added)
+    }
 }
 
 pub(crate) struct Batch {
@@ -102,6 +124,7 @@ pub(crate) struct Batch {
 
 /// Buffer frames while the initial HTTP history request is in flight.
 pub(crate) struct Subscription {
+    client: Client,
     receiver: mpsc::Receiver<Batch>,
     _socket: AbortOnDropHandle<()>,
 }
@@ -109,9 +132,10 @@ pub(crate) struct Subscription {
 impl Subscription {
     pub fn start(client: Client, room: String, mut offsets: Offsets) -> Self {
         let (tx, receiver) = mpsc::channel(/*buffer*/ 32);
+        let reader = client.clone();
         let socket = tokio::spawn(async move {
             loop {
-                let _ = listen(&client, &room, &mut offsets, &tx).await;
+                let _ = listen(&reader, &room, &mut offsets, &tx).await;
                 if tx
                     .send(Batch {
                         updates: vec![Update::Disconnected],
@@ -126,6 +150,7 @@ impl Subscription {
             }
         });
         Self {
+            client,
             receiver,
             _socket: AbortOnDropHandle::new(socket),
         }
@@ -137,7 +162,19 @@ impl Subscription {
         loop {
             tokio::select! {
                 frame = self.receiver.recv() => {
-                    let Some(batch) = frame else { return };
+                    let Some(mut batch) = frame else { return };
+                    // An open socket can outlive a login. Fall back to authenticated
+                    // history if the current identity cannot be verified off the UI thread.
+                    if batch.updates.iter().any(|u| matches!(u, Update::Added(Some(_)) | Update::Typing(_)))
+                        && self.client.check_login().await.is_err()
+                    {
+                        batch.updates.retain_mut(|update| {
+                            if let Update::Added(Some(added)) = update {
+                                added.body = None;
+                            }
+                            !matches!(update, Update::Typing(_))
+                        });
+                    }
                     tx.send(AppEvent::Dot(Event::Live(generation, batch)));
                 }
                 _ = retry.tick() => tx.send(AppEvent::Dot(Event::Retry(generation))),
@@ -317,18 +354,13 @@ async fn listen_socket<E>(
                 continue;
             }
             match event["type"].as_str() {
-                Some("calpico-is-responding-heartbeat") if data["source"]["role"] == "user" => {
-                    if let Some(member) = data["source"]["account_user_id"].as_str() {
-                        updates.push(Update::Typing {
-                            member: member.to_owned(),
-                            typing: data["typing"].as_bool().unwrap_or(/*default*/ true),
-                        });
+                Some("calpico-is-responding-heartbeat") => {
+                    if let Some(heartbeat) = Heartbeat::from_payload(data) {
+                        updates.push(Update::Typing(heartbeat));
                     }
                 }
                 Some("calpico-message-add") => {
-                    updates.push(Update::Added(
-                        AddedMessage::deserialize(&data["message"]).ok(),
-                    ));
+                    updates.push(Update::Added(AddedMessage::from_payload(data)));
                 }
                 Some("calpico-message-update" | "calpico-message-task-associated") => {
                     if let Some(id) = data["message_id"].as_str() {

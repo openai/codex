@@ -13,6 +13,14 @@ use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+pub(super) fn clock_width(width: u16) -> usize {
+    match width {
+        68.. => 9,
+        44.. => 5,
+        _ => 0,
+    }
+}
+
 struct Gutter {
     clock_width: usize,
     nick_width: usize,
@@ -22,11 +30,7 @@ struct Gutter {
 impl Gutter {
     fn new(width: u16) -> Self {
         Self {
-            clock_width: match width {
-                68.. => 9,
-                44.. => 5,
-                _ => 0,
-            },
+            clock_width: clock_width(width),
             nick_width: if width >= 16 { 4 } else { 0 },
             rail_width: match width {
                 0 => 0,
