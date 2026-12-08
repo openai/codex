@@ -33,6 +33,24 @@ struct SendMessageToUserAsyncArgs {
 }
 
 impl SendMessageToUserAsyncHandler {
+    pub(in crate::tools) fn parse_message(
+        payload: &ToolPayload,
+    ) -> Result<String, FunctionCallError> {
+        let ToolPayload::Function { arguments } = payload else {
+            return Err(FunctionCallError::RespondToModel(format!(
+                "{TOOL_NAME} handler received unsupported payload"
+            )));
+        };
+        let args: SendMessageToUserAsyncArgs = parse_arguments(arguments)?;
+        let message = args.message.trim();
+        if message.is_empty() {
+            return Err(FunctionCallError::RespondToModel(
+                "message must not be empty".to_string(),
+            ));
+        }
+        Ok(message.to_owned())
+    }
+
     pub(in crate::tools) fn new(
         namespace: AsyncUserToolNamespace,
         messages: Option<&ToolMessage>,
@@ -82,25 +100,12 @@ impl ToolExecutor<ToolInvocation> for SendMessageToUserAsyncHandler {
                 payload,
                 ..
             } = invocation;
-            let ToolPayload::Function { arguments } = payload else {
-                return Err(FunctionCallError::RespondToModel(format!(
-                    "{TOOL_NAME} handler received unsupported payload"
-                )));
-            };
-            let args: SendMessageToUserAsyncArgs = parse_arguments(&arguments)?;
-            let message = args.message.trim();
-            if message.is_empty() {
-                return Err(FunctionCallError::RespondToModel(
-                    "message must not be empty".to_string(),
-                ));
-            }
+            let message = Self::parse_message(&payload)?;
 
             let item = TurnItem::AgentMessage(AgentMessageItem {
                 moderation: None,
                 id: call_id.into(),
-                content: vec![AgentMessageContent::Text {
-                    text: message.to_string(),
-                }],
+                content: vec![AgentMessageContent::Text { text: message }],
                 phase: Some(MessagePhase::FinalAnswer),
                 memory_citation: None,
                 delivery: Some(AgentMessageDelivery::Async),

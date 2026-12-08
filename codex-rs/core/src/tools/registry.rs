@@ -1053,7 +1053,7 @@ impl ToolRegistry {
                 log_payload.as_ref(),
                 &tool_result_tags,
                 &extra_trace_fields,
-                || handle_any_tool(tool.as_ref(), invocation.clone(), call_state.as_deref()),
+                || handle_any_tool(registered_tool, invocation.clone(), call_state.as_deref()),
                 |result| {
                     (
                         result.result.log_output(),
@@ -1178,7 +1178,7 @@ async fn notify_tool_finish_if_unclaimed(
 }
 
 async fn handle_any_tool(
-    tool: &dyn CoreToolRuntime,
+    registered_tool: &RegisteredTool,
     invocation: ToolInvocation,
     call_state: Option<&ToolCallState>,
 ) -> Result<AnyToolResult, FunctionCallError> {
@@ -1187,6 +1187,7 @@ async fn handle_any_tool(
     if let Some(state) = call_state {
         let _ = state.handler_started_at.set(Instant::now());
     }
+    let tool = registered_tool.runtime.as_ref();
     let output = tool.handle(invocation.clone()).await?;
     let post_tool_use_payload =
         CoreToolRuntime::post_tool_use_payload(tool, &invocation, output.as_ref());
@@ -1196,11 +1197,7 @@ async fn handle_any_tool(
         result: output,
         post_tool_use_payload,
     };
-    super::user_messaging::capture_delivery(
-        &result,
-        call_state,
-        invocation.turn.config.guardian_context_budgeting(),
-    );
+    super::user_messaging::capture_delivery(registered_tool, &invocation, &result, call_state);
     if result.result.contains_external_context()
         && invocation.turn.config.memories.disable_on_external_context
     {
@@ -1381,4 +1378,4 @@ fn unsupported_tool_call_message(payload: &ToolPayload, tool_name: &ToolName) ->
 }
 #[cfg(test)]
 #[path = "registry_tests.rs"]
-mod tests;
+pub(super) mod tests;

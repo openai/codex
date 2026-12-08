@@ -1,4 +1,4 @@
-//! Extracts confirmed User Messaging text after input-rewriting hooks.
+//! Captures assistant text delivered by messaging tools after input-rewriting hooks.
 //! Tracks nested sends through cancellation and captures evidence before post-tool hooks.
 
 use crate::function_tool::FunctionCallError;
@@ -7,7 +7,12 @@ use crate::guardian::guardian_truncate_text;
 use crate::session::session::Session;
 use crate::tools::context::ToolCallSource;
 use crate::tools::context::ToolCallState;
+use crate::tools::context::ToolInvocation;
+use crate::tools::handlers::SendMessageToUserAsyncHandler;
+use crate::tools::handlers::request_user_input_spec::MESSAGE_USER_NAMESPACE;
+use crate::tools::handlers::request_user_input_spec::SEND_MESSAGE_TO_USER_ASYNC_TOOL_NAME;
 use crate::tools::registry::AnyToolResult;
+use crate::tools::registry::RegisteredTool;
 use codex_guardian_context::ContextBudgeting;
 use codex_history::RetainedUserMessage;
 use codex_mcp::PreparedMcpCall;
@@ -17,14 +22,25 @@ use serde_json::Value;
 use std::sync::Arc;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
+impl RegisteredTool {
+    pub(super) fn is_builtin_async_send(&self, name: &ToolName) -> bool {
+        self.is_trusted
+            && name.name == SEND_MESSAGE_TO_USER_ASYNC_TOOL_NAME
+            && (name.is_default_namespace()
+                || name.namespace.as_deref() == Some(MESSAGE_USER_NAMESPACE))
+    }
+}
+
 pub(super) fn admit_code_mode_send(
     session: &Session,
     source: &ToolCallSource,
     tool_name: &ToolName,
+    registered_tool: Option<&RegisteredTool>,
 ) -> Result<Option<TaskTrackerToken>, FunctionCallError> {
-    // All User Messaging aliases end in `send_message`; confirmation checks the exact identity.
+    // All MCP User Messaging aliases end in `send_message`.
     if !matches!(source, ToolCallSource::CodeMode { .. })
-        || !tool_name.name.ends_with("send_message")
+        || !(tool_name.name.ends_with("send_message")
+            || registered_tool.is_some_and(|tool| tool.is_builtin_async_send(tool_name)))
     {
         return Ok(None);
     }
@@ -35,14 +51,49 @@ pub(super) fn admit_code_mode_send(
 
 /// Captures confirmed delivery before any further await, including post-tool hooks.
 pub(super) fn capture_delivery(
+    registered_tool: &RegisteredTool,
+    invocation: &ToolInvocation,
     result: &AnyToolResult,
     call_state: Option<&ToolCallState>,
-    budgeting: ContextBudgeting,
 ) {
-    if let Some(call_state) = call_state
-        && let Some(delivery) = result.delivered_assistant_message(budgeting)
-    {
-        let _ = call_state.delivered_assistant_message.set(delivery);
+    if !result.result.success_for_logging() {
+        return;
+    }
+    if registered_tool.is_builtin_async_send(&invocation.tool_name) {
+        // The built-in only produces a hook payload when a post-tool hook matches.
+        let Ok(message) = SendMessageToUserAsyncHandler::parse_message(&invocation.payload) else {
+            return;
+        };
+        if matches!(invocation.source, ToolCallSource::CodeMode { .. }) {
+            // Nested results go back to JavaScript without a tool output in history.
+            record_code_mode_delivery(
+                &invocation.session,
+                &invocation.turn.sub_id,
+                &invocation.call_id,
+                message,
+            );
+        } else {
+            record_direct_delivery(invocation, call_state, message);
+        }
+    } else if let Some(text) = result.delivered_mcp_message() {
+        record_direct_delivery(invocation, call_state, text);
+    }
+}
+
+fn record_direct_delivery(
+    invocation: &ToolInvocation,
+    call_state: Option<&ToolCallState>,
+    text: impl AsRef<str> + Into<String>,
+) {
+    if let Some(state) = call_state {
+        let delivery = match invocation.turn.config.guardian_context_budgeting() {
+            ContextBudgeting::Fixed => {
+                guardian_truncate_text(text.as_ref(), GUARDIAN_MAX_ROOT_MESSAGE_TOKENS).0
+            }
+            // History can account for the complete record once it has the call's IDs.
+            ContextBudgeting::Elastic => text.into(),
+        };
+        let _ = state.delivered_assistant_message.set(delivery);
     }
 }
 
@@ -75,11 +126,15 @@ pub(crate) fn record_confirmed_code_mode_send(
     if text.trim().is_empty() {
         return;
     }
+    record_code_mode_delivery(session, turn_id, call_id, text.to_owned());
+}
+
+fn record_code_mode_delivery(session: &Arc<Session>, turn_id: &str, call_id: &str, text: String) {
     let message = RetainedUserMessage {
         origin: codex_history::UserInputOrigin::User,
         turn_id: turn_id.to_owned(),
         message_id: Some(call_id.to_owned()),
-        text: text.to_owned(),
+        text,
         complete: true,
         phase: None,
     };
@@ -87,10 +142,7 @@ pub(crate) fn record_confirmed_code_mode_send(
 }
 
 impl AnyToolResult {
-    fn delivered_assistant_message(&self, budgeting: ContextBudgeting) -> Option<String> {
-        if !self.result.success_for_logging() {
-            return None;
-        }
+    fn delivered_mcp_message(&self) -> Option<&str> {
         let payload = self.post_tool_use_payload.as_ref()?;
         // MCP hook names normalize prefixed/unprefixed and flat/namespaced calls.
         // Both connector spellings also have a form for catalogs without connector metadata.
@@ -107,13 +159,7 @@ impl AnyToolResult {
         if text.trim().is_empty() {
             return None;
         }
-        Some(match budgeting {
-            ContextBudgeting::Fixed => {
-                guardian_truncate_text(text, GUARDIAN_MAX_ROOT_MESSAGE_TOKENS).0
-            }
-            // History can account for the complete record once it has the call's IDs.
-            ContextBudgeting::Elastic => text.to_owned(),
-        })
+        Some(text)
     }
 }
 

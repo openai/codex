@@ -387,6 +387,27 @@ fn reserved_command_tools_reject_external_runtimes_without_a_builtin() {
     }
 }
 
+#[tokio::test]
+async fn external_tool_named_like_async_send_does_not_record_a_delivery() {
+    let name = ToolName::namespaced("message_user", "send_message_to_user_async");
+    let mut registry = ToolRegistry::default();
+    assert!(registry.register_external(Arc::new(TestHandler {
+        tool_name: name.clone(),
+    })));
+    let (session, turn) = crate::session::tests::make_session_and_context().await;
+    let mut invocation = test_invocation(Arc::new(session), Arc::new(turn), "external", name);
+    invocation.payload = ToolPayload::Function {
+        arguments: r#"{"message":"May I publish?"}"#.to_owned(),
+    };
+    let state = Arc::new(ToolCallState::default());
+    let result = registry
+        .dispatch_any_with_state(invocation, Some(Arc::clone(&state)))
+        .await
+        .expect("external tool succeeds");
+    assert!(result.result.success_for_logging());
+    assert_eq!(state.delivered_assistant_message.get(), None);
+}
+
 #[test]
 fn registry_records_reserved_exec_command_when_a_matching_tool_exists() {
     let tool_name = codex_tools::ToolName::plain("exec_command");
@@ -1282,7 +1303,7 @@ async fn dispatch_uses_canonical_tool_names_for_lifecycle_contributors() -> anyh
     Ok(())
 }
 
-fn test_invocation(
+pub(in crate::tools) fn test_invocation(
     session: Arc<crate::session::session::Session>,
     turn: Arc<crate::session::turn_context::TurnContext>,
     call_id: &str,

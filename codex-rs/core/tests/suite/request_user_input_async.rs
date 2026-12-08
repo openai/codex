@@ -3,6 +3,7 @@ use codex_core::RestrictRootCapabilities;
 use codex_core::StartThreadOptions;
 use codex_core::TurnInputRequest;
 use codex_features::Feature;
+use codex_history::RetainedContextEntry;
 use codex_protocol::items::AgentMessageContent;
 use codex_protocol::items::AgentMessageDelivery;
 use codex_protocol::items::AgentMessageItem;
@@ -360,7 +361,7 @@ async fn freeform_async_message_follows_tool_mode(
         .build_with_auto_env(&server)
         .await?;
     // Attempt the direct send even when it is absent from the model's tool list.
-    let args = r#"{"message":"direct"}"#;
+    let args = r#"{"message":"  direct  "}"#;
     let mut calls = vec![
         ev_function_call_with_namespace("direct", "functions", TOOL, args),
         // Other tools remain callable directly even when CodeModeOnly hides them.
@@ -372,7 +373,7 @@ async fn freeform_async_message_follows_tool_mode(
             const match = matches.find(({name}) => name === 'message_user__send_message_to_user_async');
             const send = tools.message_user__send_message_to_user_async ?? (match && tools[match.name]);
             const question = matches.some(({name}) => name === 'message_user__request_user_input_async');
-            const result = send && await send({message: 'nested'});
+            const result = send && await send({message: '  nested  '});
             text((result ?? 'unavailable') + '\n' + question + '\n' + typeof tools.message_user__request_user_input_async);
         "#;
         calls.push(ev_custom_tool_call("nested", "exec", js));
@@ -516,6 +517,18 @@ async fn freeform_async_message_follows_tool_mode(
         .collect::<Vec<_>>();
     actual_messages.sort_unstable();
     assert_eq!(actual_messages, expected_messages);
+
+    let history = test.codex.conversation_history_snapshot().await;
+    let retained_messages = history
+        .retained_context()
+        .expect("retained context")
+        .ordered_entries()
+        .filter_map(|(_, entry)| match entry {
+            RetainedContextEntry::AssistantMessage(message) => Some(message.text.as_str()),
+            RetainedContextEntry::UserMessage(_) | RetainedContextEntry::VerifiedAnswer(_) => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(retained_messages, expected_messages);
     Ok(())
 }
 

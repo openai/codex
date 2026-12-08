@@ -416,7 +416,7 @@ fn mcp_tool(server: &str, namespace: &str, name: &str) -> ToolInfo {
     }
 }
 
-fn mcp_runtime(
+pub(in crate::tools) fn mcp_runtime(
     server: &str,
     namespace: &str,
     name: &str,

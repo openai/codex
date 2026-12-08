@@ -2019,4 +2019,4 @@ fn code_mode_namespace_name<'a>(
 
 #[cfg(test)]
 #[path = "spec_plan_tests.rs"]
-mod tests;
+pub(super) mod tests;
