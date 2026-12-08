@@ -49,15 +49,10 @@ impl App {
     ) {
         if self.agents_overview.pending_usage.is_some()
             || !self.chat_widget.has_codex_backend_auth()
-            || !matches!(
-                self.chat_widget.current_plan_type(),
-                Some(
-                    PlanType::Ent26
-                        | PlanType::Business
-                        | PlanType::EnterpriseCbpUsageBased
-                        | PlanType::EnterpriseCbpAutomation
-                )
-            )
+            || !self
+                .chat_widget
+                .current_plan_type()
+                .is_some_and(PlanType::supports_thread_usage)
         {
             return;
         }
@@ -205,7 +200,9 @@ pub(super) fn usage_lines(
     }
     if let Some(estimate) = &usage.estimate {
         let mut values = Vec::new();
-        if plan_type != Some(PlanType::Ent26) && estimate.estimated_usage_credits_micros >= 0 {
+        if !plan_type.is_some_and(PlanType::has_native_usd_thread_usage)
+            && estimate.estimated_usage_credits_micros >= 0
+        {
             values.push(format!(
                 "{} credits",
                 format_credit_micros(estimate.estimated_usage_credits_micros)

@@ -6,13 +6,23 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::ensure;
 use app_test_support::ChatGptAuthFixture;
+use app_test_support::ChatGptIdTokenClaims;
+use app_test_support::encode_id_token;
 use app_test_support::write_chatgpt_auth;
+use codex_cloud_config::managed_config_bundle_loader_for_auth;
 use codex_config::ConfigLoadOptions;
+use codex_config::test_support::CloudConfigBundleFixture;
 use codex_config::types::AuthCredentialsStoreMode;
+use codex_core::config::ConfigBuilder;
 use codex_core::config::load_config_toml_with_layer_stack;
 use codex_core::config::load_global_mcp_servers;
 use codex_core_plugins::installed_marketplaces::marketplace_install_root;
+use codex_login::CodexAuth;
+use codex_login::test_support::transport_default_auth_route_config;
+use codex_protocol::account::PlanType;
 use codex_utils_absolute_path::AbsolutePathBuf;
+use core_test_support::runtime_auth::PROBE_SERVER;
+use core_test_support::runtime_auth::run_harness_through_proxy;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
@@ -642,6 +652,75 @@ async fn startup_config_sign_out_reloads_policy_without_starting_runtime() -> Re
 const BUNDLE: &str = "/backend-api/wham/config/bundle";
 const REGISTER: &str = "/cloud/environment/test/register";
 const REGISTRATION_REACHED: &str = "registration reached";
+
+#[tokio::test]
+async fn supplied_tokens_fetch_managed_policy_for_consumption_workspaces() -> Result<()> {
+    let plans = [
+        ("hc_consumption", PlanType::HcConsumption),
+        ("law", PlanType::Law),
+        ("finserv", PlanType::FinServ),
+    ];
+    let account_id = "workspace-123";
+    let token_for = |plan: &str| {
+        encode_id_token(
+            &ChatGptIdTokenClaims::new()
+                .plan_type(plan)
+                .chatgpt_account_id(account_id),
+        )
+    };
+    let bundle =
+        CloudConfigBundleFixture::enterprise_requirement("allowed_approval_policies = ['never']")
+            .into_bundle();
+
+    if std::env::var_os(PROBE_SERVER).is_some() {
+        let home = TempDir::new()?;
+        let mut config = ConfigBuilder::default()
+            .codex_home(home.path().to_path_buf())
+            .build()
+            .await?
+            .auth_config();
+        config.chatgpt_base_url = Some("https://chatgpt.com/backend-api".to_string());
+        config.auth_route_config = transport_default_auth_route_config();
+        for (plan, expected) in plans {
+            let auth = CodexAuth::from_external_chatgpt_tokens(
+                &token_for(plan)?,
+                account_id,
+                /*chatgpt_plan_type*/ None,
+            )?;
+            assert_eq!(auth.account_plan_type(), Some(expected));
+            let loader =
+                managed_config_bundle_loader_for_auth(config.clone(), &auth, &Default::default())
+                    .await?;
+            assert_eq!(
+                loader.get().await?,
+                Some(bundle.clone()),
+                "plan_type: {plan}"
+            );
+        }
+        return Ok(());
+    }
+
+    let server = MockServer::start().await;
+    for (plan, _) in plans {
+        Mock::given(method("GET"))
+            .and(path(BUNDLE))
+            .and(header(
+                "authorization",
+                format!("Bearer {}", token_for(plan)?),
+            ))
+            .and(header("chatgpt-account-id", account_id))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&bundle))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    run_harness_through_proxy(
+        &server,
+        "supplied_tokens_fetch_managed_policy_for_consumption_workspaces",
+        /*realtime_target*/ None,
+    )
+    .await
+}
 
 #[tokio::test]
 async fn remote_exec_server_loads_cloud_provider_with_chatgpt_auth() -> Result<()> {

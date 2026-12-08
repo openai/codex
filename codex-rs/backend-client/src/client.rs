@@ -889,6 +889,9 @@ impl Client {
             }
             crate::types::PlanType::Business => AccountPlanType::Business,
             crate::types::PlanType::Ent26 => AccountPlanType::Ent26,
+            crate::types::PlanType::HcConsumption => AccountPlanType::HcConsumption,
+            crate::types::PlanType::Law => AccountPlanType::Law,
+            crate::types::PlanType::FinServ => AccountPlanType::FinServ,
             crate::types::PlanType::EnterpriseCbpAutomation => {
                 AccountPlanType::EnterpriseCbpAutomation
             }
@@ -961,6 +964,15 @@ mod tests {
         let ent26 = serde_json::from_str::<crate::types::PlanType>("\"ent26\"")
             .expect("ent26 backend plan should deserialize");
         assert_eq!(Client::map_plan_type(ent26), AccountPlanType::Ent26);
+        for (raw, expected) in [
+            ("hc_consumption", AccountPlanType::HcConsumption),
+            ("law", AccountPlanType::Law),
+            ("finserv", AccountPlanType::FinServ),
+        ] {
+            let plan = serde_json::from_value(serde_json::json!(raw))
+                .expect("backend plan should deserialize");
+            assert_eq!(Client::map_plan_type(plan), expected);
+        }
     }
 
     #[test]

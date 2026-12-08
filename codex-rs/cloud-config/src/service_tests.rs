@@ -580,6 +580,9 @@ async fn get_bundle_allows_eligible_workspace_plans_and_writes_cache() {
     for plan_type in [
         "business",
         "ent26",
+        "hc_consumption",
+        "law",
+        "finserv",
         "enterprise_cbp_automation",
         "enterprise_cbp_usage_based",
         "enterprise",

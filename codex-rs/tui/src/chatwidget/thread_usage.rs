@@ -289,8 +289,8 @@ impl ChatWidget {
                     } else {
                         let mut selected = self.selected_thread_usage();
                         if self.active_status.upgrade().is_some() {
-                            selected.credits = self.plan_type != Some(PlanType::Ent26);
-                            selected.estimated_cost |= self.plan_type == Some(PlanType::Ent26)
+                            selected.credits = !self.has_native_usd_thread_usage();
+                            selected.estimated_cost |= self.has_native_usd_thread_usage()
                                 || self.thread_usage.settlement_baseline_usd_micros.is_some()
                                 || estimated_usd_micros.is_some();
                         }
@@ -337,7 +337,7 @@ impl ChatWidget {
 
     pub(super) fn status_line_thread_credits_micros(&self) -> Option<i64> {
         self.estimated_thread_usage()
-            .filter(|_| self.plan_type != Some(PlanType::Ent26))
+            .filter(|_| !self.has_native_usd_thread_usage())
             .map(|usage| usage.estimated_usage_credits_micros)
     }
 
@@ -378,15 +378,12 @@ impl ChatWidget {
         self.has_codex_backend_auth
             && !self.thread_usage.feature_disabled
             && self.thread_id.is_some()
-            && matches!(
-                self.plan_type,
-                Some(
-                    PlanType::Ent26
-                        | PlanType::Business
-                        | PlanType::EnterpriseCbpUsageBased
-                        | PlanType::EnterpriseCbpAutomation
-                )
-            )
+            && self.plan_type.is_some_and(PlanType::supports_thread_usage)
+    }
+
+    fn has_native_usd_thread_usage(&self) -> bool {
+        self.plan_type
+            .is_some_and(PlanType::has_native_usd_thread_usage)
     }
 
     pub(super) fn thread_usage_is_selected(&self) -> bool {
@@ -397,7 +394,7 @@ impl ChatWidget {
     fn selected_thread_usage(&self) -> SelectedThreadUsage {
         if self.provider_needs_snapshot() {
             return SelectedThreadUsage {
-                credits: self.plan_type != Some(PlanType::Ent26),
+                credits: !self.has_native_usd_thread_usage(),
                 estimated_cost: true,
             };
         }
@@ -418,7 +415,7 @@ impl ChatWidget {
                 Ok(_) | Err(_) => {}
             }
         }
-        selected.credits &= self.plan_type != Some(PlanType::Ent26);
+        selected.credits &= !self.has_native_usd_thread_usage();
         selected
     }
 

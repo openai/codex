@@ -969,6 +969,9 @@ impl std::fmt::Display for UsageLimitReachedError {
                 | KnownPlan::SelfServeBusinessUsageBased
                 | KnownPlan::Business
                 | KnownPlan::Ent26
+                | KnownPlan::HcConsumption
+                | KnownPlan::Law
+                | KnownPlan::FinServ
                 | KnownPlan::EnterpriseCbpAutomation
                 | KnownPlan::EnterpriseCbpUsageBased
                 | KnownPlan::Sci

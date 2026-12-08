@@ -31,9 +31,9 @@ const REASONING_LABEL: &str = "  Reasoning";
 const SPEED_LABEL: &str = "  Speed";
 const BILLED_TOKENS_LABEL: &str = "  Billed tokens";
 
-/// ENT26 is billed directly in dollars; missing native usage is not a zero estimate.
+/// For native USD plans, show the amount the server reports when available.
 pub(crate) fn thread_cost_micros(usage: &ThreadUsage, plan_type: Option<PlanType>) -> Option<i64> {
-    if plan_type == Some(PlanType::Ent26) {
+    if plan_type.is_some_and(PlanType::has_native_usd_thread_usage) {
         usage.native_usage_usd_micros
     } else {
         usage.estimated_usage_usd_micros
@@ -107,7 +107,10 @@ impl StatusThreadUsage {
             return Vec::new();
         };
 
-        if billing.plan == Some(PlanType::Ent26) {
+        if billing
+            .plan
+            .is_some_and(PlanType::has_native_usd_thread_usage)
+        {
             // Credit-weighted breakdowns do not describe native dollar usage.
             return thread_cost_micros(estimate, billing.plan)
                 .and_then(format_estimated_usd_micros)
