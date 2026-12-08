@@ -4967,15 +4967,10 @@ async fn cold_paginated_resume_omits_usage_when_its_turn_is_ambiguous(
     let turns: TurnsPage =
         timeout(DEFAULT_READ_TIMEOUT, app_server.read_response(turns_id)).await??;
     assert_eq!(turns.data[0].id, interrupted_turn_id);
-    assert!(
-        timeout(
-            Duration::from_millis(100),
-            app_server.read_stream_until_notification_message("thread/tokenUsage/updated"),
-        )
-        .await
-        .is_err(),
-        "usage with no known owner must not be replayed"
-    );
+    // Usage with no known owner must not be replayed.
+    app_server
+        .assert_no_notification("thread/tokenUsage/updated", Duration::from_millis(100))
+        .await?;
 
     Ok(())
 }
@@ -5038,15 +5033,8 @@ async fn thread_resume_skips_restored_token_usage_when_turns_are_excluded() -> R
     } = timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(second_resume_id)).await??;
     assert!(resumed_again.turns.is_empty());
 
-    let second_note = timeout(
-        DEFAULT_READ_TIMEOUT,
-        mcp.read_stream_until_notification_message("thread/tokenUsage/updated"),
-    )
-    .await;
-    assert!(
-        second_note.is_err(),
-        "excludeTurns=true should not replay token usage"
-    );
+    mcp.assert_no_notification("thread/tokenUsage/updated", DEFAULT_READ_TIMEOUT)
+        .await?;
 
     Ok(())
 }
@@ -6151,15 +6139,10 @@ async fn thread_resume_rejoins_running_paginated_thread_with_initial_page() -> R
     );
     assert!(metadata_resume.thread.turns.is_empty());
     assert!(metadata_resume.initial_turns_page.is_none());
-    assert!(
-        timeout(
-            Duration::from_millis(100),
-            primary.read_stream_until_notification_message("thread/tokenUsage/updated"),
-        )
-        .await
-        .is_err(),
-        "hot paginated resume should wait for a real token usage update"
-    );
+    // Hot paginated resume waits for a real token usage update.
+    primary
+        .assert_no_notification("thread/tokenUsage/updated", Duration::from_millis(100))
+        .await?;
 
     let history_db = codex_state::open_thread_history_db(
         &codex_state::SqliteConfig::new_for_testing(codex_home.path().abs()),

@@ -1680,15 +1680,12 @@ async fn realtime_text_output_modality_requests_text_output_and_final_transcript
             text: "hello world".to_string(),
         }
     );
-    assert!(
-        timeout(
-            Duration::from_millis(200),
-            mcp.read_stream_until_notification_message("thread/realtime/transcript/done"),
-        )
-        .await
-        .is_err(),
-        "should not emit duplicate transcript done from audio transcript done"
-    );
+    // The audio transcript must not emit a second completion.
+    mcp.assert_no_notification(
+        "thread/realtime/transcript/done",
+        Duration::from_millis(200),
+    )
+    .await?;
 
     realtime_server.shutdown().await;
     Ok(())

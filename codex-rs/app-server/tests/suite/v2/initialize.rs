@@ -297,15 +297,8 @@ async fn initialize_opt_out_notification_methods_filters_notifications() -> Resu
     .await??;
     let _: ThreadStartResponse = to_response(response)?;
 
-    let thread_started = timeout(
-        std::time::Duration::from_millis(500),
-        mcp.read_stream_until_notification_message("thread/started"),
-    )
-    .await;
-    assert!(
-        thread_started.is_err(),
-        "thread/started should be filtered by optOutNotificationMethods"
-    );
+    mcp.assert_no_notification("thread/started", std::time::Duration::from_millis(500))
+        .await?;
     Ok(())
 }
 

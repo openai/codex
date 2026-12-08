@@ -741,15 +741,8 @@ async fn fs_watch_directory_reports_changed_child_paths_and_unwatch_stops_notifi
     .await??;
 
     std::fs::write(git_dir.join("packed-refs"), "refs\n")?;
-    let maybe_notification = timeout(
-        Duration::from_millis(1500),
-        mcp.read_stream_until_notification_message("fs/changed"),
-    )
-    .await;
-    assert!(
-        maybe_notification.is_err(),
-        "fs/unwatch should stop future change notifications"
-    );
+    mcp.assert_no_notification("fs/changed", Duration::from_millis(1500))
+        .await?;
 
     Ok(())
 }

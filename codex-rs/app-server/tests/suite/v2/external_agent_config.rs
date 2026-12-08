@@ -2605,15 +2605,12 @@ async fn external_agent_config_import_returns_before_background_session_import_f
         timeout(Duration::from_secs(5), mcp.read_response(request_id)).await??;
     let import_id = assert_import_response(response);
 
-    assert!(
-        timeout(
-            Duration::from_millis(200),
-            mcp.read_stream_until_notification_message("externalAgentConfig/import/completed")
-        )
-        .await
-        .is_err(),
-        "session import completed before the blocked background import was unblocked"
-    );
+    // The background session import is still blocked.
+    mcp.assert_no_notification(
+        "externalAgentConfig/import/completed",
+        Duration::from_millis(200),
+    )
+    .await?;
 
     let duplicate_request_id = mcp
         .send_raw_request(

@@ -2253,15 +2253,8 @@ async fn turn_start_rejects_combined_oversized_text_input() -> Result<()> {
     assert_eq!(err.error.code, INVALID_PARAMS_ERROR_CODE);
     assert_eq!(err.error.data, Some(data));
 
-    let turn_started = tokio::time::timeout(
-        std::time::Duration::from_millis(250),
-        mcp.read_stream_until_notification_message("turn/started"),
-    )
-    .await;
-    assert!(
-        turn_started.is_err(),
-        "did not expect a turn/started notification for rejected input"
-    );
+    mcp.assert_no_notification("turn/started", std::time::Duration::from_millis(250))
+        .await?;
 
     Ok(())
 }
@@ -2319,15 +2312,8 @@ async fn turn_start_rejects_invalid_permission_selection_before_starting_turn() 
         "unexpected error message: {}",
         err.error.message
     );
-    let turn_started = tokio::time::timeout(
-        std::time::Duration::from_millis(250),
-        mcp.read_stream_until_notification_message("turn/started"),
-    )
-    .await;
-    assert!(
-        turn_started.is_err(),
-        "did not expect a turn/started notification after rejected permissions selection"
-    );
+    mcp.assert_no_notification("turn/started", std::time::Duration::from_millis(250))
+        .await?;
 
     Ok(())
 }
@@ -2681,15 +2667,8 @@ async fn turn_start_rejects_unknown_environment_before_starting_turn() -> Result
     assert_eq!(err.id, RequestId::Integer(turn_req));
     assert_eq!(err.error.code, INVALID_REQUEST_ERROR_CODE);
     assert_eq!(err.error.message, "unknown turn environment id `missing`");
-    let turn_started = tokio::time::timeout(
-        std::time::Duration::from_millis(250),
-        mcp.read_stream_until_notification_message("turn/started"),
-    )
-    .await;
-    assert!(
-        turn_started.is_err(),
-        "did not expect a turn/started notification after rejected environments"
-    );
+    mcp.assert_no_notification("turn/started", std::time::Duration::from_millis(250))
+        .await?;
 
     Ok(())
 }

@@ -192,24 +192,11 @@ async fn thread_status_changed_can_be_opted_out() -> Result<()> {
     )
     .await??;
 
-    let status_update = timeout(
+    mcp.assert_no_notification(
+        "thread/status/changed",
         std::time::Duration::from_millis(500),
-        mcp.read_stream_until_notification_message("thread/status/changed"),
     )
-    .await;
-    match status_update {
-        Err(_) => {}
-        Ok(Ok(notification)) => {
-            anyhow::bail!(
-                "thread/status/changed should be filtered by optOutNotificationMethods; got: {notification:?}"
-            );
-        }
-        Ok(Err(err)) => {
-            anyhow::bail!(
-                "expected timeout waiting for filtered thread/status/changed, got: {err}"
-            );
-        }
-    }
+    .await?;
 
     Ok(())
 }

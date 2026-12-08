@@ -657,14 +657,8 @@ async fn thread_archive_succeeds_when_descendant_archive_fails() -> Result<()> {
     }
     assert_eq!(archived_ids, vec![parent_id.clone(), grandchild_id.clone()]);
 
-    assert!(
-        timeout(
-            std::time::Duration::from_millis(250),
-            mcp.read_stream_until_notification_message("thread/archived"),
-        )
-        .await
-        .is_err()
-    );
+    mcp.assert_no_notification("thread/archived", std::time::Duration::from_millis(250))
+        .await?;
 
     assert!(
         child_rollout_path.exists(),
@@ -962,14 +956,9 @@ async fn thread_archive_clears_stale_subscriptions_before_resume() -> Result<()>
         })
         .await?;
 
-    assert!(
-        timeout(
-            std::time::Duration::from_millis(250),
-            primary.read_stream_until_notification_message("turn/started"),
-        )
-        .await
-        .is_err()
-    );
+    primary
+        .assert_no_notification("turn/started", std::time::Duration::from_millis(250))
+        .await?;
 
     timeout(
         DEFAULT_READ_TIMEOUT,
