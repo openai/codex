@@ -33,13 +33,23 @@ pub async fn load_managed_requirements_state(
     codex_home: &Path,
     options: impl Into<ConfigLoadOptions>,
 ) -> io::Result<ConfigRequirementsToml> {
+    let (requirements, _) = load_managed_requirements_with_layers(fs, codex_home, options).await?;
+    Ok(requirements)
+}
+
+/// Return the effective policy and the layers that contributed to it from the same read.
+pub async fn load_managed_requirements_with_layers(
+    fs: &dyn ExecutorFileSystem,
+    codex_home: &Path,
+    options: impl Into<ConfigLoadOptions>,
+) -> io::Result<(ConfigRequirementsToml, Vec<RequirementsLayerEntry>)> {
     let ConfigLoadOptions {
         loader_overrides: overrides,
         strict_config,
         cloud_config_bundle,
     } = options.into();
     if overrides.ignore_managed_requirements {
-        return Ok(ConfigRequirementsToml::default());
+        return Ok((ConfigRequirementsToml::default(), Vec::new()));
     }
 
     let mut bundle_requirements = Vec::new();
@@ -53,7 +63,7 @@ pub async fn load_managed_requirements_state(
             .map(|layer| layer.with_base_dir(base_dir.clone()))
             .collect();
     }
-    let (requirements, _, _) = load_requirements_from_sources(
+    let (requirements, _, layers) = load_requirements_from_sources(
         fs,
         codex_home,
         &overrides,
@@ -67,7 +77,7 @@ pub async fn load_managed_requirements_state(
     // Full config loads also validate required provider definitions when
     // constructing ConfigLayerStack, including providers not in use by this thread.
     let _ = crate::model_provider_requirements::to_config(&requirements_toml)?;
-    Ok(requirements_toml)
+    Ok((requirements_toml, layers))
 }
 
 /// Loads only managed review requirements, preserving their provenance and source validity.

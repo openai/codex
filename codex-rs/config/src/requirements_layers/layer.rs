@@ -27,6 +27,10 @@ pub struct RequirementsLayerEntry {
 }
 
 impl RequirementsLayerEntry {
+    pub fn is_enterprise_managed(&self) -> bool {
+        matches!(self.source, RequirementSource::EnterpriseManaged { .. })
+    }
+
     pub fn from_toml(source: RequirementSource, contents: impl Into<String>) -> Self {
         Self {
             source,

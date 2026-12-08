@@ -101,6 +101,7 @@ pub use local::LocalTomlLayerStack;
 pub use local::load_local_config_layers;
 pub use managed_requirements::load_guardian_policy_snapshot;
 pub use managed_requirements::load_managed_requirements_state;
+pub use managed_requirements::load_managed_requirements_with_layers;
 
 /// Refreshes local managed preferences before enforcing policy in a long-lived process.
 pub async fn refresh_managed_preferences(overrides: &LoaderOverrides) -> std::io::Result<()> {

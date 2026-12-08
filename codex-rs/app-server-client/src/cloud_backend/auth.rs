@@ -20,28 +20,57 @@ use color_eyre::eyre::eyre;
 
 const ORIGIN: &str = "https://codex-cloud-backend.chatgpt.com";
 
-/// A CLI-selected Cloud thread uses server execution policy. Fail before prewarming
-/// if local managed requirements constrain anything beyond credential selection.
+/// Validate client requirements before connecting to the hosted executor.
 pub fn validate_cli_config(config: &Config) -> Result<()> {
     if codex_login::is_workload_identity_selected() {
         bail!("Cloud is unavailable with workload identity");
     }
     config.config_layer_stack.ensure_config_server_applied()?;
-    validate_cli_requirements(config.config_layer_stack.requirements_toml().clone())?;
+    client_requirements(config.config_layer_stack.requirements_toml().clone())?;
     if config.chatgpt_base_url != codex_model_provider::DEFAULT_CHATGPT_BASE_URL {
         bail!("Cloud requires the production ChatGPT backend");
     }
     Ok(())
 }
 
-fn validate_cli_requirements(mut requirements: ConfigRequirementsToml) -> Result<()> {
-    requirements.allowed_login_methods = None;
-    requirements.allowed_chatgpt_workspaces = None;
-    requirements.cli_auth_credentials_store = None;
-    if requirements != ConfigRequirementsToml::default() {
+fn client_requirements(mut requirements: ConfigRequirementsToml) -> Result<ConfigRequirementsToml> {
+    // The native workspace bundle targets local execution. Cloud selects its
+    // own task policy. Check device layers separately before connecting.
+    let mut features = requirements.feature_requirements.take();
+    requirements.hooks = None;
+    requirements.apps = None;
+    requirements.rules = None;
+    requirements.auto_review = None;
+    requirements.guardian_policy_config = None;
+    let mut requirements = device_client_requirements(requirements)?;
+
+    // Hooks run on the executor. Other features can configure the client's
+    // credential store or HTTP transport, so compare them across reloads.
+    if let Some(features) = features.as_mut() {
+        features.entries.remove("hooks");
+        features.entries.remove("codex_hooks");
+    }
+    requirements.feature_requirements = features.filter(|features| !features.is_empty());
+    Ok(requirements)
+}
+
+fn device_client_requirements(
+    mut requirements: ConfigRequirementsToml,
+) -> Result<ConfigRequirementsToml> {
+    requirements.allowed_sandbox_modes = None;
+    requirements.allowed_web_search_modes = None;
+    requirements.computer_use = None;
+    requirements.windows = None;
+    let mut remaining = requirements.clone();
+    remaining.allowed_login_methods = None;
+    remaining.allowed_chatgpt_workspaces = None;
+    remaining.cli_auth_credentials_store = None;
+    // Compare command network settings across reloads. Client traffic needs a separate permit.
+    remaining.clear_network();
+    if !remaining.is_empty() {
         bail!("Cloud cannot enforce managed execution requirements");
     }
-    Ok(())
+    Ok(requirements)
 }
 
 /// Checks managed policy for the same credential used by the Cloud connection.
@@ -59,7 +88,7 @@ pub async fn connect_cli(
     connect_with_policy(config, async |storage, auth| {
         let original = config.config_layer_stack.requirements_toml();
         let cloud_config_bundle = load_bundle(storage.clone(), auth, original).await?;
-        let current = codex_config::loader::load_managed_requirements_state(
+        let (current, layers) = codex_config::loader::load_managed_requirements_with_layers(
             codex_exec_server::LOCAL_FS.as_ref(),
             config.codex_home.as_path(),
             ConfigLoadOptions {
@@ -69,8 +98,14 @@ pub async fn connect_cli(
             },
         )
         .await?;
-        validate_cli_requirements(current.clone())?;
-        if &current != original {
+        let current = client_requirements(current)?;
+        let device_layers = layers
+            .into_iter()
+            .filter(|layer| !layer.is_enterprise_managed());
+        if let Some(device) = codex_config::compose_requirements(device_layers)? {
+            device_client_requirements(device.into_toml())?;
+        }
+        if current != client_requirements(original.clone())? {
             bail!("Managed Cloud login requirements changed. Reopen Codex to reload them.");
         }
         Ok(())

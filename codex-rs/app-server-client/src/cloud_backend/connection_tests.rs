@@ -15,14 +15,27 @@ use wiremock::matchers::header;
 use wiremock::matchers::method;
 use wiremock::matchers::path;
 
-#[tokio::test]
-async fn cli_cloud_checks_policy_for_the_workspace_selected_at_connect() -> Result<()> {
+async fn connect_with_requirements(
+    device: &str,
+    initial_workspace: &str,
+    selected_workspace: &str,
+) -> Result<crate::AppServerClient> {
+    use codex_config::test_support::CloudConfigBundleFixture;
+
     let home = tempfile::tempdir()?;
-    let overrides = codex_config::LoaderOverrides::without_managed_config_for_tests();
+    let path = home.path().join("requirements.toml");
+    std::fs::write(&path, device)?;
+    let overrides = codex_config::LoaderOverrides {
+        system_requirements_path: Some(path),
+        ..codex_config::LoaderOverrides::without_managed_config_for_tests()
+    };
+    let bundle =
+        |contents: &str| CloudConfigBundleFixture::loader_with_enterprise_requirement(contents);
     let mut config = crate::legacy_core::config::ConfigBuilder::default()
         .codex_home(home.path().to_owned())
         .fallback_cwd(Some(home.path().to_owned()))
         .loader_overrides(overrides.clone())
+        .cloud_config_bundle(bundle(initial_workspace))
         .without_project_context()
         .build()
         .await?;
@@ -39,26 +52,80 @@ async fn cli_cloud_checks_policy_for_the_workspace_selected_at_connect() -> Resu
         "last_refresh": "2026-01-01T00:00:00Z"
     }"#,
     )?;
-    let result = connect_cli(
+    connect_cli(
         &config,
         overrides,
         /*strict_config*/ false,
         async |_, auth, _| {
             assert_eq!(auth.get_account_id().as_deref(), Some("new-workspace"));
-            let mut bundle = codex_config::CloudConfigBundle::default();
-            bundle.requirements_toml.enterprise_managed.push(
-                codex_config::CloudRequirementsFragment {
-                    id: "requirements".into(),
-                    name: "New workspace policy".into(),
-                    contents: "allowed_approval_policies = [\"never\"]".into(),
-                },
-            );
-            Ok(codex_config::CloudConfigBundleLoader::new(
-                std::future::ready(Ok(Some(bundle))),
-            ))
+            Ok(bundle(selected_workspace))
         },
     )
+    .await
+}
+
+#[tokio::test]
+async fn cli_cloud_connects_when_workspace_execution_requirements_change() -> Result<()> {
+    let device = r#"
+allowed_sandbox_modes = ["read-only", "workspace-write"]
+[features]
+[network_proxy]
+enabled = true
+"#;
+    let client = connect_with_requirements(
+        device,
+        "[features]\nhooks = false",
+        "allowed_web_search_modes = [\"cached\"]\n[features]\nhooks = true",
+    )
+    .await?;
+    client.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cli_cloud_rejects_a_change_to_client_transport() {
+    let result = connect_with_requirements(
+        "",
+        "[features]\nsystem_proxy_fallback = false",
+        "[features]\nsystem_proxy_fallback = true",
+    )
     .await;
+    assert_eq!(
+        result.err().expect("client transport changed").to_string(),
+        "Managed Cloud login requirements changed. Reopen Codex to reload them."
+    );
+}
+
+#[tokio::test]
+async fn cli_cloud_rejects_device_feature_policy_even_when_the_workspace_also_sets_it() {
+    let feature = "[features]\nhooks = true";
+    let result = connect_with_requirements(feature, feature, feature).await;
+    assert_eq!(
+        result
+            .err()
+            .expect("device policy cannot be delivered to Cloud")
+            .to_string(),
+        "Cloud cannot enforce managed execution requirements"
+    );
+}
+
+#[tokio::test]
+async fn cli_cloud_rejects_a_disallowed_workspace() {
+    let device = r#"allowed_chatgpt_workspaces = ["allowed-workspace"]"#;
+    let result = connect_with_requirements(device, "", "").await;
+    assert_eq!(
+        result
+            .err()
+            .expect("selected workspace is prohibited")
+            .to_string(),
+        "Sign in with ChatGPT and reopen Codex to use Cloud."
+    );
+}
+
+#[tokio::test]
+async fn cli_cloud_checks_policy_for_the_workspace_selected_at_connect() {
+    let result =
+        connect_with_requirements("", "", r#"allowed_approval_policies = ["never"]"#).await;
     assert_eq!(
         result
             .err()
@@ -66,7 +133,6 @@ async fn cli_cloud_checks_policy_for_the_workspace_selected_at_connect() -> Resu
             .to_string(),
         "Cloud cannot enforce managed execution requirements"
     );
-    Ok(())
 }
 
 #[tokio::test]
