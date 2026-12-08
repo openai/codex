@@ -367,10 +367,11 @@ pub(super) fn build_request(
         .collect::<Result<Vec<_>, PolicyError>>()?;
     #[cfg(windows)]
     crate::windows::log_launch(format_args!(
-        "filesystem grants read={} write={} deny={}",
+        "filesystem grants read={} write={} deny={} argv0_deny_prefix={}",
         read.len(),
         write.len(),
-        deny.len()
+        deny.len(),
+        argv0_deny_prefix(&command.command[0], &deny)
     ));
     Ok(ContainerRequest {
         working_directory: Some(
@@ -617,6 +618,20 @@ fn can_generate_link_grant(link: &Path, restricted: &[&Path], writable: &[&Path]
         }
     }
     true
+}
+
+// Diagnostic only. Compare the requested path with the final grants without
+// resolving PATH, following links, or logging the executable or policy paths.
+#[cfg(any(windows, test))]
+pub(super) fn argv0_deny_prefix(program: &str, deny: &NativePaths) -> &'static str {
+    let Ok(path) = PathUri::from_host_native_path(program) else {
+        return "unknown";
+    };
+    if deny.keys().any(|prefix| path.starts_with(prefix)) {
+        "match"
+    } else {
+        "none"
+    }
 }
 
 fn collect_paths(paths: impl IntoIterator<Item = PathBuf>) -> Result<NativePaths, PolicyError> {

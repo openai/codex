@@ -27,8 +27,28 @@ use crate::CreateMxcCommandArgsParams;
 use crate::MxcCommand;
 use crate::create_command_args;
 use crate::policy::PolicyError;
+use crate::policy::argv0_deny_prefix;
 use crate::policy::build_request;
 use crate::policy::materialize_volume_roots;
+
+#[test]
+fn reports_only_lexical_matches_for_absolute_programs() -> Result<()> {
+    let root = std::env::temp_dir();
+    let path = root.join("runtime");
+    let deny = HashMap::from([(PathUri::from_host_native_path(&path)?, path)]);
+    let check = |name: &str| argv0_deny_prefix(&root.join(name).to_string_lossy(), &deny);
+    assert_eq!(check("runtime"), "match");
+    assert_eq!(check("runtime/bin/tool.exe"), "match");
+    assert_eq!(check("runtime-other/tool.exe"), "none");
+    #[cfg(windows)]
+    assert_eq!(check("RUNTIME/tool.exe"), "match");
+    assert_eq!(argv0_deny_prefix("tool.exe", &deny), "unknown");
+
+    let drive = root.ancestors().last().unwrap();
+    let deny = HashMap::from([(PathUri::from_host_native_path(drive)?, drive.to_owned())]);
+    assert_eq!(argv0_deny_prefix(&root.to_string_lossy(), &deny), "match");
+    Ok(())
+}
 
 #[test]
 fn symbolic_root_precedence_is_independent_of_drive_and_cwd() -> Result<()> {
