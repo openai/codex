@@ -10,23 +10,11 @@ pub(super) fn read_only_reason(
 ) -> Option<ReadOnlyThread> {
     if crate::session_start::is_archived_session_error(error, thread_id) {
         Some(ReadOnlyThread::Archived)
-    } else if crate::app_server_session::is_active_writer_error(error)
-        || crate::app_server_session::model_provider_error(error).is_some()
-    {
+    } else if crate::app_server_session::is_active_writer_error(error) {
         Some(ReadOnlyThread::ExternalWriter)
     } else {
         None
     }
-}
-
-pub(super) fn navigation_read_only_reason(
-    error: &color_eyre::Report,
-    thread_id: ThreadId,
-    mode: crate::ThreadParamsMode,
-) -> Option<ReadOnlyThread> {
-    read_only_reason(error, thread_id).filter(|reason| {
-        *reason != ReadOnlyThread::Archived || mode == crate::ThreadParamsMode::Cloud
-    })
 }
 
 pub(super) fn show_read_only_thread(app: &mut App, thread_id: ThreadId, reason: ReadOnlyThread) {
@@ -69,19 +57,23 @@ pub(super) fn update_archived_thread(
     }
 }
 
+pub(super) async fn resume_after_unarchive(
+    app: &mut App,
+    tui: &mut tui::Tui,
+    app_server: &mut AppServerSession,
+    thread_id: ThreadId,
+) {
+    // Consume the transition before resuming so a queued notification cannot retry it.
+    show_read_only_thread(app, thread_id, ReadOnlyThread::Unarchived);
+    Box::pin(resume_displayed_thread(app, tui, app_server, thread_id)).await;
+}
+
 pub(super) async fn resume_displayed_thread(
     app: &mut App,
     tui: &mut tui::Tui,
     app_server: &mut AppServerSession,
     thread_id: ThreadId,
 ) {
-    // Consume the confirmed Cloud transition before the resume. A queued
-    // ThreadUnarchived notification must not repeat an ambiguous attempt.
-    if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud
-        && app.chat_widget.is_archived_view()
-    {
-        show_read_only_thread(app, thread_id, ReadOnlyThread::Unarchived);
-    }
     if app.primary_thread_id != Some(thread_id) {
         if let Some(channel) = app.threads.thread_event_channels.get_mut(&thread_id) {
             channel.archived = false;

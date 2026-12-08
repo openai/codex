@@ -554,7 +554,6 @@ pub(super) struct HistorySearch {
     /// Notifications received after the scan started take precedence over buffered pages.
     pub(super) archive_changes: HashSet<ThreadId>,
     pub(super) changed_receipts: HashSet<ThreadId>,
-    pub(super) restore_pending: Option<ThreadId>,
     /// Requested number of matches visible under the active status filter.
     pub(super) target: usize,
     pub(super) loading: bool,

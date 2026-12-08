@@ -331,9 +331,7 @@ async fn prepared_resume_cannot_activate_through_another_backend() -> Result<()>
             task_tools_available: true,
         },
         restored_blank_session: false,
-        read_only: None,
-        history_notice: None,
-        provider_error: None,
+        view: ThreadOpenState::default(),
     };
     requests.lock().unwrap().clear();
     while events.try_recv().is_ok() {}
@@ -423,7 +421,7 @@ async fn read_only_resume_reconciles_receipts_before_writable_retry() -> Result<
             developer_instructions: None,
         },
     };
-    let prepared = |app: &App, read_only, status, items| {
+    let prepared = |app: &App, view, status, items| {
         let mut session = test_thread_session(resumed_thread, app.config.cwd.to_path_buf());
         session.model = resumed_mode.model().to_string();
         session.reasoning_effort = resumed_mode.reasoning_effort();
@@ -440,9 +438,7 @@ async fn read_only_resume_reconciles_receipts_before_writable_retry() -> Result<
                 task_tools_available: true,
             },
             restored_blank_session: false,
-            read_only,
-            history_notice: None,
-            provider_error: None,
+            view,
         }
     };
 
@@ -450,7 +446,7 @@ async fn read_only_resume_reconciles_receipts_before_writable_retry() -> Result<
     // rather than the uncertainty already marked by direct resume.
     let idle_resume = prepared(
         &app,
-        /*read_only*/ None,
+        ThreadOpenState::default(),
         TurnStatus::Completed,
         vec![accepted_steer.clone()],
     );
@@ -506,7 +502,7 @@ async fn read_only_resume_reconciles_receipts_before_writable_retry() -> Result<
 
     let read_only_resume = prepared(
         &app,
-        Some(crate::chatwidget::ReadOnlyThread::ExternalWriter),
+        ThreadOpenState::read_only(crate::chatwidget::ReadOnlyThread::ExternalWriter),
         TurnStatus::Completed,
         vec![accepted_steer.clone()],
     );
@@ -530,7 +526,7 @@ async fn read_only_resume_reconciles_receipts_before_writable_retry() -> Result<
 
     let writable_resume = prepared(
         &app,
-        /*read_only*/ None,
+        ThreadOpenState::default(),
         TurnStatus::InProgress,
         vec![accepted_steer, delayed_steer],
     );

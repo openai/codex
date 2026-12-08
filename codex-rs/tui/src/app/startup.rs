@@ -693,9 +693,7 @@ impl App {
         );
         let mut start_in_agents_overview =
             matches!(&session_selection, SessionSelection::AgentsOverview);
-        let mut read_only_thread = None;
-        let mut provider_error = None;
-        let mut history_notice = None;
+        let mut view = ThreadOpenState::default();
         // Keep post-bootstrap launch choices (e.g. --search) for the initial thread.
         let scoped = initial_permission_config.map(|preset| {
             let mut scoped = Box::new(config.clone());
@@ -826,29 +824,29 @@ impl App {
                     Ok(Ok(resumed)) => Ok(resumed),
                     Ok(Err(err))
                         if !permissions.confirm_preset
-                            && let Some(reason) = archived_thread::navigation_read_only_reason(
-                                &err,
-                                target_session.thread_id,
-                                app_server.thread_params_mode(),
-                            ) =>
+                            && let Some(restriction) =
+                                ThreadOpenState::from_error(&err, target_session.thread_id)
+                            && (app_server.thread_params_mode()
+                                == crate::ThreadParamsMode::Cloud
+                                || !crate::session_start::is_archived_session_error(
+                                    &err,
+                                    target_session.thread_id,
+                                )) =>
                     {
-                        provider_error = crate::app_server_session::model_provider_error(&err);
-                        read_only_thread = Some(reason);
+                        view = restriction;
                         match startup_draft
                             .run_until(
                                 tui,
-                                app_server.read_thread_for_viewing(
+                                crate::boxed_future!(view.read_history(
+                                    &mut app_server,
                                     &config,
                                     &local_settings,
                                     target_session.thread_id,
-                                ),
+                                )),
                             )
                             .await
                         {
-                            Ok(result) => result.map(|(thread, notice)| {
-                                history_notice = notice;
-                                thread
-                            }),
+                            Ok(result) => result,
                             Err(err) => {
                                 return shutdown_on_startup_error(
                                     app_server,
@@ -865,7 +863,7 @@ impl App {
                             .await;
                     }
                 };
-                let resumed = if read_only_thread.is_some() {
+                let resumed = if !view.is_interactive() {
                     match resumed {
                         Ok(resumed) => Some(resumed),
                         Err(err) => {
@@ -1282,12 +1280,7 @@ See the Codex keymap documentation for supported actions and examples."
             if started.blocks_direct_input {
                 app.mark_primary_thread_parent_owned(thread_id);
             }
-            if let Some(error) = provider_error.clone() {
-                app.chat_widget
-                    .show_provider_error(error, /*rejected_message_id*/ None);
-            } else if let Some(reason) = read_only_thread {
-                app.chat_widget.show_read_only_thread(reason);
-            }
+            view.prepare_widget(&mut app.chat_widget);
             match startup_draft
                 .run_until(
                     tui,
@@ -1301,21 +1294,11 @@ See the Codex keymap documentation for supported actions and examples."
                 }
             }
             app.remember_attached_host_project(&app_server);
-            if read_only_thread.is_none() && app.scrollback_side_chats_enabled() && resuming_thread
-            {
+            if view.is_interactive() && app.scrollback_side_chats_enabled() && resuming_thread {
                 app.refresh_saved_chats(&app_server, thread_id);
             }
-            if let Some(error) = provider_error {
-                app.chat_widget
-                    .show_provider_error(error, /*rejected_message_id*/ None);
-            } else if let Some(reason) = read_only_thread {
-                archived_thread::show_read_only_thread(&mut app, thread_id, reason);
-            }
-            if let Some(notice) = history_notice {
-                app.chat_widget
-                    .add_info_message(notice.to_string(), /*hint*/ None);
-            }
-            if read_only_thread.is_none()
+            view.apply(&mut app, thread_id);
+            if view.is_interactive()
                 && should_prompt_for_paused_goal_after_startup_resume
                 && let Err(err) = startup_draft
                     .run_until(

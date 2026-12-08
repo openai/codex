@@ -267,6 +267,8 @@ async fn open_discovered_cloud_thread(scenario: CloudOpen) -> Result<()> {
     let (cloud, mut commands, _server_events) =
         overview_session_stub(cloud_owner, ThreadParamsMode::Cloud);
     app.backend_registry.connect(&cloud);
+    let page_started = std::sync::Arc::new(tokio::sync::Notify::new());
+    let signal = page_started.clone();
     let serve = tokio::spawn(async move {
         let mut list_calls = 0;
         let mut attached = false;
@@ -290,6 +292,12 @@ async fn open_discovered_cloud_thread(scenario: CloudOpen) -> Result<()> {
                                 "codex_work_cca".to_string()
                             ])
                         );
+                        if list_calls == 6 && scenario == CloudOpen::Archived {
+                            signal.notify_one();
+                            let mut response = command.response;
+                            response.closed().await;
+                            continue;
+                        }
                         list_calls += 1;
                         match (list_calls, params.cursor.as_deref()) {
                             (1, None) => Err(JSONRPCErrorError {
@@ -372,7 +380,7 @@ async fn open_discovered_cloud_thread(scenario: CloudOpen) -> Result<()> {
                     assert!(!attached);
                     assert_eq!(params.thread_id, saved.id);
                     attempts += 1;
-                    if archived {
+                    if archived && attempts == 1 {
                         command
                             .response
                             .send(Ok(Err(JSONRPCErrorError {
@@ -385,7 +393,9 @@ async fn open_discovered_cloud_thread(scenario: CloudOpen) -> Result<()> {
                             .unwrap();
                         continue;
                     }
-                    if scenario == CloudOpen::ResumeUnknownAfterUnarchive && attempts == 2 {
+                    if attempts == 2
+                        && (archived || scenario == CloudOpen::ResumeUnknownAfterUnarchive)
+                    {
                         command
                             .response
                             .send(Ok(Err(JSONRPCErrorError {
@@ -435,8 +445,7 @@ async fn open_discovered_cloud_thread(scenario: CloudOpen) -> Result<()> {
             attempts,
             match scenario {
                 CloudOpen::Active => 1,
-                CloudOpen::Archived => 2,
-                CloudOpen::ResumeUnknownAfterUnarchive => 3,
+                CloudOpen::Archived | CloudOpen::ResumeUnknownAfterUnarchive => 3,
             }
         );
         assert!(!archived);
@@ -528,17 +537,26 @@ async fn open_discovered_cloud_thread(scenario: CloudOpen) -> Result<()> {
         },
     );
     let mut tui = crate::tui::test_support::make_test_tui()?;
+    let search_state = app.agents_overview.view_state.clone();
+    if scenario == CloudOpen::Archived {
+        app.chat_widget.handle_key_event(KeyCode::Char('/').into());
+        app.chat_widget.handle_paste("task".into());
+    }
     let target =
         enter_overview_thread(&mut app, &mut tui, &mut backends, &mut events, thread_id).await?;
+    if scenario == CloudOpen::Archived {
+        assert_eq!(search_state.lock().unwrap().search, "task");
+    }
     assert_eq!(target.backend_id, cloud_owner);
     assert_eq!(target.cwd.as_deref(), Some(saved_cwd.as_path()));
     tokio::time::timeout(
         Duration::from_secs(/*secs*/ 10),
-        app.resume_backend_session(&mut tui, &mut backends, target),
+        app.resume_backend_session(&mut tui, &mut backends, target.clone()),
     )
     .await??;
     assert_eq!(app.current_displayed_thread_id(), Some(thread_id));
     assert_eq!(backends.displayed_owner(), cloud_owner);
+    assert!(search_state.lock().unwrap().search.is_empty());
     let channel = &app.threads.thread_event_channels[&thread_id];
     let snapshot = channel.store.lock().await.snapshot();
     assert!(
@@ -555,6 +573,37 @@ async fn open_discovered_cloud_thread(scenario: CloudOpen) -> Result<()> {
     }
     if scenario != CloudOpen::Active {
         assert!(channel.archived);
+        if scenario == CloudOpen::Archived {
+            let row = overview_thread(
+                thread_id,
+                /*parent_thread_id*/ None,
+                "Cloud task",
+                ThreadStatus::NotLoaded,
+            );
+            let mut view = app.agents_overview_view(vec![row], Some(thread_id));
+            view.handle_key_event(KeyCode::Char('/').into());
+            view.handle_paste("task".into());
+            view.handle_key_event(KeyCode::Enter.into());
+            let scan = {
+                let state = search_state.lock().unwrap();
+                assert_eq!(state.selected_search_thread, Some(thread_id));
+                state.history.as_ref().unwrap().scan_id
+            };
+            let timeout = Duration::from_secs(/*secs*/ 10);
+            app.search_agents_overview(
+                backends.session_at(backends.displayed),
+                scan,
+                /*limit*/ 10,
+            );
+            tokio::time::timeout(timeout, page_started.notified()).await?;
+            tokio::time::timeout(
+                timeout,
+                app.resume_backend_session(&mut tui, &mut backends, target),
+            )
+            .await??;
+            app.finish_docked_task_opening(&tui, thread_id);
+            assert_eq!(search_state.lock().unwrap().search, "task");
+        }
         assert!(app.chat_widget.is_archived_view());
         let server = backends.session_at_mut(backends.displayed);
         Box::pin(app.handle_key_event(&mut tui, server, KeyCode::Char('u').into())).await;
@@ -1620,7 +1669,6 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
         let mut cursors = Vec::new();
         let mut created_first_pages = 0;
         let mut fail_loaded_list = mixed_sources;
-        let mut restores = 0;
         let mut fail_refresh = true;
         while let Some(Ok(Message::Text(text))) = socket.next().await {
             let JSONRPCMessage::Request(request) = serde_json::from_str(&text)? else {
@@ -1738,15 +1786,6 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
                         json!({"data": source_rows[cursor..end], "nextCursor": (end < source_rows.len()).then(|| end.to_string())})
                     }
                 }
-                "thread/unarchive" => {
-                    assert_eq!(params["threadId"], shelf.id);
-                    restores += 1;
-                    if restores == 1 {
-                        socket.send(Message::Text(json!({"id": request.id, "error":{"code":-32603,"message":"try again"}}).to_string().into())).await?;
-                        continue;
-                    }
-                    json!({"thread": shelf})
-                }
                 "thread/read" if params["threadId"] == shelf.id => {
                     socket.send(Message::Text(json!({"id": request.id, "error":{"code":-32603,"message":"cannot open"}}).to_string().into())).await?;
                     continue;
@@ -1783,7 +1822,6 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
         }
         // One switch to Created, one search typed in several edits, then the archive query.
         assert_eq!(created_first_pages, 3);
-        assert_eq!(restores, 2);
         Ok::<_, color_eyre::Report>(cursors)
     });
     let mut session = AppServerSession::new(
@@ -2117,7 +2155,7 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
         assert_eq!(search.target, 1);
         assert!(!search.cursor.has_more());
     }
-    // A blocked switch must not send an unarchive request or prevent retry.
+    // First block switching with a pending permission, then let the read fail.
     app.threads.pending_server_profiles.insert(
         reopened_pin_id,
         crate::app_event::PermissionProfileSelection {
@@ -2127,37 +2165,20 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
             display_label: "pending".into(),
         },
     );
-    for restored in [false, false, true] {
+    for _ in 0..2 {
         view = app.agents_overview_view(Vec::new(), Some(shelf_id));
         assert!(view.rows[view.selected_index().unwrap()].archived);
         view.handle_key_event(KeyCode::Enter.into());
-        view.handle_key_event(KeyCode::Enter.into());
         let event = std::iter::from_fn(|| rx.try_recv().ok())
-            .find(|e| matches!(e, AppEvent::RestoreArchivedAgentsOverviewThread { .. }))
-            .expect("restore selected archive");
-        assert!(
-            !std::iter::from_fn(|| rx.try_recv().ok())
-                .any(|e| matches!(e, AppEvent::RestoreArchivedAgentsOverviewThread { .. }))
-        );
+            .find(|e| matches!(e, AppEvent::SelectAgentsOverviewThread { thread_id } if *thread_id == shelf_id))
+            .expect("open selected archive");
         Box::pin(app.handle_event(&mut tui, &mut session, event)).await?;
-        let pending = app.threads.pending_server_profiles.remove(&reopened_pin_id);
-        if pending.is_some() {
-            assert!(app.threads.overview.archived_threads.contains(&shelf_id));
-            continue;
-        }
-        // Both failures preserve the query. Only a failed restore leaves the row archived.
+        app.threads.pending_server_profiles.remove(&reopened_pin_id);
         assert_eq!(
             app.agents_overview.view_state.lock().unwrap().search,
             "Shelf"
         );
-        assert_eq!(
-            app.threads.overview.threads.contains_key(&shelf_id),
-            restored
-        );
-        assert_eq!(
-            app.threads.overview.archived_threads.contains(&shelf_id),
-            !restored
-        );
+        assert!(app.threads.overview.archived_threads.contains(&shelf_id));
         app.chat_widget.handle_key_event(KeyCode::Enter.into());
     }
     session.shutdown().await?;

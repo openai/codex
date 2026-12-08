@@ -2294,6 +2294,7 @@ async fn shared_overview_shows_only_root_sessions() {
     assert!(
         matches!(event_rx.try_recv(), Ok(AppEvent::SelectAgentsOverviewThread { thread_id }) if thread_id == second_root)
     );
+    state.lock().unwrap().finish_search();
     crate::chatwidget::tests::helpers::set_active_cell(
         &mut app.chat_widget,
         Box::new(crate::history_cell::PlainHistoryCell::new(vec![
@@ -2468,6 +2469,8 @@ async fn filtered_dashboard_actions_use_configured_shortcuts() {
         Ok(AppEvent::SelectAgentsOverviewThread { thread_id }) if thread_id == second
     ));
     assert!(event_rx.try_recv().is_err());
+    let state = &app.agents_overview.view_state;
+    state.lock().unwrap().finish_search();
     for offline in [false, true] {
         app.agents_overview
             .view_state

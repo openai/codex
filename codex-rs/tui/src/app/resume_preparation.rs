@@ -58,9 +58,7 @@ pub(super) struct PreparedResume {
     pub(super) local_settings: crate::local_settings::LocalSettings,
     pub(super) thread: AppServerStartedThread,
     pub(super) restored_blank_session: bool,
-    pub(super) read_only: Option<crate::chatwidget::ReadOnlyThread>,
-    pub(super) history_notice: Option<&'static str>,
-    pub(super) provider_error: Option<codex_app_server_protocol::ModelProviderError>,
+    pub(super) view: ThreadOpenState,
 }
 
 const CLOUD_REQUEST_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 15);
@@ -1028,7 +1026,7 @@ impl App {
         Some(blank)
     }
 
-    pub(super) async fn resume_for_navigation(
+    pub(super) async fn open_thread_for_navigation(
         &mut self,
         tui: &mut tui::Tui,
         app_server: &mut AppServerSession,
@@ -1036,7 +1034,7 @@ impl App {
         thread_id: ThreadId,
         model: crate::app_server_session::ResumeModelSettings,
         permissions: crate::resume_permissions::ResumePermissions,
-    ) -> Result<AppServerStartedThread> {
+    ) -> Result<(AppServerStartedThread, ThreadOpenState)> {
         let key = app_server.backend_id().thread(thread_id);
         let parked_pagination = self
             .threads
@@ -1050,14 +1048,32 @@ impl App {
             model,
             permissions,
         ));
-        let resumed = self.wait_for_opening_task(tui, resume).await?;
+        let resumed = match self.wait_for_opening_task(tui, resume).await {
+            Ok(resumed) => resumed,
+            Err(error) => {
+                let Some(mut view) = ThreadOpenState::from_error(&error, thread_id) else {
+                    return Err(error);
+                };
+                let history = crate::boxed_future!(view.read_history(
+                    app_server,
+                    config,
+                    local_settings,
+                    thread_id
+                ));
+                let thread = self.wait_for_opening_task(tui, history).await?;
+                return Ok((thread, view));
+            }
+        };
+        if self.threads.overview.archived_threads.contains(&thread_id) {
+            self.unarchive_agents_overview_thread(thread_id);
+        }
         if resumed.replaced_stream {
             self.threads.parked_stores.remove(&key);
         } else if let Some(page) = parked_pagination {
             // Page backwards from the transcript that will actually be replayed.
             app_server.restore_history_pagination(thread_id, page);
         }
-        Ok(resumed.thread)
+        Ok((resumed.thread, ThreadOpenState::default()))
     }
 
     pub(super) async fn prepare_target_session(
@@ -1128,9 +1144,9 @@ impl App {
         };
         let restored_blank_session = live_blank.is_some();
         let resumed = match live_blank {
-            Some(thread) => Ok(thread),
+            Some(thread) => Ok((thread, ThreadOpenState::default())),
             None => {
-                crate::boxed_future!(self.resume_for_navigation(
+                crate::boxed_future!(self.open_thread_for_navigation(
                     tui,
                     app_server,
                     (&resume_config, &local_settings),
@@ -1141,35 +1157,11 @@ impl App {
                 .await
             }
         };
-        let mut history_notice = None;
-        let mut provider_error = None;
-        let (resumed, read_only) = match resumed {
-            Ok(resumed) => (resumed, None),
-            Err(err)
-                if let Some(reason) = super::archived_thread::navigation_read_only_reason(
-                    &err,
-                    thread_id,
-                    app_server.thread_params_mode(),
-                ) =>
-            {
-                provider_error = crate::app_server_session::model_provider_error(&err);
-                let history = crate::boxed_future!(app_server.read_thread_for_viewing(
-                    &resume_config,
-                    &local_settings,
-                    target_session.thread_id,
-                ));
-                match self.wait_for_opening_task(tui, history).await {
-                    Ok((thread, notice)) => {
-                        history_notice = notice;
-                        (thread, Some(reason))
-                    }
-                    Err(read_err) => {
-                        self.add_session_picker_error(format!(
-                            "Failed to load chat history: {read_err}"
-                        ));
-                        return Err(AppRunControl::Continue);
-                    }
-                }
+        let (resumed, view) = match resumed {
+            Ok(opened) => opened,
+            Err(err) if err.is::<thread_open::HistoryReadError>() => {
+                self.add_session_picker_error(err.to_string());
+                return Err(AppRunControl::Continue);
             }
             Err(err) => {
                 let path_display = target_session.display_label();
@@ -1204,9 +1196,7 @@ impl App {
             local_settings,
             thread: resumed,
             restored_blank_session,
-            read_only,
-            history_notice,
-            provider_error,
+            view,
         })
     }
 }

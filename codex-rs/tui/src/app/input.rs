@@ -647,11 +647,19 @@ impl App {
                 && (modifiers == KeyModifiers::NONE || modifiers == KeyModifiers::SHIFT)
                 && let Some(thread_id) = self.current_displayed_thread_id()
             {
-                if self.chat_widget.is_archived_view()
-                    && let Err(error) = app_server.thread_unarchive(thread_id).await
-                    && (app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud
-                        || !crate::app_server_session::is_active_writer_error(&error))
-                {
+                if !self.chat_widget.is_archived_view() {
+                    archived_thread::resume_displayed_thread(self, tui, app_server, thread_id)
+                        .await;
+                    return;
+                }
+                if let Err(error) = app_server.thread_unarchive(thread_id).await {
+                    if app_server.thread_params_mode() != crate::ThreadParamsMode::Cloud
+                        && crate::app_server_session::is_active_writer_error(&error)
+                    {
+                        archived_thread::resume_displayed_thread(self, tui, app_server, thread_id)
+                            .await;
+                        return;
+                    }
                     // Another client may have restored it before its notification arrived.
                     let already_unarchived = error.chain().any(|cause| {
                         cause.to_string().contains(&format!(
@@ -667,7 +675,7 @@ impl App {
                         return;
                     }
                 }
-                archived_thread::resume_displayed_thread(self, tui, app_server, thread_id).await;
+                archived_thread::resume_after_unarchive(self, tui, app_server, thread_id).await;
                 return;
             }
         }

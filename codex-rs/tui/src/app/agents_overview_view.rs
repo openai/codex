@@ -206,10 +206,10 @@ pub(super) struct AgentsOverviewViewState {
     show_more_selected: bool,
     pub(super) connection_notice: Option<&'static str>,
     /// Browse only while the server holds its lifecycle lock.
-    pub(super) restoring: bool,
     pub(super) removal: Option<AgentsOverviewAction>,
     pub(super) server_version_notice: Option<String>,
     pub(super) search: String,
+    pub(super) selected_search_thread: Option<ThreadId>,
     pub(super) search_sort: HistorySort,
     pub(super) history: Option<HistorySearch>,
     browse_selection: Option<ThreadId>,
@@ -259,6 +259,7 @@ impl AgentsOverviewViewState {
 
     pub(super) fn finish_search(&mut self) {
         self.history = None;
+        self.selected_search_thread = None;
         self.search.clear();
         self.searching = false;
     }
@@ -585,27 +586,14 @@ impl AgentsOverviewView {
             .selected_row()
             .filter(|_| self.state().rename_target.is_none())
         {
-            if row.archived {
-                let mut state = self.state();
-                if let Some(search) = &mut state.history
-                    && search.restore_pending.is_none()
-                {
-                    search.restore_pending = Some(row.thread_id);
-                    self.app_event_tx
-                        .send(AppEvent::RestoreArchivedAgentsOverviewThread {
-                            thread_id: row.thread_id,
-                            scan_id: search.scan_id,
-                        });
-                }
-                return;
+            // Keep the query available while a backend switch or trust prompt is pending.
+            if self.state().searching {
+                self.state().selected_search_thread = Some(row.thread_id);
             }
             self.app_event_tx
                 .send(AppEvent::SelectAgentsOverviewThread {
                     thread_id: row.thread_id,
                 });
-            if self.state().searching {
-                self.state().finish_search();
-            }
         }
     }
 
@@ -614,6 +602,7 @@ impl AgentsOverviewView {
         let searching = state.searching;
         if searching {
             state.wheel_scrolled = false;
+            state.selected_search_thread = None;
             edit(&mut state.search);
             state.restart_history_search();
         }
@@ -808,9 +797,6 @@ impl BottomPaneView for AgentsOverviewView {
 
     fn on_ctrl_c(&mut self) -> CancellationEvent {
         let mut state = self.state();
-        if state.restoring {
-            return CancellationEvent::Handled;
-        }
         if state.editing_metadata() {
             state.wheel_scrolled = false;
             let restore = state.searching.then_some(state.browse_selection);
@@ -836,9 +822,6 @@ impl BottomPaneView for AgentsOverviewView {
     }
 
     fn handle_paste(&mut self, pasted: String) -> bool {
-        if self.state().restoring {
-            return true;
-        }
         if self.state().rename_target.is_some() {
             self.state()
                 .input
@@ -887,10 +870,6 @@ impl AgentsOverviewView {
             search.initial_selection = None;
         }
         self.follow_keyboard_selection();
-        if self.state().restoring {
-            self.browse_while_blocked(self.keymap.action_for(key));
-            return;
-        }
         if self.rename_key(key) || self.command_center_key(key) {
             return;
         }

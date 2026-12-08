@@ -844,6 +844,22 @@ impl App {
         view
     }
 
+    pub(super) fn finish_selected_search(&mut self, thread_id: ThreadId) {
+        let Ok(mut state) = self.agents_overview.view_state.lock() else {
+            return;
+        };
+        if state.selected_search_thread == Some(thread_id) {
+            state.finish_search();
+            drop(state);
+            self.repaint_agents_overview();
+        }
+    }
+
+    pub(super) fn viewing_overview_thread(&self, thread_id: ThreadId) -> bool {
+        self.current_displayed_thread_id() == Some(thread_id)
+            && (!self.thread_unavailable(thread_id) || self.chat_widget.is_read_only_view())
+    }
+
     pub(super) async fn select_agents_overview_thread(
         &mut self,
         tui: &mut tui::Tui,
@@ -851,8 +867,8 @@ impl App {
         thread_id: ThreadId,
     ) -> Result<AppRunControl> {
         // Selecting an already visible chat can just dismiss the overview.
-        let viewing_task = self.current_displayed_thread_id() == Some(thread_id)
-            && (!self.thread_unavailable(thread_id) || self.chat_widget.is_external_writer_view());
+        let viewing_task =
+            self.viewing_overview_thread(thread_id) && !self.chat_widget.is_archived_view();
         if let Some(owner) = self.backend_registry.owner(thread_id)
             && (owner != app_server.backend_id()
                 || (app_server.thread_params_mode()
@@ -913,10 +929,17 @@ impl App {
             return Ok(AppRunControl::Continue);
         }
         let is_new_session = started.is_some();
-        if self.current_displayed_thread_id() == Some(root_thread_id)
-            && (!self.thread_unavailable(root_thread_id) || self.chat_widget.is_read_only_view())
-        {
+        // Either side can be stale after a missed archive or restore notification.
+        let listed_archive = self
+            .threads
+            .overview
+            .archived_threads
+            .contains(&root_thread_id);
+        let refresh_archive = self.current_displayed_thread_id() == Some(root_thread_id)
+            && (self.chat_widget.is_archived_view() || listed_archive);
+        if !refresh_archive && self.viewing_overview_thread(root_thread_id) {
             self.cancel_cloud_inventory_refresh(app_server).await;
+            self.finish_selected_search(root_thread_id);
             // Keep the displayed read-only snapshot frozen; R explicitly retries attachment.
             if !self.agents_overview.workspace.is_open()
                 && let Ok(mut state) = self.agents_overview.view_state.lock()
@@ -940,7 +963,7 @@ impl App {
         let mut restored_blank_session = false;
         let mut resumed_mode = None;
         let mut provider_resume_checked = false;
-        if self.primary_thread_id != Some(root_thread_id) {
+        if self.primary_thread_id != Some(root_thread_id) || refresh_archive {
             let previous_displayed_thread_id = self.current_displayed_thread_id();
             if let Some(id) = previous_displayed_thread_id
                 && let Some(blank) = self.threads.overview.blank_sessions.get_mut(&id)
@@ -1135,8 +1158,6 @@ impl App {
                     crate::app_server_session::ResumeModelSettings::PreserveExistingThread
                 }
             };
-            let mut history_notice = None;
-            let mut provider_error = None;
             let presentation = if startup_draft.is_some() {
                 ThreadAttachPresentation::FreshWithDraft
             } else if started.is_some() {
@@ -1144,16 +1165,16 @@ impl App {
             } else {
                 ThreadAttachPresentation::SessionLineage
             };
-            let (resumed, read_only) = if let Some(started) = started {
-                (started, None)
+            let (resumed, view) = if let Some(started) = started {
+                (started, ThreadOpenState::default())
             } else if let Some(blank) = self
                 .live_blank_session(tui, app_server, root_thread_id, &target_thread)
                 .await
             {
                 restored_blank_session = true;
-                (blank, None)
+                (blank, ThreadOpenState::default())
             } else {
-                match crate::boxed_future!(self.resume_for_navigation(
+                match crate::boxed_future!(self.open_thread_for_navigation(
                     tui,
                     app_server,
                     (&resume_config, &local_settings),
@@ -1163,36 +1184,19 @@ impl App {
                 ))
                 .await
                 {
-                    Ok(resumed) => {
+                    Ok((resumed, view)) => {
                         provider_resume_checked = true;
-                        resumed_mode = Some(resumed.session.collaboration_mode.is_some());
-                        (resumed, None)
-                    }
-                    Err(error)
-                        if let Some(reason) =
-                            super::archived_thread::read_only_reason(&error, root_thread_id) =>
-                    {
-                        provider_resume_checked = true;
-                        provider_error = crate::app_server_session::model_provider_error(&error);
-                        let history = crate::boxed_future!(app_server.read_thread_for_viewing(
-                            &resume_config,
-                            &local_settings,
-                            root_thread_id,
-                        ));
-                        match self.wait_for_opening_task(tui, history).await {
-                            Ok((thread, notice)) => {
-                                history_notice = notice;
-                                (thread, Some(reason))
-                            }
-                            Err(_) => {
-                                tracing::warn!("Failed to load read-only conversation history");
-                                self.add_agents_overview_error(
-                                    "Couldn't load this conversation. Please try again."
-                                        .to_string(),
-                                );
-                                return Ok(AppRunControl::Continue);
-                            }
+                        if view.is_interactive() {
+                            resumed_mode = Some(resumed.session.collaboration_mode.is_some());
                         }
+                        (resumed, view)
+                    }
+                    Err(error) if error.is::<thread_open::HistoryReadError>() => {
+                        tracing::warn!("Failed to load read-only conversation history");
+                        self.add_agents_overview_error(
+                            "Couldn't load this conversation. Please try again.".to_string(),
+                        );
+                        return Ok(AppRunControl::Continue);
                     }
                     Err(error) => {
                         self.add_agents_overview_error(format!(
@@ -1245,7 +1249,7 @@ impl App {
             }
             // Read-only views retain explicit choices but never another task's restored state.
             let preserve_explicit_permissions =
-                preserve_explicit_permissions || read_only.is_some();
+                preserve_explicit_permissions || !view.is_interactive();
             self.runtime_approvals_reviewer_override = self
                 .runtime_approvals_reviewer_override
                 .filter(|_| preserve_explicit_permissions);
@@ -1286,16 +1290,7 @@ impl App {
             if !is_new_session && !restored_blank_session {
                 self.threads.overview.blank_sessions.remove(&root_thread_id);
             }
-            if let Some(error) = provider_error {
-                self.chat_widget
-                    .show_provider_error(error, /*rejected_message_id*/ None);
-            } else if let Some(reason) = read_only {
-                super::archived_thread::show_read_only_thread(self, root_thread_id, reason);
-            }
-            if let Some(notice) = history_notice {
-                self.chat_widget
-                    .add_info_message(notice.to_string(), /*hint*/ None);
-            }
+            view.apply(self, root_thread_id);
             // The dock keeps the outgoing frame until replay has populated the destination.
             if startup_draft.is_none() && !docked_resume {
                 self.redraw_during_task_attach(tui)?;
@@ -1314,7 +1309,7 @@ impl App {
             if is_new_session {
                 self.remember_launch_permissions();
             }
-            if read_only.is_none() {
+            if view.is_interactive() {
                 let approval = self.config.permissions.approval_policy.value();
                 if self
                     .runtime_approval_policy_override
@@ -1372,12 +1367,11 @@ impl App {
             }
         }
 
-        if self.current_displayed_thread_id() != Some(root_thread_id)
-            || (self.thread_unavailable(root_thread_id) && !self.chat_widget.is_read_only_view())
-        {
+        if !self.viewing_overview_thread(root_thread_id) {
             crate::boxed_future!(self.select_agent_thread(tui, app_server, root_thread_id)).await?;
         }
         if self.current_displayed_thread_id() == Some(root_thread_id) {
+            self.finish_selected_search(root_thread_id);
             self.remember_attached_host_project(app_server);
         }
         let read_only = self.chat_widget.is_read_only_view();

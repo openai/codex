@@ -93,12 +93,13 @@ async fn opening_feedback_follows_the_visible_status() {
     state.lock().unwrap().opening_task = None;
     assert_eq!(compact(), before);
 
-    // A history-only result leaves the visible list as soon as Enter clears the search.
+    // If the search is closed while opening a history-only result, feedback moves to the footer.
     state.lock().unwrap().has_more = true;
     view.handle_key_event(KeyCode::Char('/').into());
     view.handle_paste("Investigate retry".into());
     view.rows[0].search_id = Some(state.lock().unwrap().history.as_ref().unwrap().id);
     view.handle_key_event(KeyCode::Enter.into());
+    view.handle_key_event(KeyCode::Esc.into());
     state.lock().unwrap().opening_task = Some(opening);
     let pending = screen(&view, /*width*/ 80, /*height*/ 14);
     insta::assert_snapshot!(pending.lines().last().unwrap().trim(), @"◌ Opening task…");
@@ -473,6 +474,8 @@ async fn live_center_sorts_arrivals_and_status_transitions_by_update_time() {
             events.try_recv(),
             Ok(AppEvent::SelectAgentsOverviewThread { thread_id }) if thread_id == alpha
         );
+        let state = &app.agents_overview.view_state;
+        state.lock().unwrap().finish_search();
     }
     view.handle_key_event(KeyCode::Tab.into()); // Needs you hides Alpha before the next paint.
     view.click_row(point(alpha_y));
@@ -1463,10 +1466,9 @@ async fn live_center_search_row_appears_only_while_editing() {
 }
 
 #[tokio::test]
-async fn empty_search_moves_live_archives_below_active_groups_and_rejects_stale_restore()
--> Result<()> {
+async fn empty_search_moves_archives_below_active_groups_and_opens_them_by_id() -> Result<()> {
     let (mut app, mut rx, _) = make_test_app_with_channels().await;
-    let mut session = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    let session = crate::start_embedded_app_server_for_picker(&app.config).await?;
     let owner = session.backend_id();
     app.app_server_backend_id = Some(owner);
     app.backend_registry.connect(&session);
@@ -1526,47 +1528,22 @@ async fn empty_search_moves_live_archives_below_active_groups_and_rejects_stale_
     Archived
     Pinned  1
     ");
-    assert!(rendered.contains("enter restore and open"), "{rendered}");
-    app.agents_overview.view_state.lock().unwrap().restoring = true;
-    let restoring = screen(&view, /*width*/ 88, /*height*/ 20);
-    insta::assert_snapshot!(restoring.lines().last().unwrap().trim(), @"Restoring task…  You can still browse.");
-    assert_eq!(
-        view.on_ctrl_c(),
-        crate::bottom_pane::CancellationEvent::Handled
-    );
-    view.handle_key_event(KeyCode::Home.into());
-    assert_eq!(view.rows[view.selected_index().unwrap()].thread_id, active);
-    view.handle_key_event(KeyCode::Esc.into());
-    view.handle_key_event(KeyCode::Enter.into());
-    view.handle_paste("another query".into());
-    assert!(rx.try_recv().is_err());
-    assert!(
-        app.agents_overview
-            .view_state
-            .lock()
-            .unwrap()
-            .editing_metadata()
-    );
-    app.agents_overview.view_state.lock().unwrap().restoring = false;
-    view = app.agents_overview_view(rows(&app), Some(pin));
+    let enter_hint = rendered
+        .lines()
+        .flat_map(|line| line.split('·'))
+        .map(str::trim)
+        .find(|hint| hint.starts_with("enter "))
+        .expect("selection hint");
+    insta::assert_snapshot!(enter_hint, @"enter open");
     view.handle_key_event(KeyCode::Delete.into());
     assert!(rx.try_recv().is_err());
     view.handle_key_event(KeyCode::Enter.into());
-    assert_matches!(rx.try_recv(), Ok(AppEvent::RestoreArchivedAgentsOverviewThread { thread_id, scan_id }) if thread_id == pin && scan_id == scan);
+    assert_matches!(rx.try_recv(), Ok(AppEvent::SelectAgentsOverviewThread { thread_id }) if thread_id == pin);
     app.track_agents_overview_notification(&ServerNotification::ThreadDeleted(
         ThreadDeletedNotification {
             thread_id: pin.to_string(),
         },
     ));
-    assert!(
-        !app.restore_archived_agents_overview_thread(
-            &mut crate::tui::test_support::make_test_tui()?,
-            &mut session,
-            pin,
-            scan
-        )
-        .await
-    );
     let view = app.agents_overview_view(rows(&app), /*selected_thread_id*/ None);
     assert_eq!(view.thread_ids(), vec![active]);
     session.shutdown().await?;

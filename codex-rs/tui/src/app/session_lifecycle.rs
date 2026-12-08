@@ -2280,9 +2280,7 @@ impl App {
             config: resume_config,
             local_settings,
             thread: resumed,
-            read_only,
-            history_notice,
-            provider_error,
+            view,
             restored_blank_session,
         } = prepared;
         debug_assert_eq!(backend_id, app_server.backend_id());
@@ -2368,10 +2366,10 @@ impl App {
                 let channel = self.ensure_thread_channel(resumed_thread_id);
                 channel.history_may_be_incomplete = false;
                 self.remember_attached_host_project(app_server);
-                if read_only.is_none() && self.scrollback_side_chats_enabled() {
+                if view.is_interactive() && self.scrollback_side_chats_enabled() {
                     self.refresh_saved_chats(app_server, resumed_thread_id);
                 }
-                let resumed_turn_running = read_only.is_none()
+                let resumed_turn_running = view.is_interactive()
                     && self
                         .active_turn_id_for_thread(resumed_thread_id)
                         .await
@@ -2410,7 +2408,7 @@ impl App {
                         input.reconnect_pending |= refreshing_history || !resumed_turn_running;
                     }
                     if refreshing_history
-                        || (reconcile_input && read_only.is_none() && !resumed_turn_running)
+                        || (reconcile_input && view.is_interactive() && !resumed_turn_running)
                     {
                         self.chat_widget
                             .restore_reconnected_input(Some(input), &confirmed_message_ids);
@@ -2425,23 +2423,15 @@ impl App {
                     if let Some(settings) = pending_settings {
                         self.chat_widget.on_thread_settings_updated(settings);
                     }
-                    if was_reconnecting && read_only.is_none() && provider_error.is_none() {
+                    if was_reconnecting && view.is_interactive() {
                         self.chat_widget.maybe_send_next_queued_input();
                     }
                 }
-                if switched_backend && read_only.is_none() {
+                if switched_backend && view.is_interactive() {
                     self.reconcile_local_permissions();
                 }
-                if let Some(error) = provider_error {
-                    self.chat_widget
-                        .show_provider_error(error, /*rejected_message_id*/ None);
-                } else if let Some(reason) = read_only {
-                    archived_thread::show_read_only_thread(self, resumed_thread_id, reason);
-                }
-                if let Some(notice) = history_notice {
-                    self.chat_widget
-                        .add_info_message(notice.to_string(), /*hint*/ None);
-                }
+                view.apply(self, resumed_thread_id);
+                self.finish_selected_search(resumed_thread_id);
                 if self.agents_overview.workspace.is_open() {
                     self.focus_workspace_composer(tui);
                     self.repaint_agents_overview();
@@ -2462,11 +2452,11 @@ impl App {
                 {
                     self.runtime_permission_profile_override = None;
                 }
-                if read_only.is_none() {
+                if view.is_interactive() {
                     self.replay_agents_overview_requests(app_server, resumed_thread_id)
                         .await;
                 }
-                if read_only.is_none() {
+                if view.is_interactive() {
                     self.maybe_prompt_resume_paused_goal_after_resume(
                         app_server,
                         resumed_thread_id,

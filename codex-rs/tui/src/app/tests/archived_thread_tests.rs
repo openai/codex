@@ -200,7 +200,8 @@ async fn archived_thread_notice_retains_draft_when_recovery_fails() -> Result<()
         AppEvent::ResumeUnarchivedThread(thread_id),
     )
     .await?;
-    assert!(app.chat_widget.is_archived_view());
+    assert!(app.chat_widget.is_read_only_view());
+    assert!(!app.chat_widget.is_archived_view());
     assert_eq!(
         app.chat_widget.composer_text_with_pending(),
         "Retained draft"

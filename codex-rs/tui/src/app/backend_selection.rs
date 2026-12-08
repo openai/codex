@@ -678,6 +678,15 @@ impl App {
     ) -> futures::future::LocalBoxFuture<'a, Result<AppRunControl>> {
         Box::pin(async move {
             let displayed_session = backends.displayed;
+            // Release the serial worker before navigation, retaining matches for a failed open.
+            if let Ok(mut state) = self.agents_overview.view_state.lock()
+                && let Some(search) = &mut state.history
+                && search.loading
+            {
+                search.task = None;
+                search.scan_id = uuid::Uuid::new_v4();
+                search.loading = false;
+            }
             let owner = target.backend_id;
             let outgoing = backends.displayed_owner();
             if let Some(registered_owner) = self.backend_registry.owner(target.thread_id)
