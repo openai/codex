@@ -50,7 +50,10 @@ impl ResponseMock {
     pub async fn wait_for_request(&self, index: usize) -> ResponsesRequest {
         loop {
             let notified = self.request_log_updated.notified();
-            if let Some(request) = self.requests.lock().unwrap().get(index).cloned() {
+            let request = self.requests.lock().unwrap().get(index).cloned();
+            if let Some(request) = request {
+                // A panic in wiremock's connection task won't fail the waiting test.
+                validate_request_body_invariants(&request.0);
                 return request;
             }
             notified.await;
@@ -788,18 +791,6 @@ impl Match for ModelsMock {
     }
 }
 
-impl Match for ResponseMock {
-    fn matches(&self, request: &wiremock::Request) -> bool {
-        validate_request_body_invariants(request);
-        self.requests
-            .lock()
-            .unwrap()
-            .push(ResponsesRequest(request.clone()));
-        self.request_log_updated.notify_waiters();
-        true
-    }
-}
-
 /// Build an SSE stream body from a list of JSON events.
 pub fn sse(events: Vec<Value>) -> String {
     use std::fmt::Write as _;
@@ -1178,11 +1169,24 @@ fn base_mock(matcher: impl Match + 'static) -> (MockBuilder, ResponseMock) {
         requests: Arc::default(),
         request_log_updated: Arc::default(),
     };
+    let recorder = response_mock.clone();
     let mock = Mock::given(method("POST"))
         .and(path_regex(".*/responses$"))
-        .and(matcher)
-        // Wiremock evaluates matchers in order. Only record requests this mock accepts.
-        .and(response_mock.clone());
+        .and(move |request: &wiremock::Request| {
+            let matched = matcher.matches(request);
+            // Keep matches visible even if validation panics in wiremock's connection task.
+            if matched {
+                recorder
+                    .requests
+                    .lock()
+                    .unwrap()
+                    .push(ResponsesRequest(request.clone()));
+                recorder.request_log_updated.notify_waiters();
+            }
+            // A fallback mock may still serve a rejected request.
+            validate_request_body_invariants(request);
+            matched
+        });
     (mock, response_mock)
 }
 
