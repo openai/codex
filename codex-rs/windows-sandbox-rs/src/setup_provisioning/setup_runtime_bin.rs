@@ -98,10 +98,24 @@ pub(super) fn ensure_codex_app_runtime_paths_readable(
     }
     if let Some(local_app_data) = local_app_data {
         let runtime_root = local_app_data.join("OpenAI").join("Codex").join("runtimes");
-        if let Err(err) = ensure_runtime_tree_readable(&runtime_root, sandbox_group_psid) {
-            let message = format!("runtime read/execute validation failed: {err:#}");
-            super::log_line(log, &message)?;
-            refresh_errors.push(message);
+        let start = std::time::Instant::now();
+        let result = ensure_runtime_tree_readable(&runtime_root, sandbox_group_psid);
+        let elapsed_ms = start.elapsed().as_millis();
+        match result {
+            Ok((checked, repaired)) if elapsed_ms >= 500 => {
+                let _ = super::log_line(
+                    log,
+                    &format!(
+                        "runtime_acl elapsed_ms={elapsed_ms} checked={checked} repaired={repaired}"
+                    ),
+                );
+            }
+            Ok(_) => {}
+            Err(err) => {
+                let message = format!("runtime read/execute validation failed: {err:#}");
+                super::log_line(log, &message)?;
+                refresh_errors.push(message);
+            }
         }
     }
     Ok(())
@@ -110,19 +124,21 @@ pub(super) fn ensure_codex_app_runtime_paths_readable(
 fn ensure_runtime_tree_readable(
     runtime_root: &Path,
     sandbox_group_psid: *mut c_void,
-) -> Result<()> {
+) -> Result<(usize, usize)> {
     for ancestor in runtime_root.ancestors() {
         let metadata = match std::fs::symlink_metadata(ancestor) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
             result => result
                 .with_context(|| format!("inspect runtime ancestor {}", ancestor.display()))?,
         };
         if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Ok(());
+            return Ok((0, 0));
         }
     }
 
     let read_execute_mask = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+    let mut checked = 0;
+    let mut repaired = 0;
     let mut paths = vec![runtime_root.to_path_buf()];
     while let Some(path) = paths.pop() {
         let metadata = match std::fs::symlink_metadata(&path) {
@@ -134,6 +150,7 @@ fn ensure_runtime_tree_readable(
         }
 
         // A readable parent does not prove that existing runtime children inherited its ACL.
+        checked += 1;
         let access_result = unsafe {
             grant_read_execute_aces(
                 &path,
@@ -147,6 +164,7 @@ fn ensure_runtime_tree_readable(
         }
         .and_then(|changed| {
             if changed {
+                repaired += 1;
                 ensure!(
                     path_mask_allows(
                         &path,
@@ -183,7 +201,7 @@ fn ensure_runtime_tree_readable(
             }
         }
     }
-    Ok(())
+    Ok((checked, repaired))
 }
 
 fn runtime_paths(local_app_data: Option<PathBuf>, user_profile: Option<PathBuf>) -> Vec<PathBuf> {

@@ -95,8 +95,14 @@ fn runtime_repair_does_not_follow_directory_junctions() {
         .expect("create directory junction");
     assert!(output.status.success(), "mklink failed: {output:?}");
     let sandbox_sid = LocalSid::from_string("S-1-5-21-10-20-30-40").expect("test SID");
-    for root in [runtime.path(), alias.as_path()] {
-        ensure_runtime_tree_readable(root, sandbox_sid.as_ptr()).expect("repair runtimes");
+    for (root, expected) in [
+        (runtime.path(), (1, 1)),
+        (alias.as_path(), (0, 0)),
+        (runtime.path(), (1, 0)),
+    ] {
+        let counts =
+            ensure_runtime_tree_readable(root, sandbox_sid.as_ptr()).expect("repair runtimes");
+        assert_eq!(expected, counts);
         for path in [external.path(), external_file.as_path()] {
             assert!(
                 !path_mask_allows(
