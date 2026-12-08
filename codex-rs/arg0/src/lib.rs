@@ -88,6 +88,19 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
         .and_then(|s| s.to_str())
         .unwrap_or("");
 
+    // Older system bwrap cannot override argv[0]. Network and mount
+    // verification options may precede the inner descriptor argument.
+    #[cfg(target_os = "linux")]
+    if Path::new(&argv0).parent() == Some(Path::new("/proc/self/fd")) {
+        let marker = format!("--inner-exe-fd={exe_name}");
+        if std::env::args_os()
+            .skip(1)
+            .take_while(|arg| arg != "--")
+            .any(|arg| arg == marker.as_str())
+        {
+            codex_linux_sandbox::run_main();
+        }
+    }
     if exe_name == CODEX_LINUX_SANDBOX_ARG0 {
         // Safety: [`run_main`] never returns.
         codex_linux_sandbox::run_main();

@@ -73,6 +73,33 @@ fn default_policy_with_unreadable_glob(pattern: String) -> FileSystemSandboxPoli
 }
 
 #[test]
+fn proc_self_fd_access_follows_masks_and_the_final_proc_mount() {
+    for (denied, mount_proc, expected) in [
+        ("/proc/cpuinfo", false, ProcAccess::Inherited),
+        ("/proc/self/environ", false, ProcAccess::Inherited),
+        ("/proc/self/fd", false, ProcAccess::Hidden),
+        ("/proc", true, ProcAccess::Fresh),
+    ] {
+        let mut policy = FileSystemSandboxPolicy::read_only();
+        let denied_path = AbsolutePathBuf::from_absolute_path(denied).expect("absolute path");
+        policy.entries.push(FileSystemSandboxEntry::new(
+            denied_path.into(),
+            FileSystemAccessMode::Deny,
+        ));
+        let plan = create_filesystem_args(
+            &policy,
+            Path::new("/"),
+            BwrapOptions {
+                mount_proc,
+                ..Default::default()
+            },
+        )
+        .expect("build mount plan");
+        assert_eq!(plan.proc_self_fd_access, expected, "{denied}");
+    }
+}
+
+#[test]
 fn full_disk_write_full_network_returns_unwrapped_command() {
     let command = vec!["/bin/true".to_string()];
     let args = create_bwrap_command_args(
@@ -845,10 +872,12 @@ fn mounts_dev_before_writable_dev_binds() {
 
 #[test]
 fn non_utf8_daemon_socket_mask_path_is_rejected() {
+    let mut proc_self_fd_access = ProcAccess::Inherited;
     let daemon_directory = PathBuf::from(OsString::from_vec(b"/tmp/codex-daemon-\xff".to_vec()));
     assert!(
-        append_daemon_socket_masks(
+        finish_bind(
             &mut Vec::new(),
+            &mut proc_self_fd_access,
             Path::new("/"),
             &BTreeSet::from([daemon_directory]),
         )

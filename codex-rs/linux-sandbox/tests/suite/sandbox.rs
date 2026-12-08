@@ -1882,3 +1882,77 @@ async fn sandbox_blocks_dev_tcp_redirection() {
 
 #[path = "daemon_sockets_tests.rs"]
 mod daemon_sockets_tests;
+
+#[tokio::test]
+async fn pinned_inner_helper_uses_saved_path_only_when_proc_is_hidden() {
+    use std::os::unix::process::CommandExt;
+
+    if should_skip_bwrap_tests().await {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let saved = temp.path().join("codex-linux-sandbox");
+    codex_utils_cargo_bin::write_executable(&saved, "#!/bin/sh\nexit 73\n").unwrap();
+    let proc_control = |proc_flag: Option<&str>, script: &str| {
+        let output = std::process::Command::new(codex_linux_sandbox_exe())
+            .args(proc_flag)
+            .args(["--sandbox-policy-cwd", "/", "--permission-profile"])
+            .arg(serde_json::to_string(&PermissionProfile::read_only()).unwrap())
+            .args(["--", "/bin/sh", "-ec", script])
+            .output()
+            .unwrap();
+        match output.status.code() {
+            Some(code @ (0 | 73)) => code,
+            _ => panic!("procfs control failed: {output:?}"),
+        }
+    };
+    // WSL can intentionally hide even the inherited procfs in the read-only control.
+    let no_proc = Some("--no-proc");
+    let inherited = proc_control(no_proc, "test -d /proc/self/fd || exit 73");
+    // Preflight can silently fall back to inherited procfs. A fresh mount
+    // reports the shell's PID in the sandbox's PID namespace.
+    let fresh = proc_control(
+        None,
+        r#"test -r /proc/self/stat || exit 73
+read -r pid rest < /proc/self/stat
+test "$pid" = "$$" || exit 73"#,
+    ) == 0;
+    let read_only = FileSystemSandboxPolicy::read_only();
+    let mut hidden = read_only.clone();
+    hidden.entries.push(FileSystemSandboxEntry::new(
+        AbsolutePathBuf::from_absolute_path("/proc").unwrap().into(),
+        FileSystemAccessMode::Deny,
+    ));
+    for (proc_flag, policy, expected) in [
+        (no_proc, &read_only, inherited),
+        (no_proc, &hidden, 73),
+        (None, &read_only, 0),
+    ] {
+        if proc_flag.is_none() && !fresh {
+            eprintln!("skipping fresh procfs case: sandbox cannot mount a fresh /proc");
+            continue;
+        }
+        let profile =
+            PermissionProfile::from_runtime_permissions(policy, NetworkSandboxPolicy::Restricted);
+        let output = std::process::Command::new(codex_linux_sandbox_exe())
+            .arg0(&saved)
+            .arg("--pin-inner-helper-with-fallback")
+            .arg(&saved)
+            .args(proc_flag)
+            .args(["--sandbox-policy-cwd", "/", "--permission-profile"])
+            .arg(serde_json::to_string(&profile).unwrap())
+            .args([
+                "--",
+                "/bin/sh",
+                "-ec",
+                r#"for f in /proc/self/fd/*; do ! [ "$f" -ef "$1" ] || exit 1; done
+read -r pid comm state parent rest < /proc/self/stat
+test ! -r "/proc/$parent/exe""#,
+                "sh",
+            ])
+            .arg(codex_linux_sandbox_exe())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(expected), "{output:?}");
+    }
+}
