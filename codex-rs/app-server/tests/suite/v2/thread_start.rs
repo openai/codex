@@ -504,7 +504,7 @@ async fn thread_start_provider_model_fallback_ignores_dynamic_catalog() -> Resul
 }
 
 #[tokio::test]
-async fn thread_start_defaults_to_auto_review_and_respects_manual_override() -> Result<()> {
+async fn thread_start_defaults_to_manual_review_and_respects_auto_review_override() -> Result<()> {
     let mut server = TestAppServer::builder()
         .without_managed_config()
         .build_initialized()
@@ -514,18 +514,18 @@ async fn thread_start_defaults_to_auto_review_and_respects_manual_override() -> 
         ..Default::default()
     };
     let default = server.start_thread(params.clone()).await?;
-    let manual = server
+    let auto_review = server
         .start_thread(ThreadStartParams {
-            approvals_reviewer: Some(ApprovalsReviewer::User),
+            approvals_reviewer: Some(ApprovalsReviewer::AutoReview),
             ..params
         })
         .await?;
     assert_eq!(
-        (default.approvals_reviewer, manual.approvals_reviewer),
-        (ApprovalsReviewer::AutoReview, ApprovalsReviewer::User)
+        (default.approvals_reviewer, auto_review.approvals_reviewer),
+        (ApprovalsReviewer::User, ApprovalsReviewer::AutoReview)
     );
-    assert_eq!(default.approval_policy, manual.approval_policy);
-    assert_eq!(default.sandbox, manual.sandbox);
+    assert_eq!(default.approval_policy, auto_review.approval_policy);
+    assert_eq!(default.sandbox, auto_review.sandbox);
     Ok(())
 }
 
