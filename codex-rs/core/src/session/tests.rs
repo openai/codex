@@ -7021,6 +7021,7 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
             Vec::new(),
         ),
         executed_tool_calls: executed_tool_calls.clone(),
+        critical_path_blockers: Default::default(),
         code_mode_service: crate::tools::code_mode::CodeModeService::new(
             thread_id,
             Arc::new(codex_code_mode::DisabledCodeModeSessionProvider),
@@ -9329,6 +9330,7 @@ where
             Vec::new(),
         ),
         executed_tool_calls: executed_tool_calls.clone(),
+        critical_path_blockers: Default::default(),
         code_mode_service: crate::tools::code_mode::CodeModeService::new(
             thread_id,
             Arc::new(codex_code_mode::DisabledCodeModeSessionProvider),

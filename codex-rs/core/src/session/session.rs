@@ -2184,6 +2184,7 @@ impl Session {
                 time_provider,
                 model_client,
                 executed_tool_calls: executed_tool_calls.clone(),
+                critical_path_blockers: Default::default(),
                 code_mode_service: crate::tools::code_mode::CodeModeService::new(
                     thread_id,
                     Arc::clone(&code_mode_session_provider),

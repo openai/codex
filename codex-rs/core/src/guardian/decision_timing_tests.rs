@@ -2,6 +2,7 @@
 //! Verifies review timing binds to its invocation before scheduling and respects the capture gate.
 
 use codex_analytics::IncompleteReason;
+use codex_analytics::TurnCriticalPath;
 use codex_direct_tool_timing::ToolBatchTiming;
 use codex_utils_critical_path::CriticalPath;
 use codex_utils_critical_path::PathDurations;
@@ -148,10 +149,11 @@ async fn decision_binds_before_scheduling_and_does_not_follow_reused_ids(
     );
 }
 
-#[test_case::test_case(true; "owned")]
-#[test_case::test_case(false; "ownerless")]
+#[test_case::test_case(true, true; "review_outlives_tool_timer")]
+#[test_case::test_case(true, false; "review_clears_before_later_wait")]
+#[test_case::test_case(false, true; "ownerless_across_turns")]
 #[tokio::test]
-async fn network_review_timing_uses_trigger_owner(owned: bool) {
+async fn network_review_timing_uses_trigger_owner(owned: bool, review_pending: bool) {
     let (session, mut turn, _rx) = crate::session::tests::make_session_and_context_with_rx().await;
     Arc::make_mut(&mut Arc::get_mut(&mut turn).expect("unique test turn").config)
         .features
@@ -210,9 +212,9 @@ async fn network_review_timing_uses_trigger_owner(owned: bool) {
             require_synchronous_review: false,
         },
     );
-    drop(decision);
     drop(work);
     drop(blocking);
+    timing.complete_profile_and_duration_ms().await;
     let end = Instant::now();
     let path = timing.snapshot_path(end);
     if owned {
@@ -222,4 +224,25 @@ async fn network_review_timing_uses_trigger_owner(owned: bool) {
     } else {
         assert_eq!(path, None);
     }
+
+    // Drop the decision before the wait in the control case.
+    let decision = review_pending.then_some(decision);
+    let later = crate::turn_timing::TurnTimingState::default();
+    later.enable_critical_path();
+    later.mark_turn_started(Instant::now()).await;
+    let wait = session.services.critical_path_blockers.observe(
+        &later,
+        session.services.elicitations.tool_results.subscribe(),
+    );
+    drop(wait);
+    let (_, _, profile) = later.complete_profile_and_duration_ms().await;
+    if review_pending {
+        assert_eq!(
+            profile.critical_path,
+            TurnCriticalPath::Incomplete(vec![IncompleteReason::UnattributedReview])
+        );
+    } else {
+        assert!(profile.critical_path.durations().is_some());
+    }
+    drop(decision);
 }

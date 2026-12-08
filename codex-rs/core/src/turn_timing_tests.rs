@@ -413,6 +413,43 @@ async fn turn_profile_and_duration_share_a_completion_instant() {
     );
 }
 
+#[test_case::test_case(100, 50, 50; "wait finishes last")]
+#[test_case::test_case(85, 25, 65; "inference finishes last")]
+fn yielded_exec_and_wait_join_inference_separately(
+    wait_end: u64,
+    tools_ms: u64,
+    inference_ms: u64,
+) {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut state = TurnProfileState {
+        capture_enabled: true,
+        path: Some(CriticalPath::default()),
+        ..Default::default()
+    };
+    state.start(start);
+    // Exec yields at 35. The cell can run in the background until wait at 75.
+    for (sample_start, dispatch, sample_end, tool_end) in [(0, 10, 20, 35), (35, 75, 90, wait_end)]
+    {
+        state.begin_sampling(at(sample_start));
+        let tool =
+            state
+                .path_at(at(dispatch))
+                .unwrap()
+                .work(at(dispatch), at(tool_end), WorkKind::Tools);
+        state.end_phase(at(sample_end), TurnProfilePhase::Sampling);
+        state.begin_tool_blocking(at(sample_end));
+        state.tool_dependency = Some(tool);
+        state.end_phase(at(sample_end.max(tool_end)), TurnProfilePhase::ToolBlocking);
+    }
+    let profile = state.complete(at(90.max(wait_end)));
+    let totals = profile.critical_path.durations().expect("complete path");
+    assert_eq!(
+        (totals.tools_ms, totals.inference_ms, totals.duration_ms),
+        (tools_ms, inference_ms, tools_ms + inference_ms)
+    );
+}
+
 #[test]
 fn capture_preserves_phases_and_freezes_missing_dependencies() {
     let started_at = Instant::now();
@@ -466,7 +503,7 @@ fn capture_preserves_phases_and_freezes_missing_dependencies() {
 async fn invalidation_and_late_guard_drop_cannot_restore_a_frozen_path() {
     let timing = Arc::new(TurnTimingState::default());
     timing.enable_critical_path();
-    timing.invalidate_critical_path(&[CodeModeUnsupported]);
+    timing.invalidate_critical_path(&[UnattributedReview]);
     timing.mark_turn_started(Instant::now()).await;
     let guard = timing.begin_tool_blocking(Some(ToolBatchTiming::default()));
     let barrier = std::sync::Barrier::new(2);
@@ -475,7 +512,7 @@ async fn invalidation_and_late_guard_drop_cannot_restore_a_frozen_path() {
             let (timing, barrier) = (&timing, &barrier);
             scope.spawn(move || {
                 barrier.wait();
-                timing.invalidate_critical_path(&[CodeModeUnsupported, reason]);
+                timing.invalidate_critical_path(&[UnattributedReview, reason]);
             });
         }
     });
@@ -483,7 +520,7 @@ async fn invalidation_and_late_guard_drop_cannot_restore_a_frozen_path() {
     let TurnCriticalPath::Incomplete(reasons) = &result.2.critical_path else {
         panic!("expected incomplete capture");
     };
-    assert_eq!(reasons.first(), Some(&CodeModeUnsupported));
+    assert_eq!(reasons.first(), Some(&UnattributedReview));
     assert_eq!(reasons.len(), 3);
     assert!(reasons.contains(&UnsupportedOperation) && reasons.contains(&UnattributedUserWait));
     timing.invalidate_critical_path(&[ForcedTeardown]);

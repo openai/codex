@@ -136,6 +136,7 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use std::time::Instant;
 use test_case::test_case;
 use tokio::sync::oneshot;
 use wiremock::Mock;
@@ -6355,16 +6356,47 @@ text("session b done");
     Ok(())
 }
 
+#[derive(Default)]
+struct BackgroundApprovalGate {
+    exec_started: tokio::sync::Notify,
+    release_exec: tokio::sync::Notify,
+    release_command: tokio::sync::Notify,
+}
+
+impl ToolLifecycleContributor for BackgroundApprovalGate {
+    fn on_tool_start<'a>(&'a self, input: ToolStartInput<'a>) -> ToolLifecycleFuture<'a> {
+        Box::pin(async move {
+            if input.call_id == "call-1" {
+                self.exec_started.notify_one();
+                self.release_exec.notified().await;
+            } else if matches!(input.call_id, "check-file" | "wait-cell") {
+                self.release_command.notify_one();
+            } else if input.tool_name.name == "test_sync_tool" {
+                self.release_command.notified().await;
+            }
+        })
+    }
+}
+
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
+#[test_case(false; "wait_after_approval")]
+#[test_case(true; "wait_during_approval")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn code_mode_background_keeps_running_on_later_turn_without_wait() -> Result<()> {
+async fn code_mode_background_keeps_running_on_later_turn(
+    wait_during_approval: bool,
+) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = responses::start_mock_server().await;
+    let gate = Arc::new(BackgroundApprovalGate::default());
+    let mut extensions = ExtensionRegistryBuilder::<Config>::new();
+    extensions.tool_lifecycle_contributor(gate.clone());
     let mut builder = test_codex()
+        .with_extensions(Arc::new(extensions.build()))
         .with_model("test-gpt-5.1-codex")
         .with_config(|config| {
-            let _ = config.features.enable(Feature::CodeMode);
+            config.features.enable(Feature::CodeMode).unwrap();
+            config.features.enable(Feature::CriticalPathTiming).unwrap();
         });
     let test = builder.build(&server).await?;
     let resumed_file = test.workspace_path("code-mode-yield-resumed.txt");
@@ -6372,14 +6404,11 @@ async fn code_mode_background_keeps_running_on_later_turn_without_wait() -> Resu
     let write_file_command = format!("printf resumed > {resumed_file_quoted}");
     let wait_for_file_command =
         format!("while [ ! -f {resumed_file_quoted} ]; do sleep 0.01; done; printf ready");
-    let barrier = serde_json::json!({"barrier": {
-        "id": "background-command-approval", "participants": 2, "timeout_ms": 60_000,
-    }});
     let code = format!(
         r#"
 text("before yield");
 yield_control();
-await tools.test_sync_tool({barrier});
+await tools.test_sync_tool({{}});
 await tools.exec_command({{
     cmd: {write_file_command:?}, sandbox_permissions: "require_escalated",
     justification: "write the resumed file",
@@ -6406,12 +6435,24 @@ text("after yield");
     )
     .await;
 
-    test.submit_turn_with_approval_and_permission_profile(
-        "start yielded exec",
-        AskForApproval::OnRequest,
-        PermissionProfile::read_only(),
-    )
-    .await?;
+    let start = Instant::now();
+    let (_, origin) = tokio::try_join!(
+        test.submit_turn_with_approval_and_permission_profile(
+            "start yielded exec",
+            AskForApproval::OnRequest,
+            PermissionProfile::read_only(),
+        ),
+        async {
+            tokio::time::timeout(Duration::from_secs(20), gate.exec_started.notified()).await?;
+            let timing = codex_core::test_support::observe_turn_timing(&test.codex)
+                .await
+                .expect("active originating turn");
+            gate.release_exec.notify_one();
+            Ok(timing)
+        }
+    )?;
+    let yielded = Instant::now();
+    let frozen = origin(start, yielded).expect("complete yielded exec");
 
     let first_request = first_completion.single_request();
     let first_items = custom_tool_output_items(&first_request, "call-1");
@@ -6425,28 +6466,27 @@ text("after yield");
     );
     assert_eq!(text_item(&first_items, /*index*/ 1), "before yield");
 
-    responses::mount_sse_once(
+    // In the control the file must appear without a wait. This also proves the
+    // command's approval has cleared before the model asks for the cell result.
+    if !wait_during_approval {
+        let args = serde_json::json!({"cmd": wait_for_file_command});
+        responses::mount_sse_once(
+            &server,
+            sse(vec![
+                ev_response_created("resp-file"),
+                responses::ev_function_call("check-file", "exec_command", &args.to_string()),
+                ev_completed("resp-file"),
+            ]),
+        )
+        .await;
+    }
+    let cell_id = extract_running_cell_id(text_item(&first_items, /*index*/ 0));
+    let args = serde_json::json!({"cell_id": cell_id, "yield_time_ms": 30_000});
+    let wait = responses::mount_function_call_agent_response(
         &server,
-        sse(vec![
-            ev_response_created("resp-3"),
-            responses::ev_function_call("release-cell", "test_sync_tool", &barrier.to_string()),
-            responses::ev_function_call(
-                "call-2",
-                "exec_command",
-                &serde_json::to_string(&serde_json::json!({
-                    "cmd": wait_for_file_command,
-                }))?,
-            ),
-            ev_completed("resp-3"),
-        ]),
-    )
-    .await;
-    let second_completion = responses::mount_sse_once(
-        &server,
-        sse(vec![
-            ev_assistant_message("msg-2", "file appeared"),
-            ev_completed("resp-4"),
-        ]),
+        "wait-cell",
+        &args.to_string(),
+        "wait",
     )
     .await;
 
@@ -6467,6 +6507,9 @@ text("after yield");
     })
     .await;
     assert_ne!(approval.turn_id, servicing_turn);
+    let servicing = codex_core::test_support::observe_turn_timing(&test.codex)
+        .await
+        .expect("active servicing turn");
     test.codex
         .submit(Op::ExecApproval {
             id: approval.effective_approval_id(),
@@ -6479,12 +6522,21 @@ text("after yield");
     })
     .await;
 
-    let second_request = second_completion.single_request();
-    assert!(
-        second_request
-            .function_call_output_text("call-2")
-            .is_some_and(|output| output.ends_with("ready"))
+    if !wait_during_approval {
+        let output = wait
+            .function_call
+            .single_request()
+            .function_call_output_text("check-file")
+            .expect("shell output");
+        assert!(output.ends_with("ready"), "{output}");
+    }
+    let items = function_tool_output_items(&wait.completion.single_request(), "wait-cell");
+    assert_eq!(text_item(&items, /*index*/ 1), "after yield");
+    assert_eq!(
+        servicing(yielded, Instant::now()).is_none(),
+        wait_during_approval
     );
+    assert_eq!(origin(start, yielded), Some(frozen));
     assert_eq!(fs::read_to_string(&resumed_file)?, "resumed");
 
     Ok(())

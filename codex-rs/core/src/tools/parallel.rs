@@ -29,7 +29,6 @@ use crate::tools::registry::ToolArgumentDiffConsumer;
 use crate::tools::router::ToolCall;
 use crate::tools::router::ToolCallSource;
 use codex_analytics::IncompleteReason;
-use codex_analytics::IncompleteReason::CodeModeUnsupported;
 use codex_analytics::IncompleteReason::Unclassified;
 use codex_analytics::IncompleteReason::UnsupportedOperation;
 use codex_direct_tool_timing::ToolAdmission;
@@ -84,33 +83,24 @@ impl From<FunctionCallError> for ToolDispatchError {
     }
 }
 
-// Direct spawn and wait calls use this turn's tool time; child work stays on its own turn.
-// CodeMode and follow-up agent operations still lack runtime capture.
-fn direct_path_incomplete_reasons(
+// Follow-up agent operations lack runtime capture, even when invoked from Code Mode.
+// Preserve conservative invalidation for untrusted tools that collide with built-in names.
+fn tool_path_incomplete_reason(
     tool_name: &codex_tools::ToolName,
     registered_tool: Option<&RegisteredTool>,
-    source: &ToolCallSource,
-) -> &'static [IncompleteReason] {
-    // The registry resolves the call by this name, normalizing only the default namespace.
-    // Keep legacy name-based invalidation even when the name resolves to an external tool.
-    let reasons: &[_] = match tool_name.name.as_str() {
-        PUBLIC_TOOL_NAME | WAIT_TOOL_NAME if tool_name.is_default_namespace() => {
-            &[CodeModeUnsupported]
+) -> Option<IncompleteReason> {
+    let trusted = registered_tool.is_some_and(|tool| tool.is_trusted);
+    match tool_name.name.as_str() {
+        PUBLIC_TOOL_NAME | WAIT_TOOL_NAME if tool_name.is_default_namespace() && !trusted => {
+            Some(Unclassified)
         }
         "send_input" | "close_agent" | "resume_agent" | "list_agents" | "followup_task"
-        | "interrupt_agent" | "stop_agent" | "send_message" => &[UnsupportedOperation],
-        _ => &[],
-    };
-    let trusted = registered_tool.is_some_and(|tool| tool.is_trusted);
-    match (source, reasons, trusted) {
-        (ToolCallSource::CodeMode { .. }, [UnsupportedOperation], true) => {
-            &[CodeModeUnsupported, UnsupportedOperation]
-        }
-        (ToolCallSource::CodeMode { .. }, [_], false) => &[CodeModeUnsupported, Unclassified],
-        (ToolCallSource::CodeMode { .. }, _, _) => &[CodeModeUnsupported],
-        (_, [], _) => &[],
-        (_, reasons, true) => reasons,
-        (_, _, false) => &[Unclassified],
+        | "interrupt_agent" | "stop_agent" | "send_message" => Some(if trusted {
+            UnsupportedOperation
+        } else {
+            Unclassified
+        }),
+        _ => None,
     }
 }
 
@@ -237,16 +227,19 @@ impl ToolCallRuntime {
         let lock = Arc::clone(&self.parallel_execution);
         let invocation_cancellation_token = cancellation_token.clone();
         let started = Instant::now();
-        if turn
-            .config
-            .features
-            .enabled(codex_features::Feature::CriticalPathTiming)
+        let reason = tool_path_incomplete_reason(&call.tool_name, registered_tool);
+        if let Some(reason) = reason
+            && turn
+                .config
+                .features
+                .enabled(codex_features::Feature::CriticalPathTiming)
         {
-            let reasons = direct_path_incomplete_reasons(&call.tool_name, registered_tool, &source);
-            if !reasons.is_empty() {
-                turn.turn_timing_state.invalidate_critical_path(reasons);
-            }
+            turn.turn_timing_state.invalidate_critical_path(&[reason]);
         }
+        // Only ambiguous nested operations need to signal a later waiting turn.
+        let nested_blocker = reason
+            .filter(|_| matches!(source, ToolCallSource::CodeMode { .. }))
+            .map(|reason| session.services.critical_path_blockers.start(reason));
         let work_timing = self.timing.and_then(|timing| match &source {
             ToolCallSource::Direct | ToolCallSource::DirectPlaintextMessage => {
                 let work = turn
@@ -261,6 +254,9 @@ impl ToolCallRuntime {
                     );
                 Some((timing.gate, work))
             }
+            // Exec and wait are direct stages, each ending on return (including yield).
+            // Nested calls can outlive either stage. Timing them would charge background
+            // work or count time already included in the outer stage twice.
             ToolCallSource::CodeMode { .. } => None,
         });
         let mut tool_call_timing_guard = ToolCallTimingGuard::capture(
@@ -326,6 +322,7 @@ impl ToolCallRuntime {
 
         let mut dispatch_handle = AbortOnDropHandle::new(tokio::spawn(
             async move {
+                let _nested_blocker = nested_blocker;
                 let _message_admission = message_admission?;
                 // A response replayed after settlement can already have exhausted the budget.
                 // Record its denial without waiting for a handler that will never start.
@@ -374,7 +371,7 @@ impl ToolCallRuntime {
                 }
                 // Publish the completed path before releasing the admission lock,
                 // including when cancellation drops the handler future.
-                let _admitted_timing = work_timing.map(|(gate, work)| {
+                let admitted_timing = work_timing.map(|(gate, work)| {
                     gate.admit(
                         work,
                         if supports_parallel {
@@ -383,6 +380,18 @@ impl ToolCallRuntime {
                             ToolAdmission::Exclusive
                         },
                         admission_started,
+                    )
+                });
+                let code_mode_stage = (admitted_timing.is_some()
+                    && dispatch_tool_name.is_default_namespace()
+                    && matches!(
+                        dispatch_tool_name.name.as_str(),
+                        PUBLIC_TOOL_NAME | WAIT_TOOL_NAME
+                    ))
+                .then(|| {
+                    session.services.critical_path_blockers.observe(
+                        &turn.turn_timing_state,
+                        session.services.elicitations.tool_results.subscribe(),
                     )
                 });
                 let result = router
@@ -396,7 +405,8 @@ impl ToolCallRuntime {
                         Arc::clone(&dispatch_call_state),
                     )
                     .await;
-                drop(_admitted_timing);
+                drop(code_mode_stage);
+                drop(admitted_timing);
                 drop(guard);
                 // The sampling loop collects results in order only after its stream ends.
                 // Record readiness here, before either caller encodes or collects the result.
@@ -679,27 +689,31 @@ mod tests {
     use tracing_test::internal::MockWriter;
 
     #[test]
-    fn direct_path_reasons_follow_namespace_resolution() {
-        let nested = ToolCallSource::CodeMode {
-            cell_id: "cell".into(),
-            runtime_tool_call_id: "call".into(),
-        };
-        let code: &[IncompleteReason] = &[CodeModeUnsupported];
-        let mixed: &[IncompleteReason] = &[CodeModeUnsupported, UnsupportedOperation];
-        let mixed_unknown: &[IncompleteReason] = &[CodeModeUnsupported, Unclassified];
-        let namespaced_agent = ToolName::namespaced("custom_collaboration", "send_message");
-        let wait_agent = ToolName::namespaced("custom_collaboration", "wait_agent");
-        let external_wait = ToolName::plain(WAIT_TOOL_NAME).with_default_namespace();
-        let mcp_message = ToolName::namespaced("mcp__chat", "send_message");
-        let unknown = &[Unclassified][..];
-        for (name, builtin, direct, indirect) in [
-            (ToolName::plain(PUBLIC_TOOL_NAME), true, code, code),
-            (ToolName::plain(WAIT_TOOL_NAME), true, code, code),
-            (external_wait, false, unknown, mixed_unknown),
-            (wait_agent, true, &[], code),
-            (namespaced_agent, true, &[UnsupportedOperation], mixed),
-            (mcp_message, false, unknown, mixed_unknown),
-            (ToolName::namespaced("mcp", "wait"), false, &[], code),
+    fn tool_path_invalidation_respects_trust_and_namespace() {
+        for (name, builtin, expected) in [
+            (ToolName::plain(PUBLIC_TOOL_NAME), true, None),
+            (ToolName::plain(WAIT_TOOL_NAME), true, None),
+            (
+                ToolName::plain(WAIT_TOOL_NAME).with_default_namespace(),
+                false,
+                Some(Unclassified),
+            ),
+            (
+                ToolName::namespaced("custom_collaboration", "wait_agent"),
+                true,
+                None,
+            ),
+            (
+                ToolName::namespaced("custom_collaboration", "send_message"),
+                true,
+                Some(UnsupportedOperation),
+            ),
+            (
+                ToolName::namespaced("mcp__chat", "send_message"),
+                false,
+                Some(Unclassified),
+            ),
+            (ToolName::namespaced("mcp", "wait"), false, None),
         ] {
             let mut registry = ToolRegistry::default();
             let handler = ImmediateHandler {
@@ -713,10 +727,9 @@ mod tests {
                 assert!(registry.register_external(Arc::new(handler)));
             }
             let registered = registry.registered_tool(&name).unwrap();
-            let reasons = |source| direct_path_incomplete_reasons(&name, Some(registered), source);
             assert_eq!(
-                (reasons(&ToolCallSource::Direct), reasons(&nested)),
-                (direct, indirect),
+                tool_path_incomplete_reason(&name, Some(registered)),
+                expected,
                 "{name}"
             );
         }
@@ -821,8 +834,8 @@ mod tests {
         });
     }
 
-    #[test_case::test_case(false, false; "ordinary_capture_disabled")]
-    #[test_case::test_case(false, true; "ordinary_capture_enabled")]
+    #[test_case::test_case(false, false; "code_mode_wait_capture_disabled")]
+    #[test_case::test_case(false, true; "code_mode_wait_capture_enabled")]
     #[test_case::test_case(true, false; "dynamic_capture_disabled")]
     #[test_case::test_case(true, true; "dynamic_capture_enabled")]
     #[tokio::test]
@@ -864,12 +877,11 @@ mod tests {
             .await;
         let session = Arc::new(session);
         let turn_context = Arc::new(turn_context);
-        let tool_name = codex_tools::ToolName::plain("test_tool");
         let handler: Arc<dyn CoreToolRuntime> = if dynamic {
             Arc::new(
                 crate::tools::handlers::DynamicToolHandler::new(
                     &codex_protocol::dynamic_tools::DynamicToolFunctionSpec {
-                        name: tool_name.name.clone(),
+                        name: "test_tool".into(),
                         description: "test".to_string(),
                         input_schema: serde_json::json!({"type": "object"}),
                         output_schema: None,
@@ -879,12 +891,11 @@ mod tests {
                 .expect("dynamic handler"),
             )
         } else {
-            Arc::new(ImmediateHandler {
-                tool_name: tool_name.clone(),
-                supports_parallel: false,
-                calls: AtomicUsize::default(),
-            })
+            Arc::new(crate::tools::code_mode::CodeModeWaitHandler::new(
+                /*description_override*/ None, /*parameters_override*/ None,
+            ))
         };
+        let tool_name = handler.tool_name();
         let step_context = StepContext::for_test(Arc::clone(&turn_context));
         let router = Arc::new(ToolRouter::from_parts(
             ToolRegistry::from_tools([handler]),
@@ -932,7 +943,10 @@ mod tests {
             .expect("cancelled tool call should produce a response");
 
         assert_eq!(
-            batch.and_then(|batch| batch.completed()).is_some(),
+            batch
+                .and_then(|batch| batch.completed())
+                .and_then(|work| work.path)
+                .is_some(),
             critical_path_timing,
             "capture requires its own gate and must finish before cancellation returns"
         );
