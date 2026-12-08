@@ -109,6 +109,31 @@ tools.list = { enabled = true, approval_mode = "approve" }
 }
 
 #[test]
+fn plugin_app_settings_inherit_disabled_app_default() -> anyhow::Result<()> {
+    let stack = ConfigLayerStack::default().with_session_config(TomlValue::Table(
+        r#"
+[apps]
+_default.enabled = false
+mail.default_tools_enabled = false
+
+[plugins.a.apps]
+calendar.tools.list.enabled = true
+contacts.tools.list.enabled = true
+mail.tools.list.enabled = true
+
+[plugins.z.apps]
+contacts.enabled = true
+"#
+        .parse()?,
+    ))?;
+    let policy = AppToolPolicyEvaluator::new(&stack);
+    assert!(!policy.app_enabled("calendar"));
+    assert!(policy.app_enabled("contacts"));
+    assert!(policy.app_enabled("mail"));
+    Ok(())
+}
+
+#[test]
 fn evaluator_reuses_one_snapshot_across_tools() {
     let apps_config = AppsConfigToml {
         default: None,
