@@ -4555,30 +4555,14 @@ async fn wait_for_remote_plugin_request_count(
     path_suffix: &str,
     expected_count: usize,
 ) -> Result<()> {
-    timeout(DEFAULT_TIMEOUT, async {
-        loop {
-            let Some(requests) = server.received_requests().await else {
-                bail!("wiremock did not record requests");
-            };
-            let request_count = requests
-                .iter()
-                .filter(|request| {
-                    request.method == "GET" && request.url.path().ends_with(path_suffix)
-                })
-                .count();
-            if request_count == expected_count {
-                return Ok::<(), anyhow::Error>(());
-            }
-            if request_count > expected_count {
-                bail!(
-                    "expected exactly {expected_count} {path_suffix} requests, got {request_count}"
-                );
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await??;
-    Ok(())
+    super::plugin_test_support::wait_for_remote_plugin_request_count(
+        server,
+        "GET",
+        path_suffix,
+        expected_count,
+        DEFAULT_TIMEOUT,
+    )
+    .await
 }
 
 async fn wait_for_remote_plugin_list_scope_request_count(

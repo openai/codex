@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::plugin_test_support::configure_remote_plugin_test;
+use super::plugin_test_support::wait_for_remote_plugin_request_count;
 use super::plugin_test_support::write_chatgpt_test_auth;
 use super::plugin_test_support::write_plugin_source;
 use super::plugin_test_support::write_remote_plugin_catalog_config;
@@ -258,6 +259,7 @@ async fn plugin_install_writes_remote_plugin_to_cloud_and_cache() -> Result<()> 
         "POST",
         &format!("/ps/plugins/{REMOTE_PLUGIN_ID}/install"),
         /*expected_count*/ 1,
+        DEFAULT_TIMEOUT,
     )
     .await?;
     assert_eq!(
@@ -269,6 +271,7 @@ async fn plugin_install_writes_remote_plugin_to_cloud_and_cache() -> Result<()> 
         "GET",
         "/bundles/linear.tar.gz",
         /*expected_count*/ 1,
+        DEFAULT_TIMEOUT,
     )
     .await?;
     assert!(installed_path.join(".codex-plugin/plugin.json").is_file());
@@ -366,6 +369,7 @@ async fn plugin_install_uses_remote_apps_needing_auth_response() -> Result<()> {
         "POST",
         "/backend-api/ps/apps/batch",
         /*expected_count*/ 1,
+        DEFAULT_TIMEOUT,
     )
     .await?;
     wait_for_remote_plugin_request_count(
@@ -373,6 +377,7 @@ async fn plugin_install_uses_remote_apps_needing_auth_response() -> Result<()> {
         "GET",
         "/backend-api/connectors/directory/list",
         /*expected_count*/ 0,
+        DEFAULT_TIMEOUT,
     )
     .await?;
     Ok(())
@@ -416,6 +421,7 @@ async fn plugin_install_rejects_invalid_remote_release(
         "POST",
         &format!("/ps/plugins/{REMOTE_PLUGIN_ID}/install"),
         /*expected_count*/ 0,
+        DEFAULT_TIMEOUT,
     )
     .await?;
     assert!(
@@ -542,6 +548,7 @@ async fn plugin_install_tracks_analytics_when_remote_install_is_rate_limited() -
         "GET",
         "/bundles/linear.tar.gz",
         /*expected_count*/ 1,
+        DEFAULT_TIMEOUT,
     )
     .await?;
     wait_for_remote_plugin_request_count(
@@ -549,6 +556,7 @@ async fn plugin_install_tracks_analytics_when_remote_install_is_rate_limited() -
         "POST",
         &format!("/ps/plugins/{REMOTE_PLUGIN_ID}/install"),
         /*expected_count*/ 1,
+        DEFAULT_TIMEOUT,
     )
     .await?;
     let payload = wait_for_plugin_analytics_payload(&server, "codex_plugin_install_failed").await?;
@@ -611,6 +619,7 @@ async fn plugin_install_rejects_remote_plugin_disabled_by_admin_before_download(
         "GET",
         "/bundles/linear.tar.gz",
         /*expected_count*/ 0,
+        DEFAULT_TIMEOUT,
     )
     .await?;
     wait_for_remote_plugin_request_count(
@@ -618,6 +627,7 @@ async fn plugin_install_rejects_remote_plugin_disabled_by_admin_before_download(
         "POST",
         &format!("/ps/plugins/{REMOTE_PLUGIN_ID}/install"),
         /*expected_count*/ 0,
+        DEFAULT_TIMEOUT,
     )
     .await?;
     assert!(
@@ -673,6 +683,7 @@ async fn plugin_install_rejects_remote_plugin_not_available() -> Result<()> {
         "POST",
         &format!("/ps/plugins/{REMOTE_PLUGIN_ID}/install"),
         /*expected_count*/ 0,
+        DEFAULT_TIMEOUT,
     )
     .await?;
     let payload = wait_for_plugin_analytics_payload(&server, "codex_plugin_install_failed").await?;
@@ -1097,6 +1108,7 @@ async fn plugin_install_preserves_status_when_remote_bundle_error_body_is_too_la
         "GET",
         "/bundles/linear.tar.gz",
         /*expected_count*/ 1,
+        DEFAULT_TIMEOUT,
     )
     .await?;
     wait_for_remote_plugin_request_count(
@@ -1104,6 +1116,7 @@ async fn plugin_install_preserves_status_when_remote_bundle_error_body_is_too_la
         "POST",
         &format!("/ps/plugins/{REMOTE_PLUGIN_ID}/install"),
         /*expected_count*/ 0,
+        DEFAULT_TIMEOUT,
     )
     .await?;
     let payload = wait_for_plugin_analytics_payload(&server, "codex_plugin_install_failed").await?;
@@ -1706,6 +1719,7 @@ async fn plugin_install_starts_mcp_oauth_through_configured_http_proxy() -> Resu
         "POST",
         "/oauth/register",
         /*expected_count*/ 1,
+        DEFAULT_TIMEOUT,
     )
     .await?;
 
@@ -2079,6 +2093,7 @@ async fn plugin_install_remote_auth_setup_respects_activation_policy(
         "POST",
         &format!("/ps/plugins/{REMOTE_PLUGIN_ID}/install"),
         /*expected_count*/ 1,
+        DEFAULT_TIMEOUT,
     )
     .await?;
     assert!(
@@ -3085,38 +3100,6 @@ async fn wait_for_remote_plugin_install_request_body(
         }
     })
     .await?
-}
-
-async fn wait_for_remote_plugin_request_count(
-    server: &MockServer,
-    method_name: &str,
-    path_suffix: &str,
-    expected_count: usize,
-) -> Result<()> {
-    timeout(DEFAULT_TIMEOUT, async {
-        loop {
-            let Some(requests) = server.received_requests().await else {
-                bail!("wiremock did not record requests");
-            };
-            let request_count = requests
-                .iter()
-                .filter(|request| {
-                    request.method == method_name && request.url.path().ends_with(path_suffix)
-                })
-                .count();
-            if request_count == expected_count {
-                return Ok::<(), anyhow::Error>(());
-            }
-            if request_count > expected_count {
-                bail!(
-                    "expected exactly {expected_count} {method_name} {path_suffix} requests, got {request_count}"
-                );
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await??;
-    Ok(())
 }
 
 fn write_plugin_marketplace(

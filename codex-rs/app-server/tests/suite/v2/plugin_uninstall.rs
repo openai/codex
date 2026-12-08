@@ -1,10 +1,10 @@
 use std::time::Duration;
 
 use super::plugin_test_support::configure_remote_plugin_test;
+use super::plugin_test_support::wait_for_remote_plugin_request_count;
 use super::plugin_test_support::write_chatgpt_test_auth;
 use super::plugin_test_support::write_installed_plugin;
 use anyhow::Result;
-use anyhow::bail;
 use app_test_support::DEFAULT_CLIENT_NAME;
 use app_test_support::TestAppServer;
 use app_test_support::start_analytics_events_server;
@@ -219,6 +219,7 @@ async fn plugin_uninstall_writes_remote_plugin_to_cloud_when_remote_plugin_enabl
         "POST",
         &format!("/ps/plugins/{REMOTE_PLUGIN_ID}/uninstall"),
         /*expected_count*/ 1,
+        DEFAULT_TIMEOUT,
     )
     .await?;
     assert!(!remote_plugin_cache_root.exists());
@@ -291,6 +292,7 @@ async fn plugin_uninstall_uses_detail_scope_for_cache_namespace() -> Result<()> 
         "POST",
         &format!("/ps/plugins/{REMOTE_PLUGIN_ID}/uninstall"),
         /*expected_count*/ 1,
+        DEFAULT_TIMEOUT,
     )
     .await?;
     assert!(!workspace_cache_root.exists());
@@ -346,6 +348,7 @@ async fn plugin_uninstall_accepts_workspace_remote_plugin_id_shape() -> Result<(
         "POST",
         &format!("/ps/plugins/{WORKSPACE_REMOTE_PLUGIN_ID}/uninstall"),
         /*expected_count*/ 1,
+        DEFAULT_TIMEOUT,
     )
     .await?;
     assert!(!remote_plugin_cache_root.exists());
@@ -386,6 +389,7 @@ async fn plugin_uninstall_rejects_before_post_when_remote_detail_fetch_fails() -
         "GET",
         &format!("/ps/plugins/{REMOTE_PLUGIN_ID}"),
         /*expected_count*/ 1,
+        DEFAULT_TIMEOUT,
     )
     .await?;
     wait_for_remote_plugin_request_count(
@@ -393,6 +397,7 @@ async fn plugin_uninstall_rejects_before_post_when_remote_detail_fetch_fails() -
         "POST",
         &format!("/ps/plugins/{REMOTE_PLUGIN_ID}/uninstall"),
         /*expected_count*/ 0,
+        DEFAULT_TIMEOUT,
     )
     .await?;
     assert!(legacy_remote_plugin_cache_root.exists());
@@ -533,39 +538,4 @@ async fn wait_for_plugin_analytics_payload(server: &MockServer) -> Result<serde_
         }
     })
     .await?
-}
-
-async fn wait_for_remote_plugin_request_count(
-    server: &MockServer,
-    method_name: &str,
-    path_suffix: &str,
-    expected_count: usize,
-) -> Result<()> {
-    timeout(DEFAULT_TIMEOUT, async {
-        loop {
-            let Some(requests) = server.received_requests().await else {
-                if expected_count == 0 {
-                    return Ok::<(), anyhow::Error>(());
-                }
-                bail!("wiremock did not record requests");
-            };
-            let request_count = requests
-                .iter()
-                .filter(|request| {
-                    request.method == method_name && request.url.path().ends_with(path_suffix)
-                })
-                .count();
-            if request_count == expected_count {
-                return Ok::<(), anyhow::Error>(());
-            }
-            if request_count > expected_count {
-                bail!(
-                    "expected exactly {expected_count} {method_name} {path_suffix} requests, got {request_count}"
-                );
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await??;
-    Ok(())
 }
