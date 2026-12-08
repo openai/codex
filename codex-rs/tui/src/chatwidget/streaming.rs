@@ -459,7 +459,8 @@ impl ChatWidget {
             }
         } else if !plan_text.is_empty() {
             self.add_to_history(history_cell::new_proposed_plan(plan_text, &self.config.cwd));
-        } else if let Some(source) = consolidated_plan_source {
+        } else if let Some(mut source) = consolidated_plan_source {
+            source.emitted_cells = 0;
             self.note_stream_consolidation_queued();
             self.app_event_tx
                 .send(AppEvent::ConsolidateProposedPlan(source));

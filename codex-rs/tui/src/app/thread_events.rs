@@ -218,12 +218,16 @@ impl ThreadEventStore {
     }
 
     pub(super) fn rebase_buffer_after_session_refresh(&mut self) {
+        self.rebase_buffer(Self::event_survives_session_refresh);
+    }
+
+    pub(super) fn rebase_buffer(&mut self, keep: impl FnMut(&mut ThreadBufferedEvent) -> bool) {
         self.buffer_truncated = false;
         let tail = self
             .attachment_prefix
             .take()
             .map(|prefix| self.buffer.split_off(prefix.min(self.buffer.len())));
-        self.buffer.retain_mut(Self::event_survives_session_refresh);
+        self.buffer.retain_mut(keep);
         self.buffered_agent_message_delta_bytes = 0;
         if let Some(tail) = tail {
             // Status broadcasts can predate the subscription. Only replay the latest

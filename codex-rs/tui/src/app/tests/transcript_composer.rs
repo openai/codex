@@ -42,6 +42,61 @@ async fn press_key(
 }
 
 #[tokio::test]
+async fn proposed_plan_preserves_interleaved_warnings_in_transcript_and_reflow() -> Result<()> {
+    let (mut app, _rx, _op_rx) = make_test_app_with_channels().await;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let fragment = |text: &'static str, continuation| -> Arc<dyn HistoryCell> {
+        Arc::new(history_cell::new_proposed_plan_stream(
+            vec![Line::from(text)],
+            continuation,
+        ))
+    };
+    let plan = |emitted_cells| {
+        AppEvent::ConsolidateProposedPlan(crate::streaming::controller::FinalizedPlan {
+            source: "First\n\nSecond".into(),
+            emitted_cells,
+        })
+    };
+    let warning: Arc<dyn HistoryCell> =
+        Arc::new(history_cell::new_warning_event("Diagnostic".into()));
+    app.transcript_cells = vec![
+        fragment("First", /*continuation*/ false),
+        warning.clone(),
+        fragment("Second", /*continuation*/ true),
+    ];
+    app.open_transcript_overlay(&mut tui);
+    app.apply_stream_event(&mut tui, plan(/*emitted_cells*/ 2))?;
+
+    assert_eq!(app.transcript_cells.len(), 2);
+    assert!(Arc::ptr_eq(&app.transcript_cells[1], &warning));
+    let Some(Overlay::Transcript(overlay)) = &app.overlay else {
+        panic!("viewer closed")
+    };
+    assert!(overlay.has_same_cells(&app.transcript_cells));
+    assert!(app.transcript_reflow.has_pending_reflow());
+    let lines = app
+        .render_transcript_lines_for_reflow(/*width*/ 60)
+        .lines
+        .iter()
+        .map(rendered_line_text)
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>();
+    insta::assert_snapshot!(lines.join("\n"), @r"
+    • Proposed Plan
+      First
+      Second
+    ");
+    // No fragments were emitted for this completion. Leave the interrupted plan intact.
+    let previous = fragment("Interrupted", /*continuation*/ false);
+    let (mut app, _rx, _op_rx) = make_test_app_with_channels().await;
+    app.transcript_cells = vec![previous.clone()];
+    app.apply_stream_event(&mut tui, plan(/*emitted_cells*/ 0))?;
+    assert_eq!(app.transcript_cells.len(), 2);
+    assert!(Arc::ptr_eq(&app.transcript_cells[0], &previous));
+    Ok(())
+}
+
+#[tokio::test]
 async fn interleaved_notices_preserve_the_answer_in_transcript_and_reflow() -> Result<()> {
     let mut screens = Vec::new();
     for trailing_error in [false, true] {

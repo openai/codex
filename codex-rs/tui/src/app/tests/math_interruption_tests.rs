@@ -71,7 +71,9 @@ async fn unicode_math_termination_preserves_source_through_mode_and_resize() -> 
             let mut saved = Vec::new();
             while let Ok(event) = events.try_recv() {
                 if let AppEvent::ConsolidateAgentMessage { source, .. }
-                | AppEvent::ConsolidateProposedPlan(source) = &event
+                | AppEvent::ConsolidateProposedPlan(
+                    crate::streaming::controller::FinalizedPlan { source, .. },
+                ) = &event
                 {
                     saved.push(source.trim_end_matches('\n').to_owned());
                 }

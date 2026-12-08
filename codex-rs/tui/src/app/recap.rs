@@ -121,24 +121,12 @@ impl App {
     }
 
     pub(super) fn schedule_recap_check(&mut self, thread_id: ThreadId, now: Instant) {
-        if let Some(task) = self.recap.scheduled_check.take() {
-            task.abort();
-        }
-
-        if !self.local_settings.tui.auto_recap {
-            return;
-        }
-        let Some(deadline) = self.recap.next_check_deadline() else {
-            return;
-        };
-        let delay = deadline.saturating_duration_since(now);
-        let sleep = tokio::time::sleep(delay);
-        let app_event_tx = self.app_event_tx.clone();
-
-        self.recap.scheduled_check = Some(tokio::spawn(async move {
-            sleep.await;
-            app_event_tx.send(AppEvent::CheckRecap { thread_id });
-        }));
+        self.thread_views.current_mut().recap.schedule_check(
+            thread_id,
+            now,
+            self.local_settings.tui.auto_recap,
+            &self.app_event_tx,
+        );
     }
 
     pub(super) fn clear_recap_request(&mut self, trigger: RecapTrigger) {
@@ -197,7 +185,7 @@ impl App {
         if !self.recap_trigger_enabled(trigger) {
             return;
         }
-        if self.recap.in_flight_request.is_some() {
+        if self.recap.has_in_flight_request() {
             if matches!(trigger, RecapTrigger::Manual) {
                 self.chat_widget
                     .add_error_message(MANUAL_RECAP_IN_PROGRESS_MESSAGE.to_string());
@@ -479,6 +467,55 @@ pub(super) struct RecapState {
 }
 
 impl RecapState {
+    pub(super) fn prepare_for_selection(
+        &mut self,
+        thread_id: ThreadId,
+        progress: RecapProgress,
+        terminal_focused: bool,
+        auto_recap: bool,
+        sender: &AppEventSender,
+    ) {
+        if terminal_focused {
+            self.note_focus_gained();
+        } else {
+            self.note_focus_lost(Instant::now());
+        }
+        let now = Instant::now();
+        self.seed_from_progress(progress, now);
+        self.schedule_check(thread_id, now, auto_recap, sender);
+    }
+
+    fn schedule_check(
+        &mut self,
+        thread_id: ThreadId,
+        now: Instant,
+        auto_recap: bool,
+        sender: &AppEventSender,
+    ) {
+        if let Some(task) = self.scheduled_check.take() {
+            task.abort();
+        }
+
+        if !auto_recap {
+            return;
+        }
+        let Some(deadline) = self.next_check_deadline() else {
+            return;
+        };
+        let delay = deadline.saturating_duration_since(now);
+        let sleep = tokio::time::sleep(delay);
+        let app_event_tx = sender.clone();
+
+        self.scheduled_check = Some(tokio::spawn(async move {
+            sleep.await;
+            app_event_tx.send(AppEvent::CheckRecap { thread_id });
+        }));
+    }
+
+    pub(super) fn has_in_flight_request(&self) -> bool {
+        self.in_flight_request.is_some()
+    }
+
     fn clear_in_flight_request(&mut self) {
         self.in_flight_request_id = None;
         self.in_flight_trigger = None;

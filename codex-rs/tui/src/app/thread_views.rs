@@ -105,35 +105,37 @@ impl ThreadView {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Selection {
+/// The startup editor has a backend before it receives a thread ID.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum ViewAddress {
     Pending(BackendId),
-    Attached(ThreadKey),
-    Detached(ThreadKey),
+    Thread(ThreadKey),
 }
 
-impl Selection {
+impl ViewAddress {
     fn key(self) -> Option<ThreadKey> {
         match self {
-            Selection::Pending(_) => None,
-            Selection::Attached(key) | Selection::Detached(key) => Some(key),
+            Self::Pending(_) => None,
+            Self::Thread(key) => Some(key),
         }
     }
 }
 
 pub(crate) struct ThreadViews {
-    selected: Selection,
-    // Startup has a single view until the server assigns its thread key.
-    views: HashMap<Option<ThreadKey>, Box<ThreadView>>,
+    selected: ViewAddress,
+    attached: bool,
+    views: HashMap<ViewAddress, Box<ThreadView>>,
     /// The link opener holds the target alive for the duration of navigation.
     pub(super) linked_child: Weak<ThreadKey>,
 }
 
 impl ThreadViews {
     pub(super) fn new(backend_id: BackendId, chat_widget: ChatWidget) -> Self {
+        let selected = ViewAddress::Pending(backend_id);
         Self {
-            selected: Selection::Pending(backend_id),
-            views: HashMap::from([(None, Box::new(ThreadView::new(chat_widget)))]),
+            selected,
+            attached: false,
+            views: HashMap::from([(selected, Box::new(ThreadView::new(chat_widget)))]),
             linked_child: Weak::new(),
         }
     }
@@ -144,66 +146,64 @@ impl ThreadViews {
 
     pub(super) fn selected_backend_id(&self) -> BackendId {
         match self.selected {
-            Selection::Pending(backend_id) => backend_id,
-            Selection::Attached(key) | Selection::Detached(key) => key.backend_id,
+            ViewAddress::Pending(backend_id) => backend_id,
+            ViewAddress::Thread(key) => key.backend_id,
         }
     }
 
     /// Stop routing events to the view while continuing to display its transcript.
     pub(super) fn detach(&mut self) {
-        if let Selection::Attached(key) = self.selected {
-            self.selected = Selection::Detached(key);
-        }
+        self.attached = false;
     }
 
     pub(crate) fn current(&self) -> &ThreadView {
-        &self.views[&self.current_key()]
+        &self.views[&self.selected]
     }
 
     pub(crate) fn current_mut(&mut self) -> &mut ThreadView {
-        let key = self.current_key();
-        let Some(view) = self.views.get_mut(&key) else {
+        let Some(view) = self.views.get_mut(&self.selected) else {
             unreachable!("the selected key always has a view");
         };
         view
     }
 
     pub(super) fn get_mut(&mut self, key: ThreadKey) -> Option<&mut ThreadView> {
-        self.views.get_mut(&Some(key)).map(Box::as_mut)
+        self.views
+            .get_mut(&ViewAddress::Thread(key))
+            .map(Box::as_mut)
     }
 
     pub(super) fn insert(&mut self, key: ThreadKey, view: ThreadView) {
         if self.current_key() != Some(key) {
             view.chat_widget.view_id().set_parked_key(Some(key));
         }
-        self.views.insert(Some(key), Box::new(view));
+        self.views.insert(ViewAddress::Thread(key), Box::new(view));
     }
 
     pub(super) fn remove(&mut self, key: ThreadKey) {
         if self.current_key() != Some(key) {
-            self.views.remove(&Some(key));
+            self.views.remove(&ViewAddress::Thread(key));
         }
     }
 
-    fn bind_current(&mut self, selection: Selection) {
-        let previous = self.current_key();
-        let key = selection.key();
-        if previous != key {
-            let Some(view) = self.views.remove(&previous) else {
+    fn bind_current(&mut self, address: ViewAddress) {
+        self.attached = address.key().is_some();
+        if address != self.selected {
+            let Some(view) = self.views.remove(&self.selected) else {
                 unreachable!("the selected key always has a view");
             };
-            self.views.insert(key, view);
+            self.views.insert(address, view);
+            self.selected = address;
         }
-        self.selected = selection;
     }
 }
 
 impl App {
     pub(super) fn active_thread_id(&self) -> Option<ThreadId> {
-        match self.thread_views.selected {
-            Selection::Attached(key) => Some(key.thread_id),
-            Selection::Detached(_) | Selection::Pending(_) => None,
-        }
+        self.thread_views
+            .current_key()
+            .filter(|_| self.thread_views.attached)
+            .map(|key| key.thread_id)
     }
 
     pub(super) fn current_displayed_thread_id(&self) -> Option<ThreadId> {
@@ -219,8 +219,8 @@ impl App {
     /// Attach a thread or install a pending selection on the current backend.
     pub(super) fn bind_thread_view(&mut self, thread_id: Option<ThreadId>) {
         let selection = match thread_id {
-            Some(id) => Selection::Attached(self.thread_view_key(id)),
-            None => Selection::Pending(
+            Some(id) => ViewAddress::Thread(self.thread_view_key(id)),
+            None => ViewAddress::Pending(
                 self.app_server_backend_id
                     .unwrap_or_else(|| self.thread_views.selected_backend_id()),
             ),

@@ -534,7 +534,7 @@ impl TranscriptOverlay {
         self.view.set_highlight(self.highlight_cell);
     }
 
-    pub(crate) fn regroup_answer(
+    pub(crate) fn regroup_stream(
         &mut self,
         start: usize,
         ordered: &[Arc<dyn HistoryCell>],

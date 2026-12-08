@@ -55,41 +55,18 @@ impl ThreadView {
             self.transcript_cells.push(cell);
         }
 
-        // A notice may follow the last fragment or separate two fragments. Bound
-        // the walk by what this controller emitted so an empty stream never
-        // claims a previous interrupted answer.
-        let is_fragment =
-            |cell: &Arc<dyn HistoryCell>| cell.as_any().is::<history_cell::AgentMessageCell>();
-        let mut start = self.transcript_cells.len();
-        let mut end = start;
-        let mut fragments = 0;
-        for (index, cell) in self.transcript_cells.iter().enumerate().rev() {
-            if fragments == emitted_cells
-                || cell.as_any().is::<history_cell::AgentMarkdownCell>()
-                || cell.as_any().is::<history_cell::UserHistoryCell>()
-                || cell.as_any().is::<history_cell::FinalMessageSeparator>()
-            {
-                break;
-            }
-            if is_fragment(cell) {
-                if fragments == 0 {
-                    end = index + 1;
-                }
-                start = index;
-                fragments += 1;
-                if !cell.is_stream_continuation() {
-                    break;
-                }
-            }
-        }
-
+        let (range, fragments) = self.group_stream_fragments::<history_cell::AgentMessageCell>(
+            output,
+            emitted_cells,
+            |cell| cell.as_any().is::<history_cell::AgentMarkdownCell>(),
+        );
         // The deferred fragment hasn't been printed. Only append the final
         // render's suffix if the rows already in scrollback are still correct.
         if append_table
             && let Some(width) = output.native_width
             && fragments == emitted_cells
-            && end - start == fragments
-            && start < end
+            && range.len() == fragments
+            && !range.is_empty()
             && (fragments == 1 || printed_width.is_some())
         {
             let mode = self.chat_widget.history_render_mode();
@@ -99,7 +76,7 @@ impl ThreadView {
                 source.scrollback_lines(width, mode)
             };
             let printed_width = printed_width.unwrap_or(width);
-            let mut printed = self.transcript_cells[start..end - 1]
+            let mut printed = self.transcript_cells[range.start..range.end - 1]
                 .iter()
                 .flat_map(|cell| cell.scrollback_lines(printed_width, mode))
                 .collect::<Vec<_>>();
@@ -127,6 +104,42 @@ impl ThreadView {
             }
         }
 
+        self.replace_agent_message(output, range, fragments, source, scrollback_reflow)
+    }
+
+    pub(super) fn group_stream_fragments<Fragment: 'static>(
+        &mut self,
+        output: &mut HistoryOutput<'_>,
+        emitted_cells: usize,
+        is_boundary: impl Fn(&dyn HistoryCell) -> bool,
+    ) -> (Range<usize>, usize) {
+        // A notice may follow the last fragment or separate two fragments. Bound
+        // the walk by what this controller emitted so an empty stream never
+        // claims a previous interrupted answer.
+        let is_fragment = |cell: &Arc<dyn HistoryCell>| cell.as_any().is::<Fragment>();
+        let mut start = self.transcript_cells.len();
+        let mut end = start;
+        let mut fragments = 0;
+        for (index, cell) in self.transcript_cells.iter().enumerate().rev() {
+            if fragments == emitted_cells
+                || is_boundary(cell.as_ref())
+                || cell.as_any().is::<history_cell::UserHistoryCell>()
+                || cell.as_any().is::<history_cell::FinalMessageSeparator>()
+            {
+                break;
+            }
+            if is_fragment(cell) {
+                if fragments == 0 {
+                    end = index + 1;
+                }
+                start = index;
+                fragments += 1;
+                if !cell.is_stream_continuation() {
+                    break;
+                }
+            }
+        }
+
         if end - start > fragments {
             if output.native_width.is_none() {
                 self.transcript_view
@@ -136,7 +149,7 @@ impl ThreadView {
             // preserves their identities in the native output queue.
             self.transcript_cells[start..end].sort_by_key(|cell| !is_fragment(cell));
         }
-        self.replace_agent_message(output, start..end, fragments, source, scrollback_reflow)
+        (start..end, fragments)
     }
 
     pub(super) fn replace_agent_message(
@@ -173,7 +186,7 @@ impl ThreadView {
                 }
             }
             if let Some(Overlay::Transcript(t)) = &mut output.overlay {
-                t.regroup_answer(
+                t.regroup_stream(
                     range.start,
                     &self.transcript_cells[range],
                     fragments,

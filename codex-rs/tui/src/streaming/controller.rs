@@ -760,14 +760,19 @@ impl StreamController {
 // PlanStreamController — proposed plan streams
 // ---------------------------------------------------------------------------
 
+#[derive(Debug)]
+pub(crate) struct FinalizedPlan {
+    pub(crate) source: String,
+    pub(crate) emitted_cells: usize,
+}
+
 /// Controller that streams proposed plan markdown into a styled plan block.
 ///
 /// Wraps [`StreamCore`] and adds plan-specific header, indentation, and
 /// background styling.
 pub(crate) struct PlanStreamController {
     core: StreamCore,
-    header_emitted: bool,
-    top_padding_emitted: bool,
+    emitted_cells: usize,
 }
 
 impl PlanStreamController {
@@ -790,8 +795,7 @@ impl PlanStreamController {
                 render_mode,
                 /*inline_visualization_context*/ None,
             ),
-            header_emitted: false,
-            top_padding_emitted: false,
+            emitted_cells: 0,
         }
     }
 
@@ -801,7 +805,7 @@ impl PlanStreamController {
 
     /// Finalize the active stream. Returns the final cell (if any remaining
     /// lines) plus raw markdown source for consolidation.
-    pub(crate) fn finalize(&mut self) -> (Option<Box<dyn HistoryCell>>, Option<String>) {
+    pub(crate) fn finalize(&mut self) -> (Option<Box<dyn HistoryCell>>, Option<FinalizedPlan>) {
         let (remaining, source) = self.core.finalize_remaining();
         if source.is_empty() {
             self.core.reset();
@@ -810,7 +814,13 @@ impl PlanStreamController {
 
         let out = self.emit(remaining, /*include_bottom_padding*/ true);
         self.core.reset();
-        (out, Some(source))
+        (
+            out,
+            Some(FinalizedPlan {
+                source,
+                emitted_cells: self.emitted_cells,
+            }),
+        )
     }
 
     pub(crate) fn on_commit_tick(&mut self) -> (Option<Box<dyn HistoryCell>>, bool) {
@@ -849,7 +859,7 @@ impl PlanStreamController {
 
     #[inline]
     pub(crate) fn tail_starts_stream(&self) -> bool {
-        !self.header_emitted && self.core.enqueued_stable_len == 0
+        self.emitted_cells == 0 && self.core.enqueued_stable_len == 0
     }
 
     pub(crate) fn current_tail_display_lines(&self) -> Vec<HyperlinkLine> {
@@ -886,14 +896,12 @@ impl PlanStreamController {
             return None;
         }
 
-        let is_stream_continuation = self.header_emitted;
         let out_lines = self.render_display_lines(lines, include_bottom_padding);
-        self.header_emitted = true;
-        self.top_padding_emitted = true;
+        self.emitted_cells += 1;
 
         Some(Box::new(history_cell::new_proposed_plan_stream(
             out_lines,
-            is_stream_continuation,
+            self.emitted_cells > 1,
         )))
     }
 
@@ -903,7 +911,7 @@ impl PlanStreamController {
         include_bottom_padding: bool,
     ) -> Vec<HyperlinkLine> {
         let mut out_lines: Vec<HyperlinkLine> = Vec::with_capacity(/*capacity*/ 4);
-        if !self.header_emitted {
+        if self.emitted_cells == 0 {
             out_lines.push(HyperlinkLine::new(
                 vec!["• ".dim(), "Proposed Plan".bold()].into(),
             ));
@@ -911,7 +919,7 @@ impl PlanStreamController {
         }
 
         let mut plan_lines: Vec<HyperlinkLine> = Vec::with_capacity(/*capacity*/ 4);
-        if !self.top_padding_emitted {
+        if self.emitted_cells == 0 {
             plan_lines.push(HyperlinkLine::new(Line::from(" ")));
         }
         plan_lines.extend(lines);

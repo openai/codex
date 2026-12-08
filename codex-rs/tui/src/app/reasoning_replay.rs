@@ -46,7 +46,16 @@ impl ReasoningReplay {
         {
             chat.remember_typed_reasoning_item(started.turn_id.clone(), id);
         }
-        if self.started.as_ref().is_some_and(|started| {
+        if Self::owns_event(self.started.as_ref(), event) {
+            self.restore(chat);
+        }
+    }
+
+    pub(super) fn owns_event(
+        started: Option<&ItemStartedNotification>,
+        event: &ThreadBufferedEvent,
+    ) -> bool {
+        started.is_some_and(|started| {
             matches!(event, ThreadBufferedEvent::Notification(notification) if match notification.as_ref() {
                 ServerNotification::ItemStarted(item) => {
                     item.turn_id == started.turn_id && item.item.id() == started.item.id()
@@ -62,9 +71,7 @@ impl ReasoningReplay {
                 }
                 _ => false,
             })
-        }) {
-            self.restore(chat);
-        }
+        })
     }
 
     pub(super) fn restore(&mut self, chat: &mut ChatWidget) {

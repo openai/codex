@@ -1,7 +1,6 @@
 //! Apply queued history edits to their owning conversation. Only the focused view
 //! has an overlay or native scrollback to update after the retained cells change.
 
-use super::resize_reflow::trailing_run_start;
 use super::*;
 use crate::app_event::ConsolidationScrollbackReflow;
 use crate::history_cell::AgentMarkdownCell;
@@ -161,20 +160,28 @@ impl ThreadView {
                     deferred_history_cell,
                 )
             }
-            AppEvent::ConsolidateProposedPlan(source) => {
-                let start = trailing_run_start::<history_cell::ProposedPlanStreamCell>(
-                    &self.transcript_cells,
-                );
-                let end = self.transcript_cells.len();
+            AppEvent::ConsolidateProposedPlan(plan) => {
+                let (range, fragments) = self
+                    .group_stream_fragments::<history_cell::ProposedPlanStreamCell>(
+                        output,
+                        plan.emitted_cells,
+                        |cell| cell.as_any().is::<history_cell::ProposedPlanCell>(),
+                    );
+                let start = range.start;
+                let end = start + fragments;
                 let consolidated: Arc<dyn HistoryCell> =
-                    Arc::new(history_cell::new_proposed_plan(source, cwd));
+                    Arc::new(history_cell::new_proposed_plan(plan.source, cwd));
                 if start < end {
                     self.consolidate_history_range(output, start..end, &consolidated);
-                    self.transcript_cells
-                        .splice(start..end, [consolidated.clone()]);
                     if let Some(Overlay::Transcript(overlay)) = &mut output.overlay {
-                        overlay.regroup_cells(start..end, consolidated);
+                        overlay.regroup_stream(
+                            start,
+                            &self.transcript_cells[range],
+                            fragments,
+                            consolidated.clone(),
+                        );
                     }
+                    self.transcript_cells.splice(start..end, [consolidated]);
                     Some(ConsolidationScrollbackReflow::Required)
                 } else {
                     self.append_history_cell(output, consolidated);

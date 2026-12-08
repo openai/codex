@@ -318,6 +318,7 @@ mod thread_routing;
 mod thread_session_state;
 mod thread_settings;
 mod thread_title;
+mod thread_view_lifecycle;
 pub(crate) mod thread_views;
 mod transcript_export;
 pub(crate) use transcript_export::ExportConflict;
