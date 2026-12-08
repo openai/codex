@@ -1,3 +1,5 @@
+mod unique_directory;
+
 use anyhow::Context;
 use anyhow::Result;
 use app_test_support::TestAppServer;

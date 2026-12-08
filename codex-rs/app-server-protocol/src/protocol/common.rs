@@ -1097,6 +1097,12 @@ client_request_definitions! {
         serialization: None,
         response: v2::FsCreateDirectoryResponse,
     },
+    #[experimental("fs/createUniqueDirectory")]
+    FsCreateUniqueDirectory => "fs/createUniqueDirectory" {
+        params: v2::FsCreateUniqueDirectoryParams,
+        serialization: None,
+        response: v2::FsCreateUniqueDirectoryResponse,
+    },
     FsGetMetadata => "fs/getMetadata" {
         params: v2::FsGetMetadataParams,
         serialization: None,

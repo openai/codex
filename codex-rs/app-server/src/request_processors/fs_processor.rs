@@ -1,3 +1,5 @@
+mod unique_directory;
+
 use crate::error_code::internal_error;
 use crate::error_code::invalid_request;
 use crate::fs_watch::FsWatchManager;
@@ -8,6 +10,8 @@ use codex_app_server_protocol::FsCopyParams;
 use codex_app_server_protocol::FsCopyResponse;
 use codex_app_server_protocol::FsCreateDirectoryParams;
 use codex_app_server_protocol::FsCreateDirectoryResponse;
+use codex_app_server_protocol::FsCreateUniqueDirectoryParams;
+use codex_app_server_protocol::FsCreateUniqueDirectoryResponse;
 use codex_app_server_protocol::FsGetMetadataParams;
 use codex_app_server_protocol::FsGetMetadataResponse;
 use codex_app_server_protocol::FsReadDirectoryEntry;
@@ -108,6 +112,15 @@ impl FsRequestProcessor {
             .await
             .map_err(map_fs_error)?;
         Ok(FsCreateDirectoryResponse {})
+    }
+
+    pub(crate) async fn create_unique_directory(
+        &self,
+        params: FsCreateUniqueDirectoryParams,
+    ) -> Result<FsCreateUniqueDirectoryResponse, JSONRPCErrorError> {
+        unique_directory::create(self.file_system()?.as_ref(), params)
+            .await
+            .map_err(map_fs_error)
     }
 
     pub(crate) async fn get_metadata(

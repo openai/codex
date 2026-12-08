@@ -1391,6 +1391,11 @@ impl MessageProcessor {
                 .create_directory(params)
                 .await
                 .map(|response| Some(response.into())),
+            ClientRequest::FsCreateUniqueDirectory { params, .. } => self
+                .fs_processor
+                .create_unique_directory(params)
+                .await
+                .map(|response| Some(response.into())),
             ClientRequest::FsGetMetadata { params, .. } => self
                 .fs_processor
                 .get_metadata(params)

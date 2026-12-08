@@ -81,6 +81,35 @@ pub struct FsCreateDirectoryParams {
 #[ts(export_to = "v2/")]
 pub struct FsCreateDirectoryResponse {}
 
+/// Claim a new directory at the preferred path, adding a suffix on collision.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct FsCreateUniqueDirectoryParams {
+    /// Preferred absolute path. Missing ancestors are created. The final component can
+    /// be up to 218 UTF-8 bytes. Collisions try `-2` through `-100`, then UUID suffixes.
+    pub path: std::path::PathBuf,
+    /// Absolute ancestor of `path` through which symlinks may be resolved.
+    /// By default, all components are traversed without following symlinks.
+    #[ts(optional = nullable)]
+    pub resolve_symlinks_through: Option<std::path::PathBuf>,
+    /// Up to 16 distinct immediate child directories to create after claiming the name.
+    #[ts(optional = nullable)]
+    pub subdirectories: Option<Vec<String>>,
+}
+
+/// Result of `fs/createUniqueDirectory`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct FsCreateUniqueDirectoryResponse {
+    /// Absolute path of the newly claimed directory under the resolved parent.
+    pub path: AbsolutePathBuf,
+    /// True if all requested children were created, including when none were requested.
+    /// On partial failure, the directory and any successful children are retained.
+    pub subdirectories_created: bool,
+}
+
 /// Request metadata for an absolute path.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
