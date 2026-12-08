@@ -254,6 +254,31 @@ fn test_get_command_does_not_change_nested_login_or_powershell() -> anyhow::Resu
 }
 
 #[test]
+fn matching_shell_type_reuses_the_selected_executable() -> anyhow::Result<()> {
+    let mut args: ExecCommandArgs = parse_arguments(r#"{"cmd":"pwd","login":false}"#)?;
+    for (shell_type, requested, selected) in [
+        (ShellType::PowerShell, "powershell", "selected/pwsh.exe"),
+        (ShellType::Bash, "/bin/bash", "selected/bash"),
+        (ShellType::Zsh, "zsh", "selected/zsh"),
+        (ShellType::Sh, "sh", "selected/sh"),
+        (ShellType::Cmd, "cmd.exe", "selected/cmd.exe"),
+    ] {
+        args.shell = Some(requested.to_string());
+        let shell = Arc::new(Shell {
+            shell_type,
+            shell_path: PathBuf::from(selected),
+        });
+        let resolved = get_command(&args, Arc::clone(&shell), /*allow_login_shell*/ true)
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            resolved.command,
+            shell.derive_exec_args(&args.cmd, /*use_login_shell*/ false)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn test_get_command_resolves_powershell_by_type() -> anyhow::Result<()> {
     let temp_dir = tempfile::tempdir()?;
     let powershell_path = temp_dir.path().join(if cfg!(windows) {
@@ -277,7 +302,10 @@ fn test_get_command_resolves_powershell_by_type() -> anyhow::Result<()> {
 
     let resolved = get_command(
         &args,
-        Arc::new(default_user_shell()),
+        Arc::new(Shell {
+            shell_type: ShellType::Cmd,
+            shell_path: "cmd".into(),
+        }),
         /*allow_login_shell*/ true,
     )
     .map_err(anyhow::Error::msg)?;

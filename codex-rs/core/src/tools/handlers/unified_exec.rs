@@ -12,6 +12,7 @@ use crate::tools::handlers::parse_arguments;
 use crate::tools::hook_names::HookToolName;
 use crate::tools::registry::PostToolUsePayload;
 use codex_protocol::models::AdditionalPermissionProfile;
+use codex_shell_command::shell_detect::detect_shell_type;
 use codex_utils_path_uri::PathUri;
 use futures::future::BoxFuture;
 use serde::Deserialize;
@@ -169,11 +170,12 @@ pub(crate) fn get_command(
         None => allow_login_shell,
     };
 
-    let shell = args
-        .shell
-        .as_ref()
-        .map(|shell_str| get_shell_by_model_provided_path(&PathBuf::from(shell_str)))
-        .unwrap_or_else(|| session_shell.as_ref().clone());
+    let shell = match args.shell.as_deref() {
+        Some(requested) if detect_shell_type(requested) != Some(session_shell.shell_type) => {
+            get_shell_by_model_provided_path(&PathBuf::from(requested))
+        }
+        _ => Arc::unwrap_or_clone(session_shell),
+    };
     Ok(ResolvedCommand {
         command: shell.derive_exec_args(&args.cmd, use_login_shell),
         shell: ShellInvocation {
