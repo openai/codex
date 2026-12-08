@@ -6,6 +6,7 @@ import subprocess
 import tarfile
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import Self
 
@@ -115,6 +116,10 @@ metrics_exporter = "none"
             directory=directory,
             environment=environment,
         )
+
+    @cached_property
+    def cli_version_banner(self) -> str:
+        return self.run("--version").stdout
 
     def run(
         self,

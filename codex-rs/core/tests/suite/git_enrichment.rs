@@ -532,7 +532,7 @@ async fn ephemeral_system_thread_prewarm_skips_and_turn_observes_fresh_state(
                 ev_function_call(
                     "wait-for-git",
                     "test_sync_tool",
-                    r#"{"sleep_after_ms":1000}"#,
+                    r#"{"wait_for_git_enrichment":true}"#,
                 ),
                 ev_completed("resp-1"),
             ],
