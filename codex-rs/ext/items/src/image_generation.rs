@@ -1,4 +1,5 @@
 use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_path_uri::LegacyAppPathString;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
@@ -22,12 +23,12 @@ pub enum ImageGenerationFailure {
     },
 }
 
-/// A local image file successfully read for this exact image-generation request.
+/// An image file read for this request, with the path as it appears on the source computer.
 #[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[ts(rename_all = "camelCase")]
 pub struct ImageGenerationInputImage {
-    pub path: AbsolutePathBuf,
+    pub path: LegacyAppPathString,
     /// Lowercase SHA-256 of the file bytes read before image normalization.
     pub sha256: String,
 }
@@ -53,7 +54,7 @@ pub struct ImageGenerationItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub saved_path: Option<AbsolutePathBuf>,
-    /// Observed local inputs for a completed generation, absent on older items.
+    /// Observed file inputs for a completed generation, absent on older items.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<_>", optional)]
     pub input_images: Vec<ImageGenerationInputImage>,

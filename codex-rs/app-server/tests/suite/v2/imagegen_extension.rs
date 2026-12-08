@@ -353,7 +353,7 @@ async fn transparent_image_preserves_output_metadata_and_persisted_history(
             arguments["referenced_image_paths"] = json!([path]);
             mount_image_edit_response(&server).await;
             vec![ImageGenerationInputImage {
-                path,
+                path: path.into(),
                 sha256: format!("{:x}", Sha256::digest(TINY_PNG_BYTES)),
             }]
         }
@@ -924,7 +924,7 @@ async fn standalone_image_edit_uses_attached_model_visible_image(
     assert_eq!(
         completed_image.input_images,
         vec![ImageGenerationInputImage {
-            path: expected_input_path.expect("input path"),
+            path: expected_input_path.expect("input path").into(),
             sha256: format!("{:x}", Sha256::digest(TINY_PNG_BYTES)),
         }]
     );

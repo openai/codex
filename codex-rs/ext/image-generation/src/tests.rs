@@ -131,7 +131,7 @@ async fn referenced_files_record_the_exact_bytes_read_for_each_request() {
             input_images: inputs
                 .iter()
                 .map(|(path, bytes)| ImageGenerationInputImage {
-                    path: (*path).clone(),
+                    path: (*path).clone().into(),
                     sha256: format!("{:x}", Sha256::digest(bytes)),
                 })
                 .collect(),

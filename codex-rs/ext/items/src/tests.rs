@@ -9,7 +9,7 @@ use super::image_generation::ImageGenerationItem;
 use super::sleep::SleepItem;
 use super::web_search::WebSearchAction;
 use super::web_search::WebSearchItem;
-use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_path_uri::LegacyAppPathString;
 
 fn completed_image_generation_item() -> ExtensionItem {
     ExtensionItem::ImageGeneration(ImageGenerationItem {
@@ -161,9 +161,7 @@ fn image_generation_input_images_survive_serialization() {
     let ExtensionItem::ImageGeneration(mut image) = completed_image_generation_item() else {
         panic!("expected image-generation item");
     };
-    let path = AbsolutePathBuf::current_dir()
-        .expect("absolute cwd")
-        .join("reference.png");
+    let path = LegacyAppPathString::from_string(r"C:\art\reference.png");
     image.input_images = vec![ImageGenerationInputImage {
         path: path.clone(),
         sha256: "ab".repeat(32),

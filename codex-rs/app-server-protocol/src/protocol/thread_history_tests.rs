@@ -648,7 +648,7 @@ fn rebuilds_extension_image_generation_item_from_persisted_completion() {
     let thread_id = ThreadId::new();
     let saved_path = test_path_buf("/tmp/image-1.png").abs();
     let input_images = vec![ImageGenerationInputImage {
-        path: test_path_buf("/tmp/reference.png").abs(),
+        path: test_path_buf("/tmp/reference.png").abs().into(),
         sha256: "ab".repeat(32),
     }];
     let events = vec![
@@ -963,7 +963,7 @@ fn replays_file_backed_image_generation_end_events_into_turn_history() {
                 ),
                 saved_path: Some(test_path_buf("/tmp/ig_123.png").abs()),
                 input_images: vec![ImageGenerationInputImage {
-                    path: test_path_buf("/tmp/reference.png").abs(),
+                    path: test_path_buf("/tmp/reference.png").abs().into(),
                     sha256: "ab".repeat(32),
                 }],
                 generation_id: None,
@@ -1011,7 +1011,7 @@ fn replays_file_backed_image_generation_end_events_into_turn_history() {
                         ),
                         saved_path: Some(test_path_buf("/tmp/ig_123.png").abs()),
                         input_images: vec![ImageGenerationInputImage {
-                    path: test_path_buf("/tmp/reference.png").abs(),
+                    path: test_path_buf("/tmp/reference.png").abs().into(),
                     sha256: "ab".repeat(32),
                 }],
                         imagegen_request_id: None,

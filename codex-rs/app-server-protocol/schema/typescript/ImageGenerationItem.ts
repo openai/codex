@@ -8,7 +8,7 @@ import type { JsonValue } from "./serde_json/JsonValue";
 
 export type ImageGenerationItem = { id: string, status: string, revisedPrompt: string | null, transparentBackground?: boolean, failure: ImageGenerationFailure | null, savedPath?: AbsolutePathBuf,
 /**
- * Observed local inputs for a completed generation, absent on older items.
+ * Observed file inputs for a completed generation, absent on older items.
  */
 inputImages?: Array<ImageGenerationInputImage>,
 /**

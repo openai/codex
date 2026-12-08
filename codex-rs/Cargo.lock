@@ -3600,6 +3600,7 @@ name = "codex-extension-items"
 version = "0.0.0"
 dependencies = [
  "codex-utils-absolute-path",
+ "codex-utils-path-uri",
  "pretty_assertions",
  "schemars 0.8.22",
  "serde",
