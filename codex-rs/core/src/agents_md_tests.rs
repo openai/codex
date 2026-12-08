@@ -379,6 +379,23 @@ async fn agents_md_paths(config: &TestConfig) -> std::io::Result<Vec<PathUri>> {
     .await
 }
 
+async fn read_agents_md(
+    config: &TestConfig,
+    fs: &dyn ExecutorFileSystem,
+) -> io::Result<LoadedAgentsMd> {
+    let environments = resolved_local_environments([("local", config.cwd.clone())]);
+    super::read_agents_md(
+        config,
+        fs,
+        environments.local_selection().expect("local environment"),
+        config.project_doc_max_bytes,
+        /*sandbox*/ None,
+        &mut Vec::new(),
+        &mut None,
+    )
+    .await
+}
+
 fn resolved_local_environments<const N: usize>(
     environments: [(&str, AbsolutePathBuf); N],
 ) -> TurnEnvironmentSnapshot {
@@ -757,19 +774,9 @@ async fn read_agents_md_loads_cwd_instructions_when_parent_markers_are_unreadabl
         metadata_calls: Arc::default(),
     };
 
-    let cwd = config.cwd.clone();
-    let loaded = read_agents_md(
-        &config.config,
-        &fs,
-        "local",
-        &PathUri::from_abs_path(&cwd),
-        config.project_doc_max_bytes,
-        /*sandbox*/ None,
-        &mut Vec::new(),
-    )
-    .await
-    .expect("unreadable parent markers should not hide cwd instructions")
-    .expect("cwd instructions");
+    let loaded = read_agents_md(&config, &fs)
+        .await
+        .expect("unreadable parent markers should not hide cwd instructions");
 
     assert_eq!(loaded.text(), "project doc");
 }
@@ -785,18 +792,7 @@ async fn read_agents_md_propagates_read_errors() {
         metadata_calls: Arc::default(),
     };
 
-    let cwd = config.cwd.clone();
-    let err = read_agents_md(
-        &config.config,
-        &fs,
-        "local",
-        &PathUri::from_abs_path(&cwd),
-        config.project_doc_max_bytes,
-        /*sandbox*/ None,
-        &mut Vec::new(),
-    )
-    .await
-    .expect_err("read error");
+    let err = read_agents_md(&config, &fs).await.expect_err("read error");
 
     assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
 }
@@ -812,20 +808,11 @@ async fn read_agents_md_ignores_files_removed_after_discovery() {
         metadata_calls: Arc::default(),
     };
 
-    let cwd = config.cwd.clone();
-    let loaded = read_agents_md(
-        &config.config,
-        &fs,
-        "local",
-        &PathUri::from_abs_path(&cwd),
-        config.project_doc_max_bytes,
-        /*sandbox*/ None,
-        &mut Vec::new(),
-    )
-    .await
-    .expect("removed file is recoverable");
+    let loaded = read_agents_md(&config, &fs)
+        .await
+        .expect("removed file is recoverable");
 
-    assert_eq!(loaded, None);
+    assert_eq!(loaded, LoadedAgentsMd::default());
 }
 
 #[tokio::test]

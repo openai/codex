@@ -1252,7 +1252,11 @@ async fn dispatch_cli(
                 root_config_overrides.clone(),
             );
             // Keep the exec future out of the shared dispatcher's stack frame.
-            Box::pin(codex_exec::run_main(exec_cli, arg0_paths.clone())).await?;
+            if let Err(err) = Box::pin(codex_exec::run_main(exec_cli, arg0_paths.clone())).await {
+                // Dropping the runtime can wait forever for a timed-out filesystem read.
+                let _ = writeln!(std::io::stderr(), "Error: {err:?}");
+                std::process::exit(1);
+            }
         }
         Some(Subcommand::Review(ReviewCommand {
             strict_config,

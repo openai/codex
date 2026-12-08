@@ -3,6 +3,7 @@ use core_test_support::test_codex::local_requests;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -129,6 +130,7 @@ async fn image_edits_read_each_reference_from_its_named_environment() -> Result<
             /*skill*/ None,
             Some((&remote_path, TINY_PNG_BYTES)),
             shutdown_rx,
+            Duration::ZERO,
         )
         .await
     });

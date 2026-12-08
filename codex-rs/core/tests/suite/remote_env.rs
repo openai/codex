@@ -131,6 +131,7 @@ use core_test_support::test_docker_container_name;
 use core_test_support::test_target_os;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_event_match;
+use core_test_support::wait_for_event_with_timeout;
 use futures::SinkExt;
 use futures::StreamExt;
 use futures::future::BoxFuture;
@@ -1548,7 +1549,15 @@ async fn serve_environment_with_instruction_files(
     let mut websocket = accept_initialized_exec_server(listener).await;
     attach.await.expect("attach signal");
     send_environment_info(&mut websocket).await;
-    serve_instruction_file_requests(websocket, contents, skill, /*file*/ None, shutdown).await
+    serve_instruction_file_requests(
+        websocket,
+        contents,
+        skill,
+        /*file*/ None,
+        shutdown,
+        Duration::ZERO,
+    )
+    .await
 }
 
 pub(super) async fn serve_instruction_file_requests(
@@ -1557,6 +1566,7 @@ pub(super) async fn serve_instruction_file_requests(
     skill: Option<&str>,
     file: Option<(&str, &[u8])>,
     mut shutdown: tokio::sync::oneshot::Receiver<()>,
+    delay: Duration,
 ) -> usize {
     let mut agents_md_reads = 0;
     loop {
@@ -1567,6 +1577,12 @@ pub(super) async fn serve_instruction_file_requests(
         let is_agents_md = request["params"]["path"]
             .as_str()
             .is_some_and(|path| path.ends_with("/AGENTS.md"));
+        if is_agents_md && agents_md_reads == 0 && !delay.is_zero() {
+            // Advance only while the executor holds the reply, leaving socket I/O on real time.
+            tokio::time::pause();
+            tokio::time::advance(delay).await;
+            tokio::time::resume();
+        }
         let is_skill_root = skill.is_some()
             && request["params"]["path"]
                 .as_str()
@@ -1580,6 +1596,8 @@ pub(super) async fn serve_instruction_file_requests(
                 "id": request["id"],
                 "result": { "path": request["params"]["path"] }
             }),
+            // A skill walk queued behind a stalled instruction read never gets a reply.
+            Some("fs/walk") if is_skill_root && !delay.is_zero() => continue,
             Some("fs/walk") => {
                 let root = request["params"]["path"].as_str().expect("walk root");
                 let entries = if is_skill_root {
@@ -3657,6 +3675,91 @@ async fn deferred_executor_guardian_uses_newly_ready_step_environment(
     Ok(())
 }
 
+async fn stall_agents_md_and_skills(listener: TcpListener, delay: Duration) {
+    let (_shutdown, stop) = tokio::sync::oneshot::channel();
+    serve_instruction_file_requests(
+        accept_initialized_exec_server(listener).await,
+        "project instructions",
+        Some("skill instructions"),
+        /*file*/ None,
+        stop,
+        delay,
+    )
+    .await;
+}
+
+#[test_case(11, "looking for project instructions"; "discovery stalls")]
+#[test_case(6, "AGENTS.md`"; "discovery and read share the deadline")]
+#[tokio::test]
+async fn thread_start_times_out_loading_agents_md(delay_secs: u64, expected: &str) -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let server = start_mock_server().await;
+    let mut builder = test_codex()
+        .with_exec_server_url(format!("ws://{}", listener.local_addr()?))
+        .with_config(|config| {
+            assert!(config.features.disable(Feature::DeferredExecutor).is_ok());
+        });
+    let executor = stall_agents_md_and_skills(listener, Duration::from_secs(delay_secs));
+    let err = tokio::select! {
+        result = builder.build(&server) => result.err().expect("startup must fail"),
+        _ = executor => panic!("executor stopped during startup"),
+    };
+    let message = err.to_string();
+    assert!(message.contains("Timed out after 10s"), "{message}");
+    assert!(message.contains(expected), "{message}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn turn_times_out_loading_agents_md_when_executor_becomes_ready() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let server = start_mock_server().await;
+    let response = mount_sse_once(
+        &server,
+        sse(vec![
+            ev_response_created("wait"),
+            ev_function_call(
+                "wait-1",
+                "wait_for_environment",
+                &json!({ "environment_id": REMOTE_ENVIRONMENT_ID }).to_string(),
+            ),
+            ev_completed("wait"),
+        ]),
+    )
+    .await;
+    let mut builder = test_codex_with_wait_for_environment()
+        .with_exec_server_url(format!("ws://{}", listener.local_addr()?))
+        .with_config(|config| {
+            assert!(config.features.enable(Feature::DeferredExecutor).is_ok());
+        });
+    let test = expect_startup(builder.build(&server)).await;
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "inspect the remote project".into(),
+            text_elements: Vec::new(),
+        }]))
+        .await?;
+    wait_for_response_request_count(&response, /*expected_count*/ 1).await;
+
+    let executor = stall_agents_md_and_skills(listener, Duration::from_secs(6));
+    // Discovery and reading advance the clock by 12s, past the default 10s event wait.
+    let completion = wait_for_event_with_timeout(
+        &test.codex,
+        |event| matches!(event, EventMsg::TurnComplete(_)),
+        Duration::from_secs(30),
+    );
+    let error = tokio::select! {
+        EventMsg::TurnComplete(turn) = completion => turn.error.context("turn must fail")?,
+        _ = executor => panic!("executor stopped during turn"),
+    };
+    assert!(
+        error.message.contains("Timed out after 10s reading"),
+        "{error:?}"
+    );
+    assert_eq!(response.requests().len(), 1);
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deferred_executor_loads_agents_md_when_environment_becomes_ready() -> Result<()> {
     const AGENTS_CONTENT: &str = "REMOTE_AGENTS_INSTRUCTIONS";
@@ -3834,6 +3937,7 @@ async fn deferred_executor_compaction_preserves_then_updates_environment_once() 
         /*skill*/ None,
         /*file*/ None,
         shutdown_rx,
+        Duration::ZERO,
     ));
     test.codex
         .answer_question(

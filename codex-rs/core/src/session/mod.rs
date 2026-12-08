@@ -4998,10 +4998,12 @@ impl Session {
             .await?;
             Ok::<_, CodexErr>((executor_hook_sources, mcp, tool_router, extension_data))
         });
-        // Returned warnings must finish delivery even if tools fail or preparation is cancelled.
-        let (loaded_agents_md, prepared_tools) =
-            tokio::join!(load_agents_md, prepare_tools.or_cancel(cancellation_token));
-        let loaded_agents_md = loaded_agents_md?;
+        // Tool discovery can stall behind the same instruction read. Only instruction errors
+        // can short-circuit so tool failures and cancellation still allow warnings to be delivered.
+        let (loaded_agents_md, prepared_tools) = tokio::try_join!(
+            load_agents_md,
+            prepare_tools.or_cancel(cancellation_token).map(Ok),
+        )?;
         if cancellation_token.is_cancelled() {
             return Err(CodexErr::TurnAborted);
         }
