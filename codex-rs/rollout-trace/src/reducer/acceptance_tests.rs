@@ -78,7 +78,6 @@ fn late_response_reuses_a_later_request_sighting_without_rewriting_its_snapshot(
     start_turn(&writer, "turn-1")?;
     let input = message("user", "answer");
     let mut output = message("assistant", "accepted");
-    output["id"] = json!("msg-accepted");
     append_inference_request(
         &writer,
         "thread-root",
@@ -86,6 +85,15 @@ fn late_response_reuses_a_later_request_sighting_without_rewriting_its_snapshot(
         "first",
         vec![input.clone()],
     )?;
+    // A later sighting may add a wire ID to an existing item rather than create a new one.
+    append_inference_request(
+        &writer,
+        "thread-root",
+        "turn-1",
+        "idless",
+        vec![input.clone(), output.clone()],
+    )?;
+    output["id"] = json!("msg-accepted");
     let later_input = vec![input, output.clone(), message("user", "continue")];
     append_inference_request(
         &writer,
@@ -103,6 +111,10 @@ fn late_response_reuses_a_later_request_sighting_without_rewriting_its_snapshot(
 
     let trace = replay_bundle(temp.path())?;
     let second = &trace.inference_calls["second"];
+    assert_eq!(
+        trace.inference_calls["idless"].request_item_ids[1],
+        second.request_item_ids[1]
+    );
     assert_eq!(
         trace.inference_calls["first"].response_item_ids,
         vec![second.request_item_ids[1].clone()]

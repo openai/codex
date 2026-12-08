@@ -158,23 +158,16 @@ impl TraceReducer {
             &started.code_cell_id,
             &started.model_visible_call_id,
         )?;
-        let output_item_ids = self.model_visible_code_cell_item_ids(
+        let output_item_ids = self.model_visible_tool_item_ids(
             &thread_id,
             &started.model_visible_call_id,
-            ConversationItemKind::CustomToolCallOutput,
+            &[ConversationItemKind::CustomToolCallOutput],
         );
-        // Runtime events may also have arrived while the start was queued.
-        // Seed these reverse links from already-reduced tool calls so replay is
-        // order-insensitive within the known trace causality.
-        let requester = ToolCallRequester::CodeCell {
-            code_cell_id: started.code_cell_id.clone(),
-        };
         let nested_tool_call_ids = self
-            .rollout
-            .tool_calls
-            .values()
-            .filter(|tool_call| tool_call.requester == requester)
-            .map(|tool_call| tool_call.tool_call_id.clone())
+            .pending_nested_tools_by_cell
+            .remove(&started.code_cell_id)
+            .into_iter()
+            .flatten()
             .collect();
 
         self.rollout.code_cells.insert(
@@ -224,10 +217,10 @@ impl TraceReducer {
         pending: &PendingCodeCellStart,
     ) -> Result<Option<ConversationItemId>> {
         Ok(self
-            .model_visible_code_cell_item_ids(
+            .model_visible_tool_item_ids(
                 &pending.thread_id,
                 &pending.started.model_visible_call_id,
-                ConversationItemKind::CustomToolCall,
+                &[ConversationItemKind::CustomToolCall],
             )
             .into_iter()
             .next())
@@ -461,8 +454,7 @@ impl TraceReducer {
 
     /// Links a nested tool call back to its parent code cell.
     ///
-    /// If the parent cell is still queued, the link is recovered later from already
-    /// reduced tool calls when the cell materializes.
+    /// If the parent cell is still queued, save the link until it materializes.
     pub(super) fn link_tool_call_to_code_cell(
         &mut self,
         tool_call_id: &ToolCallId,
@@ -472,10 +464,10 @@ impl TraceReducer {
             return Ok(());
         };
         let Some(cell) = self.rollout.code_cells.get_mut(code_cell_id) else {
-            // The cell start may still be queued behind the inference payload
-            // that contains its model-visible source item. `start_code_cell`
-            // backfills these already-reduced nested calls once the source
-            // ownership can be proven.
+            self.pending_nested_tools_by_cell
+                .entry(code_cell_id.clone())
+                .or_default()
+                .insert(tool_call_id.clone());
             return Ok(());
         };
         if !cell.nested_tool_call_ids.contains(tool_call_id) {
@@ -659,33 +651,16 @@ impl TraceReducer {
         Ok(())
     }
 
-    fn model_visible_code_cell_item_ids(
-        &self,
-        thread_id: &str,
-        call_id: &str,
-        kind: ConversationItemKind,
-    ) -> Vec<ConversationItemId> {
-        self.rollout
-            .threads
-            .get(thread_id)
-            .into_iter()
-            .flat_map(|thread| &thread.conversation_item_ids)
-            .map(|item_id| &self.rollout.conversation_items[item_id])
-            .filter(|item| item.call_id.as_deref() == Some(call_id) && item.kind == kind)
-            .map(|item| item.item_id.clone())
-            .collect()
-    }
-
     fn source_item_id_for_code_cell_start(
         &self,
         thread_id: &str,
         code_cell_id: &str,
         model_visible_call_id: &str,
     ) -> Result<ConversationItemId> {
-        self.model_visible_code_cell_item_ids(
+        self.model_visible_tool_item_ids(
             thread_id,
             model_visible_call_id,
-            ConversationItemKind::CustomToolCall,
+            &[ConversationItemKind::CustomToolCall],
         )
         .into_iter()
         .next()

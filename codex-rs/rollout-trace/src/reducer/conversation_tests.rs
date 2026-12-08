@@ -11,20 +11,78 @@ use crate::model::ConversationRole;
 use crate::model::ExecutionStatus;
 use crate::model::ProducerRef;
 use crate::model::RolloutStatus;
+use crate::model::ToolCallId;
 use crate::model::ToolCallKind;
 use crate::model::ToolCallSummary;
 use crate::payload::RawPayloadKind;
+use crate::raw_event::RawToolCallRequester;
 use crate::raw_event::RawTraceEventPayload;
 use crate::reducer::test_support::ROOT_THREAD_ID;
 use crate::reducer::test_support::append_inference_completion;
+use crate::reducer::test_support::append_inference_request;
 use crate::reducer::test_support::append_inference_start;
 use crate::reducer::test_support::create_started_writer;
 use crate::reducer::test_support::expect_replay_error;
+use crate::reducer::test_support::generic_summary;
 use crate::reducer::test_support::message;
 use crate::reducer::test_support::start_thread;
 use crate::reducer::test_support::start_turn;
 use crate::reducer::test_support::trace_context;
 use crate::replay_bundle;
+
+/// Linking after streaming dispatch preserves the order of subsequent sightings.
+#[test]
+fn tool_links_keep_sighting_order_when_dispatch_precedes_response() -> anyhow::Result<()> {
+    let temp = TempDir::new()?;
+    let writer = create_started_writer(&temp)?;
+    start_turn(&writer, "turn-1")?;
+    append_inference_request(&writer, ROOT_THREAD_ID, "turn-1", "inf-1", vec![])?;
+    // Streaming dispatch can precede the terminal response event.
+    for id in ["a", "b"] {
+        writer.append_with_context(
+            trace_context("turn-1"),
+            RawTraceEventPayload::ToolCallStarted {
+                tool_call_id: id.into(),
+                model_visible_call_id: Some(format!("visible-{id}")),
+                code_mode_runtime_tool_id: None,
+                requester: RawToolCallRequester::Model,
+                kind: ToolCallKind::ExecCommand,
+                summary: generic_summary("exec_command"),
+                invocation_payload: None,
+            },
+        )?;
+    }
+    let item = |id: &str| {
+        json!({
+            "type": "function_call",
+            "name": "exec_command",
+            "call_id": format!("visible-{id}"),
+            "arguments": "{}",
+        })
+    };
+    let response = writer.write_json_payload(
+        RawPayloadKind::InferenceResponse,
+        &json!({"response_id": "resp-1", "output_items": [item("a"), item("b")]}),
+    )?;
+    append_inference_completion(&writer, "inf-1", "resp-1", response)?;
+    // Each item already points to its producer during response reconciliation.
+    // Only subsequent sightings can link the installed response. Make the order
+    // observable: a shortcut that trusts producers alone returns [a, b].
+    append_inference_request(
+        &writer,
+        ROOT_THREAD_ID,
+        "turn-1",
+        "inf-2",
+        vec![item("b"), item("a")],
+    )?;
+    drop(writer);
+    let rollout = replay_bundle(temp.path())?;
+    assert_eq!(
+        rollout.inference_calls["inf-1"].tool_call_ids_started_by_response,
+        vec![ToolCallId::from("b"), ToolCallId::from("a")]
+    );
+    Ok(())
+}
 
 #[test]
 fn request_snapshots_reuse_history_across_reload_without_deduping_new_identical_items()
@@ -752,6 +810,56 @@ fn incremental_request_carries_prior_request_and_response_items_forward() -> any
         Some(3),
     );
 
+    Ok(())
+}
+
+/// Duplicate provider IDs preserve the existing selection order until a late event removes one.
+#[test]
+fn incremental_request_uses_first_inference_that_still_has_the_response_id() -> anyhow::Result<()> {
+    let temp = TempDir::new()?;
+    let writer = create_started_writer(&temp)?;
+    start_turn(&writer, "turn-1")?;
+
+    // Deliberately observe the lexically first inference second.
+    for id in ["inf-z", "inf-a"] {
+        append_inference_request(&writer, ROOT_THREAD_ID, "turn-1", id, vec![])?;
+        let response = writer.write_json_payload(
+            RawPayloadKind::InferenceResponse,
+            &json!({
+                "response_id": "shared",
+                "output_items": [{
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": id}],
+                }],
+            }),
+        )?;
+        append_inference_completion(&writer, id, "shared", response)?;
+    }
+    let continuation = writer.write_json_payload(
+        RawPayloadKind::InferenceRequest,
+        &json!({"previous_response_id": "shared", "input": []}),
+    )?;
+    append_inference_start(&writer, "next-before", "turn-1", continuation.clone())?;
+    writer.append(RawTraceEventPayload::InferenceCancelled {
+        inference_call_id: "inf-a".into(),
+        upstream_request_id: None,
+        reason: "late cancellation".into(),
+        partial_response_payload: None,
+    })?;
+    append_inference_start(&writer, "next-after", "turn-1", continuation)?;
+
+    let calls = replay_bundle(temp.path())?.inference_calls;
+    assert_eq!(calls["inf-a"].response_item_ids.len(), 1);
+    assert_eq!(calls["inf-z"].response_item_ids.len(), 1);
+    assert_eq!(
+        calls["next-before"].request_item_ids,
+        calls["inf-a"].response_item_ids
+    );
+    assert_eq!(
+        calls["next-after"].request_item_ids,
+        calls["inf-z"].response_item_ids
+    );
     Ok(())
 }
 

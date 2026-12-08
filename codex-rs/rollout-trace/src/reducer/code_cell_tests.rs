@@ -248,6 +248,25 @@ fn fast_code_cell_lifecycle_waits_for_source_item() -> anyhow::Result<()> {
             source_js: "not valid js".to_string(),
         },
     )?;
+    // The queued cell must recover its early nested calls in tool-ID order.
+    for id in ["nested-z", "nested-a"] {
+        writer.append_with_context(
+            trace_context("turn-1"),
+            RawTraceEventPayload::ToolCallStarted {
+                tool_call_id: id.into(),
+                model_visible_call_id: None,
+                code_mode_runtime_tool_id: None,
+                requester: RawToolCallRequester::CodeCell {
+                    runtime_cell_id: "1".to_string(),
+                },
+                kind: ToolCallKind::Other {
+                    name: "nested".into(),
+                },
+                summary: generic_summary("nested"),
+                invocation_payload: None,
+            },
+        )?;
+    }
     let initial_response = writer.write_json_payload(
         RawPayloadKind::ToolResult,
         &json!({"response": "initial caller result"}),
@@ -323,6 +342,10 @@ fn fast_code_cell_lifecycle_waits_for_source_item() -> anyhow::Result<()> {
         Some(&cell.code_cell_id)
     );
     assert_eq!(rollout.tool_calls["no-cell"].started_code_cell_id, None);
+    assert_eq!(
+        cell.nested_tool_call_ids,
+        ["nested-a", "nested-z"].map(crate::ToolCallId::from)
+    );
     assert_eq!(
         cell.output_item_ids,
         [9, 12].map(crate::ConversationItemId::from_ordinal)
