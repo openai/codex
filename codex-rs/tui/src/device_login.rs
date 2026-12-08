@@ -1,4 +1,4 @@
-//! Handles gateway device login during TUI startup.
+//! Selects device authorization during startup and handles gateway device login.
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::is_method_not_found;
 use crate::legacy_core::config::Config;
@@ -15,6 +15,7 @@ use codex_app_server_protocol::GatewayOAuthReadResponse;
 use codex_app_server_protocol::GatewayOAuthStatus;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ThreadStatus;
+use codex_cloud_config::ConfigServerLoginMethod;
 use std::io;
 
 pub(crate) async fn prefer_device_login() -> bool {
@@ -57,17 +58,45 @@ fn has_http_handler() -> bool {
     result == S_FALSE && chars > 1
 }
 
+#[allow(clippy::print_stdout)]
+pub(crate) async fn config_server_login_method(
+    supports_device_auth: bool,
+) -> ConfigServerLoginMethod {
+    if should_use_device_auth(supports_device_auth, prefer_device_login()).await {
+        ConfigServerLoginMethod::DeviceCode {
+            browser_fallback: Some(|url| {
+                println!("{}", codex_cloud_config::config_server_sign_in_message(url));
+                let _ = webbrowser::open(url);
+            }),
+            present: |prompt| {
+                println!(
+                    "{}",
+                    codex_cloud_config::config_server_device_code_message(prompt)
+                )
+            },
+        }
+    } else {
+        ConfigServerLoginMethod::Browser
+    }
+}
+
+async fn should_use_device_auth(
+    supports_device_auth: bool,
+    prefer_device: impl Future<Output = bool>,
+) -> bool {
+    supports_device_auth && prefer_device.await
+}
+
 pub(crate) async fn needs_device_login(
     state: &GatewayOAuthReadResponse,
     prefer_device: impl Future<Output = bool>,
 ) -> bool {
     state.required
-        && state.supports_device_auth
         && matches!(
             state.status,
             Some(GatewayOAuthStatus::NotReady | GatewayOAuthStatus::Failed)
         )
-        && prefer_device.await
+        && should_use_device_auth(state.supports_device_auth, prefer_device).await
 }
 
 /// Starts device-code login if this session will use a gateway that needs sign-in.

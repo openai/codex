@@ -42,31 +42,44 @@ pub async fn managed_config_auth_manager(
 /// How to authorize with the config server.
 pub enum ConfigServerLoginMethod {
     Browser,
-    DeviceCode { present: fn(&OAuthDeviceCodePrompt) },
+    DeviceCode {
+        present: fn(&OAuthDeviceCodePrompt),
+        browser_fallback: Option<fn(&str)>,
+    },
+}
+
+pub fn config_server_sign_in_message(url: &str) -> String {
+    format!("To sign in to the config server, open {url}")
+}
+
+pub fn config_server_device_code_message(prompt: &OAuthDeviceCodePrompt) -> String {
+    let message = config_server_sign_in_message(prompt.verification_uri.as_str());
+    format!("{message} and enter code {}.", prompt.user_code)
 }
 
 /// Existing grants are left to the loader's normal cache and refresh handling.
 pub async fn ensure_config_server_login(
     auth: AuthConfig,
     requirements: &ConfigRequirementsToml,
-    method: ConfigServerLoginMethod,
+    select_method: impl AsyncFnOnce(bool) -> ConfigServerLoginMethod,
 ) -> std::io::Result<Option<ConfigServerResolution>> {
     let Some((resolution, manager)) = managed_config_auth_manager(auth, requirements).await? else {
         return Ok(None);
     };
     if let Some(manager) = manager {
-        ensure_config_server_login_with_manager(&manager, method).await?;
+        ensure_config_server_login_with_manager(&manager, select_method).await?;
     }
     Ok(Some(resolution))
 }
 
 pub(crate) async fn ensure_config_server_login_with_manager(
     manager: &OAuthSessionManager,
-    method: ConfigServerLoginMethod,
+    select_method: impl AsyncFnOnce(bool) -> ConfigServerLoginMethod,
 ) -> std::io::Result<()> {
     let Some(attempt) = manager.start_login_if_required().await? else {
         return Ok(());
     };
+    let method = select_method(manager.config().device_authorization_url.is_some()).await;
     sign_in(manager, attempt, method).await
 }
 
@@ -77,7 +90,10 @@ pub(crate) async fn sign_in(
 ) -> std::io::Result<()> {
     match method {
         ConfigServerLoginMethod::Browser => attempt.login(CONFIG_SERVER_LOGIN_FAILURE).await,
-        ConfigServerLoginMethod::DeviceCode { present } => {
+        ConfigServerLoginMethod::DeviceCode {
+            present,
+            browser_fallback,
+        } => {
             if manager.config().device_authorization_url.is_none() {
                 return Err(std::io::Error::other(
                     "Device sign-in requires config_server.oauth.device_authorization_url",
@@ -87,6 +103,7 @@ pub(crate) async fn sign_in(
                 .login_with_device_code(
                     std::future::pending(),
                     present,
+                    browser_fallback,
                     CONFIG_SERVER_LOGIN_FAILURE,
                 )
                 .await

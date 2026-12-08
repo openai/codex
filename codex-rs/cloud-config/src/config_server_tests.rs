@@ -179,12 +179,12 @@ async fn device_endpoint_failure_points_to_config_server_oauth() {
         Arc::new(MockKeyringStore::default()),
     )
     .unwrap();
-    let error = ensure_config_server_login_with_manager(
-        &manager,
+    let error = ensure_config_server_login_with_manager(&manager, async |_| {
         ConfigServerLoginMethod::DeviceCode {
+            browser_fallback: Some(|_| panic!("unexpected browser sign-in")),
             present: |_| panic!("unexpected device code"),
-        },
-    )
+        }
+    })
     .await
     .unwrap_err();
     assert_eq!(
@@ -359,10 +359,13 @@ async fn policy_fetch_uses_replacement_config_server_credentials() {
     let auth = manager().without_interactive_login();
     tokio::time::timeout(
         Duration::from_secs(20),
-        ensure_config_server_login_with_manager(
-            &auth,
-            ConfigServerLoginMethod::DeviceCode { present: |_| {} },
-        ),
+        ensure_config_server_login_with_manager(&auth, async |supports_device_auth| {
+            assert!(supports_device_auth);
+            ConfigServerLoginMethod::DeviceCode {
+                present: |_| {},
+                browser_fallback: None,
+            }
+        }),
     )
     .await
     .expect("device sign-in should complete")
@@ -385,15 +388,18 @@ async fn policy_fetch_uses_replacement_config_server_credentials() {
     let service = new_service();
     let saved_grant = auth.authorization_id().await.unwrap();
     let device = || ConfigServerLoginMethod::DeviceCode {
+        browser_fallback: None,
         present: |prompt| assert_eq!(prompt.user_code, "ABCD-EFGH"),
     };
     assert_eq!(
         service.load_startup_bundle_with_timeout().await.unwrap(),
         Some(policies[0].clone())
     );
-    ensure_config_server_login_with_manager(&manager(), device())
-        .await
-        .unwrap();
+    ensure_config_server_login_with_manager(&manager(), async |_| {
+        panic!("saved credentials should skip login method selection");
+    })
+    .await
+    .unwrap();
     let login = async || {
         new_service()
             .login(

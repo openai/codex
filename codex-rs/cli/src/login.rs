@@ -8,6 +8,7 @@
 //! support can request from users.
 
 use codex_cloud_config::ConfigServerLoginMethod;
+use codex_cloud_config::config_server_device_code_message;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_core::config::Config;
 use codex_core::config::edit::ConfigEdit;
@@ -16,7 +17,6 @@ use codex_login::AuthKeyringBackendKind;
 use codex_login::AuthManager;
 use codex_login::AuthRouteConfig;
 use codex_login::CLIENT_ID;
-use codex_login::OAuthDeviceCodePrompt;
 use codex_login::ServerOptions;
 use codex_login::WorkloadIdentityAccount;
 use codex_login::is_workload_identity_selected;
@@ -188,9 +188,12 @@ async fn sign_in_to_config_server_and_reload_config(
     .await;
     let bootstrap_auth = network.bind_bootstrap_auth(config.auth_config());
     let auth_route_config = bootstrap_auth.auth_route_config.clone();
-    let resolution =
-        codex_cloud_config::ensure_config_server_login(bootstrap_auth, requirements, method)
-            .await?;
+    let resolution = codex_cloud_config::ensure_config_server_login(
+        bootstrap_auth,
+        requirements,
+        async move |_| method,
+    )
+    .await?;
     *config = crate::cloud_config::load_config_with_resolution(
         cli_config_overrides,
         Default::default(),
@@ -481,19 +484,12 @@ pub async fn run_login_with_device_code(
     run_interactive_login(
         cli_config_overrides,
         ConfigServerLoginMethod::DeviceCode {
+            browser_fallback: None,
             present: |prompt| eprintln!("{}", config_server_device_code_message(prompt)),
         },
         chatgpt_login,
     )
     .await
-}
-
-fn config_server_device_code_message(prompt: &OAuthDeviceCodePrompt) -> String {
-    let OAuthDeviceCodePrompt {
-        verification_uri,
-        user_code,
-    } = prompt;
-    format!("To sign in to the config server, open {verification_uri} and enter code {user_code}.")
 }
 
 /// Prefers device-code login (with `open_browser = false`) when headless environment is detected, but keeps
@@ -871,6 +867,7 @@ mod tests {
 
     #[test]
     fn config_server_device_code_prompt_shows_verification_url_and_code() {
+        insta::assert_snapshot!(codex_cloud_config::config_server_sign_in_message("https://login.example/authorize"), @"To sign in to the config server, open https://login.example/authorize");
         let prompt = OAuthDeviceCodePrompt {
             verification_uri: "https://login.example/device"
                 .parse()
