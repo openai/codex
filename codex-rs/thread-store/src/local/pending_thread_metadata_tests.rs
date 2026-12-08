@@ -725,3 +725,31 @@ fn user_message_item(message: &str) -> RolloutItem {
         ..Default::default()
     }))
 }
+
+#[tokio::test]
+async fn empty_rollout_does_not_override_deferred_thread_metadata() {
+    let (_home, store, _runtime) = store_with_runtime().await;
+    let thread_id = ThreadId::new();
+    let live_thread = LiveThread::create(store.clone(), create_thread_params(thread_id))
+        .await
+        .expect("create live thread");
+    let path = store
+        .live_rollout_path(thread_id)
+        .await
+        .expect("live rollout path");
+
+    // Model the filesystem between opening the file and flushing its first line.
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::File::create(path).unwrap();
+    let error = live_thread
+        .read_thread(
+            /*include_archived*/ false, /*include_history*/ false,
+        )
+        .await
+        .expect_err("untouched thread has no stored record");
+    assert!(matches!(
+        error,
+        ThreadStoreError::InvalidRequest { message }
+            if message == format!("no rollout found for thread id {thread_id}")
+    ));
+}

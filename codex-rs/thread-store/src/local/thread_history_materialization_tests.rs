@@ -3390,3 +3390,153 @@ fn append_suffix(rollout_path: &std::path::Path, suffix: &str) {
     file.write_all(suffix.as_bytes()).expect("append suffix");
     file.flush().expect("flush suffix");
 }
+
+#[tokio::test]
+async fn live_paginated_history_is_readable_before_metadata_is_indexed()
+-> Result<(), Box<dyn std::error::Error>> {
+    let home = TempDir::new()?;
+    let store = projection_store(home.path()).await;
+    let thread_id = ThreadId::default();
+    create_paginated_thread(&store, thread_id).await;
+    let turns = ListTurnsParams {
+        thread_id,
+        include_archived: false,
+        cursor: None,
+        page_size: 1,
+        sort_direction: SortDirection::Desc,
+        items_view: StoredTurnItemsView::Summary,
+    };
+    let items = crate::ListItemsParams {
+        item_ids: None,
+        thread_id,
+        turn_id: None,
+        include_archived: false,
+        position: None,
+        page_size: 1,
+        sort_direction: SortDirection::Desc,
+        sort_key: crate::ItemSortKey::CreatedAtOrdinal,
+        after_updated_at_ordinal: None,
+        before_updated_at_ordinal: None,
+    };
+    assert!(matches!(
+        store.list_turns(turns.clone()).await,
+        Err(crate::ThreadStoreError::Unsupported {
+            operation: "list_turns"
+        })
+    ));
+
+    // Exercise the store between writing the rollout and LiveThread's metadata update.
+    crate::local::live_writer::persist_thread(&store, thread_id).await?;
+    let runtime = store.state_db().await.unwrap();
+    assert_eq!(runtime.get_thread(thread_id).await?, None);
+    assert!(store.list_turns(turns.clone()).await?.turns.is_empty());
+    assert!(store.list_items(items.clone()).await?.items.is_empty());
+
+    let pool = store.thread_history_db().await?;
+    sqlx::query(
+        "CREATE TRIGGER reject_projection BEFORE INSERT ON thread_turns
+         WHEN NEW.turn_id = 'turn-1'
+         BEGIN SELECT RAISE(FAIL, 'reject projection'); END",
+    )
+    .execute(pool)
+    .await?;
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id,
+            items: vec![
+                turn_started("turn-1"),
+                completed_item(
+                    thread_id,
+                    "turn-1",
+                    agent_message("item-1", MessagePhase::Commentary),
+                ),
+            ],
+        })
+        .await?;
+    let path = store.live_rollout_path(thread_id).await?;
+    let durable = std::fs::read_to_string(&path)?;
+    assert!(durable.contains("turn-1") && durable.contains("item-1"));
+    assert_eq!(runtime.get_thread(thread_id).await?, None);
+    let turn_result = store.list_turns(turns.clone()).await;
+    let item_result = store.list_items(items.clone()).await;
+    assert!(
+        turn_result.is_err() && item_result.is_err(),
+        "{turn_result:?}, {item_result:?}"
+    );
+    for error in [turn_result.unwrap_err(), item_result.unwrap_err()] {
+        assert!(error.to_string().contains("reject projection"), "{error}");
+    }
+
+    // The reader clones the writer lock only after its first index lookup misses.
+    let writer = store.live_writer_locks.lock(thread_id).await;
+    let lock = tokio::sync::OwnedMutexGuard::mutex(&writer);
+    let owners = Arc::strong_count(lock);
+    let mut read = std::pin::pin!(store.list_turns(turns.clone()));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while Arc::strong_count(lock) == owners {
+            assert!(futures::poll!(&mut read).is_pending());
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    let metadata =
+        codex_state::ThreadMetadataBuilder::new(thread_id, path, Utc::now(), SessionSource::Exec)
+            .with_history_mode(ThreadHistoryMode::Paginated)
+            .build("test-provider");
+    runtime.upsert_thread(&metadata).await?;
+    drop(writer);
+    let error = read
+        .await
+        .expect_err("new metadata must not hide a projection error");
+    assert!(error.to_string().contains("reject projection"), "{error}");
+    runtime.delete_thread(thread_id).await?;
+
+    sqlx::query("DROP TRIGGER reject_projection")
+        .execute(pool)
+        .await?;
+    assert_eq!(runtime.get_thread(thread_id).await?, None);
+    assert_eq!(
+        store.list_turns(turns.clone()).await?.turns[0].turn_id,
+        "turn-1"
+    );
+    assert_eq!(
+        store.list_items(items.clone()).await?.items[0].item_id,
+        "item-1"
+    );
+
+    // A resumed archive cannot use the creation-time fallback to bypass archive filtering.
+    let path = store.live_rollout_path(thread_id).await?;
+    store.shutdown_thread(thread_id).await?;
+    let archive = home.path().join(codex_rollout::ARCHIVED_SESSIONS_SUBDIR);
+    std::fs::create_dir_all(&archive)?;
+    let archived_path = archive.join(path.file_name().unwrap());
+    std::fs::rename(path, &archived_path)?;
+    store
+        .resume_thread(ResumeThreadParams {
+            history_revision: None,
+            thread_id,
+            rollout_path: Some(archived_path),
+            history: None,
+            include_archived: true,
+            metadata: ThreadPersistenceMetadata {
+                cwd: Some(home.path().to_path_buf()),
+                model_provider: "test-provider".to_string(),
+                memory_mode: ThreadMemoryMode::Enabled,
+            },
+        })
+        .await?;
+    assert_eq!(runtime.get_thread(thread_id).await?, None);
+    assert!(matches!(
+        store.list_turns(turns).await,
+        Err(crate::ThreadStoreError::Unsupported {
+            operation: "list_turns"
+        })
+    ));
+    assert!(matches!(
+        store.list_items(items).await,
+        Err(crate::ThreadStoreError::Unsupported {
+            operation: "list_items"
+        })
+    ));
+    Ok(())
+}

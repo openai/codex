@@ -524,13 +524,6 @@ pub(super) async fn unpersisted_session_meta(
     thread_id: ThreadId,
 ) -> Option<(PathBuf, SessionMeta)> {
     let (recorder, _, _) = live_writer_parts(store, thread_id).await.ok()?;
-    // Materialized reads should not queue behind unrelated transcript writes.
-    if codex_rollout::existing_rollout_path(recorder.rollout_path())
-        .await
-        .is_some()
-    {
-        return None;
-    }
     // A writer may finish shutdown after lookup; durable reads remain the fallback.
     let meta = recorder.unpersisted_session_meta().await.ok()??;
     Some((recorder.rollout_path().to_path_buf(), meta))
