@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 SIGNING_DIRECTORY = Path(__file__).resolve().parent
 sys.path.insert(0, str(SIGNING_DIRECTORY))
@@ -38,6 +38,12 @@ CREDENTIALS = {
 def response(payload):
     return io.BytesIO(
         json.dumps(payload).encode() if isinstance(payload, dict) else payload
+    )
+
+
+def http_error(code, retry_after=""):
+    return notary.urllib.error.HTTPError(
+        "", code, "secret", {"Retry-After": retry_after}, response(b"secret")
     )
 
 
@@ -227,7 +233,9 @@ class NotarizationTest(unittest.TestCase):
             response({"data": {"id": "submission-1", "attributes": CREDENTIALS}}),
             response(b""),
             response({"data": {"attributes": {"status": "In Progress"}}}),
+            http_error(429, "45"),
             response({"data": {"attributes": {"status": "Accepted"}}}),
+            OSError("secret"),
             response(
                 {
                     "data": {
@@ -252,18 +260,161 @@ class NotarizationTest(unittest.TestCase):
                     notary.urllib.request, "urlopen", side_effect=responses
                 ) as requests,
                 patch.object(notary.time, "sleep") as sleep,
+                patch.object(notary.random, "uniform", return_value=5),
                 contextlib.redirect_stdout(output),
+                contextlib.redirect_stderr(output),
             ):
                 submission = notary.notarize(
                     artifact, CONFIGURATION, max_wait_seconds=600, report_log=log
                 )
             self.assertEqual(submission, "submission-1")
             self.assertEqual(json.loads(log.read_text()), {"status": "Accepted"})
-            sleep.assert_called_once_with(10)
+            self.assertEqual(sleep.call_args_list, [call(10), call(50), call(10)])
+            self.assertIn("HTTP 429", output.getvalue())
+            self.assertIn("log lookup after Accepted", output.getvalue())
+            self.assertEqual(
+                requests.call_args_list[-1].args, ("https://logs.example.com/log",)
+            )
             upload = requests.call_args_list[1].args[0]
             self.assertEqual(upload.get_method(), "PUT")
             self.assertNotIn("temporary-secret-key", upload.get_header("Authorization"))
-            self.assertNotIn("temporary-secret-key", output.getvalue())
+            self.assertNotIn("secret", output.getvalue())
+
+    def test_poll_retries_stop_at_limit_deadline_or_permanent_error(self):
+        cases = [(503, 600, [5, 30, 60]), (503, 5, []), (401, 600, [])]
+        for code, wait, delays in cases:
+            responses = [
+                response({"data": {"id": "submission-1", "attributes": CREDENTIALS}}),
+                response(b""),
+                *(http_error(code) for _ in range(len(delays) + 1)),
+            ]
+            with (
+                self.subTest(code=code, wait=wait),
+                patch.object(notary, "create_apple_jwt", return_value="token"),
+                patch.object(notary.urllib.request, "urlopen", side_effect=responses),
+                patch.object(notary.random, "uniform", return_value=0),
+                patch.object(notary.time, "sleep") as sleep,
+            ):
+                message = f"status poll: .*HTTP {code}"
+                with self.assertRaisesRegex(notary.NotarizationError, message):
+                    notary.notarize(
+                        Path(__file__), None, max_wait_seconds=wait, report_log=None
+                    )
+                self.assertEqual(
+                    sleep.call_args_list, [call(delay) for delay in delays]
+                )
+
+    def test_retry_after_legacy_http_date_is_utc(self):
+        self.addCleanup(notary.time.tzset)
+        with (
+            patch.dict(os.environ, {"TZ": "PST8"}),
+            patch.object(notary.time, "time", return_value=0),
+        ):
+            notary.time.tzset()
+            self.assertEqual(notary.retry_after_seconds("Thu Jan  1 00:00:30 1970"), 30)
+
+    def test_retry_interrupts_a_stalled_read_and_restores_the_timer(self):
+        def stalled(*_args, **_kwargs):
+            notary.time.sleep(2)
+            self.fail("retry was not interrupted")
+
+        previous = notary.signal.getsignal(notary.signal.SIGALRM)
+        with (
+            patch.object(notary, "json_request", stalled),
+            self.assertRaisesRegex(notary.NotarizationError, "retry deadline"),
+        ):
+            notary.retry_json_get("url", "token", notary.time.monotonic() + 0.1)
+        self.assertEqual(notary.signal.getsignal(notary.signal.SIGALRM), previous)
+        self.assertEqual(notary.signal.getitimer(notary.signal.ITIMER_REAL), (0, 0))
+
+    def test_retry_refresh_and_get_share_the_remaining_budget(self):
+        # Backoff crosses the refresh threshold. Signing spends two of the
+        # remaining five seconds, leaving only three for the Apple GET.
+        now = 0
+        threshold = notary.JWT_LIFETIME_SECONDS - 60
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        def sign(*_args, timeout=None, **_kwargs):
+            if now:
+                self.assertEqual(timeout, 5)
+                advance(2)
+            else:
+                self.assertIsNone(timeout)
+            return azure_response(
+                {
+                    "kid": CONFIGURATION.versioned_key_id,
+                    "value": notary.base64url_encode(bytes(64)),
+                }
+            )
+
+        with (
+            patch.object(notary.time, "monotonic", lambda: now),
+            patch.object(
+                notary.time, "time", side_effect=[0, threshold - 1, threshold]
+            ),
+            patch.object(notary.time, "sleep", advance),
+            patch.object(notary.random, "uniform", return_value=0),
+            patch.object(notary.subprocess, "run", sign),
+            patch.object(notary, "upload_to_apple_s3"),
+            patch.object(
+                notary,
+                "json_request",
+                side_effect=[
+                    {"data": {"id": "submission-1", "attributes": CREDENTIALS}},
+                    notary.TransientNotaryError("HTTP 503"),
+                    {"data": {"attributes": {"status": "Accepted"}}},
+                ],
+            ) as request,
+        ):
+            notary.notarize(
+                Path(__file__), CONFIGURATION, max_wait_seconds=10, report_log=None
+            )
+        self.assertEqual(request.call_args.kwargs["timeout"], 3)
+        self.assertNotEqual(
+            request.call_args_list[1].args[1], request.call_args.args[1]
+        )
+
+    def test_late_success_is_rejected_on_retry_but_allowed_on_final_poll(self):
+        def poll(*, retry):
+            now = 0
+
+            def advance(seconds):
+                nonlocal now
+                now += seconds
+
+            def request(_url, _token, *, body=None, timeout=60):
+                if body is not None:
+                    return {"data": {"id": "submission-1", "attributes": CREDENTIALS}}
+                if now == 0:
+                    if retry:
+                        raise notary.TransientNotaryError("HTTP 503")
+                    return {"data": {"attributes": {"status": "In Progress"}}}
+                self.assertEqual(timeout, 5 if retry else 60)
+                # Four seconds for headers and four for the body. Neither socket
+                # operation times out, but together they exceed the retry budget.
+                advance(8)
+                return {"data": {"attributes": {"status": "Accepted"}}}
+
+            with (
+                patch.object(notary, "create_apple_jwt", return_value="token"),
+                patch.object(notary, "upload_to_apple_s3"),
+                patch.object(notary, "json_request", request),
+                patch.object(notary.random, "uniform", return_value=0),
+                patch.object(notary.time, "monotonic", lambda: now),
+                patch.object(notary.time, "sleep", advance),
+            ):
+                return notary.notarize(
+                    Path(__file__), None, max_wait_seconds=10, report_log=None
+                )
+
+        self.assertEqual(poll(retry=False), "submission-1")
+        with self.assertRaisesRegex(
+            notary.NotarizationError, "status poll: retry deadline"
+        ):
+            poll(retry=True)
 
 
 class NotarizationWrapperTest(unittest.TestCase):
