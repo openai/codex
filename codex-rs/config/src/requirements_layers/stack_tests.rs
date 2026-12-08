@@ -1327,6 +1327,19 @@ fn remote_requirements_cannot_enroll_or_reroute_gateway() {
 }
 
 #[test]
+fn gateway_accepts_loopback_http() {
+    let entry = RequirementsLayerEntry::from_toml(
+        mdm_gateway().source,
+        format!("[gateway]\nbase_url = 'http://127.0.0.1:8887'\n[gateway.auth]\n{GATEWAY_AUTH}"),
+    );
+    let policy = compose(vec![entry]).unwrap().unwrap();
+    assert_eq!(
+        policy.config_server.unwrap().base_url,
+        "http://127.0.0.1:8887"
+    );
+}
+
+#[test]
 fn gateway_rejects_invalid_enrollment() {
     let named_gateway = |name: &str| {
         format!(
