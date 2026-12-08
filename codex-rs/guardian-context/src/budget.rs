@@ -226,11 +226,11 @@ impl ElasticBudgetConfig {
             .sum()
     }
 
-    /// Section reservations use exactly the nominal Guardian input budget.
+    /// The sum of section reservations cannot exceed the nominal Guardian input budget.
     pub fn validate(&self) -> Result<(), crate::SectionError> {
         let total = self.total_minimum_tokens();
-        if total != DEFAULT_MAX_INPUT_TOKENS as u128 {
-            return Err(crate::SectionError::SectionMinimumTotalMismatch { total });
+        if total > DEFAULT_MAX_INPUT_TOKENS as u128 {
+            return Err(crate::SectionError::SectionMinimumTotalExceeded { total });
         }
         Ok(())
     }
@@ -264,7 +264,7 @@ impl ElasticBudgetConfig {
 /// A logical entry can span multiple bounded text parts at delivery.
 /// Exact actions use protected global space. Opaque native payloads and images stay
 /// whole and use section/global space rather than the text entry cap.
-/// Effective section minimums stay fixed and must sum to DEFAULT_MAX_INPUT_TOKENS.
+/// Section minimums stay fixed and sum to at most DEFAULT_MAX_INPUT_TOKENS.
 /// Admission fails if their demand-capped reservations cannot fit after crediting
 /// complete selected duplicates. Only the headroom between each minimum and
 /// maximum is scaled to the remaining budget.

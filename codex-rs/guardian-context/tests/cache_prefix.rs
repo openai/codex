@@ -308,7 +308,7 @@ fn elastic_verified_answers_preserve_question_answer_identity() {
                 (ElasticSection::TrustedUserAnswers, limits),
                 (
                     ElasticSection::TranscriptMessages,
-                    // The other section defaults total 9,100 tokens; minimums must sum to 128K.
+                    // Exercise the cache prefix with reservations at the nominal budget.
                     ElasticSectionLimits::new(
                         /*min_total_section_tokens*/ 118_900 - 2 * entry_tokens,
                         /*max_section_entry_tokens*/ 5_000,

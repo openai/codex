@@ -206,8 +206,15 @@ async fn load_config_uses_auto_review_guardian_policy_config(
 #[test_case::test_case("async")]
 #[tokio::test]
 async fn explicit_elastic_budget_validates_sections_when_enabled(target: &str) {
+    const TOOL_ENTRY_TOKENS: usize = 9_000;
+    let reduced_total = format!(
+        r#"[features.guardianv2.sync_elastic_sections.transcript_tools]
+min_total_section_tokens = {TOOL_ENTRY_TOKENS}
+max_section_entry_tokens = {TOOL_ENTRY_TOKENS}
+"#
+    );
     let excessive_minimum = codex_guardian_context::DEFAULT_MAX_INPUT_TOKENS + 1;
-    let minimum_mismatch = format!(
+    let minimum_above_budget = format!(
         r#"[features.guardianv2.sync_elastic_sections.root_conversation_messages]
 min_total_section_tokens = {excessive_minimum}
 max_section_entry_tokens = 1
@@ -219,21 +226,28 @@ max_section_entry_tokens = 1
 max_total_section_tokens = 0
 "#;
     let home = TempDir::new().unwrap();
-    for sections in [
-        r#"[features.guardianv2.sync_elastic_sections.transcript_tools]
+    for (sections, invalid_when_enabled) in [
+        (reduced_total.as_str(), false),
+        (
+            r#"[features.guardianv2.sync_elastic_sections.transcript_tools]
 min_total_section_tokens = 1
 max_section_entry_tokens = 0
 "#,
-        "",
-        maximum_below_minimum,
-        minimum_mismatch.as_str(),
-        r#"[features.guardianv2.sync_elastic_sections.root_messages]
+            true,
+        ),
+        ("", true),
+        (maximum_below_minimum, true),
+        (minimum_above_budget.as_str(), true),
+        (
+            r#"[features.guardianv2.sync_elastic_sections.root_messages]
 min_total_section_tokens = 1
 max_section_entry_tokens = 1
 [features.guardianv2.sync_elastic_sections.root_conversation_messages]
 min_total_section_tokens = 1
 max_section_entry_tokens = 1
 "#,
+            true,
+        ),
     ] {
         let sections = sections.replace("sync_", &format!("{target}_"));
         for enabled in [false, true] {
@@ -242,7 +256,7 @@ max_section_entry_tokens = 1
             );
             let cfg = toml::from_str(&toml).unwrap();
             let result = load_base_config_in_cwd(home.abs(), home.path(), cfg).await;
-            assert_eq!(result.is_err(), enabled);
+            assert_eq!(result.is_err(), enabled && invalid_when_enabled);
         }
     }
 }
