@@ -1652,6 +1652,9 @@ See the Codex keymap documentation for supported actions and examples."
                     cloud_inventory_poll.reset();
                 }
                 tui_events.coalesce_divider_drags = app.divider_drag.is_some();
+                if let Some(reporter) = &mut tui.terminal_resume {
+                    reporter.update_from_app(&app, &mut std::io::stdout());
+                }
                 let draw_only = app.defer_input_for_editor();
                 // Sample after queued work and event handlers have applied their state changes.
                 app.chat_widget
@@ -1668,6 +1671,9 @@ See the Codex keymap documentation for supported actions and examples."
                         app.finish_thread_input_drain(tui, transition);
                         AppRunControl::Continue
                     }
+                    Some(()) = async {
+                        tui.terminal_resume.as_mut()?.check_save().await
+                    } => AppRunControl::Continue,
                     result = async {
                         match app.daemon_restart.as_mut() {
                             Some(task) => task.await,
@@ -1850,6 +1856,9 @@ See the Codex keymap documentation for supported actions and examples."
                             Err(err) => break Err(err),
                             }
                         } else {
+                            // Hangup is not an intentional quit. Leave the record
+                            // for a terminal that is saving this pane at shutdown.
+                            tui.terminal_resume = None;
                             tracing::warn!("terminal input stream closed; shutting down active thread");
                             app.handle_exit_mode(backends.session_at_mut(displayed_session), ExitMode::ShutdownFirst).await
                         }
@@ -2086,6 +2095,13 @@ See the Codex keymap documentation for supported actions and examples."
                 }
             }
         };
+        if matches!(
+            exit_reason_result,
+            Ok(ExitReason::UserRequested | ExitReason::TurnInterrupted)
+        ) && let Some(reporter) = &mut tui.terminal_resume
+        {
+            reporter.clear(&mut std::io::stdout());
+        }
         // Let the pending terminal poll unwind while the app server shuts down.
         tui.pause_events();
         app.chat_widget.cancel_image_paste();

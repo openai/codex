@@ -4237,12 +4237,27 @@ async fn returning_from_side_chat_reads_parent_only_when_reattaching() -> Result
         app.select_agent_thread(&mut tui, &mut server, child)
             .await?;
         assert_eq!(app.current_displayed_thread_id(), Some(child));
+        assert_eq!(app.terminal_resume_candidate().unwrap().thread_id, parent);
         if needs_reattach {
             app.ensure_thread_channel(parent).mark_replay_only();
+            assert!(app.terminal_resume_candidate().is_none());
+            server
+                .thread_set_name(parent, "Saved parent".to_string())
+                .await?;
+            server
+                .thread_settings_update(codex_app_server_protocol::ThreadSettingsUpdateParams {
+                    thread_id: parent.to_string(),
+                    permissions: Some(":workspace".into()),
+                    ..Default::default()
+                })
+                .await?;
         }
         app.select_agent_thread(&mut tui, &mut server, parent)
             .await?;
         assert_eq!(app.current_displayed_thread_id(), Some(parent));
+        let channel = &app.threads.thread_event_channels[&parent];
+        let live = channel.store.lock().await;
+        assert_eq!(app.terminal_resume_candidate(), live.session.as_ref());
         let reads = recorded_params(&requests, "thread/read");
         assert_eq!(
             reads
@@ -5195,6 +5210,7 @@ async fn read_only_history_hides_the_statusline_until_interactive_resume() -> Re
     app.enqueue_primary_thread_session(view.session, view.turns)
         .await?;
     assert!(app.chat_widget.statusline_state().is_none());
+    assert!(app.terminal_resume_candidate().is_none());
     let footer = render_bottom_popup(&app.chat_widget, /*width*/ 100);
     insta::assert_snapshot!(footer, @r"
     › Ask Codex to do anything
@@ -5225,6 +5241,8 @@ async fn read_only_history_hides_the_statusline_until_interactive_resume() -> Re
     app.enqueue_primary_thread_session(live.session, live.turns)
         .await?;
     assert!(app.chat_widget.statusline_state().is_some());
+    let resumed = app.terminal_resume_candidate().unwrap();
+    assert_eq!(resumed.thread_id, thread_id);
     let footer = render_bottom_popup(&app.chat_widget, /*width*/ 100);
     assert!(footer.contains(&thread_id.to_string()), "{footer}");
     app.chat_widget

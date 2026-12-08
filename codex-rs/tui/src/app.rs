@@ -568,7 +568,11 @@ fn resumable_thread(
 }
 
 fn rollout_path_is_resumable(rollout_path: &Path) -> bool {
-    std::fs::metadata(rollout_path).is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+    std::fs::metadata(rollout_path).is_ok_and(is_saved_rollout)
+}
+
+fn is_saved_rollout(metadata: std::fs::Metadata) -> bool {
+    metadata.is_file() && metadata.len() > 0
 }
 
 #[derive(Debug, Default)]
@@ -1784,6 +1788,7 @@ impl Drop for App {
     }
 }
 
+pub(crate) mod terminal_resume;
 #[cfg(test)]
 pub(super) mod test_support;
 #[cfg(test)]

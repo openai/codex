@@ -20,6 +20,9 @@ pub struct Cli {
     #[clap(skip)]
     pub daemon_cli_executable: Option<AbsolutePathBuf>,
 
+    #[clap(skip)]
+    pub(crate) terminal_resume: Option<crate::terminal_resume::Launch>,
+
     /// Optional user prompt to start the session.
     #[arg(value_name = "PROMPT", value_hint = clap::ValueHint::Other)]
     pub prompt: Option<String>,

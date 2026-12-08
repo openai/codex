@@ -7,6 +7,15 @@ use crate::history_cell::ForkedThreadHistoryCell;
 use crate::style::accent_color;
 
 impl ChatWidget {
+    /// Voice transcripts, renames and goals can save a thread without a live turn.
+    pub(crate) fn has_persistable_activity(&self) -> bool {
+        self.is_agent_turn_running()
+            || self.last_turn_id().is_some()
+            || self.may_receive_realtime_transcripts()
+            || self.thread_name.is_some()
+            || self.current_goal_status.is_some()
+    }
+
     pub(crate) fn accept_startup_approval_policy(
         &mut self,
         app_policy: &mut Constrained<codex_protocol::protocol::AskForApproval>,

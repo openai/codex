@@ -23,6 +23,31 @@ pub struct DisconnectInfo {
 }
 
 impl App {
+    /// Restore the displayed local conversation, including when its sidebar has focus.
+    pub(super) fn terminal_resume_candidate(&self) -> Option<&ThreadSessionState> {
+        let session = self.primary_session_configured.as_ref()?;
+        let id = self.sidebar_parent()?;
+        if self.app_server_target.uses_remote_workspace()
+            || self.is_offline()
+            || id != session.thread_id
+            || self.should_attach_live_thread_for_selection(id)
+            || self.threads.agent_navigation.is_parent_owned(id)
+            || self.chat_widget.thread_id() != self.current_displayed_thread_id()
+            || session.read_only_history
+            || (self.chat_widget.thread_id() == Some(id) && self.chat_widget.is_read_only_view())
+            || self.threads.overview.removed_threads.contains(&id)
+            || self.threads.overview.pending_archives.contains_key(&id)
+            || session
+                .default_environment_cwd
+                .as_ref()
+                .is_some_and(|cwd| !cwd.is_server_local)
+        {
+            return None;
+        }
+        session.rollout_path.as_ref()?;
+        Some(session)
+    }
+
     pub(super) async fn finish_pending_archives(
         &mut self,
         deadline: tokio::time::Instant,

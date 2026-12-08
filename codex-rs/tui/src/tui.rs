@@ -734,6 +734,7 @@ enum DeferredClear {
 }
 
 pub struct Tui {
+    pub(crate) terminal_resume: Option<Box<crate::terminal_resume::Reporter>>,
     pub(crate) link_hover: link_pointer::LinkHover,
     frame_requester: FrameRequester,
     shortcut_hud: Option<crate::bottom_pane::ShortcutHud>,
@@ -826,6 +827,7 @@ impl Tui {
         );
 
         Self {
+            terminal_resume: None,
             link_hover: link_pointer::LinkHover::default(),
             frame_requester,
             shortcut_hud: None,
@@ -1224,6 +1226,9 @@ impl Tui {
         }
 
         crate::terminal_program_status::invalidate_terminal_program_status();
+        if let Some(resume) = &mut self.terminal_resume {
+            resume.invalidate();
+        }
         if matches!(handoff, TerminalHandoff::Picker) {
             // Re-enabling Windows input reporting can queue a second Enter.
             // Drain after the mode replies, while the draft still owns no input.

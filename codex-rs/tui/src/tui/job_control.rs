@@ -194,6 +194,9 @@ pub(crate) enum PreparedResumeAction {
 
 impl PreparedResumeAction {
     pub(crate) fn apply(self, tui: &mut Tui, screen_size: Size) -> Result<()> {
+        if let Some(resume) = &mut tui.terminal_resume {
+            resume.invalidate();
+        }
         tui.terminal.invalidate_cursor_state();
         match self {
             PreparedResumeAction::RealignViewport(area) => {

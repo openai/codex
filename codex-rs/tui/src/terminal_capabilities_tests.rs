@@ -1,10 +1,28 @@
 #![cfg(test)]
 
 use super::images::tests::terminal_info_for_test;
+use super::is_direct_local_terminal;
 use super::live_palette_supported;
 use codex_terminal_detection::Multiplexer;
 use codex_terminal_detection::TerminalName;
 use pretty_assertions::assert_eq;
+
+#[test]
+fn program_resume_does_not_require_a_known_terminal_brand() {
+    let term = Some("xterm-256color");
+    let terminal = terminal_info_for_test(
+        TerminalName::Unknown,
+        /*multiplexer*/ None,
+        /*term_program*/ None,
+        term,
+    );
+    assert!(is_direct_local_terminal(
+        &terminal, term, /*ssh*/ false
+    ));
+    assert!(!is_direct_local_terminal(
+        &terminal, term, /*ssh*/ true
+    ));
+}
 
 #[test]
 fn live_palette_requires_a_supported_direct_local_terminal() {

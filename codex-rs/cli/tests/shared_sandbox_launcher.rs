@@ -68,6 +68,29 @@ fn sandbox_available() -> Result<bool> {
     Ok(true)
 }
 
+#[test]
+fn terminal_resume_credentials_stay_out_of_sandbox_children() -> Result<()> {
+    if !sandbox_available()? {
+        return Ok(());
+    }
+    let home = TempDir::new()?;
+    std::fs::write(
+        home.path().join(".env"),
+        "RESUME_ENV_CONTROL=loaded\nOSC7577_TOKEN=dotenv-pane-token-0123456789\n",
+    )?;
+    assert_cmd::Command::new(codex_utils_cargo_bin::cargo_bin("codex")?)
+        .env("CODEX_HOME", home.path())
+        .env("OSC7577_TOKEN", "test-pane-token-0123456789")
+        .env("PROGRAM_RESUME_TOKEN", "legacy-pane-token-0123456789")
+        .args([
+            "sandbox", "-P", ":read-only", "--", "/bin/sh", "-c",
+            r#"test "$RESUME_ENV_CONTROL" = loaded && test -z "${OSC7577_TOKEN+x}" && test -z "${PROGRAM_RESUME_TOKEN+x}""#,
+        ])
+        .assert()
+        .success();
+    Ok(())
+}
+
 /// Spawn a launcher with a minimal read-only, network-disabled sandbox profile.
 fn spawn_launcher(home: &TempDir, stdin: Stdio, stdout: Stdio) -> Result<Child> {
     std::fs::write(

@@ -177,6 +177,7 @@ pub(crate) mod insert_history;
 mod managed_worktree_tool_specs;
 mod managed_worktree_tools;
 mod terminal_program_status;
+use app::terminal_resume;
 pub use insert_history::insert_history_lines;
 mod footer_hint;
 mod key_hint;
@@ -2261,8 +2262,10 @@ async fn run_ratatui_app(
         prompt,
         shared,
         daemon_cli_executable,
+        terminal_resume,
         ..
     } = cli;
+    tui.terminal_resume = terminal_resume.map(terminal_resume::Reporter::new);
     let images = shared.into_inner().images;
 
     // Persistent app-server resumes may attach to an already-running thread,

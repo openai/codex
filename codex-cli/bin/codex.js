@@ -244,6 +244,9 @@ if (process.platform !== "win32" && typeof process.execve === "function") {
 
 // Older Node versions and Windows need a child process. Spawn asynchronously
 // so Node can forward signals while the native binary is executing.
+// Node keeps its initial environment here. Only hand off pane credentials with execve.
+delete env.OSC7577_TOKEN;
+delete env.PROGRAM_RESUME_TOKEN;
 const child = spawn(binaryPath, process.argv.slice(2), {
   stdio: "inherit",
   env,

@@ -18,6 +18,11 @@ use codex_windows_sandbox::CODEX_WINDOWS_SANDBOX_ARG1;
 use std::os::unix::fs::symlink;
 use tempfile::TempDir;
 
+/// Pane-scoped credential. Only the interactive CLI may retain a private copy.
+pub const TERMINAL_RESUME_TOKEN_ENV: &str = "OSC7577_TOKEN";
+// Older draft terminals also pass a credential. Strip it, but never report with it.
+const LEGACY_RESUME_TOKEN_ENV: &str = "PROGRAM_RESUME_TOKEN";
+
 const APPLY_PATCH_ARG0: &str = "apply_patch";
 const MISSPELLED_APPLY_PATCH_ARG0: &str = "applypatch";
 const LOCK_FILENAME: &str = ".lock";
@@ -59,6 +64,20 @@ impl Arg0PathEntryGuard {
 }
 
 pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
+    // Linux procfs retains the initial environment even after remove_var.
+    let keys = [TERMINAL_RESUME_TOKEN_ENV, LEGACY_RESUME_TOKEN_ENV];
+    #[cfg(target_os = "linux")]
+    if keys.iter().any(|key| std::env::var_os(key).is_some())
+        && let Err(err) = codex_process_hardening::disable_process_dumping()
+    {
+        eprintln!("Could not protect the terminal resume credential: {err}");
+        std::process::exit(1);
+    }
+    for key in keys {
+        // SAFETY: single-threaded startup, before even the Linux spawn helper.
+        unsafe { std::env::remove_var(key) };
+    }
+
     #[cfg(target_os = "linux")]
     codex_utils_pty::init_spawn_helper(std::env::args_os());
     // Determine if we were invoked via the special alias.
@@ -295,7 +314,10 @@ where
             Err(dotenvy::Error::Io(err)) if err.kind() != std::io::ErrorKind::InvalidData => break,
             Err(_) => continue,
         };
-        if !key.to_ascii_uppercase().starts_with(ILLEGAL_ENV_VAR_PREFIX) {
+        if !key.to_ascii_uppercase().starts_with(ILLEGAL_ENV_VAR_PREFIX)
+            && !key.eq_ignore_ascii_case(TERMINAL_RESUME_TOKEN_ENV)
+            && !key.eq_ignore_ascii_case(LEGACY_RESUME_TOKEN_ENV)
+        {
             // It is safe to call set_var() because our process is
             // single-threaded at this point in its execution.
             unsafe { std::env::set_var(&key, &value) };

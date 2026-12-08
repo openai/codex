@@ -942,12 +942,15 @@ impl App {
                     self.restore_runtime_permissions(session, cached);
                 }
                 store.session = Some(session.clone());
-                if !is_replay_only && self.primary_thread_id == Some(thread_id) {
-                    self.primary_session_configured = Some(session.clone());
-                }
             }
             store.recap_progress()
         };
+        if !is_replay_only
+            && self.primary_thread_id == Some(thread_id)
+            && let Some(session) = &snapshot.session
+        {
+            self.primary_session_configured = Some(session.clone());
+        }
         snapshot.input_state = snapshot
             .input_state
             .or(self.agents_overview.input_states.remove(&thread_id));
