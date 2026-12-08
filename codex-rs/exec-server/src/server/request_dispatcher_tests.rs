@@ -188,19 +188,20 @@ async fn request_queue_waits_for_dispatcher_admission_before_recording_telemetry
         HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
     ));
     let mut router = RpcRouter::new();
-    let execution_started = Arc::new(Notify::new());
+    let (execution_started, mut execution_started_rx) = mpsc::unbounded_channel();
     let release_execution = Arc::new(Notify::new());
-    let notify_execution_started = Arc::clone(&execution_started);
     let wait_for_execution_release = Arc::clone(&release_execution);
     let route_setup_duration = Duration::from_millis(200);
     router.request(
         "test/queued",
         move |_handler: Arc<ExecServerHandler>, _params: ()| {
-            let execution_started = Arc::clone(&notify_execution_started);
+            let execution_started = execution_started.clone();
             let release_execution = Arc::clone(&wait_for_execution_release);
             std::thread::sleep(route_setup_duration);
             async move {
-                execution_started.notify_one();
+                execution_started
+                    .send(Instant::now())
+                    .expect("report execution start");
                 release_execution.notified().await;
                 Ok::<_, codex_exec_server_protocol::JSONRPCErrorError>(())
             }
@@ -273,9 +274,12 @@ async fn request_queue_waits_for_dispatcher_admission_before_recording_telemetry
     );
 
     drop(occupied_permits);
-    timeout(Duration::from_secs(1), execution_started.notified())
+    let execution_started_at = timeout(Duration::from_secs(1), execution_started_rx.recv())
         .await
-        .expect("queued request should execute after admission");
+        .expect("queued request should execute after admission")
+        .expect("execution start timestamp");
+    // The metrics start at receipt, before tracing opens the request span.
+    let elapsed_at_execution = execution_started_at.duration_since(queued_at);
     assert!(
         span_exporter
             .get_finished_spans()
@@ -329,6 +333,7 @@ async fn request_queue_waits_for_dispatcher_admission_before_recording_telemetry
         RequestTaskResult::Completed
     ));
 
+    let elapsed_after_completion = queued_at.elapsed();
     tracer_provider.force_flush().expect("flush traces");
     let spans = span_exporter.get_finished_spans().expect("span export");
     assert_eq!(spans.len(), 1);
@@ -339,12 +344,11 @@ async fn request_queue_waits_for_dispatcher_admission_before_recording_telemetry
         .duration_since(request_span.start_time)
         .expect("request span should have a valid interval");
     assert!(
-        request_duration >= Duration::from_millis(25),
-        "the end-to-end request span should include the admission wait"
+        request_duration >= route_setup_duration + Duration::from_millis(25),
+        "the end-to-end request span should include route setup and the admission wait"
     );
     assert!(
-        queue_duration
-            <= request_duration.saturating_sub(route_setup_duration) + Duration::from_millis(5),
+        queue_duration + route_setup_duration <= elapsed_at_execution,
         "queue latency must exclude synchronous request decoding and route setup"
     );
 
@@ -353,11 +357,11 @@ async fn request_queue_waits_for_dispatcher_admission_before_recording_telemetry
     assert!(dispatch_duration >= route_setup_duration + Duration::from_millis(25));
     assert!(total_duration >= dispatch_duration);
     assert!(
-        total_duration <= request_duration + Duration::from_millis(5),
+        total_duration <= elapsed_after_completion,
         "total request timing must not add admission wait twice"
     );
     assert!(
-        total_duration >= queue_duration + route_setup_duration - Duration::from_millis(5),
+        total_duration >= queue_duration + route_setup_duration,
         "total request timing must include admission and route setup exactly once"
     );
 
