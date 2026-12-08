@@ -279,39 +279,59 @@ impl App {
         }
         room.prune_preview_names();
         room.refresh_reply_draft(&mut thread_view.chat_widget.dot_reply);
-        let messages = messages_with_receipt(
+        let mut messages = messages_with_receipt(
             &room.messages,
             &room.pending_sends,
             &room.viewer,
             room.sync.read.as_ref(),
         );
-        let mut by_id = room.message_index();
-        for pending in &room.pending_sends {
-            by_id.insert(&pending.message.id, &pending.message);
-        }
+        let by_id = room.message_index();
+        // Group only displayed rows. A deleted or filtered message cannot split a chain.
+        messages.retain(|(m, _)| m.is_participant_message(&room.viewer, &room.member));
         let mut descendants = HashMap::new();
-        for (message, _) in &messages {
-            if message.is_confirmed_participant_message(&room.viewer, &room.member)
-                && let Some(root) = replies::root_id(message, &by_id)
-                && message.id != root
-            {
-                *descendants.entry(root).or_insert(0) += 1;
+        let mut quotes = Vec::with_capacity(messages.len());
+        let mut previous_root = None;
+        let mut run_start = 0;
+        for (i, (message, _)) in messages.iter().enumerate() {
+            let root = replies::root_id(message, &by_id).unwrap_or(&message.id);
+            // Pending sends follow the chain visually but aren't in the exchange yet.
+            let confirmed = message.is_confirmed_participant_message(&room.viewer, &room.member);
+            let continues = previous_root == Some(root);
+            quotes.push(match (confirmed, continues) {
+                (true, true) => Some(QuoteStyle::Gutter),
+                (true, false) => Some(QuoteStyle::Link),
+                (false, true) => None,
+                (false, false) => Some(QuoteStyle::Plain),
+            });
+            if !continues {
+                run_start = i;
+                previous_root = Some(root);
+            }
+            // Pending replies extend the same run without increasing its confirmed count.
+            if confirmed && message.id != root {
+                let (count, last_run) = descendants.entry(root).or_default();
+                *count += 1;
+                *last_run = run_start;
             }
         }
+        let complete = room.sync.reply_counts_known();
         let visible = messages
             .iter()
             .enumerate()
-            .filter(|(_, (m, _))| m.is_participant_message(&room.viewer, &room.member))
             .map(|(i, (message, receipt))| DotMessageCell {
                 message: room.project_message(message, &by_id),
-                quote: Some(QuoteStyle::Link),
-                reply_label: descendants.get(message.id.as_str()).map(|count| {
-                    if *count == 1 {
-                        "1 reply ›".to_owned()
-                    } else {
-                        format!("{count} replies ›")
-                    }
-                }),
+                quote: quotes[i],
+                reply_label: descendants
+                    .get(message.id.as_str())
+                    .map(|&(count, last_run)| {
+                        if !complete {
+                            ReplyLabel::Unknown
+                        } else if last_run == i {
+                            ReplyLabel::Inline
+                        } else {
+                            ReplyLabel::Count(count)
+                        }
+                    }),
                 reaction_status: room
                     .reactions
                     .get(&message.id)

@@ -75,6 +75,14 @@ impl Gutter {
 pub(crate) enum QuoteStyle {
     Plain,
     Link,
+    Gutter,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum ReplyLabel {
+    Inline,
+    Unknown,
+    Count(usize),
 }
 
 #[derive(Clone)]
@@ -109,7 +117,7 @@ pub(crate) enum ReactionStatus {
 pub(crate) struct DotMessageCell {
     pub quote: Option<QuoteStyle>,
     pub reaction_status: Option<ReactionStatus>,
-    pub reply_label: Option<String>,
+    pub reply_label: Option<ReplyLabel>,
     pub message: Arc<Message>,
     pub viewer: String,
     pub show_time: bool,
@@ -366,15 +374,29 @@ impl DotMessageCell {
             "dot".blue().bold()
         };
         layout.with_dot_frame(width, frame, before, after, |mut rows| {
-            if !reaction.is_empty() && gutter.clock_width < clock.width() + reaction.width() {
-                // Narrow rooms reserve four columns to the right of the body.
-                if let Some(row) = rows.get_mut(body_end.saturating_sub(1)) {
-                    row.line.spans.push(format!("  {reaction}").into());
-                }
-                gutter.apply(rows, nick, &clock, "")
-            } else {
-                gutter.apply(rows, nick, &clock, reaction)
+            let mut rows =
+                if !reaction.is_empty() && gutter.clock_width < clock.width() + reaction.width() {
+                    // Narrow rooms reserve four columns to the right of the body.
+                    if let Some(row) = rows.get_mut(body_end.saturating_sub(1)) {
+                        row.line.spans.push(format!("  {reaction}").into());
+                    }
+                    gutter.apply(rows, nick, &clock, "")
+                } else {
+                    gutter.apply(rows, nick, &clock, reaction)
+                };
+            // A contiguous chain has no extra quote or count row to click.
+            if (self.quote == Some(QuoteStyle::Gutter)
+                || self.reply_label == Some(ReplyLabel::Inline))
+                && let Some(first) = rows.first_mut()
+            {
+                first
+                    .hyperlinks
+                    .push(crate::terminal_hyperlinks::TerminalHyperlink::dot_exchange(
+                        0..gutter.text_left(),
+                        &self.message.id,
+                    ));
             }
+            rows
         })
     }
 }

@@ -413,7 +413,7 @@ impl TranscriptView {
             return changed;
         }
         if plain && code == Enter {
-            if self.reply_focus.is_some() {
+            if self.reply_focus.is_some() || b.message.id.starts_with("local:") {
                 return changed;
             }
             if b.reply_label.is_some()

@@ -1,0 +1,34 @@
+---
+source: tui/src/app/dots/reply_tests.rs
+expression: "frames.join(\"\\n---\\n\")"
+---
+Run the tests?
+Yes, please.
+Delivered
+They passed.
+---
+Run the tests?
+Uploading
+Yes, please.
+Delivered
+They passed.
+---
+Run the tests?
+3 replies ›
+Yes, please.
+They passed.
+What changed?
+↪ In reply to you · Yes, please.
+Also passed on Windows.
+Thanks!
+Sending…
+---
+Run the tests?
+View replies ›
+Yes, please.
+They passed.
+What changed?
+↪ In reply to you · Yes, please.
+Also passed on Windows.
+Thanks!
+Sending…

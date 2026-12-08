@@ -21,6 +21,7 @@ use crate::dot::Event;
 use crate::dot::LoadedRoom;
 use crate::dot::irc::DotMessageCell;
 use crate::dot::irc::QuoteStyle;
+use crate::dot::irc::ReplyLabel;
 use crate::dot::irc::receipt;
 use crate::dot::transport::Client;
 use crate::dot::transport::LoginChanged;
@@ -669,9 +670,16 @@ impl App {
             }
             Event::Retry(id) => {
                 if let Some(room) = self.threads.dots.room_for_generation(id) {
+                    let counts_known = room.sync.reply_counts_known();
                     room.sync.retry();
                     for history in &mut room.reply_histories {
                         history.retry();
+                    }
+                    if counts_known != room.sync.reply_counts_known()
+                        && self.thread_views.current().chat_widget.dot_room.as_ref()
+                            == Some(&room.profile.messaging_room_id)
+                    {
+                        self.paint_dot_messages(tui, /*history_page*/ false);
                     }
                 }
             }

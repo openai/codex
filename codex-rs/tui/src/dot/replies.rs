@@ -1,6 +1,7 @@
 //! Project reply metadata into a short quoted parent and a link to its exchange.
 use super::irc::DotMessageCell;
 use super::irc::QuoteStyle;
+use super::irc::ReplyLabel;
 use super::transport::Content;
 use super::transport::Message;
 use super::transport::ReplyPreview;
@@ -129,7 +130,11 @@ impl crate::render::renderable::Renderable for ComposerQuote<'_> {
 }
 
 pub(super) fn quote(cell: &DotMessageCell, width: usize) -> Option<HyperlinkLine> {
-    let style = cell.quote?;
+    let link = match cell.quote? {
+        QuoteStyle::Gutter => return None,
+        QuoteStyle::Plain => false,
+        QuoteStyle::Link => true,
+    };
     let reply = cell.message.reply_to.as_ref()?;
     let label = match reply
         .message
@@ -147,15 +152,21 @@ pub(super) fn quote(cell: &DotMessageCell, width: usize) -> Option<HyperlinkLine
         ]),
         width,
     );
-    Some(match style {
-        QuoteStyle::Plain => HyperlinkLine::new(quote),
-        QuoteStyle::Link => exchange_link(cell, quote),
+    Some(if link {
+        exchange_link(cell, quote)
+    } else {
+        HyperlinkLine::new(quote)
     })
 }
 
 pub(super) fn replies(cell: &DotMessageCell) -> Option<HyperlinkLine> {
-    let label = cell.reply_label.as_ref()?;
-    Some(exchange_link(cell, Line::from(label.clone().dim())))
+    let label = match cell.reply_label.as_ref()? {
+        ReplyLabel::Inline => return None,
+        ReplyLabel::Unknown => "View replies ›".to_owned(),
+        ReplyLabel::Count(1) => "1 reply ›".to_owned(),
+        ReplyLabel::Count(count) => format!("{count} replies ›"),
+    };
+    Some(exchange_link(cell, Line::from(label.dim())))
 }
 
 fn exchange_link(cell: &DotMessageCell, line: Line<'static>) -> HyperlinkLine {

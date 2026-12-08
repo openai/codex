@@ -169,6 +169,163 @@ async fn nested_quote_refreshes_when_only_its_child_is_loaded() -> Result<()> {
 }
 
 #[tokio::test]
+async fn uninterrupted_dot_replies_keep_the_exchange_accessible() -> Result<()> {
+    use crate::app::owned_transcript::tests::mouse;
+    use crossterm::event::MouseButton::Left;
+    use crossterm::event::MouseEventKind::Down;
+    use crossterm::event::MouseEventKind::Up;
+
+    let mut app = make_test_app().await;
+    let (mut server, client) = connect_fixture_dot(&mut app).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.set_owned_screen(/*owned*/ true)?;
+    install_fixture_dot(&mut app, &mut tui, client);
+    let generation = app.threads.dots.room.as_ref().unwrap().generation;
+    let message = |id: u8, author: &str, text: &str, parent: Option<&str>| {
+        serde_json::from_value(json!({
+            "id": id.to_string(), "role": "user", "account_user_id": author,
+            "created_at": format!("2026-10-24T00:0{id}:00Z"), "content": {"text":text},
+            "reply_to": parent.map(|id| json!({"message_id":id})),
+        }))
+        .unwrap()
+    };
+    app.merge_dot_messages(
+        &mut tui,
+        generation,
+        vec![
+            message(0, "dot-member", "Run the tests?", None),
+            message(1, "viewer", "Yes, please.", Some("0")),
+            message(2, "dot-member", "They passed.", Some("1")),
+        ],
+    );
+    let transcript = |app: &App| {
+        app.transcript_cells
+            .iter()
+            .flat_map(|cell| cell.display_lines(/*width*/ 80))
+            .map(|line| {
+                line.to_string()
+                    .split_once('│')
+                    .unwrap()
+                    .1
+                    .trim()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let mut frames = vec![transcript(&app)];
+    Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Draw)).await?;
+    let (x, y) = locate(
+        &buffer_text(tui.terminal.previous_buffer()),
+        "dot │ Run the tests?",
+    );
+    for events in [
+        vec![mouse(Down(Left), x, y), mouse(Up(Left), x, y)],
+        vec![
+            TuiEvent::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL)),
+            TuiEvent::Key(KeyCode::Char('[').into()),
+            TuiEvent::Key(KeyCode::Home.into()),
+            TuiEvent::Key(KeyCode::Enter.into()),
+        ],
+    ] {
+        for event in events {
+            Box::pin(app.handle_tui_event(&mut tui, &mut server, event)).await?;
+        }
+        assert!(
+            matches!(&app.overlay, Some(Overlay::Transcript(reader)) if reader.is_dot_exchange())
+        );
+        app.close_dot_exchange(&mut tui);
+    }
+    // A pending upload belongs to the run, but only confirmed rows count.
+    let mut upload = message(0, "viewer", "Uploading", Some("0"));
+    upload.id = "local:upload".into();
+    upload.created_at += chrono::Duration::seconds(30);
+    let room = app.threads.dots.room.as_mut().unwrap();
+    room.pending_sends.push(Arc::new(upload).into());
+    app.paint_dot_messages(&mut tui, /*history_page*/ false);
+    frames.push(transcript(&app));
+    app.threads
+        .dots
+        .room
+        .as_mut()
+        .unwrap()
+        .pending_sends
+        .clear();
+    app.merge_dot_messages(
+        &mut tui,
+        generation,
+        vec![
+            message(3, "viewer", "What changed?", None),
+            message(4, "dot-member", "Also passed on Windows.", Some("1")),
+        ],
+    );
+    let mut pending = message(5, "viewer", "Thanks!", Some("4"));
+    pending.id = "local:pending".into();
+    let room = app.threads.dots.room.as_mut().unwrap();
+    room.pending_sends.push(Arc::new(pending).into());
+    app.paint_dot_messages(&mut tui, /*history_page*/ false);
+    let last = app.transcript_cells.last().unwrap();
+    assert!(
+        last.display_hyperlink_lines(/*width*/ 80)
+            .iter()
+            .all(|row| row.hyperlinks.is_empty())
+    );
+    frames.push(transcript(&app));
+    // A notification can land during a periodic read that subsequently fails.
+    Box::pin(app.handle_dot(&mut tui, &mut server, Event::Retry(generation))).await?;
+    app.dot_live_batch(
+        &mut tui,
+        generation,
+        Batch {
+            updates: vec![Update::Added(None)],
+            offsets: Default::default(),
+        },
+    );
+    app.finish_dot_snapshot(&mut tui, generation, Err(anyhow::anyhow!("offline")));
+    frames.push(transcript(&app));
+
+    // A recent snapshot cannot verify a reply on an older page after a gap.
+    let room = app.threads.dots.room.as_mut().unwrap();
+    room.sync.restart();
+    app.dot_live_batch(
+        &mut tui,
+        generation,
+        Batch {
+            updates: vec![Update::Subscribed { gap: true }],
+            offsets: Default::default(),
+        },
+    );
+    let room = app.threads.dots.room.as_mut().unwrap();
+    room.start_read(&app.app_event_tx);
+    let recent = message(4, "dot-member", "Also passed on Windows.", Some("1"));
+    let snapshot = Snapshot {
+        viewer: "viewer".into(),
+        dot_member: "dot-member".into(),
+        viewer_read: None,
+        receipt: None,
+        page: crate::dot::transport::Page {
+            items: vec![recent],
+            prev_cursor: Some("older".into()),
+            next_cursor: None,
+        },
+    };
+    app.finish_dot_snapshot(&mut tui, generation, Ok(snapshot));
+    assert_eq!(transcript(&app), *frames.last().unwrap());
+    let room = app.threads.dots.room.as_mut().unwrap();
+    room.start_read(&app.app_event_tx);
+    let reading_older = room.sync.reply_counts_known();
+    app.dot_page_updated(&mut tui, generation, Err(anyhow::anyhow!("offline")));
+    let room = app.threads.dots.room.as_ref().unwrap();
+    assert_eq!(
+        (reading_older, room.sync.reply_counts_known()),
+        (false, false)
+    );
+    insta::assert_snapshot!(frames.join("\n---\n"));
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn opened_reply_stays_selected_after_scrolling_into_the_panel() -> Result<()> {
     let mut screens = Vec::new();
     for (owned, width, height) in [

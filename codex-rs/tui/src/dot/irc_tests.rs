@@ -48,7 +48,7 @@ fn reply_cell_shows_parent_and_reply_count() {
     let cell = DotMessageCell {
         quote: Some(QuoteStyle::Link),
         reaction_status: None,
-        reply_label: Some("2 replies ›".into()),
+        reply_label: Some(ReplyLabel::Count(2)),
         links: Vec::new(),
         message: std::sync::Arc::new(serde_json::from_value(json!({
             "id": "response", "role": "user", "account_user_id": "dot-member",

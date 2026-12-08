@@ -59,6 +59,16 @@ pub(super) struct RoomSync {
 }
 
 impl RoomSync {
+    pub(super) fn reply_counts_known(&self) -> bool {
+        (self.poll.is_none() || self.subscribed)
+            && self.announced.is_empty()
+            && !self.snapshot
+            && !self.tail
+            && self.pending.is_none()
+            && self.targets.is_empty()
+            && self.deferred.is_empty()
+    }
+
     pub(super) fn request_snapshot(&mut self) {
         self.snapshot = true;
     }
@@ -365,6 +375,7 @@ impl App {
         let visible =
             thread_view.chat_widget.dot_room.as_ref() == Some(&room.profile.messaging_room_id);
         let old_activity = room.sync.activity;
+        let counts_known = room.sync.reply_counts_known();
         let mut receipt_changed = false;
         for update in batch.updates {
             for exchange in &mut room.reply_histories {
@@ -463,6 +474,7 @@ impl App {
                 }
             }
         }
+        let counts_changed = counts_known != room.sync.reply_counts_known();
         let activity_changed = room.sync.activity != old_activity;
         if visible
             && activity_changed
@@ -484,7 +496,7 @@ impl App {
                 self.schedule_immediate_resize_reflow(tui);
             }
         }
-        if visible && receipt_changed {
+        if visible && (receipt_changed || counts_changed) {
             self.paint_dot_messages(tui, /*history_page*/ false);
         }
         if activity_changed {
