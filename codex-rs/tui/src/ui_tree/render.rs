@@ -254,6 +254,15 @@ impl Height {
         }
     }
 
+    // layout_visible reserves the last row to detect overflow. Gaps and stretched
+    // space can push later content into that row, but cannot trigger an ellipsis alone.
+    fn spacing_limit(self, limit: usize) -> usize {
+        match self {
+            Self::Measure => limit,
+            Self::Grow(_) => limit.saturating_sub(1),
+        }
+    }
+
     fn with_extra(self, extra: usize) -> Self {
         match self {
             Self::Grow(_) => Self::Grow(extra),

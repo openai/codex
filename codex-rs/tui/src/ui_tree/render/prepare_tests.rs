@@ -11,7 +11,7 @@ fn a_row_measures_whole_children_and_intervening_gaps() {
     let node: UiNode = serde_json::from_value(json!({
         "type": "row", "props": { "gap": 2 }, "children": [
             {"type":"text","children":[{"type":"bold","children":["bu"]},"ild ready"]}, // codespell:ignore bu
-            null, "", "\u{301}\n", {"type":"row","props":{"gap":1},"children":["中","PR\u{a0}2"]}
+            null, "", "\u{301}\n", {"type":"row","props":{"gap":1},"children":[{"type":"text","children":["中"]},{"type":"text","children":["PR\u{a0}2"]}]}
         ]
     }))
     .unwrap();

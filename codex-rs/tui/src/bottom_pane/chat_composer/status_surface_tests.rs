@@ -166,7 +166,7 @@ fn extension_uses_the_full_width_after_resize() {
     for fullscreen in [false, true] {
         for (width, mode, expected_rows) in [
             (16, None, 1),
-            (15, None, if fullscreen { 2 } else { 1 }),
+            (15, None, if fullscreen { 3 } else { 1 }),
             (16, None, 1),
             (27, Some(CollaborationModeIndicator::Plan), 1),
             (19, Some(CollaborationModeIndicator::Plan), 1),
@@ -180,6 +180,10 @@ fn extension_uses_the_full_width_after_resize() {
             let height = composer.desired_height_with_options(width, options);
             let (buffer, rows) = render_status(&composer, Rect::new(0, 0, width, height), options);
             assert_eq!(rows.len(), expected_rows);
+            if expected_rows == 3 {
+                assert_eq!(rows[1], "");
+                assert!(rows[2].contains(&linked_number));
+            }
             for row in &rows {
                 assert_eq!(*row, strip_osc8(row).replace("12345", &linked_number));
             }
@@ -193,7 +197,17 @@ fn extension_uses_the_full_width_after_resize() {
 #[test]
 fn provider_status_and_hints_use_separate_rows() {
     let mut composer = composer();
-    let tree: crate::ui_tree::UiTree = r#"{"type":"row","props":{"wrap":"wrap","gap":2},"children":[{"type":"bold","children":["codex-internal"]},"feat/statusline","Build 1042","128 tests passed","Deploy ready"]}"#.parse().unwrap();
+    let tree: crate::ui_tree::UiTree = r#"{
+        "type":"row", "props":{"wrap":"wrap","gap":2}, "children":[
+            {"type":"bold","children":["codex-internal"]},
+            {"type":"text","children":["feat/statusline"]},
+            {"type":"text","children":["Build 1042"]},
+            {"type":"text","children":["128 tests passed"]},
+            {"type":"text","children":["Deploy ready"]}
+        ]
+    }"#
+    .parse()
+    .unwrap();
     composer.set_status_line(Some(tree.into()));
     composer.set_collaboration_modes_enabled(/*enabled*/ true);
     composer.set_collaboration_mode_indicator(Some(CollaborationModeIndicator::Plan));

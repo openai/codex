@@ -13,6 +13,31 @@ use crate::ui_tree::RowJustify;
 use crate::ui_tree::RowProps;
 use crate::ui_tree::RowWrap;
 
+fn vertical_space<'a>(
+    start: usize,
+    count: usize,
+    height: Height,
+    limit: usize,
+    blank: Fragment<'a>,
+    visit: &mut Visit<'a, '_>,
+) -> usize {
+    let end = start.saturating_add(count).min(height.spacing_limit(limit));
+    if !matches!(height, Height::Measure) {
+        for row in start..end {
+            visit(row, blank);
+        }
+    }
+    end
+}
+
+fn row_background_width(width: AvailableWidth, props: &RowProps) -> usize {
+    if width.fill_background && props.background.is_some() {
+        width.cells.min(width.visible)
+    } else {
+        0
+    }
+}
+
 pub(super) fn column<'a>(
     children: &'a [PreparedNode],
     gap: u64,
@@ -22,7 +47,6 @@ pub(super) fn column<'a>(
     visit: &mut Visit<'a, '_>,
 ) -> usize {
     let mut growth = Shares::new(width.height.extra(), spacers);
-    let measuring = matches!(width.height, Height::Measure);
     let width = AvailableWidth {
         height: width.height.with_extra(/*extra*/ 0),
         ..width
@@ -34,19 +58,16 @@ pub(super) fn column<'a>(
         if matches!(child.kind, NodeKind::Spacer) {
             blank = blank.saturating_add(growth.take());
         }
-        let end = y.saturating_add(blank).min(limit);
-        if !measuring {
-            for row in y..end {
-                visit(row, Fragment::BlankLine);
-            }
-        }
-        y = end;
+        y = vertical_space(y, blank, width.height, limit, Fragment::BlankLine, visit);
         if y == limit {
             break;
         }
         y += layout_node(child, width, limit - y, &mut |row, part| {
             visit(y + row, part)
         });
+        if y == limit {
+            break;
+        }
     }
     y
 }
@@ -82,8 +103,19 @@ pub(super) fn row<'a>(
     });
     let extra = width.height.extra();
     let mut growth = Shares::new(extra, if extra > 0 { bands.clone().count() } else { 0 });
+    let row_gap = props.row_gap.unwrap_or(props.gap).min(limit as u64) as usize;
+    let blank = match row_background_width(width, props) {
+        0 => Fragment::BlankLine,
+        cells => Fragment::Background(cells, &paint.leading),
+    };
     let mut y = 0;
-    for (band, spare) in bands {
+    for (index, (band, spare)) in bands.enumerate() {
+        if index > 0 {
+            y = vertical_space(y, row_gap, width.height, limit, blank, visit);
+            if y == limit {
+                break;
+            }
+        }
         let width = AvailableWidth {
             height: width.height.with_extra(growth.take()),
             ..width
@@ -170,11 +202,7 @@ fn layout_band<'a>(
     let mut offset = leading;
     let aligned =
         spacers == 0 && matches!(props.justify, Some(RowJustify::Center | RowJustify::End));
-    let background_width = if width.fill_background && props.background.is_some() {
-        width.cells.min(width.visible)
-    } else {
-        0
-    };
+    let background_width = row_background_width(width, props);
     let painted_gap = background_width > 0 || paint.gap.inline_code;
     let suppress_blank = (aligned || width.in_aligned_row) && !painted_gap;
     let placements = children.iter().map(move |child| {
@@ -226,6 +254,7 @@ fn layout_band<'a>(
         0
     };
     let band_height = band_height.saturating_add(extra);
+    let visible_band_height = band_height.min(width.height.spacing_limit(limit));
     let mut lines = Vec::new();
     for (i, (offset, available, child, mut child_width)) in placements.enumerate() {
         let mut place = |y: usize, part: Fragment<'a>| {
@@ -284,7 +313,7 @@ fn layout_band<'a>(
             *end += part.width();
         };
         if matches!(child.kind, NodeKind::Spacer) {
-            for y in 0..band_height.min(limit) {
+            for y in 0..visible_band_height {
                 place(y, Fragment::Padding(available, &paint.leading));
             }
         } else {
@@ -312,7 +341,7 @@ fn layout_band<'a>(
     // Fill the rest of each visible line of an explicitly colored flex item,
     // including blank continuations. Never take cells from the next sibling.
     if background_width > 0 {
-        for y in 0..lines.len().max(band_height.min(limit)) {
+        for y in 0..lines.len().max(visible_band_height) {
             let end = lines.get(y).map_or(0, |(end, _)| *end);
             if end < background_width {
                 visit(
@@ -322,5 +351,5 @@ fn layout_band<'a>(
             }
         }
     }
-    lines.len().max(band_height.min(limit))
+    lines.len().max(visible_band_height)
 }

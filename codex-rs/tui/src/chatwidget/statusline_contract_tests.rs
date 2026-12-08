@@ -82,9 +82,6 @@ fn generate_reference(output: &Path) -> color_eyre::Result<String> {
         "Spacer",
         "Code",
     ] {
-        if name == "Spacer" {
-            generated.push_str("/** If spacer support is unknown or absent for app.cli_version, return a literal string for the entire tree. */\n");
-        }
         let tag = if name == "ListItem" {
             "list-item".to_owned()
         } else {

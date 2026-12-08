@@ -25,7 +25,11 @@ def render(state):
     ]
     if agent_state := thread.get("agent", {}).get("state"):
         children.append({"type": "italic", "children": [agent_state]})
-    return {"type": "row", "props": {"gap": 1, "wrap": "wrap"}, "children": children}
+    return {
+        "type": "row",
+        "props": {"gap": 1, "rowGap": 0, "wrap": "wrap"},
+        "children": children,
+    }
 
 
 def respond(method, params):

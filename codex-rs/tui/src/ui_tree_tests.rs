@@ -18,6 +18,10 @@ fn tree(value: Value) -> PreparedUiTree {
     parse(value).unwrap().prepare()
 }
 
+fn text_item(value: &str) -> Value {
+    json!({"type":"text","children":[value]})
+}
+
 #[test]
 fn elements_round_trip_and_require_explicit_row_spacing() {
     let value = json!({"type":"row","props":{"gap":1},"children":[{"type":"link","props":{"href":"https://example.com/pr/42","title":"PR details"},"children":["12%"]}, null, " "]});
@@ -38,7 +42,9 @@ fn elements_round_trip_and_require_explicit_row_spacing() {
         (2, "A  B"),
         (MAX_SAFE_INTEGER, "A  …"),
     ] {
-        let row = tree(json!({"type":"row","props":{"gap":gap},"children":["A","B"]}));
+        let row = tree(
+            json!({"type":"row","props":{"gap":gap},"children":[text_item("A"),text_item("B")]}),
+        );
         assert_eq!(painted_rows(&row, Size::new(4, 1)), [expected]);
     }
 }
@@ -313,7 +319,7 @@ fn box_defaults_to_a_column_and_uses_row_options_in_row_direction() {
     let row = make(json!({"direction":"row","gap":1,"wrap":"wrap","justify":"end"}));
     assert_eq!(
         painted_rows(&tree(row.clone()), Size::new(2, 3)),
-        ["ab", " c"]
+        ["ab", "", " c"]
     );
     let nested = tree(json!({"type":"text","children":["x",row,"y"]}));
     insta::assert_snapshot!(painted_rows(&nested, bounds).join("\n"), @"x\n ab c\ny");
@@ -321,6 +327,7 @@ fn box_defaults_to_a_column_and_uses_row_options_in_row_direction() {
         json!({}),
         json!({"direction":"vertical","gap":0}),
         json!({"direction":"col","gap":0,"justify":"end"}),
+        json!({"gap":0,"rowGap":1}),
         json!({"gap":-1}),
     ] {
         assert!(parse(make(props)).is_err());
@@ -430,8 +437,10 @@ fn inline_code_uses_its_own_foreground_background_and_weight_inside_styled_links
 
 #[test]
 fn rejects_invalid_gaps_and_elements() {
-    for gap in ["-1", "1.5", "9007199254740992", r#""1""#, "[1]"] {
+    for gap in ["null", "-1", "1.5", "9007199254740992", r#""1""#, "[1]"] {
         let row = format!(r#"{{"children":[],"props":{{"gap":{gap}}},"type":"row"}}"#);
+        assert!(row.parse::<UiTree>().is_err(), "{row}");
+        let row = format!(r#"{{"children":[],"props":{{"gap":0,"rowGap":{gap}}},"type":"row"}}"#);
         assert!(row.parse::<UiTree>().is_err(), "{row}");
     }
     for input in [
@@ -558,7 +567,7 @@ fn single_line_view_marks_vertical_overflow() {
     assert_eq!(painted_rows(&invisible, Size::new(1, 1)), ["…"]);
     let multiline = format!("\u{1b}[2Jok\n{}", "x".repeat(1024));
     let tree = tree(json!({"type":"row","props":{"gap":0},"children":[
-        &multiline, "!"
+        text_item(&multiline), text_item("!")
     ]}));
     assert_eq!(painted_rows(&tree, Size::new(4, 1)), ["ok …"]);
 }
@@ -623,7 +632,7 @@ fn inline_modifiers_and_row_surfaces_follow_the_tree() {
                 {"type":"text","props":{"weight":"normal","italic":false,"color":"cyan"},"children":["b"]},
                 "c"
             ]}]},
-            {"type":"row","props":{"gap":1,"background":"blue"},"children":["d","e"]},
+            {"type":"row","props":{"gap":1,"background":"blue"},"children":[text_item("d"),text_item("e")]},
             {"type":"link","props":{"href":"https://example.com"},"children":["f"]}
         ]
     }));
@@ -887,12 +896,77 @@ fn linked_columns(text: &str, columns: std::ops::Range<usize>, href: &str) -> St
 
 #[test]
 fn measures_viewport_sizes_in_cells() {
-    let node =
-        tree(json!({"type":"row","props":{"gap":1,"wrap":"wrap"},"children":["ab\ncd","界界"]}));
-    assert_eq!(node.measure(Size::new(4, 8)), Size::new(4, 3));
+    let node = tree(
+        json!({"type":"row","props":{"gap":1,"wrap":"wrap"},"children":[text_item("ab\ncd"),text_item("界界")]}),
+    );
+    assert_eq!(node.measure(Size::new(4, 8)), Size::new(4, 4));
     let wide = tree(json!("a界\nnext"));
     assert_eq!(wide.measure(Size::new(3, 1)), Size::new(2, 1));
     assert_eq!(painted_rows(&wide, Size::new(3, 1)), ["a…"]);
+}
+
+#[test]
+fn row_gap_separates_wrapped_items_only() {
+    let children = [text_item("ab cd"), text_item("ef")];
+    let row = |props| tree(json!({"type":"row","props":props,"children":children}));
+    let bounds = Size::new(3, 5);
+    let spaced = row(json!({"gap":1,"wrap":"wrap"}));
+    assert_eq!(spaced.measure(bounds), Size::new(2, 4));
+    insta::assert_snapshot!(painted_rows(&spaced, bounds).join("\n"), @r"
+    ab
+    cd
+
+    ef
+    ");
+    let compact = row(json!({"gap":1,"rowGap":0,"wrap":"wrap"}));
+    assert_eq!(painted_rows(&compact, bounds), ["ab", "cd", "ef"]);
+    assert_eq!(painted_rows(&compact, Size::new(8, 1)), ["ab cd ef"]);
+
+    let horizontal_box = tree(json!({"type":"box",
+        "props":{"direction":"row","gap":0,"rowGap":2,"wrap":"wrap"},
+        "children":children
+    }));
+    assert_eq!(
+        painted_rows(&horizontal_box, bounds),
+        ["ab", "cd", "", "", "ef"]
+    );
+}
+
+#[test]
+fn wrapped_gap_preserves_the_nested_row_background() {
+    use ratatui::style::Color;
+
+    let node = tree(json!({"type":"row","props":{"gap":0},"children":[
+        {"type":"row","props":{"gap":1,"wrap":"wrap","background":"blue"},"children":[
+            text_item("ab"),text_item("cd")
+        ]},
+        text_item("A\nB\nC")
+    ]}));
+    let area = Rect::new(0, 0, 3, 3);
+    let mut buf = Buffer::empty(area);
+    node.render(area, &Theme::default(), &mut buf, /*plain_style*/ None);
+    assert_eq!(painted_rows(&node, area.as_size()), ["abA", "  B", "cdC"]);
+    assert_eq!(
+        [buf[(0, 1)].bg, buf[(1, 1)].bg, buf[(2, 1)].bg],
+        [Color::Blue, Color::Blue, Color::Reset]
+    );
+}
+
+#[test]
+fn clipped_row_gaps_only_mark_overflow_when_content_is_hidden() {
+    let wrapped = |last| {
+        json!({"type":"row","props":{"gap":1,"rowGap":MAX_SAFE_INTEGER,"wrap":"wrap"},
+        "children":["A",last]})
+    };
+    let bounds = Size::new(1, 2);
+    let trailing = wrapped(json!({"type":"spacer"}));
+    assert_eq!(painted_rows(&tree(trailing.clone()), bounds), ["A", ""]);
+    let nested = json!({"type":"row","props":{"gap":0},"children":[trailing,{"type":"spacer"}]});
+    assert_eq!(painted_rows(&tree(nested.clone()), Size::new(1, 1)), ["A"]);
+    let column = tree(json!({"type":"col","props":{"gap":0},"children":[nested,"Z"]}));
+    assert_eq!(painted_rows(&column, bounds), ["A", "…"]);
+    let more = tree(wrapped(text_item("B")));
+    assert_eq!(painted_rows(&more, bounds), ["A", "…"]);
 }
 
 #[test]
@@ -910,8 +984,8 @@ fn col_stacks_rows_after_wrapping_and_skips_absent_children() {
     75% 1k
     ");
     assert_eq!(
-        painted_rows(&node, Size::new(7, 4)),
-        ["model", "main", "", "75% 1k"]
+        painted_rows(&node, Size::new(7, 5)),
+        ["model", "", "main", "", "75% 1k"]
     );
     let clipped = tree(
         json!({"type":"col","props":{"gap":MAX_SAFE_INTEGER},"children":[{"type":"text","children":["a"]},{"type":"text","children":["b"]}]}),
@@ -1003,7 +1077,7 @@ fn wrapping_rows_reserve_a_gap_on_each_side_of_an_empty_column() {
                 "a", {"type":"col","props":{"gap":0},"children":children}, "b"
             ]}),
         );
-        assert_eq!(painted_rows(&node, Size::new(3, 2)), ["a", "b"]);
+        assert_eq!(painted_rows(&node, Size::new(3, 3)), ["a", "", "b"]);
         assert_eq!(painted_rows(&node, Size::new(8, 2)), ["a  b"]);
     }
 }
@@ -1046,7 +1120,8 @@ fn reads_named_row_layout_props() {
     for invalid in [json!("wrap-reverse"), json!(null), json!({"wrap":null})] {
         assert!(parse(row(json!({"gap":0,"wrap":invalid}))).is_err());
     }
-    let explicit = row(json!({"gap":1,"background":"red","wrap":"wrap","justify":"start"}));
+    let explicit =
+        row(json!({"gap":1,"rowGap":0,"background":"red","wrap":"wrap","justify":"start"}));
     assert_eq!(
         serde_json::to_value(parse(explicit.clone()).unwrap()).unwrap(),
         explicit
@@ -1070,7 +1145,10 @@ fn between_keeps_statusline_groups_at_opposite_edges_when_resized() {
     assert_eq!(node.measure(wide), Size::new(20, 1));
     insta::assert_snapshot!(painted_rows(&node, wide).join("\n"), @"界 git        75% 2k");
     assert_eq!(painted_rows(&node, Size::new(13, 2)), ["界 git 75% 2k"]);
-    assert_eq!(painted_rows(&node, Size::new(12, 2)), ["界 git", "75% 2k"]);
+    assert_eq!(
+        painted_rows(&node, Size::new(12, 3)),
+        ["界 git", "", "75% 2k"]
+    );
 }
 
 #[test]
@@ -1081,7 +1159,7 @@ fn center_and_end_align_each_wrapped_line_with_its_requested_gap() {
             json!({"type":"row","props":{"gap":1,"wrap":"wrap","justify":justify},
             "children":children}),
         );
-        painted_rows(&node, Size::new(8, 2))
+        painted_rows(&node, Size::new(8, 3))
             .iter()
             .map(|line| format!("|{line}|"))
             .collect::<Vec<_>>()
@@ -1089,10 +1167,12 @@ fn center_and_end_align_each_wrapped_line_with_its_requested_gap() {
     };
     insta::assert_snapshot!(layout("center"), @r"
     | 界 bb|
+    ||
     |  xyz|
     ");
     insta::assert_snapshot!(layout("end"), @r"
     |   界 bb|
+    ||
     |     xyz|
     ");
 }
@@ -1107,8 +1187,8 @@ fn end_alignment_uses_spare_padding_for_vertical_overflow() {
     assert_eq!(node.measure(bounds), bounds);
     insta::assert_snapshot!(format!("|{}|", painted_rows(&node, bounds).join("\n")), @"|     界…|");
     assert_eq!(
-        painted_rows(&node, Size::new(8, 2)),
-        ["      界", "12345678"]
+        painted_rows(&node, Size::new(8, 3)),
+        ["      界", "", "12345678"]
     );
 }
 
@@ -1179,11 +1259,11 @@ fn nested_aligned_rows_leave_authored_blank_lines_unpainted() {
             )
         };
         assert_eq!(
-            row(json!(["\n", "\n"])).measure(area.as_size()),
+            row(json!([text_item("\n"), text_item("\n")])).measure(area.as_size()),
             Size::new(0, 1)
         );
         let mut buf = Buffer::empty(area);
-        row(json!(["A\n\n", "B\n\n"])).render(
+        row(json!([text_item("A\n\n"), text_item("B\n\n")])).render(
             area,
             &Theme::default(),
             &mut buf,
@@ -1251,17 +1331,17 @@ fn between_distributes_indivisible_cells_on_each_wrapped_line() {
         "children": children
     }));
     assert_eq!(
-        painted_rows(&node, Size::new(8, 2)),
-        ["a   b  c", "longest"]
+        painted_rows(&node, Size::new(8, 3)),
+        ["a   b  c", "", "longest"]
     );
 }
 
 #[test]
-fn explicit_start_groups_bare_strings_and_omitted_justify_keeps_authored_gaps() {
+fn rows_group_adjacent_strings_with_or_without_explicit_justification() {
     let children = json!(["L", null, "R", {"type":"text","children":["end"]}]);
     let row = |props| tree(json!({"type":"row","props":props,"children":children}));
     let size = Size::new(12, 1);
-    assert_eq!(painted_rows(&row(json!({"gap":1})), size), ["L R end"]);
+    assert_eq!(painted_rows(&row(json!({"gap":1})), size), ["LR end"]);
     assert_eq!(
         painted_rows(&row(json!({"gap":1,"justify":"start"})), size),
         ["LR end"]
@@ -1271,13 +1351,12 @@ fn explicit_start_groups_bare_strings_and_omitted_justify_keeps_authored_gaps() 
 #[test]
 fn between_matches_web_for_root_and_nested_rows() {
     let bounds = Size::new(10, 1);
-    let text = |s: &str| json!({"type": "text", "children": [s]});
     let mut rows = vec!["children  |root      |nested    |".to_string()];
     for (label, children) in [
         ("strings", json!(["L", "R"])),
-        ("elements", json!([text("L"), text("R")])),
-        ("mixed", json!(["L", null, "M", text("R")])),
-        ("empty", json!([text(""), text("R")])),
+        ("elements", json!([text_item("L"), text_item("R")])),
+        ("mixed", json!(["L", null, "M", text_item("R")])),
+        ("empty", json!([text_item(""), text_item("R")])),
     ] {
         let inner =
             json!({"type": "row", "props": {"gap": 0, "justify": "between"}, "children": children});
@@ -1307,7 +1386,7 @@ fn wrapped_link_offsets_follow_each_row_and_stop_before_clipping() {
     let node = tree(json!({"type":"row","props":{"gap":0},"children":[
         ">",
         {"type":"link","props":{"href":"https://example.com"},"children":[
-            {"type":"row","props":{"gap":0,"wrap":"wrap"},"children":["12345","67"]}
+            {"type":"row","props":{"gap":0,"wrap":"wrap"},"children":[text_item("12345"),text_item("67")]}
         ]}
     ]}));
     for (size, expected) in [
@@ -1365,8 +1444,8 @@ fn wrapping_row_moves_a_hash_and_nonbreaking_pr_label_together() {
     );
     for (width, expected, linked) in [
         (21, vec!["gpt-5 a1b2c3d PR\u{a0}#123"], 14..21),
-        (20, vec!["gpt-5", "a1b2c3d PR\u{a0}#123"], 8..15),
-        (12, vec!["gpt-5", "a1b2c3d PR\u{a0}…"], 8..11),
+        (20, vec!["gpt-5", "", "a1b2c3d PR\u{a0}#123"], 8..15),
+        (12, vec!["gpt-5", "", "a1b2c3d PR\u{a0}…"], 8..11),
     ] {
         let lines = painted_rows(&node, Size::new(width, 4));
         let text: Vec<_> = lines
@@ -1413,7 +1492,9 @@ fn authored_line_breaks_and_collapsed_whitespace_preserve_styles_and_links() {
 
 #[test]
 fn earlier_sibling_grows_after_reserving_the_later_siblings_minimum() {
-    let node = tree(json!({"type":"row","props":{"gap":0},"children":["aaa a bb", "aaa a bb"]}));
+    let node = tree(
+        json!({"type":"row","props":{"gap":0},"children":[text_item("aaa a bb"),text_item("aaa a bb")]}),
+    );
     assert_eq!(
         painted_rows(&node, Size::new(10, 3)),
         ["aaa a  aaa", "bb     a", "       bb"]
@@ -1584,7 +1665,7 @@ fn nested_row_background_fills_blank_lines_independently_of_siblings() {
     let area = Rect::new(0, 0, 8, 4);
     for sibling in ["S\nT\n\nU", "S\n\n\nU"] {
         for inner in [
-            json!({"type":"row","props":{"gap":1,"background":"red"},"children":["a\n\n\nc","b\n\n\nd"]}),
+            json!({"type":"row","props":{"gap":1,"background":"red"},"children":[text_item("a\n\n\nc"),text_item("b\n\n\nd")]}),
             json!({"type":"row","props":{"gap":1,"justify":"end","background":"red"},"children":[
                 {"type":"text","children":["a\n\n\nc"]},
                 {"type":"text","children":["b\n\n\nd"]}
@@ -1699,7 +1780,7 @@ fn spacers_share_each_bands_spare_width_before_justification() {
     );
     insta::assert_snapshot!(painted_rows(&node, Size::new(10, 3)).join("\n"), @"A    B   C");
     assert_eq!(painted_rows(&node, Size::new(7, 3)), ["A  B  C"]);
-    assert_eq!(painted_rows(&node, Size::new(4, 3)), ["A  B", "   C"]);
+    assert_eq!(painted_rows(&node, Size::new(4, 3)), ["A  B", "", "   C"]);
     let row = tree(json!({"type":"row","props":{"gap":0},"children":["a", "b", spacer, "界\nx"]}));
     assert_eq!(painted_rows(&row, Size::new(8, 1)), ["ab   界…"]);
 }

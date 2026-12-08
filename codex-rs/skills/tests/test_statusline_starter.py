@@ -85,7 +85,9 @@ class StatuslineStarterTest(unittest.TestCase):
         for reply, expected in zip(replies, samples, strict=True):
             (item,) = reply["contents"]
             self.assertEqual((item["uri"], item["mimeType"]), (uri, "application/json"))
-            self.assertEqual(tuple(leaves(json.loads(item["text"]))), expected)
+            row = json.loads(item["text"])
+            self.assertEqual(row["props"], {"gap": 1, "rowGap": 0, "wrap": "wrap"})
+            self.assertEqual(tuple(leaves(row)), expected)
 
 
 if __name__ == "__main__":

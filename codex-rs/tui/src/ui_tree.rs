@@ -228,7 +228,6 @@ enum BadgeColor {
 }
 
 /// A box defaults to a column when direction is omitted.
-/// Horizontal boxes group adjacent strings even without justify. Use separate elements for a gap.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "statusline.d.ts"))]
@@ -279,7 +278,6 @@ pub(crate) struct TextProps {
     #[cfg_attr(test, ts(as = "Option<bool>", optional))]
     preserve_whitespace: bool,
     /// Clamp this text block after wrapping. Must be a positive safe integer.
-    /// If support is unknown for app.cli_version, return a literal string for the entire tree.
     #[serde(
         rename = "maxLines",
         deserialize_with = "decode::max_lines",
@@ -328,17 +326,25 @@ impl TryFrom<&str> for LinkHref {
 }
 
 /// A root row receives the available footer width. A row inside another row takes up to its content width.
-/// An explicit `justify` groups adjacent bare strings into one item. Use separate `text` or `row`
-/// elements to position fields independently. Rows with a direct spacer also group adjacent strings. Other rows with omitted
-/// `justify` keep gaps between authored children.
+/// Adjacent strings form one item. Use separate elements for independently spaced fields.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(remote = "Self", deny_unknown_fields)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "statusline.d.ts", optional_fields = nullable))]
 pub(crate) struct RowProps {
-    /// Horizontal spacing in terminal columns, expressed as a non-negative JavaScript-safe integer.
+    /// Columns between items and blank rows between wrapped lines, as a non-negative
+    /// JavaScript-safe integer. Wrapping within one item adds no gap.
     #[serde(deserialize_with = "decode::gap")]
     #[cfg_attr(test, ts(type = "number"))]
     pub(crate) gap: u64,
+    /// Override the blank rows between wrapped lines. Set to zero for compact wrapping.
+    #[serde(
+        default,
+        rename = "rowGap",
+        deserialize_with = "decode::row_gap",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(test, ts(type = "number", optional))]
+    pub(crate) row_gap: Option<u64>,
     #[serde(
         default,
         deserialize_with = "decode::optional_token",

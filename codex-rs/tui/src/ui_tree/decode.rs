@@ -145,6 +145,10 @@ pub(super) fn max_lines<'de, D: Deserializer<'de>>(de: D) -> Result<Option<u64>,
     Ok(Some(lines))
 }
 
+pub(super) fn row_gap<'de, D: Deserializer<'de>>(de: D) -> Result<Option<u64>, D::Error> {
+    gap(de).map(Some)
+}
+
 pub(super) fn gap<'de, D: Deserializer<'de>>(de: D) -> Result<u64, D::Error> {
     let gap = u64::deserialize(de)?;
     if gap > MAX_SAFE_INTEGER {

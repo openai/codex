@@ -24,7 +24,6 @@ export type BadgeProps = { color?: BadgeColor, };
 
 /**
  * A box defaults to a column when direction is omitted.
- * Horizontal boxes group adjacent strings even without justify. Use separate elements for a gap.
  */
 export type BoxProps = DirectedBox | BoxColumnProps & { direction?: never };
 
@@ -87,15 +86,18 @@ export type RowJustify = "start" | "center" | "end" | "between";
 
 /**
  * A root row receives the available footer width. A row inside another row takes up to its content width.
- * An explicit `justify` groups adjacent bare strings into one item. Use separate `text` or `row`
- * elements to position fields independently. Rows with a direct spacer also group adjacent strings. Other rows with omitted
- * `justify` keep gaps between authored children.
+ * Adjacent strings form one item. Use separate elements for independently spaced fields.
  */
 export type RowProps = {
 /**
- * Horizontal spacing in terminal columns, expressed as a non-negative JavaScript-safe integer.
+ * Columns between items and blank rows between wrapped lines, as a non-negative
+ * JavaScript-safe integer. Wrapping within one item adds no gap.
  */
-gap: number, background?: Color | null, wrap?: RowWrap,
+gap: number,
+/**
+ * Override the blank rows between wrapped lines. Set to zero for compact wrapping.
+ */
+rowGap?: number, background?: Color | null, wrap?: RowWrap,
 /**
  * Position each line's items at the `start`, `center`, or `end`.
  * `between` distributes spare columns across the gaps between children.
@@ -117,7 +119,6 @@ export type TextProps = { color?: Color | null, weight?: TextWeight | null, ital
 preserveWhitespace?: boolean,
 /**
  * Clamp this text block after wrapping. Must be a positive safe integer.
- * If support is unknown for app.cli_version, return a literal string for the entire tree.
  */
 maxLines?: number, };
 
@@ -150,7 +151,6 @@ export type ListElement = Extract<Element, { type: "list" }>;
 export type ListItemElement = Extract<Element, { type: "list-item" }>;
 export type BadgeElement = Extract<Element, { type: "badge" }>;
 export type IconElement = Extract<Element, { type: "icon" }>;
-/** If spacer support is unknown or absent for app.cli_version, return a literal string for the entire tree. */
 export type SpacerElement = Extract<Element, { type: "spacer" }>;
 export type CodeElement = Extract<Element, { type: "code" }>;
 type BoxColumnProps = ColProps & { [K in Exclude<keyof RowProps, keyof ColProps>]?: never };
