@@ -35,6 +35,7 @@ use file_update::derive_new_contents_from_chunks;
 pub use file_update::unified_diff_from_chunks;
 pub use file_update::unified_diff_from_chunks_with_context;
 pub use invocation::MaybeApplyPatch;
+pub use invocation::checked_patch_cwd;
 pub use invocation::maybe_parse_apply_patch;
 pub use invocation::maybe_parse_apply_patch_verified;
 pub use invocation::verify_apply_patch_args;
@@ -128,7 +129,6 @@ impl PartialEq for IoError {
 pub struct ApplyPatchArgs {
     pub patch: String,
     pub hunks: Vec<Hunk>,
-    pub workdir: Option<String>,
     pub environment_id: Option<String>,
 }
 

@@ -691,7 +691,7 @@ async fn environment_owned_patch_hooks_keep_effective_cwd() -> Result<()> {
     selection.config = EnvironmentConfigState::Ready(config);
     let call_id = "environment-patch-cwd";
     let patch = "*** Begin Patch\n*** Add File: original.txt\n+inner edit\n*** End Patch";
-    let command = format!("cd inner && apply_patch <<'PATCH'\n{patch}\nPATCH");
+    let command = format!("cd inner/../inner && apply_patch <<'PATCH'\n{patch}\nPATCH");
     let args = json!({"cmd": command, "workdir": "outer", "login": false});
     let responses = mount_sse_sequence(
         &server,

@@ -1,5 +1,4 @@
 use codex_apply_patch::ApplyPatchOptions;
-use codex_apply_patch::MaybeApplyPatchVerified;
 use codex_apply_patch::apply_patch_with_options;
 use codex_apply_patch::parse_patch;
 use codex_apply_patch::verify_apply_patch_args;
@@ -70,16 +69,13 @@ async fn no_follow_rechecks_paths_after_verification() -> anyhow::Result<()> {
     fs::write(root.join("outside/file.txt"), "original\n")?;
     let cwd = PathUri::from_host_native_path(&root)?;
     let patch = "*** Begin Patch\n*** Update File: approved/file.txt\n@@\n-original\n+changed\n*** End Patch";
-    let MaybeApplyPatchVerified::Body(action) = verify_apply_patch_args(
+    let action = verify_apply_patch_args(
         parse_patch(patch)?,
         &cwd,
         LOCAL_FS.as_ref(),
         /*sandbox*/ None,
     )
-    .await
-    else {
-        panic!("regular-file patch should verify");
-    };
+    .await?;
     fs::rename(root.join("approved"), root.join("original"))?;
     symlink(root.join("outside"), root.join("approved"))?;
 

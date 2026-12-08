@@ -320,6 +320,19 @@ async fn serve_exec_with_pushed_events(
             Some("environment/info") => {
                 respond_environment_info(&mut websocket, &request["id"], scenario).await;
             }
+            Some("fs/getMetadata") if request["params"]["path"] == "file:///C:/workspace" => {
+                send_exec_server_json(
+                    &mut websocket,
+                    json!({
+                        "id": request["id"],
+                        "result": {
+                            "isDirectory": true, "isFile": false, "isSymlink": false,
+                            "size": 0, "createdAtMs": 0, "modifiedAtMs": 0,
+                        }
+                    }),
+                )
+                .await;
+            }
             Some("fs/getMetadata") => {
                 send_exec_server_json(
                     &mut websocket,

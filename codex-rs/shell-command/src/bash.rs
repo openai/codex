@@ -235,7 +235,8 @@ fn parse_literal_command_from_node(cmd: Node<'_>, src: &str) -> Option<Vec<Strin
     found_command_name.then_some(words)
 }
 
-fn parse_literal_shell_word(node: Node<'_>, src: &str) -> Option<String> {
+/// Read literal shell text. For concatenations this joins the named children only.
+pub fn parse_literal_shell_word(node: Node<'_>, src: &str) -> Option<String> {
     match node.kind() {
         "word" | "number" if is_literal_word_or_number(node, src) => {
             Some(node.utf8_text(src.as_bytes()).ok()?.to_owned())

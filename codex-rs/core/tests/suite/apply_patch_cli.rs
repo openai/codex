@@ -1524,6 +1524,46 @@ async fn apply_patch_cli_verification_failure_has_no_side_effects() -> Result<()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn intercepted_patch_requires_a_valid_working_directory() -> Result<()> {
+    skip_if_wine_exec!(Ok(()), "uses a POSIX shell heredoc and cd command");
+    skip_if_no_network!(Ok(()));
+
+    let harness = apply_patch_harness_with(|builder| builder.with_model("gpt-5.5")).await?;
+    harness.write_file("README.md", "keep me\n").await?;
+    harness.create_dir_all("sub").await?;
+    let patch = "apply_patch <<'EOF'
+*** Begin Patch
+*** Delete File: ../README.md
+*** End Patch
+EOF";
+    mount_sse_sequence(
+        harness.server(),
+        vec![
+            sse(vec![
+                ev_exec_command_call("cd", &format!("cd missing && {patch}")),
+                ev_exec_command_call("parent", &format!("cd missing/../sub && {patch}")),
+                ev_exec_command_call_with_args("cwd", &json!({"workdir": "missing", "cmd": patch})),
+                ev_completed("calls"),
+            ]),
+            sse(vec![ev_completed("done")]),
+        ],
+    )
+    .await;
+
+    harness.submit("apply the patch").await?;
+
+    assert_eq!(harness.read_file_text("README.md").await?, "keep me\n");
+    for call_id in ["cd", "parent", "cwd"] {
+        let output = harness.function_call_stdout(call_id).await;
+        assert!(
+            output.contains("Cannot change directory") && output.contains("missing"),
+            "{output}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn apply_patch_exec_command_heredoc_with_cd_updates_relative_workdir() -> Result<()> {
     // TODO(anp): Remove after apply_patch shell fixtures use target-native commands.
     skip_if_wine_exec!(Ok(()), "uses a POSIX shell heredoc and cd command");

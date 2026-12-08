@@ -41,7 +41,8 @@ async fn windows_exec_server_runs_with_native_shell_and_cwd() -> Result<()> {
     const VERIFY_COMMAND: &str = r#"$path = Join-Path (Get-Location) 'codex-apply-patch-smoke.txt'; if (-not (Test-Path $path)) { exit 1 }; if ([IO.File]::ReadAllText($path) -ne "patched through unified exec`n") { exit 2 }; Remove-Item $path"#;
 
     WineExecServer
-        .scope(|exec_server_url, _wine_prefix| async move {
+        .scope(|exec_server_url, wine_prefix| async move {
+            std::fs::create_dir_all(wine_prefix.join("drive_c/codex-home/apply-patch-smoke/nested"))?;
             let server = start_mock_server().await;
             let arguments = serde_json::to_string(&json!({
                 "cmd": COMMAND,

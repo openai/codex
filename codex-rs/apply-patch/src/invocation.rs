@@ -1,7 +1,12 @@
 use std::collections::HashMap;
+use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::sync::LazyLock;
 
 use codex_exec_server::ExecutorFileSystem;
+use codex_exec_server::FileSystemSandboxContext;
+use codex_exec_server::GetMetadataOptions;
+use codex_shell_command::bash::parse_literal_shell_word;
 use tree_sitter::Parser;
 use tree_sitter::Query;
 use tree_sitter::QueryCursor;
@@ -21,7 +26,6 @@ use crate::parser::parse_patch;
 use crate::unified_diff_from_chunks;
 use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
-use std::str::Utf8Error;
 use tree_sitter::LanguageError;
 
 const APPLY_PATCH_COMMANDS: [&str; 2] = ["apply_patch", "applypatch"];
@@ -35,7 +39,10 @@ enum ApplyPatchShell {
 
 #[derive(Debug, PartialEq)]
 pub enum MaybeApplyPatch {
-    Body(ApplyPatchArgs),
+    Body {
+        args: ApplyPatchArgs,
+        workdir: Option<String>,
+    },
     ImplicitInvocation,
     ShellParseError(ExtractHeredocError),
     PatchParseError(ParseError),
@@ -45,8 +52,8 @@ pub enum MaybeApplyPatch {
 #[derive(Debug, PartialEq)]
 pub enum ExtractHeredocError {
     CommandDidNotStartWithApplyPatch,
+    UnsupportedInvocation,
     FailedToLoadBashGrammar(LanguageError),
-    HeredocNotUtf8(Utf8Error),
     FailedToParsePatchIntoAst,
     FailedToFindHeredocBody,
 }
@@ -97,55 +104,35 @@ fn parse_shell_script<'a>(argv: &'a [String], cwd: &PathUri) -> Option<(ApplyPat
     }
 }
 
-fn extract_apply_patch_from_shell(
-    shell: ApplyPatchShell,
-    script: &str,
-) -> std::result::Result<(String, Option<String>), ExtractHeredocError> {
-    match shell {
-        ApplyPatchShell::Unix | ApplyPatchShell::PowerShell | ApplyPatchShell::Cmd => {
-            extract_apply_patch_from_bash(script)
-        }
-    }
-}
-
-fn is_implicit_patch(argv: &[String], cwd: &PathUri) -> bool {
-    let body = match argv {
-        [body] => Some(body.as_str()),
-        _ => parse_shell_script(argv, cwd).map(|(_, script)| script),
-    };
-    body.is_some_and(|body| parse_patch(body).is_ok())
-}
-
-// TODO: make private once we remove tests in lib.rs
 /// `cwd` supplies the path convention used to interpret the shell executable in `argv`.
 pub fn maybe_parse_apply_patch(argv: &[String], cwd: &PathUri) -> MaybeApplyPatch {
-    if is_implicit_patch(argv, cwd) {
-        return MaybeApplyPatch::ImplicitInvocation;
-    }
-
-    match argv {
-        // Direct invocation: apply_patch <patch>
-        [cmd, body] if APPLY_PATCH_COMMANDS.contains(&cmd.as_str()) => match parse_patch(body) {
-            Ok(source) => MaybeApplyPatch::Body(source),
-            Err(e) => MaybeApplyPatch::PatchParseError(e),
-        },
-        // Shell heredoc form: (optional `cd <path> &&`) apply_patch <<'EOF' ...
-        _ => match parse_shell_script(argv, cwd) {
-            Some((shell, script)) => match extract_apply_patch_from_shell(shell, script) {
-                Ok((body, workdir)) => match parse_patch(&body) {
-                    Ok(mut source) => {
-                        source.workdir = workdir;
-                        MaybeApplyPatch::Body(source)
-                    }
-                    Err(e) => MaybeApplyPatch::PatchParseError(e),
-                },
+    let (body, workdir) = match argv {
+        [body] if parse_patch(body).is_ok() => return MaybeApplyPatch::ImplicitInvocation,
+        [cmd, body] if APPLY_PATCH_COMMANDS.contains(&cmd.as_str()) => (body.as_str(), None),
+        _ => {
+            let Some((shell, script)) = parse_shell_script(argv, cwd) else {
+                return MaybeApplyPatch::NotApplyPatch;
+            };
+            if parse_patch(script).is_ok() {
+                return MaybeApplyPatch::ImplicitInvocation;
+            }
+            match extract_apply_patch_from_shell(shell, script) {
+                Ok(patch) => patch,
                 Err(ExtractHeredocError::CommandDidNotStartWithApplyPatch) => {
-                    MaybeApplyPatch::NotApplyPatch
+                    return MaybeApplyPatch::NotApplyPatch;
                 }
-                Err(e) => MaybeApplyPatch::ShellParseError(e),
-            },
-            None => MaybeApplyPatch::NotApplyPatch,
-        },
+                Err(ExtractHeredocError::UnsupportedInvocation) => {
+                    return MaybeApplyPatch::PatchParseError(ParseError::InvalidPatchError(
+                        "Unsupported apply_patch invocation.".to_owned(),
+                    ));
+                }
+                Err(e) => return MaybeApplyPatch::ShellParseError(e),
+            }
+        }
+    };
+    match parse_patch(body) {
+        Ok(args) => MaybeApplyPatch::Body { args, workdir },
+        Err(e) => MaybeApplyPatch::PatchParseError(e),
     }
 }
 
@@ -155,10 +142,23 @@ pub async fn maybe_parse_apply_patch_verified(
     argv: &[String],
     cwd: &PathUri,
     fs: &dyn ExecutorFileSystem,
-    sandbox: Option<&codex_exec_server::FileSystemSandboxContext>,
+    sandbox: Option<&FileSystemSandboxContext>,
 ) -> MaybeApplyPatchVerified {
     match maybe_parse_apply_patch(argv, cwd) {
-        MaybeApplyPatch::Body(args) => verify_apply_patch_args(args, cwd, fs, sandbox).await,
+        MaybeApplyPatch::Body { args, workdir } => {
+            let result = async {
+                let (cwd, physical_cwd) =
+                    checked_patch_cwd(cwd, workdir.as_deref(), fs, sandbox).await?;
+                args.check_patch_parents(&cwd, &physical_cwd, fs, sandbox)
+                    .await?;
+                verify_apply_patch_args(args, &cwd, fs, sandbox).await
+            }
+            .await;
+            match result {
+                Ok(action) => MaybeApplyPatchVerified::Body(action),
+                Err(err) => MaybeApplyPatchVerified::CorrectnessError(err),
+            }
+        }
         MaybeApplyPatch::ImplicitInvocation => {
             MaybeApplyPatchVerified::CorrectnessError(ApplyPatchError::ImplicitInvocation)
         }
@@ -168,38 +168,17 @@ pub async fn maybe_parse_apply_patch_verified(
     }
 }
 
+/// Verify file changes in the selected patch directory.
 pub async fn verify_apply_patch_args(
     args: ApplyPatchArgs,
     cwd: &PathUri,
     fs: &dyn ExecutorFileSystem,
-    sandbox: Option<&codex_exec_server::FileSystemSandboxContext>,
-) -> MaybeApplyPatchVerified {
-    match try_verify_apply_patch_args(args, cwd, fs, sandbox).await {
-        Ok(action) => MaybeApplyPatchVerified::Body(action),
-        Err(err) => MaybeApplyPatchVerified::CorrectnessError(err),
-    }
-}
-
-async fn try_verify_apply_patch_args(
-    args: ApplyPatchArgs,
-    cwd: &PathUri,
-    fs: &dyn ExecutorFileSystem,
-    sandbox: Option<&codex_exec_server::FileSystemSandboxContext>,
+    sandbox: Option<&FileSystemSandboxContext>,
 ) -> Result<ApplyPatchAction, ApplyPatchError> {
-    let ApplyPatchArgs {
-        patch,
-        hunks,
-        workdir,
-        ..
-    } = args;
-    let effective_cwd = workdir
-        .as_ref()
-        .map(|dir| cwd.join(dir))
-        .transpose()?
-        .unwrap_or_else(|| cwd.clone());
+    let ApplyPatchArgs { patch, hunks, .. } = args;
     let mut changes = HashMap::new();
     for hunk in hunks {
-        let path = hunk.resolve_path(&effective_cwd)?;
+        let path = hunk.resolve_path(cwd)?;
         if changes.contains_key(&path) {
             return Err(ParseError::InvalidPatchError(format!(
                 "multiple operations target {}",
@@ -239,7 +218,7 @@ async fn try_verify_apply_patch_args(
                     ApplyPatchFileChange::Update {
                         unified_diff,
                         move_path: move_path
-                            .map(|path| effective_cwd.join(&path.to_string_lossy()))
+                            .map(|path| cwd.join(&path.to_string_lossy()))
                             .transpose()?,
                         new_content: contents,
                     },
@@ -250,96 +229,181 @@ async fn try_verify_apply_patch_args(
     Ok(ApplyPatchAction {
         changes,
         patch,
-        cwd: effective_cwd,
+        cwd: cwd.clone(),
     })
 }
 
-/// Extract the heredoc body (and optional `cd` workdir) from a `bash -lc` script
-/// that invokes the apply_patch tool using a heredoc.
-///
-/// Supported top‑level forms (must be the only top‑level statement):
-/// - `apply_patch <<'EOF'\n...\nEOF`
-/// - `cd <path> && apply_patch <<'EOF'\n...\nEOF`
-///
-/// Notes about matching:
-/// - Parsed with Tree‑sitter Bash and a strict query that uses anchors so the
-///   heredoc‑redirected statement is the only top‑level statement.
-/// - The connector between `cd` and `apply_patch` must be `&&` (not `|` or `||`).
-/// - Exactly one positional `word` argument is allowed for `cd` (no flags, no quoted
-///   strings, no second argument).
-/// - The apply command is validated in‑query via `#any-of?` to allow `apply_patch`
-///   or `applypatch`.
-/// - Preceding or trailing commands (e.g., `echo ...;` or `... && echo done`) do not match.
-///
-/// Returns `(heredoc_body, Some(path))` when the `cd` variant matches, or
-/// `(heredoc_body, None)` for the direct form. Errors are returned if the script
-/// cannot be parsed or does not match the allowed patterns.
-fn extract_apply_patch_from_bash(
+/// Check the shell's starting directory and inline cd before running hooks.
+/// Keep the requested path for hooks, permissions and edits. Only use the
+/// physical directory to check whether `..` changes the target.
+pub async fn checked_patch_cwd(
+    cwd: &PathUri,
+    workdir: Option<&str>,
+    fs: &dyn ExecutorFileSystem,
+    sandbox: Option<&FileSystemSandboxContext>,
+) -> Result<(PathUri, PathUri), ApplyPatchError> {
+    let start = checked_directory(cwd.clone(), fs, sandbox).await?;
+    let Some(cd) = workdir else {
+        return Ok(start);
+    };
+    // A lexical join would silently discard the missing directory in missing/../src.
+    for dir in parent_steps(cwd, cd)? {
+        let (dir, physical) = checked_directory(dir, fs, sandbox).await?;
+        checked_parent(&dir, &physical, fs, sandbox).await?;
+    }
+    checked_directory(cwd.join(cd)?, fs, sandbox).await
+}
+
+impl ApplyPatchArgs {
+    /// Check the final paths after hook rewrites, including both ends of a move.
+    pub async fn check_patch_parents(
+        &self,
+        cwd: &PathUri,
+        physical_cwd: &PathUri,
+        fs: &dyn ExecutorFileSystem,
+        sandbox: Option<&FileSystemSandboxContext>,
+    ) -> Result<(), ApplyPatchError> {
+        if cwd == physical_cwd {
+            return Ok(());
+        }
+        let mut parents = HashSet::new();
+        for hunk in &self.hunks {
+            let (source, destination) = hunk.paths();
+            for path in std::iter::once(source).chain(destination) {
+                let path = path.to_string_lossy();
+                if path.contains("..") && cwd.join(&path)? != physical_cwd.join(&path)? {
+                    parents.extend(parent_steps(cwd, &path)?);
+                }
+            }
+        }
+
+        // Only `..` steps out of the working directory or its ancestors can
+        // disagree. Walk those parents once, even if many files use the same path.
+        let (mut dir, mut physical) = (cwd.clone(), physical_cwd.clone());
+        while dir != physical && parents.remove(&dir) {
+            (dir, physical) = checked_parent(&dir, &physical, fs, sandbox).await?;
+        }
+        Ok(())
+    }
+}
+
+// Keep the trailing slash when sending a Windows drive root to the executor.
+// Otherwise file:///C: becomes the drive-relative path C: on Windows.
+fn directory_uri(path: PathUri) -> Result<PathUri, ApplyPatchError> {
+    // Use the same spelling for dir/, dir/. and dir when comparing parents.
+    let path = path.join(".")?;
+    if matches!(path.decoded_path_bytes().as_ref(), [b'/', drive, b':'] if drive.is_ascii_alphabetic())
+    {
+        return Ok(PathUri::parse(&format!("{path}/"))?);
+    }
+    Ok(path)
+}
+
+// Return the directories that a lexical join would erase at each `..`.
+// On Windows the first component can start immediately after a drive prefix.
+fn parent_steps(cwd: &PathUri, path: &str) -> Result<Vec<PathUri>, ApplyPatchError> {
+    let separators: &[char] = match cwd.infer_path_convention() {
+        Some(PathConvention::Windows) => &['/', '\\', ':'],
+        _ => &['/'],
+    };
+    let mut dirs = Vec::new();
+    let mut offset = 0;
+    for part in path.split_inclusive(separators) {
+        if part.trim_end_matches(separators) == ".." {
+            dirs.push(directory_uri(cwd.join(&path[..offset])?)?);
+        }
+        offset += part.len();
+    }
+    Ok(dirs)
+}
+
+async fn checked_parent(
+    dir: &PathUri,
+    physical: &PathUri,
+    fs: &dyn ExecutorFileSystem,
+    sandbox: Option<&FileSystemSandboxContext>,
+) -> Result<(PathUri, PathUri), ApplyPatchError> {
+    let parent = directory_uri(dir.join("..")?)?;
+    let physical_parent = directory_uri(physical.join("..")?)?;
+    if dir != physical
+        && directory_uri(fs.canonicalize(&parent, sandbox).await?)? != physical_parent
+    {
+        return Err(ParseError::InvalidPatchError(format!(
+            "Ambiguous parent of {}. Retry with an absolute path.",
+            dir.inferred_native_path_string()
+        ))
+        .into());
+    }
+    Ok((parent, physical_parent))
+}
+
+async fn checked_directory(
+    path: PathUri,
+    fs: &dyn ExecutorFileSystem,
+    sandbox: Option<&FileSystemSandboxContext>,
+) -> Result<(PathUri, PathUri), ApplyPatchError> {
+    let path = directory_uri(path)?;
+    let cd_error = |source| IoError {
+        context: format!(
+            "Cannot change directory to {}",
+            path.inferred_native_path_string()
+        ),
+        source,
+    };
+    let resolved = directory_uri(fs.canonicalize(&path, sandbox).await.map_err(cd_error)?)?;
+    if resolved.infer_path_convention() == Some(PathConvention::Posix) {
+        // Looking up a child checks both that this is a directory and that we can
+        // search it. The child need not exist. Never create it or follow a link.
+        let child = resolved.join(".codex-cd-check")?;
+        let options = GetMetadataOptions {
+            follow_symlinks: false,
+        };
+        if let Err(err) = fs.get_metadata(&child, options, sandbox).await
+            && err.kind() != ErrorKind::NotFound
+        {
+            return Err(cd_error(err).into());
+        }
+    } else if !fs
+        .get_metadata(&resolved, Default::default(), sandbox)
+        .await
+        .map_err(cd_error)?
+        .is_directory
+    {
+        return Err(cd_error(ErrorKind::NotADirectory.into()).into());
+    }
+    Ok((path, resolved))
+}
+
+/// Recognize a standalone apply_patch heredoc, optionally preceded by a single
+/// `cd <path> &&`. The outer anchors exclude unrelated commands. Reject unsafe
+/// arguments after matching so they cannot fall through and skip patch hooks.
+fn extract_apply_patch_from_shell(
+    shell: ApplyPatchShell,
     src: &str,
-) -> std::result::Result<(String, Option<String>), ExtractHeredocError> {
-    // This function uses a Tree-sitter query to recognize one of two
-    // whole-script forms, each expressed as a single top-level statement:
-    //
-    // 1. apply_patch <<'EOF'\n...\nEOF
-    // 2. cd <path> && apply_patch <<'EOF'\n...\nEOF
-    //
-    // Key ideas when reading the query:
-    // - dots (`.`) between named nodes enforces adjacency among named children and
-    //   anchor to the start/end of the expression.
-    // - we match a single redirected_statement directly under program with leading
-    //   and trailing anchors (`.`). This ensures it is the only top-level statement
-    //   (so prefixes like `echo ...;` or suffixes like `... && echo done` do not match).
-    //
-    // Overall, we want to be conservative and only match the intended forms, as other
-    // forms are likely to be model errors, or incorrectly interpreted by later code.
-    //
-    // If you're editing this query, it's helpful to start by creating a debugging binary
-    // which will let you see the AST of an arbitrary bash script passed in, and optionally
-    // also run an arbitrary query against the AST. This is useful for understanding
-    // how tree-sitter parses the script and whether the query syntax is correct. Be sure
-    // to test both positive and negative cases.
+) -> Result<(&str, Option<String>), ExtractHeredocError> {
     static APPLY_PATCH_QUERY: LazyLock<Query> = LazyLock::new(|| {
         let language = BASH.into();
         #[expect(clippy::expect_used)]
         Query::new(
             &language,
             r#"
-            (
-              program
-                . (redirected_statement
-                    body: (command
-                            name: (command_name (word) @apply_name) .)
-                    (#any-of? @apply_name "apply_patch" "applypatch")
-                    redirect: (heredoc_redirect
-                                . (heredoc_start)
-                                . (heredoc_body) @heredoc
-                                . (heredoc_end)
-                                .))
-                .)
-
-            (
-              program
-                . (redirected_statement
-                    body: (list
-                            . (command
-                                name: (command_name (word) @cd_name) .
-                                argument: [
-                                  (word) @cd_path
-                                  (string (string_content) @cd_path)
-                                  (raw_string) @cd_raw_string
-                                ] .)
-                            "&&"
-                            . (command
-                                name: (command_name (word) @apply_name))
-                            .)
-                    (#eq? @cd_name "cd")
-                    (#any-of? @apply_name "apply_patch" "applypatch")
-                    redirect: (heredoc_redirect
-                                . (heredoc_start)
-                                . (heredoc_body) @heredoc
-                                . (heredoc_end)
-                                .))
-                .)
+            (program
+              . (redirected_statement
+                  body: [
+                    (command name: (command_name (word)) @apply_name .) @apply
+                    (list
+                      . (command name: (command_name (word)) @cd_name .
+                                 argument: (_) @cd_path .)
+                      "&&"
+                      . (command name: (command_name (word)) @apply_name) @apply .)
+                  ]
+                  redirect: (heredoc_redirect
+                              . (heredoc_start)
+                              . (heredoc_body) @heredoc
+                              . (heredoc_end) .)
+                  (#eq? @cd_name "cd")
+                  (#any-of? @apply_name "apply_patch" "applypatch")) @statement
+              .)
             "#,
         )
         .expect("valid bash query")
@@ -354,56 +418,66 @@ fn extract_apply_patch_from_bash(
         .parse(src, None)
         .ok_or(ExtractHeredocError::FailedToParsePatchIntoAst)?;
 
-    let bytes = src.as_bytes();
-    let root = tree.root_node();
-
     let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(&APPLY_PATCH_QUERY, root, bytes);
-    while let Some(m) = matches.next() {
-        let mut heredoc_text: Option<String> = None;
-        let mut cd_path: Option<String> = None;
+    let mut matches = cursor.matches(&APPLY_PATCH_QUERY, tree.root_node(), src.as_bytes());
+    let Some(m) = matches.next() else {
+        return Err(ExtractHeredocError::CommandDidNotStartWithApplyPatch);
+    };
 
-        for capture in m.captures.iter() {
-            let name = APPLY_PATCH_QUERY.capture_names()[capture.index as usize];
-            match name {
-                "heredoc" => {
-                    let text = capture
-                        .node
-                        .utf8_text(bytes)
-                        .map_err(ExtractHeredocError::HeredocNotUtf8)?
-                        .trim_end_matches('\n')
-                        .to_string();
-                    heredoc_text = Some(text);
-                }
-                "cd_path" => {
-                    let text = capture
-                        .node
-                        .utf8_text(bytes)
-                        .map_err(ExtractHeredocError::HeredocNotUtf8)?
-                        .to_string();
-                    cd_path = Some(text);
-                }
-                "cd_raw_string" => {
-                    let raw = capture
-                        .node
-                        .utf8_text(bytes)
-                        .map_err(ExtractHeredocError::HeredocNotUtf8)?;
-                    let trimmed = raw
-                        .strip_prefix('\'')
-                        .and_then(|s| s.strip_suffix('\''))
-                        .unwrap_or(raw);
-                    cd_path = Some(trimmed.to_string());
-                }
-                _ => {}
-            }
-        }
-
-        if let Some(heredoc) = heredoc_text {
-            return Ok((heredoc, cd_path));
-        }
+    if tree.root_node().has_error() {
+        return Err(ExtractHeredocError::UnsupportedInvocation);
     }
 
-    Err(ExtractHeredocError::CommandDidNotStartWithApplyPatch)
+    let mut heredoc = None;
+    let mut cd_path = None;
+    for capture in m.captures {
+        let node = capture.node;
+        let text = &src[node.byte_range()];
+        match APPLY_PATCH_QUERY.capture_names()[capture.index as usize] {
+            "heredoc" => heredoc = Some(text.trim_end_matches('\n')),
+            "statement" if node.named_child_count() != 2 => {
+                return Err(ExtractHeredocError::UnsupportedInvocation);
+            }
+            "cd_name" if node.prev_named_sibling().is_some() => {
+                return Err(ExtractHeredocError::UnsupportedInvocation);
+            }
+            // Keep assignments like LANG=C, but a redirect can fail before the patch runs.
+            "apply"
+                if node.child_by_field_name("redirect").is_some()
+                    || node.child_by_field_name("argument").is_some() =>
+            {
+                return Err(ExtractHeredocError::UnsupportedInvocation);
+            }
+            "cd_path" => {
+                let dir = match node.kind() {
+                    // Windows paths keep their backslashes, including the UNC prefix.
+                    "word" if shell != ApplyPatchShell::Unix => text
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || r"/\._-:@+".contains(c))
+                        .then(|| text.to_owned()),
+                    "string" if shell != ApplyPatchShell::Unix => text
+                        .strip_prefix('"')
+                        .and_then(|s| s.strip_suffix('"'))
+                        .filter(|s| !s.contains(['"', '$', '`', '%', '!', '*', '?', '[', ']']))
+                        .map(str::to_owned),
+                    // A concatenation can omit punctuation, e.g. the '$' in src$.
+                    "word" | "string" | "raw_string" => parse_literal_shell_word(node, src),
+                    _ => None,
+                }
+                // PathUri::join strips tabs and line breaks, which can select a different directory.
+                .filter(|dir| {
+                    !dir.is_empty() && !dir.starts_with('-') && !dir.contains(['\t', '\n', '\r'])
+                })
+                .ok_or(ExtractHeredocError::UnsupportedInvocation)?;
+                cd_path = Some(dir);
+            }
+            _ => {}
+        }
+    }
+    Ok((
+        heredoc.ok_or(ExtractHeredocError::FailedToFindHeredocBody)?,
+        cd_path,
+    ))
 }
 
 #[cfg(test)]
@@ -482,9 +556,9 @@ mod tests {
         expected_workdir: Option<&str>,
     ) {
         match maybe_parse_apply_patch(&args, cwd) {
-            MaybeApplyPatch::Body(ApplyPatchArgs { hunks, workdir, .. }) => {
+            MaybeApplyPatch::Body { args, workdir } => {
                 assert_eq!(workdir.as_deref(), expected_workdir);
-                assert_eq!(hunks, expected_single_add());
+                assert_eq!(args.hunks, expected_single_add());
             }
             result => panic!("expected MaybeApplyPatch::Body got {result:?}"),
         }
@@ -570,9 +644,9 @@ mod tests {
             &args,
             &PathUri::parse("file:///workspace").expect("valid POSIX test cwd"),
         ) {
-            MaybeApplyPatch::Body(ApplyPatchArgs { hunks, .. }) => {
+            MaybeApplyPatch::Body { args, .. } => {
                 assert_eq!(
-                    hunks,
+                    args.hunks,
                     vec![Hunk::AddFile {
                         path: PathBuf::from("foo"),
                         contents: "hi\n".to_string()
@@ -598,9 +672,9 @@ mod tests {
             &args,
             &PathUri::parse("file:///workspace").expect("valid POSIX test cwd"),
         ) {
-            MaybeApplyPatch::Body(ApplyPatchArgs { hunks, .. }) => {
+            MaybeApplyPatch::Body { args, .. } => {
                 assert_eq!(
-                    hunks,
+                    args.hunks,
                     vec![Hunk::AddFile {
                         path: PathBuf::from("foo"),
                         contents: "hi\n".to_string()
@@ -640,10 +714,10 @@ PATCH"#,
             &args,
             &PathUri::parse("file:///workspace").expect("valid POSIX test cwd"),
         ) {
-            MaybeApplyPatch::Body(ApplyPatchArgs { hunks, workdir, .. }) => {
+            MaybeApplyPatch::Body { args, workdir } => {
                 assert_eq!(workdir, None);
                 assert_eq!(
-                    hunks,
+                    args.hunks,
                     vec![Hunk::AddFile {
                         path: PathBuf::from("foo"),
                         contents: "hi\n".to_string()
@@ -675,7 +749,8 @@ PATCH"#,
 
     #[tokio::test]
     async fn test_apply_patch_interception_uses_cwd_convention_for_windows_pwsh_path() {
-        let script = heredoc_script("");
+        assert_match_args(args_pwsh(&heredoc_script(r"cd .\src && ")), Some(r".\src"));
+        let script = heredoc_script(r#"cd "\\server\shared folder" && "#);
         assert_match_args_with_cwd(
             strs_to_strings(&[
                 r"C:\Program Files\PowerShell\7\pwsh.exe",
@@ -684,7 +759,7 @@ PATCH"#,
                 &script,
             ]),
             &PathUri::parse("file:///C:/windows").expect("valid Windows test cwd"),
-            /*expected_workdir*/ None,
+            Some(r"\\server\shared folder"),
         );
     }
 
@@ -720,8 +795,21 @@ PATCH"#,
     }
 
     #[tokio::test]
-    async fn test_cd_double_quoted_path_with_spaces() {
+    async fn test_cd_path_must_be_literal() {
         assert_match(&heredoc_script("cd \"foo bar\" && "), Some("foo bar"));
+        assert_match(&heredoc_script("cd \"src$\" && "), Some("src$"));
+        let cwd = PathUri::parse("file:///workspace").unwrap();
+        for prefix in [
+            r#"cd "packages/$PACKAGE" && "#,
+            "cd ~/repo && ",
+            "cd src$ && ",
+            "CDPATH=nested cd src && ",
+        ] {
+            assert_matches!(
+                maybe_parse_apply_patch(&args_bash(&heredoc_script(prefix)), &cwd),
+                MaybeApplyPatch::PatchParseError(_)
+            );
+        }
     }
 
     #[tokio::test]
@@ -814,7 +902,7 @@ PATCH"#,
     #[tokio::test]
     async fn test_apply_patch_resolves_move_path_with_effective_cwd() {
         let session_dir = tempdir().unwrap();
-        let worktree_rel = "alt";
+        let worktree_rel = "nested/alt";
         let worktree_dir = session_dir.path().join(worktree_rel);
         fs::create_dir_all(&worktree_dir).unwrap();
 
@@ -832,11 +920,10 @@ PATCH"#,
         ));
 
         let shell_script = format!("cd {worktree_rel} && apply_patch <<'PATCH'\n{patch}\nPATCH");
-        let argv = vec!["bash".into(), "-lc".into(), shell_script];
-
+        let cwd = PathUri::from_host_native_path(session_dir.path()).unwrap();
         let result = maybe_parse_apply_patch_verified(
-            &argv,
-            &PathUri::from_host_native_path(session_dir.path()).expect("absolute test path"),
+            &args_bash(&shell_script),
+            &cwd,
             LOCAL_FS.as_ref(),
             /*sandbox*/ None,
         )
@@ -866,6 +953,24 @@ PATCH"#,
                 assert_eq!(move_path.as_ref(), Some(&expected_move_path));
             }
             other => panic!("expected update change, got {other:?}"),
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&worktree_dir, session_dir.path().join("link")).unwrap();
+            let ambiguous = shell_script
+                .replace(worktree_rel, "link")
+                .replace(dest_name, "../renamed.txt");
+            let result = maybe_parse_apply_patch_verified(
+                &args_bash(&ambiguous),
+                &cwd,
+                LOCAL_FS.as_ref(),
+                /*sandbox*/ None,
+            )
+            .await;
+            assert_matches!(
+                result,
+                MaybeApplyPatchVerified::CorrectnessError(error) if error.to_string().contains("Ambiguous")
+            );
         }
     }
 
