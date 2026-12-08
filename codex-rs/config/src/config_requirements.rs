@@ -168,6 +168,8 @@ impl<T> std::ops::DerefMut for ConstrainedWithSource<T> {
 /// normalization.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConfigRequirements {
+    /// Only [gateway] enrollment can supply the managed Gateway URL and OAuth grant.
+    pub gateway_enrolled: bool,
     pub allowed_login_methods: Option<Sourced<Vec<ForcedLoginMethod>>>,
     pub allowed_chatgpt_workspaces: Option<Sourced<Vec<String>>>,
     pub cli_auth_credentials_store: Option<Sourced<AuthCredentialsStoreMode>>,
@@ -218,6 +220,7 @@ pub struct ConfigRequirements {
 impl Default for ConfigRequirements {
     fn default() -> Self {
         Self {
+            gateway_enrolled: false,
             allowed_login_methods: None,
             allowed_chatgpt_workspaces: None,
             cli_auth_credentials_store: None,
@@ -1455,6 +1458,7 @@ impl<T> std::ops::Deref for Sourced<T> {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ConfigRequirementsWithSources {
+    pub gateway_enrolled: bool,
     pub config_server: Option<Sourced<crate::ConfigServer>>,
     pub allowed_login_methods: Option<Sourced<Vec<ForcedLoginMethod>>>,
     pub allowed_chatgpt_workspaces: Option<Sourced<Vec<String>>>,
@@ -1717,6 +1721,7 @@ impl ConfigRequirementsWithSources {
     /// network field when selecting an executor policy, including on resume.
     pub fn into_toml(self) -> ConfigRequirementsToml {
         let ConfigRequirementsWithSources {
+            gateway_enrolled: _,
             config_server,
             allowed_login_methods,
             allowed_chatgpt_workspaces,
@@ -2357,6 +2362,7 @@ impl TryFrom<ConfigRequirementsWithSources> for ConfigRequirements {
         // defaults also remain there because they are initialization values;
         // model-specific auto-review requirements are runtime constraints.
         let ConfigRequirementsWithSources {
+            gateway_enrolled,
             config_server: _,
             allowed_login_methods,
             allowed_chatgpt_workspaces,
@@ -2757,6 +2763,7 @@ impl TryFrom<ConfigRequirementsWithSources> for ConfigRequirements {
         let guardian_policy_config_source = guardian_policy_config.map(|sourced| sourced.source);
         let guardian_extra_policy_source = guardian_extra_policy.map(|sourced| sourced.source);
         Ok(ConfigRequirements {
+            gateway_enrolled,
             allowed_login_methods,
             allowed_chatgpt_workspaces,
             cli_auth_credentials_store,

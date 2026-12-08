@@ -5,6 +5,7 @@ use std::fmt;
 
 use codex_http_client::validate_endpoint_url;
 use http::header::HeaderName;
+use http::header::HeaderValue;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
@@ -105,6 +106,25 @@ impl Default for GatewayOAuthDelivery {
 }
 
 impl GatewayOAuthDelivery {
+    /// Encode only the Gateway credential. The caller owns the destination and other headers.
+    pub fn header(&self, token: &str) -> Result<(HeaderName, HeaderValue), String> {
+        if token.is_empty() {
+            return Err("gateway access token is empty".into());
+        }
+        let (name, value) = match self {
+            Self::Header { name, scheme } => (
+                HeaderName::from_bytes(name.as_bytes())
+                    .map_err(|_| "invalid gateway header".to_string())?,
+                format!("{scheme} {token}"),
+            ),
+            Self::Cookie { name } => (http::header::COOKIE, format!("{name}={token}")),
+        };
+        let mut value = HeaderValue::from_str(&value)
+            .map_err(|_| "invalid gateway OAuth token header".to_string())?;
+        value.set_sensitive(true);
+        Ok((name, value))
+    }
+
     fn is_authorization_bearer(&self) -> bool {
         matches!(self, Self::Header { name, scheme } if name.eq_ignore_ascii_case("authorization") && scheme.eq_ignore_ascii_case("bearer"))
     }

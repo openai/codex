@@ -1,5 +1,6 @@
 use super::*;
 use codex_backend_client::ApiKeyResponseCost;
+use codex_config::types::OtelExporterKind;
 use codex_core::config::ConfigBuilder;
 use codex_login::AuthCredentialsStoreMode;
 use codex_login::AuthKeyringBackendKind;

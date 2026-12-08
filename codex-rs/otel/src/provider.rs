@@ -574,6 +574,7 @@ fn build_logger(
             });
         }
         OtelExporter::OtlpHttp {
+            auth,
             endpoint,
             headers,
             protocol,
@@ -596,6 +597,7 @@ fn build_logger(
                 tls.as_ref(),
                 OTEL_EXPORTER_OTLP_LOGS_TIMEOUT,
                 headers_helper,
+                auth,
                 HttpExporterTransport::PreferBlocking,
             )?;
             builder = builder.with_batch_exporter(PolicyExporter {
@@ -652,6 +654,7 @@ fn build_tracer_provider<E: ExporterScope>(
             }
         }
         OtelExporter::OtlpHttp {
+            auth,
             endpoint,
             headers,
             protocol,
@@ -682,6 +685,7 @@ fn build_tracer_provider<E: ExporterScope>(
                     tls.as_ref(),
                     OTEL_EXPORTER_OTLP_TRACES_TIMEOUT,
                     headers_helper,
+                    auth,
                     transport,
                 )?
             } else {

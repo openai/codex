@@ -3,8 +3,10 @@
 //! Rotated credentials survive caller cancellation and remain pending until persistence succeeds.
 
 use std::fmt;
+use std::future::Future;
 use std::io;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,6 +27,7 @@ use codex_http_client::HttpClient;
 use codex_http_client::HttpClientBuilder;
 use codex_http_client::HttpClientFactory;
 use codex_keyring_store::KeyringStore;
+use codex_otel::GatewayTokenProvider;
 use http::StatusCode;
 use sha2::Digest;
 use sha2::Sha256;
@@ -508,6 +511,21 @@ impl OAuthSessionManager {
                 error_body_limit: ErrorBodyLimit::Bytes(8 * 1024),
             },
         )
+    }
+}
+
+impl GatewayTokenProvider for OAuthSessionManager {
+    fn access_token<'a>(
+        &'a self,
+        rejected: Option<&'a str>,
+    ) -> Pin<Box<dyn Future<Output = io::Result<String>> + Send + 'a>> {
+        Box::pin(async move {
+            let session = self.clone().without_interactive_login();
+            match rejected {
+                Some(token) => session.refresh_access_token(token).await,
+                None => session.resolve_access_token().await,
+            }
+        })
     }
 }
 

@@ -5,9 +5,11 @@ use std::sync::Arc;
 use crate::ProviderUnauthorizedRecovery;
 use crate::gateway_export::GatewayExport;
 use codex_login::AuthManager;
+use codex_login::AuthRuntimeConfig;
 use codex_login::GatewayAuthError;
 use codex_login::OAuthSessionManager;
 use codex_model_provider_info::GatewayOAuthConfig;
+use codex_model_provider_info::GatewayOAuthSettings;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
@@ -24,6 +26,14 @@ enum GatewayCredentialSource {
 }
 
 impl GatewayAuthManager {
+    /// Share the inference session and credential store with another gateway client.
+    pub fn shared_oauth_session(
+        settings: &GatewayOAuthSettings,
+        runtime: &AuthRuntimeConfig,
+    ) -> std::io::Result<Arc<OAuthSessionManager>> {
+        crate::shared_state::process_shared_state().gateway_oauth_session(settings, runtime)
+    }
+
     pub(crate) fn new(
         provider: &ModelProviderInfo,
         config: &GatewayOAuthConfig,

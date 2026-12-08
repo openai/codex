@@ -162,6 +162,7 @@ pub(crate) fn configure_http_exporter<B: WithHttpConfig>(
     tls: Option<&OtelTlsConfig>,
     timeout_var: &str,
     headers_helper: Option<Arc<HeadersHelper>>,
+    auth: Option<Arc<crate::GatewayAuth>>,
     transport: HttpExporterTransport,
 ) -> Result<(B, Option<NetworkPolicy>), Box<dyn Error>> {
     let policy = factory.network_policy();
@@ -177,6 +178,7 @@ pub(crate) fn configure_http_exporter<B: WithHttpConfig>(
         None
     };
     if headers_helper.is_some()
+        || auth.is_some()
         || account_factory.is_some()
         || matches!(transport, HttpExporterTransport::Async)
     {
@@ -185,6 +187,7 @@ pub(crate) fn configure_http_exporter<B: WithHttpConfig>(
             tls,
             timeout_var,
             headers_helper,
+            auth,
         )?);
     } else if let Some(tls) = tls {
         builder = builder.with_http_client(build_http_client(tls, timeout_var)?);
@@ -199,6 +202,7 @@ pub(crate) fn build_async_http_client(
     tls: Option<&OtelTlsConfig>,
     timeout_var: &str,
     headers_helper: Option<Arc<HeadersHelper>>,
+    auth: Option<Arc<crate::GatewayAuth>>,
 ) -> Result<crate::network_policy::RuntimeHttpClient, Box<dyn Error>> {
     let mut config = codex_http_client::HttpClientTlsConfig::default();
 
@@ -240,7 +244,12 @@ pub(crate) fn build_async_http_client(
     }
 
     let mut builder = codex_http_client::HttpClientBuilder::new().without_request_logging();
-    if headers_helper.is_some() {
+    if headers_helper.is_some() && auth.is_some() {
+        return Err(config_error(
+            "gateway OAuth cannot be combined with an OTLP headers helper",
+        ));
+    }
+    if headers_helper.is_some() || auth.is_some() {
         // Custom credential headers must never follow a collector redirect.
         builder = builder.without_redirects();
     }
@@ -252,6 +261,7 @@ pub(crate) fn build_async_http_client(
             None => tokio::runtime::Handle::try_current()?,
         },
         headers_helper,
+        auth,
     })
 }
 
@@ -356,6 +366,7 @@ mod tests {
             Some(&tls),
             OTEL_EXPORTER_OTLP_TIMEOUT,
             /*headers_helper*/ None,
+            /*auth*/ None,
         )
         .expect("async HTTP client should accept PEM client identity");
     }

@@ -1255,6 +1255,14 @@ protocol = "binary"
         OtelExporterKind::OtlpHttp { .. }
     ));
     assert_eq!(config.otel.trace_exporter, OtelExporterKind::None);
+    config.otel.exporter = OtelExporterKind::Gateway;
+    assert!(config.otel.agent_response_logging_enabled());
+    assert!(config.otel.guardian_assessment_logging_enabled());
+    config.otel.log_agent_responses = false;
+    config.otel.log_guardian_assessments = false;
+    assert!(!config.otel.agent_response_logging_enabled());
+    assert!(!config.otel.guardian_assessment_logging_enabled());
+    config.otel.log_guardian_assessments = true;
     config.otel.exporter = OtelExporterKind::None;
     assert!(!config.otel.guardian_assessment_logging_enabled());
     Ok(())

@@ -656,14 +656,10 @@ async fn multi_agent_v2_tools_emit_collaborator_analytics() -> Result<()> {
 
 #[tokio::test]
 async fn metrics_exporters_respect_analytics_preferences() -> Result<()> {
-    let codex_home = TempDir::new()?;
-    let mut config = ConfigBuilder::default()
-        .codex_home(codex_home.path().to_path_buf())
-        .build()
-        .await?;
     for exporter in [
         OtelExporterKind::None,
         OtelExporterKind::Statsig,
+        OtelExporterKind::Gateway,
         OtelExporterKind::OtlpHttp {
             endpoint: "http://localhost:4318".to_string(),
             headers: HashMap::new(),
@@ -676,6 +672,27 @@ async fn metrics_exporters_respect_analytics_preferences() -> Result<()> {
             tls: None,
         },
     ] {
+        let codex_home = TempDir::new()?;
+        let mut builder = ConfigBuilder::default().codex_home(codex_home.path().to_path_buf());
+        if exporter == OtelExporterKind::Gateway {
+            // The gateway exporter only accepts an administrator-enrolled provider.
+            std::fs::write(
+                codex_home.path().join("requirements.toml"),
+                r#"[gateway]
+base_url = "https://gateway.example/team"
+[gateway.auth]
+authorization_url = "https://login.example/authorize"
+token_url = "https://login.example/token"
+client_id = "codex"
+"#,
+            )?;
+            builder = builder.loader_overrides(
+                codex_config::LoaderOverrides::with_managed_config_path_for_tests(
+                    codex_home.path().join("managed_config.toml"),
+                ),
+            );
+        }
+        let mut config = builder.build().await?;
         config.otel.metrics_exporter = exporter;
         for analytics_enabled in [None, Some(false), Some(true)] {
             config.analytics_enabled = analytics_enabled;
@@ -687,7 +704,9 @@ async fn metrics_exporters_respect_analytics_preferences() -> Result<()> {
                         !cfg!(debug_assertions)
                             && analytics_enabled.unwrap_or(default_analytics_enabled)
                     }
-                    OtelExporterKind::OtlpHttp { .. } | OtelExporterKind::OtlpGrpc { .. } => true,
+                    OtelExporterKind::Gateway
+                    | OtelExporterKind::OtlpHttp { .. }
+                    | OtelExporterKind::OtlpGrpc { .. } => true,
                 };
                 let provider = codex_core::otel_init::build_provider(
                     &config,

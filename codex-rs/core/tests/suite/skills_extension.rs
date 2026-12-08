@@ -2735,6 +2735,7 @@ async fn assert_catalog_model_switch(max_context_tokens: Option<usize>) -> Resul
         exporter: OtelExporter::None,
         trace_exporter: OtelExporter::None,
         metrics_exporter: OtelExporter::OtlpHttp {
+            auth: None,
             endpoint: format!("{}/metrics", server.uri()),
             headers: Default::default(),
             protocol: OtelHttpProtocol::Json,

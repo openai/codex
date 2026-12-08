@@ -8,6 +8,43 @@
 - Low-level metrics APIs via `codex_otel::metrics`.
 - Trace-context helpers via `codex_otel::trace_context` and crate-root re-exports.
 
+## Send telemetry to a managed gateway
+
+With a managed `[gateway]` enrollment and OAuth header delivery,
+select the gateway independently for each signal in the OTEL configuration.
+
+```toml
+[otel]
+exporter = "gateway"
+metrics_exporter = "gateway"
+trace_exporter = "gateway"
+```
+
+Codex sends binary OTLP/HTTP to `/v1/logs`, `/v1/metrics` and `/v1/traces`
+under the enrolled Gateway URL. It uses the saved Gateway OAuth session
+even when another provider handles inference. The default is `Authorization: Bearer`.
+If your Gateway uses a custom header, set the same header in managed
+`requirements.toml` for inference and telemetry.
+
+```toml
+[gateway.auth.delivery]
+kind = "header"
+name = "X-Gateway-Authorization"
+```
+
+Codex sends only the Gateway credential on telemetry requests. Bundle fetches
+continue to use `Authorization: Bearer`. The exporter requires header delivery.
+
+While managed OAuth discovery is pending, the signal stays
+off until the resolved configuration loads. Sign in to the gateway normally.
+Background exports never open a browser and require a usable login. A 401
+permits one refresh and replay of the original batch. Redirects are disabled.
+
+Use a conventional `otlp-http` exporter for a separate collector. It never
+receives the gateway login. A headers helper and gateway OAuth cannot supply
+credentials to the same exporter. Existing prompt and response logging
+preferences still apply.
+
 ## Tracing and logs
 
 Create an OTEL provider from `OtelSettings`. The provider also configures
@@ -29,12 +66,14 @@ let settings = OtelSettings {
     service_name: "codex-cli".to_string(),
     service_version: env!("CARGO_PKG_VERSION").to_string(),
     exporter: OtelExporter::OtlpHttp {
+        auth: None,
         endpoint: "https://otlp.example.com".to_string(),
         headers: std::collections::HashMap::new(),
         protocol: OtelHttpProtocol::Binary,
         tls: None,
     },
     trace_exporter: OtelExporter::OtlpHttp {
+        auth: None,
         endpoint: "https://otlp.example.com".to_string(),
         headers: std::collections::HashMap::new(),
         protocol: OtelHttpProtocol::Binary,
@@ -202,6 +241,7 @@ let metrics = MetricsClient::new(MetricsConfig::otlp(
     "codex-cli",
     env!("CARGO_PKG_VERSION"),
     OtelExporter::OtlpHttp {
+        auth: None,
         endpoint: "https://api.statsig.com/otlp".to_string(),
         headers: std::collections::HashMap::from([(
             "statsig-api-key".to_string(),

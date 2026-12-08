@@ -403,12 +403,14 @@ pub struct CloudConfigBundleBindingGuard<'a> {
 pub struct CloudConfigBundlePolicyChanges(watch::Receiver<CloudConfigBundlePolicyState>);
 
 impl CloudConfigBundlePolicyChanges {
-    pub fn is_active(&self) -> bool {
-        self.0.borrow().phase == CloudConfigBundlePolicyPhase::Active
-    }
-
-    pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
-        self.0.changed().await
+    /// Deliver the current active policy once, then wait for a new activation on retry.
+    pub async fn wait_until_active(&mut self) -> Result<(), watch::error::RecvError> {
+        loop {
+            self.0.changed().await?;
+            if self.0.borrow_and_update().phase == CloudConfigBundlePolicyPhase::Active {
+                return Ok(());
+            }
+        }
     }
 }
 
@@ -549,9 +551,10 @@ impl CloudConfigBundleLoader {
     }
 
     pub fn ema_policy_changes(&self) -> Option<CloudConfigBundlePolicyChanges> {
-        self.ema_policy
-            .as_ref()
-            .map(|policy| CloudConfigBundlePolicyChanges(policy.0.subscribe()))
+        let mut changes = self.ema_policy.as_ref()?.0.subscribe();
+        // Discovery may have completed between startup and subscription.
+        changes.mark_changed();
+        Some(CloudConfigBundlePolicyChanges(changes))
     }
 
     /// Stops new EMA admission from this owner without changing generic loader behavior.

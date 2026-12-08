@@ -10,7 +10,9 @@ pub(crate) fn enabled(config: &Config) -> bool {
     match config.otel.metrics_exporter {
         OtelExporterKind::None => false,
         OtelExporterKind::Statsig => config.analytics_enabled != Some(false),
-        OtelExporterKind::OtlpHttp { .. } | OtelExporterKind::OtlpGrpc { .. } => true,
+        OtelExporterKind::Gateway
+        | OtelExporterKind::OtlpHttp { .. }
+        | OtelExporterKind::OtlpGrpc { .. } => true,
     }
 }
 

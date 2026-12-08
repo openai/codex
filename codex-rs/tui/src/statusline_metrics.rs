@@ -39,7 +39,9 @@ impl StatuslineMetrics {
                     .into_iter()
                     .all(|key| get(key).is_none_or(|value| value.is_empty()))
             }
-            OtelExporterKind::OtlpHttp { .. } | OtelExporterKind::OtlpGrpc { .. } => true,
+            OtelExporterKind::Gateway
+            | OtelExporterKind::OtlpHttp { .. }
+            | OtelExporterKind::OtlpGrpc { .. } => true,
         };
         Self {
             first_prompt_recorded: false,

@@ -229,6 +229,7 @@ impl RequirementsLayerStack {
                 output.chatgpt_base_url = None;
             }
             super::gateway::include_gateway(&mut output, source, bootstrap)?;
+            output.gateway_enrolled = true;
         }
         output.permissions_network = network;
 

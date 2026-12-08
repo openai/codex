@@ -618,6 +618,7 @@ fn exported_logs(
             .mount(&collector),
     );
     let exporter = OtelExporter::OtlpHttp {
+        auth: None,
         endpoint: format!("{}/v1/logs", collector.uri()),
         headers: HashMap::new(),
         protocol: OtelHttpProtocol::Json,
@@ -634,6 +635,7 @@ fn exported_logs(
         exporter,
         trace_exporter: if export_traces {
             OtelExporter::OtlpHttp {
+                auth: None,
                 endpoint: format!("{}/v1/traces", collector.uri()),
                 headers: HashMap::new(),
                 protocol: OtelHttpProtocol::Json,

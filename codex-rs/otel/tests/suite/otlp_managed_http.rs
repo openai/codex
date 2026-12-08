@@ -25,7 +25,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use super::TRACE_CONTEXT_CONFIG_LOCK;
 use super::read_http_request_body;
 
-const SIGNALS: [&str; 3] = ["logs", "traces", "metrics"];
+pub(super) const SIGNALS: [&str; 3] = ["logs", "traces", "metrics"];
 const SAMPLE: &str = "codex.test.managed_otlp";
 
 /// Restricted OTLP must deliver each signal through the HTTPS policy client.
@@ -62,6 +62,7 @@ fn managed_otlp_enforces_destination_policy() -> Result<(), Box<dyn std::error::
             build_provider(
                 policy,
                 SIGNALS.map(|signal| OtelExporter::OtlpHttp {
+                    auth: None,
                     endpoint: format!("{base}/{signal}"),
                     headers: Default::default(),
                     protocol: OtelHttpProtocol::Json,
@@ -131,7 +132,7 @@ fn managed_otlp_enforces_destination_policy() -> Result<(), Box<dyn std::error::
     })
 }
 
-fn build_provider(
+pub(super) fn build_provider(
     policy: NetworkPolicy,
     [logs, traces, metrics]: [OtelExporter; 3],
 ) -> Result<OtelProvider, Box<dyn std::error::Error>> {
@@ -152,7 +153,9 @@ fn build_provider(
     .expect("configured OTLP provider"))
 }
 
-async fn emit_and_shutdown(provider: OtelProvider) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) async fn emit_and_shutdown(
+    provider: OtelProvider,
+) -> Result<(), Box<dyn std::error::Error>> {
     let subscriber = tracing_subscriber::registry()
         .with(provider.logger_layer().expect("logs enabled"))
         .with(provider.tracing_layer().expect("traces enabled"));

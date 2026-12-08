@@ -50,6 +50,7 @@ fn check_all_signals(protocol: OtelHttpProtocol, managed_logs: bool) {
         received
     });
     let exporter = |signal| OtelExporter::OtlpHttp {
+        auth: None,
         endpoint: format!("http://{address}/v1/{signal}"),
         headers: HashMap::from([
             ("authorization".to_string(), "Bearer stale".to_string()),

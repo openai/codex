@@ -153,6 +153,7 @@ fn merge_unset_fields_copies_every_field_and_sets_sources() {
     assert_eq!(
         target,
         ConfigRequirementsWithSources {
+            gateway_enrolled: false,
             config_server: None,
             allowed_login_methods: Some(Sourced::new(
                 vec![ForcedLoginMethod::Chatgpt],

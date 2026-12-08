@@ -63,7 +63,18 @@ async fn config_server_settings_are_fetched_and_applied_at_startup(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn config_server_settings_recover_after_discovery_failure() -> Result<()> {
     skip_if_no_network!(Ok(()));
-    let setup = ConfigServerSetup::new().await?;
+    let collector = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/logs"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(/*r*/ 1..)
+        .mount(&collector)
+        .await;
+    let bundle = CloudConfigBundleFixture::enterprise_requirement(format!(
+        "[otel.exporter.otlp-http]\nendpoint = '{}/logs'\nprotocol = 'json'",
+        collector.uri()
+    ));
+    let setup = ConfigServerSetup::with_bundle("gateway", ProviderPolicy::Required, bundle).await?;
     let failure = Mock::given(method("GET"))
         .and(path("/.well-known/oauth-authorization-server/team"))
         .respond_with(ResponseTemplate::new(503))
@@ -89,10 +100,18 @@ async fn config_server_settings_recover_after_discovery_failure() -> Result<()> 
     );
     assert_eq!(setup.bundle_request_count().await?, 0);
 
+    assert!(collector.received_requests().await.unwrap().is_empty());
+
     // Missing metadata permits anonymous configuration retrieval.
     drop(failure);
     let started = app.start_thread(ThreadStartParams::default()).await?;
     assert_eq!(started.model_provider, "company");
+    app.wait_for_json_log_event(
+        "codex.app_server.otel_reloaded",
+        Duration::from_secs(/*secs*/ 10),
+    )
+    .await?;
+    app.start_thread(ThreadStartParams::default()).await?;
     app.shutdown_gracefully().await?;
     Ok(())
 }
@@ -217,6 +236,14 @@ impl ConfigServerSetup {
     }
 
     async fn with_provider(enrollment: &str, policy: ProviderPolicy) -> Result<Self> {
+        Self::with_bundle(enrollment, policy, CloudConfigBundleFixture::default()).await
+    }
+
+    async fn with_bundle(
+        enrollment: &str,
+        policy: ProviderPolicy,
+        bundle: CloudConfigBundleFixture,
+    ) -> Result<Self> {
         let home = tempdir()?;
         let config_server = MockServer::start().await;
         let inference = responses::start_mock_server().await;
@@ -229,10 +256,11 @@ wire_api = 'responses'
 "#,
             inference.uri()
         );
-        let bundle = CloudConfigBundleFixture::enterprise_config(
-            "developer_instructions = 'Company defaults'",
-        )
-        .add_enterprise_requirement("additional_developer_instructions = 'Company requirements'");
+        let bundle = bundle
+            .add_enterprise_config("developer_instructions = 'Company defaults'")
+            .add_enterprise_requirement(
+                "additional_developer_instructions = 'Company requirements'",
+            );
         let bundle = bundle.add_enterprise_requirement(provider);
         let bundle = if enrollment == "gateway" {
             bundle.add_enterprise_requirement("allowed_model_providers = ['company']")
@@ -304,6 +332,7 @@ wire_api = 'responses'
             .with_codex_home(self.home.path())
             .with_args(args)
             .with_env_overrides(&env)
+            .with_json_logging("codex_app_server::otel_reloader=info")
             .build_initialized()
             .await
     }

@@ -541,6 +541,8 @@ pub struct OtelToolResultLogConfig {
 #[ts(export_to = "v2/", rename_all = "kebab-case")]
 pub enum OtelExporter {
     None,
+    /// Binary OTLP/HTTP to the managed inference gateway using its saved OAuth login.
+    Gateway,
     Statsig,
     OtlpHttp {
         endpoint: String,

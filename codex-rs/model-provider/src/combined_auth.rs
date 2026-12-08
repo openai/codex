@@ -10,7 +10,6 @@ use codex_api::AuthHeadersFuture;
 use codex_api::AuthProvider;
 use codex_api::AuthProviderFuture;
 use codex_api::SharedAuthProvider;
-use codex_model_provider_info::GatewayOAuthDelivery;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result;
@@ -34,36 +33,16 @@ pub(crate) async fn compose_auth(
         .as_ref()
         .map_err(|error| CodexErr::InvalidRequest(error.clone()))?;
     let token = manager.resolve_access_token().await?;
-    let (name, value) = gateway_header(config.delivery(), &token)?;
+    let (name, value) = config
+        .delivery()
+        .header(&token)
+        .map_err(CodexErr::InvalidRequest)?;
     resolved.auth = Arc::new(CombinedAuth {
         primary: resolved.auth,
         name,
         value,
     });
     Ok(resolved)
-}
-
-fn gateway_header(
-    delivery: &GatewayOAuthDelivery,
-    token: &str,
-) -> Result<(HeaderName, HeaderValue)> {
-    if token.is_empty() {
-        return Err(CodexErr::InvalidRequest(
-            "gateway access token is empty".into(),
-        ));
-    }
-    let (name, value) = match delivery {
-        GatewayOAuthDelivery::Header { name, scheme } => (
-            HeaderName::from_bytes(name.as_bytes())
-                .map_err(|_| CodexErr::InvalidRequest("invalid gateway header".into()))?,
-            format!("{scheme} {token}"),
-        ),
-        GatewayOAuthDelivery::Cookie { name } => (http::header::COOKIE, format!("{name}={token}")),
-    };
-    let mut value = HeaderValue::from_str(&value)
-        .map_err(|_| CodexErr::InvalidRequest("invalid gateway OAuth token header".into()))?;
-    value.set_sensitive(true);
-    Ok((name, value))
 }
 
 struct CombinedAuth {

@@ -9940,8 +9940,10 @@ class OtlpGrpcOtelExporter(BaseModel):
     otlp_grpc: Annotated[OtlpGrpc, Field(alias="otlp-grpc")]
 
 
-class OtelExporter(RootModel[OtelExporterValue | OtlpHttpOtelExporter | OtlpGrpcOtelExporter]):
-    root: OtelExporterValue | OtlpHttpOtelExporter | OtlpGrpcOtelExporter
+class OtelExporter(
+    RootModel[OtelExporterValue | Literal["gateway"] | OtlpHttpOtelExporter | OtlpGrpcOtelExporter]
+):
+    root: OtelExporterValue | Literal["gateway"] | OtlpHttpOtelExporter | OtlpGrpcOtelExporter
 
 
 class OtelRequirements(BaseModel):

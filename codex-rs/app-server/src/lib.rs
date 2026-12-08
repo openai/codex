@@ -962,9 +962,24 @@ pub async fn run_main_with_transport_options(
         codex_home_metrics::spawn(&config, metrics.clone(), transport_shutdown_token.clone());
     }
 
+    // The first successful Gateway bundle can supply both OAuth discovery
+    // and the exporter settings, even when neither was available at startup.
+    let pending_gateway = if config.config_layer_stack.requirements().gateway_enrolled
+        && config
+            .config_layer_stack
+            .ensure_config_server_applied()
+            .is_err()
+    {
+        config_manager
+            .current_managed_config_loader()
+            .ema_policy_changes()
+    } else {
+        None
+    };
     let otel_reloader_handle = otel_reloader::spawn(
         otel,
         otel_logger_reload_handle,
+        pending_gateway,
         config_manager.clone(),
         Arc::clone(&auth_manager),
         default_analytics_enabled,

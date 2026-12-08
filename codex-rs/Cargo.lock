@@ -4695,6 +4695,7 @@ dependencies = [
  "codex-api",
  "codex-http-client",
  "codex-http-headers-helper",
+ "codex-model-provider-info",
  "codex-protocol",
  "codex-utils-absolute-path",
  "codex-utils-cargo-bin",

@@ -3,7 +3,10 @@ use crate::headers_helper::HeadersHelper;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use codex_http_client::HttpClient;
+use codex_http_client::HttpResponse;
 use codex_http_client::NetworkPolicy;
+use codex_model_provider_info::GatewayOAuthDelivery;
 use opentelemetry_http::HttpError;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::OTelSdkError;
@@ -84,11 +87,99 @@ impl<E: PushMetricExporter> PushMetricExporter for PolicyExporter<E> {
     }
 }
 
+/// Resolve a saved login, or refresh exactly the credential rejected by a 401.
+/// Implementations must never start an interactive login from a background export.
+pub trait GatewayTokenProvider: std::fmt::Debug + Send + Sync {
+    fn access_token<'a>(
+        &'a self,
+        rejected: Option<&'a str>,
+    ) -> Pin<Box<dyn Future<Output = std::io::Result<String>> + Send + 'a>>;
+}
+
+/// Bind credentials to one complete, administrator-selected signal endpoint.
+#[derive(Clone, Debug)]
+pub struct GatewayAuth {
+    pub endpoint: String,
+    pub delivery: GatewayOAuthDelivery,
+    pub session: Arc<dyn GatewayTokenProvider>,
+}
+
+impl GatewayAuth {
+    async fn send(
+        &self,
+        client: &HttpClient,
+        mut request: http::Request<Bytes>,
+        timeout: Duration,
+    ) -> Result<HttpResponse, HttpError> {
+        // Check the actual SDK request, including any environment overrides,
+        // before looking up a credential. Redirects are disabled in the client.
+        let GatewayOAuthDelivery::Header { name, .. } = &self.delivery else {
+            return Err("OTLP gateway export requires OAuth header delivery".into());
+        };
+        if request.uri() != self.endpoint.as_str()
+            || request.headers().contains_key(name.as_str())
+            || request.headers().contains_key(http::header::AUTHORIZATION)
+            || request.headers().contains_key(http::header::HOST)
+        {
+            return Err("unexpected gateway OTLP destination or credentials".into());
+        }
+
+        // The OTLP SDK can add collector credentials from the environment.
+        // Keep only the headers that describe the encoded batch on both attempts.
+        let headers = request.headers_mut();
+        let mut sdk_headers = std::mem::take(headers);
+        for header in [http::header::CONTENT_TYPE, http::header::CONTENT_ENCODING] {
+            if let Some(value) = sdk_headers.remove(&header) {
+                headers.insert(header, value);
+            }
+        }
+
+        let token = self
+            .session
+            .access_token(/*rejected*/ None)
+            .await
+            .map_err(|_| "no usable gateway OAuth login for OTLP")?;
+        let (name, value) = self.delivery.header(&token)?;
+        request.headers_mut().insert(name, value);
+        let response = send_request(client, request.clone(), timeout).await?;
+        if response.status() != http::StatusCode::UNAUTHORIZED {
+            return Ok(response);
+        }
+        drop(response);
+
+        let fresh = self
+            .session
+            .access_token(Some(&token))
+            .await
+            .map_err(|_| "gateway OAuth refresh failed for OTLP")?;
+        let (name, value) = self.delivery.header(&fresh)?;
+        request.headers_mut().insert(name, value);
+        send_request(client, request, timeout).await
+    }
+}
+
+async fn send_request(
+    client: &HttpClient,
+    request: http::Request<Bytes>,
+    timeout: Duration,
+) -> Result<HttpResponse, HttpError> {
+    let (parts, body) = request.into_parts();
+    Ok(client
+        .request(parts.method, parts.uri.to_string())
+        .version(parts.version)
+        .headers(parts.headers)
+        .body(body)
+        .timeout(timeout)
+        .send()
+        .await?)
+}
+
 /// Keeps blocking SDK worker threads from performing uncancellable HTTP I/O.
 #[derive(Debug)]
 pub(crate) struct RuntimeHttpClient {
+    pub(crate) auth: Option<Arc<GatewayAuth>>,
     pub(crate) headers_helper: Option<Arc<HeadersHelper>>,
-    pub(crate) client: codex_http_client::HttpClient,
+    pub(crate) client: HttpClient,
     pub(crate) timeout: Duration,
     pub(crate) runtime: tokio::runtime::Handle,
 }
@@ -96,7 +187,7 @@ pub(crate) struct RuntimeHttpClient {
 impl opentelemetry_http::HttpClient for RuntimeHttpClient {
     fn send_bytes<'client, 'request>(
         &'client self,
-        request: http::Request<Bytes>,
+        mut request: http::Request<Bytes>,
     ) -> Pin<Box<dyn Future<Output = Result<http::Response<Bytes>, HttpError>> + Send + 'request>>
     where
         'client: 'request,
@@ -106,24 +197,23 @@ impl opentelemetry_http::HttpClient for RuntimeHttpClient {
             let client = self.client.clone();
             let timeout = self.timeout;
             let headers_helper = self.headers_helper.clone();
+            let auth = self.auth.clone();
             let mut requests = tokio::task::JoinSet::new();
             requests.spawn_on(
                 async move {
-                    let (mut parts, body) = request.into_parts();
                     if let Some(helper) = &headers_helper {
                         // HeaderMap replaces names case-insensitively. Each export starts
                         // from the static headers, so removed helper keys do not linger.
-                        parts.headers.extend(helper.headers().await?);
+                        request.headers_mut().extend(helper.headers().await?);
                     }
-                    let response = client
-                        .request(parts.method, parts.uri.to_string())
-                        .version(parts.version)
-                        .headers(parts.headers)
-                        .body(body)
-                        .timeout(timeout)
-                        .send()
-                        .await?
-                        .error_for_status()?;
+                    let response = match auth {
+                        Some(auth) => auth.send(&client, request, timeout).await?,
+                        None => send_request(&client, request, timeout).await?,
+                    };
+                    let response = response.error_for_status()?;
+                    if !response.status().is_success() {
+                        return Err("unexpected OTLP redirect".into());
+                    }
                     let mut builder = http::Response::builder().status(response.status());
                     if let Some(headers) = builder.headers_mut() {
                         *headers = response.headers().clone();
@@ -140,3 +230,7 @@ impl opentelemetry_http::HttpClient for RuntimeHttpClient {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "network_policy_tests.rs"]
+mod tests;

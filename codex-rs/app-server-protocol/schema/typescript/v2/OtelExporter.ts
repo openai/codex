@@ -4,7 +4,7 @@
 import type { OtelHttpProtocol } from "./OtelHttpProtocol";
 import type { OtelTlsConfig } from "./OtelTlsConfig";
 
-export type OtelExporter = "none" | "statsig" | { "otlp-http": { endpoint: string,
+export type OtelExporter = "none" | "gateway" | "statsig" | { "otlp-http": { endpoint: string,
 /**
  * Header names are retained; values are redacted by the server.
  */

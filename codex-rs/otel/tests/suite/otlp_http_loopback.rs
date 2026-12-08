@@ -420,6 +420,7 @@ fn otlp_http_exporter_sends_logs_to_collector()
         service_name: "codex-cli".to_string(),
         service_version: env!("CARGO_PKG_VERSION").to_string(),
         exporter: OtelExporter::OtlpHttp {
+            auth: None,
             endpoint: format!("http://{addr}/v1/logs"),
             headers: HashMap::new(),
             protocol: OtelHttpProtocol::Json,
@@ -481,6 +482,7 @@ fn otel_provider_rejects_header_unsafe_configured_tracestate() {
         service_version: env!("CARGO_PKG_VERSION").to_string(),
         exporter: OtelExporter::None,
         trace_exporter: OtelExporter::OtlpHttp {
+            auth: None,
             endpoint: "http://127.0.0.1:1/v1/traces".to_string(),
             headers: HashMap::new(),
             protocol: OtelHttpProtocol::Json,
@@ -547,6 +549,7 @@ fn otlp_http_exporter_sends_traces_to_collector()
         service_version: env!("CARGO_PKG_VERSION").to_string(),
         exporter: OtelExporter::None,
         trace_exporter: OtelExporter::OtlpHttp {
+            auth: None,
             endpoint: format!("http://{addr}/v1/traces"),
             headers: HashMap::new(),
             protocol: OtelHttpProtocol::Json,
@@ -665,6 +668,7 @@ async fn otlp_http_exporter_sends_traces_to_collector_with_bounded_shutdown_in_t
         service_version: env!("CARGO_PKG_VERSION").to_string(),
         exporter: OtelExporter::None,
         trace_exporter: OtelExporter::OtlpHttp {
+            auth: None,
             endpoint: format!("http://{addr}/v1/traces"),
             headers: HashMap::new(),
             protocol: OtelHttpProtocol::Json,
@@ -794,6 +798,7 @@ fn otlp_http_exporter_times_out_when_collector_stalls_during_bounded_shutdown() 
             service_version: env!("CARGO_PKG_VERSION").to_string(),
             exporter: OtelExporter::None,
             trace_exporter: OtelExporter::OtlpHttp {
+                auth: None,
                 endpoint: format!("http://{addr}/v1/traces"),
                 headers: HashMap::new(),
                 protocol: OtelHttpProtocol::Json,
@@ -945,3 +950,6 @@ fn otlp_http_exporter_sends_traces_to_collector_in_current_thread_tokio_runtime(
 
     Ok(())
 }
+
+#[path = "gateway_oauth.rs"]
+mod gateway_oauth;
