@@ -1345,7 +1345,12 @@ async fn environment_tools_follow_the_step_context() {
             /*tool_suggest_candidates*/ None,
             /*wait_for_environment_tool_config*/ None,
         ),
-        super::hosted_model_tool_specs(turn.as_ref(), turn.model_info(), &[]),
+        super::hosted_model_tool_specs(
+            turn.as_ref(),
+            turn.model_info(),
+            /*suppress_native*/ false,
+            &[],
+        ),
         &Default::default(),
     ));
 
@@ -2488,6 +2493,7 @@ async fn tool_search_cache_rebuilds_when_deferred_sources_change() {
         super::hosted_model_tool_specs(
             first_step_context.turn.as_ref(),
             first_step_context.turn.model_info(),
+            /*suppress_native*/ false,
             &[],
         ),
         &cache,
@@ -2522,6 +2528,7 @@ async fn tool_search_cache_rebuilds_when_deferred_sources_change() {
         super::hosted_model_tool_specs(
             second_step_context.turn.as_ref(),
             second_step_context.turn.model_info(),
+            /*suppress_native*/ false,
             &[],
         ),
         &cache,
@@ -2587,6 +2594,7 @@ async fn tool_search_cache_rebuilds_when_deferred_world_state_changes() {
             super::hosted_model_tool_specs(
                 step_context.turn.as_ref(),
                 step_context.turn.model_info(),
+                /*suppress_native*/ false,
                 &[],
             ),
             &cache,
@@ -3542,11 +3550,59 @@ async fn code_mode_only_can_expose_namespaced_multi_agent_v2_as_normal_tools() {
 }
 
 #[tokio::test]
+async fn search_mcp_keeps_native_for_api_keys_and_required_standalone() {
+    let (_session, mut turn) = make_session_and_context().await;
+    set_feature(&mut turn, Feature::Apps, /*enabled*/ true);
+    update_config(&mut turn, |config| config.use_search_mcp = Some(true));
+    assert!(!super::suppress_native_search(&turn, turn.apps_enabled()));
+
+    use_chatgpt_auth(&mut turn);
+    assert!(super::suppress_native_search(&turn, turn.apps_enabled()));
+    assert!(!super::suppress_native_search(
+        &turn, /*apps_enabled*/ false
+    ));
+    set_web_search_mode(&mut turn, WebSearchMode::Live);
+    update_config(&mut turn, |config| {
+        config.features = crate::config::ManagedFeatures::from_configured(
+            config.features.get().clone(),
+            Some(codex_config::Sourced {
+                value: toml::from_str("standalone_web_search = true").unwrap(),
+                source: codex_config::RequirementSource::Unknown,
+            }),
+        )
+        .unwrap();
+    });
+
+    for standalone_available in [false, true] {
+        let mut inputs = ToolPlanInputs::default();
+        if standalone_available {
+            inputs
+                .extension_tool_executors
+                .push(Arc::new(TestNamespaceExtensionTool {
+                    namespace: "web",
+                    tool_name: "run",
+                }));
+        }
+        let plan = ToolPlanProbe::from_router(plan_with_model(&turn, turn.model_info(), inputs));
+        assert_eq!(
+            (
+                plan.visible_names.iter().any(|name| name == "web_search"),
+                plan.registered_names.iter().any(|name| name == "webrun"),
+            ),
+            (!standalone_available, standalone_available),
+            "standalone_available={standalone_available}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn search_mcp_assignment_skips_native_tools_without_discovery() {
     for standalone in [false, true] {
         for choice in [None, Some(false), Some(true)] {
             let plan = probe_with(
                 |turn| {
+                    use_chatgpt_auth(turn);
+                    set_feature(turn, Feature::Apps, /*enabled*/ true);
                     set_feature(turn, Feature::StandaloneWebSearch, standalone);
                     set_web_search_mode(turn, WebSearchMode::Live);
                     update_config(turn, |config| config.use_search_mcp = choice);
@@ -3625,7 +3681,14 @@ async fn search_mcp_respects_explicit_apps_policy() -> anyhow::Result<()> {
             expected_exposure,
             "Search MCP exposure for {policy:?}"
         );
-        assert_search_mcp_plan_has_no_native_search(&step);
+        if policy.is_none() {
+            assert!(
+                step.tool_router
+                    .exposes_tool(&ToolName::namespaced("web", "run"))
+            );
+        } else {
+            assert_search_mcp_plan_has_no_native_search(&step);
+        }
     }
     Ok(())
 }

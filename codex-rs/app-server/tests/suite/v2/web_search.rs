@@ -74,9 +74,18 @@ async fn search_mcp_selection_applies_at_runtime_launch() -> Result<()> {
     .await;
     let home = TempDir::new()?;
     MockResponsesConfig::new(&server.uri())
-        .with_root_config(r#"web_search = "live""#)
+        .with_root_config(&format!(
+            "chatgpt_base_url = \"{}\"\nweb_search = \"live\"",
+            server.uri()
+        ))
+        .enable_feature(Feature::Apps)
         .disable_feature(Feature::StandaloneWebSearch)
         .write(home.path())?;
+    write_chatgpt_auth(
+        home.path(),
+        ChatGptAuthFixture::new("access-chatgpt"),
+        AuthCredentialsStoreMode::File,
+    )?;
     let build_server = || {
         TestAppServer::builder()
             .with_codex_home(home.path())

@@ -233,7 +233,6 @@ async fn search_mcp_model_calls_use_issuing_step_policy() -> Result<()> {
             "allowed_domains": ["example.org"],
             "blocked_domains": ["private.example.org"],
             "session_persistent": false,
-            "require_durable_session": true,
             "session_ttl_seconds": 432000,
             "session_expires_at": "2027-01-01T00:00:00Z",
         })
@@ -248,7 +247,6 @@ async fn search_mcp_model_calls_use_issuing_step_policy() -> Result<()> {
             "is_web_access_restricted": false,
             "allowed_domains": ["child.example.org"],
             "session_persistent": false,
-            "require_durable_session": true,
         })
     );
     Ok(())

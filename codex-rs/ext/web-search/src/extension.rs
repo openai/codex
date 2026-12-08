@@ -246,7 +246,6 @@ fn search_mcp_context(
             "session_persistent".into(),
             json!(!settings.ephemeral && persistent),
         ),
-        ("require_durable_session".into(), json!(true)),
     ]);
     for key in [
         "session_ttl_seconds",
