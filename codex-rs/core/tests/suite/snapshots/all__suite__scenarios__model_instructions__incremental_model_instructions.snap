@@ -34,7 +34,7 @@ Settings:
 02:message/developer:
     <permissions instructions>
     Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`...ll commands are permitted. Network access is enabled. [hash=c134061cebb94a1b]
-    Approval policy is currently never. Do not provide the `sandbox_permissions` for any reason, commands will be rejected.
+    Approval policy is currently never.
     </permissions instructions>
 03:message/user:
     <environment_context>
@@ -86,7 +86,7 @@ Settings: same as window 1
 04:message/developer:
     <permissions instructions>
     Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`...ll commands are permitted. Network access is enabled. [hash=c134061cebb94a1b]
-    Approval policy is currently never. Do not provide the `sandbox_permissions` for any reason, commands will be rejected.
+    Approval policy is currently never.
     </permissions instructions>
 05:message/user:
     <environment_context>

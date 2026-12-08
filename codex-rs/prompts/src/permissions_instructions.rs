@@ -39,6 +39,8 @@ mod writable_roots;
 
 const REQUEST_PERMISSION_RULE: &str =
     include_str!("../templates/permissions/approval_policy/on_request_rule_request_permission.md");
+const FULL_ACCESS_APPROVAL_POLICY_NEVER: &str =
+    include_str!("../templates/permissions/approval_policy/never_full_access.md");
 const REQUEST_PERMISSIONS_TOOL: &str = "# request_permissions Tool\n\nThe built-in `request_permissions` tool is available in this session. Invoke it when you need to request additional `network` or `file_system` permissions before later shell-like commands need them. Request only the specific permissions required for the task.";
 const AUTO_REVIEW_SUFFIX: &str = "`approvals_reviewer` is `auto_review`: Sandbox escalations with require_escalated will be reviewed for compliance with the policy. If a rejection happens, you should proceed only with a materially safer alternative, or inform the user of the risk and send a final message to ask for approval.";
 const GRANULAR_INTRO: &str = "# Approval Requests\n\nApproval policy is `granular`. Categories set to `false` are automatically rejected instead of prompting the user.";
@@ -185,16 +187,23 @@ impl PermissionsInstructions {
         if !sandbox.is_empty() {
             append_section(&mut text, &sandbox);
         }
-        append_section(
-            &mut text,
-            &approval_text(
+        let approval = match (
+            context.sandbox_mode,
+            context.approval_policy,
+            approval_context.messages.never,
+        ) {
+            (SandboxMode::DangerFullAccess, AskForApproval::Never, ResolvedMessage::Bundled(_)) => {
+                FULL_ACCESS_APPROVAL_POLICY_NEVER.to_string()
+            }
+            _ => approval_text(
                 context.approval_policy,
                 approval_context,
                 context.approved_command_prefixes,
                 context.exec_permission_approvals_enabled,
                 context.request_permissions_tool_enabled,
             ),
-        );
+        };
+        append_section(&mut text, &approval);
         if let Some(writable_roots) = writable_roots_text {
             append_section(&mut text, &writable_roots);
         }
