@@ -4818,11 +4818,12 @@ impl Session {
                 self.host_skills_for_step(&turn_context, &environments)
                     .await,
             );
-            if turn_context
-                .config
-                .features
-                .enabled(Feature::CompressSkillPaths)
-            {
+            if settings.model_info.compress_skill_paths.unwrap_or_else(|| {
+                turn_context
+                    .config
+                    .features
+                    .enabled(Feature::CompressSkillPaths)
+            }) {
                 extension_data.insert(codex_skills_extension::CompressSkillPaths);
             }
             // Only skill discovery may use a turn's temporary file access. Plugin servers and

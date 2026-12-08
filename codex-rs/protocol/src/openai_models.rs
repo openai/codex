@@ -534,6 +534,9 @@ pub struct ModelInfo {
     /// Select structured ALL_TOOLS entries; when absent, preserve the runtime feature setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_mode_all_tools_schema: Option<bool>,
+    /// Abbreviate host skill paths when enabled. If absent, use the runtime feature setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compress_skill_paths: Option<bool>,
 }
 
 /// Where model metadata was obtained during local catalog resolution.
@@ -1279,6 +1282,7 @@ mod tests {
             multi_agent_reasoning_effort: None,
             multi_agent_tools_in_code_mode: None,
             code_mode_all_tools_schema: None,
+            compress_skill_paths: None,
         }
     }
     #[test]
