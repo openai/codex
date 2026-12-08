@@ -29,6 +29,7 @@ impl<C: Sync> Default for ExtensionRegistryBuilder<C> {
             registry: ExtensionRegistry {
                 event_sink: Arc::new(NoopExtensionEventSink),
                 turn_start_admission: None,
+                context_only_input_source: None,
                 thread_lifecycle_contributors: Vec::new(),
                 turn_lifecycle_contributors: Vec::new(),
                 config_contributors: Vec::new(),
@@ -69,6 +70,11 @@ impl<C: Sync> ExtensionRegistryBuilder<C> {
     /// Installs the host gate for turn-input submissions that start a new turn.
     pub fn turn_start_admission(&mut self, admission: Arc<dyn TurnStartAdmission>) {
         self.registry.turn_start_admission = Some(admission);
+    }
+
+    /// Identifies the untrusted source that supplies the prompt when a turn starts with context alone.
+    pub fn context_only_input_source(&mut self, key: &'static str) {
+        self.registry.context_only_input_source = Some(key);
     }
 
     /// Registers one approval-review contributor.
@@ -161,6 +167,7 @@ impl<C: Sync> ExtensionRegistryBuilder<C> {
 pub struct ExtensionRegistry<C: Sync> {
     event_sink: Arc<dyn ExtensionEventSink>,
     turn_start_admission: Option<Arc<dyn TurnStartAdmission>>,
+    context_only_input_source: Option<&'static str>,
     thread_lifecycle_contributors: Vec<Arc<dyn ThreadLifecycleContributor<C>>>,
     turn_lifecycle_contributors: Vec<Arc<dyn TurnLifecycleContributor>>,
     config_contributors: Vec<Arc<dyn ConfigContributor<C>>>,
@@ -184,6 +191,7 @@ impl<C: Sync> ExtensionRegistry<C> {
             registry: Self {
                 event_sink: self.event_sink.clone(),
                 turn_start_admission: self.turn_start_admission.clone(),
+                context_only_input_source: self.context_only_input_source,
                 thread_lifecycle_contributors: self.thread_lifecycle_contributors.clone(),
                 turn_lifecycle_contributors: self.turn_lifecycle_contributors.clone(),
                 config_contributors: self.config_contributors.clone(),
@@ -200,6 +208,10 @@ impl<C: Sync> ExtensionRegistry<C> {
                 approval_review_contributors: self.approval_review_contributors.clone(),
             },
         }
+    }
+
+    pub fn context_only_input_source(&self) -> Option<&'static str> {
+        self.context_only_input_source
     }
 
     /// Acquires the host's turn-start permit, or an empty permit for ungated hosts.

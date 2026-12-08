@@ -793,6 +793,93 @@ async fn turn_start_steers_active_turn_and_returns_active_turn_id() -> Result<()
     Ok(())
 }
 
+#[tokio::test]
+async fn each_scheduled_run_has_its_own_prompt_after_restart() -> Result<()> {
+    let server = create_mock_responses_server_sequence_unchecked(vec![
+        create_final_assistant_message_sse_response("First report")?,
+        create_final_assistant_message_sse_response("Second report")?,
+    ])
+    .await;
+    let codex_home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri()).write(codex_home.path())?;
+    let builder = || TestAppServer::builder().with_codex_home(codex_home.path());
+    let mut mcp = builder().build_initialized().await?;
+    let ThreadStartResponse { thread, .. } = mcp
+        .start_thread(ThreadStartParams {
+            history_mode: Some(ThreadHistoryMode::Paginated),
+            model: Some("mock-model".to_owned()),
+            ..Default::default()
+        })
+        .await?;
+    let mut turn_ids = Vec::new();
+    let text = "Automation: Project report\nAutomation ID: project-report\n\nCheck the project.";
+    let context = HashMap::from([
+        (
+            "automation_run".to_owned(),
+            AdditionalContextEntry {
+                name: Some("automation_run".to_owned()),
+                value: text.to_owned(),
+                kind: AdditionalContextKind::Untrusted,
+            },
+        ),
+        (
+            "browser_tabs".to_owned(),
+            AdditionalContextEntry {
+                name: Some("browser_tabs".to_owned()),
+                value: "Project page".to_owned(),
+                kind: AdditionalContextKind::Untrusted,
+            },
+        ),
+    ]);
+    for _ in 0..2 {
+        let completed = mcp
+            .start_turn_and_wait_for_completion(TurnStartParams {
+                thread_id: thread.id.clone(),
+                turn_trigger: Some("automation_cron_scheduled".to_owned()),
+                additional_context: Some(context.clone()),
+                ..Default::default()
+            })
+            .await?;
+        turn_ids.push(completed.turn.id);
+    }
+    assert!(mcp.shutdown_gracefully().await?.success());
+    let mut mcp = builder().build_initialized().await?;
+    let page_id = mcp
+        .send_thread_turns_list_request(ThreadTurnsListParams {
+            thread_id: thread.id,
+            cursor: None,
+            limit: None,
+            sort_direction: None,
+            items_view: Some(TurnItemsView::Full),
+        })
+        .await?;
+    let page: ThreadTurnsListResponse = mcp.read_response(page_id).await?;
+    assert_eq!(page.data.len(), turn_ids.len());
+    for (turn, expected_id) in page.data.iter().zip(turn_ids.iter().rev()) {
+        assert_eq!(&turn.id, expected_id);
+        let [record, reply] = &turn.items[..] else {
+            panic!(
+                "expected the scheduled prompt followed by the reply: {:?}",
+                turn.items
+            );
+        };
+        assert_eq!(
+            record.payload,
+            ThreadItemPayload::FunctionCallOutput {
+                id: record.id().to_owned(),
+                name: "automation_run".to_owned(),
+                namespace: Some("agent".to_owned()),
+                output: codex_protocol::models::FunctionCallOutputBody::Text(text.to_owned()),
+            }
+        );
+        assert!(matches!(
+            reply.payload,
+            ThreadItemPayload::AgentMessage { .. }
+        ));
+    }
+    Ok(())
+}
+
 #[test_case::test_case(false, Some("browser"); "disabled")]
 #[test_case::test_case(true, Some("browser"); "named_output")]
 #[test_case::test_case(true, Some("a"); "minimum_length")]

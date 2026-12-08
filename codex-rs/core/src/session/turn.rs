@@ -103,15 +103,18 @@ use codex_protocol::config_types::ServiceTier;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
+use codex_protocol::items::FunctionCallOutputItem;
 use codex_protocol::items::PlanItem;
 use codex_protocol::items::TurnItem;
 use codex_protocol::items::build_hook_prompt_message;
 use codex_protocol::models::BaseInstructions;
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::MessagePhase;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelInfo;
+use codex_protocol::protocol::AdditionalContextKind;
 use codex_protocol::protocol::AgentMessageContentDeltaEvent;
 use codex_protocol::protocol::AgentReasoningSectionBreakEvent;
 use codex_protocol::protocol::CodexErrorInfo;
@@ -1206,6 +1209,23 @@ pub(crate) async fn run_hooks_and_record_input_entries(
         && can_record_input(sess)
     {
         record_delivered_additional_context(sess, turn_context, model_info, context).await;
+        // A scheduled turn can get its entire prompt from additional context.
+        // WorldState can truncate long values or skip unchanged ones. Save the
+        // full prompt on each turn so clients can show it alongside the reply
+        // when they reload the conversation.
+        if let Some(source) = sess.services.extensions.context_only_input_source()
+            && let Some(entry) = context.0.get(source)
+            && entry.kind == AdditionalContextKind::Untrusted
+        {
+            let item = TurnItem::FunctionCallOutput(FunctionCallOutputItem {
+                id: Uuid::now_v7().to_string(),
+                name: source.to_owned(),
+                namespace: Some("agent".to_owned()),
+                output: FunctionCallOutputBody::Text(entry.value.clone()),
+            });
+            sess.emit_turn_item_started(turn_context, &item).await;
+            sess.emit_turn_item_completed(turn_context, item).await;
+        }
     }
     let initial_input = initial_input.unwrap_or_default();
     // A forced interrupt can drop the drained batch while a checkpoint is waiting.

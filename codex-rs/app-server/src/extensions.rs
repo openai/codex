@@ -72,6 +72,7 @@ pub(crate) fn thread_extensions(
         turn_start_admission,
     } = dependencies;
     let mut builder = ExtensionRegistryBuilder::<Config>::with_event_sink(Arc::clone(&event_sink));
+    builder.context_only_input_source("automation_run");
     builder.thread_lifecycle_contributor(Arc::new(thread_state_manager));
     if config
         .features
