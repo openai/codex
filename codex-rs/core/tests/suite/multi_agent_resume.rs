@@ -19,6 +19,7 @@ use core_test_support::responses::ev_function_call_with_namespace;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::mount_sse_once_match;
+use core_test_support::responses::received_responses_requests;
 use core_test_support::responses::sse;
 use core_test_support::responses::sse_response;
 use core_test_support::responses::start_mock_server;
@@ -28,8 +29,6 @@ use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
 use std::time::Duration;
-use tokio::time::Instant;
-use tokio::time::sleep;
 use wiremock::Mock;
 use wiremock::ResponseTemplate;
 use wiremock::matchers::method;
@@ -298,39 +297,25 @@ async fn cold_root_resume_restores_agent_identity_and_role_on_followup() -> Resu
     })
     .await;
 
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let worker_thread_id = loop {
-        if let Some(thread_id) = initial_child_request
-            .requests()
-            .into_iter()
-            .find_map(|request| {
-                let body = request.body_json();
-                if body["client_metadata"]["x-codex-parent-thread-id"] != json!(root_thread_id) {
-                    return None;
-                }
-                body["client_metadata"]["thread_id"]
-                    .as_str()
-                    .and_then(|thread_id| codex_protocol::ThreadId::from_string(thread_id).ok())
-            })
-        {
-            break thread_id;
-        }
-        if Instant::now() >= deadline {
-            anyhow::bail!("timed out waiting for spawned worker");
-        }
-        sleep(Duration::from_millis(10)).await;
-    };
+    let initial_child = tokio::time::timeout(
+        Duration::from_secs(2),
+        initial_child_request.wait_for_request(/*index*/ 0),
+    )
+    .await?;
+    let metadata = &initial_child.body_json()["client_metadata"];
+    assert_eq!(metadata["x-codex-parent-thread-id"], json!(root_thread_id));
+    let worker_thread_id = codex_protocol::ThreadId::from_string(
+        metadata["thread_id"].as_str().expect("worker thread ID"),
+    )?;
     let worker_thread = initial.thread_manager.get_thread(worker_thread_id).await?;
     wait_for_event(worker_thread.as_ref(), |event| {
         matches!(event, EventMsg::TurnComplete(_))
     })
     .await;
-    assert!(initial_child_request.requests().iter().any(|request| {
-        request.body_contains_text(INITIAL_TASK)
-            && request.body_contains_text(ROLE_DEVELOPER_INSTRUCTIONS)
-            && request.body_contains_text("<permission_profile type=\"disabled\">")
-            && !request.body_contains_text(SUBAGENT_DEVELOPER_INSTRUCTIONS)
-    }));
+    assert!(initial_child.body_contains_text(INITIAL_TASK));
+    assert!(initial_child.body_contains_text(ROLE_DEVELOPER_INSTRUCTIONS));
+    assert!(initial_child.body_contains_text("<permission_profile type=\"disabled\">"));
+    assert!(!initial_child.body_contains_text(SUBAGENT_DEVELOPER_INSTRUCTIONS));
     assert_eq!(
         worker_thread.config().await.model_provider,
         initial.codex.config().await.model_provider,
@@ -612,12 +597,11 @@ openai_base_url = "{redirected_base_url}"
             "created_at": worker_created_at,
         })]
     );
-    assert!(followup_child_request.requests().iter().any(|request| {
-        request.body_contains_text(FOLLOWUP_TASK)
-            && request.body_contains_text(ROLE_DEVELOPER_INSTRUCTIONS)
-            && request.body_contains_text("<permission_profile type=\"disabled\">")
-            && !request.body_contains_text(SUBAGENT_DEVELOPER_INSTRUCTIONS)
-    }));
+    let followup = followup_child_request.single_request();
+    assert!(followup.body_contains_text(FOLLOWUP_TASK));
+    assert!(followup.body_contains_text(ROLE_DEVELOPER_INSTRUCTIONS));
+    assert!(followup.body_contains_text("<permission_profile type=\"disabled\">"));
+    assert!(!followup.body_contains_text(SUBAGENT_DEVELOPER_INSTRUCTIONS));
     // The worker is loaded again, while its alphabetically earlier sibling remains unloaded.
     mount_sse_once(
         &server,
@@ -645,11 +629,8 @@ openai_base_url = "{redirected_base_url}"
   </subagents>"#
     ));
 
-    let requests = server
-        .received_requests()
-        .await
-        .expect("captured response requests");
-    assert!(!followup_child_request.requests().iter().any(|request| {
+    let requests = received_responses_requests(&server).await;
+    assert!(!requests.iter().any(|request| {
         request.body_json()["client_metadata"]["thread_id"] == json!(worker_thread_id)
             && request.body_contains_text(QUEUED_MESSAGE)
             && !request.body_contains_text(FOLLOWUP_TASK)
@@ -658,8 +639,8 @@ openai_base_url = "{redirected_base_url}"
         requests
             .iter()
             .find_map(|request| {
-                let body: Value = serde_json::from_slice(&decoded_body(request)?).ok()?;
-                (body_contains(request, text)
+                let body = request.body_json();
+                (request.body_contains_text(text)
                     && body["client_metadata"]["thread_id"] == json!(thread))
                 .then_some(body)
             })

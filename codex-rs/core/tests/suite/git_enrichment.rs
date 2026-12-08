@@ -110,15 +110,6 @@ async fn requests_refresh_git_refs_after_model_lookup_without_waiting_for_status
     use std::sync::Arc;
     use std::time::UNIX_EPOCH;
 
-    struct NotifyRequest(Arc<tokio::sync::Notify>);
-
-    impl wiremock::Match for NotifyRequest {
-        fn matches(&self, _request: &wiremock::Request) -> bool {
-            self.0.notify_one();
-            true
-        }
-    }
-
     skip_if_no_network!(Ok(()));
     let (repo, old_head) = create_git_repo()?;
     let root = repo.path();
@@ -128,10 +119,8 @@ async fn requests_refresh_git_refs_after_model_lookup_without_waiting_for_status
         &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "next"],
     )?;
     let server = responses::start_mock_server().await;
-    let first_arrived = Arc::new(tokio::sync::Notify::new());
-    let first_requests = responses::mount_sse_once_match(
+    let first_requests = responses::mount_sse_once(
         &server,
-        NotifyRequest(Arc::clone(&first_arrived)),
         responses::sse(vec![
             ev_response_created("initial"),
             ev_function_call(
@@ -198,8 +187,11 @@ async fn requests_refresh_git_refs_after_model_lookup_without_waiting_for_status
     let release_status = async {
         // The Git command timeout is five seconds. This request must arrive before status
         // could time out, while the clean filter is still blocked on the FIFO.
-        tokio::time::timeout(Duration::from_secs(4), first_arrived.notified()).await?;
-        let first = first_requests.single_request();
+        let first = tokio::time::timeout(
+            Duration::from_secs(4),
+            first_requests.wait_for_request(/*index*/ 0),
+        )
+        .await?;
         let metadata = turn_metadata(&first.body_json())?;
         if let Some(workspace) = metadata["workspaces"].get(root.to_string_lossy().as_ref()) {
             assert_ne!(

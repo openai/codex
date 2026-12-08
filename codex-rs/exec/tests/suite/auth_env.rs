@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use core_test_support::responses::ev_completed;
+use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::mount_sse_once_match;
 use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
@@ -99,9 +100,8 @@ async fn exec_api_key_cannot_discard_stored_workspace_network_policy() -> anyhow
         .expect(1..)
         .mount(&policy_server)
         .await;
-    let inference = mount_sse_once_match(
+    let inference = mount_sse_once(
         &inference_server,
-        header("Authorization", "Bearer dummy"),
         sse(vec![ev_completed("unexpected-request")]),
     )
     .await;

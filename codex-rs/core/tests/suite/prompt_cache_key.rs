@@ -1,7 +1,6 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use anyhow::anyhow;
 use codex_core::PromptCacheKey;
 use codex_core::StartThreadOptions;
 use codex_features::Feature;
@@ -82,21 +81,6 @@ async fn prompt_cache_key_policy_applies_across_turns(policy: PromptCacheKey) ->
     Ok(())
 }
 
-fn body_contains(request: &wiremock::Request, text: &str) -> bool {
-    serde_json::from_slice::<Value>(&request.body).is_ok_and(|body| body.to_string().contains(text))
-}
-
-fn request_has_input_type(request: &wiremock::Request, input_type: &str) -> bool {
-    serde_json::from_slice::<Value>(&request.body)
-        .ok()
-        .and_then(|body| body.get("input").and_then(Value::as_array).cloned())
-        .is_some_and(|items| {
-            items
-                .iter()
-                .any(|item| item.get("type").and_then(Value::as_str) == Some(input_type))
-        })
-}
-
 #[test_case::test_case(PromptCacheKey::SessionDerived; "session_derived")]
 #[test_case::test_case(PromptCacheKey::Omit; "omitted")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -106,13 +90,8 @@ async fn api_key_subagent_inherits_prompt_cache_key_policy(policy: PromptCacheKe
         "message": CHILD_TASK,
         "task_name": "worker",
     }))?;
-    let root_request = mount_sse_once_match(
+    let root_request = mount_sse_once(
         &server,
-        |request: &wiremock::Request| {
-            body_contains(request, ROOT_PROMPT)
-                && !request_has_input_type(request, "agent_message")
-                && !body_contains(request, SPAWN_CALL_ID)
-        },
         sse(vec![
             ev_response_created("root-response-1"),
             ev_function_call_with_namespace(
@@ -127,9 +106,7 @@ async fn api_key_subagent_inherits_prompt_cache_key_policy(policy: PromptCacheKe
     .await;
     let child_request = mount_sse_once_match(
         &server,
-        |request: &wiremock::Request| {
-            body_contains(request, CHILD_TASK) && !body_contains(request, SPAWN_CALL_ID)
-        },
+        wiremock::matchers::header("x-openai-subagent", "collab_spawn"),
         sse(vec![
             ev_response_created("child-response"),
             ev_assistant_message("child-message", "inspection complete"),
@@ -137,9 +114,8 @@ async fn api_key_subagent_inherits_prompt_cache_key_policy(policy: PromptCacheKe
         ]),
     )
     .await;
-    mount_sse_once_match(
+    mount_sse_once(
         &server,
-        |request: &wiremock::Request| body_contains(request, SPAWN_CALL_ID),
         sse(vec![
             ev_response_created("root-response-2"),
             ev_assistant_message("root-message", "worker finished"),
@@ -166,26 +142,13 @@ async fn api_key_subagent_inherits_prompt_cache_key_policy(policy: PromptCacheKe
     let expected_cache_key = expected_prompt_cache_key(&policy, &expected_session_id);
     test.submit_turn(ROOT_PROMPT).await?;
 
-    let root_request = root_request
-        .requests()
-        .into_iter()
-        .next()
-        .expect("root request");
+    let root_request = root_request.single_request();
     let root_thread_id = root_request.header("thread-id").expect("root thread ID");
-    let child_request = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if let Some(request) = child_request.requests().into_iter().find(|request| {
-                request
-                    .header("thread-id")
-                    .is_some_and(|thread_id| thread_id != root_thread_id)
-            }) {
-                break request;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .map_err(|_| anyhow!("timed out waiting for the child request"))?;
+    let child_request = tokio::time::timeout(
+        Duration::from_secs(10),
+        child_request.wait_for_request(/*index*/ 0),
+    )
+    .await?;
     let child_thread_id = child_request.header("thread-id").expect("child thread ID");
 
     assert_eq!(

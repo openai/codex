@@ -6515,14 +6515,8 @@ async fn model_request_hooks_report_failures_and_retries_but_cannot_veto() -> Re
 async fn model_request_observer_reports_cancellation() -> Result<()> {
     core_test_support::skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
-    let request_received = Arc::new(tokio::sync::Notify::new());
-    let notify = Arc::clone(&request_received);
-    responses::mount_response_once_match(
+    let request = responses::mount_response_once(
         &server,
-        move |_: &wiremock::Request| {
-            notify.notify_one();
-            true
-        },
         responses::sse_response(responses::sse_completed("initial"))
             .set_delay(Duration::from_secs(60)),
     )
@@ -6541,7 +6535,11 @@ async fn model_request_observer_reports_cancellation() -> Result<()> {
             },
         ]))
         .await?;
-    timeout(Duration::from_secs(10), request_received.notified()).await?;
+    timeout(
+        Duration::from_secs(10),
+        request.wait_for_request(/*index*/ 0),
+    )
+    .await?;
     test.codex
         .submit(codex_protocol::protocol::Op::Interrupt)
         .await?;

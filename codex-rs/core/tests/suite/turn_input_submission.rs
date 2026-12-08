@@ -1291,22 +1291,19 @@ async fn recovery_preserves_durable_turn_attribution(
         })
         .await;
     }
-    let request_received = Arc::new(tokio::sync::Notify::new());
-    if matches!(pause, RecoveryPause::BeforeContext) {
+    let initial = if matches!(pause, RecoveryPause::BeforeContext) {
         barrier.block_next.store(true, Ordering::SeqCst);
+        None
     } else {
-        let notify = Arc::clone(&request_received);
-        responses::mount_response_once_match(
-            &server,
-            move |_: &wiremock::Request| {
-                notify.notify_one();
-                true
-            },
-            responses::sse_response(responses::sse_completed("initial"))
-                .set_delay(Duration::from_secs(/*secs*/ 60)),
+        Some(
+            responses::mount_response_once(
+                &server,
+                responses::sse_response(responses::sse_completed("initial"))
+                    .set_delay(Duration::from_secs(/*secs*/ 60)),
+            )
+            .await,
         )
-        .await;
-    }
+    };
     let parent = trigger.map(|_| "parent-turn");
     let initiating_agent_path =
         parent.map(|_| AgentPath::root().join("requester").expect("requester path"));
@@ -1341,10 +1338,10 @@ async fn recovery_preserves_durable_turn_attribution(
         turn_id
     };
     timeout(Duration::from_secs(/*secs*/ 10), async {
-        if matches!(pause, RecoveryPause::BeforeContext) {
-            barrier.entered.notified().await;
+        if let Some(initial) = initial {
+            initial.wait_for_request(/*index*/ 0).await;
         } else {
-            request_received.notified().await;
+            barrier.entered.notified().await;
         }
     })
     .await?;
@@ -1385,13 +1382,8 @@ async fn recovery_preserves_durable_turn_attribution(
             std::fs::write(&rollout_path, legacy_rollout)?;
         }
         server = responses::start_mock_server().await;
-        let notify = Arc::clone(&request_received);
-        let response = responses::mount_response_once_match(
+        let response = responses::mount_response_once(
             &server,
-            move |_: &wiremock::Request| {
-                notify.notify_one();
-                true
-            },
             responses::sse_response(responses::sse_completed("recovered"))
                 .set_delay(Duration::from_secs(/*secs*/ 60)),
         )
@@ -1434,12 +1426,11 @@ async fn recovery_preserves_durable_turn_attribution(
                 initiating_agent_path: initiating_agent_path.clone(),
             }),
         );
-        timeout(
+        let request = timeout(
             Duration::from_secs(/*secs*/ 10),
-            request_received.notified(),
+            response.wait_for_request(/*index*/ 0),
         )
         .await?;
-        let request = response.single_request();
         let metadata: Value = serde_json::from_str(
             &request
                 .header("x-codex-turn-metadata")

@@ -49,12 +49,10 @@ use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 use test_case::test_case;
 use test_case::test_matrix;
-use tokio::sync::Notify;
 use tokio::time::timeout;
 use wiremock::ResponseTemplate;
 
@@ -1343,17 +1341,9 @@ async fn sample_wait_keeps_parent_responsive_and_reclaims_child(stop: SampleStop
     let home = TempDir::new()?;
     let mut client = client(&home, &server, /*overrides*/ true).await?;
     let (parent_id, turn_id) = ready_parent(&mut client, ThreadStartParams::default()).await?;
-    let arrived = Arc::new(Notify::new());
-    let notify = Arc::clone(&arrived);
-    let mock = responses::mount_response_once_match(
+    let mock = responses::mount_response_once(
         &server,
-        move |_: &wiremock::Request| {
-            notify.notify_one();
-            true
-        },
-        ResponseTemplate::new(200)
-            .insert_header("content-type", "text/event-stream")
-            .set_body_string(responses::sse(vec![responses::ev_completed("delayed")]))
+        responses::sse_response(responses::sse(vec![responses::ev_completed("delayed")]))
             .set_delay(Duration::from_secs(60)),
     )
     .await;
@@ -1367,7 +1357,7 @@ async fn sample_wait_keeps_parent_responsive_and_reclaims_child(stop: SampleStop
     let sample_id = client
         .send_raw_request("thread/sample", Some(serde_json::to_value(&params)?))
         .await?;
-    timeout(WAIT, arrived.notified()).await?;
+    timeout(WAIT, mock.wait_for_request(/*index*/ 0)).await?;
     responses::mount_sse_once(
         &server,
         responses::sse(vec![responses::ev_completed("next-parent-turn")]),
