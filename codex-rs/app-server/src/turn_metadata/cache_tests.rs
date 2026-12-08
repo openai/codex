@@ -1,55 +1,95 @@
 #![cfg(test)]
 
 use super::*;
-use codex_thread_store::TurnItem;
+use codex_app_server_protocol::ThreadHistoryChangeSet;
+use codex_app_server_protocol::ThreadHistoryItemChange;
+use codex_app_server_protocol::ThreadItem;
+use codex_thread_store::LocalThreadStoreConfig;
 use codex_utils_absolute_path::test_support::PathExt;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
 #[tokio::test]
-async fn resumed_worker_replaces_search_facts_and_rejects_a_stale_batch() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let sqlite = SqliteConfig::new_for_testing(dir.path().abs());
-    let cache = TurnCache::new(sqlite.clone());
-    let rollout = ThreadId::default();
-    let search = |position, queries: &[&str]| TurnItemBatch {
-        items: vec![TurnItem {
-            ordinal: 1,
-            json: json!({
-                "type": "webSearch", "id": "item", "query": queries[0],
-                "action": {"type": "search", "queries": queries}
-            })
-            .to_string(),
-            in_summary: false,
-        }],
-        final_agent_ordinal: None,
-        position,
-    };
-    let first = cache.writer().await?;
-    let original = search(/*position*/ 1, &["one", "two"]);
-    first
-        .extract_batch(rollout, "turn", /*expected*/ None, original)
-        .await?;
-    let restarted = TurnCache::new(sqlite);
-    let second = restarted.writer().await?;
-    let after = second.position(rollout, "turn").await?;
-    assert_eq!(after, Some(1));
-
-    second
-        .extract_batch(rollout, "turn", after, search(/*position*/ 2, &["updated"]))
-        .await?;
-    assert_eq!(
-        first
-            .extract_batch(rollout, "turn", after, search(/*position*/ 2, &["stale"]))
-            .await?,
-        None
+async fn only_continuous_successful_writes_can_publish() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let sqlite = SqliteConfig::new_for_testing(home.path().abs());
+    let local = LocalThreadStore::new(
+        LocalThreadStoreConfig {
+            codex_home: home.path().into(),
+            sqlite: sqlite.clone(),
+            default_model_provider_id: "test".into(),
+        },
+        /*state_db*/ None,
     );
-    let queries: Vec<String> =
-        sqlx::query_scalar("SELECT json_extract(CAST(payload AS TEXT),'$.queries[0]') FROM facts")
-            .fetch_all(&first.0)
-            .await?;
-    assert_eq!(queries, ["updated"]);
-    second.delete(rollout).await?;
-    assert_eq!(first.position(rollout, "turn").await?, None);
+    let cache = TurnCache::new(sqlite);
+    let [gap, failed, good] = std::array::from_fn(|_| ThreadId::default());
+    let turn = || ActiveTurn {
+        id: "turn".into(),
+        ..Default::default()
+    };
+    let mut active = HashMap::from([(gap, turn()), (failed, turn()), (good, turn())]);
+    let search: ThreadItemPayload = serde_json::from_value(json!({
+        "type":"webSearch","id":"search","query":"one",
+        "action":{"type":"search","queries":["one"]}
+    }))?;
+    let change = ThreadHistoryChangeSet {
+        changed_items: vec![ThreadHistoryItemChange {
+            turn_id: "turn".into(),
+            item: ThreadItem::untimed(search),
+        }],
+        ..Default::default()
+    };
+    let update = |rollout, range| TurnChange::Updated {
+        rollout,
+        range,
+        changes: vec![(1, change.clone())],
+    };
+    cache.apply(&local, &mut active, update(gap, 1..2)).await;
+    cache.apply(&local, &mut active, update(failed, 0..1)).await;
+    // Reusing the same ordinal violates the facts primary key on the second write.
+    cache.apply(&local, &mut active, update(failed, 1..2)).await;
+    cache.apply(&local, &mut active, update(good, 0..1)).await;
+    assert_eq!(active.keys().copied().collect::<Vec<_>>(), [good]);
+
+    let staged = &active[&good];
+    cache
+        .save(good, staged, Vec::new(), Some((3, None)))
+        .await?;
+    let next = ActiveTurn {
+        id: "next".into(),
+        ..Default::default()
+    };
+    cache
+        .save(failed, &next, Vec::new(), Some((5, None)))
+        .await?;
+    // Both rollouts staged the same turn ID. A delayed completion must fail
+    // whether that turn was already published or its prefix was discarded.
+    for rollout in [good, failed] {
+        let late = cache
+            .save(rollout, staged, Vec::new(), Some((6, None)))
+            .await;
+        assert!(late.is_err());
+    }
+    let db = cache.writer().await?;
+    let saved: Vec<(String, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT t.rollout,t.position,f.ordinal FROM turns t
+         LEFT JOIN facts f ON f.turn=t.id ORDER BY t.position",
+    )
+    .fetch_all(db)
+    .await?;
+    assert_eq!(
+        saved,
+        [
+            (good.to_string(), 3, Some(1)),
+            (failed.to_string(), 5, None)
+        ]
+    );
+    cache.delete(good).await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM facts")
+            .fetch_one(db)
+            .await?,
+        0
+    );
     Ok(())
 }

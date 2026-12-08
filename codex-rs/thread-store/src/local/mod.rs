@@ -26,6 +26,8 @@ mod thread_sections;
 mod unarchive_thread;
 mod update_thread_metadata;
 
+pub use thread_history::turn_sources::TurnChange;
+
 #[cfg(test)]
 #[path = "compression_writer_tests.rs"]
 mod compression_writer_tests;
@@ -165,6 +167,7 @@ pub struct LocalThreadStore {
     /// Queue local history writers before they take a pool connection so readers
     /// can use the other connections while SQLite's single writer is busy.
     thread_history_writer: Arc<Semaphore>,
+    turn_changes: Arc<std::sync::OnceLock<Box<thread_history::turn_sources::Subscriber>>>,
     thread_data_cleanup: Option<Arc<ThreadDataCleanup>>,
     realtime_frames_local_enabled: Arc<AtomicBool>,
     #[cfg(test)]
@@ -203,6 +206,9 @@ struct LiveWriterLocks {
 
 #[derive(Default)]
 struct ThreadCoordination {
+    // A skipped line may belong to a later turn. Keep indexing history, but stop
+    // notifying for this thread so subscribers cannot mistake a partial turn for a complete one.
+    turn_change_notifications_stopped: AtomicBool,
     // Serializes writes and holds the next item ordinal observed in this writer’s rollout.
     writer: Arc<Mutex<u64>>,
     // Forks hold a shared lease until their child reference is durable; deletion, archive, and
@@ -302,6 +308,7 @@ impl LocalThreadStore {
             state_db,
             thread_history_db: Arc::new(OnceCell::new()),
             thread_history_writer: Arc::new(Semaphore::new(/* permits */ 1)),
+            turn_changes: Default::default(),
             thread_data_cleanup: None,
             realtime_frames_local_enabled: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
@@ -329,6 +336,11 @@ impl LocalThreadStore {
     /// Return the state DB handle used by local rollout writers.
     pub async fn state_db(&self) -> Option<StateDbHandle> {
         self.state_db.clone()
+    }
+
+    // Optional metadata must not compete with ordinary history on shared NFS storage.
+    pub async fn turn_metadata_enabled(&self) -> bool {
+        self.state_db.is_some() && matches!(self.config.sqlite.is_nfs().await, Ok(false))
     }
 
     async fn thread_history_db(&self) -> ThreadStoreResult<&sqlx::SqlitePool> {

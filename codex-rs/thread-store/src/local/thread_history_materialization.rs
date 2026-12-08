@@ -12,6 +12,7 @@ use chrono::DateTime;
 use codex_app_server_protocol::ThreadHistoryChangeSet;
 use codex_app_server_protocol::project_rollout_line;
 use codex_protocol::ThreadId;
+use codex_protocol::protocol::EventMsg;
 use tracing::warn;
 
 use super::LocalThreadStore;
@@ -390,6 +391,8 @@ fn read_projection_batches(
                 ordinal,
                 start_byte_offset: line_start_offset,
                 end_byte_offset: line_end_offset,
+                verifiable: !is_inherited_subagent_history
+                    && !matches!(line.item.event_msg(), Some(EventMsg::ThreadRolledBack(_))),
                 fallback_created_at_ms,
                 changes,
                 realtime_item,

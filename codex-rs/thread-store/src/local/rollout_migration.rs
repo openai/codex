@@ -1217,6 +1217,7 @@ impl LocalThreadStore {
                     ordinal,
                     start_byte_offset: offset,
                     end_byte_offset: next_offset,
+                    verifiable: false,
                     fallback_created_at_ms: Some(fallback_created_at_ms),
                     changes: if is_inherited_subagent_history {
                         Default::default()

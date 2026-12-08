@@ -1738,6 +1738,48 @@ WHERE thread_id = ? AND turn_id = ? AND item_id = ?
 }
 
 #[tokio::test]
+async fn committed_projection_delivers_all_items_in_one_batch() {
+    let home = TempDir::new().unwrap();
+    let store = projection_store(home.path()).await;
+    let thread_id = ThreadId::default();
+    create_paginated_thread(&store, thread_id).await;
+    let (tx, mut changes) = tokio::sync::mpsc::channel(1);
+    store.subscribe_turn_changes(move |change| tx.try_send(change).unwrap());
+    let mut items = vec![turn_started("turn")];
+    items.extend((0..40).map(|n| {
+        completed_item(
+            thread_id,
+            "turn",
+            agent_message(&n.to_string(), MessagePhase::Commentary),
+        )
+    }));
+    items.push(completed_item(
+        thread_id,
+        "turn",
+        agent_message("answer", MessagePhase::FinalAnswer),
+    ));
+    items.push(turn_completed("turn"));
+    store
+        .append_items(AppendThreadItemsParams { thread_id, items })
+        .await
+        .unwrap();
+    let crate::TurnChange::Updated { changes, .. } = changes.try_recv().unwrap() else {
+        panic!("expected a batch")
+    };
+    let ordinals: Vec<_> = changes.into_iter().map(|(ordinal, _)| ordinal).collect();
+    assert_eq!(ordinals, (1..=43).collect::<Vec<_>>());
+    assert_eq!(
+        store
+            .completed_turn_metadata(
+                thread_id, "turn", /*start*/ 1, /*end*/ 43, /*count*/ 41
+            )
+            .await
+            .unwrap(),
+        Some((43, Some(42)))
+    );
+}
+
+#[tokio::test]
 async fn terminal_turn_does_not_change_after_later_records() {
     let home = TempDir::new().expect("temp dir");
     let store = projection_store(home.path()).await;
@@ -2864,6 +2906,8 @@ async fn unknown_rollout_lines_leave_ordinals_pending_for_valid_retries() {
         .live_rollout_path(thread_id)
         .await
         .expect("rollout path");
+    let (tx, mut changes) = tokio::sync::mpsc::channel(1);
+    store.subscribe_turn_changes(move |change| tx.try_send(change).unwrap());
     let pending_line = unknown_line(1);
     append_suffix(rollout_path.as_path(), format!("{pending_line}\n").as_str());
 
@@ -2880,10 +2924,11 @@ async fn unknown_rollout_lines_leave_ordinals_pending_for_valid_retries() {
     append_suffix(
         rollout_path.as_path(),
         format!(
-            "{}\n{}\n{}\n",
+            "{}\n{}\n{}\n{}\n",
             rollout_line(Some(1), turn_started("retry-turn")),
             unknown_line(2),
             rollout_line(Some(3), turn_started("turn-1")),
+            rollout_line(Some(4), turn_completed("turn-1")),
         )
         .as_str(),
     );
@@ -2894,7 +2939,7 @@ async fn unknown_rollout_lines_leave_ordinals_pending_for_valid_retries() {
 
     let rollout_len = i64::try_from(fs::metadata(rollout_path).expect("rollout metadata").len())
         .expect("rollout length");
-    assert_eq!(projection_state(&pool, thread_id).await, (rollout_len, 4));
+    assert_eq!(projection_state(&pool, thread_id).await, (rollout_len, 5));
     let turn_ordinals = sqlx::query_as::<_, (String, i64)>(
         "SELECT turn_id, rollout_ordinal FROM thread_turns WHERE thread_id = ? ORDER BY rollout_ordinal",
     )
@@ -2906,6 +2951,7 @@ async fn unknown_rollout_lines_leave_ordinals_pending_for_valid_retries() {
         turn_ordinals,
         vec![("retry-turn".to_string(), 1), ("turn-1".to_string(), 3)]
     );
+    assert!(changes.try_recv().is_err());
 }
 
 #[tokio::test]

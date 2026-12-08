@@ -616,6 +616,7 @@ impl ThreadRequestProcessor {
         initial_config_warnings: Vec<ConfigWarningNotification>,
         sample_responses: Arc<crate::thread_sample::SampleResponseRegistry>,
     ) -> Self {
+        crate::turn_metadata::TurnCache::start(config.sqlite_config(), &thread_store);
         Self {
             auth_manager,
             thread_manager,

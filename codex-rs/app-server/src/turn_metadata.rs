@@ -1,15 +1,13 @@
-//! Caches item facts and their consumed history position in one transaction.
+//! Stage facts privately until the completion transaction publishes their history position.
 //! Equal positions assume the same rollout prefix, including across restarts.
 use anyhow::Result;
+use codex_app_server_protocol::ThreadItemPayload;
 use codex_protocol::ThreadId;
 use codex_state::SqliteConfig;
 use codex_state::SqlitePoolWriteExt;
 use codex_state::retry_on_sqlite_busy;
-use codex_thread_store::TurnItemBatch;
-use sqlx::Sqlite;
 use sqlx::SqliteConnection;
 use sqlx::SqlitePool;
-use sqlx::Transaction;
 use tokio::sync::OnceCell;
 
 use crate::turn_metadata_extractors::FORMAT;
@@ -21,14 +19,18 @@ const CACHE_FILE: &str = "turn_metadata_1.sqlite";
 
 pub(crate) struct TurnCache {
     sqlite: SqliteConfig,
-    writer: OnceCell<CacheWriter>,
+    writer: OnceCell<SqlitePool>,
 }
 
-struct CacheWriter(SqlitePool);
+struct TurnItem {
+    ordinal: i64,
+    payload: ThreadItemPayload,
+    in_summary: bool,
+}
 
 struct Contribution {
     ordinal: i64,
-    item_id: Option<String>,
+    item_id: String,
     // JSON array of facts, or JSON null for unsupported input.
     records: String,
 }
@@ -41,7 +43,7 @@ impl TurnCache {
         }
     }
 
-    async fn writer(&self) -> Result<&CacheWriter> {
+    async fn writer(&self) -> Result<&SqlitePool> {
         self.writer
             .get_or_try_init(|| async {
                 let path = self.sqlite.home().join(CACHE_FILE);
@@ -55,7 +57,7 @@ impl TurnCache {
                     sqlx::raw_sql(schema).execute(&mut *tx).await?;
                 }
                 tx.commit().await?;
-                Ok(CacheWriter(db))
+                Ok(db)
             })
             .await
     }
@@ -68,90 +70,74 @@ async fn initialized(db: &mut SqliteConnection) -> Result<bool> {
     Ok(version == FORMAT)
 }
 
-impl CacheWriter {
+impl TurnCache {
     async fn delete(&self, rollout: ThreadId) -> Result<()> {
+        let db = self.writer().await?;
         retry_on_sqlite_busy(|| async {
             sqlx::query("DELETE FROM turns WHERE rollout=?")
                 .bind(rollout.to_string())
-                .execute(&self.0)
+                .execute(db)
                 .await?;
             Ok(())
         })
         .await
     }
 
-    async fn position(&self, rollout: ThreadId, turn_id: &str) -> Result<Option<i64>> {
-        retry_on_sqlite_busy(|| async {
-            sqlx::query_scalar("SELECT position FROM turns WHERE rollout=? AND turn_id=?")
-                .bind(rollout.to_string())
-                .bind(turn_id)
-                .fetch_optional(&self.0)
-                .await
-                .map_err(Into::into)
-        })
-        .await
-    }
-
-    /// Advance exactly the position this batch started from. This keeps
-    /// competing workers from mixing results read from different snapshots.
-    async fn extract_batch(
+    async fn save(
         &self,
         rollout: ThreadId,
-        turn_id: &str,
-        expected: Option<i64>,
-        batch: TurnItemBatch,
-    ) -> Result<Option<i64>> {
-        if expected.is_some_and(|previous| previous >= batch.position) {
-            return Ok(None);
-        }
-        let contributions = worker::extract_item_metadata(batch.items).await?;
-        let mut tx = self.0.begin_immediate().await?;
-        let turn: Option<i64> = sqlx::query_scalar(
-            "INSERT INTO turns(rollout,turn_id,position,final_agent_ordinal)
-             SELECT ?1,?2,?3,?4 WHERE ?5 IS
-               (SELECT position FROM turns WHERE rollout=?1 AND turn_id=?2)
-             ON CONFLICT(rollout,turn_id) DO UPDATE SET
-                 position=excluded.position,final_agent_ordinal=excluded.final_agent_ordinal RETURNING id",
-        )
-        .bind(rollout.to_string())
-        .bind(turn_id)
-        .bind(batch.position)
-        .bind(batch.final_agent_ordinal)
-        .bind(expected)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some(turn) = turn else { return Ok(None) };
-        for contribution in contributions {
-            contribution.replace(&mut tx, turn).await?;
+        turn: &worker::ActiveTurn,
+        items: Vec<TurnItem>,
+        completion: Option<(i64, Option<i64>)>,
+    ) -> Result<()> {
+        let first_batch = turn.count == items.len() as i64;
+        let contributions = worker::extract_item_metadata(items).await?;
+        // History ordinals are nonnegative. A private row never matches a read.
+        let (position, answer) = completion.unwrap_or((-1, None));
+        let mut tx = self.writer().await?.begin_immediate().await?;
+        let rollout = rollout.to_string();
+        let write = if first_batch {
+            // The first batch supersedes any abandoned private turn in this rollout.
+            sqlx::query("DELETE FROM turns WHERE rollout=? AND turn_id<>? AND position<0")
+                .bind(&rollout)
+                .bind(&turn.id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query_scalar(
+                "INSERT INTO turns(rollout,turn_id,position,final_agent_ordinal)
+                 VALUES (?,?,?,?) RETURNING id",
+            )
+        } else {
+            // If another worker discarded our prefix, never publish the remaining items alone.
+            sqlx::query_scalar(
+                "UPDATE turns SET position=?3, final_agent_ordinal=?4
+                 WHERE rollout=?1 AND turn_id=?2 AND position<0 RETURNING id",
+            )
+        };
+        let turn: i64 = write
+            .bind(rollout)
+            .bind(&turn.id)
+            .bind(position)
+            .bind(answer)
+            .fetch_one(&mut *tx)
+            .await?;
+        for item in contributions {
+            if item.records == "[]" {
+                continue;
+            }
+            // json_each('null') emits one null payload, marking unsupported input.
+            sqlx::query(
+                "INSERT INTO facts(turn,ordinal,item_id,fact_index,payload)
+                 SELECT ?1,?2,?3,COALESCE(key,0),CAST(value AS BLOB) FROM json_each(?4)",
+            )
+            .bind(turn)
+            .bind(item.ordinal)
+            .bind(item.item_id)
+            .bind(item.records)
+            .execute(&mut *tx)
+            .await?;
         }
         tx.commit().await?;
-        Ok(Some(batch.position))
-    }
-}
-
-impl Contribution {
-    async fn replace(self, tx: &mut Transaction<'_, Sqlite>, turn: i64) -> Result<()> {
-        sqlx::query("DELETE FROM facts WHERE turn=? AND ordinal=?")
-            .bind(turn)
-            .bind(self.ordinal)
-            .execute(&mut **tx)
-            .await?;
-        // json_each('null') emits one null payload, blocking this turn until replaced.
-        sqlx::query(
-            "INSERT INTO facts(turn,ordinal,item_id,fact_index,payload)
-             SELECT ?1,?2,?3,COALESCE(key,0),CAST(value AS BLOB)
-             FROM json_each(?4)",
-        )
-        .bind(turn)
-        .bind(self.ordinal)
-        .bind(self.item_id)
-        .bind(self.records)
-        .execute(&mut **tx)
-        .await?;
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "turn_metadata/cache_tests.rs"]
-mod tests;

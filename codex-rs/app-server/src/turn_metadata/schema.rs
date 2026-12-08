@@ -9,6 +9,7 @@ CREATE TABLE turns (
     position INTEGER NOT NULL, final_agent_ordinal INTEGER,
     UNIQUE(rollout,turn_id)
 );
+CREATE INDEX private_turns ON turns(rollout) WHERE position<0;
 CREATE TABLE facts (
     turn INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
     ordinal INTEGER NOT NULL, fact_index INTEGER NOT NULL, item_id TEXT,

@@ -7,7 +7,7 @@ use codex_app_server_protocol::UserInput;
 mod web_search;
 
 // Each independently mergeable extractor contributes one bit to the cache format.
-pub(crate) const FORMAT: i64 = 2048;
+pub(crate) const FORMAT: i64 = 4096;
 
 type Records = Vec<ThreadTurnMetadataRecord>;
 
