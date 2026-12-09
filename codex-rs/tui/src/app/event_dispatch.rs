@@ -3133,7 +3133,25 @@ impl App {
                 if !self.config.features.enabled(Feature::Plugins) {
                     result = Ok(None);
                 }
-                self.chat_widget.on_plugin_mentions_loaded(result);
+                if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud {
+                    self.chat_widget.on_cloud_plugin_mentions_loaded(result);
+                } else {
+                    self.chat_widget.on_plugin_mentions_loaded(result);
+                }
+            }
+            AppEvent::OpenCloudPluginDetail { thread_id, plugin_id } => {
+                if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud
+                    && self.chat_widget.thread_id() == Some(thread_id)
+                {
+                    self.chat_widget.open_cloud_plugin_detail(&plugin_id);
+                }
+            }
+            AppEvent::OpenCloudPluginsList { thread_id } => {
+                if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud
+                    && self.chat_widget.thread_id() == Some(thread_id)
+                {
+                    self.chat_widget.show_cached_cloud_plugins();
+                }
             }
             AppEvent::OpenRealtimeSettings => {
                 if crate::boxed_future!(self.ensure_voice_account()).await {

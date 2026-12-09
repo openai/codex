@@ -2,6 +2,29 @@ use super::*;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
+async fn cloud_plugins_picker_resolves_beneath_another_modal() {
+    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.open_cloud_plugins_popup();
+    chat.bottom_pane.show_selection_view(SelectionViewParams {
+        view_id: Some("plugins-test-overlay"),
+        title: Some("Covering overlay".to_string()),
+        ..Default::default()
+    });
+
+    chat.on_cloud_plugin_mentions_loaded(Err(color_eyre::eyre::eyre!("Catalog unavailable.")));
+    assert_eq!(
+        chat.bottom_pane.active_view_id(),
+        Some("plugins-test-overlay")
+    );
+    chat.handle_key_event(KeyEvent::from(KeyCode::Esc));
+    let popup = render_bottom_popup(&chat, /*width*/ 100);
+    let status = popup
+        .lines()
+        .find_map(|line| line.find("Could not load").map(|start| &line[start..]));
+    insta::assert_snapshot!(status.unwrap_or_default(), @"Could not load your ChatGPT plugins. Catalog unavailable.");
+}
+
+#[tokio::test]
 async fn cloud_plugin_autocomplete_submits_the_selected_hosted_link() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
@@ -41,6 +64,159 @@ async fn cloud_plugin_autocomplete_submits_the_selected_hosted_link() {
     assert_eq!(
         text.trim_end(),
         "Draft [@Calendar](plugin://plugins~Plugin_calendar)"
+    );
+}
+
+#[tokio::test]
+async fn cloud_plugins_picker_preserves_draft_and_autocomplete_submits() {
+    let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.set_feature_enabled(Feature::Plugins, /*enabled*/ true);
+    chat.thread_params_mode = crate::ThreadParamsMode::Cloud;
+    let thread_id = ThreadId::new();
+    let plugin_id = "plugins~Plugin_calendar";
+    chat.insert_str("Draft");
+
+    let drain = chat.submit_queued_slash_prompt(UserMessage::from("/plugins").into());
+    assert_eq!(drain, QueueDrain::Stop);
+    let plugins = vec![PluginCapabilitySummary {
+        config_name: plugin_id.to_string(),
+        display_name: "Calendar".to_string(),
+        plugin_namespace: Some("app-0123456789abcdef0123456789abcdef".to_string()),
+        description: Some("Check availability.".to_string()),
+        has_skills: false,
+        mcp_server_names: Vec::new(),
+        app_connector_ids: Vec::new(),
+    }];
+    chat.on_cloud_plugin_mentions_loaded(Ok(Some(plugins.clone())));
+    let popup = render_bottom_popup(&chat, /*width*/ 100);
+    let status = popup.lines().find_map(|line| {
+        line.find("Loading your ChatGPT plugins")
+            .map(|start| &line[start..])
+    });
+    insta::assert_snapshot!(status.unwrap_or_default(), @"Loading your ChatGPT plugins…");
+
+    chat.thread_id = Some(thread_id);
+    chat.on_cloud_plugin_mentions_loaded(Ok(Some(plugins)));
+    let popup = render_bottom_popup(&chat, /*width*/ 100);
+    let rows = popup
+        .lines()
+        .filter_map(|line| {
+            ["Cloud plugins", "Select a plugin", "Calendar"]
+                .into_iter()
+                .find_map(|label| line.find(label))
+                .map(|start| {
+                    line[start..]
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::assert_snapshot!(rows, @r"
+    Cloud plugins
+    Select a plugin to view details.
+    Calendar Check availability.
+    ");
+
+    for ch in "availability".chars() {
+        chat.handle_key_event(KeyEvent::from(KeyCode::Char(ch)));
+    }
+    chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
+    let mut selection = None;
+    while let Ok(event) = rx.try_recv() {
+        if let AppEvent::OpenCloudPluginDetail {
+            thread_id,
+            plugin_id,
+        } = event
+        {
+            selection = Some((thread_id, plugin_id));
+        }
+    }
+    assert_eq!(selection, Some((thread_id, plugin_id.to_string())));
+
+    chat.open_cloud_plugin_detail(plugin_id);
+    let detail = render_bottom_popup(&chat, /*width*/ 100);
+    let detail_labels = detail
+        .lines()
+        .filter_map(|line| {
+            ["Calendar", "Check availability.", "Back to plugins"]
+                .into_iter()
+                .find(|label| line.contains(label))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::assert_snapshot!(detail_labels, @r"
+    Calendar
+    Check availability.
+    Back to plugins
+    ");
+    chat.handle_key_event(KeyEvent::from(KeyCode::Esc));
+    assert_eq!(chat.composer_draft_snapshot().text, "Draft");
+
+    chat.open_cloud_plugin_detail(plugin_id);
+    chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
+    assert!(
+        std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(event, AppEvent::OpenCloudPluginsList { thread_id: origin } if origin == thread_id))
+    );
+    chat.show_cached_cloud_plugins();
+    assert!(render_bottom_popup(&chat, /*width*/ 100).contains("Cloud plugins"));
+    assert_eq!(chat.composer_draft_snapshot().text, "Draft");
+    chat.handle_key_event(KeyEvent::from(KeyCode::Esc));
+
+    chat.bottom_pane.set_mentions_v2_enabled(/*enabled*/ true);
+    chat.insert_str(" @Cal");
+    chat.handle_key_event(KeyEvent::from(KeyCode::Tab));
+    let mut draft = chat.composer_draft_snapshot();
+    assert_eq!(draft.text, "Draft @Calendar ");
+    chat.show_cached_cloud_plugins();
+    chat.on_cloud_plugin_mentions_loaded(Err(TypedRequestError::Transport {
+        method: "plugin/installed".into(),
+        source: std::io::Error::other(CloudRecoverySignInChanged),
+    }
+    .into()));
+    let popup = render_bottom_popup(&chat, /*width*/ 140);
+    let status = popup
+        .lines()
+        .find_map(|line| line.find("Could not load").map(|start| &line[start..]));
+    insta::assert_snapshot!(status.unwrap_or_default(), @"Could not load your ChatGPT plugins. Your ChatGPT sign-in changed. Reopen Cloud to load plugins.");
+    chat.handle_key_event(KeyEvent::from(KeyCode::Esc));
+
+    let placeholder = "[Image #1]";
+    let start = draft.text.len();
+    draft.text_elements.push(TextElement::new(
+        (start..start + placeholder.len()).into(),
+        Some(placeholder.to_string()),
+    ));
+    chat.submit_user_message(UserMessage {
+        text: format!("{}{placeholder} café", draft.text),
+        local_images: Vec::new(),
+        remote_image_urls: Vec::new(),
+        text_elements: draft.text_elements,
+        mention_bindings: draft.mention_bindings,
+    });
+    let Op::UserTurn { items, .. } = next_submit_op(&mut op_rx) else {
+        panic!("expected a submitted user turn");
+    };
+    let link = format!("[@Calendar](plugin://{plugin_id})");
+    assert_eq!(
+        items,
+        [UserInput::Text {
+            text: format!("Draft {link} {placeholder} café"),
+            text_elements: vec![
+                TextElement::new((6..6 + link.len()).into(), Some("@Calendar".into())).into(),
+                TextElement::new(
+                    (link.len() + 7..link.len() + 7 + placeholder.len()).into(),
+                    Some(placeholder.into()),
+                )
+                .into(),
+            ],
+        }]
+    );
+    let display = ChatWidget::user_message_display_from_inputs(&items);
+    assert_eq!(
+        display.message,
+        format!("Draft @Calendar {placeholder} café")
     );
 }
 
@@ -113,6 +289,15 @@ async fn cloud_recall_resubmits_desktop_links_and_legacy_mentions() {
         (email, "x@sites then [@sites](plugin://sites@x)"),
         (overlap, "@sites then [@sites](plugin://sites@x)"),
         (structured("Open @Path", "Path", path, &[]), path_link),
+        (
+            structured(
+                "Open @MCP-Search",
+                "MCP Search",
+                "plugin://mcp-search@market",
+                &[],
+            ),
+            "Open [@MCP-Search](plugin://mcp-search@market)",
+        ),
         (
             structured("Compare @Team with $a-1", "Team", "plugin://a-1", &[]),
             "Compare @Team with [@a-1](plugin://a-1)",

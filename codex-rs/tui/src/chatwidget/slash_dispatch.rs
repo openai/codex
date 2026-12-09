@@ -670,7 +670,15 @@ impl ChatWidget {
                 self.add_connectors_output();
             }
             SlashCommand::Plugins => {
-                self.add_plugins_output();
+                if self.thread_params_mode == crate::ThreadParamsMode::Cloud
+                    && self.config.features.enabled(Feature::Plugins)
+                {
+                    self.open_cloud_plugins_popup();
+                    self.defer_input_until_settings_applied();
+                    self.app_event_tx.send(AppEvent::RefreshPluginMentions);
+                } else {
+                    self.add_plugins_output();
+                }
             }
             SlashCommand::Rollout => {
                 if let Some(path) = self.rollout_path() {

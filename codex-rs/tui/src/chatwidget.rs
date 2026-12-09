@@ -256,6 +256,7 @@ use crate::text_formatting::truncate_text;
 use crate::tui::FrameRequester;
 mod activity_groups;
 mod activity_presentation;
+mod cloud_plugins;
 mod command_lifecycle;
 mod config_panel;
 mod connector_mentions;
@@ -2045,6 +2046,14 @@ impl ChatWidget {
         self.app_event_tx.send(AppEvent::RefreshPluginMentions);
     }
 
+    fn cloud_sign_in_changed(error: &color_eyre::Report) -> bool {
+        matches!(
+            error.downcast_ref::<TypedRequestError>(),
+            Some(TypedRequestError::Transport { source, .. })
+                if matches!(source.get_ref(), Some(cause) if cause.is::<CloudRecoverySignInChanged>())
+        )
+    }
+
     pub(crate) fn on_plugin_mentions_loaded(
         &mut self,
         result: color_eyre::Result<Option<Vec<PluginCapabilitySummary>>>,
@@ -2057,11 +2066,7 @@ impl ChatWidget {
                     "plugin/installed failed while refreshing plugin mention candidates"
                 );
                 if self.thread_params_mode != crate::ThreadParamsMode::Cloud
-                    || !matches!(
-                        error.downcast_ref::<TypedRequestError>(),
-                        Some(TypedRequestError::Transport { source, .. })
-                            if matches!(source.get_ref(), Some(cause) if cause.is::<CloudRecoverySignInChanged>())
-                    )
+                    || !Self::cloud_sign_in_changed(&error)
                 {
                     return;
                 }

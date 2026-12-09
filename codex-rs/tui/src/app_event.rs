@@ -1367,6 +1367,15 @@ pub(crate) enum AppEvent {
         result: color_eyre::Result<Option<Vec<PluginCapabilitySummary>>>,
     },
 
+    /// Show an installed account plugin without changing the draft.
+    OpenCloudPluginDetail {
+        thread_id: ThreadId,
+        plugin_id: String,
+    },
+    OpenCloudPluginsList {
+        thread_id: ThreadId,
+    },
+
     /// Advance the post-install plugin app-auth flow.
     PluginInstallAuthAdvance {
         refresh_connectors: bool,
