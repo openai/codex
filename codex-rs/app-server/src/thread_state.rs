@@ -199,7 +199,7 @@ impl ThreadState {
         (listener_command_rx, self.listener_generation)
     }
 
-    pub(crate) fn clear_listener(&mut self) {
+    pub(crate) fn clear_listener(&mut self) -> WatchRegistration {
         if let Some(cancel_tx) = self.cancel_tx.take() {
             let _ = cancel_tx.send(());
         }
@@ -211,7 +211,7 @@ impl ThreadState {
         self.turn_summaries.clear();
         self.command_start_times.clear();
         self.listener_thread = None;
-        self.watch_registration = WatchRegistration::default();
+        std::mem::take(&mut self.watch_registration)
     }
 
     pub(crate) fn set_experimental_raw_events(&mut self, enabled: bool) {
@@ -397,6 +397,8 @@ mod tests {
     use codex_app_server_protocol::ApprovalsReviewer;
     use codex_app_server_protocol::AskForApproval;
     use codex_app_server_protocol::SandboxPolicy;
+    use codex_file_watcher::FileWatcher;
+    use codex_file_watcher::WatchPath;
     use codex_protocol::config_types::CollaborationMode;
     use codex_protocol::config_types::ModeKind;
     use codex_protocol::config_types::Settings;
@@ -407,6 +409,28 @@ mod tests {
         pub(crate) async fn block_connection_registration(&self) -> impl Drop + '_ {
             self.state.lock().await
         }
+    }
+
+    #[tokio::test]
+    async fn shutdown_cancels_listeners_before_releasing_watches() {
+        let manager = ThreadStateManager::new();
+        let state = manager.thread_state(ThreadId::new()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let watcher = Arc::new(FileWatcher::new().unwrap());
+        let (subscriber, _events) = watcher.add_subscriber();
+        let (cancel_tx, mut cancel_rx) = oneshot::channel();
+        {
+            let mut state = state.lock().await;
+            state.cancel_tx = Some(cancel_tx);
+            state.watch_registration = subscriber.register_paths(vec![WatchPath {
+                path: dir.path().to_path_buf(),
+                recursive: true,
+            }]);
+        }
+
+        let registrations = manager.clear_all_listeners().await;
+        assert_eq!(cancel_rx.try_recv(), Ok(()));
+        assert!(registrations[0].registration_succeeded());
     }
 
     #[tokio::test]
@@ -813,7 +837,7 @@ impl ThreadStateManager {
         true
     }
 
-    pub(crate) async fn clear_all_listeners(&self) {
+    pub(crate) async fn clear_all_listeners(&self) -> Vec<WatchRegistration> {
         let thread_states = {
             let state = self.state.lock().await;
             state
@@ -823,6 +847,7 @@ impl ThreadStateManager {
                 .collect::<Vec<_>>()
         };
 
+        let mut registrations = Vec::with_capacity(thread_states.len());
         for (thread_id, thread_state) in thread_states {
             self.unregister_listener_command_tx(thread_id);
             let mut thread_state = thread_state.lock().await;
@@ -833,8 +858,9 @@ impl ThreadStateManager {
                 had_active_turn = thread_state.active_turn_id().is_some(),
                 "clearing thread listener during app-server shutdown"
             );
-            thread_state.clear_listener();
+            registrations.push(thread_state.clear_listener());
         }
+        registrations
     }
 
     pub(crate) async fn begin_resume_replay(
