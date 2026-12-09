@@ -3905,6 +3905,7 @@ dependencies = [
  "codex-thread-context-ids",
  "codex-thread-context-ids-test-support",
  "codex-utils-cargo-bin",
+ "codex-utils-string",
  "codex-websocket-client",
  "core_test_support",
  "dirs",

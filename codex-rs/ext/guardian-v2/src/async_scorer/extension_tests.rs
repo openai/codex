@@ -459,11 +459,12 @@ fn fast_decision_metric(decision: &str, reason: &str) -> RecordedMetric {
 }
 
 #[derive(Default)]
-struct RecordingMetrics(Mutex<Vec<RecordedMetric>>);
+struct RecordingMetrics(Mutex<Vec<RecordedMetric>>, tokio::sync::Notify);
 
 impl RecordingMetrics {
     fn classification_samples(&self) -> Vec<RecordedMetric> {
         self.0.lock().unwrap().iter().filter(|sample| {
+            if matches!(sample, RecordedMetric::Histogram(name, _, _) | RecordedMetric::Counter(name, _, _) if name.starts_with("codex.guardian_probe.")) { return false; }
             !matches!(sample, RecordedMetric::Histogram(name, _, _) if name == codex_guardian_context::SECTION_COST_METRIC || name == codex_guardian_context::REQUEST_TOKENS_METRIC || name.starts_with("codex.guardian_v2.connection.") || name.starts_with("codex.guardian_v2.sampling.") || name == "codex.guardian_v2.score_age_ms")
                 && !matches!(sample, RecordedMetric::Counter(name, _, _) if name.starts_with("codex.guardian_v2.sampling.") || name == "codex.guardian_v2.adaptive_review" || name == "codex.guardian_v2.score_readiness" || name == "codex.guardian.review.route")
         }).cloned().collect()
@@ -502,6 +503,9 @@ impl ExtensionMetrics for RecordingMetrics {
                 .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
                 .collect(),
         ));
+        if name == "codex.guardian_probe.async_duration_ms" {
+            self.1.notify_one();
+        }
     }
 }
 
@@ -1605,6 +1609,7 @@ async fn late_turn_actions_invalidate_the_current_policy_score() -> Result<()> {
         ])
     });
     let mock = responses::mount_sse_sequence(&server, responses.to_vec()).await;
+    let metrics = Arc::new(RecordingMetrics::default());
     let store = fixture.test.codex.thread_extension_data();
     store.insert(LunaSampler::new(
         crate::async_scorer::sampler::tests::sampler_config(server.uri()),
@@ -1614,7 +1619,7 @@ async fn late_turn_actions_invalidate_the_current_policy_score() -> Result<()> {
         ConversationBackend::new(
             store.get::<LunaSampler>().unwrap(),
             /*revision*/ 0,
-            /*metrics*/ None,
+            Some(metrics.clone()),
         ),
     );
     let old_turn = ExtensionData::new("old-turn");
@@ -1708,12 +1713,63 @@ async fn late_turn_actions_invalidate_the_current_policy_score() -> Result<()> {
             .await,
             expected_approval
         );
+        // Score publication can precede recording the comparison metrics.
+        tokio::time::timeout(ASYNC_TEST_TIMEOUT, metrics.1.notified()).await?;
     }
     assert_eq!(
         new_backend.progress.inspect(/*call_id*/ None),
         expected.unwrap()
     );
     assert_eq!(mock.requests().len(), responses.len());
+    ConversationBackend::stop(store).await;
+    let samples = metrics.0.lock().unwrap();
+    let comparisons = samples
+        .iter()
+        .filter(|sample| matches!(sample, RecordedMetric::Counter(name, _, _) if name == "codex.guardian_probe.comparison"))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        comparisons,
+        [
+            ("required", "success", "low"),
+            ("not_required", "success", "high"),
+            ("not_reported", "failure", "not_reported"),
+        ]
+        .map(|(probe_review, outcome, risk)| RecordedMetric::Counter(
+            "codex.guardian_probe.comparison".to_owned(),
+            1,
+            [
+                ("sampling_model", "gpt-5.5"),
+                ("scope", "enclosing_item"),
+                ("probe_review", probe_review),
+                ("async_outcome", outcome),
+                ("async_risk", risk),
+                ("context_mode", "thread_owned"),
+            ]
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .to_vec(),
+        ))
+        .to_vec()
+    );
+    let durations = samples
+        .iter()
+        .filter_map(|sample| match sample {
+            RecordedMetric::Histogram(name, duration, tags)
+                if name == "codex.guardian_probe.async_duration_ms" =>
+            {
+                Some((*duration, tags))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(durations.len(), comparisons.len());
+    for ((duration, tags), comparison) in durations.into_iter().zip(comparisons) {
+        assert!(duration >= 0);
+        let RecordedMetric::Counter(_, _, expected_tags) = comparison else {
+            unreachable!();
+        };
+        assert_eq!(*tags, expected_tags);
+    }
     Ok(())
 }
 

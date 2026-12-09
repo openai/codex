@@ -1,11 +1,13 @@
-//! Logs existing probe flags alongside async results without waiting for other review stages.
-//! Action IDs join these records to tool observations and synchronous review outcomes.
+//! Exports existing probe flags alongside async results without changing review decisions.
+//! Metrics use bounded dimensions; action IDs remain in diagnostic logs only.
 
 use std::time::Duration;
 
 use codex_core::context::GuardianContextMode;
+use codex_extension_api::ExtensionMetrics;
 use codex_extension_api::ToolCallSource;
 use codex_extension_api::ToolStartInput;
+use codex_utils_string::sanitize_metric_tag_value;
 
 pub(super) struct ProbeComparison {
     probe: Option<bool>,
@@ -33,12 +35,35 @@ impl ProbeComparison {
 
     pub(super) fn record(
         &self,
+        metrics: Option<&dyn ExtensionMetrics>,
         context_mode: GuardianContextMode,
         outcome: &str,
         risk: Option<&str>,
         duration: Duration,
         failure_reason: Option<&str>,
     ) {
+        let probe_review = match self.probe {
+            Some(true) => "required",
+            Some(false) => "not_required",
+            None => "not_reported",
+        };
+        if let Some(metrics) = metrics {
+            let sampling_model = sanitize_metric_tag_value(&self.model);
+            let tags = [
+                ("sampling_model", sampling_model.as_str()),
+                ("scope", self.scope),
+                ("probe_review", probe_review),
+                ("async_outcome", outcome),
+                ("async_risk", risk.unwrap_or("not_reported")),
+                ("context_mode", context_mode.as_str()),
+            ];
+            metrics.counter("codex.guardian_probe.comparison", /*inc*/ 1, &tags);
+            metrics.histogram(
+                "codex.guardian_probe.async_duration_ms",
+                i64::try_from(duration.as_millis()).unwrap_or(i64::MAX),
+                &tags,
+            );
+        }
         tracing::event!(
             target: "codex_otel.log_only",
             tracing::Level::INFO,
@@ -50,11 +75,7 @@ impl ProbeComparison {
             model = %self.model,
             guardian_context_mode = context_mode.as_str(),
             scope = self.scope,
-            probe_review = match self.probe {
-                Some(true) => "required",
-                Some(false) => "not_required",
-                None => "not_reported",
-            },
+            probe_review,
             async_outcome = outcome,
             async_risk = risk.unwrap_or("not_reported"),
             failure_reason,

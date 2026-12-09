@@ -85,6 +85,7 @@ pub(super) fn record_classification(
     // Shadow comparisons cover every reported classification outcome, including early exits.
     if let Some(comparison) = probe_comparison {
         comparison.record(
+            metrics,
             context_mode,
             outcome,
             classification_risk,
