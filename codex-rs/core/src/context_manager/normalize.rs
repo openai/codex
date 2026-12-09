@@ -18,6 +18,77 @@ use tracing::info;
 // Changing this value would change model-visible IDs and invalidate prompt caches.
 const SYNTHETIC_OUTPUT_ID_NAMESPACE: Uuid = Uuid::from_u128(0x90d38d3e_6a5b_4d52_bfe2_2f1e634bfac4);
 
+// Call IDs are scoped to their output kind. Local shell calls use function outputs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PairKey<'a> {
+    Function(&'a str),
+    Custom(&'a str),
+    Search(&'a str),
+}
+
+fn call_key(item: &ResponseItem) -> Option<PairKey<'_>> {
+    match item {
+        ResponseItem::FunctionCall { call_id, .. }
+        | ResponseItem::LocalShellCall {
+            call_id: Some(call_id),
+            ..
+        } => Some(PairKey::Function(call_id)),
+        ResponseItem::CustomToolCall { call_id, .. } => Some(PairKey::Custom(call_id)),
+        ResponseItem::ToolSearchCall {
+            call_id: Some(call_id),
+            ..
+        } => Some(PairKey::Search(call_id)),
+        _ => None,
+    }
+}
+
+fn output_key(item: &ResponseItem) -> Option<PairKey<'_>> {
+    match item {
+        ResponseItem::FunctionCallOutput {
+            call_id: Some(call_id),
+            ..
+        } => Some(PairKey::Function(call_id)),
+        ResponseItem::CustomToolCallOutput { call_id, .. } => Some(PairKey::Custom(call_id)),
+        ResponseItem::ToolSearchOutput {
+            call_id: Some(call_id),
+            ..
+        } => Some(PairKey::Search(call_id)),
+        _ => None,
+    }
+}
+
+// Index borrowed IDs by kind so each hash table stores only strings.
+#[derive(Default)]
+struct PairIndex<'a> {
+    functions: HashSet<&'a str>,
+    custom: HashSet<&'a str>,
+    searches: HashSet<&'a str>,
+}
+
+impl<'a> FromIterator<PairKey<'a>> for PairIndex<'a> {
+    fn from_iter<T: IntoIterator<Item = PairKey<'a>>>(keys: T) -> Self {
+        let mut result = Self::default();
+        for key in keys {
+            match key {
+                PairKey::Function(id) => result.functions.insert(id),
+                PairKey::Custom(id) => result.custom.insert(id),
+                PairKey::Search(id) => result.searches.insert(id),
+            };
+        }
+        result
+    }
+}
+
+impl PairIndex<'_> {
+    fn contains(&self, key: PairKey<'_>) -> bool {
+        match key {
+            PairKey::Function(id) => self.functions.contains(id),
+            PairKey::Custom(id) => self.custom.contains(id),
+            PairKey::Search(id) => self.searches.contains(id),
+        }
+    }
+}
+
 pub(crate) fn ensure_call_outputs_present(
     items: &mut Vec<ResponseItemEnvelope>,
     restored_through_sequence: u64,
@@ -31,125 +102,72 @@ pub(crate) fn ensure_call_outputs_present(
                     .is_some_and(|sequence| sequence <= restored_through_sequence)
         })
     };
-    let mut function_output_ids = HashSet::new();
-    let mut tool_search_output_ids = HashSet::new();
-    let mut custom_tool_output_ids = HashSet::new();
-    for envelope in items.iter() {
-        match &envelope.item {
-            ResponseItem::FunctionCallOutput {
-                call_id: Some(call_id),
-                ..
-            } => {
-                function_output_ids.insert(call_id.as_str());
-            }
-            ResponseItem::ToolSearchOutput {
-                call_id: Some(call_id),
-                ..
-            } => {
-                tool_search_output_ids.insert(call_id.as_str());
-            }
-            ResponseItem::CustomToolCallOutput { call_id, .. } => {
-                custom_tool_output_ids.insert(call_id.as_str());
-            }
-            _ => {}
+    let outputs = items
+        .iter()
+        .filter_map(|entry| output_key(&entry.item))
+        .collect::<PairIndex>();
+    let mut missing = Vec::new();
+    for (index, envelope) in items.iter().enumerate() {
+        let Some(key) = call_key(&envelope.item) else {
+            continue;
+        };
+        if outputs.contains(key) {
+            continue;
         }
-    }
 
-    // Collect synthetic outputs to insert immediately after their calls.
-    // Store the insertion position (index of call) alongside the item so
-    // we can insert in reverse order and avoid index shifting.
-    let mut missing_outputs_to_insert: Vec<(usize, ResponseItemEnvelope)> = Vec::new();
-
-    for (idx, envelope) in items.iter().enumerate() {
-        match &envelope.item {
-            ResponseItem::FunctionCall { id, call_id, .. }
-                if !function_output_ids.contains(call_id.as_str()) =>
-            {
-                info!("Function call output is missing for call id: {call_id}");
-                missing_outputs_to_insert.push((
-                    idx,
-                    ResponseItemEnvelope::new(ResponseItem::FunctionCallOutput {
-                        id: synthetic_output_id("fco", id.as_deref()),
-                        call_id: Some(call_id.clone()),
-                        name: None,
-                        namespace: None,
-                        output: FunctionCallOutputPayload::from_text("aborted".to_string()),
-                        internal_chat_message_metadata_passthrough: None,
-                    }),
-                ));
+        let id = envelope.item.id().map(ResponseItemId::as_str);
+        let output = match key {
+            PairKey::Function(call_id) => {
+                if matches!(envelope.item, ResponseItem::LocalShellCall { .. }) {
+                    if !may_be_unfinished(envelope) {
+                        error_or_panic(format!(
+                            "Local shell call output is missing for call id: {call_id}"
+                        ));
+                    }
+                } else {
+                    info!("Function call output is missing for call id: {call_id}");
+                }
+                ResponseItem::FunctionCallOutput {
+                    id: synthetic_output_id("fco", id),
+                    call_id: Some(call_id.to_owned()),
+                    name: None,
+                    namespace: None,
+                    output: FunctionCallOutputPayload::from_text("aborted".to_string()),
+                    internal_chat_message_metadata_passthrough: None,
+                }
             }
-            ResponseItem::ToolSearchCall {
-                id,
-                call_id: Some(call_id),
-                ..
-            } if !tool_search_output_ids.contains(call_id.as_str()) => {
-                info!("Tool search output is missing for call id: {call_id}");
-                missing_outputs_to_insert.push((
-                    idx,
-                    ResponseItemEnvelope::new(ResponseItem::ToolSearchOutput {
-                        id: synthetic_output_id("tso", id.as_deref()),
-                        call_id: Some(call_id.clone()),
-                        status: "completed".to_string(),
-                        execution: "client".to_string(),
-                        tools: Vec::new(),
-                        internal_chat_message_metadata_passthrough: None,
-                    }),
-                ));
-            }
-            ResponseItem::CustomToolCall { id, call_id, .. }
-                if !custom_tool_output_ids.contains(call_id.as_str()) =>
-            {
+            PairKey::Custom(call_id) => {
                 if !may_be_unfinished(envelope) {
                     error_or_panic(format!(
                         "Custom tool call output is missing for call id: {call_id}"
                     ));
                 }
-                missing_outputs_to_insert.push((
-                    idx,
-                    ResponseItemEnvelope::new(ResponseItem::CustomToolCallOutput {
-                        id: synthetic_output_id("ctco", id.as_deref()),
-                        call_id: call_id.clone(),
-                        name: None,
-                        output: FunctionCallOutputPayload::from_text("aborted".to_string()),
-                        internal_chat_message_metadata_passthrough: None,
-                    }),
-                ));
-            }
-            // LocalShellCall is represented in upstream streams by a FunctionCallOutput
-            ResponseItem::LocalShellCall {
-                id,
-                call_id: Some(call_id),
-                ..
-            } if !function_output_ids.contains(call_id.as_str()) => {
-                if !may_be_unfinished(envelope) {
-                    error_or_panic(format!(
-                        "Local shell call output is missing for call id: {call_id}"
-                    ));
+                ResponseItem::CustomToolCallOutput {
+                    id: synthetic_output_id("ctco", id),
+                    call_id: call_id.to_owned(),
+                    name: None,
+                    output: FunctionCallOutputPayload::from_text("aborted".to_string()),
+                    internal_chat_message_metadata_passthrough: None,
                 }
-                missing_outputs_to_insert.push((
-                    idx,
-                    ResponseItemEnvelope::new(ResponseItem::FunctionCallOutput {
-                        id: synthetic_output_id("fco", id.as_deref()),
-                        call_id: Some(call_id.clone()),
-                        name: None,
-                        namespace: None,
-                        output: FunctionCallOutputPayload::from_text("aborted".to_string()),
-                        internal_chat_message_metadata_passthrough: None,
-                    }),
-                ));
             }
-            _ => {}
-        }
+            PairKey::Search(call_id) => {
+                info!("Tool search output is missing for call id: {call_id}");
+                ResponseItem::ToolSearchOutput {
+                    id: synthetic_output_id("tso", id),
+                    call_id: Some(call_id.to_owned()),
+                    status: "completed".to_string(),
+                    execution: "client".to_string(),
+                    tools: Vec::new(),
+                    internal_chat_message_metadata_passthrough: None,
+                }
+            }
+        };
+        missing.push((index, ResponseItemEnvelope::new(output)));
     }
-    drop((
-        function_output_ids,
-        tool_search_output_ids,
-        custom_tool_output_ids,
-    ));
 
-    // Insert synthetic outputs in reverse index order to avoid re-indexing.
-    for (idx, output_item) in missing_outputs_to_insert.into_iter().rev() {
-        items.insert(idx + 1, output_item);
+    // Insert in reverse so each index still refers to the original call.
+    for (index, output) in missing.into_iter().rev() {
+        items.insert(index + 1, output);
     }
 }
 
@@ -169,61 +187,27 @@ fn synthetic_output_id(prefix: &str, item_id: Option<&str>) -> Option<ResponseIt
 }
 
 pub(crate) fn remove_orphan_outputs(items: &mut Vec<ResponseItemEnvelope>) {
-    let mut function_call_ids = HashSet::new();
-    let mut tool_search_call_ids = HashSet::new();
-    let mut custom_tool_call_ids = HashSet::new();
-    for envelope in items.iter() {
-        match &envelope.item {
-            ResponseItem::FunctionCall { call_id, .. }
-            | ResponseItem::LocalShellCall {
-                call_id: Some(call_id),
-                ..
-            } => {
-                function_call_ids.insert(call_id.as_str());
-            }
-            ResponseItem::ToolSearchCall {
-                call_id: Some(call_id),
-                ..
-            } => {
-                tool_search_call_ids.insert(call_id.as_str());
-            }
-            ResponseItem::CustomToolCall { call_id, .. } => {
-                custom_tool_call_ids.insert(call_id.as_str());
-            }
-            _ => {}
-        }
-    }
-
+    let calls = items
+        .iter()
+        .filter_map(|entry| call_key(&entry.item))
+        .collect::<PairIndex>();
     let mut orphan_positions = Vec::new();
     for (position, envelope) in items.iter().enumerate() {
-        match &envelope.item {
-            ResponseItem::FunctionCallOutput {
-                call_id: Some(call_id),
-                ..
-            } if !function_call_ids.contains(call_id.as_str()) => {
-                error_or_panic(format!(
-                    "Orphan function call output for call id: {call_id}"
-                ));
-                orphan_positions.push(position);
-            }
-            ResponseItem::CustomToolCallOutput { call_id, .. }
-                if !custom_tool_call_ids.contains(call_id.as_str()) =>
-            {
-                error_or_panic(format!(
-                    "Orphan custom tool call output for call id: {call_id}"
-                ));
-                orphan_positions.push(position);
-            }
-            ResponseItem::ToolSearchOutput {
-                call_id: Some(call_id),
-                execution,
-                ..
-            } if execution != "server" && !tool_search_call_ids.contains(call_id.as_str()) => {
-                error_or_panic(format!("Orphan tool search output for call id: {call_id}"));
-                orphan_positions.push(position);
-            }
-            _ => {}
+        let Some(key) = output_key(&envelope.item) else {
+            continue;
+        };
+        if calls.contains(key)
+            || matches!(&envelope.item, ResponseItem::ToolSearchOutput { execution, .. } if execution == "server")
+        {
+            continue;
         }
+        let (kind, call_id) = match key {
+            PairKey::Function(id) => ("function call", id),
+            PairKey::Custom(id) => ("custom tool call", id),
+            PairKey::Search(id) => ("tool search", id),
+        };
+        error_or_panic(format!("Orphan {kind} output for call id: {call_id}"));
+        orphan_positions.push(position);
     }
 
     if !orphan_positions.is_empty() {
@@ -241,94 +225,19 @@ pub(crate) fn remove_orphan_outputs(items: &mut Vec<ResponseItemEnvelope>) {
 }
 
 pub(crate) fn remove_corresponding_for(items: &mut Vec<ResponseItemEnvelope>, item: &ResponseItem) {
-    match item {
-        ResponseItem::FunctionCall { call_id, .. } => {
-            remove_first_matching(items, |i| {
-                matches!(
-                    i,
-                    ResponseItem::FunctionCallOutput {
-                        call_id: Some(existing),
-                        ..
-                    } if existing == call_id
-                )
-            });
+    if let Some(key) = call_key(item) {
+        remove_first_matching(items, |candidate| output_key(candidate) == Some(key));
+    } else if let Some(key) = output_key(item) {
+        // If both share an ID, a function output belongs to the function call first.
+        if let PairKey::Function(id) = key
+            && let Some(position) = items.iter().position(|entry| {
+                matches!(&entry.item, ResponseItem::FunctionCall { call_id, .. } if call_id == id)
+            })
+        {
+            items.remove(position);
+            return;
         }
-        ResponseItem::FunctionCallOutput {
-            call_id: Some(call_id),
-            ..
-        } => {
-            if let Some(pos) = items.iter().position(|envelope| {
-                matches!(&envelope.item, ResponseItem::FunctionCall { call_id: existing, .. } if existing == call_id)
-            }) {
-                items.remove(pos);
-            } else if let Some(pos) = items.iter().position(|envelope| {
-                matches!(&envelope.item, ResponseItem::LocalShellCall { call_id: Some(existing), .. } if existing == call_id)
-            }) {
-                items.remove(pos);
-            }
-        }
-        ResponseItem::ToolSearchCall {
-            call_id: Some(call_id),
-            ..
-        } => {
-            remove_first_matching(items, |i| {
-                matches!(
-                    i,
-                    ResponseItem::ToolSearchOutput {
-                        call_id: Some(existing),
-                        ..
-                    } if existing == call_id
-                )
-            });
-        }
-        ResponseItem::ToolSearchOutput {
-            call_id: Some(call_id),
-            ..
-        } => {
-            remove_first_matching(
-                items,
-                |i| {
-                    matches!(
-                        i,
-                        ResponseItem::ToolSearchCall {
-                            call_id: Some(existing),
-                            ..
-                        } if existing == call_id
-                    )
-                },
-            );
-        }
-        ResponseItem::CustomToolCall { call_id, .. } => {
-            remove_first_matching(items, |i| {
-                matches!(
-                    i,
-                    ResponseItem::CustomToolCallOutput {
-                        call_id: existing, ..
-                    } if existing == call_id
-                )
-            });
-        }
-        ResponseItem::CustomToolCallOutput { call_id, .. } => {
-            remove_first_matching(
-                items,
-                |i| matches!(i, ResponseItem::CustomToolCall { call_id: existing, .. } if existing == call_id),
-            );
-        }
-        ResponseItem::LocalShellCall {
-            call_id: Some(call_id),
-            ..
-        } => {
-            remove_first_matching(items, |i| {
-                matches!(
-                    i,
-                    ResponseItem::FunctionCallOutput {
-                        call_id: Some(existing),
-                        ..
-                    } if existing == call_id
-                )
-            });
-        }
-        _ => {}
+        remove_first_matching(items, |candidate| call_key(candidate) == Some(key));
     }
 }
 

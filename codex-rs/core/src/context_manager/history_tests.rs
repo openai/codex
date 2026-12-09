@@ -2134,7 +2134,7 @@ fn remove_first_item_removes_matching_call_for_output() {
 
 #[test]
 fn remove_first_item_handles_local_shell_pair() {
-    let items = vec![
+    let [shell, output] = [
         ResponseItem::LocalShellCall {
             encrypted_content: None,
             id: None,
@@ -2158,9 +2158,29 @@ fn remove_first_item_handles_local_shell_pair() {
             internal_chat_message_metadata_passthrough: None,
         },
     ];
-    let mut h = create_history_with_items(items);
+    let mut h = create_history_with_items(vec![shell.clone(), output.clone()]);
     h.remove_first_item();
     assert_eq!(raw_items(&h), vec![]);
+
+    let mut reversed = create_history_with_items(vec![output.clone(), shell.clone()]);
+    reversed.remove_first_item();
+    assert_eq!(raw_items(&reversed), vec![]);
+
+    // A function call takes precedence even if a local shell call has the same ID.
+    let function = ResponseItem::FunctionCall {
+        id: None,
+        status: None,
+        encrypted_content: None,
+        name: "run".to_string(),
+        namespace: None,
+        arguments: "{}".to_string(),
+        call_id: "call-3".to_string(),
+        encrypted_function_args: None,
+        internal_chat_message_metadata_passthrough: None,
+    };
+    let mut collision = create_history_with_items(vec![output, shell.clone(), function]);
+    collision.remove_first_item();
+    assert_eq!(raw_items(&collision), vec![shell]);
 }
 
 #[tokio::test]
