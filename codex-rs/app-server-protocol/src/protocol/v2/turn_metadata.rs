@@ -29,6 +29,7 @@ pub struct ThreadTurnMetadataWebSearch {
 #[serde(tag = "type", rename_all = "camelCase")]
 #[ts(tag = "type", rename_all = "camelCase", export_to = "v2/")]
 pub enum ThreadTurnMetadataRecord {
+    Agent(ThreadTurnMetadataAgent),
     Command,
     Reasoning,
     Commentary,
@@ -66,6 +67,55 @@ pub struct ThreadTurnMetadataSteer {
 pub struct ThreadTurnSearchLink {
     pub url: String,
     pub title: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadTurnMetadataAgent {
+    pub activity: ThreadTurnAgentActivity,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all_fields = "camelCase",
+    rename_all = "camelCase"
+)]
+#[ts(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    export_to = "v2/"
+)]
+pub enum ThreadTurnAgentActivity {
+    #[schemars(rename_all = "camelCase")]
+    Lifecycle {
+        kind: super::SubAgentActivityKind,
+        agent_thread_id: String,
+        agent_path: String,
+        model: Option<String>,
+    },
+    #[schemars(rename_all = "camelCase")]
+    Collaboration {
+        tool: super::CollabAgentTool,
+        status: super::CollabAgentToolCallStatus,
+        sender_thread_id: String,
+        model: Option<String>,
+        /// Bounded title input for each recipient. Null preserves the prior assignment unless deferred.
+        assignment_preview: Option<String>,
+        /// The assignment changed. Read the source item to display its title.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(optional, as = "Option<bool>")]
+        assignment_preview_deferred: bool,
+    },
+    /// A recipient or reported state of the same collaboration item.
+    #[schemars(rename_all = "camelCase")]
+    Participant {
+        thread_id: String,
+        receiver_index: Option<u32>,
+        status: Option<super::CollabAgentStatus>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]

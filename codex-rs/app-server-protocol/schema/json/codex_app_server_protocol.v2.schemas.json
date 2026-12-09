@@ -25582,6 +25582,128 @@
       "title": "ThreadTokenUsageUpdatedNotification",
       "type": "object"
     },
+    "ThreadTurnAgentActivity": {
+      "oneOf": [
+        {
+          "properties": {
+            "agentPath": {
+              "type": "string"
+            },
+            "agentThreadId": {
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/definitions/SubAgentActivityKind"
+            },
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "enum": [
+                "lifecycle"
+              ],
+              "title": "LifecycleThreadTurnAgentActivityType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "agentPath",
+            "agentThreadId",
+            "kind",
+            "type"
+          ],
+          "title": "LifecycleThreadTurnAgentActivity",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "assignmentPreview": {
+              "description": "Bounded title input for each recipient. Null preserves the prior assignment unless deferred.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "assignmentPreviewDeferred": {
+              "description": "The assignment changed. Read the source item to display its title.",
+              "type": "boolean"
+            },
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "senderThreadId": {
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/definitions/CollabAgentToolCallStatus"
+            },
+            "tool": {
+              "$ref": "#/definitions/CollabAgentTool"
+            },
+            "type": {
+              "enum": [
+                "collaboration"
+              ],
+              "title": "CollaborationThreadTurnAgentActivityType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "senderThreadId",
+            "status",
+            "tool",
+            "type"
+          ],
+          "title": "CollaborationThreadTurnAgentActivity",
+          "type": "object"
+        },
+        {
+          "description": "A recipient or reported state of the same collaboration item.",
+          "properties": {
+            "receiverIndex": {
+              "format": "uint32",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "status": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CollabAgentStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "threadId": {
+              "type": "string"
+            },
+            "type": {
+              "enum": [
+                "participant"
+              ],
+              "title": "ParticipantThreadTurnAgentActivityType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "threadId",
+            "type"
+          ],
+          "title": "ParticipantThreadTurnAgentActivity",
+          "type": "object"
+        }
+      ]
+    },
     "ThreadTurnMetadataPage": {
       "description": "A page of facts. Multiple entries can refer to the same original item.",
       "properties": {
@@ -25606,6 +25728,26 @@
     },
     "ThreadTurnMetadataRecord": {
       "oneOf": [
+        {
+          "properties": {
+            "activity": {
+              "$ref": "#/definitions/ThreadTurnAgentActivity"
+            },
+            "type": {
+              "enum": [
+                "agent"
+              ],
+              "title": "AgentThreadTurnMetadataRecordType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "activity",
+            "type"
+          ],
+          "title": "AgentThreadTurnMetadataRecord",
+          "type": "object"
+        },
         {
           "properties": {
             "type": {

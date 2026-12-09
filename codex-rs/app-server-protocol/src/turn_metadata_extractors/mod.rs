@@ -4,6 +4,7 @@ use crate::ThreadItemPayload;
 use crate::ThreadTurnMetadataRecord;
 
 mod activity;
+mod agents;
 mod attachments;
 mod images;
 mod web_search;
@@ -27,6 +28,10 @@ pub fn extract(item: ThreadItemPayload, in_summary: bool) -> Option<Vec<ThreadTu
         }
         ThreadItemPayload::WebSearch(search) => web_search::collect(search, &mut records),
         ThreadItemPayload::ImageGeneration(image) => images::collect(image, &mut records),
+        item @ (ThreadItemPayload::SubAgentActivity { .. }
+        | ThreadItemPayload::CollabAgentToolCall { .. }) => {
+            agents::collect(item, &mut records)?;
+        }
         item => activity::collect(item, &mut records)?,
     }
     Some(records)
