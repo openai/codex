@@ -319,6 +319,10 @@ mod tests {
     use std::io;
     use std::path::PathBuf;
 
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use pretty_assertions::assert_eq;
+
     use super::image_protocol::ImageProtocol;
     use super::*;
 
@@ -416,6 +420,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let frame = dir.path().join("frame.png");
         std::fs::write(&frame, b"png").unwrap();
+        let path = frame.canonicalize().unwrap();
         let request = AmbientPetDraw {
             frame,
             protocol: ImageProtocol::KittyLocalFile,
@@ -433,10 +438,19 @@ mod tests {
         render_ambient_pet_image(&mut output, &mut state, Some(request)).unwrap();
 
         let output = String::from_utf8(output).unwrap();
-        assert!(output.contains("a=d,d=I,i=49374,q=2;"));
         assert!(output.contains("\x1b[4;3H"));
-        assert!(output.contains("a=T,t=f,f=100,c=4,r=2,q=2,i=49374,C=1;"));
-        assert!(!output.contains("cG5n"));
+        let mut commands = output
+            .split('\x1b')
+            .filter_map(|sequence| sequence.strip_prefix("_G"));
+        assert_eq!(commands.next(), Some("a=d,d=I,i=49374,q=2;"));
+        let image = commands.next().expect("image transmission");
+        let (options, payload) = image.split_once(';').unwrap();
+        assert_eq!(options, "a=T,t=f,f=100,c=4,r=2,q=2,i=49374,C=1");
+        assert_eq!(
+            STANDARD.decode(payload).unwrap(),
+            path.to_string_lossy().as_bytes()
+        );
+        assert_eq!(commands.next(), None);
         assert!(output.contains("\x1b8"));
     }
 
