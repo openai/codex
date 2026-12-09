@@ -733,7 +733,7 @@ async fn account_read_refresh_token_is_noop_in_external_mode() -> Result<()> {
     Ok(())
 }
 
-async fn respond_to_refresh_request(
+pub(super) async fn respond_to_refresh_request(
     mcp: &mut TestAppServer,
     access_token: &str,
     chatgpt_account_id: &str,

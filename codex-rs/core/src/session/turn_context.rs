@@ -2,6 +2,7 @@ mod continuation_cyber_access_program;
 
 pub use continuation_cyber_access_program::ContinuationCyberAccessProgram;
 pub(crate) use continuation_cyber_access_program::PredictionSource;
+pub use continuation_cyber_access_program::prepare_prediction;
 pub(crate) use continuation_cyber_access_program::record_prediction_source;
 
 use super::step_settings::ResolvedStepSettings;
@@ -1585,8 +1586,15 @@ impl Session {
         turn_context.client_turn_id = options.client_turn_id;
         turn_context.final_output_json_schema = options.final_output_json_schema;
         turn_context.prompt_cache_ttl = options.prompt_cache_ttl;
+        let program = options.cyber_access_program.or_else(|| {
+            self.services
+                .model_client
+                .prediction_source
+                .as_ref()?
+                .program()
+        });
         turn_context.cyber_access_program =
-            cyber_access_program::for_provider(&turn_context.config, options.cyber_access_program);
+            cyber_access_program::for_provider(&turn_context.config, program);
         if let Some(program) = ContinuationCyberAccessProgram::capture(self, &turn_context) {
             turn_context.extension_data.insert(program);
         }

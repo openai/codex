@@ -1019,6 +1019,11 @@ impl Session {
                 ));
             }
         };
+        if let Some(prediction) =
+            thread_extension_init.get::<super::turn_context::PredictionSource>()
+        {
+            prediction.require_shared_catalog(&models_manager)?;
+        }
         let required_cyber_access_programs =
             thread_extension_init.get::<crate::cyber_access_program::RequiredCyberAccessPrograms>();
         let inherited_session_id = thread_extension_init

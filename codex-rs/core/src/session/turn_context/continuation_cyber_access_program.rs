@@ -2,6 +2,7 @@
 
 use super::TurnContext;
 use crate::CodexThread;
+use crate::StartThreadOptions;
 use crate::agent::helper_daybreak::Enrollment;
 use crate::agent::helper_daybreak::turn::SavedProgramResolution;
 use crate::cyber_access_program;
@@ -9,6 +10,10 @@ use crate::session::session::Session;
 use codex_features::Feature;
 use codex_login::AuthOwner;
 use codex_model_provider::request_auth_owner;
+use codex_models_manager::manager::SharedModelsManager;
+use codex_protocol::error::CodexErr;
+use codex_protocol::error::Result;
+use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::turn_input::CyberAccessProgram;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -28,6 +33,11 @@ pub(crate) struct PredictionSource {
     turn_id: String,
     selection: Option<Arc<ContinuationCyberAccessProgram>>,
     invalidated: CancellationToken,
+    models: SharedModelsManager,
+}
+
+fn unavailable() -> CodexErr {
+    CodexErr::InvalidRequest("prediction source access program is unavailable".into())
 }
 
 impl PredictionSource {
@@ -35,6 +45,44 @@ impl PredictionSource {
         if self.turn_id == turn_id && self.selection.is_some() {
             self.invalidated.cancel();
         }
+    }
+
+    pub(crate) fn program(&self) -> Option<CyberAccessProgram> {
+        self.selection.as_ref().map(|s| s.program)
+    }
+
+    pub(crate) async fn validate(
+        &self,
+        current: Option<&AuthOwner>,
+        model: &ModelInfo,
+        programs: Option<codex_api::AccessPrograms>,
+    ) -> Result<()> {
+        let selection = self.selection.as_ref().ok_or_else(unavailable)?;
+        let matches = |info: &ModelInfo| {
+            info.slug == selection.model
+                && info
+                    .available_access_programs
+                    .as_ref()
+                    .is_some_and(|programs| programs.cyber.contains(&selection.program))
+        };
+        if programs != Some(selection.program.into())
+            || !matches(model)
+            || !self.models.get_remote_models().await.iter().any(matches)
+            || self.invalidated.is_cancelled()
+            || current != Some(&selection.owner)
+            || !selection.owner.is_current()
+        {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn require_shared_catalog(&self, models: &SharedModelsManager) -> Result<()> {
+        // An independently initialized fork can miss revocations between admission and dispatch.
+        if !Arc::ptr_eq(&self.models, models) {
+            return Err(unavailable());
+        }
+        Ok(())
     }
 }
 
@@ -60,8 +108,39 @@ pub(crate) fn record_prediction_source(session: &Session, turn: &TurnContext) {
     data.insert(PredictionSource {
         turn_id: turn.sub_id.clone(),
         selection,
+        models: Arc::clone(&session.services.models_manager),
         invalidated: CancellationToken::new(),
     });
+}
+
+/// Bind a single prediction fork to the exact source turn held by its live parent.
+pub async fn prepare_prediction(
+    parent: &CodexThread,
+    turn_id: &str,
+    target_model: &str,
+    options: &mut StartThreadOptions,
+) -> Result<()> {
+    let source = parent
+        .thread_extension_data()
+        .get::<PredictionSource>()
+        .filter(|source| source.turn_id == turn_id)
+        .ok_or_else(unavailable)?;
+    if let Some(selection) = &source.selection {
+        if !options.config.ephemeral
+            || !options
+                .config
+                .features
+                .enabled(Feature::DaybreakProgramPropagation)
+            || options.config.model_provider_id != selection.provider_id
+            || selection.model != target_model
+            || selection.for_thread(parent).await.is_none()
+            || source.invalidated.is_cancelled()
+        {
+            return Err(unavailable());
+        }
+        options.thread_extension_init.insert((*source).clone());
+    }
+    Ok(())
 }
 
 impl ContinuationCyberAccessProgram {

@@ -140,6 +140,7 @@ use crate::feedback_tags;
 use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CodexResponsesRequestKind;
 use crate::responses_metadata::subagent_header_value;
+use crate::session::turn_context::PredictionSource;
 use crate::session::turn_context::TurnContext;
 use crate::util::emit_feedback_auth_recovery_tags;
 use codex_feedback::FeedbackRequestTags;
@@ -376,6 +377,7 @@ pub struct ModelClient {
     // Resolved once when the session is created, like other session feature flags.
     api_key_cyber_access_programs: cyber_access_program::ApiKeyCyberAccessPrograms,
     required_cyber_access_programs: Option<Arc<cyber_access_program::RequiredCyberAccessPrograms>>,
+    pub(crate) prediction_source: Option<Arc<PredictionSource>>,
 }
 
 /// A turn-scoped streaming session created from a [`ModelClient`].
@@ -727,6 +729,7 @@ impl ModelClient {
             api_key_cyber_access_programs:
                 cyber_access_program::ApiKeyCyberAccessPrograms::UnsupportedProvider,
             required_cyber_access_programs: None,
+            prediction_source: None,
         }
     }
 
@@ -775,6 +778,9 @@ impl ModelClient {
             .unwrap_or_default();
         self.api_key_cyber_access_programs = api_key_cyber_access_programs;
         self.required_cyber_access_programs = required_cyber_access_programs;
+        // Consume the startup binding. Only a parent's live source can be invalidated
+        // by a later change to that parent's active model.
+        self.prediction_source = thread_extension_data.remove();
         self
     }
 
@@ -2300,6 +2306,17 @@ impl ResponsesHttpExecutor<'_> {
                 }
                 request.input = input;
             }
+            // Validate each Core dispatch, including after auth recovery. HTTP retries
+            // and redirects are part of the same in-flight request.
+            if let Some(prediction) = &self.client.prediction_source {
+                prediction
+                    .validate(
+                        client_setup.auth_owner.as_ref(),
+                        model_info,
+                        request.access_programs,
+                    )
+                    .await?;
+            }
             let client = ApiResponsesClient::new(
                 transport,
                 with_default_stream_exclusions(client_setup.api_provider),
@@ -2549,6 +2566,16 @@ impl ModelClientSession {
                 {
                     continue;
                 }
+            }
+
+            if let Some(prediction) = &self.client.prediction_source {
+                prediction
+                    .validate(
+                        self.websocket_session.auth_owner.as_ref(),
+                        model_info,
+                        request.access_programs,
+                    )
+                    .await?;
             }
 
             // Pick up Git results published during connection setup without waiting.

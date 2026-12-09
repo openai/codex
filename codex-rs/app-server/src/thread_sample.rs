@@ -227,6 +227,34 @@ impl SampleTask {
             )
             .await;
         options.config.ephemeral = true;
+        if matches!(&params.thread_source, Some(codex_app_server_protocol::ThreadSource::Feature(name)) if name == "composer_predictions")
+            && params.turn_trigger.as_deref() == Some("composer_predictions")
+            && options
+                .config
+                .features
+                .enabled(Feature::DaybreakProgramPropagation)
+            && parent.daybreak_program_propagation_enrolled()
+            && let Some(metadata) = &params.responsesapi_client_metadata
+        {
+            let thread_id = metadata.get("prediction_source_thread_id");
+            let turn_id = metadata.get("prediction_source_turn_id");
+            if thread_id.is_some() || turn_id.is_some() {
+                if thread_id != Some(&params.thread_id) || turn_id != Some(&params.expected_turn_id)
+                {
+                    return Err(invalid_request(
+                        "prediction source must match sample source",
+                    ));
+                }
+                codex_core::cyber_access_program::prepare_prediction(
+                    &parent,
+                    &params.expected_turn_id,
+                    &model.slug,
+                    &mut options,
+                )
+                .await
+                .map_err(|error| invalid_request(error.to_string()))?;
+            }
+        }
         if params.allow_in_progress_turn {
             // Mid-turn copy receives a custom interruption marker THREAD_SNAPSHOT_NOTE
             // instead of default interrupt message
