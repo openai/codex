@@ -111,7 +111,7 @@ fn plugin_candidate(plugin: &PluginCapabilitySummary) -> Candidate {
     }
 }
 
-fn plugin_mention_name(plugin_name: &str, display_name: &str) -> String {
+pub(crate) fn plugin_mention_name(plugin_name: &str, display_name: &str) -> String {
     let plugin_segments = split_plugin_name_segments(plugin_name);
     let display_segments = split_display_name_segments(display_name);
 

@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use codex_app_server_client::AppServerRequestHandle;
-use codex_app_server_protocol::ByteRange;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::SortDirection;
@@ -304,36 +303,17 @@ pub(crate) fn apply_task_references(
         format!("{context}{REQUEST_HEADING}\n")
     };
     let original = std::mem::take(text);
-    let mut encoded = String::with_capacity(original.len() + inserted.len());
-    let mut ordered_bindings = bindings.iter().peekable();
-    let mut offset = 0;
-    for element in text_elements.iter_mut() {
-        let range = element.byte_range.clone();
-        let Some(prefix) = original.get(offset..range.start) else {
-            continue;
-        };
-        let Some(value) = original.get(range.start..range.end) else {
-            continue;
-        };
-        encoded.push_str(prefix);
-        let start = encoded.len();
-        if let Some(binding) = ordered_bindings
-            .next_if(|binding| value.strip_prefix(binding.sigil) == Some(&binding.mention))
-            && range.start >= insertion_offset
-            && valid_thread_path(&binding.path)
-                .is_some_and(|thread_id| thread_ids.contains(&thread_id))
-        {
-            encoded.push_str(&format_task_link(&binding.mention, &binding.path));
-        } else {
-            encoded.push_str(value);
-        }
-        element.byte_range = ByteRange {
-            start,
-            end: encoded.len(),
-        };
-        offset = range.end;
-    }
-    encoded.push_str(&original[offset..]);
+    let mut encoded = crate::mention_codec::rewrite_mention_elements(
+        &original,
+        text_elements,
+        bindings,
+        |binding, start| {
+            (start >= insertion_offset
+                && valid_thread_path(&binding.path)
+                    .is_some_and(|thread_id| thread_ids.contains(&thread_id)))
+            .then(|| format_task_link(&binding.mention, &binding.path))
+        },
+    );
     encoded.insert_str(insertion_offset, &inserted);
     for element in text_elements {
         if element.byte_range.start >= insertion_offset {
@@ -344,11 +324,11 @@ pub(crate) fn apply_task_references(
     *text = encoded;
 }
 
-pub(crate) fn decode_task_links(
+pub(crate) fn decode_mention_links(
     text: &str,
     elements: Vec<codex_protocol::user_input::TextElement>,
 ) -> (String, Vec<codex_protocol::user_input::TextElement>) {
-    if !text.contains("thread://") {
+    if !text.contains("thread://") && !text.contains("plugin://") {
         return (text.to_string(), elements);
     }
     let mut decoded = String::with_capacity(text.len());
@@ -364,15 +344,15 @@ pub(crate) fn decode_task_links(
         };
         decoded.push_str(prefix);
         let start = decoded.len();
-        if let Some((name, _, end)) = parse_task_link(text, range.start)
-            && end == range.end
-            && element
-                .placeholder(text)
-                .and_then(|placeholder| placeholder.strip_prefix('@'))
-                == Some(name.as_str())
+        if let Some(placeholder) = element.placeholder(text)
+            && crate::mention_codec::linked_mention_element(
+                text,
+                range.start..range.end,
+                placeholder,
+            )
+            .is_some()
         {
-            decoded.push('@');
-            decoded.push_str(&name);
+            decoded.push_str(placeholder);
         } else {
             decoded.push_str(value);
         }

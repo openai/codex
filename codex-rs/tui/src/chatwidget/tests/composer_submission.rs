@@ -3311,7 +3311,7 @@ fn task_and_plugin_mentions_with_same_name_keep_prompt_order() {
     ];
 
     assert_eq!(
-        mention_bindings_from_user_inputs(&items, "@same @same"),
+        mention_bindings_from_user_inputs(&items),
         ["thread://task-123", "plugin://same@test"].map(|path| MentionBinding {
             sigil: '@',
             mention: "same".to_string(),
@@ -3333,8 +3333,45 @@ fn task_and_plugin_mentions_with_same_name_keep_prompt_order() {
         items[1].clone(),
     ];
     assert_eq!(
-        mention_bindings_from_user_inputs(&split_items, "Task @same @same"),
-        mention_bindings_from_user_inputs(&items, "@same @same")
+        mention_bindings_from_user_inputs(&split_items),
+        mention_bindings_from_user_inputs(&items)
+    );
+
+    let prefix = "Context mentions @second.\n## My request for Codex:\n";
+    let task2 = "[@same](thread://task-456)";
+    let plugin = "[@same](plugin://plugins~Plugin_same)";
+    let task_start = prefix.len();
+    let task2_start = task_start + task.len() + 1;
+    let plugin_start = task2_start + task2.len() + 1;
+    let mut linked_items = vec![UserInput::Text {
+        text: format!("{prefix}{task} {task2} {plugin} $same @second"),
+        text_elements: [
+            task_start..task_start + task.len(),
+            task2_start..task2_start + task2.len(),
+            plugin_start..plugin_start + plugin.len(),
+        ]
+        .into_iter()
+        .map(|range| TextElement::new(range.into(), Some("@same".into())).into())
+        .collect(),
+    }];
+    linked_items.extend(["same", "second"].map(|name| UserInput::Mention {
+        name: name.into(),
+        path: format!("plugin://plugins~Plugin_{name}"),
+    }));
+    assert_eq!(
+        mention_bindings_from_user_inputs(&linked_items),
+        [
+            ('@', "same", "thread://task-123"),
+            ('@', "same", "thread://task-456"),
+            ('@', "same", "plugin://plugins~Plugin_same"),
+            ('$', "same", "plugin://plugins~Plugin_same"),
+            ('@', "second", "plugin://plugins~Plugin_second"),
+        ]
+        .map(|(sigil, mention, path)| MentionBinding {
+            sigil,
+            mention: mention.into(),
+            path: path.into()
+        })
     );
 }
 
@@ -3373,7 +3410,7 @@ async fn task_mention_submission_and_transcript_preserve_the_visible_title() {
                 && text.contains("\"threadId\":\"task-123\"")
                 && text.ends_with("Inspect [@Review database migration](thread://task-123)")));
         assert_eq!(
-            mention_bindings_from_user_inputs(&items, &format!("Inspect @{title}")),
+            mention_bindings_from_user_inputs(&items),
             vec![MentionBinding {
                 sigil: '@',
                 mention: title.to_string(),

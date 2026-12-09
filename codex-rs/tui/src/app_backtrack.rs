@@ -34,7 +34,7 @@ use crate::app_server_session::AppServerSession;
 use crate::bottom_pane::LocalImageAttachment;
 use crate::chatwidget::ChatWidget;
 use crate::chatwidget::UserMessage;
-use crate::chatwidget::mention_bindings_from_user_inputs;
+use crate::chatwidget::recalled_mentions;
 use crate::history_cell::SessionInfoCell;
 use crate::history_cell::UserHistoryCell;
 use crate::history_cell::sanitize_user_text;
@@ -720,7 +720,7 @@ pub(crate) fn backtrack_revert_before_turn_id(
             {
                 bail!("the selected transcript prompt no longer matches the persisted thread");
             }
-            prompt.mention_bindings = mention_bindings_from_user_inputs(content, &display.message);
+            (prompt.mention_bindings, prompt.text_elements) = recalled_mentions(content);
 
             let before_turn_id = turn.id.clone();
             turns.truncate(turn_index);

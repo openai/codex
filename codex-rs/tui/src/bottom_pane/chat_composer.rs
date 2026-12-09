@@ -1684,7 +1684,7 @@ impl ChatComposer {
         self.attachments
             .reset_local_images(local_image_paths, &mut self.draft.textarea);
 
-        self.bind_mentions_from_snapshot(mention_bindings);
+        self.draft.bind_mentions_from_snapshot(mention_bindings);
         self.draft.textarea.set_cursor(/*pos*/ 0);
         self.sync_popups();
     }
@@ -3114,52 +3114,6 @@ impl ChatComposer {
                 ))
             })
             .unzip()
-    }
-
-    fn bind_mentions_from_snapshot(&mut self, mention_bindings: Vec<MentionBinding>) {
-        self.draft.mention_bindings.clear();
-        if mention_bindings.is_empty() {
-            return;
-        }
-
-        let text = self.draft.textarea.text().to_string();
-        let mut scan_from = 0usize;
-        for binding in mention_bindings {
-            let token = format!("{}{}", binding.sigil, binding.mention);
-            let range = if crate::task_mentions::valid_thread_path(&binding.path).is_some() {
-                self.draft
-                    .textarea
-                    .text_element_snapshots()
-                    .into_iter()
-                    .find(|element| element.range.start >= scan_from && element.text == token)
-                    .map(|element| element.range)
-            } else {
-                find_next_mention_token_range(text.as_str(), token.as_str(), scan_from)
-            };
-            let Some(range) = range else {
-                continue;
-            };
-
-            let id = if let Some(id) = self.draft.textarea.add_element_range(range.clone()) {
-                Some(id)
-            } else {
-                self.draft
-                    .textarea
-                    .element_id_for_exact_range(range.clone())
-            };
-
-            if let Some(id) = id {
-                self.draft.mention_bindings.insert(
-                    id,
-                    ComposerMentionBinding {
-                        sigil: binding.sigil,
-                        mention: binding.mention,
-                        path: binding.path,
-                    },
-                );
-                scan_from = range.end;
-            }
-        }
     }
 
     fn plugin_at_mention_highlights(&self) -> Vec<(Range<usize>, Style)> {
@@ -4680,7 +4634,11 @@ fn is_mention_name_char_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-')
 }
 
-fn find_next_mention_token_range(text: &str, token: &str, from: usize) -> Option<Range<usize>> {
+pub(crate) fn find_next_mention_token_range(
+    text: &str,
+    token: &str,
+    from: usize,
+) -> Option<Range<usize>> {
     if token.is_empty() || from >= text.len() {
         return None;
     }
@@ -8014,32 +7972,36 @@ mod tests {
         assert!(matches!(&composer.popups.active,
             ActivePopup::MentionV2(popup) if popup.selected().is_some()));
 
-        let history = HistoryEntry::new(
-            "[@sample](plugin://sample@test) @sample [@sample](thread://task-123)x".to_string(),
-        );
-        composer.set_text_content_with_mention_bindings(
-            history.text,
-            history.text_elements,
-            Vec::new(),
-            history.mention_bindings,
-        );
-        assert_eq!(
-            composer.mention_bindings(),
-            ["plugin://sample@test", "thread://task-123"]
-                .into_iter()
-                .map(|path| MentionBinding {
-                    sigil: '@',
-                    mention: "sample".to_string(),
-                    path: path.to_string(),
-                })
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(
-            composer.draft.textarea.text_element_snapshots()[1]
-                .range
-                .start,
-            "@sample @sample ".len()
-        );
+        for (plugin_path, legacy_structured) in [
+            ("plugin://sample@test", false),
+            ("plugin://plugins~Plugin_sample", false),
+            ("plugin://plugins~Plugin_sample", true),
+        ] {
+            let plugin = if legacy_structured {
+                "@sample".into()
+            } else {
+                format!("[@sample]({plugin_path})")
+            };
+            let mut history =
+                HistoryEntry::new(format!("{plugin} @sample [@sample](thread://task-123)x"));
+            let expected = [plugin_path, "thread://task-123"].map(|path| MentionBinding {
+                sigil: '@',
+                mention: "sample".into(),
+                path: path.into(),
+            });
+            if legacy_structured {
+                history.mention_bindings.insert(0, expected[0].clone());
+            }
+            composer.set_text_content_with_mention_bindings(
+                history.text,
+                history.text_elements,
+                Vec::new(),
+                history.mention_bindings,
+            );
+            assert_eq!(composer.mention_bindings(), expected);
+            let elements = composer.draft.textarea.text_element_snapshots();
+            assert_eq!(elements[1].range.start, "@sample @sample ".len());
+        }
     }
 
     #[test]

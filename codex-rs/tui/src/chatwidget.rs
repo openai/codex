@@ -444,9 +444,11 @@ use self::user_messages::UserMessageHistoryRecord;
 use self::user_messages::UserMessageSource;
 use self::user_messages::app_server_text_elements;
 pub(crate) use self::user_messages::create_initial_user_message;
+#[cfg(test)]
 pub(crate) use self::user_messages::mention_bindings_from_user_inputs;
 use self::user_messages::merge_user_messages;
 use self::user_messages::merge_user_messages_with_history_record;
+pub(crate) use self::user_messages::recalled_mentions;
 #[cfg(test)]
 use self::user_messages::remap_placeholders_for_message;
 use self::user_messages::user_message_display_for_history;
@@ -1425,13 +1427,14 @@ impl ChatWidget {
             if self.review.is_review_mode {
                 return;
             }
+            let (mention_bindings, text_elements) = recalled_mentions(items);
             self.bottom_pane
                 .record_replayed_user_message_history(HistoryEntry {
                     text: display.message.clone(),
-                    text_elements: display.text_elements.clone(),
+                    text_elements,
                     local_image_paths: display.local_images.clone(),
                     remote_image_urls: display.remote_image_urls.clone(),
-                    mention_bindings: mention_bindings_from_user_inputs(items, &display.message),
+                    mention_bindings,
                     pending_pastes: Vec::new(),
                 });
             self.on_user_message_display(display);

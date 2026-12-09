@@ -2,6 +2,140 @@ use super::*;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
+async fn cloud_recall_resubmits_desktop_links_and_legacy_mentions() {
+    let desktop =
+        "Open [@Team Site](plugin://sites@openai-curated-remote?site=sites-project://team)";
+    let sites = "plugin://plugins~Plugin_sites";
+    let path = "plugin://plugins~Plugin_path";
+    let legacy = "Open [@Sites](plugin://plugins~Plugin_sites)";
+    let linked = format!("Ignore @Sites. {legacy}");
+    let marketplace = "Ignore @sites. Open [@sites](plugin://sites@openai-curated-remote?site=sites-project://team)";
+    let text_input = |text: &str, text_elements| AppServerUserInput::Text {
+        text: text.into(),
+        text_elements,
+    };
+    let attributed = |text: &str, label: &str| {
+        let start = text.find("[@").unwrap();
+        vec![text_input(
+            text,
+            vec![TextElement::new((start..text.len()).into(), Some(label.into())).into()],
+        )]
+    };
+    let structured = |text: &str, name: &str, path: &str, selected: &[&str]| {
+        let text_elements = selected
+            .iter()
+            .map(|&token| {
+                let start = text.find(token).unwrap();
+                TextElement::new((start..start + token.len()).into(), Some(token.into())).into()
+            })
+            .collect();
+        vec![
+            text_input(text, text_elements),
+            AppServerUserInput::Mention {
+                name: name.into(),
+                path: path.into(),
+            },
+        ]
+    };
+    let path_link = "Open [@plugin-Path](plugin://plugins~Plugin_path)";
+    let mut split = structured("Open @Si", "Sites", sites, &[]);
+    split.insert(1, text_input("tes", Vec::new()));
+    let mut overlap = structured("tes then $sites", "sites", "plugin://sites@x", &["tes"]);
+    overlap.insert(0, text_input("@si", Vec::new()));
+    let mut email = structured("tes then $sites", "sites", "plugin://sites@x", &[]);
+    email.insert(0, text_input("x@si", Vec::new()));
+    let mut mixed = attributed(&linked, "@Sites");
+    mixed.push(AppServerUserInput::Mention {
+        name: "Sites".into(),
+        path: "plugin://plugins~Plugin_first".into(),
+    });
+    let cases = [
+        (
+            mixed,
+            "Ignore [@Sites](plugin://plugins~Plugin_first). Open [@Sites](plugin://plugins~Plugin_sites)",
+        ),
+        (attributed(&linked, "@Sites"), linked.as_str()),
+        (vec![text_input(desktop, Vec::new())], desktop),
+        (structured("Open $Sites", "Sites", sites, &[]), legacy),
+        (split, legacy),
+        (
+            structured(
+                "Compare @mcp-search and @MCP-Search",
+                "MCP Search",
+                "plugin://mcp-search@marketplace",
+                &["@MCP-Search"],
+            ),
+            "Compare @mcp-search and [@MCP-Search](plugin://mcp-search@marketplace)",
+        ),
+        (email, "x@sites then [@sites](plugin://sites@x)"),
+        (overlap, "@sites then [@sites](plugin://sites@x)"),
+        (structured("Open @Path", "Path", path, &[]), path_link),
+        (
+            structured("Compare @Team with $a-1", "Team", "plugin://a-1", &[]),
+            "Compare @Team with [@a-1](plugin://a-1)",
+        ),
+        (
+            structured("use @S $S", "S", "plugin://p", &["$S"]),
+            "use @S [@S](plugin://p)",
+        ),
+        (
+            structured("$a @a", "A", "plugin://a@x", &["$a", "@a"]),
+            "$a [@a](plugin://a@x)",
+        ),
+        (attributed(marketplace, "@sites"), marketplace),
+    ];
+    let local = (attributed(marketplace, "@sites"), marketplace, false);
+    for (items, expected, cloud) in cases
+        .into_iter()
+        .map(|(items, expected)| (items, expected, true))
+        .chain([local])
+    {
+        let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+        chat.set_feature_enabled(Feature::Plugins, /*enabled*/ expected != marketplace);
+        if cloud {
+            chat.thread_params_mode = crate::ThreadParamsMode::Cloud;
+        }
+        let thread_id = ThreadId::new();
+        chat.thread_id = Some(thread_id);
+        chat.bottom_pane
+            .set_history_metadata(thread_id, /*log_id*/ 1, /*entry_count*/ 0);
+        replay_user_message_inputs(
+            &mut chat,
+            "user-1",
+            items,
+            ReplayKind::ResumeInitialMessages,
+        );
+        chat.handle_key_event(KeyEvent::from(KeyCode::Up));
+        if expected == marketplace {
+            insta::allow_duplicates! {
+                insta::assert_snapshot!(chat.bottom_pane.composer_text(), @"Ignore @sites. Open @sites");
+            }
+        }
+        chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
+        let Op::UserTurn { items, .. } = next_submit_op(&mut op_rx) else {
+            panic!("expected a resubmitted user turn");
+        };
+        let [UserInput::Text { text, .. }] = items.as_slice() else {
+            panic!("expected a text-only turn");
+        };
+        assert_eq!(text, expected);
+        if expected == marketplace {
+            let saved = std::iter::from_fn(|| rx.try_recv().ok())
+                .find_map(|event| match event {
+                    AppEvent::AppendMessageHistoryEntry { text, .. } => Some(text),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(saved, marketplace);
+            assert_eq!(
+                HistoryEntry::new(saved).text_elements,
+                vec![TextElement::new((20..26).into(), /*placeholder*/ None)]
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn plugins_popup_uses_product_labels_for_remote_and_personal_tabs() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.set_feature_enabled(Feature::Plugins, /*enabled*/ true);

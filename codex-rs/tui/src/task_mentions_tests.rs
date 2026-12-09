@@ -4,6 +4,7 @@ use super::*;
 use crate::mention_codec::LinkedMention;
 use crate::mention_codec::decode_history_mentions_with_at_mentions;
 use crate::mention_codec::encode_history_mentions_at_elements;
+use codex_app_server_protocol::ByteRange;
 use codex_protocol::user_input::TextElement;
 use futures::SinkExt;
 use futures::StreamExt;
@@ -211,6 +212,7 @@ fn task_mention_history_round_trips_multiword_and_escaped_titles() {
             ("Inspect x".len().."Inspect x@".len() + title.len()).into(),
             /*placeholder*/ None,
         )],
+        crate::mention_codec::HistoryMentionMode::Standard,
     );
     assert_eq!(
         encoded,
@@ -237,7 +239,7 @@ fn task_mention_history_round_trips_multiword_and_escaped_titles() {
     let malformed = "[@é](thread://task-123)";
     for end in [3, malformed.len() + 1] {
         assert_eq!(
-            decode_task_links(
+            decode_mention_links(
                 malformed,
                 vec![TextElement::new((0..end).into(), /*placeholder*/ None)],
             ),
@@ -246,7 +248,7 @@ fn task_mention_history_round_trips_multiword_and_escaped_titles() {
     }
     let literal = "[@actual](thread://task-456)";
     assert_eq!(
-        decode_task_links(
+        decode_mention_links(
             &format!("{literal} {literal}"),
             vec![
                 TextElement::new((0..literal.len()).into(), /*placeholder*/ None),

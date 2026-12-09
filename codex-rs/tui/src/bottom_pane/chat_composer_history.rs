@@ -56,7 +56,7 @@ impl HistoryEntry {
     /// Creates a text-only history entry and decodes persisted mention bindings.
     ///
     /// Persistent history does not store attachments or original element metadata; selected task
-    /// elements are recovered from encoded links. Local in-session submissions should be
+    /// and account plugin elements are recovered from encoded links. Local in-session submissions should be
     /// recorded with the full `HistoryEntry` value built by the composer; using `new` for a local
     /// image or paste submission would make recall lose placeholder ownership.
     pub(crate) fn new(text: String) -> Self {
@@ -66,7 +66,7 @@ impl HistoryEntry {
     pub(crate) fn new_with_at_mentions(text: String, at_mentions_enabled: bool) -> Self {
         let decoded = decode_history_mentions_with_at_mentions(&text, at_mentions_enabled);
         let text_elements = decoded
-            .task_mention_ranges
+            .linked_mention_ranges
             .into_iter()
             .map(|range| TextElement::new(range.into(), /*placeholder*/ None))
             .collect();
@@ -1070,7 +1070,7 @@ mod tests {
             disabled,
             HistoryEntryResponse::Found(HistoryEntry {
                 text: "$sample and $figma".to_string(),
-                text_elements: Vec::new(),
+                text_elements: vec![TextElement::new((0..7).into(), /*placeholder*/ None)],
                 local_image_paths: Vec::new(),
                 remote_image_urls: Vec::new(),
                 mention_bindings: vec![
@@ -1101,7 +1101,7 @@ mod tests {
             enabled,
             HistoryEntryResponse::Found(HistoryEntry {
                 text: "@sample and $figma".to_string(),
-                text_elements: Vec::new(),
+                text_elements: vec![TextElement::new((0..7).into(), /*placeholder*/ None)],
                 local_image_paths: Vec::new(),
                 remote_image_urls: Vec::new(),
                 mention_bindings: vec![

@@ -1,5 +1,6 @@
-//! Editable composer draft state kept separate from composer control flow.
+//! Editable composer draft state and restoration of its bound mentions.
 
+use super::find_next_mention_token_range;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -73,6 +74,66 @@ pub(super) struct DraftState {
 }
 
 impl DraftState {
+    pub(super) fn bind_mentions_from_snapshot(&mut self, mention_bindings: Vec<MentionBinding>) {
+        self.mention_bindings.clear();
+        if mention_bindings.is_empty() {
+            return;
+        }
+
+        let text = self.textarea.text().to_string();
+        let mut scan_from = 0usize;
+        let mut pending = mention_bindings.into_iter();
+        while let Some(binding) = pending.next() {
+            let token = format!("{}{}", binding.sigil, binding.mention);
+            let task_mention = crate::task_mentions::valid_thread_path(&binding.path).is_some();
+            let mut range = None;
+            if task_mention || crate::mention_codec::is_cloud_plugin_mention_path(&binding.path) {
+                let mut matching = self
+                    .textarea
+                    .text_element_snapshots()
+                    .into_iter()
+                    .filter(|element| element.range.start >= scan_from && element.text == token);
+                let candidate = matching.next();
+                let later_spans = pending
+                    .as_slice()
+                    .iter()
+                    .filter(|later| {
+                        later.sigil == binding.sigil
+                            && later.mention == binding.mention
+                            && crate::task_mentions::valid_thread_path(&later.path).is_some()
+                    })
+                    .count();
+                range = candidate
+                    .filter(|_| task_mention || matching.count() >= later_spans)
+                    .map(|element| element.range);
+            }
+            if range.is_none() && !task_mention {
+                range = find_next_mention_token_range(text.as_str(), token.as_str(), scan_from);
+            }
+            let Some(range) = range else {
+                continue;
+            };
+
+            let id = if let Some(id) = self.textarea.add_element_range(range.clone()) {
+                Some(id)
+            } else {
+                self.textarea.element_id_for_exact_range(range.clone())
+            };
+
+            if let Some(id) = id {
+                self.mention_bindings.insert(
+                    id,
+                    ComposerMentionBinding {
+                        sigil: binding.sigil,
+                        mention: binding.mention,
+                        path: binding.path,
+                    },
+                );
+                scan_from = range.end;
+            }
+        }
+    }
+
     pub(super) fn new() -> Self {
         Self {
             preview_started: None,

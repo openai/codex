@@ -1,6 +1,7 @@
 //! User-message and shell-prompt submission behavior for `ChatWidget`.
 
 use super::*;
+use crate::mention_codec::HistoryMentionMode;
 use codex_app_server_protocol::ImageReference;
 use codex_utils_path_uri::LegacyAppPathString;
 
@@ -328,9 +329,29 @@ impl ChatWidget {
             UserMessageSource::SafetyRecourse => (CloudSubmissionIntent::UseKnownTurn, source),
         };
         if !text.is_empty() {
+            let mut wire_elements = app_server_text_elements(&text_elements);
+            let use_link = |binding: &MentionBinding| {
+                self.thread_params_mode == crate::ThreadParamsMode::Cloud
+                    || (binding.path.contains('?')
+                        && crate::mention_codec::is_cloud_plugin_mention_path(&binding.path))
+            };
+            let wire_text = if mention_bindings.iter().any(use_link) {
+                crate::mention_codec::rewrite_mention_elements(
+                    &text,
+                    &mut wire_elements,
+                    &mention_bindings,
+                    |binding, _| {
+                        use_link(binding)
+                            .then(|| crate::mention_codec::format_plugin_mention_link(binding))
+                            .flatten()
+                    },
+                )
+            } else {
+                text.clone()
+            };
             items.push(UserInput::Text {
-                text: text.clone(),
-                text_elements: app_server_text_elements(&text_elements),
+                text: wire_text,
+                text_elements: wire_elements,
             });
         }
 
@@ -395,7 +416,9 @@ impl ChatWidget {
             }
         }
 
-        if let Some(plugins) = self.plugins_for_mentions() {
+        if self.thread_params_mode != crate::ThreadParamsMode::Cloud
+            && let Some(plugins) = self.plugins_for_mentions()
+        {
             for binding in &mention_bindings {
                 let Some(plugin_config_name) = binding
                     .path
@@ -603,6 +626,11 @@ impl ChatWidget {
                 text,
                 &encoded_mentions,
                 elements,
+                if self.thread_params_mode == crate::ThreadParamsMode::Cloud {
+                    HistoryMentionMode::Cloud
+                } else {
+                    HistoryMentionMode::Standard
+                },
             ));
         }
 
