@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -19,6 +20,7 @@ use codex_hooks::HookEnvironmentExecutor;
 use codex_hooks::Hooks;
 use codex_network_proxy::NetworkProxy;
 use codex_protocol::models::PermissionProfile;
+use codex_utils_path_uri::LegacyAppPathString;
 use codex_utils_path_uri::PathUri;
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -73,8 +75,37 @@ pub(crate) fn with_tool_environment_hooks(
             environments: environments.clone(),
             session: Arc::clone(session),
             turn: Arc::clone(turn),
+            workspace_roots: Mutex::default(),
         }),
     )
+}
+
+/// Command hooks read directly from the filesystem. A list of roots cannot enforce
+/// nested read denials, so only report scope that a hook can enforce on its own.
+fn hook_workspace_roots(turn: &TurnContext, environment: &TurnEnvironment) -> Vec<String> {
+    let Some(convention) = environment.executor_path_convention() else {
+        return Vec::new();
+    };
+    let sandbox = environment
+        .sandbox_context(turn.granted_permissions(&environment.selection.environment_id));
+    let policy = sandbox.permissions.file_system_sandbox_policy();
+    if policy.has_denied_read_restrictions_for_convention(Some(convention)) {
+        return Vec::new();
+    }
+    let context = sandbox.policy_context();
+    let can_read = policy.read_path_matcher(&context);
+    environment
+        .workspace_roots()
+        .iter()
+        .filter(|root| can_read(root))
+        .filter(|root| root.infer_path_convention() == Some(convention))
+        .filter_map(|root| {
+            let rendered = LegacyAppPathString::from_path_uri(root, convention).ok()?;
+            let round_trip = rendered.to_path_uri(convention).ok()?;
+            (round_trip.starts_with(root) && root.starts_with(&round_trip))
+                .then(|| rendered.into_string())
+        })
+        .collect()
 }
 
 pub(crate) fn environment_hook_sources(
@@ -101,6 +132,7 @@ struct EnvironmentCommandExecutor {
     environments: TurnEnvironmentSnapshot,
     session: Arc<Session>,
     turn: Arc<TurnContext>,
+    workspace_roots: Mutex<HashMap<String, Arc<[String]>>>,
 }
 
 impl EnvironmentCommandExecutor {
@@ -172,6 +204,32 @@ impl Drop for HookProcessGuard {
 }
 
 impl HookEnvironmentExecutor for EnvironmentCommandExecutor {
+    #[expect(
+        clippy::expect_used,
+        reason = "a poisoned scope cache must not authorize roots"
+    )]
+    fn workspace_roots(&self, environment_id: Option<&str>) -> Arc<[String]> {
+        let environment = match environment_id {
+            Some(id) => self
+                .environments
+                .turn_environments()
+                .find(|environment| environment.selection.environment_id == id),
+            None => self.environments.local(),
+        };
+        let Some(environment) = environment else {
+            return Arc::default();
+        };
+        let mut roots = self
+            .workspace_roots
+            .lock()
+            .expect("hook scope cache lock poisoned");
+        Arc::clone(
+            roots
+                .entry(environment.selection.environment_id.clone())
+                .or_insert_with(|| hook_workspace_roots(&self.turn, environment).into()),
+        )
+    }
+
     fn execute(
         &self,
         environment_id: &str,
@@ -327,3 +385,7 @@ impl HookOutputBuffer {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "hook_environment_executor_tests.rs"]
+mod tests;

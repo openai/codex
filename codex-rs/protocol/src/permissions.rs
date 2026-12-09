@@ -1145,13 +1145,14 @@ impl FileSystemSandboxPolicy {
     }
 
     /// Checks executor-owned paths lexically and denies reads when a deny glob is malformed.
-    pub fn read_path_matcher(
-        &self,
-        context: &FileSystemSandboxPolicyContext<'_>,
-    ) -> impl Fn(&PathUri) -> bool {
+    pub fn read_path_matcher<'a>(
+        &'a self,
+        context: &'a FileSystemSandboxPolicyContext<'a>,
+    ) -> impl Fn(&PathUri) -> bool + 'a {
+        let access = PathAccessMatcher::new(Cow::Borrowed(self), *context);
         read_check(
             ReadDenyMatcher::from_context(self, context),
-            move |path| self.can_read_path(path, context),
+            move |path| access.resolve_access(path).can_read(),
             move |matcher, path| matcher.is_read_denied_uri(path, context),
         )
     }

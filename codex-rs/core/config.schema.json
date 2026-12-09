@@ -2768,6 +2768,10 @@
               "default": null,
               "type": "string"
             },
+            "includeWorkspaceRoots": {
+              "description": "Include `workspace_roots` in PreToolUse, PostToolUse, Stop and SubagentStop input. Defaults to the legacy payload. Opted-in handlers receive an array, including `[]`. Older hosts may ignore this flag; roots-dependent hooks must check input presence.",
+              "type": "boolean"
+            },
             "onFailure": {
               "allOf": [
                 {
@@ -2807,6 +2811,10 @@
               "maximum": 10000.0,
               "minimum": 1.0,
               "type": "integer"
+            },
+            "includeWorkspaceRoots": {
+              "description": "Include `workspace_roots` in PreToolUse, PostToolUse, Stop and SubagentStop input. Defaults to the legacy payload. Opted-in handlers receive an array, including `[]`. Older hosts may ignore this flag; roots-dependent hooks must check input presence.",
+              "type": "boolean"
             },
             "input": {
               "additionalProperties": true,

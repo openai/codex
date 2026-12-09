@@ -1,6 +1,7 @@
 //! Owner-admitted hooks bound to the exact environment that supplied them.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use codex_protocol::hooks::HookEventsToml;
@@ -20,6 +21,11 @@ pub struct EnvironmentHookSource {
 /// Executes commands in ready environments without coupling the hooks engine to core or transports.
 /// Implementations must honor the timeout, terminate timed-out processes, and bound captured output.
 pub trait HookEnvironmentExecutor: Send + Sync {
+    /// Resolve captured owner scope for this event; `None` selects the controller's local scope.
+    fn workspace_roots(&self, _environment_id: Option<&str>) -> Arc<[String]> {
+        Arc::default()
+    }
+
     fn execute(
         &self,
         environment_id: &str,

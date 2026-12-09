@@ -67,6 +67,7 @@ fn command_hook_hash(
                 r#async,
                 status_message: status_message.map(ToOwned::to_owned),
                 on_failure: None,
+                include_workspace_roots: false,
                 additional_context_limit,
             }],
         },

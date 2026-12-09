@@ -71,6 +71,7 @@ fn handler(matcher: Option<&str>) -> ConfiguredHandler {
         timeout_sec: 2,
         status_message: None,
         on_failure: Default::default(),
+        include_workspace_roots: false,
         additional_context_limit: Default::default(),
         source_path: test_path_buf("/tmp/hooks.json").abs().into(),
         source: HookSource::User,

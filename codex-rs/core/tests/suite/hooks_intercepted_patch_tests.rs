@@ -159,6 +159,7 @@ elif event == "PostToolUse":
             fs::write(&script_path, script).expect("write intercepted patch hook");
             let python = if cfg!(windows) { "python" } else { "python3" };
             let hooks = json!([{
+                "includeWorkspaceRoots": true,
                 "type": "command", "command": format!("{python} \"{}\"", script_path.display()),
             }]);
             let pre = json!({
@@ -228,6 +229,9 @@ elif event == "PostToolUse":
                 /*sandbox*/ None,
             )
             .await?;
+    }
+    if mode == "allow" {
+        selection.workspace_roots = vec![inner.clone()];
     }
     let mut environments = vec![selection];
     if test.executor_environment().environment().is_remote() {
@@ -378,6 +382,19 @@ elif event == "PostToolUse":
         assert_eq!(input.get("tool_target_is_remote"), marker.as_ref());
     }
     if !remote {
+        if uses_relative_glob {
+            for input in &inputs {
+                assert_eq!(input["workspace_roots"], json!([]));
+            }
+        }
+        if mode == "allow" {
+            for input in &inputs {
+                assert_eq!(
+                    input["workspace_roots"],
+                    json!([inner.inferred_native_path_string()])
+                );
+            }
+        }
         assert_eq!(inputs[0]["cwd"], outer.inferred_native_path_string());
         for input in &inputs[1..] {
             assert_eq!(input["cwd"], inner.inferred_native_path_string());
@@ -662,7 +679,8 @@ async fn environment_owned_patch_hooks_keep_effective_cwd() -> Result<()> {
         .await?;
     let mut selection = test.executor_environment().selection().clone();
     let root = selection.cwd.clone();
-    let inner = root.join("outer/inner")?;
+    let selected = root.join("outer")?;
+    let inner = selected.join("inner")?;
     test.fs()
         .create_directory(
             &inner,
@@ -684,6 +702,8 @@ async fn environment_owned_patch_hooks_keep_effective_cwd() -> Result<()> {
         .await?;
     let log_file = root.join("environment_patch_hook.jsonl")?;
     let mut config = environment_config_for_selection(&test.config, &selection);
+    assert_ne!(selection.workspace_roots, vec![selected.clone()]);
+    config.workspace_roots = vec![selected.clone()];
     config.allow_login_shell = false;
     config.permission_profile = PermissionProfileSnapshot::legacy(PermissionProfile::Disabled);
     config.environment_hooks =
@@ -751,6 +771,7 @@ async fn environment_owned_patch_hooks_keep_effective_cwd() -> Result<()> {
                 "parent_id": input["parent_tool_use_id"],
                 "tool_target_is_remote": input["tool_target_is_remote"],
                 "workspace_cwd": input["workspace_cwd"],
+                "workspace_roots": input["workspace_roots"],
                 "cwd": input["cwd"],
                 "input": input["tool_input"],
                 "transcript_path": input["transcript_path"],
@@ -764,6 +785,7 @@ async fn environment_owned_patch_hooks_keep_effective_cwd() -> Result<()> {
                 "parent_id": call_id,
                 "tool_target_is_remote": false,
                 "workspace_cwd": root.inferred_native_path_string(),
+                "workspace_roots": [selected.inferred_native_path_string()],
                 "cwd": inner.inferred_native_path_string(),
                 "input": {"command": patch},
                 "transcript_path": null,
@@ -779,6 +801,7 @@ fn owner_patch_hooks(log_path: &str) -> Value {
     let group = json!({
         "matcher": "^apply_patch$",
         "hooks": [{
+            "includeWorkspaceRoots": true,
             "type": "command",
             "command": format!("{{ cat; printf '\\n'; }} >> '{unix_path}'"),
             "command_windows": format!("ForEach-Object {{ Add-Content -LiteralPath '{windows_path}' -Value $_ }}"),

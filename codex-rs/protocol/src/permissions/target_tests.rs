@@ -43,6 +43,12 @@ fn read_denials_use_target_paths_and_native_glob_semantics() {
         let matcher = ReadDenyMatcher::try_new_with_context(&policy, &context)
             .unwrap()
             .unwrap();
+        let mut readable = policy.clone();
+        readable.entries.push(FileSystemSandboxEntry::new(
+            cwd.clone().into(),
+            FileSystemAccessMode::Read,
+        ));
+        let can_read = readable.read_path_matcher(&context);
         assert_eq!(
             policy.get_unreadable_roots_with_context(&context),
             Ok(vec![cwd.join("private").unwrap()]),
@@ -62,7 +68,13 @@ fn read_denials_use_target_paths_and_native_glob_semantics() {
                 expected,
                 "{base}: {path}"
             );
+            assert_eq!(
+                can_read(&cwd.join(path).unwrap()),
+                !expected,
+                "{base}: {path}"
+            );
         }
+        assert!(!can_read(&uri("file:///outside")));
         assert_eq!(
             matcher.is_read_denied_uri(&cwd.join("PRIVATE/file").unwrap(), &context),
             cwd.infer_path_convention() == Some(PathConvention::Windows),

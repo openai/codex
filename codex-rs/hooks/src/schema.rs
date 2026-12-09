@@ -285,6 +285,9 @@ pub(crate) struct PreToolUseCommandInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_type: Option<String>,
     pub transcript_path: NullableString,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<String>")]
+    pub workspace_roots: Option<Vec<String>>,
     pub cwd: String,
     #[schemars(schema_with = "pre_tool_use_hook_event_name_schema")]
     pub hook_event_name: String,
@@ -345,6 +348,9 @@ pub(crate) struct PostToolUseCommandInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_type: Option<String>,
     pub transcript_path: NullableString,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<String>")]
+    pub workspace_roots: Option<Vec<String>>,
     pub cwd: String,
     #[schemars(schema_with = "post_tool_use_hook_event_name_schema")]
     pub hook_event_name: String,
@@ -617,6 +623,9 @@ pub(crate) struct StopCommandInput {
     /// Codex extension: expose the active turn id to internal turn-scoped hooks.
     pub turn_id: String,
     pub transcript_path: NullableString,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<String>")]
+    pub workspace_roots: Option<Vec<String>>,
     pub cwd: String,
     #[schemars(schema_with = "stop_hook_event_name_schema")]
     pub hook_event_name: String,
@@ -636,6 +645,9 @@ pub(crate) struct SubagentStopCommandInput {
     pub turn_id: String,
     pub transcript_path: NullableString,
     pub agent_transcript_path: NullableString,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<String>")]
+    pub workspace_roots: Option<Vec<String>>,
     pub cwd: String,
     #[schemars(schema_with = "subagent_stop_hook_event_name_schema")]
     pub hook_event_name: String,
@@ -1245,6 +1257,7 @@ mod tests {
             agent_id: subagent.agent_id,
             agent_type: subagent.agent_type,
             transcript_path: NullableString::from_path(/*path*/ None),
+            workspace_roots: Some(Vec::new()),
             cwd: "/tmp".to_string(),
             hook_event_name: "PreToolUse".to_string(),
             model: "gpt-test".to_string(),
@@ -1265,6 +1278,7 @@ mod tests {
                 "turn_id": "turn-1",
                 "agent_id": "agent-1",
                 "agent_type": "worker",
+                "workspace_roots": [],
                 "transcript_path": null,
                 "cwd": "/tmp",
                 "hook_event_name": "PreToolUse",
@@ -1282,6 +1296,7 @@ mod tests {
             agent_id: None,
             agent_type: None,
             transcript_path: NullableString::from_path(/*path*/ None),
+            workspace_roots: Some(Vec::new()),
             cwd: "/tmp".to_string(),
             hook_event_name: "PreToolUse".to_string(),
             model: "gpt-test".to_string(),

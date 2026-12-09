@@ -720,6 +720,10 @@
                 "null"
               ]
             },
+            "includeWorkspaceRoots": {
+              "description": "Request authoritative workspace roots in supported hook events.",
+              "type": "boolean"
+            },
             "onFailure": {
               "anyOf": [
                 {
@@ -770,6 +774,10 @@
                 "integer",
                 "null"
               ]
+            },
+            "includeWorkspaceRoots": {
+              "description": "Request authoritative workspace roots in supported hook events.",
+              "type": "boolean"
             },
             "input": {
               "additionalProperties": true,

@@ -1439,6 +1439,7 @@ approval_policy = "never"
                                 r#async: false,
                                 status_message: Some("checking".to_string()),
                                 on_failure: None,
+                                include_workspace_roots: false,
                                 additional_context_limit: None,
                             }],
                         }],

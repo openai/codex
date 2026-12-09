@@ -68,6 +68,12 @@
     "workspace_cwd": {
       "description": "The hook owner's workspace directory before workdir or cd for an intercepted patch.",
       "type": "string"
+    },
+    "workspace_roots": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [

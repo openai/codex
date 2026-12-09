@@ -73,6 +73,7 @@ pub(crate) struct ConfiguredHandler {
     pub status_message: Option<String>,
     pub on_failure: HookFailurePolicy,
     pub additional_context_limit: AdditionalContextLimit,
+    pub include_workspace_roots: bool,
     pub source_path: HandlerSourcePath,
     pub source: HookSource,
     pub display_order: i64,
@@ -182,8 +183,33 @@ pub(crate) struct HandlerRunResult {
 }
 
 impl ConfiguredHandler {
-    fn event_input<'a>(&self, input: &'a Value) -> Cow<'a, Value> {
+    fn event_input<'a>(
+        &self,
+        input: &'a Value,
+        executor: Option<&dyn crate::HookEnvironmentExecutor>,
+    ) -> Cow<'a, Value> {
         let mut scoped = self.source_path.event_input(input);
+        if self.include_workspace_roots
+            && matches!(
+                self.event_name,
+                HookEventName::PreToolUse
+                    | HookEventName::PostToolUse
+                    | HookEventName::Stop
+                    | HookEventName::SubagentStop
+            )
+        {
+            let environment_id = match &self.source_path {
+                HandlerSourcePath::Environment { environment_id, .. }
+                | HandlerSourcePath::ExecutorScoped { environment_id, .. } => {
+                    Some(environment_id.as_str())
+                }
+                HandlerSourcePath::Local(_) => None,
+            };
+            let roots = executor
+                .map(|executor| executor.workspace_roots(environment_id))
+                .unwrap_or_default();
+            scoped.to_mut()["workspace_roots"] = serde_json::json!(roots.as_ref());
+        }
         let marker = "tool_target_is_remote";
         let patch = input["tool_name"] == "apply_patch"
             && matches!(
@@ -422,6 +448,7 @@ impl ClaudeHooksEngine {
                     timeout_sec,
                     status_message,
                     on_failure,
+                    include_workspace_roots,
                     // Executor-scoped cleanup events cannot emit additionalContext.
                     additional_context_limit: _,
                 } = handler
@@ -467,6 +494,7 @@ impl ClaudeHooksEngine {
                     timeout_sec: timeout_sec.unwrap_or(5).max(1),
                     status_message,
                     on_failure,
+                    include_workspace_roots,
                     additional_context_limit: Default::default(),
                     source_path: HandlerSourcePath::ExecutorScoped {
                         plugin_id: source.plugin_id.clone(),

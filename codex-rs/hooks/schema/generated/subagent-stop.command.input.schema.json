@@ -54,6 +54,12 @@
     "turn_id": {
       "description": "Codex extension: expose the active turn id to internal turn-scoped hooks.",
       "type": "string"
+    },
+    "workspace_roots": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [

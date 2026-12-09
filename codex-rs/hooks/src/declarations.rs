@@ -70,6 +70,7 @@ mod tests {
                             r#async: false,
                             status_message: None,
                             on_failure: None,
+                            include_workspace_roots: false,
                             additional_context_limit: None,
                         },
                     ],
