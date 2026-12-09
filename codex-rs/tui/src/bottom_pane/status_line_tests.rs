@@ -4,9 +4,13 @@ use super::StatusLine;
 use super::StatusLineFocus;
 use crate::terminal_hyperlinks::HyperlinkLine;
 use crate::terminal_hyperlinks::osc8_hyperlink;
+use crate::ui_tree::UiTree;
 use pretty_assertions::assert_eq;
 use ratatui::buffer::Buffer;
+use ratatui::buffer::Cell;
 use ratatui::layout::Rect;
+use ratatui::layout::Size;
+use ratatui::style::Modifier;
 
 #[test]
 fn clipped_links_keep_their_cells_after_a_halfwidth_katakana_grapheme() {
@@ -60,8 +64,6 @@ fn arabic_prefix_keeps_link_on_the_painted_cells_at_exact_fit_and_overflow() {
 #[test]
 fn prepared_tree_paints_only_the_footer_viewport() {
     use crate::terminal_hyperlinks::strip_osc8;
-    use crate::ui_tree::UiTree;
-    use ratatui::buffer::Cell;
 
     let url = "https://example.com/build";
     let tree: UiTree = serde_json::json!({
@@ -91,4 +93,112 @@ fn prepared_tree_paints_only_the_footer_viewport() {
 
     assert_eq!(buffer[(1, 4)].symbol(), osc8_hyperlink(url, "a"));
     assert_eq!(buffer[(2, 4)].symbol(), "…");
+}
+
+fn render(status: &StatusLine, bounds: Size) -> Buffer {
+    let mut buffer = Buffer::empty(Rect::new(
+        /*x*/ 0,
+        /*y*/ 0,
+        bounds.width,
+        bounds.height,
+    ));
+    status.render(buffer.area, &mut buffer, StatusLineFocus::Focused);
+    buffer
+}
+
+#[test]
+fn bundled_provider_fields_reflow_on_resize() {
+    // Match the row shape emitted by the create-statusline starter.
+    let tree: UiTree = serde_json::json!({
+        "type": "row",
+        "props": {"gap": 1, "rowGap": 0, "wrap": "wrap"},
+        "children": [
+            {"type": "text", "props": {"color": "status-model"}, "children": ["Codex"]},
+            {"type": "italic", "children": ["running"]}
+        ]
+    })
+    .to_string()
+    .parse()
+    .unwrap();
+    let fresh = || StatusLine::from(tree.clone());
+    let status = fresh();
+
+    // Keep the height budget fixed while crossing the exact fit in both directions.
+    for (width, expected) in [
+        (7, "Codex\nrunning"),
+        (12, "Codex\nrunning"),
+        (13, "Codex running"),
+        (12, "Codex\nrunning"),
+    ] {
+        let height = status.height(Size::new(width, /*height*/ 2));
+        assert_eq!(
+            usize::from(height),
+            expected.lines().count(),
+            "width {width}"
+        );
+
+        let bounds = Size::new(width, height);
+        let buffer = render(&status, bounds);
+        assert_eq!(buffer, render(&fresh(), bounds), "width {width}");
+        let columns = usize::from(width);
+        for (row, label) in buffer.content.chunks_exact(columns).zip(expected.lines()) {
+            let text = row.iter().map(Cell::symbol).collect::<String>();
+            assert_eq!(text, format!("{label:<columns$}"), "width {width}");
+        }
+        let italic = buffer
+            .content
+            .iter()
+            .filter(|cell| cell.modifier.contains(Modifier::ITALIC))
+            .map(Cell::symbol)
+            .collect::<String>();
+        assert_eq!(italic, "running", "width {width}");
+    }
+}
+
+#[test]
+fn extension_statusline_resize_and_measurement_agree_with_fresh_paint() {
+    let tree: UiTree = serde_json::json!({
+        "type": "col", "props": {"gap": 1}, "children": [
+            {"type": "text", "props": {"maxLines": 2}, "children": ["a界 widened text"]},
+            {"type": "link", "props": {"href": "https://example.com/build"}, "children": ["build\nready"]}
+        ]
+    })
+    .to_string()
+    .parse()
+    .unwrap();
+    let fresh = || StatusLine::from(tree.clone());
+    let reused = fresh();
+    for width in [3, 8, 16] {
+        for height in 1..=4 {
+            let target = Size::new(width, height);
+            let expected = render(&fresh(), target);
+            let expected_height = fresh().height(target);
+            for measured_width in [width, width + 1] {
+                for measured_height in 1..=4 {
+                    let measured = Size::new(measured_width, measured_height);
+                    let _ = reused.height(measured);
+                    assert_eq!(
+                        render(&reused, target),
+                        expected,
+                        "measure {measured:?} → paint {target:?}"
+                    );
+                    assert_eq!(
+                        render(&reused, measured),
+                        render(&fresh(), measured),
+                        "resize {target:?} → {measured:?}"
+                    );
+                    assert_eq!(
+                        reused.height(target),
+                        expected_height,
+                        "resize {measured:?} → {target:?}"
+                    );
+                    assert_eq!(
+                        render(&reused, target),
+                        expected,
+                        "resize {measured:?} → {target:?}"
+                    );
+                }
+            }
+        }
+    }
 }
