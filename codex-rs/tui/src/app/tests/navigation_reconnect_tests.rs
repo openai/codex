@@ -357,7 +357,7 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
             app.reconnect.presentation,
         )
         .await?;
-        let old_event_tx = app.app_event_tx.app_event_tx.clone();
+        let old_event_tx = app.app_event_tx.channel();
         app.agents_overview.active_refresh = Some((Uuid::new_v4(), parked_owner));
         crate::boxed_future!(app.finish_reconnect(
             &mut tui,
@@ -654,7 +654,8 @@ async fn reconnect_daemon_command_center_after_socket_replacement_without_a_conv
             let event = ThreadBufferedEvent::Notification(Box::new(
                 agent_message_delta_notification(id, "new-turn", "new-item", "fresh delivery"),
             ));
-            app.deliver_view_event(id, event);
+            let store = Arc::clone(&app.ensure_thread_channel(id).store);
+            app.deliver_view_event(id, &store, event);
             assert!(app.pop_active_thread_event().is_some());
         }
         session.shutdown().await?;

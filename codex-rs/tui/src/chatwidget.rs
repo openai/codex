@@ -347,7 +347,6 @@ mod security_setup;
 pub(crate) use backend_banners::AutomaticModelSwitchReason;
 mod protocol;
 pub(crate) use protocol::final_agent_message;
-pub(crate) use protocol::needs_agent_message;
 mod protocol_requests;
 mod rate_limits;
 mod usage_notice;
@@ -1287,7 +1286,7 @@ impl ChatWidget {
         }
     }
 
-    pub(crate) fn has_completed_tool_activity(&self) -> bool {
+    fn has_completed_tool_activity(&self) -> bool {
         self.transcript.active_cell.as_ref().is_some_and(|cell| {
             cell.as_any()
                 .downcast_ref::<ExecCell>()
@@ -2170,12 +2169,6 @@ impl ChatWidget {
     /// runtime overrides applied via TUI, e.g., model or approval policy).
     pub(crate) fn config_ref(&self) -> &Config {
         &self.config
-    }
-
-    pub(crate) fn new_status_indicator(
-        &self,
-    ) -> crate::status_indicator_widget::StatusIndicatorWidget {
-        self.bottom_pane.new_status_indicator()
     }
 
     #[cfg(test)]

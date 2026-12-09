@@ -1008,7 +1008,7 @@ async fn inactive_voice_replay_is_bounded_and_discarded_with_its_thread() {
     let (mut app, _events, _ops) = make_test_app_with_channels().await;
     let ids = (0..17).map(|_| ThreadId::new()).collect::<Vec<_>>();
     for (index, thread_id) in ids.iter().enumerate() {
-        app.retain_inactive_realtime_transcript(
+        app.threads.retain_inactive_realtime_transcript(
             *thread_id,
             &ServerNotification::ThreadRealtimeTranscriptDone(
                 codex_app_server_protocol::ThreadRealtimeTranscriptDoneNotification {
@@ -1231,6 +1231,37 @@ async fn unrendered_buffered_items_do_not_consume_retained_captions() {
 }
 
 #[tokio::test]
+async fn switching_after_voice_ends_keeps_the_caption_for_display_and_replay() {
+    let (mut app, _events, _ops) = make_test_app_with_channels().await;
+    let parent = ThreadId::new();
+    app.bind_thread_view(Some(parent));
+    crate::chatwidget::activate_voice_for_thread(&mut app.chat_widget, parent);
+    app.chat_widget.handle_server_notification(
+        ServerNotification::ThreadRealtimeTranscriptDone(
+            codex_app_server_protocol::ThreadRealtimeTranscriptDoneNotification {
+                thread_id: parent.to_string(),
+                role: "assistant".into(),
+                text: "spoken complete".into(),
+            },
+        ),
+        /*replay_kind*/ None,
+    );
+    app.chat_widget.reset_realtime_conversation();
+
+    let key = app.thread_view_key(ThreadId::new());
+    let (child, _, _, _) = make_chatwidget_manual_with_sender().await;
+    app.insert_attached_widget(key, child);
+    app.select_loaded_view(key);
+
+    assert_eq!(
+        app.threads.pending_realtime_transcript_replay[&parent][0].text,
+        "spoken complete"
+    );
+    let peer = app.view_for_thread_mut(parent).unwrap();
+    assert_eq!(peer.chat_widget.take_realtime_transcript_history().len(), 1);
+}
+
+#[tokio::test]
 async fn completed_voice_caption_survives_repeated_thread_replacement() {
     let (mut app, mut initial_events, _ops) = make_test_app_with_channels().await;
     let source = ThreadId::new();
@@ -1341,7 +1372,7 @@ async fn inactive_caption_precedes_later_buffered_turn_without_start_event() {
     for include_delta in [false, true] {
         let (mut app, _initial_events, _ops) = make_test_app_with_channels().await;
         let source = ThreadId::new();
-        app.retain_inactive_realtime_transcript(
+        app.threads.retain_inactive_realtime_transcript(
             source,
             &ServerNotification::ThreadRealtimeTranscriptDone(
                 codex_app_server_protocol::ThreadRealtimeTranscriptDoneNotification {
@@ -1351,7 +1382,7 @@ async fn inactive_caption_precedes_later_buffered_turn_without_start_event() {
                 },
             ),
         );
-        app.retain_inactive_realtime_transcript(
+        app.threads.retain_inactive_realtime_transcript(
             source,
             &turn_started_notification(source, "later-turn"),
         );

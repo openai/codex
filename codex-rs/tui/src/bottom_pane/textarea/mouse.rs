@@ -109,6 +109,33 @@ impl TextArea {
         true
     }
 
+    /// Hit-test a preview painted from the start of the draft by the stateless renderer.
+    pub(crate) fn preview_cursor_at(&self, event: MouseEvent) -> Option<usize> {
+        if !event.modifiers.is_empty() || !self.contains_mouse(event) {
+            return None;
+        }
+        let (_, position) = self.mouse_position(event, /*scroll*/ 0);
+        Some(self.clamp_pos_to_nearest_boundary(position))
+    }
+
+    fn mouse_position(&self, event: MouseEvent, scroll: usize) -> (Range<usize>, usize) {
+        let area = self.rendered_area.get();
+        let lines = self.wrapped_lines(area.width);
+        let row = scroll + usize::from(event.row.saturating_sub(area.y).min(area.height - 1));
+        // Dragging beyond the viewport advances one wrapped row per event.
+        let row = if event.row < area.y {
+            row.saturating_sub(1)
+        } else if event.row >= area.bottom() {
+            row + 1
+        } else {
+            row
+        };
+        let line = lines[row.min(lines.len() - 1)].clone();
+        let col = usize::from(event.column.saturating_sub(area.x).min(area.width));
+        let pos = self.position_at_display_col_on_line(line.start, line.end - 1, col);
+        (line, pos)
+    }
+
     pub(crate) fn handle_mouse(&mut self, event: MouseEvent, state: TextAreaState) -> bool {
         let area = self.rendered_area.get();
         let dragging = self.mouse_selection.as_ref().is_some_and(|s| s.dragging);
@@ -130,22 +157,7 @@ impl TextArea {
             self.end_mouse_drag();
             return true;
         }
-        let line = {
-            let lines = self.wrapped_lines(area.width);
-            let row =
-                state.scroll + usize::from(event.row.saturating_sub(area.y).min(area.height - 1));
-            // Dragging beyond the viewport advances one wrapped row per event.
-            let row = if event.row < area.y {
-                row.saturating_sub(1)
-            } else if event.row >= area.bottom() {
-                row + 1
-            } else {
-                row
-            };
-            lines[row.min(lines.len() - 1)].clone()
-        };
-        let col = usize::from(event.column.saturating_sub(area.x).min(area.width));
-        let pos = self.position_at_display_col_on_line(line.start, line.end - 1, col);
+        let (line, pos) = self.mouse_position(event, state.scroll);
         let down = matches!(event.kind, MouseEventKind::Down(MouseButton::Left));
         let mut selection = if down {
             if self.mouse_selection.is_none() {

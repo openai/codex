@@ -160,11 +160,18 @@ impl ChatWidget {
                 return;
             }
         }
-        self.defer_or_handle(
-            item,
-            InterruptManager::push_item_completed,
-            Self::handle_command_execution_completed_now,
-        );
+        // A passive pane already shows this command before the streaming answer.
+        // Update the existing row in place. A start still queued behind the answer
+        // has no running entry yet and needs its completion in the same FIFO.
+        if !self.app_event_tx.view_focused() && self.running_commands.contains_key(id) {
+            self.handle_command_execution_completed_now(item);
+        } else {
+            self.defer_or_handle(
+                item,
+                InterruptManager::push_item_completed,
+                Self::handle_command_execution_completed_now,
+            );
+        }
     }
 
     pub(super) fn track_unified_exec_process_begin(

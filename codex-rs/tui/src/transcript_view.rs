@@ -537,16 +537,13 @@ impl TranscriptView {
         &mut self,
         frames: &crate::tui::FrameRequester,
         local_workspace: impl Future<Output = bool> + Send + 'static,
-        streaming: Option<&Arc<dyn HistoryCell>>,
     ) {
         if self.image_protocol.is_none() || self.mode != HistoryRenderMode::Rich {
             return;
         }
-        let streaming = streaming.map(EntryKey::cell);
         let visible = self
             .visible
             .chunk_by(|a, b| a.index == b.index)
-            .filter(|rows| Some(rows[0].key) != streaming)
             .flat_map(|rows| {
                 let first = &rows[0];
                 images::visible_requests(&first.layout, first.row..first.row + rows.len())
@@ -586,65 +583,38 @@ impl TranscriptView {
         placements
     }
 
-    /// Reflow the captured live owner without treating a passive paint as reading new output.
-    pub(crate) fn render_parked(
+    /// Update the visible tool summary or individual activity and its auxiliary output.
+    pub(crate) fn sync_tool_tail(
+        &mut self,
+        width: u16,
+        key: Option<ActiveCellTranscriptKey>,
+        (summary, expanded): (Option<turn_details::TurnRow>, bool),
+        active: Option<&dyn HistoryCell>,
+        auxiliary: impl FnOnce(u16) -> Vec<HyperlinkLine>,
+    ) -> bool {
+        if let Some(row) = summary {
+            let bidi_layout = self.bidi_layout;
+            self.sync_live_layout(width, key, |width| {
+                let lines = bidi::session_lines(auxiliary(width), bidi_layout);
+                Some(row.layout(width, expanded, lines))
+            })
+        } else {
+            let mode = self.mode;
+            self.sync_live_activity_tail(width, key, expanded, |width| {
+                ActivityTranscriptLines::from_cell(active, mode, width, expanded, auxiliary(width))
+            })
+        }
+    }
+
+    /// Keep activity unread and defer revealing the selection until this pane regains focus.
+    pub(crate) fn render_passive(
         &mut self,
         area: Rect,
         buffer: &mut Buffer,
         cells: &[Arc<dyn HistoryCell>],
-        active: Option<&dyn HistoryCell>,
-        auxiliary: &[HyperlinkLine],
-        collapse_turn_details: bool,
     ) {
-        let width = area.width;
+        self.sync_history_tail(cells);
         let unseen_activity = self.unseen_activity;
-        let (summary, expanded) = self.sync_live_tool_summary(cells, collapse_turn_details, active);
-        let disclose = !self.disclosure.live_ids.is_empty() && self.mode == HistoryRenderMode::Rich;
-        let mode = self.mode;
-        let lines = |width| {
-            let mut lines = active.map_or_else(Vec::new, |c| c.transcript_hyperlink_lines(width));
-            if !lines.is_empty() && !auxiliary.is_empty() {
-                lines.push("".into());
-            }
-            lines.extend_from_slice(auxiliary);
-            (!lines.is_empty()).then_some(lines)
-        };
-        self.sync_search_live_tail(width, /*key*/ None, lines);
-        if self.detailed {
-            self.sync_live_tail(width, /*key*/ None, lines);
-        } else if let Some(row) = summary {
-            let bidi_layout = self.bidi_layout;
-            self.sync_live_layout(width, /*key*/ None, |width| {
-                let lines = bidi::session_lines(auxiliary.to_vec(), bidi_layout);
-                Some(row.layout(width, expanded, lines))
-            });
-        } else {
-            self.sync_live_activity_tail(width, /*key*/ None, expanded && disclose, |width| {
-                let activity = active.map_or_else(Vec::new, |cell| {
-                    if disclose && expanded {
-                        cell.expanded_hyperlink_lines(width)
-                    } else {
-                        crate::history_cell::fullscreen_session_lines(
-                            cell, width, /*detailed*/ false, mode,
-                        )
-                    }
-                });
-                let mut auxiliary = auxiliary.to_vec();
-                if activity.is_empty() && auxiliary.is_empty() {
-                    return None;
-                }
-                if !activity.is_empty() && !auxiliary.is_empty() {
-                    auxiliary.insert(0, "".into());
-                }
-                Some(ActivityTranscriptLines {
-                    activity,
-                    auxiliary,
-                    disclosure: active
-                        .filter(|_| disclose)
-                        .and_then(|cell| cell.activity_disclosure(width)),
-                })
-            });
-        }
         let position = self.position;
         self.render(area, buffer, cells);
         if self.is_select_mode() && self.position != position {

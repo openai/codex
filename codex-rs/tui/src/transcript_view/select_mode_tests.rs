@@ -325,14 +325,7 @@ fn configured_pager_page_motion_moves_the_select_cursor() {
         /*x*/ 0, /*y*/ 1, /*width*/ 32, /*height*/ 3,
     );
     let mut parked = Buffer::empty(parked_area);
-    view.render_parked(
-        parked_area,
-        &mut parked,
-        &cells,
-        /*active*/ None,
-        /*auxiliary*/ &[],
-        /*collapse_turn_details*/ false,
-    );
+    view.render_passive(parked_area, &mut parked, &cells);
     assert_eq!(view.position, saved_position);
     assert!(super::super::tests::text(&parked).contains("line 6"));
     let mut active = Buffer::empty(parked_area);

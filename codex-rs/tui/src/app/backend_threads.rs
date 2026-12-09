@@ -81,8 +81,6 @@ pub(super) struct BackendThreads {
     pub(super) pending_server_profiles: HashMap<ThreadId, PermissionProfileSelection>,
     pub(super) side_threads: HashMap<ThreadId, SideThreadState>,
     pub(super) sidebars: HashMap<Option<ThreadId>, sidebar::SidebarPane>,
-    /// A parked parent view survives child cleanup until its own replay finishes.
-    pub(super) side_companions: HashMap<ThreadId, SideCompanion>,
     pub(super) abandoned_side_threads: HashSet<ThreadId>,
     pub(super) pending_realtime_speech_replay: HashMap<ThreadId, Vec<(String, ThreadItemPayload)>>,
     pub(super) pending_realtime_transcript_replay:
@@ -111,6 +109,28 @@ pub(super) struct BackendThreads {
 }
 
 impl BackendThreads {
+    pub(super) fn side_channel(&self, key: ThreadKey) -> Option<&ThreadEventChannel> {
+        self.thread_event_channels
+            .get(&key.thread_id)
+            .filter(|channel| {
+                channel.backend_id == Some(key.backend_id)
+                    && self.side_threads.contains_key(&key.thread_id)
+            })
+    }
+
+    pub(super) fn live_side_channel(&self, key: ThreadKey) -> Option<&ThreadEventChannel> {
+        self.side_channel(key).filter(|channel| {
+            channel.attachment() == ThreadEventAttachment::Live
+                && !channel.archived
+                && !channel.history_may_be_incomplete
+        })
+    }
+
+    pub(super) fn retains_side_view(&self, key: ThreadKey, view: &ThreadView) -> bool {
+        self.live_side_channel(key)
+            .is_some_and(|channel| view.receives_from(&channel.store) && view.can_park())
+    }
+
     /// An outgoing Cloud probe can settle idle without another notification.
     pub(super) async fn prune_parked_stores(&mut self) {
         let mut idle = Vec::new();

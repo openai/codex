@@ -378,6 +378,10 @@ pub(crate) struct BottomPaneParams {
 }
 
 impl BottomPane {
+    pub(crate) fn thread_view_id(&self) -> &crate::backend_id::ThreadViewId {
+        self.app_event_tx.view_id()
+    }
+
     pub(crate) fn set_picker_usage_home(
         &mut self,
         codex_home: &std::path::Path,
@@ -1379,6 +1383,10 @@ impl BottomPane {
         self.composer.flush_pending_input();
     }
 
+    pub(crate) fn composer_draft_preview(&self) -> (&'static str, &TextArea) {
+        self.composer.draft_preview()
+    }
+
     /// Returns whether the composer currently accepts interactive draft edits.
     pub(crate) fn composer_input_enabled(&self) -> bool {
         self.composer.input_enabled()
@@ -1570,7 +1578,18 @@ impl BottomPane {
         }
     }
 
-    pub(crate) fn new_status_indicator(&self) -> StatusIndicatorWidget {
+    pub(crate) fn inactive_status_row(
+        &self,
+    ) -> (
+        StatusIndicatorWidget,
+        &crate::status_indicator_widget::StatusTimer,
+    ) {
+        let mut row = self.new_status_indicator();
+        row.set_interrupt_hint_visible(/*visible*/ false);
+        (row, &self.status_timer)
+    }
+
+    fn new_status_indicator(&self) -> StatusIndicatorWidget {
         let mut status = StatusIndicatorWidget::new(
             self.app_event_tx.clone(),
             self.frame_requester.clone(),

@@ -512,7 +512,7 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
                 Some("2.0.0")
             )
         );
-        assert!(old_sender.app_event_tx.is_closed());
+        assert!(old_sender.channel().is_closed());
         assert!(session.task_tools_available(id));
         assert_eq!(app.current_displayed_thread_id(), Some(id));
         assert_eq!(

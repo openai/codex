@@ -4,6 +4,8 @@
 //! without duplicating event construction or session logging behavior.
 
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
@@ -17,6 +19,7 @@ use codex_app_server_protocol::ReviewTarget;
 use codex_app_server_protocol::ToolRequestUserInputResponse;
 use codex_protocol::ThreadId;
 use codex_protocol::request_permissions::RequestPermissionsResponse;
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::app_event::AppEvent;
@@ -34,7 +37,7 @@ enum ViewRouting {
 
 #[derive(Clone, Debug)]
 pub(crate) struct AppEventSender {
-    pub app_event_tx: UnboundedSender<AppEvent>,
+    channel: Arc<Mutex<UnboundedSender<AppEvent>>>,
     pub(crate) pasted_images: Arc<crate::clipboard_paste::PastedImages>,
     pub(crate) voice_only: Arc<AtomicBool>,
     pub(crate) backend_id: Option<crate::backend_id::BackendId>,
@@ -66,13 +69,53 @@ impl AppEvent {
 impl AppEventSender {
     pub(crate) fn new(app_event_tx: UnboundedSender<AppEvent>) -> Self {
         Self {
-            app_event_tx,
+            channel: Arc::new(Mutex::new(app_event_tx)),
             voice_only: Arc::default(),
             pasted_images: Arc::default(),
             backend_id: None,
             generation: None,
             view_routing: ViewRouting::Direct,
             view: ThreadViewId::default(),
+        }
+    }
+
+    pub(crate) fn channel(&self) -> UnboundedSender<AppEvent> {
+        self.channel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Preserve queued callbacks before allowing surviving widgets to send on the new mailbox.
+    pub(crate) fn migrate_views(
+        views: &[&Self],
+        old: &mut UnboundedReceiver<AppEvent>,
+        new: &UnboundedSender<AppEvent>,
+    ) {
+        // Each widget owns a distinct channel lock. Producers acquire only their own lock.
+        let mut channels: Vec<_> = views
+            .iter()
+            .map(|sender| {
+                sender
+                    .channel
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+            })
+            .collect();
+        old.close();
+        while let Ok(event) = old.try_recv() {
+            let inner = match &event {
+                AppEvent::BackendCompletion { event, .. } => event.as_ref(),
+                event => event,
+            };
+            if let AppEvent::ThreadViewEvent { view_id, .. } = inner
+                && views.iter().any(|sender| sender.view_id() == view_id)
+            {
+                let _ = new.send(event);
+            }
+        }
+        for channel in &mut channels {
+            **channel = new.clone();
         }
     }
 
@@ -84,7 +127,7 @@ impl AppEventSender {
     }
 
     pub(crate) fn for_widget(&self, backend_id: Option<crate::backend_id::BackendId>) -> Self {
-        let mut sender = self.new_scope(self.app_event_tx.clone());
+        let mut sender = self.new_scope(self.channel());
         sender.view.backend_id = backend_id.or(self.backend_id);
         sender.backend_id = self.backend_id;
         sender.generation = self.generation;
@@ -110,14 +153,14 @@ impl AppEventSender {
     pub(crate) fn for_backend(&self, backend_id: crate::backend_id::BackendId) -> Self {
         Self {
             backend_id: Some(backend_id),
-            ..self.new_scope(self.app_event_tx.clone())
+            ..self.new_scope(self.channel())
         }
     }
 
     /// Reset callback routing without invalidating drafts from the same TUI session.
     pub(crate) fn new_scope(&self, app_event_tx: UnboundedSender<AppEvent>) -> Self {
         Self {
-            app_event_tx,
+            channel: Arc::new(Mutex::new(app_event_tx)),
             voice_only: Arc::default(),
             pasted_images: self.pasted_images.clone(),
             backend_id: None,
@@ -135,7 +178,7 @@ impl AppEventSender {
         Self {
             backend_id: Some(backend_id),
             generation: Some(generation),
-            ..self.new_scope(self.app_event_tx.clone())
+            ..self.new_scope(self.channel())
         }
     }
 
@@ -144,7 +187,21 @@ impl AppEventSender {
     pub(crate) fn send(&self, event: AppEvent) {
         // A parked voice owner keeps processing its session, but its UI and queued
         // typed work must not act on the visible session. Thread-scoped metadata still applies.
-        if self.voice_only.load(Ordering::Relaxed) && !event.is_allowed_from_parked_voice() {
+        if self.voice_only.load(Ordering::Relaxed)
+            && !event.is_allowed_from_parked_voice()
+            && !(self.view.parked_key().is_some()
+                && matches!(
+                    event,
+                    AppEvent::InsertHistoryCell(_)
+                        | AppEvent::StartCommitAnimation
+                        | AppEvent::StopCommitAnimation
+                        | AppEvent::CommitRealtimeTranscriptHistory
+                        | AppEvent::CompleteBackgroundCommand(_)
+                        | AppEvent::ConsolidateAgentMessage { .. }
+                        | AppEvent::ConsolidateProposedPlan(_)
+                        | AppEvent::CorrectFlushedAgentMessage { .. }
+                ))
+        {
             return;
         }
         // Record inbound events for high-fidelity session replay.
@@ -177,7 +234,12 @@ impl AppEventSender {
     }
 
     pub(crate) fn try_send_scoped(&self, event: AppEvent) -> Option<()> {
-        self.app_event_tx.send(self.scope_event(event)).ok()
+        let event = self.scope_event(event);
+        self.channel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .send(event)
+            .ok()
     }
 
     pub(crate) fn interrupt(&self) {

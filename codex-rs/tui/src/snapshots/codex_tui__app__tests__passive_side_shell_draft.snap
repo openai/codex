@@ -1,0 +1,5 @@
+---
+source: tui/src/app/tests.rs
+expression: shell_draft
+---
+! pwd

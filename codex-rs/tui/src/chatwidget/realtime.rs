@@ -261,7 +261,7 @@ impl ChatWidget {
             || self.realtime_conversation.recover_late_transcripts
     }
 
-    pub(super) fn has_realtime_handoff(&self) -> bool {
+    pub(crate) fn has_realtime_handoff(&self) -> bool {
         let voice = &self.realtime_conversation;
         self.may_receive_realtime_transcripts()
             || !voice.accepted_transcripts.is_empty()

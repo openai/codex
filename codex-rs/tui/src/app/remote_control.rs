@@ -190,7 +190,7 @@ pub(super) fn handle(app: &mut App, backends: &BackendSessions, event: AppEvent)
     }
     app.remote_control_pending = true;
     let backend_id = daemon.backend_id();
-    let tx = app.app_event_tx.app_event_tx.clone();
+    let tx = app.app_event_tx.channel();
     let updates_allowed = app.config.features.enabled(Feature::DaemonUpdates);
     tokio::spawn(async move {
         let operation = async {

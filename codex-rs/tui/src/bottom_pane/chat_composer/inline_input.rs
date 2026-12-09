@@ -122,6 +122,11 @@ impl ChatComposer {
         self.flush_pending_input_with_shell_prefix(ShellPrefixHandling::Interpret);
     }
 
+    pub(in crate::bottom_pane) fn draft_preview(&self) -> (&'static str, &super::TextArea) {
+        let prompt = if self.draft.is_bash_mode { "!" } else { "›" };
+        (prompt, &self.draft.textarea)
+    }
+
     pub(in crate::bottom_pane) fn flush_pending_input_with_shell_prefix(
         &mut self,
         shell_prefix: ShellPrefixHandling,

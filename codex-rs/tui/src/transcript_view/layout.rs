@@ -22,6 +22,42 @@ pub(crate) struct ActivityTranscriptLines {
     pub(crate) disclosure: Option<ActivityDisclosure>,
 }
 
+impl ActivityTranscriptLines {
+    pub(crate) fn from_cell(
+        active: Option<&dyn HistoryCell>,
+        mode: HistoryRenderMode,
+        width: u16,
+        expanded: bool,
+        mut auxiliary: Vec<HyperlinkLine>,
+    ) -> Option<Self> {
+        let has_activity = mode == HistoryRenderMode::Rich
+            && active.is_some_and(|cell| !cell.activity_ids().is_empty());
+        let activity = active.map_or_else(Vec::new, |cell| {
+            if expanded && has_activity {
+                cell.expanded_hyperlink_lines(width)
+            } else {
+                crate::history_cell::fullscreen_session_lines(
+                    cell, width, /*detailed*/ false, mode,
+                )
+            }
+        });
+        let disclosure = active
+            .filter(|_| has_activity)
+            .and_then(|cell| cell.activity_disclosure(width));
+        if activity.is_empty() && auxiliary.is_empty() {
+            return None;
+        }
+        if !activity.is_empty() && !auxiliary.is_empty() {
+            auxiliary.insert(/*index*/ 0, HyperlinkLine::from(""));
+        }
+        Some(Self {
+            activity,
+            auxiliary,
+            disclosure,
+        })
+    }
+}
+
 /// Keep disclosure controls outside selectable source without rendering hidden details.
 pub(super) fn activity_layout(
     mut lines: ActivityTranscriptLines,

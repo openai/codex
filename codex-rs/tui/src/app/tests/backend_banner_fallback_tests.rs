@@ -252,7 +252,8 @@ async fn returning_to_a_parked_task_releases_its_first_prompt_on_the_recovered_m
         while ops.try_recv().is_ok() {}
 
         app.select_loaded_view(key);
-        app.finish_resident_selection(&mut tui, &server, id).await;
+        app.finish_resident_selection(&mut tui, &mut server, id)
+            .await;
         if fallback {
             assert!(app.chat_widget.initial_user_message.is_some());
             let event = std::iter::from_fn(|| events.try_recv().ok())

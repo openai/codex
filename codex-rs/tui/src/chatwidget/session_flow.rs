@@ -20,6 +20,7 @@ impl ChatWidget {
     /// snapshots need reattachment, and voice uses its own background owner.
     pub(crate) fn has_retainable_thread(&self, thread_id: ThreadId) -> bool {
         self.thread_id == Some(thread_id)
+            && self.bottom_pane.thread_view_id() == self.view_id()
             && !self.has_undispatched_input()
             && self.thread_settings_confirmed
             && !self.read_only_history

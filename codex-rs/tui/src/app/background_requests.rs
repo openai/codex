@@ -742,13 +742,17 @@ impl App {
         thread_id: ThreadId,
         event: FeedbackThreadEvent,
     ) {
-        let store = Arc::clone(&self.ensure_thread_channel(thread_id).store);
+        let store = self.local_thread_event_store(thread_id);
         {
             let mut guard = store.lock().await;
             guard.replay_may_have_output |= self.active_thread_id() != Some(thread_id);
             guard.push_buffered_event(ThreadBufferedEvent::FeedbackSubmission(event.clone()));
         }
-        self.deliver_view_event(thread_id, ThreadBufferedEvent::FeedbackSubmission(event));
+        self.deliver_view_event(
+            thread_id,
+            &store,
+            ThreadBufferedEvent::FeedbackSubmission(event),
+        );
     }
 
     pub(super) async fn handle_feedback_submitted(

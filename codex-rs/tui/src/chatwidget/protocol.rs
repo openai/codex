@@ -861,7 +861,7 @@ pub(crate) fn final_agent_message(
     })
 }
 
-pub(crate) fn needs_agent_message(
+fn needs_agent_message(
     last: Option<&(String, String)>,
     turn: &str,
     item: &ThreadItemPayload,

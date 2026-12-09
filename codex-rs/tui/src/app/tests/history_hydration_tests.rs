@@ -216,6 +216,7 @@ async fn history_hydration_metadata_tracks_missing_turns_and_stale_completions_k
     let mut tui = crate::tui::test_support::make_test_tui()?;
     // The response is stale even when its thread is no longer displayed. Ignore its error first.
     app.transcript_view.history = TranscriptHistoryState::LoadingOlder;
+    let key = server.backend_id().thread(target.thread_id);
     for result in [
         Err("obsolete transport failure".to_string()),
         Ok(ThreadItemsListResponse {
@@ -228,7 +229,7 @@ async fn history_hydration_metadata_tracks_missing_turns_and_stale_completions_k
             &mut tui,
             &mut server,
             AppEvent::OlderThreadHistoryLoaded {
-                thread_id: target.thread_id,
+                key,
                 cursor: old_cursor.clone(),
                 result,
             },
@@ -467,6 +468,7 @@ async fn cloud_complete_transcript_includes_error_from_an_older_zero_item_turn()
             HistoryHydrationScope::Initial,
         )
         .await?;
+    app.bind_test_backend(server.backend_id());
     app.enqueue_primary_thread_session(
         test_thread_session(id, app.config.cwd.to_path_buf()),
         interactive_thread.turns,

@@ -38,6 +38,15 @@ impl ChatWidget {
         }
     }
 
+    /// Shutdown can arrive without a final turn event. Keep the last visible
+    /// transcript while stopping the running indicator and sleep inhibition.
+    pub(crate) fn finish_closed_turn(&mut self) {
+        self.turn_lifecycle.finish();
+        self.turn_lifecycle.admitted_turn_id = None;
+        self.update_task_running_state();
+        self.request_redraw();
+    }
+
     /// Synchronize the bottom-pane "task running" indicator with the current lifecycles.
     ///
     /// The bottom pane only has one running flag, but this module treats it as a derived state of

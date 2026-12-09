@@ -559,7 +559,7 @@ impl App {
             session.daybreak_enabled = false;
         }
         // A reattach can discover output missed while the server was disconnected.
-        let replay_may_have_output = if self.threads.side_companions.contains_key(&thread_id) {
+        let replay_may_have_output = if self.view_for_thread(thread_id).is_some() {
             match self.threads.thread_event_channels.get(&thread_id) {
                 Some(channel) => {
                     let store = channel.store.lock().await;
@@ -854,15 +854,33 @@ impl App {
             return Ok(None);
         };
         let store = Arc::clone(&channel.store);
-        let mut snapshot = store.lock().await.snapshot();
+        let (mut snapshot, truncated) = {
+            let store = store.lock().await;
+            (store.snapshot(), store.buffer_truncated)
+        };
+        // A retained side editor can paint rows that have already left its replay buffer.
+        let needs_history = truncated
+            && mode == SelectionMode::Live
+            && self
+                .threads
+                .side_threads
+                .get(&thread_id)
+                .is_some_and(|side| side.storage == SideChatStorage::Attached);
         let session_verified = self
             .refresh_snapshot_session_if_needed(
                 app_server,
                 thread_id,
                 mode != SelectionMode::Live,
+                needs_history,
                 &mut snapshot,
             )
             .await;
+        if needs_history && !session_verified {
+            self.add_agents_overview_error(format!(
+                "Failed to refresh history for thread {thread_id}."
+            ));
+            return Ok(None);
+        }
         if mode == SelectionMode::Live
             && !self.threads.side_threads.contains_key(&thread_id)
             && snapshot.session.as_ref().is_some_and(|session| {
@@ -912,20 +930,6 @@ impl App {
             &self.app_event_tx,
         );
 
-        // Draining the previous thread’s events can queue history insertions and stream consolidation.
-        // Park the transcript after those events and before the destination's reset and replay.
-        if self.side_retention_enabled(tui)
-            && self.pending_thread_switch_resets == 0
-            && let Some(old) = self.active_thread_id()
-            && old != thread_id
-            && let Some(pair) = self.side_pair_key(old)
-        {
-            let conversation_width = self
-                .conversation_area(tui.terminal.last_known_screen_size.into())
-                .width;
-            self.sync_owned_transcript(conversation_width);
-            self.queue_side_capture(pair, old);
-        }
         if is_replay_only && let Some(session) = snapshot.session.as_mut() {
             session.read_only_history = true;
         }
@@ -1052,7 +1056,6 @@ impl App {
     }
 
     async fn reset_thread_event_state_for(&mut self, destination: Option<ThreadId>) {
-        self.thread_views.clear_inactive();
         let removed: Vec<_> = self
             .threads
             .side_threads
@@ -1136,15 +1139,7 @@ impl App {
             .retain(|id, _| {
                 displayed == Some(*id) || self.threads.overview.blank_sessions.contains_key(id)
             });
-        // A retained side can still display its parent even after the parent channel is detached.
-        self.threads.side_companions.retain(|id, _| {
-            self.threads.side_threads.contains_key(id)
-                || self
-                    .threads
-                    .side_threads
-                    .values()
-                    .any(|side| side.parent_thread_id == *id)
-        });
+        self.retain_side_views_for_reset();
         self.threads.sidebars.remove(&None);
         self.threads.pending_realtime_speech_replay.clear();
         self.threads.pending_realtime_transcript_replay.clear();
@@ -1872,12 +1867,14 @@ impl App {
         if started.blocks_direct_input {
             self.mark_primary_thread_parent_owned(started.session.thread_id);
         }
+        let thread_id = started.session.thread_id;
         self.enqueue_primary_thread_session_with_presentation(
             started.session,
             started.turns,
             presentation,
         )
         .await?;
+        self.queue_thread_replay_finished(thread_id);
         if new_visit {
             self.statusline_metrics.begin_visit();
         }

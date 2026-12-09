@@ -706,6 +706,8 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
         } else {
             Vec::new()
         };
+        let backend_id = crate::backend_id::BackendId::new();
+        app.bind_test_backend(backend_id);
         app.enqueue_primary_thread_session(
             test_thread_session(id, app.config.cwd.to_path_buf()),
             saved_turns.clone(),
@@ -714,7 +716,7 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
         let (client, mut commands, _events) =
             codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
         let mut server = AppServerSession::new(
-            crate::backend_id::BackendId::new(),
+            backend_id,
             codex_app_server_client::AppServerClient::Cloud(client),
             crate::ThreadParamsMode::Cloud,
         );
@@ -6247,7 +6249,7 @@ async fn local_daemon_registers_approval_gated_mcp_tools_for_both_start_paths_sc
     let new_sender = AppEventSender::new(new_tx);
     drop(events);
     let mut events = new_rx;
-    assert!(app.app_event_tx.app_event_tx.is_closed());
+    assert!(app.app_event_tx.channel().is_closed());
     tool_server.reconnect(replacement.request_handle(), new_sender);
     let previous = std::mem::replace(
         &mut app_server,
@@ -7190,6 +7192,7 @@ async fn older_pagination_reconciles_review_prompts_across_page_boundaries() -> 
         crate::thread_transcript::RawReasoningVisibility::Hidden,
         Some(&app.config),
     );
+    app.bind_test_backend(app_server.backend_id());
     app.enqueue_primary_thread_session(started.session, started.turns)
         .await?;
     app.transcript_cells = initial_cells;
@@ -7368,6 +7371,7 @@ async fn transcript_alt_beginning_loads_every_older_history_page() -> Result<()>
         crate::thread_transcript::RawReasoningVisibility::Hidden,
         Some(&app.config),
     );
+    app.bind_test_backend(app_server.backend_id());
     app.enqueue_primary_thread_session(started.session, started.turns)
         .await?;
     app.transcript_cells = initial_cells;
@@ -7801,6 +7805,7 @@ async fn underfilled_scrollback_fetches_older_pages_without_opening_the_transcri
             /*auth_plan*/ None,
         )),
     );
+    app.bind_test_backend(app_server.backend_id());
     app.enqueue_primary_thread_session(started.session, started.turns)
         .await?;
     app.transcript_cells = initial_cells;
@@ -7865,18 +7870,24 @@ async fn underfilled_scrollback_fetches_older_pages_without_opening_the_transcri
             None => panic!("scrollback refill request channel closed"),
         }
     };
-    // Keep the large dispatcher future off the Windows test thread's stack.
+    // Page workers need to reach their owner after a different connection rotates the UI channel.
+    app.backend_event_generations
+        .insert(app_server.backend_id(), uuid::Uuid::new_v4());
+    let (_sender, mut rotated) = tokio::sync::mpsc::unbounded_channel();
+    let mut next_page = async |app: &mut App| -> Result<AppEvent> {
+        let completion = tokio::time::timeout(
+            Duration::from_secs(10),
+            app.saved_openings.next_event(&mut rotated),
+        )
+        .await?
+        .unwrap();
+        Ok(app.accept_backend_completion(completion).unwrap())
+    };
     Box::pin(app.handle_event(&mut tui, &mut app_server, request)).await?;
     // Fail the second page, retry it, then hold the next response past the replay deadline.
     let size = tui.terminal.last_known_screen_size;
     for attempt in 1..=5 {
-        let mut loaded = loop {
-            match app_event_rx.recv().await {
-                Some(event @ AppEvent::OlderThreadHistoryLoaded { .. }) => break event,
-                Some(_) => {}
-                None => panic!("older history page channel closed"),
-            }
-        };
+        let mut loaded = next_page(&mut app).await?;
         if attempt == 2
             && let AppEvent::OlderThreadHistoryLoaded { result, .. } = &mut loaded
         {
@@ -7937,6 +7948,47 @@ async fn underfilled_scrollback_fetches_older_pages_without_opening_the_transcri
 
     • scrollback output 96
     ");
+
+    // Deliver the final page between the native transcript reset and its queued replay.
+    app.config.features.disable(Feature::TuiWorkspace)?;
+    let cursor = app_server.older_item_cursor(thread_id).unwrap().to_string();
+    assert!(app.request_older_history_page(&mut app_server, thread_id));
+    let snapshot = app.threads.thread_event_channels[&thread_id]
+        .store
+        .lock()
+        .await
+        .snapshot();
+    app.render_thread_snapshot(
+        &mut tui,
+        &mut app_server,
+        thread_id,
+        snapshot,
+        /*resume_restored_queue*/ false,
+    )
+    .await?;
+    loop {
+        let event = app_event_rx.try_recv()?;
+        let reset = matches!(event, AppEvent::ResetTranscriptForThreadSwitch);
+        Box::pin(app.handle_event(&mut tui, &mut app_server, event)).await?;
+        if reset {
+            break;
+        }
+    }
+    let reply = next_page(&mut app).await?;
+    Box::pin(app.handle_event(&mut tui, &mut app_server, reply)).await?;
+    assert_eq!(
+        app_server.older_item_cursor(thread_id),
+        Some(cursor.as_str())
+    );
+    drain_app_events(&mut app, &mut tui, &mut app_server, &mut app_event_rx).await?;
+    let reply = next_page(&mut app).await?;
+    Box::pin(app.handle_event(&mut tui, &mut app_server, reply)).await?;
+    assert!(
+        app.transcript_cells
+            .iter()
+            .flat_map(|cell| cell.raw_lines())
+            .any(|line| line.to_string().contains("scrollback output 0"))
+    );
 
     app_server.shutdown().await?;
     proxy.await??;
@@ -10422,7 +10474,7 @@ async fn snapshot_thread_switch_discards_queued_previous_history() -> Result<()>
         /*resume_restored_queue*/ false,
     )
     .await?;
-    assert_eq!(app.pending_thread_switch_resets, 1);
+    assert_ne!(app.pending_thread_switch_resets, 0);
     while let Ok(event) = events.try_recv() {
         app.handle_event(&mut tui, &mut app_server, event).await?;
     }

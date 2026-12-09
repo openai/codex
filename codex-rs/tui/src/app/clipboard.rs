@@ -112,16 +112,6 @@ impl App {
                     }
                 }
             }
-            for (id, companion) in &mut self.threads.side_companions {
-                let visible = current && passive.is_some_and(|key| key.thread_id == *id);
-                if companion
-                    .view
-                    .finish_copy(&companion.cells, completion, visible)
-                    == Some(true)
-                {
-                    companion.view.jump_to_latest();
-                }
-            }
             let parent = self.sidebar_parent();
             let panel_visible = current && self.conversation_frame.panel_area().is_some();
             for (owner, pane) in &mut self.threads.sidebars {
@@ -157,9 +147,6 @@ impl App {
                     .borrow_mut()
                     .view
                     .cancel_primary();
-            }
-            for companion in self.threads.side_companions.values_mut() {
-                companion.view.cancel_primary();
             }
             for pane in self.threads.sidebars.values_mut() {
                 pane.cancel_hidden_document_primary(/*visible*/ false);

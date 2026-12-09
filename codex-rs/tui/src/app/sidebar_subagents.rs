@@ -133,17 +133,33 @@ impl App {
             self.chat_widget.add_error_message(error.to_string());
         }
         if self.current_displayed_thread_id() == Some(root) {
-            self.threads.side_companions.remove(&agent);
             let pane = self.sidebar_mut();
             if let Some(index) = pane.chat_tabs().agent_index(agent) {
                 pane.choice = index;
                 pane.chooser_scroll = Default::default();
             }
-            pane.close_agents();
-            pane.show(SidebarContent::Chooser, PaneFocus::Sidebar);
+            self.close_sidebar_agent();
+            self.sidebar_mut()
+                .show(SidebarContent::Chooser, PaneFocus::Sidebar);
         }
         tui.frame_requester().schedule_frame();
         true
+    }
+
+    fn release_detached_peer(&mut self, agent: ThreadId) {
+        if self.inactive_view_key(agent).is_none() {
+            self.thread_views.remove(self.thread_view_key(agent));
+        }
+    }
+
+    pub(super) fn close_sidebar_agent(&mut self) -> bool {
+        let pane = self.sidebar_mut();
+        let agent = pane.agents.detail;
+        let active = pane.close_agents();
+        if let Some(agent) = agent {
+            self.release_detached_peer(agent);
+        }
+        active
     }
 
     pub(super) fn displayed_docked_agent(&self) -> Option<(ThreadId, ThreadId)> {
@@ -188,8 +204,8 @@ impl App {
                 previous_content.unwrap_or(SidebarContent::Chooser),
                 PaneFocus::Sidebar,
             );
-        } else if let Some(previous) = previous_agent.filter(|previous| *previous != agent) {
-            self.threads.side_companions.remove(&previous);
+        } else if let Some(previous) = previous_agent {
+            self.release_detached_peer(previous);
         }
         tui.frame_requester().schedule_frame();
         result

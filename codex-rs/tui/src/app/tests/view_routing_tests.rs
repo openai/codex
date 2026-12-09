@@ -3,7 +3,6 @@
 //! Exercise the production mailbox across widget binding, replacement and recovery.
 
 use super::*;
-use crate::app::passive_pane::PassivePane;
 use crate::app::thread_attachment::ChannelMode;
 use crate::app::thread_attachment::PreparedAttachment;
 use crate::app::thread_views::ThreadView;
@@ -465,7 +464,16 @@ async fn parked_editors_revalidate_account_and_app_changes_on_their_backend() ->
 
     while events.try_recv().is_ok() {}
     let apps = ServerNotification::AppListUpdated(AppListUpdatedNotification { data: vec![] });
-    app.handle_app_server_event(&server, event(apps)).await;
+    app.handle_polled_backend_event(
+        &server,
+        other.backend_id,
+        &mut HashMap::new(),
+        crate::app_server_session::AppServerSessionEvent {
+            backend_id: own.backend_id,
+            event: event(apps),
+        },
+    )
+    .await;
     let sender = parked(&app, own).event_sender();
     for generation in [generation, previous] {
         sender.send(AppEvent::PluginMentionsLoaded {
@@ -635,8 +643,7 @@ async fn switching_as_a_turn_finishes_keeps_its_queued_side_command() -> Result<
 }
 
 #[tokio::test]
-async fn cold_side_capture_includes_earlier_callbacks_and_pages_only_from_its_owner() -> Result<()>
-{
+async fn detached_peer_keeps_callbacks_pages_and_the_active_command() -> Result<()> {
     let (mut app, mut tui, mut server, mut events) = Box::pin(live_app()).await?;
     let parent = ThreadId::new();
     let child = ThreadId::new();
@@ -676,31 +683,94 @@ async fn cold_side_capture_includes_earlier_callbacks_and_pages_only_from_its_ow
         Duration::ZERO,
     );
     crate::chatwidget::tests::helpers::set_active_cell(&mut app.chat_widget, Box::new(command));
-    app.queue_side_capture(child, parent);
-    // Match the cold replacement path, which transfers terminal state between editors.
-    app.thread_views.detach();
-    let replacement = widget(&app, &mut tui);
-    app.replace_chat_widget(replacement);
-    app.bind_thread_view(Some(child));
+    app.thread_views.current_mut().detach();
+    let init = app.chatwidget_init_for_forked_or_resumed_thread(
+        &mut tui,
+        app.config.clone(),
+        /*initial_user_message*/ None,
+    );
+    app.install_thread_widget(
+        child, init, /*provider*/ None, /*retain_previous*/ true,
+    );
     sender.send(row("late callback"));
     app.chat_widget.event_sender().send(row("child"));
 
-    let Some((PassivePane::Resident(view), None)) = app.history_page_target(parent) else {
+    let Some((view, None)) = app.history_page_target(parent) else {
         panic!("the retiring parent still owns its history page");
     };
     view.transcript_cells
         .insert(0, plain_line_cell("older page"));
     drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
-    let companion = &app.threads.side_companions[&parent];
-    let [page, recovered, later, callback, command] = companion.cells.as_slice() else {
-        panic!("expected the page, ordered recovery, callback and completed command");
-    };
-    assert!(command.as_any().is::<crate::exec_cell::ExecCell>());
-    assert_eq!(page.raw_lines(), [Line::from("older page")]);
-    assert_eq!(recovered.raw_lines(), [Line::from("recovered reply")]);
-    assert_eq!(later.raw_lines(), [Line::from("later reply")]);
-    assert_eq!(callback.raw_lines(), [Line::from("earlier callback")]);
+    let peer = app.view_for_thread(parent).unwrap();
+    assert_eq!(
+        rows(peer),
+        [
+            "older page",
+            "recovered reply",
+            "later reply",
+            "earlier callback",
+            "late callback"
+        ]
+    );
+    let command = peer
+        .chat_widget
+        .active_cell_transcript_lines(/*width*/ 80)
+        .unwrap();
+    assert!(command.iter().any(|line| line.to_string().contains("pwd")));
     assert_eq!(rows(app.thread_views.current()), ["child"]);
+
+    for close in [true, false] {
+        app.enqueue_thread_notification(parent, turn_started_notification(parent, "last-turn"))
+            .await?;
+        let peer = app.view_for_thread(parent).unwrap();
+        assert!(peer.chat_widget.side_work().is_some());
+        if close {
+            app.enqueue_thread_notification(parent, thread_closed_notification(parent))
+                .await?;
+        } else {
+            app.reset_thread_event_state().await;
+        }
+        let peer = app.view_for_thread(parent).unwrap();
+        assert!(peer.chat_widget.side_work().is_none());
+    }
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stream_loss_stops_passive_turns_only_on_the_affected_backend() -> Result<()> {
+    let (mut app, mut tui, server, _events) = Box::pin(live_app()).await?;
+    app.bind_test_backend(server.backend_id());
+    app.app_server_target = crate::AppServerTarget::Cloud;
+    let child = ThreadId::new();
+    app.bind_thread_view(Some(child));
+    let disconnected = app.thread_view_key(ThreadId::new());
+    app.threads
+        .side_threads
+        .insert(child, SideThreadState::new(disconnected.thread_id));
+    let connected = crate::backend_id::BackendId::new().thread(ThreadId::new());
+    let peers = [disconnected, connected];
+    for key in peers {
+        app.insert_attached_widget(key, widget(&app, &mut tui));
+        app.handle_background_notification(key, turn_started_notification(key.thread_id, "turn"));
+    }
+    let working = |app: &App| {
+        peers.map(|key| {
+            let peer = app.thread_views.get(key).expect("retained peer");
+            peer.chat_widget.side_work().is_some()
+        })
+    };
+    assert_eq!(working(&app), [true, true]);
+    app.handle_app_server_event(&server, AppServerEvent::Lagged { skipped: 1 })
+        .await;
+    assert_eq!(working(&app), [false, true]);
+    app.handle_background_notification(
+        disconnected,
+        turn_started_notification(disconnected.thread_id, "next-turn"),
+    );
+    assert_eq!(working(&app), [true, true]);
+    assert!(app.begin_reconnect());
+    assert_eq!(working(&app), [false, true]);
     server.shutdown().await?;
     Ok(())
 }
@@ -833,7 +903,8 @@ async fn activation_presents_only_requests_still_pending_in_the_ledger() -> Resu
         }
         app.chat_widget.handle_key_event(KeyCode::Char('x').into());
         app.startup_protected_input_boundary = false;
-        app.finish_resident_selection(&mut tui, &server, id).await;
+        app.finish_resident_selection(&mut tui, &mut server, id)
+            .await;
         assert!(app.startup_protected_input_boundary);
         assert_eq!(app.startup_pending_protected_request, !resolved);
         let visible =
@@ -1098,5 +1169,71 @@ async fn parked_editor_keeps_accepted_permission_actions_in_order() -> Result<()
         }
     }
     server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn history_search_uses_the_retained_editors_store_without_its_channel() -> Result<()> {
+    for replace_channel in [false, true] {
+        let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+        let mut tui = make_test_tui()?;
+        let id = ThreadId::new();
+        let mut session = test_thread_session(id, app.config.cwd.to_path_buf());
+        session.message_history = Some(crate::session_state::MessageHistoryMetadata {
+            log_id: 1,
+            entry_count: 1,
+        });
+        app.enqueue_primary_thread_session(session, Vec::new())
+            .await?;
+        let key = app.thread_view_key(id);
+        let store = Arc::clone(&app.ensure_thread_channel(id).store);
+        app.chat_widget
+            .handle_key_event(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        app.chat_widget.handle_key_event(KeyCode::Char('n').into());
+        let (offset, log_id) = std::iter::from_fn(|| events.try_recv().ok())
+            .find_map(|event| match event {
+                AppEvent::LookupMessageHistoryEntry { offset, log_id, .. } => {
+                    Some((offset, log_id))
+                }
+                _ => None,
+            })
+            .expect("composer search requested history");
+        let (other, _) = add_parked_widget(&mut app, &mut tui);
+        assert!(app.thread_views.switch(other).is_some());
+        app.threads.thread_event_channels.remove(&id);
+        if replace_channel {
+            app.ensure_thread_channel(id);
+        }
+        app.enqueue_thread_history_entry_response(
+            id,
+            HistoryLookupResponse::Entry {
+                offset,
+                log_id,
+                entry: Some("needle from history".into()),
+            },
+        )
+        .await?;
+        assert_eq!(
+            app.threads.thread_event_channels.contains_key(&id),
+            replace_channel
+        );
+        assert_eq!(store.lock().await.buffer.len(), 1);
+        if let Some(channel) = app.threads.thread_event_channels.get(&id) {
+            assert!(channel.store.lock().await.buffer.is_empty());
+            assert!(channel.pending_events.is_empty());
+        }
+        assert!(
+            !render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("needle from history")
+        );
+        let view = app.thread_views.get_mut(key).unwrap();
+        assert!(
+            render_bottom_popup(&view.chat_widget, /*width*/ 80).contains("needle from history")
+        );
+        view.chat_widget.handle_key_event(KeyCode::Enter.into());
+        assert_eq!(
+            view.chat_widget.composer_text_with_pending(),
+            "needle from history"
+        );
+    }
     Ok(())
 }

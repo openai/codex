@@ -123,17 +123,20 @@ impl TranscriptView {
         }
     }
 
-    /// Keep the parked reading revision and rebind a quiet tail to its replayed identity.
+    /// Hold the exact revision the reader saw across a fresh subscription.
+    pub(crate) fn take_for_replay(&mut self, parked: &[Arc<dyn HistoryCell>]) -> Self {
+        if matches!(self.position, Position::Reading(_)) && self.snapshot().is_none() {
+            self.held_reading = Some(self.capture_snapshot(parked));
+        }
+        std::mem::take(self)
+    }
+
     pub(crate) fn restore_after_replay(
         &mut self,
-        parked: &[Arc<dyn HistoryCell>],
         replayed: &[Arc<dyn HistoryCell>],
         replay_may_have_output: bool,
         replayed_live: Option<ActiveCellTranscriptKey>,
     ) {
-        if matches!(self.position, Position::Reading(_)) && self.snapshot().is_none() {
-            self.held_reading = Some(self.capture_snapshot(parked));
-        }
         if !replay_may_have_output {
             self.last_tail = replayed.last().map(EntryKey::cell);
             // The parked display and replayed widget may represent the same stream differently.

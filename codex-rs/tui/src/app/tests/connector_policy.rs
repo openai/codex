@@ -124,6 +124,8 @@ async fn app_list_notifications_revalidate_installed_mentions_and_the_current_di
 
     let mut app_server =
         crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref()).await?;
+    app.app_server_backend_id = Some(app_server.backend_id());
+    app.bind_thread_view(Some(thread_id));
     for (id, name, should_refresh) in [
         ("scoped-app", "Scoped App", false),
         ("old-workspace", "Old Workspace", true),

@@ -16,6 +16,71 @@ pub(super) async fn start_agent_thread_pair(
 }
 
 #[tokio::test]
+async fn passive_parent_receives_late_branch_headline_and_copy_feedback_once() -> Result<()> {
+    use crate::bottom_pane::StatusLineItem;
+    use crate::chatwidget::KeyEventAction::CopyLastResponse;
+    use crate::workspace_messages::WorkspaceHeadlineFetchResult::Available;
+
+    let (mut app, mut tui, mut server, mut events) = Box::pin(live_app()).await?;
+    enable_side_retention(&mut app)?;
+    tui.set_owned_screen(/*owned*/ true)?;
+    let (parent, child) = start_agent_thread_pair(&mut app, &mut server).await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    app.threads
+        .side_threads
+        .insert(child, SideThreadState::new(parent));
+
+    set_chatgpt_auth(&mut app.chat_widget);
+    app.chat_widget.setup_status_line(
+        vec![StatusLineItem::GitBranch, StatusLineItem::WorkspaceHeadline],
+        /*use_theme_colors*/ false,
+    );
+    // Hold the parent's real request until the child has taken focus.
+    let sender = app.chat_widget.event_sender().clone();
+    let Some(AppEvent::RefreshStatusLineWorkspaceHeadline { request_id }) =
+        app.route_thread_view_event(&tui, &server, events.try_recv()?)
+    else {
+        panic!("expected a workspace headline request");
+    };
+    let cwd = app.chat_widget.session_cwd().to_path_buf();
+    app.handle_widget_key_action(&mut tui, CopyLastResponse("from parent".into()));
+    app.select_agent_thread(&mut tui, &mut server, child)
+        .await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+
+    let (branch, headline) = ("late-parent-ref", "parent-news");
+    sender.send(AppEvent::StatusLineBranchUpdated {
+        cwd,
+        branch: Some(branch.into()),
+    });
+    sender.send(AppEvent::StatusLineWorkspaceHeadlineUpdated {
+        request_id,
+        result: Ok(Available(Some(headline.into()))),
+    });
+    // The worker retains its last completion. Poll twice to catch duplicate feedback.
+    for _ in 0..2 {
+        app.finish_clipboard(&mut tui, &TuiEvent::Draw);
+        drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    }
+    let size = Size::new(/*width*/ 144, /*height*/ 30);
+    let frame = side_frame(&mut app, &mut tui, size)?;
+    let panes = app.conversation_frame.side_pane().unwrap();
+    assert_eq!(panes.passive_thread, parent);
+    let buffer = tui.terminal.previous_buffer();
+    let passive = panes
+        .passive
+        .positions()
+        .map(|pos| buffer[pos].symbol())
+        .collect::<String>();
+    for marker in [branch, headline, "Copied last message to clipboard"] {
+        assert!(passive.contains(marker), "{marker}: {frame}");
+        assert_eq!(frame.matches(marker).count(), 1, "{frame}");
+    }
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn selecting_loaded_threads_keeps_local_history_and_the_edit_position() -> Result<()> {
     use futures::FutureExt;
 
@@ -549,7 +614,7 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
         if scenario == "child" {
             // Restore a Tab-queued follow-up when the link passes through its parent.
             app.app_server_backend_id = Some(app_server.backend_id());
-            app.app_event_tx = AppEventSender::for_app(app.app_event_tx.app_event_tx.clone());
+            app.app_event_tx = AppEventSender::for_app(app.app_event_tx.channel());
             let action = crate::bottom_pane::QueuedInputAction::Plain;
             app.chat_widget.queue_user_message_with_options("For parent".into(), action, Vec::new());
             let input = app.chat_widget.capture_thread_input_state().unwrap();
@@ -630,7 +695,8 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
             let event = ThreadBufferedEvent::Notification(Box::new(
                 agent_message_delta_notification(intermediate, "turn", "item", "fresh delivery"),
             ));
-            app.deliver_view_event(intermediate, event);
+            let store = Arc::clone(&app.ensure_thread_channel(intermediate).store);
+            app.deliver_view_event(intermediate, &store, event);
             let ThreadBufferedEvent::Notification(notification) =
                 app.pop_active_thread_event().expect("queued event")
             else {
@@ -787,15 +853,11 @@ async fn collab_history_resolves_replayed_and_live_names_in_background() -> Resu
         }
         Box::pin(app.handle_event(&mut tui, &mut server, event)).await?;
     };
-    let mut parked = SideCompanion::empty(app.config.cwd.to_path_buf());
-    parked.cells = app.transcript_cells.clone();
-    let parked_id = ThreadId::new();
-    app.threads.side_companions.insert(parked_id, parked);
     let (widget, _, _, _) = boxed_future!(make_chatwidget_manual_with_sender()).await;
-    let mut editor = crate::app::thread_views::ThreadView::new(widget);
-    editor.transcript_cells = app.transcript_cells.clone();
-    let editor_key = app.thread_view_key(ThreadId::new());
-    app.thread_views.insert(editor_key, editor);
+    let mut parked = crate::app::thread_views::ThreadView::new(widget);
+    parked.transcript_cells = app.transcript_cells.clone();
+    let parked_key = app.thread_view_key(ThreadId::new());
+    app.thread_views.insert(parked_key, parked);
     // The wait is queued before the name arrives, but inserted after the lookup completes.
     app.handle_thread_event_now(ThreadBufferedEvent::Notification(Box::new(
         ServerNotification::ItemStarted(ItemStartedNotification::new(
@@ -847,16 +909,12 @@ async fn collab_history_resolves_replayed_and_live_names_in_background() -> Resu
 
     • Waiting for Kepler [explorer]
     ");
-    let editor = app.thread_views.get(editor_key).expect("parked editor");
+    let parked = app
+        .thread_views
+        .get(parked_key)
+        .expect("parked conversation");
     assert_eq!(
-        text(editor.transcript_cells[0].transcript_hyperlink_lines(/*width*/ 80)),
-        "• Spawned Kepler [explorer]"
-    );
-    assert_eq!(
-        text(
-            app.threads.side_companions[&parked_id].cells[0]
-                .transcript_hyperlink_lines(/*width*/ 80)
-        ),
+        text(parked.transcript_cells[0].transcript_hyperlink_lines(/*width*/ 80)),
         "• Spawned Kepler [explorer]"
     );
     assert_eq!(

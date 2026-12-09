@@ -746,14 +746,13 @@ impl App {
         {
             pane.remove_chat(thread_id, side.storage);
         }
-        self.threads.side_companions.remove(&thread_id);
         self.threads.agent_navigation.remove(thread_id);
         if self.active_thread_id() == Some(thread_id) {
             self.clear_active_thread().await;
         } else {
             self.refresh_pending_thread_approvals().await;
         }
-        self.forget_realtime_replay_thread(thread_id);
+        self.threads.forget_realtime_replay_thread(thread_id);
         self.sync_active_agent_label();
     }
 
@@ -1118,11 +1117,22 @@ impl App {
                         .selected_permission_profiles
                         .insert(child_thread_id, profile.id.clone());
                 }
-                if !enter {
-                    self.threads
-                        .side_companions
-                        .entry(child_thread_id)
-                        .or_insert_with(|| SideCompanion::empty(forked.session.cwd.to_path_buf()));
+                let key = app_server.backend_id().thread(child_thread_id);
+                // Paint an unfocused child immediately. Its first selection
+                // installs the fork snapshot and submits its opening message.
+                if !enter && self.thread_views.get(key).is_none() {
+                    let init = self.chatwidget_init_for_forked_or_resumed_thread(
+                        tui,
+                        self.config.clone(),
+                        /*initial_user_message*/ None,
+                    );
+                    let mut widget = ChatWidget::new_with_app_event(init);
+                    widget.park_view(key);
+                    let mut session = forked.session.clone();
+                    session.forked_from_id = None;
+                    widget.handle_side_thread_session(session);
+                    self.thread_views
+                        .insert(key, super::thread_views::ThreadView::new(widget));
                 }
                 let channel = self.ensure_thread_channel(child_thread_id);
                 channel.backend_id = Some(app_server.backend_id());

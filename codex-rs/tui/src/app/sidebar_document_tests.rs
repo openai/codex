@@ -683,9 +683,21 @@ size 123
         .side_threads
         .insert(child, SideThreadState::new(parent));
     assert!(app.transcript_view.document_links);
-    let pane = SideCompanion::capture(app.thread_views.current_mut());
-    app.threads.side_companions.insert(parent, pane);
-    assert!(!app.threads.side_companions[&parent].view.document_links);
+    let init = app.chatwidget_init_for_forked_or_resumed_thread(
+        &mut tui,
+        app.config.clone(),
+        /*initial_user_message*/ None,
+    );
+    app.install_thread_widget(
+        child, init, /*provider*/ None, /*retain_previous*/ true,
+    );
+    assert!(
+        !app.view_for_thread(parent)
+            .unwrap()
+            .transcript_view
+            .document_links
+    );
+    app.select_loaded_view(app.thread_view_key(parent));
     for directory in ["featureA", "featureB"] {
         std::fs::create_dir_all(dir.path().join(directory).join("shared"))?;
         std::fs::write(

@@ -2421,6 +2421,10 @@ impl TextArea {
 
 impl WidgetRef for &TextArea {
     fn render_ref(&self, area: Rect, buf: &mut Buffer) {
+        self.rendered_area.set(area);
+        if area.is_empty() {
+            return;
+        }
         if self.single_line {
             StatefulWidgetRef::render_ref(self, area, buf, &mut TextAreaState::default());
             return;

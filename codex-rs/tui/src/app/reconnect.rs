@@ -334,7 +334,7 @@ impl App {
             self.commit_animation = None;
             self.clear_recap_request(crate::app_event::RecapTrigger::Manual);
             let backend_id = self.thread_views.selected_backend_id();
-            self.backend_registry.disconnect(backend_id);
+            self.disconnect_backend(backend_id);
             self.cancel_agents_overview_refresh(backend_id);
             self.reset_agents_overview_discovery(backend_id);
             let registry = &self.backend_registry;
@@ -443,6 +443,35 @@ impl App {
         );
     }
 
+    /// Retire callbacks from the old connection while live peers keep emitting
+    /// transcript updates into the replacement receiver.
+    pub(super) fn rotate_event_receiver(
+        &mut self,
+        receiver: &mut mpsc::UnboundedReceiver<AppEvent>,
+    ) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.app_event_tx = self.app_event_tx.new_scope(tx.clone());
+        self.pending_thread_switch_resets = 0;
+        self.retain_side_views_for_reset();
+        let selected = self.thread_views.current_key();
+        let mut retained = Vec::new();
+        for (key, view) in self.thread_views.iter_mut() {
+            if key != selected
+                && let Some(key) = key
+            {
+                if Some(key.backend_id) != self.app_server_backend_id
+                    && self.threads.retains_side_view(key, view)
+                {
+                    retained.push(view.chat_widget.event_sender());
+                } else {
+                    view.chat_widget.rebind_parked_view(&self.app_event_tx, key);
+                }
+            }
+        }
+        AppEventSender::migrate_views(&retained, receiver, &tx);
+        *receiver = rx;
+    }
+
     pub(super) async fn finish_reconnect(
         &mut self,
         tui: &mut tui::Tui,
@@ -481,17 +510,11 @@ impl App {
             input.reconnect_pending = true;
         }
         self.save_active_thread_state().await;
-        self.thread_views.clear_inactive();
-        // Old request handles stay attached to the dead connection. Rotating the event channel
-        // prevents their late completions from submitting follow-up operations on the new one.
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.app_event_tx = self.app_event_tx.new_scope(tx);
+        self.rotate_event_receiver(app_event_rx);
         self.app_server_backend_id = Some(session.backend_id());
-        *app_event_rx = rx;
         // Snapshot completions target the discarded receiver, even on the same backend.
         self.model_preview_load = None;
         self.retain_unconfirmed_dot_sends();
-        self.pending_thread_switch_resets = 0;
         self.backtrack.revert_queued = false;
         for (parent, pane) in &mut self.threads.sidebars {
             pane.focus_document_request = None;

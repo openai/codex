@@ -1245,8 +1245,9 @@ fn search_finds_the_first_older_entry_after_replaying_the_session_header() {
     view.handle_key(KeyCode::Enter.into(), &parked);
 
     let mut replayed = vec![header(), cell("recent needle")];
+    let mut view = view.take_for_replay(&parked);
     view.restore_after_replay(
-        &parked, &replayed, /*replay_may_have_output*/ false, /*replayed_live*/ None,
+        &replayed, /*replay_may_have_output*/ false, /*replayed_live*/ None,
     );
     view.handle_key(
         KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),

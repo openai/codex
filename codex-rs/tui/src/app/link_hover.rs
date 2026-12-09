@@ -19,7 +19,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 
 use super::App;
-use super::side_companion::SideCompanion;
+use super::thread_views::ThreadView;
 use crate::app_event::AppEvent;
 use crate::custom_terminal::osc8_hyperlink_parts;
 use crate::terminal_hyperlinks::ReaderLink;
@@ -121,11 +121,7 @@ impl App {
         let view = if let Some(panes) = self.conversation_frame.side_pane()
             && panes.passive.contains((mouse.column, mouse.row).into())
         {
-            let passive = &self
-                .threads
-                .side_companions
-                .get(&panes.passive_thread)?
-                .view;
+            let passive = &self.view_for_thread(panes.passive_thread)?.transcript_view;
             if passive.is_select_mode() {
                 return None;
             }
@@ -142,21 +138,25 @@ impl App {
         id: ThreadId,
         event: &TuiEvent,
     ) -> bool {
-        let Some(companion) = self.threads.side_companions.get_mut(&id) else {
+        let agent_links = self.transcript_view.agent_links;
+        let mouse_scroll_speed = self.transcript_view.mouse_scroll_speed;
+        let copy_on_select = self.transcript_view.copy_on_select;
+        let clear_selection = self.transcript_view.copy_on_select_clear_selection;
+        let primary_selection = self.transcript_view.primary_selection;
+        let Some(peer) = self.view_for_thread_mut(id) else {
             return false;
         };
-        let view = &mut companion.view;
-        let thread_view = self.thread_views.current();
-        view.agent_links = thread_view.transcript_view.agent_links;
-        view.mouse_scroll_speed = thread_view.transcript_view.mouse_scroll_speed;
-        view.copy_on_select = thread_view.transcript_view.copy_on_select;
-        view.copy_on_select_clear_selection =
-            thread_view.transcript_view.copy_on_select_clear_selection;
-        view.primary_selection = thread_view.transcript_view.primary_selection;
+        let view = &mut peer.transcript_view;
+        let cells = &peer.transcript_cells;
+        view.agent_links = agent_links;
+        view.mouse_scroll_speed = mouse_scroll_speed;
+        view.copy_on_select = copy_on_select;
+        view.copy_on_select_clear_selection = clear_selection;
+        view.primary_selection = primary_selection;
         let action = match event {
-            TuiEvent::Mouse(mouse) => view.handle_mouse(*mouse, &companion.cells),
+            TuiEvent::Mouse(mouse) => view.handle_mouse(*mouse, cells),
             TuiEvent::Key(key) if crate::text_selection::is_copy_key(*key) => view
-                .handle_selection_key(*key, &companion.cells)
+                .handle_selection_key(*key, cells)
                 .filter(|action| matches!(action, ViewAction::Copy(_))),
             _ => None,
         };
@@ -165,7 +165,7 @@ impl App {
         };
         if let Some((count, result)) = view.copy_action(
             tui,
-            &companion.cells,
+            cells,
             &action,
             crate::clipboard_copy::CopyFormat::Markdown,
         ) {
@@ -173,7 +173,7 @@ impl App {
         } else if let ViewAction::OpenLink(url) = action {
             self.open_url_in_browser(url);
         } else if let ViewAction::OpenAgent(agent) = action
-            && let Some(backend) = view.agent_links
+            && let Some(backend) = agent_links
         {
             self.app_event_tx.send(AppEvent::OpenSidebarAgent {
                 backend,
@@ -196,8 +196,9 @@ impl App {
         if self.conversation_focus_available(tui) && !crate::tui::mouse_capture_disabled() {
             match event {
                 TuiEvent::Draw => {
-                    if let Some(companion) = self.threads.side_companions.get_mut(&id)
-                        && companion.view.tick_selection(&companion.cells)
+                    if self
+                        .view_for_thread_mut(id)
+                        .is_some_and(ThreadView::tick_transcript_selection)
                     {
                         tui.frame_requester()
                             .schedule_frame_in(crate::tui::TARGET_FRAME_INTERVAL);
@@ -210,10 +211,8 @@ impl App {
                 {
                     if !matches!(mouse.kind, ScrollUp | ScrollDown)
                         || !self
-                            .threads
-                            .side_companions
-                            .get(&id)
-                            .is_some_and(SideCompanion::can_scroll_without_refresh)
+                            .view_for_thread(id)
+                            .is_some_and(ThreadView::can_scroll_without_refresh)
                     {
                         self.refresh_owned_transcript(tui)?;
                     }
@@ -233,10 +232,8 @@ impl App {
             }
         }
         self.passive_link_drag = None;
-        if let Some(companion) = self.threads.side_companions.get_mut(&id) {
-            companion.view.end_drag();
-        } else if self.current_displayed_thread_id() == Some(id) {
-            self.transcript_view.end_drag();
+        if let Some(peer) = self.view_for_thread_mut(id) {
+            peer.transcript_view.end_drag();
         }
         Ok(false)
     }

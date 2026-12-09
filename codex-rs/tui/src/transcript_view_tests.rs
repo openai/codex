@@ -1011,6 +1011,7 @@ fn resize_keeps_the_logical_reading_anchor() {
     assert!(!view.is_following());
     assert!(!view.unseen_activity);
     cells.push(cell("new output"));
+    assert!(parked_screen(&mut view, &cells, /*active*/ None).contains("new output"));
     render(&mut view, &cells, /*width*/ 20, /*height*/ 2);
     assert!(view.unseen_activity);
 }
@@ -1454,14 +1455,15 @@ fn parked_screen(
         /*x*/ 0, /*y*/ 0, /*width*/ 40, /*height*/ 8,
     );
     let mut buf = Buffer::empty(area);
-    view.render_parked(
-        area,
-        &mut buf,
-        cells,
+    let summary = view.sync_live_tool_summary(cells, /*enabled*/ true, active);
+    view.sync_tool_tail(
+        area.width,
+        /*key*/ None,
+        summary,
         active,
-        &[],
-        /*collapse_turn_details*/ true,
+        |_| Vec::new(),
     );
+    view.render_passive(area, &mut buf, cells);
     text(&buf).trim_end().to_owned()
 }
 

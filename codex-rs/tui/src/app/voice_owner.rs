@@ -5,6 +5,75 @@ use super::*;
 
 use crate::app_event::VoiceControl;
 
+use super::thread_views::ThreadView;
+use crate::backend_id::ThreadKey;
+use std::ops::Deref;
+use std::ops::DerefMut;
+
+/// The single voice owner remains addressable if it is also a visible peer.
+pub(super) struct BackgroundVoice(pub(super) Box<ThreadView>);
+
+impl Deref for BackgroundVoice {
+    type Target = ChatWidget;
+
+    fn deref(&self) -> &ChatWidget {
+        &self.0.chat_widget
+    }
+}
+
+impl DerefMut for BackgroundVoice {
+    fn deref_mut(&mut self) -> &mut ChatWidget {
+        &mut self.0.chat_widget
+    }
+}
+
+impl From<ChatWidget> for BackgroundVoice {
+    fn from(widget: ChatWidget) -> Self {
+        Self(Box::new(ThreadView::new(widget)))
+    }
+}
+
+impl ThreadViews {
+    pub(super) fn iter_including_voice_mut<'a>(
+        &'a mut self,
+        voice: &'a mut Option<BackgroundVoice>,
+    ) -> impl Iterator<Item = (Option<ThreadKey>, &'a mut ThreadView)> {
+        let voice = voice.as_mut().and_then(|voice| {
+            let key = voice.view_id().parked_key()?;
+            self.get(key)
+                .is_none()
+                .then_some((Some(key), voice.0.as_mut()))
+        });
+        self.iter_mut().chain(voice)
+    }
+
+    pub(super) fn get_including_voice<'a>(
+        &'a self,
+        key: ThreadKey,
+        voice: &'a Option<BackgroundVoice>,
+    ) -> Option<&'a ThreadView> {
+        self.get(key).or_else(|| {
+            voice
+                .as_ref()
+                .filter(|v| v.view_id().parked_key() == Some(key))
+                .map(|v| v.0.as_ref())
+        })
+    }
+
+    pub(super) fn get_including_voice_mut<'a>(
+        &'a mut self,
+        key: ThreadKey,
+        voice: &'a mut Option<BackgroundVoice>,
+    ) -> Option<&'a mut ThreadView> {
+        self.get_mut(key).or_else(|| {
+            voice
+                .as_mut()
+                .filter(|v| v.view_id().parked_key() == Some(key))
+                .map(|v| v.0.as_mut())
+        })
+    }
+}
+
 impl App {
     pub(super) fn voice_owner_thread_id(&self) -> Option<ThreadId> {
         self.background_voice
@@ -79,10 +148,14 @@ impl App {
 
     pub(super) fn retire_background_voice(&mut self) {
         if let Some(mut owner) = self.background_voice.take() {
-            std::mem::swap(&mut self.chat_widget, &mut owner);
-            self.retain_realtime_replay_state_before_replace();
-            std::mem::swap(&mut self.chat_widget, &mut owner);
-            self.thread_views.keep_pending_voice_capture(owner);
+            let peer = owner.view_id().parked_key().filter(|key| {
+                self.side_pair_key(key.thread_id).is_some() && self.thread_views.get(*key).is_none()
+            });
+            self.threads
+                .retain_realtime_replay_state(&mut owner, peer.is_some());
+            if let Some(key) = peer {
+                self.thread_views.insert(key, *owner.0);
+            }
         }
     }
 
@@ -118,6 +191,7 @@ impl App {
         {
             // The owning session is gone; no close acknowledgment can be required.
             owner.reset_realtime_conversation();
+            owner.finish_closed_turn();
         }
         if let Some(owner) = self.background_voice.as_mut()
             && owner.thread_id() == Some(thread_id)

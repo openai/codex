@@ -60,7 +60,7 @@ async fn docked_replay_finishes_while_skills_refresh_is_pending() -> Result<()> 
                 /*force_reload*/ true,
             )));
         app.app_event_tx
-            .send(AppEvent::SideReplayFinished(thread_id));
+            .send(AppEvent::ThreadReplayFinished(thread_id));
 
         time::timeout(
             deadline,

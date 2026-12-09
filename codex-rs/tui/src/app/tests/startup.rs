@@ -981,7 +981,7 @@ async fn unattended_modals_survive_unfinished_terminal_input() -> Result<()> {
         assert_eq!(tui.terminal.previous_buffer(), &before);
         assert_eq!(tui.terminal.last_known_cursor_pos, cursor);
         let event = app_event_rx.try_recv()?;
-        let finished = matches!(event, AppEvent::SideReplayFinished(id) if id == thread_id);
+        let finished = matches!(event, AppEvent::ThreadReplayFinished(id) if id == thread_id);
         boxed_future!(app.handle_event(&mut tui, &mut app_server, event)).await?;
         if finished {
             break;

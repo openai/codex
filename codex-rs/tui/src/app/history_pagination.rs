@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 
-use super::passive_pane::PassivePane;
 use super::view_history::HistoryOutput;
 use super::view_history::HistoryPrint;
 use super::*;
@@ -25,10 +24,13 @@ const SCROLLBACK_REFILL_MAX_WAIT: Duration = Duration::from_secs(5);
 impl App {
     /// Start one bounded page request shared by scrollback refill and the transcript overlay.
     pub(crate) fn request_older_history_page(
-        &self,
+        &mut self,
         app_server: &mut AppServerSession,
         thread_id: ThreadId,
     ) -> bool {
+        if self.resume_parked_history(app_server, thread_id) {
+            return true;
+        }
         let Some(cursor) = app_server.begin_older_history_page(thread_id) else {
             return false;
         };
@@ -38,9 +40,10 @@ impl App {
             overlay = self.overlay.is_some(),
             "loading older transcript history page"
         );
+        let key = app_server.backend_id().thread(thread_id);
         let request_id = app_server.next_request_id();
         let request_handle = app_server.request_handle();
-        let app_event_tx = self.app_event_tx.clone();
+        let app_event_tx = self.backend_completion_sender(key.backend_id);
         tokio::spawn(async move {
             let result = request_handle
                 .request_typed::<ThreadItemsListResponse>(ClientRequest::ThreadItemsList {
@@ -55,11 +58,39 @@ impl App {
                 .await
                 .map_err(|err| err.to_string());
             app_event_tx.send(AppEvent::OlderThreadHistoryLoaded {
-                thread_id,
+                key,
                 cursor,
                 result,
             });
         });
+        true
+    }
+
+    pub(super) fn resume_visible_history(
+        &mut self,
+        server: &mut AppServerSession,
+        focused: ThreadId,
+    ) {
+        self.resume_parked_history(server, focused);
+        if let Some(peer) = self
+            .active_side_parent_thread_id()
+            .or_else(|| self.side_thread_for_parent(focused))
+        {
+            self.resume_parked_history(server, peer);
+        }
+    }
+
+    fn resume_parked_history(&mut self, server: &mut AppServerSession, id: ThreadId) -> bool {
+        let Some((cursor, result)) = server.take_deferred_history_page(id) else {
+            return false;
+        };
+        let key = server.backend_id().thread(id);
+        self.backend_completion_sender(key.backend_id)
+            .send(AppEvent::OlderThreadHistoryLoaded {
+                key,
+                cursor,
+                result,
+            });
         true
     }
 
@@ -74,10 +105,20 @@ impl App {
         if !app_server.is_older_history_page_pending(thread_id, cursor) {
             return Ok(());
         }
-        // The widget can already belong to the destination while the transcript still replays.
-        let parked = self.current_displayed_thread_id() != Some(thread_id);
-        if (!parked && self.awaiting_side_replay(tui))
-            || self.history_page_target(thread_id).is_none()
+        let key = app_server.backend_id().thread(thread_id);
+        let foreign = key.backend_id != self.thread_views.selected_backend_id();
+        // The connection mailbox can overtake local resets and their replayed rows.
+        let parked = self.thread_views.current_key() != Some(key);
+        let replaying = !parked
+            && (self.pending_thread_switch_resets != 0
+                || self.initial_history_replay_buffer.is_some());
+        let waiting_side = foreign && self.threads.live_side_channel(key).is_some();
+        if replaying || waiting_side {
+            app_server.defer_history_page(thread_id, result);
+            return Ok(());
+        }
+        if foreign
+            || self.view_for_thread(thread_id).is_none()
             || (!parked && tui.is_owned_screen() && !self.scrollback_has_older_history)
         {
             app_server.cancel_older_history_page(thread_id, cursor);
@@ -126,8 +167,8 @@ impl App {
             })
             .filter(|_| self.local_settings.transcript_mode.is_owned());
         let split_insertion = self
-            .history_page_target(thread_id)
-            .and_then(|(mut target, _)| split_image_insertion(target.transcript().1, split_turn));
+            .view_for_thread(thread_id)
+            .and_then(|target| split_image_insertion(&target.transcript_cells, split_turn));
         let (mut cells, split_images) = self.project_older_history_cells(
             items,
             &turns,
@@ -143,7 +184,7 @@ impl App {
             }
         }
         let has_older = app_server.has_older_history(thread_id);
-        if let Some((mut target, overlay)) = self.history_page_target(thread_id)
+        if let Some((target, overlay)) = self.history_page_target(thread_id)
             && target.insert_older_page(
                 overlay,
                 cells,
@@ -167,14 +208,12 @@ impl App {
     }
 
     pub(super) fn fail_older_history_page(&mut self, tui: &tui::Tui, thread_id: ThreadId) {
-        let Some((mut target, overlay)) = self.history_page_target(thread_id) else {
+        let Some((target, overlay)) = self.history_page_target(thread_id) else {
             return;
         };
-        target.transcript().0.history = TranscriptHistoryState::Failed;
-        if let PassivePane::Resident(thread) = target
-            && thread.transcript_reflow.refill_deadline.is_some()
-        {
-            thread.transcript_reflow.schedule_immediate();
+        target.transcript_view.history = TranscriptHistoryState::Failed;
+        if target.transcript_reflow.refill_deadline.is_some() {
+            target.transcript_reflow.schedule_immediate();
         }
         if let Some(Overlay::Transcript(overlay)) = overlay {
             overlay.set_history_state(TranscriptHistoryState::Failed);
@@ -199,7 +238,7 @@ impl App {
     ) -> (TranscriptCells, TranscriptCells) {
         let mut unfinished = HashSet::new();
         if matches!(self.app_server_target, AppServerTarget::Cloud)
-            && let Some((PassivePane::Resident(thread), _)) = self.history_page_target(thread_id)
+            && let Some(thread) = self.view_for_thread_mut(thread_id)
             && thread.chat_widget.thread_id() == Some(thread_id)
         {
             // A live cell can outlast its notification. Keep the row in the store,
@@ -287,9 +326,11 @@ impl App {
                 ))));
             }
             if turn.status == TurnStatus::Completed
-                && let Some(completion) = self
-                    .history_page_target(thread_id)
-                    .and_then(|(mut target, _)| target.older_completion_cell(turn))
+                && let Some(completion) = self.view_for_thread_mut(thread_id).and_then(|target| {
+                    target
+                        .chat_widget
+                        .completion_cell(turn, Some(ReplayKind::ResumeInitialMessages))
+                })
             {
                 cells.push(Arc::new(completion));
             }
@@ -385,10 +426,10 @@ impl App {
         let focused = self.current_displayed_thread_id() == Some(thread_id);
         let browsing = focused && self.browsing_needs_history();
         let has_older = app_server.has_older_history(thread_id);
-        let Some((mut target, _)) = self.history_page_target(thread_id) else {
+        let Some(target) = self.view_for_thread_mut(thread_id) else {
             return;
         };
-        let (view, cells) = target.transcript();
+        let view = &mut target.transcript_view;
         let continue_to_start = view.history == TranscriptHistoryState::LoadingBeginning;
         view.history = if has_older {
             TranscriptHistoryState::Partial
@@ -396,14 +437,14 @@ impl App {
             TranscriptHistoryState::Complete
         };
         if continue_to_start && !has_older {
-            view.finish_jump_to_beginning(cells);
+            view.finish_jump_to_beginning(&target.transcript_cells);
         }
         if has_older
             && (continue_to_start || browsing || (focused && self.transcript_needs_history()))
             && self.request_older_history_page(app_server, thread_id)
-            && let Some((mut target, _)) = self.history_page_target(thread_id)
+            && let Some(target) = self.view_for_thread_mut(thread_id)
         {
-            target.transcript().0.history = if continue_to_start {
+            target.transcript_view.history = if continue_to_start {
                 TranscriptHistoryState::LoadingBeginning
             } else {
                 TranscriptHistoryState::LoadingOlder

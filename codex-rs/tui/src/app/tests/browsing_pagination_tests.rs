@@ -44,6 +44,7 @@ async fn browsing_loads_before_the_oldest_prompt_after_a_partial_answer() -> Res
                 Some(&app.config),
             ),
         );
+        app.bind_test_backend(app_server.backend_id());
         app.enqueue_primary_thread_session(started.session, started.turns)
             .await?;
         app.scrollback_has_older_history = app_server.has_older_history(thread_id);

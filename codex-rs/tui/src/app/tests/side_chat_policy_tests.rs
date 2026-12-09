@@ -334,6 +334,236 @@ async fn fork_saved_chat(
     Ok(fork.thread.session.thread_id)
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_parked_side_chat_finishes_on_its_original_backend() -> Result<()> {
+    check_background_side_chat(SideDeparture::Parent).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lagged_side_chat_buffers_updates_without_changing_the_detached_editor() -> Result<()> {
+    check_background_side_chat(SideDeparture::Lagged).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_history_page_survives_another_backends_reconnect() -> Result<()> {
+    check_background_side_chat(SideDeparture::Reconnected).await
+}
+
+enum SideDeparture {
+    Parent,
+    Lagged,
+    Reconnected,
+}
+
+async fn check_background_side_chat(departure: SideDeparture) -> Result<()> {
+    use crate::app::backend_sessions::BackendSessions;
+
+    let reconnected = matches!(departure, SideDeparture::Reconnected);
+    let lagged = matches!(departure, SideDeparture::Lagged);
+    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.set_owned_screen(/*owned*/ true)?;
+    let (other, model, destination) = Box::pin(saved_chat_parent(&mut app, &tui)).await?;
+    let mut source = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    let owner = source.backend_id();
+    let other_owner = other.backend_id();
+    app.app_server_backend_id = Some(owner);
+    app.backend_registry.connect(&source);
+    app.backend_registry.connect(&other);
+    let started = source.start_thread(&app.config).await?;
+    let parent = started.session.thread_id;
+    ask(&mut source, &model, parent, "Parent").await?;
+    app.backend_registry.register_started(owner, &started)?;
+    app.enqueue_primary_thread_session(started.session, started.turns)
+        .await?;
+    enable_side_retention(&mut app)?;
+    if reconnected {
+        // Fork in inline mode for a temporary child with no persisted history.
+        tui.set_owned_screen(/*owned*/ false)?;
+    }
+    Box::pin(app.handle_start_side(
+        &mut tui,
+        &mut source,
+        parent,
+        /*user_message*/ None,
+        crate::app_event::SideStartMode::New,
+    ))
+    .await?;
+    while app.side_thread_for_parent(parent).is_none() {
+        let event = time::timeout(Duration::from_secs(5), events.recv())
+            .await?
+            .expect("side creation");
+        boxed_future!(app.handle_event(&mut tui, &mut source, event)).await?;
+    }
+    let child = app.side_thread_for_parent(parent).unwrap();
+    drain_app_events(&mut app, &mut tui, &mut source, &mut events).await?;
+    app.chat_widget.insert_str("side draft");
+    let original = app.chat_widget.event_sender().clone();
+    if reconnected {
+        assert_eq!(
+            app.threads.side_threads[&child].storage,
+            SideChatStorage::Temporary
+        );
+        tui.set_owned_screen(/*owned*/ true)?;
+    }
+    // Give the short side transcript an older cursor and hold its reply across the switch.
+    let history = codex_app_server_protocol::ThreadRevertResponse {
+        thread: source.thread_read(child, /*include_turns*/ false).await?,
+        turns_backwards_cursor: None,
+        items_backwards_cursor: Some("older".to_string()),
+    };
+    source
+        .refresh_reverted_history(child, &history, &mut [])
+        .await?;
+    let completed = {
+        let mut store = app.threads.thread_event_channels[&child].store.lock().await;
+        let older = test_turn("older-turn", TurnStatus::Completed, Vec::new());
+        store.turns.insert(/*index*/ 0, older);
+        store.recap_progress().completed_turns
+    };
+    let entry = serde_json::from_value(serde_json::json!({
+        "turnId":"older-turn",
+        "item":{"type":"agentMessage","id":"older-item","text":"Earlier side reply"}
+    }))?;
+    let page = AppEvent::OlderThreadHistoryLoaded {
+        key: owner.thread(child),
+        cursor: source.begin_older_history_page(child).unwrap(),
+        result: Ok(codex_app_server_protocol::ThreadItemsListResponse {
+            data: vec![entry],
+            next_cursor: None,
+            backwards_cursor: None,
+        }),
+    };
+    app.select_agent_thread(&mut tui, &mut source, parent)
+        .await?;
+    drain_app_events(&mut app, &mut tui, &mut source, &mut events).await?;
+    app.enqueue_thread_notification(child, turn_started_notification(child, "side-turn"))
+        .await?;
+
+    let target = |backend_id, thread_id| crate::resume_picker::SessionTarget {
+        backend_id,
+        thread_id,
+        path: None,
+        cwd: None,
+        history_mode: None,
+    };
+    let mut backends = BackendSessions::from_initial(source, vec![other]);
+    backends
+        .settings
+        .insert(other_owner, app.backend_settings());
+    app.resume_backend_session(&mut tui, &mut backends, target(other_owner, destination))
+        .await?;
+    assert_eq!(app.current_displayed_thread_id(), Some(destination));
+    let callback = |text: &str| {
+        original.send(AppEvent::InsertHistoryCell(Box::new(
+            crate::history_cell::PlainHistoryCell::new(vec![text.to_owned().into()]),
+        )));
+    };
+    if reconnected {
+        callback("Queued side callback");
+        app.rotate_event_receiver(&mut events);
+        let view = app.thread_views.get(owner.thread(child)).unwrap();
+        assert!(view.chat_widget.is_agent_turn_running());
+        app.threads.thread_event_channels[&child]
+            .store
+            .lock()
+            .await
+            .capacity = 1;
+        callback("Late side callback");
+    }
+    let slot = backends.slot(owner).unwrap();
+    let (source, inputs) = backends.session_and_parked_inputs(slot);
+    let gap = lagged.then_some(AppServerEvent::Lagged { skipped: 1 });
+    let apps = matches!(departure, SideDeparture::Parent).then(|| {
+        AppServerEvent::ServerNotification(Box::new(ServerNotification::AppListUpdated(
+            codex_app_server_protocol::AppListUpdatedNotification { data: vec![] },
+        )))
+    });
+    let notifications = [
+        agent_message_delta_notification(child, "side-turn", "reply", "Side answer\n"),
+        turn_completed_notification(child, "side-turn", TurnStatus::Completed),
+    ]
+    .map(|notification| AppServerEvent::ServerNotification(Box::new(notification)));
+    for event in gap.into_iter().chain(apps).chain(notifications) {
+        app.handle_polled_backend_event(
+            source,
+            other_owner,
+            inputs,
+            AppServerSessionEvent {
+                backend_id: owner,
+                event,
+            },
+        )
+        .await;
+    }
+    let source = backends.session_at_mut(slot);
+    app.reconnect.offline = reconnected;
+    Box::pin(app.handle_event(&mut tui, source, page)).await?;
+    app.reconnect.offline = false;
+    assert!(source.pending_older_history_cursor(child).is_none());
+    if lagged {
+        assert!(source.take_deferred_history_page(child).is_none());
+    }
+    let other = backends.session_at_mut(backends.displayed);
+    drain_app_events(&mut app, &mut tui, other, &mut events).await?;
+    let answers = |view: &ThreadView, text: &str| {
+        view.transcript_cells
+            .iter()
+            .flat_map(|cell| cell.raw_lines())
+            .filter(|line| line.to_string().contains(text))
+            .count()
+    };
+    assert_eq!(answers(&app, "Side answer"), 0);
+    assert_eq!(answers(&app, "Earlier side reply"), 0);
+    let channel = &app.threads.thread_event_channels[&child];
+    {
+        let store = channel.store.lock().await;
+        assert_eq!(store.active_turn_id(), None);
+        assert_eq!(store.recap_progress().completed_turns, completed + 1);
+    }
+    let view = app.thread_views.get(owner.thread(child)).unwrap();
+    assert!(!view.chat_widget.is_agent_turn_running());
+    if lagged {
+        assert!(!view.receives_from(&channel.store));
+        assert_eq!(answers(view, "Side answer"), 0);
+        backends.shutdown().await?;
+        return Ok(());
+    }
+
+    assert_eq!(answers(view, "Side answer"), 1);
+    app.resume_backend_session(&mut tui, &mut backends, target(owner, parent))
+        .await?;
+    let source = backends.session_at_mut(slot);
+    drain_app_events(&mut app, &mut tui, source, &mut events).await?;
+    assert_eq!(app.current_displayed_thread_id(), Some(parent));
+    assert_eq!(
+        answers(app.view_for_thread(child).unwrap(), "Earlier side reply"),
+        1
+    );
+    assert!(!source.has_older_history(child));
+    app.select_agent_thread(&mut tui, source, child).await?;
+    drain_app_events(&mut app, &mut tui, source, &mut events).await?;
+    assert_eq!(app.current_displayed_thread_id(), Some(child));
+    assert_eq!(answers(&app, "Side answer"), 1);
+    assert_eq!(app.chat_widget.view_id(), original.view_id());
+    if reconnected {
+        let callbacks = app
+            .transcript_cells
+            .iter()
+            .flat_map(|cell| cell.raw_lines())
+            .map(|line| line.to_string())
+            .filter(|line| line.contains("side callback"))
+            .collect::<Vec<_>>();
+        assert_eq!(callbacks, ["Queued side callback", "Late side callback"]);
+    }
+    assert_eq!(answers(&app, "Earlier side reply"), 1);
+    assert!(!source.has_older_history(child));
+    assert_eq!(app.chat_widget.composer_text_with_pending(), "side draft");
+    assert!(!app.chat_widget.is_agent_turn_running());
+    backends.shutdown().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn reopening_a_saved_side_chat_restores_search_only_on_cold_resume() -> Result<()> {
     use super::session_lifecycle_requests::recorded_params;
@@ -670,6 +900,92 @@ async fn overview_delete_removes_only_verified_saved_side_chats() -> Result<()> 
             .expect_err("deleted thread");
         assert!(format!("{error:#}").contains(&format!("thread not loaded: {id}")));
     }
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reselecting_a_rebound_side_chat_restores_evicted_history() -> Result<()> {
+    use crate::app_server_session::ResumeModelSettings;
+
+    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.set_owned_screen(/*owned*/ true)?;
+    let (mut server, model, parent) = Box::pin(saved_chat_parent(&mut app, &tui)).await?;
+    app.app_server_backend_id = Some(server.backend_id());
+    let started = server
+        .resume_thread(
+            &app.local_settings,
+            app.config.clone(),
+            parent,
+            ResumeModelSettings::PreserveExistingThread,
+        )
+        .await?;
+    app.enqueue_primary_thread_session(started.session, started.turns)
+        .await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    enable_side_retention(&mut app)?;
+    let child = fork_saved_chat(&app, &mut server, parent).await?;
+    app.threads.side_threads.insert(
+        child,
+        SideThreadState {
+            storage: SideChatStorage::Attached,
+            ..SideThreadState::new(parent)
+        },
+    );
+    app.ensure_thread_channel(child).mark_replay_only();
+    app.select_agent_thread(&mut tui, &mut server, child)
+        .await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    app.chat_widget.insert_str("side draft");
+    app.select_agent_thread(&mut tui, &mut server, parent)
+        .await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+
+    // The server retains the completed answer after the final event evicts its delta.
+    ask(&mut server, &model, child, "Saved side question").await?;
+    app.threads.thread_event_channels[&child]
+        .store
+        .lock()
+        .await
+        .capacity = 1;
+    for notification in [
+        turn_started_notification(child, "turn"),
+        agent_message_delta_notification(child, "turn", "reply", "Answer\n"),
+        turn_completed_notification(child, "turn", TurnStatus::Completed),
+    ] {
+        app.enqueue_thread_notification(child, notification).await?;
+    }
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    let transcript = |view: &ThreadView| {
+        view.transcript_cells
+            .iter()
+            .flat_map(|cell| cell.raw_lines())
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(
+        app.threads.thread_event_channels[&child]
+            .store
+            .lock()
+            .await
+            .buffer_truncated
+    );
+    assert!(transcript(app.view_for_thread(child).unwrap()).contains("Answer"));
+    app.rotate_event_receiver(&mut events);
+    assert!(!app.should_attach_live_thread_for_selection(child));
+    assert!(!app.can_select_resident_view(child));
+
+    app.select_agent_thread(&mut tui, &mut server, child)
+        .await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    let text = transcript(&app);
+    assert_eq!(app.current_displayed_thread_id(), Some(child));
+    assert_eq!(app.chat_widget.composer_text_with_pending(), "side draft");
+    assert_eq!(text.matches("Answer").count(), 1, "{text}");
+    assert!(text.contains("Saved side question"), "{text}");
+    assert!(!text.contains("Main-only prompt"), "{text}");
     server.shutdown().await?;
     Ok(())
 }

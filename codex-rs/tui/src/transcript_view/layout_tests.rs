@@ -232,7 +232,7 @@ async fn local_markdown_images_appear_at_their_labels_in_compact_replies() {
     view.render(area, &mut buf, &cells);
     tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 10), async {
         while view.image_placements().len() < 5 {
-            view.request_visible_images(&frames, async { true }, /*streaming*/ None);
+            view.request_visible_images(&frames, async { true });
             rx.recv().await.unwrap();
             view.render(area, &mut buf, &cells);
         }
@@ -317,7 +317,7 @@ async fn inspected_photo_requires_its_own_local_workspace_even_with_a_cached_nam
         ))];
         view.render(area, &mut buf, &cells);
         assert!(view.image_placements().is_empty());
-        view.request_visible_images(&frames, async move { local }, /*streaming*/ None);
+        view.request_visible_images(&frames, async move { local });
         rx.recv().await.unwrap();
         view.render(area, &mut buf, &cells);
         assert_eq!(view.image_placements().len(), expected);
@@ -332,7 +332,7 @@ async fn retained_sixel_layouts_follow_cell_size_during_selection_and_find() {
 
     async fn load_preview(view: &mut TranscriptView) {
         let (frames, mut rx) = crate::tui::FrameRequester::test_channel();
-        view.request_visible_images(&frames, async { true }, /*streaming*/ None);
+        view.request_visible_images(&frames, async { true });
         tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 5), rx.recv())
             .await
             .expect("image should become loadable with measured dimensions")
@@ -451,7 +451,7 @@ async fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces(
     view.sync_turn_details(&cells, /*enabled*/ true, /*active*/ None);
     view.render(area, &mut buf, &cells);
     let (frames, mut rx) = crate::tui::FrameRequester::test_channel();
-    view.request_visible_images(&frames, async { true }, /*streaming*/ None);
+    view.request_visible_images(&frames, async { true });
     rx.recv().await.unwrap();
     view.render(area, &mut buf, &cells);
     let collapsed = frame(&buf);
@@ -481,7 +481,7 @@ async fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces(
         .collect();
     view.image_protocol = Some(ImageProtocol::Kitty);
     view.render(area, &mut buf, &cells);
-    view.request_visible_images(&frames, async { true }, /*streaming*/ None);
+    view.request_visible_images(&frames, async { true });
     rx.recv().await.unwrap();
     view.render(area, &mut buf, &cells);
     let expanded_areas: Vec<_> = view.image_placements().iter().map(|p| p.area).collect();
@@ -553,7 +553,7 @@ async fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces(
     view.render(area, &mut buf, &cells);
     view.image_protocol = Some(ImageProtocol::Kitty);
     view.render(area, &mut buf, &cells);
-    view.request_visible_images(&frames, async { true }, /*streaming*/ None);
+    view.request_visible_images(&frames, async { true });
     rx.recv().await.unwrap();
     view.render(area, &mut buf, &cells);
     assert_eq!(buf, text_only);
@@ -626,7 +626,7 @@ async fn closed_find_keeps_expanded_tool_text_when_sixel_geometry_changes() {
             );
             if let Some(size) = size {
                 let (frames, mut rx) = crate::tui::FrameRequester::test_channel();
-                view.request_visible_images(&frames, async { true }, /*streaming*/ None);
+                view.request_visible_images(&frames, async { true });
                 tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 5), rx.recv())
                     .await
                     .expect("retained tool image should reload at the new size")
@@ -654,7 +654,7 @@ async fn retained_kitty_images_follow_cell_size_during_and_after_selection() {
 
     async fn load_preview(view: &mut TranscriptView) {
         let (frames, mut rx) = crate::tui::FrameRequester::test_channel();
-        view.request_visible_images(&frames, async { true }, /*streaming*/ None);
+        view.request_visible_images(&frames, async { true });
         tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 5), rx.recv())
             .await
             .expect("retained Kitty image should load at the frame dimensions")
@@ -745,7 +745,7 @@ async fn check_retained_tool_image_refresh(replace_file: bool) {
 
     async fn load_preview(view: &mut TranscriptView) {
         let (frames, mut rx) = crate::tui::FrameRequester::test_channel();
-        view.request_visible_images(&frames, async { true }, /*streaming*/ None);
+        view.request_visible_images(&frames, async { true });
         tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 5), rx.recv())
             .await
             .expect("retained tool preview should load")

@@ -41,6 +41,20 @@ use std::time::Duration;
 use tokio_util::task::AbortOnDropHandle;
 
 impl App {
+    pub(super) fn refresh_connector_directories(
+        &mut self,
+        owner: crate::backend_id::BackendId,
+        notification: &codex_app_server_protocol::AppListUpdatedNotification,
+    ) {
+        let apps = notification.data.iter().cloned();
+        let connectors = apps.map(app_info_from_api).collect::<Vec<_>>();
+        for (key, widget) in self.displayed_backend_editors(owner) {
+            if key.is_some_and(|key| key.backend_id == owner) {
+                widget.refresh_connector_directory_after_notification(&connectors);
+            }
+        }
+    }
+
     async fn reject_unsupported_app_server_request(
         &mut self,
         unsupported: super::app_server_requests::UnsupportedAppServerRequest,
@@ -724,14 +738,7 @@ impl App {
                 return;
             }
             ServerNotification::AppListUpdated(notification) => {
-                let apps = notification.data.iter().cloned();
-                let connectors = apps.map(app_info_from_api).collect::<Vec<_>>();
-                for (key, widget) in self.displayed_backend_editors(app_server_client.backend_id())
-                {
-                    if key.is_some() {
-                        widget.refresh_connector_directory_after_notification(&connectors);
-                    }
-                }
+                self.refresh_connector_directories(app_server_client.backend_id(), notification);
                 return;
             }
             _ => {}

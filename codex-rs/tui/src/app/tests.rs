@@ -1305,6 +1305,8 @@ async fn selected_side_thread_close_is_handled_by_foreground_event_owner() -> Re
     let event = app
         .pop_active_thread_event()
         .expect("thread closure should remain queued for the foreground loop");
+    // A preference change while the child has focus requires a fresh parent widget.
+    app.local_settings.tui.animations = !app.local_settings.tui.animations;
     app.handle_active_thread_event(&mut tui, &mut app_server, event)
         .await?;
 
@@ -4049,7 +4051,7 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
 #[tokio::test]
 async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()> {
     let (mut app, mut app_event_rx, mut op_rx) = make_test_app_with_channels().await;
-    app.app_event_tx = AppEventSender::for_app(app.app_event_tx.app_event_tx.clone());
+    app.app_event_tx = AppEventSender::for_app(app.app_event_tx.channel());
     // Both pane footers should fit the same way on Unix and Windows.
     std::fs::write(
         &app.local_settings.user_config_path,
@@ -4559,8 +4561,9 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
             }
             assert!(app.transcript_view.is_select_mode());
             assert!(
-                app.threads.side_companions[&parent_thread_id]
-                    .view
+                app.view_for_thread(parent_thread_id)
+                    .unwrap()
+                    .transcript_view
                     .is_search_editing()
             );
             app.threads.pending_server_profiles.remove(&side_thread_id);
@@ -4718,8 +4721,9 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
     assert_eq!(app.current_displayed_thread_id(), Some(side_thread_id));
     assert!(app.transcript_view.is_select_mode());
     assert!(
-        !app.threads.side_companions[&parent_thread_id]
-            .view
+        !app.view_for_thread(parent_thread_id)
+            .unwrap()
+            .transcript_view
             .has_active_interaction()
     );
     app.transcript_view.end_select_mode();
@@ -4820,6 +4824,9 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
     }
 
     // A delta queued just before switching must appear once in the inactive pane.
+    let child_view = app.chat_widget.view_id().clone();
+    let child_draft = app.chat_widget.composer_text_with_pending();
+    app.chat_widget.apply_external_edit("!pwd".into());
     app.transcript_view.jump_to_latest();
     app.enqueue_thread_notification(
         side_thread_id,
@@ -4836,11 +4843,20 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
     drain_app_events(&mut app, &mut tui, &mut app_server, &mut app_event_rx).await?;
     let frame = side_frame(&mut app, &mut tui, size)?;
     assert_eq!(frame.matches("unfinished answer").count(), 1, "{frame}");
+    let (_, shell_draft) = frame
+        .lines()
+        .find(|row| row.contains("pwd"))
+        .and_then(|row| row.split_once('│'))
+        .expect("passive shell draft is visible");
+    assert_app_snapshot!("passive_side_shell_draft", shell_draft);
 
     // A text drag reflows immediately. With retained graphics only the guide moves.
     let wide = Size::new(/*width*/ 300, /*height*/ 18);
     tui.terminal = terminal_at(wide);
     keys!(toggle);
+    assert_eq!(app.chat_widget.view_id(), &child_view);
+    assert_eq!(app.chat_widget.composer_text_with_pending(), "!pwd");
+    app.chat_widget.apply_external_edit(child_draft);
     let path = app.local_settings.user_config_path.clone();
     let divider_at = |tui: &tui::Tui, y| {
         (0..wide.width)
@@ -5098,6 +5114,12 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
     assert_eq!(app.current_displayed_thread_id(), Some(side_thread_id));
     let delta = agent_message_delta_notification(parent, turn, "reply", "while unfocused");
     app.enqueue_thread_notification(parent, delta).await?;
+    drain_app_events(&mut app, &mut tui, &mut app_server, &mut app_event_rx).await?;
+    // The next paint expands a reply wrapped to a narrower pane.
+    app.view_for_thread_mut(parent)
+        .unwrap()
+        .chat_widget
+        .on_terminal_resize(/*width*/ 16);
     let streaming = side_frame(&mut app, &mut tui, size)?;
     let item = ThreadItemPayload::AgentMessage {
         moderation: None,
@@ -5121,6 +5143,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
         }),
     )
     .await?;
+    drain_app_events(&mut app, &mut tui, &mut app_server, &mut app_event_rx).await?;
     let completed = side_frame(&mut app, &mut tui, size)?;
     // Normalize the changing timer while preserving any shortcut hint.
     let visible_turn = |frame: &str| {
@@ -5222,14 +5245,23 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
         )
         .await?;
     }
+    drain_app_events(&mut app, &mut tui, &mut app_server, &mut app_event_rx).await?;
     let finished = side_frame(&mut app, &mut tui, size)?;
     let (_, after_command) = finished
         .split_once("Ran echo sidebar-check")
         .unwrap_or_else(|| panic!("{finished}"));
     // Compact activity groups show the latest command. Inspect the earlier row in place.
-    let pane = &app.threads.side_companions[&parent_thread_id];
+    let cells = &app
+        .view_for_thread(parent_thread_id)
+        .unwrap()
+        .transcript_cells;
+    let first_command = cells
+        .iter()
+        .map(|cell| lines_to_single_string(&cell.transcript_lines(/*width*/ 80)))
+        .find(|text| text.contains("echo background"))
+        .expect("first command");
     insta::assert_snapshot!(
-        lines_to_single_string(&pane.cells[pane.parked_tail - 1].transcript_lines(/*width*/ 80)),
+        first_command,
         @"$ echo background\n✗ (1) • 0ms"
     );
     assert!(after_command.contains("Command finished."), "{finished}");
@@ -5277,13 +5309,11 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
         keys!(kill_line, kill_line);
     }
     app.chat_widget.insert_str("/qui");
-    keys!(
-        KeyCode::Esc.into(),
-        prefix,
-        side,
-        prefix,
-        KeyCode::Char('t').into()
-    );
+    keys!(KeyCode::Esc.into(), prefix, side);
+    // A live editor remembers dismissing the completion. Force the fallback that
+    // restores the draft from a snapshot and opens its completion under the chooser.
+    app.invalidate_thread_view(app.thread_view_key(parent_thread_id));
+    keys!(prefix, KeyCode::Char('t').into());
     assert!(!app.chat_widget.no_modal_or_popup_active());
     assert_eq!(app.chat_widget.composer_text_with_pending(), "/qui");
     keys!(KeyCode::Enter.into());
@@ -5292,17 +5322,15 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
 
     // Copy a retained range with the child composer still focused.
     side_frame(&mut app, &mut tui, even)?;
-    let parent = app
-        .threads
-        .side_companions
-        .get_mut(&parent_thread_id)
-        .unwrap();
-    parent.view.jump_to_latest();
-    assert!(parent.view.begin_select_mode(&parent.cells));
+    let peer = app.view_for_thread_mut(parent_thread_id).unwrap();
+    let view = &mut peer.transcript_view;
+    let cells = &peer.transcript_cells;
+    view.jump_to_latest();
+    assert!(view.begin_select_mode(cells));
     for key in [KeyCode::Char('v'), KeyCode::Right] {
-        parent.view.handle_key(key.into(), &parent.cells);
+        view.handle_key(key.into(), cells);
     }
-    assert!(parent.view.has_selection_range());
+    assert!(view.has_selection_range());
     keys!(KeyEvent::new(KeyCode::Insert, KeyModifiers::CONTROL));
     assert_eq!(tui.clipboard.copied_text(PasteSource::Clipboard), "Co");
     assert_eq!(app.current_displayed_thread_id(), Some(side_thread_id));
@@ -8986,6 +9014,7 @@ async fn ctrl_l_preserves_the_transcript_and_draft_after_clearing_the_screen() -
             crate::app_server_session::ResumeModelSettings::RestoreFromThread,
         )
         .await?;
+    app.bind_test_backend(app_server.backend_id());
     app.enqueue_primary_thread_session(started.session, started.turns)
         .await?;
     app.scrollback_has_older_history = app_server.has_older_history(thread_id);
@@ -11753,6 +11782,7 @@ async fn prompt_edit_reverts_earlier_and_first_visible_prompts_in_place_scenario
         .await?;
     assert!(app_server.has_older_history(source_thread_id));
     let selected_turn = started.turns[3].clone();
+    app.bind_test_backend(app_server.backend_id());
     app.enqueue_primary_thread_session(started.session, started.turns)
         .await?;
     app.scrollback_has_older_history = app_server.has_older_history(source_thread_id);
