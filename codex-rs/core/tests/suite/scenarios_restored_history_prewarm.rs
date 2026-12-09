@@ -34,6 +34,7 @@ fn socket(warmup: &str, delay: Option<Duration>) -> WebSocketConnectionConfig {
 async fn saved_image_thread(
     server: &WebSocketTestServer,
     store: Arc<RecordingFileAttachmentStore>,
+    file_ids: &[&str],
 ) -> anyhow::Result<TestCodex> {
     let test = test_codex()
         .with_image_store(store)
@@ -46,9 +47,9 @@ async fn saved_image_thread(
         .build_with_websocket_server(server)
         .await?;
     test.codex
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![image_input(
-            "file_prior",
-        )]))
+        .start_or_steer_turn(TurnInputRequest::user_input(
+            file_ids.iter().map(|id| image_input(id)).collect(),
+        ))
         .await?;
     wait_for_event(&test.codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
     Ok(test)
@@ -109,16 +110,15 @@ async fn text_history_uses_base_warmup_and_sends_history_once() -> anyhow::Resul
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn warmup_includes_interrupted_image_and_generation_adds_injected_image() -> anyhow::Result<()>
-{
+async fn base_continuation_sends_interrupted_and_injected_images() -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_websocket_server_with_headers(vec![
         socket("initial", /*delay*/ None),
         socket("held", /*delay*/ None),
-        socket("restored", Some(Duration::from_millis(500))),
+        socket("restored", /*delay*/ None),
     ])
     .await;
-    let mut test = saved_image_thread(&server, Arc::default()).await?;
+    let mut test = saved_image_thread(&server, Arc::default(), &["file_prior"]).await?;
     let release = server.gate_response_event(&ev_completed("held"));
     reopen(&mut test, /*base_url*/ None).await?;
     tokio::time::timeout(
@@ -159,13 +159,9 @@ async fn warmup_includes_interrupted_image_and_generation_adds_injected_image() 
         panic!("expected warm-up and generation");
     };
     assert_eq!(warm.body_json()["generate"], false);
-    // The snapshot formatter summarizes image slots, so check their file IDs here.
-    let warm = warm.body_json()["input"].to_string();
-    assert!(warm.contains("file_prior"));
-    assert!(warm.contains("file_interrupted"));
-    assert!(!warm.contains("file_injected"));
+    assert!(!warm.body_json()["input"].to_string().contains("file_"));
     let generation = generation.body_json();
-    assert!(generation.get("previous_response_id").is_none());
+    assert_eq!(generation["previous_response_id"], "restored");
     let items = generation["input"].as_array().expect("generation input");
     let image_position = |id: &str| {
         items
@@ -199,7 +195,7 @@ async fn warmup_includes_interrupted_image_and_generation_adds_injected_image() 
         "initial warm-up",
         "original image submitted",
         "warm-up before interrupt",
-        "resumed warm-up",
+        "resumed base warm-up",
         "generation after injection",
     ];
     assert_eq!(bodies.len(), labels.len());
@@ -209,7 +205,7 @@ async fn warmup_includes_interrupted_image_and_generation_adds_injected_image() 
         .map(|(body, label)| SnapshotEntry::body(body).labeled(label))
         .collect::<Vec<_>>();
     insta::assert_snapshot!(context_snapshot::format_context_snapshot(
-        "Warm-up includes the previously sampled image and the restored interrupted submit. Generation resends both images and adds the image injected after resume.",
+        "The resumed warm-up keeps a base response. The first generation sends the original, interrupted, and injected images in order.",
         &entries,
         &ContextSnapshotOptions::default()
             .rewrite_known_segments()
@@ -221,7 +217,7 @@ async fn warmup_includes_interrupted_image_and_generation_adds_injected_image() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn upgrade_required_prepares_saved_image_only_for_http_generation() -> anyhow::Result<()> {
+async fn upgrade_required_falls_back_to_http_generation_with_saved_image() -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
     use wiremock::Mock;
     use wiremock::ResponseTemplate;
@@ -229,7 +225,7 @@ async fn upgrade_required_prepares_saved_image_only_for_http_generation() -> any
     use wiremock::matchers::path_regex;
     let server = start_websocket_server_with_headers(vec![socket("initial", /*delay*/ None)]).await;
     let store = Arc::new(RecordingFileAttachmentStore::default());
-    let mut test = saved_image_thread(&server, Arc::clone(&store)).await?;
+    let mut test = saved_image_thread(&server, Arc::clone(&store), &["file_prior"]).await?;
     let http = responses::start_mock_server().await;
     Mock::given(method("GET"))
         .and(path_regex(".*/responses$"))
@@ -242,13 +238,14 @@ async fn upgrade_required_prepares_saved_image_only_for_http_generation() -> any
         responses::sse(vec![ev_response_created("http"), ev_completed("http")]),
     )
     .await;
-    store.resolves.lock().unwrap().clear();
+    store.resolves.lock().expect("resolve counts lock").clear();
     reopen(&mut test, Some(format!("{}/v1", http.uri()))).await?;
     test.submit_text_turn("continue").await?;
     let body = post.single_request().body_json();
     assert_ne!(body["generate"], false);
     assert!(body["input"].to_string().contains("file_prior"));
-    assert_eq!(store.resolves.lock().unwrap().get("file_prior"), Some(&1));
+    let resolve_count = store.resolves.lock().expect("resolve counts lock")["file_prior"];
+    assert_eq!(resolve_count, 1);
     test.codex.shutdown_and_wait().await?;
     server.shutdown().await;
     Ok(())
@@ -306,14 +303,14 @@ async fn vision_resume_resends_previously_omitted_image_then_continues_from_gene
     );
     assert!(!bodies[1]["input"].to_string().contains("file_omitted"));
     assert_eq!(bodies[2]["model"], "gpt-5.5");
-    assert!(bodies[2]["input"].to_string().contains("file_omitted"));
+    assert!(!bodies[2]["input"].to_string().contains("file_"));
     assert!(bodies[3]["input"].to_string().contains("file_omitted"));
-    assert!(bodies[3].get("previous_response_id").is_none());
+    assert_eq!(bodies[3]["previous_response_id"], "vision");
     assert_eq!(bodies[4]["previous_response_id"], "generation");
     assert!(!bodies[4]["input"].to_string().contains("file_omitted"));
     let entries = bodies.iter().map(SnapshotEntry::body).collect::<Vec<_>>();
     insta::assert_snapshot!(context_snapshot::format_context_snapshot(
-        "A text-only model sees a placeholder. A vision resume warms the image and submits it again on generation. The following turn continues from the real response.",
+        "A text-only model sees a placeholder. The vision resume sends a base warm-up and submits the restored image on generation. The following turn continues from the real response.",
         &entries,
         &ContextSnapshotOptions::default()
             .rewrite_known_segments()

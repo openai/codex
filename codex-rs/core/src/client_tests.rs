@@ -1675,7 +1675,7 @@ async fn websocket_git_status_published_during_handshake(warmup: bool) -> anyhow
         session
             .prewarm_websocket(
                 &prompt, &model, &telemetry, /*effort*/ None, summary,
-                /*service_tier*/ None, &metadata, /*reuse_response*/ true,
+                /*service_tier*/ None, &metadata,
             )
             .await?;
     } else {

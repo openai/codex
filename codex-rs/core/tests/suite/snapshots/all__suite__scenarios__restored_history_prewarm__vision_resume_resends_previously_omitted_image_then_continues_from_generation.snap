@@ -1,8 +1,8 @@
 ---
 source: core/tests/suite/scenarios_restored_history_prewarm.rs
-expression: "context_snapshot::format_context_snapshot(\"A text-only model sees a placeholder. A vision resume warms the image and submits it again on generation. The following turn continues from the real response.\",\n&entries,\n&ContextSnapshotOptions::default().rewrite_known_segments().include_request_settings(),)"
+expression: "context_snapshot::format_context_snapshot(\"A text-only model sees a placeholder. The vision resume sends a base warm-up and submits the restored image on generation. The following turn continues from the real response.\",\n&entries,\n&ContextSnapshotOptions::default().rewrite_known_segments().include_request_settings(),)"
 ---
-Scenario: A text-only model sees a placeholder. A vision resume warms the image and submits it again on generation. The following turn continues from the real response.
+Scenario: A text-only model sees a placeholder. The vision resume sends a base warm-up and submits the restored image on generation. The following turn continues from the real response.
 
 ## Window 1
 Settings:
@@ -54,42 +54,28 @@ Settings: relative to window 2
 -- request 3 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer[2]:
-    [01] <PERMISSIONS_INSTRUCTIONS>
-    [02] <tools>
-        Deferred tool namespaces:
-        - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
-        </tools>
-02:message/user:
-    <ENVIRONMENT_CONTEXT>
-03:message/user:
-    <input_image:detail,file_id>
-04:message/assistant:
-    seen
 
-## Window 4 (after request 3)
+## Window 4 (after request 3: input diverged at item 00)
 Settings: relative to window 3
   generate: <removed>
+  previous_response_id: "vision"
 -- request 4 (request) --
-00:message/developer:
-    <MODEL_INSTRUCTIONS>
-01:message/developer[2]:
+00:message/developer[2]:
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
-02:message/user:
+01:message/user:
     <ENVIRONMENT_CONTEXT>
-03:message/user:
+02:message/user:
     <input_image:detail,file_id>
-04:message/assistant:
+03:message/assistant:
     seen
-05:message/developer:
+04:message/developer:
     <MODEL_SWITCH>
-06:message/user:
+05:message/user:
     Describe the image.
 
 ## Window 5 (after request 4: input diverged at item 00)

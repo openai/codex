@@ -1,8 +1,8 @@
 ---
 source: core/tests/suite/scenarios_restored_history_prewarm.rs
-expression: "context_snapshot::format_context_snapshot(\"Warm-up includes the previously sampled image and the restored interrupted submit. Generation resends both images and adds the image injected after resume.\",\n&entries,\n&ContextSnapshotOptions::default().rewrite_known_segments().include_request_settings(),)"
+expression: "context_snapshot::format_context_snapshot(\"The resumed warm-up keeps a base response. The first generation sends the original, interrupted, and injected images in order.\",\n&entries,\n&ContextSnapshotOptions::default().rewrite_known_segments().include_request_settings(),)"
 ---
-Scenario: Warm-up includes the previously sampled image and the restored interrupted submit. Generation resends both images and adds the image injected after resume.
+Scenario: The resumed warm-up keeps a base response. The first generation sends the original, interrupted, and injected images in order.
 
 ## Window 1
 Settings:
@@ -51,53 +51,38 @@ Settings: same as window 1
 -- request 3 (request; warm-up before interrupt) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer[2]:
-    [01] <PERMISSIONS_INSTRUCTIONS>
-    [02] <tools>
-        Deferred tool namespaces:
-        - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
-        </tools>
-02:message/user:
-    <ENVIRONMENT_CONTEXT>
-03:message/user:
-    <input_image:detail,file_id>
-04:message/assistant:
-    seen
--- request 4 (request; resumed warm-up) --
-05:message/user:
-    <input_image:detail,file_id>
-06:message/user:
-    <turn_aborted>
-    The user interrupted the previous turn on purpose. Any running unified exec processes may still be runni...mands were aborted, they may have partially executed. [hash=8a46c957943b77f4]
-    </turn_aborted>
 
-## Window 4 (after request 4)
-Settings: relative to window 3
-  generate: <removed>
--- request 5 (request; generation after injection) --
+## Window 4 (after request 3: input repeated)
+Settings: same as window 1
+-- request 4 (request; resumed base warm-up) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer[2]:
+
+## Window 5 (after request 4: input diverged at item 00)
+Settings: relative to window 4
+  generate: <removed>
+  previous_response_id: "restored"
+-- request 5 (request; generation after injection) --
+00:message/developer[2]:
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
-02:message/user:
+01:message/user:
     <ENVIRONMENT_CONTEXT>
-03:message/user:
+02:message/user:
     <input_image:detail,file_id>
-04:message/assistant:
+03:message/assistant:
     seen
-05:message/user:
+04:message/user:
     <input_image:detail,file_id>
-06:message/user:
+05:message/user:
     <turn_aborted>
     The user interrupted the previous turn on purpose. Any running unified exec processes may still be runni...mands were aborted, they may have partially executed. [hash=8a46c957943b77f4]
     </turn_aborted>
-07:message/user:
+06:message/user:
     <input_image:detail,file_id>
-08:message/user:
+07:message/user:
     continue

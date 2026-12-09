@@ -171,7 +171,7 @@ pub enum Feature {
     CodeModeHostOutputTruncation,
     /// Establish the code-mode host connection during session startup.
     CodeModePrewarm,
-    /// Warm persisted thread history before the first generation on cold resume.
+    /// Use a base warm-up on cold resume after history restoration.
     RestoredHistoryPrewarm,
     /// Terminate active code mode cells when their turn is interrupted.
     CodeModeInterrupt,
