@@ -1812,7 +1812,7 @@ fn mcp_tool_call_item_metadata_only_trusts_codex_apps_identity() {
     );
 
     assert_eq!(
-        McpToolCallItemMetadata::from_tool_metadata(CODEX_APPS_MCP_SERVER_NAME, Some(&metadata),),
+        McpToolCallItemMetadata::from_tool_metadata(CODEX_APPS_MCP_SERVER_NAME, &metadata),
         McpToolCallItemMetadata {
             connector_id: Some("asdk_app_0123456789abcdef0123456789abcdef".to_string()),
             link_id: Some("link_fedcba9876543210fedcba9876543210".to_string()),
@@ -1825,7 +1825,7 @@ fn mcp_tool_call_item_metadata_only_trusts_codex_apps_identity() {
         }
     );
     assert_eq!(
-        McpToolCallItemMetadata::from_tool_metadata("custom_server", Some(&metadata)),
+        McpToolCallItemMetadata::from_tool_metadata("custom_server", &metadata),
         McpToolCallItemMetadata {
             connector_id: None,
             link_id: None,

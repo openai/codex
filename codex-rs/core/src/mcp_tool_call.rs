@@ -230,14 +230,12 @@ pub(crate) async fn handle_mcp_tool_call(
     let (prepared_call, metadata) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
-            let item_metadata =
-                McpToolCallItemMetadata::from_tool_metadata(&server, /*metadata*/ None);
             let result = notify_mcp_tool_call_skip(
                 sess.as_ref(),
                 turn_context.as_ref(),
                 call_id,
                 invocation,
-                item_metadata,
+                McpToolCallItemMetadata::default(),
                 format!("{error:#}"),
                 /*already_started*/ false,
             )
@@ -249,7 +247,7 @@ pub(crate) async fn handle_mcp_tool_call(
             });
         }
     };
-    let item_metadata = McpToolCallItemMetadata::from_tool_metadata(&server, Some(&metadata));
+    let item_metadata = McpToolCallItemMetadata::from_tool_metadata(&server, &metadata);
 
     let Some(approval_policy) =
         mcp_tool_approval_policy(&sess, &prepared_call, &metadata, encrypted_call)
@@ -449,8 +447,8 @@ pub(crate) struct CompletedMcpToolCall {
 #[error(transparent)]
 struct McpAdmissionError(FunctionCallError);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct McpToolCallItemMetadata {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct McpToolCallItemMetadata {
     connector_id: Option<String>,
     link_id: Option<String>,
     mcp_app_resource_uri: Option<String>,
@@ -462,29 +460,53 @@ struct McpToolCallItemMetadata {
 }
 
 impl McpToolCallItemMetadata {
-    fn from_tool_metadata(server: &str, metadata: Option<&McpToolApprovalMetadata>) -> Self {
-        let trusted_mcp_app_metadata = if server == CODEX_APPS_MCP_SERVER_NAME {
-            metadata
-        } else {
-            None
-        };
+    fn from_tool_metadata(server: &str, metadata: &McpToolApprovalMetadata) -> Self {
+        let trusted_mcp_app_metadata = (server == CODEX_APPS_MCP_SERVER_NAME).then_some(metadata);
         Self {
             connector_id: trusted_mcp_app_metadata
                 .and_then(|metadata| metadata.connector_id.clone()),
             link_id: trusted_mcp_app_metadata.and_then(|metadata| metadata.link_id.clone()),
-            mcp_app_resource_uri: metadata
-                .and_then(|metadata| metadata.mcp_app_resource_uri.clone()),
-            mcp_app_ui: metadata.and_then(|metadata| metadata.mcp_app_ui.clone()),
+            mcp_app_resource_uri: metadata.mcp_app_resource_uri.clone(),
+            mcp_app_ui: metadata.mcp_app_ui.clone(),
             app_name: trusted_mcp_app_metadata.and_then(|metadata| metadata.connector_name.clone()),
             action_name: trusted_mcp_app_metadata
                 .and_then(McpToolApprovalMetadata::apps_resource_uri)
                 .and_then(|resource_uri| resource_uri.trim_matches('/').rsplit('/').next())
                 .filter(|action_name| !action_name.is_empty())
                 .map(str::to_string),
-            plugin_id: metadata.and_then(|metadata| metadata.plugin_id.clone()),
+            plugin_id: metadata.plugin_id.clone(),
             read_only_hint: metadata
-                .and_then(|metadata| metadata.annotations.as_ref())
+                .annotations
+                .as_ref()
                 .and_then(|annotations| annotations.read_only_hint),
+        }
+    }
+
+    fn into_item(self, call_id: &str, invocation: McpInvocation) -> McpToolCallItem {
+        let McpInvocation {
+            server,
+            environment_id,
+            tool,
+            arguments,
+        } = invocation;
+        McpToolCallItem {
+            id: call_id.to_string(),
+            server,
+            environment_id,
+            tool,
+            arguments: arguments.unwrap_or(JsonValue::Null),
+            connector_id: self.connector_id,
+            mcp_app_resource_uri: self.mcp_app_resource_uri,
+            mcp_app_ui: self.mcp_app_ui,
+            link_id: self.link_id,
+            app_name: self.app_name,
+            action_name: self.action_name,
+            plugin_id: self.plugin_id,
+            read_only_hint: self.read_only_hint,
+            status: McpToolCallStatus::InProgress,
+            result: None,
+            error: None,
+            duration: None,
         }
     }
 }
@@ -1220,42 +1242,18 @@ fn truncate_mcp_tool_result_for_event(
     }
 }
 
-async fn notify_mcp_tool_call_started(
+pub(crate) async fn notify_mcp_tool_call_started(
     sess: &Session,
     turn_context: &TurnContext,
     call_id: &str,
     invocation: McpInvocation,
     item_metadata: McpToolCallItemMetadata,
 ) {
-    let McpInvocation {
-        server,
-        environment_id,
-        tool,
-        arguments,
-    } = invocation;
-    let item = TurnItem::McpToolCall(McpToolCallItem {
-        id: call_id.to_string(),
-        server,
-        environment_id,
-        tool,
-        arguments: arguments.unwrap_or(JsonValue::Null),
-        connector_id: item_metadata.connector_id,
-        mcp_app_resource_uri: item_metadata.mcp_app_resource_uri,
-        mcp_app_ui: item_metadata.mcp_app_ui,
-        link_id: item_metadata.link_id,
-        app_name: item_metadata.app_name,
-        action_name: item_metadata.action_name,
-        plugin_id: item_metadata.plugin_id,
-        read_only_hint: item_metadata.read_only_hint,
-        status: McpToolCallStatus::InProgress,
-        result: None,
-        error: None,
-        duration: None,
-    });
+    let item = TurnItem::McpToolCall(item_metadata.into_item(call_id, invocation));
     sess.emit_turn_item_started(turn_context, &item).await;
 }
 
-async fn notify_mcp_tool_call_completed(
+pub(crate) async fn notify_mcp_tool_call_completed(
     sess: &Session,
     turn_context: &TurnContext,
     call_id: &str,
@@ -1275,30 +1273,12 @@ async fn notify_mcp_tool_call_completed(
             Some(McpToolCallError { message }),
         ),
     };
-    let McpInvocation {
-        server,
-        environment_id,
-        tool,
-        arguments,
-    } = invocation;
     let item = TurnItem::McpToolCall(McpToolCallItem {
-        id: call_id.to_string(),
-        server,
-        environment_id,
-        tool,
-        arguments: arguments.unwrap_or(JsonValue::Null),
-        connector_id: item_metadata.connector_id,
-        mcp_app_resource_uri: item_metadata.mcp_app_resource_uri,
-        mcp_app_ui: item_metadata.mcp_app_ui,
-        link_id: item_metadata.link_id,
-        app_name: item_metadata.app_name,
-        action_name: item_metadata.action_name,
-        plugin_id: item_metadata.plugin_id,
-        read_only_hint: item_metadata.read_only_hint,
         status,
         result,
         error,
         duration: Some(duration),
+        ..item_metadata.into_item(call_id, invocation)
     });
     sess.emit_turn_item_completed(turn_context, item).await;
 }
