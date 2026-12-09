@@ -503,18 +503,14 @@ async fn session_approved_hosts_preserve_protocol_and_port_scope() {
 }
 
 #[tokio::test]
-async fn sync_session_approved_hosts_to_replaces_existing_target_hosts() {
+async fn session_policy_readers_wait_for_commit_and_replace_stale_grants() {
     let source = NetworkApprovalService::default();
-    {
-        let mut approved_hosts = source.session_approved_hosts.lock().await;
-        approved_hosts.insert(HostApprovalKey {
-            environment_id: "local".to_string(),
-            host: "source.example.com".to_string(),
-            protocol: "https",
-            port: 443,
-        });
-    }
-
+    let key = HostApprovalKey {
+        environment_id: "local".to_string(),
+        host: "source.example.com".to_string(),
+        protocol: "https",
+        port: 443,
+    };
     let target = NetworkApprovalService::default();
     {
         let mut approved_hosts = target.session_approved_hosts.lock().await;
@@ -526,24 +522,25 @@ async fn sync_session_approved_hosts_to_replaces_existing_target_hosts() {
         });
     }
 
-    source.sync_session_approved_hosts_to(&target).await;
+    let permit = source.session_policy_commit.acquire().await.unwrap();
+    let decision = source.session_host_decision(&key);
+    let snapshot = source.sync_session_approved_hosts_to(&target);
+    tokio::pin!(decision, snapshot);
+    assert!(poll!(decision.as_mut()).is_pending());
+    assert!(poll!(snapshot.as_mut()).is_pending());
 
-    let copied = target
+    source
         .session_approved_hosts
         .lock()
         .await
-        .iter()
-        .cloned()
-        .collect::<Vec<_>>();
+        .insert(key.clone());
+    drop(permit);
 
+    let (decision, ()) = tokio::join!(decision, snapshot);
+    assert_eq!(decision, Some(NetworkDecision::Allow));
     assert_eq!(
-        copied,
-        vec![HostApprovalKey {
-            environment_id: "local".to_string(),
-            host: "source.example.com".to_string(),
-            protocol: "https",
-            port: 443,
-        }]
+        *target.session_approved_hosts.lock().await,
+        HashSet::from([key.clone()])
     );
 }
 
