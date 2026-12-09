@@ -3,6 +3,8 @@ use codex_core::exec_env::inject_apply_patch_env;
 use codex_core::windows_sandbox::local_binding_policy_for_sandbox;
 use codex_protocol::shell_environment::is_non_inheritable_env_var;
 use codex_sandboxing::managed_proxy_routing_for_windows_sandbox;
+use codex_utils_absolute_path::AbsolutePathBufGuard;
+use codex_utils_path_uri::PathUri;
 
 #[derive(Clone)]
 pub(crate) struct CommandExecRequestProcessor {
@@ -199,7 +201,7 @@ impl CommandExecRequestProcessor {
         } else {
             ExecCapturePolicy::ShellTool
         };
-        let sandbox_cwd = if permission_profile.is_some() {
+        let mut sandbox_cwd = if permission_profile.is_some() {
             cwd.clone()
         } else {
             self.config.cwd.clone()
@@ -249,29 +251,75 @@ impl CommandExecRequestProcessor {
             let policy = policy
                 .try_to_core()
                 .map_err(|err| invalid_request(format!("invalid sandbox policy: {err}")))?;
-            if managed
-                && let codex_protocol::protocol::SandboxPolicy::WorkspaceWrite {
-                    writable_roots,
-                    ..
-                } = &policy
-                && writable_roots
-                    .iter()
-                    .any(|root| !self.config.workspace_roots.contains(root))
+            if let codex_protocol::protocol::SandboxPolicy::WorkspaceWrite {
+                writable_roots, ..
+            } = &policy
             {
-                return Err(invalid_request(
-                    "sandboxPolicy.writableRoots exceeds the selected workspace roots",
-                ));
+                if managed
+                    && writable_roots
+                        .iter()
+                        .any(|root| !self.config.workspace_roots.contains(root))
+                {
+                    return Err(invalid_request(
+                        "sandboxPolicy.writableRoots exceeds the selected workspace roots",
+                    ));
+                }
+                // WorkspaceWrite implicitly grants its policy cwd. When the launcher
+                // started in home, use the selected project without granting an
+                // arbitrary command cwd or dropping an explicit home grant.
+                if cwd != self.config.cwd
+                    && let Some(home) = AbsolutePathBufGuard::home_directory()
+                    && let Ok(home) = AbsolutePathBuf::try_from(home)
+                    && let launch_dir = self
+                        .config
+                        .cwd
+                        .canonicalize()
+                        .unwrap_or_else(|_| self.config.cwd.clone())
+                    && home.canonicalize().unwrap_or(home) == launch_dir
+                {
+                    let command_dir = cwd.canonicalize().unwrap_or_else(|_| cwd.clone());
+                    let roots = if writable_roots.is_empty() {
+                        &self.config.workspace_roots
+                    } else {
+                        writable_roots
+                    };
+                    let roots = roots
+                        .iter()
+                        .map(|root| (root, root.canonicalize().unwrap_or_else(|_| root.clone())))
+                        .collect::<Vec<_>>();
+                    if (writable_roots.is_empty()
+                        || roots.iter().all(|(_, root)| root != &launch_dir))
+                        && let Some((project, _)) = roots
+                            .into_iter()
+                            .filter(|(root, resolved)| {
+                                !launch_dir.starts_with(resolved)
+                                    && (cwd.starts_with(root) || command_dir.starts_with(resolved))
+                            })
+                            .max_by_key(|(_, root)| root.components().count())
+                    {
+                        sandbox_cwd = project.clone();
+                    }
+                }
             }
             let mut permissions = self.config.permissions.clone();
             permissions
                 .set_legacy_sandbox_policy(policy, &sandbox_cwd)
                 .map_err(|err| invalid_request(format!("invalid sandbox policy: {err}")))?;
+            let workspace_roots = if sandbox_cwd == self.config.cwd {
+                self.config.effective_workspace_roots()
+            } else {
+                permissions
+                    .workspace_roots()
+                    .iter()
+                    .map(PathUri::from_abs_path)
+                    .collect()
+            };
             (
                 permissions.effective_permission_profile(),
                 self.config.permissions.network.clone(),
                 self.config.permissions.permission_profile().clone(),
                 self.config.managed_network_requirements_enabled(),
-                self.config.effective_workspace_roots(),
+                workspace_roots,
             )
         } else {
             (

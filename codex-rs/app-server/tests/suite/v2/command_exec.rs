@@ -513,6 +513,117 @@ async fn command_exec_permission_profile_does_not_reuse_default_network_proxy() 
 }
 
 #[cfg(unix)]
+enum ProjectWorkspace {
+    ExplicitRoots,
+    SymlinkedCodexHome,
+    SymlinkedHome,
+    ConfiguredRoot,
+}
+
+#[cfg(unix)]
+#[test_case::test_case(ProjectWorkspace::ExplicitRoots; "explicit roots")]
+#[test_case::test_case(ProjectWorkspace::SymlinkedCodexHome; "symlinked codex home")]
+#[test_case::test_case(ProjectWorkspace::SymlinkedHome; "symlinked home")]
+#[test_case::test_case(ProjectWorkspace::ConfiguredRoot; "configured root")]
+#[tokio::test]
+async fn command_exec_workspace_write_limits_home_to_selected_project(
+    workspace: ProjectWorkspace,
+) -> Result<()> {
+    let server = create_mock_responses_server_sequence_unchecked(Vec::new()).await;
+    let home = TempDir::new()?;
+    let home = home.path().canonicalize()?;
+    let project = home.join("project");
+    let extra = home.join("extra");
+    let storage = TempDir::new()?;
+    std::fs::create_dir_all(project.join("src"))?;
+    std::fs::create_dir(&extra)?;
+    std::fs::write(project.join("file"), "before")?;
+    std::fs::write(home.join("private"), "original")?;
+    create_config_toml(&home, &server.uri(), "never")?;
+    let mut home_env = home.clone();
+    let mut writable_roots = vec![
+        LegacyAppPathString::from_path(&project),
+        LegacyAppPathString::from_path(&extra),
+    ];
+    match workspace {
+        ProjectWorkspace::ExplicitRoots => {}
+        ProjectWorkspace::SymlinkedCodexHome => {
+            std::os::unix::fs::symlink(storage.path(), home.join(".codex"))?;
+        }
+        ProjectWorkspace::SymlinkedHome => {
+            home_env = storage.path().join("home");
+            std::os::unix::fs::symlink(&home, &home_env)?;
+        }
+        ProjectWorkspace::ConfiguredRoot => {
+            insert_command_exec_config(
+                &home,
+                &format!(
+                    "[sandbox_workspace_write]\nwritable_roots = [{}]",
+                    serde_json::to_string(project.to_str().context("project path")?)?
+                ),
+            )?;
+            writable_roots.clear();
+        }
+    }
+    let check_extra = if writable_roots.is_empty() {
+        "if (printf bad > ../extra/file) 2>/dev/null; then exit 3; fi"
+    } else {
+        "printf allowed > ../extra/file"
+    };
+    let mut app_server = TestAppServer::builder()
+        .with_codex_home(&home)
+        .with_env_overrides(&[("HOME", Some(home_env.to_str().context("home path")?))])
+        .without_auto_env()
+        .build_initialized_with_timeout(DEFAULT_READ_TIMEOUT)
+        .await?;
+    let request = app_server
+        .send_command_exec_request(CommandExecParams {
+            command: vec![
+                "/bin/sh".into(),
+                "-ec".into(),
+                format!(
+                    r#"cd ..
+                   printf edited > tmp
+                   mv tmp file
+                   {check_extra}
+                   if (printf bad > ../private) 2>/dev/null; then exit 1; fi
+                   if (printf bad > ../.codex/config.toml) 2>/dev/null; then exit 2; fi"#
+                ),
+            ],
+            cwd: Some("project/src".into()),
+            sandbox_policy: Some(SandboxPolicy::WorkspaceWrite {
+                writable_roots,
+                network_access: false,
+                exclude_tmpdir_env_var: true,
+                exclude_slash_tmp: true,
+            }),
+            permission_profile: None,
+            process_id: None,
+            tty: false,
+            stream_stdin: false,
+            stream_stdout_stderr: false,
+            output_bytes_cap: None,
+            disable_output_cap: false,
+            disable_timeout: false,
+            timeout_ms: None,
+            env: None,
+            size: None,
+        })
+        .await?;
+    let response: CommandExecResponse = app_server.read_response(request).await?;
+    assert_eq!(response.exit_code, 0, "{response:?}");
+    assert_eq!(std::fs::read(project.join("file"))?, b"edited");
+    if matches!(workspace, ProjectWorkspace::ConfiguredRoot) {
+        assert!(!extra.join("file").exists());
+    } else {
+        assert_eq!(std::fs::read(extra.join("file"))?, b"allowed");
+    }
+    assert_eq!(std::fs::read(home.join("private"))?, b"original");
+    assert!(!storage.path().join("config.toml").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
 #[test_case::test_case(false; "local core")]
 #[test_case::test_case(true; "exec server")]
 #[tokio::test]
