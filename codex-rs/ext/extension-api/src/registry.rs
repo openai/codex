@@ -4,6 +4,7 @@ use crate::ApprovalReviewContributor;
 use crate::ConfigContributor;
 use crate::ContextContributor;
 use crate::ExtensionEventSink;
+use crate::HostToolPolicy;
 use crate::McpServerContributor;
 use crate::MessageLifecycleContributor;
 use crate::ModelRequestContributor;
@@ -39,6 +40,7 @@ impl<C: Sync> Default for ExtensionRegistryBuilder<C> {
                 context_contributors: Vec::new(),
                 mcp_server_contributors: Vec::new(),
                 turn_input_contributors: Vec::new(),
+                host_tool_policy: None,
                 tool_contributors: Vec::new(),
                 tool_lifecycle_contributors: Vec::new(),
                 model_request_contributors: Vec::new(),
@@ -157,6 +159,15 @@ impl<C: Sync> ExtensionRegistryBuilder<C> {
         self.registry.message_observers.push(hook);
     }
 
+    /// Finalizes the host restriction after registration, replacing any inherited policy.
+    pub fn build_with_tool_policy(
+        mut self,
+        policy: Option<Arc<HostToolPolicy<C>>>,
+    ) -> ExtensionRegistry<C> {
+        self.registry.host_tool_policy = policy;
+        self.build()
+    }
+
     /// Finishes construction and returns the immutable registry.
     pub fn build(self) -> ExtensionRegistry<C> {
         self.registry
@@ -176,6 +187,7 @@ pub struct ExtensionRegistry<C: Sync> {
     context_contributors: Vec<Arc<dyn ContextContributor>>,
     mcp_server_contributors: Vec<Arc<dyn McpServerContributor<C>>>,
     turn_input_contributors: Vec<Arc<dyn TurnInputContributor>>,
+    host_tool_policy: Option<Arc<HostToolPolicy<C>>>,
     tool_contributors: Vec<Arc<dyn ToolContributor>>,
     tool_lifecycle_contributors: Vec<Arc<dyn ToolLifecycleContributor>>,
     model_request_contributors: Vec<Arc<dyn ModelRequestContributor>>,
@@ -200,6 +212,7 @@ impl<C: Sync> ExtensionRegistry<C> {
                 context_contributors: self.context_contributors.clone(),
                 mcp_server_contributors: self.mcp_server_contributors.clone(),
                 turn_input_contributors: self.turn_input_contributors.clone(),
+                host_tool_policy: self.host_tool_policy.clone(),
                 tool_contributors: self.tool_contributors.clone(),
                 tool_lifecycle_contributors: self.tool_lifecycle_contributors.clone(),
                 model_request_contributors: self.model_request_contributors.clone(),
@@ -208,6 +221,10 @@ impl<C: Sync> ExtensionRegistry<C> {
                 approval_review_contributors: self.approval_review_contributors.clone(),
             },
         }
+    }
+
+    pub fn host_tool_policy(&self) -> Option<&Arc<HostToolPolicy<C>>> {
+        self.host_tool_policy.as_ref()
     }
 
     pub fn context_only_input_source(&self) -> Option<&'static str> {

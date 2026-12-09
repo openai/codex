@@ -74,6 +74,7 @@ use crate::tools::tool_namespaces_info::collect_tool_namespaces_info;
 use codex_config::types::ImageGenerationSettings;
 use codex_connectors::apps_config_from_layer_stack;
 use codex_extension_api::ExtensionData;
+use codex_extension_api::ToolRestriction;
 use codex_features::Feature;
 use codex_features::SleepToolMode;
 use codex_login::AuthManager;
@@ -172,8 +173,23 @@ pub(crate) fn build_tool_router(
         .services
         .thread_extension_data
         .get::<crate::WaitForEnvironmentToolConfig>();
+    let restriction = session
+        .services
+        .extensions
+        .host_tool_policy()
+        .and_then(|provider| {
+            provider(
+                &turn_context.config,
+                &turn_context.session_source,
+                &session.services.session_extension_data,
+            )
+        });
+    let tool_policy = match restriction {
+        Some(ToolRestriction::Remove(policy)) => Arc::new(session.tool_policy.intersect(&policy)),
+        None => Arc::clone(&session.tool_policy),
+    };
     let context = CoreToolPlanContext {
-        tool_policy: &session.tool_policy,
+        tool_policy: &tool_policy,
         turn_context,
         model_info,
         environments,
@@ -183,7 +199,7 @@ pub(crate) fn build_tool_router(
         default_agent_type_description: &default_agent_type_description,
         wait_agent_timeouts: wait_agent_timeout_options(turn_context),
     };
-    let mut registry = ToolRegistry::with_tool_policy(Arc::clone(&session.tool_policy));
+    let mut registry = ToolRegistry::with_tool_policy(Arc::clone(&tool_policy));
     add_core_tool_sources(&context, &mut registry);
 
     let registered_mcp_tools = session.services.mcp_handler_cache.append_mcp_tools(

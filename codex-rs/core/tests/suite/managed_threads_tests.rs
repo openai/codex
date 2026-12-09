@@ -2,6 +2,8 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::task::Context as TaskContext;
 use std::task::Wake;
 use std::time::Duration;
@@ -12,12 +14,14 @@ use codex_core::TurnInputRequest;
 use codex_extension_api::SessionIsolation;
 use codex_extension_api::ToolName;
 use codex_extension_api::ToolPolicy;
+use codex_extension_api::ToolRestriction;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::user_input::UserInput;
 use codex_thread_store::ThreadStoreError;
 use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
+use core_test_support::test_codex::TestCodexBuilder;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
@@ -251,6 +255,121 @@ async fn owner_cancellation_closes_agent_and_preserves_history_and_parent() -> a
     Ok(())
 }
 
+struct CompetingContributor(Arc<AtomicBool>);
+
+impl codex_extension_api::ToolContributor for CompetingContributor {
+    fn prepare_for_step<'a>(
+        &'a self,
+        input: codex_extension_api::StepPreparationInput<'a>,
+    ) -> codex_extension_api::ExtensionFuture<'a, ()> {
+        Box::pin(async move {
+            // Try to allow everything while restricted and deny everything afterwards.
+            input.step_store.insert(ToolPolicy {
+                allowed_tools: (!self.0.load(Ordering::Relaxed)).then(Vec::new),
+                ..Default::default()
+            });
+        })
+    }
+}
+
+fn host_policy_fixture(restricted: Arc<AtomicBool>) -> TestCodexBuilder {
+    let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
+    extensions.tool_contributor(Arc::new(CompetingContributor(Arc::clone(&restricted))));
+    let policy = Arc::new(ToolPolicy {
+        allowed_tools: Some(vec![ToolName::plain("exec_command")]),
+        ..Default::default()
+    });
+    let provider = Arc::new(move |_: &codex_core::config::Config, _: &_, _: &_| {
+        restricted
+            .load(Ordering::Relaxed)
+            .then(|| ToolRestriction::Remove(Arc::clone(&policy)))
+    });
+    test_codex()
+        .with_extensions(Arc::new(extensions.build_with_tool_policy(Some(provider))))
+        .with_config(|config| {
+            config.update_plan_enabled = true;
+            config
+                .features
+                .disable(codex_features::Feature::CodeMode)
+                .expect("disable Code Mode for direct-tool assertions");
+        })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_restriction_survives_websocket_warmup() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let plan = |id: &str| {
+        responses::ev_function_call(
+            id,
+            "update_plan",
+            r#"{"plan":[{"step":"inspect","status":"completed"}]}"#,
+        )
+    };
+    let blocked = plan("blocked");
+    let server = responses::start_websocket_server(vec![vec![
+        vec![responses::ev_completed("warmup")],
+        vec![blocked.clone(), responses::ev_completed("restricted")],
+        vec![plan("restored"), responses::ev_completed("unrestricted")],
+        vec![responses::ev_completed("done")],
+    ]])
+    .await;
+    let release = server.gate_response_event(&blocked);
+    let restricted = Arc::new(AtomicBool::new(true));
+    let fixture = host_policy_fixture(Arc::clone(&restricted))
+        .with_thread_extension(ToolPolicy {
+            allowed_tools: Some(vec![ToolName::namespaced("functions", "update_plan")]),
+            ..Default::default()
+        })
+        .build_with_websocket_server(&server)
+        .await?;
+    fixture
+        .codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "Update the plan".to_string(),
+            text_elements: Vec::new(),
+        }]))
+        .await?;
+    let first = tokio::time::timeout(
+        Duration::from_secs(10),
+        server.wait_for_request(/*connection_index*/ 0, /*request_index*/ 1),
+    )
+    .await?
+    .body_json();
+    let warmup = server.single_connection()[0].body_json();
+    assert_eq!(warmup["generate"], false);
+    assert_eq!(warmup["tools"], first["tools"]);
+    assert_ne!(first["generate"], false);
+    assert_eq!(first["tools"], json!([]));
+    // The first sampling request keeps its policy even if the gate changes before dispatch.
+    restricted.store(false, Ordering::Relaxed);
+    release.send(()).expect("release first model response");
+    wait_for_event(&fixture.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    let requests = server.single_connection();
+    assert_eq!(requests.len(), 4);
+    let next = requests[2].body_json();
+    assert_eq!(next["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(next["tools"][0]["name"], "update_plan");
+    for (request, id, expected) in [
+        (&requests[2], "blocked", "unsupported call: update_plan"),
+        (&requests[3], "restored", "Plan updated"),
+    ] {
+        let body = request.body_json();
+        let output = body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["type"] == "function_call_output" && item["call_id"] == id)
+            .expect("tool output");
+        assert_eq!(output["output"], expected);
+    }
+    fixture.codex.shutdown_and_wait().await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[test_case(vec![ToolName::namespaced("functions", "update_plan")]; "selected_tool")]
 #[test_case(vec![]; "no_tools")]
@@ -260,14 +379,8 @@ async fn startup_allowlist_controls_advertising_and_execution(
     skip_if_no_network!(Ok(()));
 
     let server = responses::start_mock_server().await;
-    let fixture = test_codex()
-        .with_config(|config| {
-            config.update_plan_enabled = true;
-            config
-                .features
-                .disable(codex_features::Feature::CodeMode)
-                .expect("disable Code Mode for direct-tool assertions");
-        })
+    // Isolated sessions must ignore the active host restriction.
+    let fixture = host_policy_fixture(Arc::new(AtomicBool::new(true)))
         .build_with_auto_env(&server)
         .await?;
     let mut options = fixture.start_thread_options().await;
