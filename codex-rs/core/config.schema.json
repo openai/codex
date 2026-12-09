@@ -1033,6 +1033,9 @@
             "defer_async_user_messaging": {
               "type": "boolean"
             },
+            "defer_current_time_tool": {
+              "type": "boolean"
+            },
             "defer_environment_context": {
               "type": "boolean"
             },
@@ -8600,6 +8603,9 @@
           "type": "boolean"
         },
         "defer_async_user_messaging": {
+          "type": "boolean"
+        },
+        "defer_current_time_tool": {
           "type": "boolean"
         },
         "defer_environment_context": {

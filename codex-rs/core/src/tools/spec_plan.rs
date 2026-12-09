@@ -1647,7 +1647,17 @@ fn add_core_utility_tools(
         .iter()
         .any(|tool| tool == "clock");
     if current_time_reminder_enabled || model_has_clock {
-        registry.add(CurrentTimeHandler);
+        let handler = CurrentTimeHandler;
+        let mode = effective_tool_mode(turn_context, context.model_info);
+        let exposure = if features.enabled(Feature::DeferCurrentTimeTool)
+            && exec_enabled(mode, registry)
+            && !is_excluded_from_code_mode(turn_context, &handler.tool_name())
+        {
+            ToolExposure::Deferred
+        } else {
+            ToolExposure::Direct
+        };
+        registry.add_with_exposure(handler, exposure);
     }
     if features.enabled(Feature::SleepTool)
         && match turn_context.config.sleep_tool_mode {

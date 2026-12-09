@@ -32,6 +32,7 @@ use core_test_support::responses::ResponsesRequest;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_completed_with_tokens;
+use core_test_support::responses::ev_custom_tool_call;
 use core_test_support::responses::ev_function_call;
 use core_test_support::responses::ev_function_call_with_namespace;
 use core_test_support::responses::ev_response_created;
@@ -45,6 +46,8 @@ use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use test_case::test_case;
+
+use super::code_mode::custom_tool_output_last_non_empty_text;
 
 const FIRST_REMINDER: &str =
     "<current_time_reminder>It is 2026-06-17 17:34:15 UTC.</current_time_reminder>";
@@ -909,6 +912,62 @@ async fn current_time_tool_returns_the_latest_time() -> Result<()> {
         Some("It is 2026-06-17 17:35:15 UTC.".to_string())
     );
 
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn current_time_tool_is_discoverable_in_code_mode() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    const CALL_ID: &str = "current-time";
+    let server = start_mock_server().await;
+    let responses = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_response_created("resp-1"),
+                ev_custom_tool_call(
+                    CALL_ID,
+                    "exec",
+                    r#"
+const clock = ALL_TOOLS.find(({name}) => name === "clock__curr_time");
+text((await tools[clock.name]({})).current_time);
+"#,
+                ),
+                ev_completed("resp-1"),
+            ]),
+            sse(vec![ev_response_created("resp-2"), ev_completed("resp-2")]),
+        ],
+    )
+    .await;
+    let test = test_codex_with_fixed_clock()
+        .with_model("gpt-5.4")
+        .with_config(|config| {
+            enable_current_time_reminder(
+                config,
+                /*interval*/ 3_000,
+                CurrentTimeSource::External,
+            );
+            config
+                .features
+                .enable(Feature::CodeModeOnly)
+                .expect("enable Code Mode Only");
+            config
+                .features
+                .enable(Feature::DeferCurrentTimeTool)
+                .expect("defer the current-time tool");
+        })
+        .build_with_auto_env(&server)
+        .await?;
+
+    test.submit_turn("check the current time").await?;
+
+    let requests = responses.requests();
+    assert!(!requests[0].body_contains_text("clock__curr_time"));
+    assert_eq!(
+        custom_tool_output_last_non_empty_text(&requests[1], CALL_ID).as_deref(),
+        Some("2026-06-17 17:34:15 UTC")
+    );
     Ok(())
 }
 

@@ -1381,8 +1381,10 @@ async fn sleep_tool_follows_current_time_config() {
     );
 }
 
+#[test_case::test_case(false; "default clock exposure")]
+#[test_case::test_case(true; "deferred current time")]
 #[tokio::test]
-async fn sleep_tool_stays_direct_and_outside_code_mode() {
+async fn clock_tools_in_code_mode(defer_current_time: bool) {
     for code_mode_only in [false, true] {
         let plan = probe(|turn| {
             set_features(
@@ -1396,6 +1398,9 @@ async fn sleep_tool_stays_direct_and_outside_code_mode() {
             if code_mode_only {
                 set_feature(turn, Feature::CodeModeOnly, /*enabled*/ true);
             }
+            if defer_current_time {
+                set_feature(turn, Feature::DeferCurrentTimeTool, /*enabled*/ true);
+            }
             update_config(turn, |config| {
                 config.current_time_reminder = Some(CurrentTimeReminderConfig {
                     sleep_tool: true,
@@ -1406,14 +1411,27 @@ async fn sleep_tool_stays_direct_and_outside_code_mode() {
         })
         .await;
 
-        assert!(
-            plan.namespace_function_names("clock")
-                .iter()
-                .any(|name| name == "sleep")
+        let expected_clock_functions: &[&str] = if defer_current_time || code_mode_only {
+            &["sleep"]
+        } else {
+            &["curr_time", "sleep"]
+        };
+        assert_eq!(
+            plan.namespace_function_names("clock"),
+            expected_clock_functions
         );
+        let current_time_tool_name = ToolName::namespaced("clock", "curr_time").to_string();
         let sleep_tool_name = ToolName::namespaced("clock", "sleep").to_string();
         let wait_agent_tool_name =
             ToolName::namespaced(MULTI_AGENT_V2_NAMESPACE, "wait_agent").to_string();
+        assert_eq!(
+            plan.exposure(&current_time_tool_name),
+            if defer_current_time {
+                ToolExposure::Deferred
+            } else {
+                ToolExposure::Direct
+            }
+        );
         assert_eq!(
             plan.exposure(&sleep_tool_name),
             ToolExposure::DirectModelOnly
@@ -1423,9 +1441,10 @@ async fn sleep_tool_stays_direct_and_outside_code_mode() {
         let ToolSpec::Freeform(exec) = plan.visible_spec(codex_code_mode::PUBLIC_TOOL_NAME) else {
             panic!("expected code mode exec tool");
         };
-        if code_mode_only {
-            assert!(exec.description.contains("clock__curr_time"));
-        }
+        assert_eq!(
+            exec.description.contains("clock__curr_time"),
+            code_mode_only && !defer_current_time
+        );
         assert!(!exec.description.contains("clock__sleep"));
     }
 }
