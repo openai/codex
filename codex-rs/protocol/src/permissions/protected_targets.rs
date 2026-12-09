@@ -1,5 +1,6 @@
 //! Protects metadata symlinks and their targets across writable roots unless explicitly writable.
 
+use super::FileSystemPolicyProjection;
 use crate::protocol::WritableRoot;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
@@ -17,6 +18,7 @@ pub(crate) enum Protection {
 
 pub(super) fn protect_metadata_symlink_targets(
     roots: &mut [WritableRoot],
+    projection: FileSystemPolicyProjection,
     is_source: impl Fn(&AbsolutePathBuf) -> bool,
     inherited: impl Iterator<Item = AbsolutePathBuf>,
 ) -> io::Result<()> {
@@ -54,10 +56,13 @@ pub(super) fn protect_metadata_symlink_targets(
         return Ok(());
     }
 
-    for root in roots {
+    let physical_roots = roots
+        .iter()
+        .map(|r| physical_path(&r.root))
+        .collect::<io::Result<Vec<_>>>()?;
+    for (root, physical_root) in roots.iter_mut().zip(&physical_roots) {
         // Compare physical paths, but put each exclusion back under the original root.
         // Resolving an alias here can restrict a grant; it never redirects the grant.
-        let physical_root = physical_path(&root.root)?;
         let logical_root = PathUri::from_abs_path(&root.root);
         for (source, paths) in &protected {
             if is_source(&root.root) && logical_root.starts_with(source) {
@@ -65,23 +70,31 @@ pub(super) fn protect_metadata_symlink_targets(
                 continue;
             }
             for (path, protection) in paths {
-                let suffix = path.strip_prefix(&physical_root).ok();
+                let suffix = path.strip_prefix(physical_root).ok();
                 let exclusion = if let Some(suffix) = suffix {
                     AbsolutePathBuf::from_absolute_path(root.root.as_path().join(suffix))?
                 } else if physical_root.starts_with(path) {
+                    // A write grant inside a traversal directory cannot replace it.
+                    if projection == FileSystemPolicyProjection::LinuxMounts
+                        && *protection == Protection::Entry
+                        && !physical_roots.iter().any(|r| path.starts_with(r))
+                    {
+                        continue;
+                    }
                     // A grant rooted inside the protected target must not reopen it either.
                     root.root.clone()
                 } else {
                     continue;
                 };
                 match protection {
-                    Protection::Entry => {
+                    Protection::Entry if projection != FileSystemPolicyProjection::LinuxMounts => {
                         if suffix.is_some() {
                             root.protected_entries.insert(exclusion);
                         }
                         root.protected_entries.insert(path.clone());
                     }
-                    Protection::Subtree => {
+                    // A bind mount must protect the entire root-local subtree to seal its entry.
+                    Protection::Entry | Protection::Subtree => {
                         if !root.read_only_subpaths.contains(&exclusion) {
                             root.read_only_subpaths.push(exclusion);
                         }

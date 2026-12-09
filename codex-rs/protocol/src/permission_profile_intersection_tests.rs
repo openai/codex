@@ -13,7 +13,7 @@ use crate::permissions::FileSystemAccessMode::Deny;
 use crate::permissions::FileSystemAccessMode::Read;
 use crate::permissions::FileSystemAccessMode::Write;
 use crate::permissions::FileSystemPath;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::permissions::FileSystemPolicyProjection;
 use crate::permissions::FileSystemSandboxEntry;
 use crate::permissions::FileSystemSandboxPolicy;
@@ -361,7 +361,7 @@ fn canonical_grants_cannot_escape_through_readable_or_writable_symlinks() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn resume_keeps_metadata_link_entries_without_sealing_siblings() {
     use std::os::unix::fs::symlink;
@@ -464,6 +464,28 @@ fn resume_keeps_metadata_link_entries_without_sealing_siblings() {
         let policy = intersection(authority, &reader, &project).file_system_sandbox_policy();
         let roots = policy.get_readable_roots_with_cwd(&project);
         assert_eq!(roots, std::slice::from_ref(&agents));
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let src = project.join("src");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::remove_dir(&agents).unwrap();
+        symlink(&shared, &agents).unwrap();
+        let base = special(Minimal, Read);
+        let saved = managed(vec![base.clone(), entry(&src, Write), entry(&agents, Read)]);
+        let owner = managed(vec![base, entry(&project, Write)]);
+        assert!(matches!(
+            intersect_effective_permission_profiles(&owner, &saved, &project),
+            Err(PermissionIntersectionError::UnsupportedPath(_))
+        ));
+        std::fs::remove_file(&agents).unwrap();
+        symlink(&src, &agents).unwrap();
+        assert!(
+            intersection(&owner, &saved, &project)
+                .file_system_sandbox_policy()
+                .can_read_local_path_with_cwd(&src, &project)
+        );
     }
 
     let nested_child = rooted(&shared, Write, [entry(&pivot, Write)]);

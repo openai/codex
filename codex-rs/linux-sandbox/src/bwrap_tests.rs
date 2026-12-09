@@ -318,13 +318,13 @@ fn symlinked_writable_roots_bind_real_target_and_remap_carveouts() {
     let temp_dir = TempDir::new().expect("temp dir");
     let real_root = temp_dir.path().join("real");
     let link_root = temp_dir.path().join("link");
-    let blocked = real_root.join("blocked");
+    let blocked = real_root.join("sub/blocked");
     std::fs::create_dir_all(&blocked).expect("create blocked dir");
     std::os::unix::fs::symlink(&real_root, &link_root).expect("create symlinked root");
 
     let link_root =
         AbsolutePathBuf::from_absolute_path(&link_root).expect("absolute symlinked root");
-    let link_blocked = link_root.join("blocked");
+    let link_blocked = link_root.join("sub/blocked");
     let real_root_str = path_to_string(&real_root);
     let real_blocked_str = path_to_string(&blocked);
     let policy = FileSystemSandboxPolicy::restricted(vec![
@@ -359,6 +359,33 @@ fn symlinked_writable_roots_bind_real_target_and_remap_carveouts() {
                 real_blocked_str.as_str(),
             ]
     }));
+    let sub = real_root.join("sub");
+    // Retarget the alias after selecting the physical root but before planning the mask.
+    let roots = policy.get_writable_roots_with_cwd(temp_dir.path());
+    let root = &roots[0];
+    std::fs::remove_file(&root.root).unwrap();
+    std::os::unix::fs::symlink(temp_dir.path(), &root.root).unwrap();
+    let mut parents = BTreeSet::new();
+    let mask = plan_read_only_mount(
+        root,
+        &real_root,
+        &root.root.join("sub/blocked"),
+        &mut parents,
+    )
+    .unwrap();
+    assert_eq!(mask, blocked);
+    assert_eq!(parents, BTreeSet::from([sub.clone()]));
+    let moved = real_root.join("moved");
+    std::fs::rename(&sub, &moved).unwrap();
+    let bind = args
+        .args
+        .windows(3)
+        .find(|w| w[0] == "--bind-fd" && w[2] == path_to_string(&sub))
+        .unwrap();
+    assert_eq!(
+        std::fs::read_link(format!("/proc/self/fd/{}", bind[1])).unwrap(),
+        moved
+    );
 }
 
 #[cfg(unix)]
@@ -570,6 +597,16 @@ fn missing_read_only_subpath_uses_empty_file_bind_data() {
         !blocked.exists() && !second_blocked.exists(),
         "missing path mask should not materialize host-side metadata paths at arg construction time",
     );
+
+    // Another command can have created a placeholder under an arbitrary name.
+    File::create(&blocked).unwrap();
+    let concurrent =
+        create_filesystem_args(&policy, temp_dir.path(), BwrapOptions::default()).unwrap();
+    assert_eq!(
+        synthetic_mount_target_paths(&concurrent),
+        synthetic_mount_target_paths(&args)
+    );
+    assert!(concurrent.synthetic_mount_targets[0].preserves_pre_existing_path());
 }
 
 #[test]
@@ -721,6 +758,41 @@ fn ignores_missing_writable_roots() {
         !args.args.iter().any(|arg| arg == &missing_root),
         "missing writable root should be skipped",
     );
+
+    // A mounted root still needs a complete metadata walk.
+    let existing_root = Path::new(&existing_root);
+    let source = existing_root.join(".codex");
+    std::os::unix::fs::symlink("x".repeat(256), &source)
+        .expect("create unresolvable metadata link");
+    let err = create_filesystem_args(&policy, temp_dir.path(), BwrapOptions::default())
+        .expect_err("invalid metadata under a mounted root must stop launch");
+    assert!(
+        matches!(err.details(), codex_protocol::error::CodexErrorDetails::Io(e) if e.raw_os_error() == Some(libc::ENAMETOOLONG)),
+        "{err:?}"
+    );
+
+    std::fs::remove_file(source).unwrap();
+    let former = TempDir::new().unwrap();
+    let source = former.path().join(".codex");
+    let raw = existing_root.join(OsString::from_vec(b"settings-\xff".to_vec()));
+    std::os::unix::fs::symlink(&raw, &source).unwrap();
+    let mut policy = policy;
+    policy.entries.push(FileSystemSandboxEntry::new(
+        FileSystemPath::Special {
+            value: FileSystemSpecialPath::InheritedMetadata {
+                source: AbsolutePathBuf::try_from(source).unwrap(),
+            },
+        },
+        FileSystemAccessMode::Deny,
+    ));
+    for existing in [false, true] {
+        if existing {
+            std::fs::write(&raw, "original").unwrap();
+        }
+        let err = create_filesystem_args(&policy, temp_dir.path(), BwrapOptions::default())
+            .expect_err("never mount a lossy replacement name");
+        assert!(err.to_string().contains("UTF-8"), "{err}");
+    }
 }
 
 #[test]

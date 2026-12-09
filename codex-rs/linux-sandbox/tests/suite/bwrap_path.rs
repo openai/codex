@@ -95,7 +95,14 @@ fn child_workdir_does_not_probe_or_launch_writable_parent_bwrap() {
 
 #[test]
 fn managed_network_does_not_probe_writable_bwrap() {
-    let temp = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    // The positive control must be outside a checkout. Bazel runfiles already
+    // meet that requirement and can be executable even when TMPDIR is noexec.
+    let temp = if std::env::var_os("TEST_SRCDIR").is_some() {
+        tempfile::tempdir_in(std::env::current_dir().unwrap())
+    } else {
+        tempfile::tempdir()
+    }
+    .unwrap();
     let bin = temp.path().join("bin");
     let cwd = temp.path().join("cwd");
     std::fs::create_dir(&bin).unwrap();
@@ -153,7 +160,40 @@ fn managed_network_does_not_probe_writable_bwrap() {
         !marker.exists(),
         "legacy gitfile carveout authorized its own bwrap: {output:?}"
     );
+    let narrowed = run(&PermissionProfile::read_only(), &marker);
+    assert!(!marker.exists(), "checkout bwrap ran: {narrowed:?}");
     std::fs::remove_file(temp.path().join(".git")).unwrap();
+
+    let policy = PermissionProfile::read_only()
+        .file_system_sandbox_policy()
+        .with_additional_writable_roots(&cwd, &[AbsolutePathBuf::try_from(temp.path()).unwrap()]);
+    let profile =
+        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted);
+    // A removed project can still protect bin without making its executable trusted.
+    let project = tempfile::tempdir_in(temp.path().parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&bin, project.path().join(".codex")).unwrap();
+    let restrict =
+        |p| PermissionProfile::from_runtime_permissions(&p, NetworkSandboxPolicy::Restricted);
+    let parent = restrict(policy.with_additional_writable_roots(
+        &cwd,
+        &[AbsolutePathBuf::try_from(project.path()).unwrap()],
+    ));
+    let mut limited = PermissionProfile::read_only()
+        .file_system_sandbox_policy()
+        .with_additional_writable_roots(&cwd, &[AbsolutePathBuf::try_from(bin.as_path()).unwrap()]);
+    let only_bin = restrict(limited.clone());
+    limited.entries.retain(|entry| entry.access.can_write());
+    for child in [&profile, &only_bin, &restrict(limited)] {
+        use codex_protocol::intersect_effective_permission_profiles as intersect;
+        let resumed = intersect(&parent, child, &cwd).unwrap();
+        let repeated = intersect(child, &resumed, &cwd).unwrap();
+        for effective in [&resumed, &repeated] {
+            let policy = effective.file_system_sandbox_policy();
+            assert!(!policy.can_write_local_path_with_cwd(&bin, &cwd));
+            let output = run(effective, &marker);
+            assert!(!marker.exists(), "untrusted probe: {output:?}");
+        }
+    }
 
     // A failed metadata walk must not make a writable PATH look read-only.
     let mut link = temp.path().join(".codex");
@@ -163,15 +203,31 @@ fn managed_network_does_not_probe_writable_bwrap() {
         link = next;
     }
     std::fs::create_dir(&link).unwrap();
-    let policy = PermissionProfile::read_only()
-        .file_system_sandbox_policy()
-        .with_additional_writable_roots(&cwd, &[AbsolutePathBuf::try_from(temp.path()).unwrap()]);
-    let profile =
-        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted);
     let marker = temp.path().join("unresolved");
     let output = run(&profile, &marker);
     assert!(
         !marker.exists(),
         "unresolved writable bwrap was probed: {output:?}"
+    );
+
+    // With only cwd writable, its broken metadata must not hide the helper in sibling bin.
+    std::os::unix::fs::symlink(temp.path().join(".codex"), cwd.join(".codex")).unwrap();
+    let cwd_profile = PermissionProfile::workspace_write_with(
+        &[],
+        NetworkSandboxPolicy::Restricted,
+        /*exclude_tmpdir_env_var*/ true,
+        /*exclude_slash_tmp*/ true,
+    );
+    let trusted_marker = temp.path().join("trusted");
+    let output = run(&cwd_profile, &trusted_marker);
+    assert!(trusted_marker.exists(), "trusted probe blocked: {output:?}");
+
+    // The repository can point .codex at its own bin directory before the sandbox starts.
+    std::fs::remove_file(temp.path().join(".codex")).unwrap();
+    std::os::unix::fs::symlink(&bin, temp.path().join(".codex")).unwrap();
+    let output = run(&profile, &marker);
+    assert!(
+        !marker.exists(),
+        "repository metadata authorized its own bwrap: {output:?}"
     );
 }

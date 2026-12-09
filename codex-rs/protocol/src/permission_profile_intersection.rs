@@ -20,7 +20,7 @@ use crate::permissions::default_read_only_subpaths_for_writable_root;
 use crate::permissions::is_protected_metadata_name;
 use crate::permissions::project_roots_glob_pattern;
 
-const METADATA_LINKS: bool = cfg!(target_os = "macos");
+const METADATA_LINKS: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 
 /// A policy cannot be intersected without weakening either input.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
@@ -326,6 +326,25 @@ pub fn intersect_effective_permission_profiles(
             }
             if !required_restriction && current.can_read() && access == FileSystemAccessMode::Read {
                 continue;
+            }
+            // Bubblewrap follows the source of an explicit read bind. The link name
+            // alone cannot authorize exposing its target to the resumed child.
+            if cfg!(target_os = "linux")
+                && access == FileSystemAccessMode::Read
+                && !unrestricted_reads
+                && path.is_symlink()
+            {
+                let target = path
+                    .canonicalize()
+                    .map_err(|e| PermissionIntersectionError::UnsupportedPath(e.to_string()))?;
+                if sources.iter().any(|(policy, denies)| {
+                    !effective_access(policy, *denies, &target, cwd).can_read()
+                }) {
+                    return Err(PermissionIntersectionError::UnsupportedPath(format!(
+                        "metadata link escapes readable roots: {}",
+                        path.display()
+                    )));
+                }
             }
         }
         if access == current

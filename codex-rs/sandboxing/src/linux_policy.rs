@@ -25,6 +25,7 @@ pub(super) struct LinuxBinding {
     pub(super) command_cwd: Option<BoundCwd>,
     // Keep the original ceiling only when the bound policy would exceed it.
     ceiling: Option<FileSystemAccessMode>,
+    pub(super) implicit_tmpdir_root: Option<AbsolutePathBuf>,
     original_legacy: Option<FileSystemSandboxPolicy>,
 }
 
@@ -50,7 +51,7 @@ impl LinuxBinding {
 /// policies distinguish a writable `/` from the symbolic `:root` grant.
 pub(super) fn linux_helper_permissions(
     exec: &crate::SandboxExecRequest,
-    binding: Option<LinuxBinding>,
+    binding: Option<&LinuxBinding>,
 ) -> io::Result<Option<PermissionProfile>> {
     let Some(binding) = binding else {
         return Ok(None);
@@ -154,13 +155,18 @@ pub(super) fn bind_linux_policy_environment(
     // ReadOnly even if the full-disk classification is unchanged.
     let original_legacy = check_legacy.then(|| original.clone());
     *entries = original.entries;
-    let command_cwd = bind_linux_paths(entries, command_cwd, command_env, policy_cwd)?;
-    let binding = (full_disk_access_ceiling.is_some() || check_legacy || command_cwd.is_some())
-        .then_some(LinuxBinding {
-            ceiling: full_disk_access_ceiling,
-            original_legacy,
-            command_cwd,
-        });
+    let (command_cwd, implicit_tmpdir_root) =
+        bind_linux_paths(entries, command_cwd, command_env, policy_cwd)?;
+    let binding = (full_disk_access_ceiling.is_some()
+        || check_legacy
+        || command_cwd.is_some()
+        || implicit_tmpdir_root.is_some())
+    .then_some(LinuxBinding {
+        ceiling: full_disk_access_ceiling,
+        original_legacy,
+        command_cwd,
+        implicit_tmpdir_root,
+    });
     Ok(binding)
 }
 
@@ -169,7 +175,7 @@ fn bind_linux_paths(
     command_cwd: &PathUri,
     command_env: &std::collections::HashMap<String, String>,
     policy_cwd: &PathUri,
-) -> io::Result<Option<BoundCwd>> {
+) -> io::Result<(Option<BoundCwd>, Option<AbsolutePathBuf>)> {
     use codex_shell_command::shell_detect::get_user_home_path;
     use std::cell::LazyCell;
     use std::path::PathBuf;
@@ -195,7 +201,9 @@ fn bind_linux_paths(
         });
     }
     let mut resolved_cwd = None;
-    for entry in entries {
+    let mut tmpdir_writes = 0;
+    let mut implicit_tmpdir_root = None;
+    for entry in entries.iter_mut() {
         match &mut entry.path {
             FileSystemPath::Special {
                 value: FileSystemSpecialPath::Tmpdir,
@@ -223,7 +231,12 @@ fn bind_linux_paths(
                     };
                     path = cwd.path.as_path().join(path);
                 }
-                entry.path = resolve(path)?.into();
+                let path = resolve(path)?;
+                if entry.access.can_write() {
+                    tmpdir_writes += 1;
+                    implicit_tmpdir_root = Some(path.to_abs_path()?);
+                }
+                entry.path = path.into();
             }
             FileSystemPath::GlobPattern { pattern }
                 if entry.access == FileSystemAccessMode::Deny =>
@@ -245,5 +258,25 @@ fn bind_linux_paths(
             _ => {}
         }
     }
-    Ok(resolved_cwd)
+    // An explicit writable grant for the same path keeps its repository metadata protections.
+    let implicit_tmpdir_root = implicit_tmpdir_root.filter(|tmpdir| {
+        entries
+            .iter()
+            .filter(|entry| {
+                entry.access.can_write()
+                    && match &entry.path {
+                        FileSystemPath::Path { path } => {
+                            path.to_abs_path().ok().as_ref() == Some(tmpdir)
+                        }
+                        // The helper can encode :root as the literal / to preserve the approved access ceiling.
+                        FileSystemPath::Special {
+                            value: FileSystemSpecialPath::Root,
+                        } => tmpdir.as_path() == std::path::Path::new("/"),
+                        _ => false,
+                    }
+            })
+            .count()
+            == tmpdir_writes
+    });
+    Ok((resolved_cwd, implicit_tmpdir_root))
 }

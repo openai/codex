@@ -13,7 +13,7 @@ fn legacy_landlock_flag_is_included_when_requested() {
     let default_bwrap = create_linux_sandbox_command_args_for_permission_profile(
         command.clone(),
         command_cwd,
-        &permission_profile,
+        serde_json::to_string(&permission_profile).unwrap(),
         cwd,
         LinuxSandboxMode::resolve(
             /*use_legacy_landlock*/ false, /*managed_network*/ None,
@@ -27,7 +27,7 @@ fn legacy_landlock_flag_is_included_when_requested() {
     let legacy_landlock = create_linux_sandbox_command_args_for_permission_profile(
         command,
         command_cwd,
-        &permission_profile,
+        serde_json::to_string(&permission_profile).unwrap(),
         cwd,
         LinuxSandboxMode::resolve(
             /*use_legacy_landlock*/ true, /*managed_network*/ None,
@@ -53,7 +53,7 @@ fn managed_context_takes_precedence_over_legacy_landlock() {
     let args = create_linux_sandbox_command_args_for_permission_profile(
         command,
         command_cwd,
-        &permission_profile,
+        serde_json::to_string(&permission_profile).unwrap(),
         cwd,
         LinuxSandboxMode::resolve(/*use_legacy_landlock*/ true, Some(&route)),
     );
@@ -78,7 +78,7 @@ fn permission_profile_flag_is_included() {
     let args = create_linux_sandbox_command_args_for_permission_profile(
         command,
         command_cwd,
-        &permission_profile,
+        serde_json::to_string(&permission_profile).unwrap(),
         cwd,
         LinuxSandboxMode::LegacyLandlock,
     );

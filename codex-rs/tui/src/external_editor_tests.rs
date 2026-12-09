@@ -58,6 +58,12 @@ fn editor_directory_is_inside_isolated_codex_home() {
 
     assert_eq!(directory, paths.codex_home.join("editor"));
     assert!(directory.is_dir());
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        std::os::unix::fs::symlink("x".repeat(256), paths.cwd.join(".agents")).unwrap();
+        assert!(editor_directory(&[&paths.codex_home], &policy, &paths.cwd).is_err());
+    }
 }
 
 #[test]

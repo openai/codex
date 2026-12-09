@@ -276,9 +276,16 @@ pub fn find_executable_in_search_paths(
             })
             .as_ref()
     };
+    // Losing a write grant does not make previously installed code trustworthy.
+    let previous_projects = file_system_policy
+        .entries
+        .iter()
+        .filter_map(|entry| entry.inherited_metadata_source()?.parent())
+        .collect::<std::collections::BTreeSet<_>>();
     let policy_can_write = |path: &Path| {
         resolved_policy().is_none_or(|resolved| {
             resolved.has_full_disk_write_access
+                || previous_projects.iter().any(|root| path.starts_with(root))
                 || resolved
                     .writable_roots
                     .iter()
@@ -363,6 +370,17 @@ pub fn find_executable_in_search_paths(
                 return None;
             }
             let path = std::fs::canonicalize(path).ok()?;
+            // The parent itself can switch profiles before the first child
+            // resume. A checkout on PATH is not a system Bubblewrap install.
+            if program == SYSTEM_BWRAP_PROGRAM
+                && current_user_can_modify(&path)
+                && path.ancestors().skip(1).any(|dir| {
+                    let git = dir.join(".git");
+                    git.is_file() || git.join("HEAD").try_exists().unwrap_or(true)
+                })
+            {
+                return None;
+            }
             // Preserve read-only carveouts, but also check ancestors: a protected
             // file can still be replaced by renaming a writable parent directory.
             // Host-protected installations remain usable even with full-disk writes.

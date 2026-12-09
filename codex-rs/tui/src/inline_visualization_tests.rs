@@ -62,6 +62,35 @@ fn granted_visualization_root_overrides_thread_id_derived_root() {
     assert!(context.link_for("chart.html").is_some());
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn viewer_cache_must_be_protected() -> anyhow::Result<()> {
+    let (codex_home, granted_context) = context_with_fragment("<div>chart</div>");
+    let thread_id = ThreadId::new();
+    use crate::legacy_core::config::ConfigBuilder;
+    use codex_config::LoaderOverrides;
+    use codex_protocol::models::PermissionProfile;
+    use codex_protocol::permissions::NetworkSandboxPolicy;
+
+    let mut config = ConfigBuilder::default()
+        .codex_home(codex_home.path().to_path_buf())
+        .fallback_cwd(Some(granted_context.thread_dir))
+        .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
+        .build()
+        .await?;
+    let profile = PermissionProfile::workspace_write_with(
+        &[],
+        NetworkSandboxPolicy::Restricted,
+        /*exclude_tmpdir_env_var*/ true,
+        /*exclude_slash_tmp*/ true,
+    );
+    config.permissions.set_permission_profile(profile)?;
+    assert!(InlineVisualizationContext::from_config(&config, thread_id).is_some());
+    std::os::unix::fs::symlink("x".repeat(256), config.cwd.join(".agents"))?;
+    assert!(InlineVisualizationContext::from_config(&config, thread_id).is_none());
+    Ok(())
+}
+
 fn line_text(line: &ratatui::text::Line<'_>) -> String {
     line.spans
         .iter()

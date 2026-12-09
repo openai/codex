@@ -362,7 +362,8 @@ fn cleanup_synthetic_mount_targets_removes_only_empty_mount_targets() {
         crate::bwrap::SyntheticMountTarget::missing_empty_directory(&empty_dir),
         crate::bwrap::SyntheticMountTarget::missing(&non_empty_file),
         crate::bwrap::SyntheticMountTarget::missing(&missing_file),
-    ]);
+    ])
+    .expect("register targets");
     cleanup_synthetic_mount_targets(&registrations);
 
     assert!(!empty_file.exists());
@@ -395,7 +396,8 @@ fn cleanup_synthetic_mount_targets_waits_for_other_active_registrations() {
     std::fs::create_dir(&empty_dir).expect("create empty dir");
     let target = crate::bwrap::SyntheticMountTarget::missing_empty_directory(&empty_dir);
 
-    let registrations = register_synthetic_mount_targets(std::slice::from_ref(&target));
+    let registrations =
+        register_synthetic_mount_targets(std::slice::from_ref(&target)).expect("register targets");
     let active_marker = registrations[0].marker_dir.join("1");
     std::fs::write(&active_marker, "").expect("write active marker");
 
@@ -403,7 +405,8 @@ fn cleanup_synthetic_mount_targets_waits_for_other_active_registrations() {
     assert!(empty_dir.exists());
 
     std::fs::remove_file(active_marker).expect("remove active marker");
-    let registrations = register_synthetic_mount_targets(std::slice::from_ref(&target));
+    let registrations =
+        register_synthetic_mount_targets(std::slice::from_ref(&target)).expect("register targets");
     cleanup_synthetic_mount_targets(&registrations);
 
     assert!(!empty_dir.exists());
@@ -415,14 +418,17 @@ fn cleanup_synthetic_mount_targets_removes_transient_file_after_concurrent_owner
     let empty_file = temp_dir.path().join(".git");
     let first_target = crate::bwrap::SyntheticMountTarget::missing(&empty_file);
 
-    let first_registrations = register_synthetic_mount_targets(&[first_target]);
+    let first_registrations =
+        register_synthetic_mount_targets(&[first_target]).expect("register targets");
     std::fs::write(&empty_file, "").expect("write transient empty file");
     let active_marker = first_registrations[0].marker_dir.join("1");
     std::fs::write(&active_marker, SYNTHETIC_MOUNT_MARKER_SYNTHETIC).expect("write active marker");
     let metadata = std::fs::symlink_metadata(&empty_file).expect("stat empty file");
     let second_target =
         crate::bwrap::SyntheticMountTarget::existing_empty_file(&empty_file, &metadata);
-    let second_registrations = register_synthetic_mount_targets(&[second_target]);
+    let second_registrations =
+        register_synthetic_mount_targets(std::slice::from_ref(&second_target))
+            .expect("register targets");
 
     cleanup_synthetic_mount_targets(&first_registrations);
     assert!(empty_file.exists());
@@ -431,6 +437,9 @@ fn cleanup_synthetic_mount_targets_removes_transient_file_after_concurrent_owner
     cleanup_synthetic_mount_targets(&second_registrations);
 
     assert!(!empty_file.exists());
+
+    // A third launch planned the same bind before the last owner exited.
+    assert!(register_synthetic_mount_targets(&[second_target]).is_err());
 }
 
 #[test]
@@ -444,8 +453,10 @@ fn cleanup_synthetic_mount_targets_preserves_real_pre_existing_empty_file() {
     let second_target =
         crate::bwrap::SyntheticMountTarget::existing_empty_file(&empty_file, &metadata);
 
-    let first_registrations = register_synthetic_mount_targets(&[first_target]);
-    let second_registrations = register_synthetic_mount_targets(&[second_target]);
+    let first_registrations =
+        register_synthetic_mount_targets(&[first_target]).expect("register targets");
+    let second_registrations =
+        register_synthetic_mount_targets(&[second_target]).expect("register targets");
 
     cleanup_synthetic_mount_targets(&first_registrations);
     cleanup_synthetic_mount_targets(&second_registrations);
@@ -597,6 +608,9 @@ fn non_managed_inner_command_omits_route_spec() {
     assert!(!args.iter().any(|arg| arg == "--proxy-route-spec"));
     let parsed = LinuxSandboxCommand::try_parse_from(args)
         .expect("unmanaged inner command should preserve ordinary sandbox mode");
+    let launch = parsed.permission_profile.expect("inner permission profile");
+    assert_eq!(launch.profile, permission_profile);
+    assert_eq!(launch.implicit_tmpdir_root, None);
     assert_eq!(parsed.managed_network, None);
 }
 

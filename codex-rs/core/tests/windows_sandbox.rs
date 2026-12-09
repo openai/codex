@@ -687,10 +687,22 @@ async fn windows_elevated_does_not_create_missing_workspace_metadata() -> anyhow
         codex_home_for_windows_sandbox_test("windows-elevated-missing-metadata-codex-home")?;
     let _codex_home_guard = EnvVarGuard::set("CODEX_HOME", codex_home.path().as_os_str());
     stage_windows_sandbox_helpers()?;
-    let workspace = TempDir::new()?;
+    let user_profile = dirs::home_dir().context("resolve user profile")?;
+    let workspace = TempDir::new_in(&user_profile)?;
+    let other = TempDir::new_in(&user_profile)?;
     let cwd = dunce::canonicalize(workspace.path())?.abs();
-    let permission_profile = PermissionProfile::workspace_write()
-        .materialize_project_roots_with_workspace_roots(std::slice::from_ref(&cwd));
+    let roots = [cwd.clone(), dunce::canonicalize(other.path())?.abs()];
+    let target = cwd.join("missing-target");
+    std::fs::create_dir(&target)?;
+    let junction = Command::new("cmd.exe")
+        .args(["/D", "/C", "mklink", "/J"])
+        .arg(other.path().join(".codex"))
+        .arg(target.as_path())
+        .output()?;
+    assert!(junction.status.success(), "mklink /J failed: {junction:?}");
+    std::fs::remove_dir(&target)?;
+    let permission_profile =
+        PermissionProfile::workspace_write().materialize_project_roots_with_workspace_roots(&roots);
 
     let output = process_exec_tool_call(
         ExecParams {
@@ -713,7 +725,7 @@ async fn windows_elevated_does_not_create_missing_workspace_metadata() -> anyhow
         },
         &permission_profile,
         &cwd,
-        std::slice::from_ref(&cwd),
+        &roots,
         &None,
         /*codex_self_exe*/ &None,
         /*use_legacy_landlock*/ false,
@@ -722,6 +734,7 @@ async fn windows_elevated_does_not_create_missing_workspace_metadata() -> anyhow
     .await?;
 
     assert_eq!(output.exit_code, 0, "sandboxed command should complete");
+    assert!(!target.try_exists()?, "setup created the junction target");
     for name in codex_protocol::permissions::PROTECTED_METADATA_PATH_NAMES {
         let path = cwd.join(name);
         assert!(

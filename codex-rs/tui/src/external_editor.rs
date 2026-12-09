@@ -6,6 +6,7 @@ use std::process::Stdio;
 
 #[cfg(windows)]
 use codex_protocol::permissions::FileSystemPath;
+use codex_protocol::permissions::FileSystemPolicyProjection;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 #[cfg(windows)]
 use codex_protocol::permissions::FileSystemSpecialPath;
@@ -62,7 +63,9 @@ pub(super) fn editor_directory(
     file_system_policy: &FileSystemSandboxPolicy,
     cwd: &Path,
 ) -> Result<PathBuf> {
-    let writable_roots = file_system_policy.get_writable_roots_with_cwd(cwd);
+    let writable_roots = file_system_policy
+        .resolve_for_enforcement(cwd, FileSystemPolicyProjection::Native)?
+        .writable_roots;
     #[cfg(windows)]
     let windows_temporary_roots = if !file_system_policy.has_full_disk_write_access()
         && file_system_policy.entries.iter().any(|entry| {

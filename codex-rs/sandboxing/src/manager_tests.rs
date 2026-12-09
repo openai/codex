@@ -1409,7 +1409,14 @@ fn linux_snapshot_environment_cannot_move_a_tmpdir_grant_or_a_home_denial() -> a
             .windows(2)
             .find(|pair| pair[0] == "--permission-profile")
             .expect("Linux permission profile");
-        let profile: PermissionProfile = serde_json::from_str(&json[1])?;
+        let wire: serde_json::Value = serde_json::from_str(&json[1])?;
+        assert_eq!(
+            wire.get("ambient_tmpdir"),
+            (original_access == Write)
+                .then(|| serde_json::Value::String(target.inferred_native_path_string()))
+                .as_ref(),
+        );
+        let profile: PermissionProfile = serde_json::from_value(wire)?;
         let policy = profile.file_system_sandbox_policy();
         let replay = |name: &str| PathUri::from_host_native_path(&request.env[name]);
         let context = FileSystemSandboxPolicyContext {
@@ -1462,6 +1469,24 @@ fn linux_snapshot_environment_cannot_move_a_tmpdir_grant_or_a_home_denial() -> a
             (access.can_read(), false)
         );
     }
+    // A directory-form URI cannot round-trip through the legacy helper wire.
+    let alias = PathUri::parse(&format!("{original}/"))?;
+    let policy = FileSystemSandboxPolicy::restricted(vec![
+        special(FileSystemSpecialPath::Tmpdir, Write),
+        FileSystemSandboxEntry::new(alias.into(), Write),
+    ]);
+    let profile =
+        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Enabled);
+    let invalid = prepare(
+        &profile,
+        absolute_home,
+        Some(&absolute),
+        /*use_legacy_landlock*/ false,
+    );
+    assert!(matches!(
+        invalid,
+        Err(super::SandboxTransformError::InvalidPolicy(_))
+    ));
     Ok(())
 }
 

@@ -6,6 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::DateTime;
 use codex_protocol::ThreadId;
+use codex_protocol::permissions::FileSystemPolicyProjection;
 use pulldown_cmark::Event;
 use pulldown_cmark::Options;
 use pulldown_cmark::Parser;
@@ -54,7 +55,10 @@ impl InlineVisualizationContext {
         if file_system_policy.has_full_disk_write_access() {
             return None;
         }
-        let writable_roots = file_system_policy.get_writable_roots_with_cwd(config.cwd.as_path());
+        let writable_roots = file_system_policy
+            .resolve_for_enforcement(config.cwd.as_path(), FileSystemPolicyProjection::Native)
+            .ok()?
+            .writable_roots;
         let context = Self::new_with_writable_roots(
             config.codex_home.as_path(),
             thread_id,

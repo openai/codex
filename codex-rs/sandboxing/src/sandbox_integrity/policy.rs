@@ -2,6 +2,7 @@
 //! Each checker owns further filesystem resolution of these roots and carveouts.
 
 use codex_protocol::permissions::FileSystemPath;
+use codex_protocol::permissions::FileSystemPolicyProjection;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::permissions::ReadDenyMatcher;
 use codex_protocol::protocol::WritableRoot;
@@ -25,7 +26,9 @@ pub(super) fn prepare_policy(
     let glob_denials = ReadDenyMatcher::try_new_for_local_paths(&glob_policy, cwd.as_path())
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     Ok(PreparedPolicy {
-        roots: policy.get_writable_roots_with_cwd(cwd.as_path()),
+        roots: policy
+            .resolve_for_enforcement(cwd.as_path(), FileSystemPolicyProjection::Native)?
+            .writable_roots,
         glob_denials,
     })
 }

@@ -15,13 +15,13 @@ fn prefers_system_bwrap_when_help_lists_argv0() {
             Some(SystemBwrapCapabilities {
                 supports_argv0: true,
                 supports_perms: true,
-                supports_ro_bind_fd: true,
+                supports_fd_binds: true,
             })
         }),
         Some(SystemBwrapLauncher {
             program: expected,
             supports_argv0: true,
-            supports_ro_bind_fd: true,
+            supports_fd_binds: true,
         })
     );
 }
@@ -36,13 +36,13 @@ fn prefers_system_bwrap_when_system_bwrap_lacks_argv0() {
             Some(SystemBwrapCapabilities {
                 supports_argv0: false,
                 supports_perms: true,
-                supports_ro_bind_fd: false,
+                supports_fd_binds: false,
             })
         }),
         Some(SystemBwrapLauncher {
             program: AbsolutePathBuf::from_absolute_path(fake_bwrap_path).expect("absolute"),
             supports_argv0: false,
-            supports_ro_bind_fd: false,
+            supports_fd_binds: false,
         })
     );
 }
@@ -56,7 +56,7 @@ fn ignores_system_bwrap_when_system_bwrap_lacks_perms() {
             Some(SystemBwrapCapabilities {
                 supports_argv0: false,
                 supports_perms: false,
-                supports_ro_bind_fd: false,
+                supports_fd_binds: false,
             })
         }),
         None
@@ -64,12 +64,12 @@ fn ignores_system_bwrap_when_system_bwrap_lacks_perms() {
 }
 
 #[test]
-fn detects_fd_backed_read_only_mount_support_in_system_bwrap_help() {
+fn detects_fd_backed_mount_support_in_system_bwrap_help() {
     let temp_dir = tempfile::tempdir().expect("temp directory");
     let fake_bwrap_path = temp_dir.path().join("bwrap");
     codex_utils_cargo_bin::write_executable(
         &fake_bwrap_path,
-        "#!/bin/sh\nprintf '%s\\n' '--as-pid-1' '--perms' '--argv0' '--ro-bind-fd'\n",
+        "#!/bin/sh\nprintf '%s\\n' '--as-pid-1' '--perms' '--argv0' '--bind-fd' '--ro-bind-fd'\n",
     )
     .expect("write fake bubblewrap");
 
@@ -78,7 +78,7 @@ fn detects_fd_backed_read_only_mount_support_in_system_bwrap_help() {
         Some(SystemBwrapCapabilities {
             supports_argv0: true,
             supports_perms: true,
-            supports_ro_bind_fd: true,
+            supports_fd_binds: true,
         })
     );
 }
@@ -123,7 +123,7 @@ fn translates_fd_mounts_for_legacy_system_bubblewrap() {
 fn translates_multiple_fd_mounts_for_legacy_system_bubblewrap() {
     let mut argv = vec![
         "bwrap".to_string(),
-        "--ro-bind-fd".to_string(),
+        "--bind-fd".to_string(),
         "7".to_string(),
         "/tmp/first".to_string(),
         "--ro-bind-fd".to_string(),
@@ -142,7 +142,7 @@ fn translates_multiple_fd_mounts_for_legacy_system_bubblewrap() {
         argv,
         vec![
             "bwrap".to_string(),
-            "--ro-bind".to_string(),
+            "--bind".to_string(),
             "/proc/self/fd/7".to_string(),
             "/tmp/first".to_string(),
             "--ro-bind".to_string(),

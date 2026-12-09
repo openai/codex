@@ -36,15 +36,19 @@ impl FileSystemPolicyProjection {
 
 /// Compatibility queries keep configured roots separate from launch restrictions.
 #[derive(Clone, Copy)]
-pub(super) enum RootResolution {
+pub(super) enum RootResolution<'a> {
     Compatibility(FileSystemPolicyProjection),
     Policy(FileSystemPolicyProjection),
+    PrepareLinuxMounts {
+        implicit_tmpdir_root: Option<&'a Path>,
+    },
 }
 
-impl RootResolution {
+impl<'a> RootResolution<'a> {
     pub(super) fn projection(self) -> FileSystemPolicyProjection {
         match self {
             Self::Compatibility(p) | Self::Policy(p) => p,
+            Self::PrepareLinuxMounts { .. } => FileSystemPolicyProjection::LinuxMounts,
         }
     }
 }
@@ -67,6 +71,7 @@ pub struct ResolvedFileSystemPermissions {
 
 impl FileSystemSandboxPolicy {
     /// Resolve the roots for one enforcement operation after binding executor-owned paths.
+    /// Returns an error if a protected metadata target cannot be resolved safely.
     pub fn resolve_for_enforcement(
         &self,
         cwd: &Path,
@@ -81,20 +86,45 @@ impl FileSystemSandboxPolicy {
         if projection == FileSystemPolicyProjection::PreSandboxExecutable
             && self.entries.iter().any(optional_read)
         {
-            policy
-                .to_mut()
-                .entries
-                .retain(|entry| !optional_read(entry));
+            // Resume may have replaced a whole writable grant with an optional Read.
+            // Treat it as writable only for host helper selection, never for launch.
+            for entry in &mut policy.to_mut().entries {
+                if optional_read(entry) {
+                    entry.access = FileSystemAccessMode::Write;
+                }
+            }
         }
         policy.resolve_roots(cwd, RootResolution::Policy(projection))
+    }
+
+    /// Resolve Linux mounts with the literal path that was granted only by the launch's `:tmpdir` rules.
+    pub fn resolve_for_linux_mounts(
+        &self,
+        cwd: &Path,
+        implicit_tmpdir_root: Option<&Path>,
+    ) -> io::Result<ResolvedFileSystemPermissions> {
+        self.resolve_roots(
+            cwd,
+            RootResolution::PrepareLinuxMounts {
+                implicit_tmpdir_root,
+            },
+        )
     }
 
     fn resolve_roots(
         &self,
         cwd: &Path,
-        resolution: RootResolution,
+        resolution: RootResolution<'_>,
     ) -> io::Result<ResolvedFileSystemPermissions> {
         let projection = resolution.projection();
+        let implicit_tmpdir_root = if let RootResolution::PrepareLinuxMounts {
+            implicit_tmpdir_root,
+        } = resolution
+        {
+            implicit_tmpdir_root
+        } else {
+            None
+        };
         let mut resolved = ResolvedFileSystemPermissions {
             has_full_disk_read_access: self.has_full_disk_read_access(),
             has_full_disk_write_access: self.has_full_disk_write_access(),
@@ -108,7 +138,7 @@ impl FileSystemSandboxPolicy {
         if resolved.has_full_disk_read_access && resolved.has_full_disk_write_access {
             return Ok(resolved);
         }
-        let entries = self.resolved_entries_with_cwd(cwd);
+        let entries = self.resolved_entries_with_bound_tmpdir(cwd, implicit_tmpdir_root);
         if entries.is_empty() {
             return Ok(resolved);
         }
