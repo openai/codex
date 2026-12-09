@@ -68,7 +68,12 @@ def terminal_image(case, font):
                 for left, right in zip(ImageColor.getrgb(fg), ImageColor.getrgb(bg))
             )
         draw.rectangle((x, y, x + span * 8 - 1, y + 15), fill=bg)
-        for character in cell["text"]:
+        # Represent a flag by its two country-code letters, one per cell.
+        text = cell["text"]
+        flag = span == 2 and len(text) == 2 and all("🇦" <= c <= "🇿" for c in text)
+        for offset, character in enumerate(text):
+            if flag:
+                character = chr(ord("A") + ord(character) - ord("🇦"))
             # Joiners and variation selectors affect shaping but have no ink.
             code = ord(character)
             if (
@@ -85,10 +90,11 @@ def terminal_image(case, font):
                 bits = int.from_bytes(bitmap[dy * stride : (dy + 1) * stride], "big")
                 for dx in range(8 * stride):
                     slant = (15 - dy) // 6 if "ITALIC" in modifiers else 0
-                    if bits & (1 << (stride * 8 - dx - 1)) and dx + slant < span * 8:
-                        draw.point((x + dx + slant, y + dy), fill=fg)
-                        if "BOLD" in modifiers and dx + slant + 1 < span * 8:
-                            draw.point((x + dx + slant + 1, y + dy), fill=fg)
+                    pixel = dx + slant + (offset * 8 if flag else 0)
+                    if bits & (1 << (stride * 8 - dx - 1)) and pixel < span * 8:
+                        draw.point((x + pixel, y + dy), fill=fg)
+                        if "BOLD" in modifiers and pixel + 1 < span * 8:
+                            draw.point((x + pixel + 1, y + dy), fill=fg)
         for modifier, offset in (("UNDERLINED", 14), ("CROSSED_OUT", 8)):
             if modifier in modifiers:
                 draw.line((x, y + offset, x + span * 8 - 1, y + offset), fill=fg)

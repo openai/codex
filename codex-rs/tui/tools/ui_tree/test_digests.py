@@ -16,6 +16,41 @@ sys.path.insert(0, str(TOOL.parent))
 
 
 class DigestTest(unittest.TestCase):
+    def test_flag_preview_preserves_both_letters_in_order(self):
+        import ui_tree_previews as previews
+
+        font = previews.load_font(previews.FONT_PATH, previews.FONT_SHA256)
+        font.update(
+            previews.load_font(previews.UPPER_FONT_PATH, previews.UPPER_FONT_SHA256)
+        )
+
+        def pixels(text, width):
+            cells = [
+                dict(width=width, text=label, fg="reset", bg="reset", modifiers=[])
+                for label in ([text, ""] if width == 2 else text)
+            ]
+            return previews.terminal_image(
+                dict(width=2, height=1, actual=cells), font
+            ).tobytes()
+
+        self.assertEqual(pixels("🇲🇽", 2), pixels("MX", 1))
+        self.assertNotEqual(pixels("🇦🇺", 2), pixels("🇺🇦", 2))
+
+    def test_fixture_navigation_follows_report_order(self):
+        from ui_tree_review import write_report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "report.html"
+            for problems, target in [(["stale"], "one-short"), ([], "default")]:
+                fixtures = [
+                    dict(id="sample--one-short", review=dict(problems=problems)),
+                    dict(id="sample--default", review=dict(problems=[])),
+                ]
+                write_report(output, fixtures, "revision", "test")
+                self.assertIn(
+                    f'<a href="#sample--{target}">sample</a>', output.read_text()
+                )
+
     def test_local_bazel_report_fails_on_stale_digest_and_missing_captures(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

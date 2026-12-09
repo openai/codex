@@ -4,6 +4,8 @@
 use super::UiTree;
 use crate::custom_terminal::osc8_hyperlink_parts;
 use crate::terminal_hyperlinks::osc8_hyperlink;
+use crate::terminal_palette::DefaultColors;
+use crate::terminal_palette::with_test_palette;
 use pretty_assertions::assert_eq;
 use ratatui::buffer::Buffer;
 use ratatui::buffer::CellDiffOption;
@@ -382,12 +384,22 @@ fn render_fixtures() {
             // Assertion diagnostics still go through the test panic hook. Finish
             // collecting the other variants before failing the test and report.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                check(
-                    &id,
-                    variant.input.as_ref().unwrap_or(&fixture.input),
-                    &variant,
-                    mode,
-                    output.as_deref(),
+                // Theme fallbacks for code and badges must be identical in local
+                // terminals and in headless CI.
+                with_test_palette(
+                    Some(DefaultColors {
+                        fg: Some((238, 238, 238)),
+                        bg: (24, 24, 24),
+                    }),
+                    || {
+                        check(
+                            &id,
+                            variant.input.as_ref().unwrap_or(&fixture.input),
+                            &variant,
+                            mode,
+                            output.as_deref(),
+                        )
+                    },
                 )
             }));
             let actual = match result {
@@ -578,7 +590,11 @@ fn check(
     let (width, height) = variant.viewport;
     assert!(width > 0 && height > 0, "{id}: viewport must be nonempty");
     let theme = Theme::default();
-    let tree = input.to_string().parse::<UiTree>().unwrap().prepare();
+    let parsed = input
+        .to_string()
+        .parse::<UiTree>()
+        .unwrap_or_else(|err| panic!("{id}: {err}"));
+    let tree = parsed.clone().prepare();
     let area = Rect::new(0, 0, width, height);
     let mut actual = Buffer::empty(area);
     tree.render(area, &theme, &mut actual, /*plain_style*/ None);
@@ -595,6 +611,7 @@ fn check(
         write_capture(directory, id, input, variant, &expected, &actual);
     }
 
+    assert_render_reuse(&parsed, &actual, &theme, id);
     verify_render(
         id,
         mode,
@@ -783,8 +800,17 @@ fn update_fixture(fixture: FixtureUpdate, digests: &BTreeMap<String, String>) {
             edits.push((opening..closing + 1, replaced));
         }
         if variant.expected.styles != actual.styles {
-            let styles_json = serde_json::to_string_pretty(&actual.styles).unwrap();
-            let rows = styles_json.lines().map(|row| format!("{row}{newline}"));
+            let mut rows = vec![format!("[{newline}")];
+            for (index, style) in actual.styles.iter().enumerate() {
+                let entry = serde_json::to_string(style).unwrap();
+                let comma = if index + 1 == actual.styles.len() {
+                    ""
+                } else {
+                    ","
+                };
+                rows.push(format!("  {entry}{comma}{newline}"));
+            }
+            rows.push(format!("]{newline}"));
             match variant.styles_section {
                 Some(section) if actual.styles.is_empty() => {
                     let mut start = section.heading;
@@ -793,7 +819,7 @@ fn update_fixture(fixture: FixtureUpdate, digests: &BTreeMap<String, String>) {
                     }
                     edits.push((start..section.closing + 1, Vec::new()));
                 }
-                Some(section) => edits.push((section.opening + 1..section.closing, rows.collect())),
+                Some(section) => edits.push((section.opening + 1..section.closing, rows)),
                 None => {
                     let mut section =
                         vec![format!("{newline}## Styles{newline}{newline}```{newline}")];
@@ -835,41 +861,114 @@ fn review_cells(buffer: &Buffer) -> Vec<Value> {
 
 #[test]
 fn complete_non_stretching_text_is_height_independent() {
-    let theme = Theme::default();
     for label in ["X", "界X", "A B", "A\nB"] {
         for max_lines in [1, 2, 3] {
             let input = json!({"type":"text","props":{"maxLines":max_lines},"children":[
                 {"type":"bold","children":[label]}
             ]});
-            let tree = input.to_string().parse::<UiTree>().unwrap().prepare();
-            for width in 1..=6 {
-                let area = Rect::new(0, 0, width, 4);
-                let render_at = |area| {
-                    let mut buffer = Buffer::empty(area);
-                    tree.render(area, &theme, &mut buffer, /*plain_style*/ None);
-                    buffer
-                };
-                let tall = render_at(area);
-                let full_size = tree.measure(area.as_size());
-                // A spare row in the reference establishes that its height is not viewport-clipped.
-                assert!(full_size.height < area.height, "{input}, width {width}");
-                for height in full_size.height.max(1)..area.height {
-                    let shorter = Rect::new(0, 0, width, height);
-                    let len = usize::from(width) * usize::from(height);
-                    assert_eq!(
-                        tree.measure(shorter.as_size()),
-                        full_size,
-                        "{input}, {shorter:?}"
+            assert_complete_height_independent(&input, 1..=6, /*reference_height*/ 4);
+        }
+    }
+}
+
+#[test]
+fn complete_nested_columns_are_height_independent() {
+    let input = json!({"type":"col","props":{"gap":1},"children":[
+        {"type":"col","props":{"gap":0},"children":[
+            {"type":"text","children":["A\n\nB"]}
+        ]},
+        {"type":"text","props":{"color":"red","weight":"bold"},"children":["ok"]}
+    ]});
+    assert_complete_height_independent(&input, [2, 4, 8], /*reference_height*/ 8);
+}
+
+fn assert_complete_height_independent(
+    input: &Value,
+    widths: impl IntoIterator<Item = u16>,
+    reference_height: u16,
+) {
+    let theme = Theme::default();
+    let tree = input.to_string().parse::<UiTree>().unwrap().prepare();
+    let render_at = |area| {
+        let mut buffer = Buffer::empty(area);
+        tree.render(area, &theme, &mut buffer, /*plain_style*/ None);
+        buffer
+    };
+    for width in widths {
+        let area = Rect::new(0, 0, width, reference_height);
+        let tall = render_at(area);
+        let full_size = tree.measure(area.as_size());
+        // A spare row in the reference establishes that its height is not viewport-clipped.
+        assert!(full_size.height < area.height, "{input}, width {width}");
+        for height in full_size.height.max(1)..area.height {
+            let shorter = Rect::new(0, 0, width, height);
+            let len = usize::from(width) * usize::from(height);
+            assert_eq!(
+                tree.measure(shorter.as_size()),
+                full_size,
+                "{input}, {shorter:?}"
+            );
+            assert_eq!(
+                render_at(shorter).content,
+                tall.content[..len],
+                "{input}, {shorter:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn nested_clamps_repaint_after_a_resize_and_theme_change() {
+    with_test_palette(/*colors*/ None, || {
+        let mut first_theme = Theme::default();
+        first_theme.settings.background = Some("#182840".parse().unwrap());
+        let mut second_theme = Theme::default();
+        second_theme.settings.background = Some("#482818".parse().unwrap());
+
+        for depth in [1, 4, 8, 12] {
+            let mut child = json!("a界 b\nsecond line\nthird line");
+            for _ in 0..depth {
+                child = json!({"type":"text","props":{"maxLines":2},"children":[child]});
+            }
+            let input = json!({"type":"row","props":{"gap":1,"background":"surface"},
+                "children":[child, "!"]});
+            let input = input.to_string().parse::<UiTree>().unwrap();
+            for width in [3, 6, 12] {
+                for height in [1, 3] {
+                    let area = Rect::new(0, 0, width, height);
+                    let render = |tree: &super::PreparedUiTree, area, theme: &Theme| {
+                        let mut buffer = Buffer::empty(area);
+                        tree.render(area, theme, &mut buffer, /*plain_style*/ None);
+                        buffer
+                    };
+                    let reused = input.clone().prepare();
+                    let before = render(&reused, area, &first_theme);
+                    let fresh = render(&input.clone().prepare(), area, &second_theme);
+                    assert_ne!(
+                        before, fresh,
+                        "depth {depth}, {area:?}: theme changes paint"
                     );
                     assert_eq!(
-                        render_at(shorter).content,
-                        tall.content[..len],
-                        "{input}, {shorter:?}"
+                        render(&reused, area, &second_theme),
+                        fresh,
+                        "depth {depth}, {area:?}: repaint after theme change"
+                    );
+                    let alternate = Rect::new(0, 0, width + 2, height + 1);
+                    reused.measure(alternate.as_size());
+                    assert_eq!(
+                        render(&reused, alternate, &second_theme),
+                        render(&input.clone().prepare(), alternate, &second_theme),
+                        "depth {depth}, {alternate:?}: intermediate resize after theme change"
+                    );
+                    assert_eq!(
+                        render(&reused, area, &second_theme),
+                        fresh,
+                        "depth {depth}, {area:?}: repaint after resize"
                     );
                 }
             }
         }
-    }
+    });
 }
 
 #[test]
@@ -913,41 +1012,53 @@ fn styled_clamp_preserves_whole_graphemes_and_marker_style() {
 }
 
 fn assert_render_paths(input: &Value, expected: &Buffer) {
-    let prepare = || input.to_string().parse::<UiTree>().unwrap().prepare();
+    let tree = input.to_string().parse::<UiTree>().unwrap();
     let theme = Theme::default();
+    let mut fresh = Buffer::empty(expected.area);
+    tree.clone()
+        .prepare()
+        .render(expected.area, &theme, &mut fresh, /*plain_style*/ None);
+    let case = input.to_string();
+    assert_eq!(
+        &fresh, expected,
+        "{case}, {:?}: fresh render",
+        expected.area
+    );
+    assert_render_reuse(&tree, &fresh, &theme, &case);
+}
+
+fn assert_render_reuse(tree: &UiTree, fresh: &Buffer, theme: &Theme, case: &str) {
     let render = |tree: &super::PreparedUiTree, area| {
         let mut buffer = Buffer::empty(area);
-        tree.render(area, &theme, &mut buffer, /*plain_style*/ None);
+        tree.render(area, theme, &mut buffer, /*plain_style*/ None);
         buffer
     };
-    let area = expected.area;
+    let area = fresh.area;
     let alternate = Rect::new(0, 0, area.width + 2, area.height + 1);
-    let fresh = render(&prepare(), area);
-    assert_eq!(&fresh, expected, "{input}, {area:?}: fresh render");
 
     for measure_area in [area, alternate] {
-        let measured = prepare();
+        let measured = tree.clone().prepare();
         measured.measure(measure_area.as_size());
         assert_eq!(
-            render(&measured, area),
+            &render(&measured, area),
             fresh,
-            "{input}, measure at {measure_area:?}, render at {area:?}"
+            "{case}, measure at {measure_area:?}, render at {area:?}"
         );
     }
-    let resized = prepare();
+    let resized = tree.clone().prepare();
     assert_eq!(
-        render(&resized, area),
+        &render(&resized, area),
         fresh,
-        "{input}, {area:?}: before resize"
+        "{case}, {area:?}: before resize"
     );
     assert_eq!(
         render(&resized, alternate),
-        render(&prepare(), alternate),
-        "{input}, {alternate:?}: intermediate resize"
+        render(&tree.clone().prepare(), alternate),
+        "{case}, {alternate:?}: intermediate resize"
     );
     assert_eq!(
-        render(&resized, area),
+        &render(&resized, area),
         fresh,
-        "{input}, {area:?}: resize away and back"
+        "{case}, {area:?}: resize away and back"
     );
 }

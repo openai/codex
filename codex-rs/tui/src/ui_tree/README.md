@@ -62,7 +62,10 @@ still checks glyph widths, viewport translation and containment before writing.
 
 The Rust test extracts text and style runs in both modes. In regeneration
 mode it uses `uv` to run the preview rasterizer for the pixel digests, then
-writes the Markdown fixtures.
+writes the Markdown fixtures. Both modes use a fixed dark truecolor palette
+so that theme-dependent styles are reproducible in a terminal and in CI.
+In both modes each variant also checks measure-then-render, resize away
+and back, and rendering at a nonzero viewport origin.
 
 The rasterizer uses an unmodified copy of the [GNU Unifont 16.0.04 bitmap][source].
 The [font directory][font] includes the upstream README and SIL Open Font

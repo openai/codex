@@ -86,24 +86,30 @@ def terminal(cells, width, difference=None):
     )
 
 
-def web_image_url(fixture_id, references):
-    if fixture_id not in references["cases"]:
-        return None
-    name, _ = references["cases"][fixture_id]
-    return f"{references['base_url'].replace('/blob/', '/raw/')}/output/v2/test_cases/{name}_400x400.png"
-
-
 def web_reference(fixture_id, references):
-    if fixture_id not in references["cases"]:
+    cases = references["cases"]
+    reference_id = fixture_id
+    if reference_id not in cases:
+        reference_id = f"{fixture_id.split('--', 1)[0]}--default"
+    case = cases.get(reference_id)
+    if case is None:
         return "<p>No pinned web reference for this case.</p>"
-    name, expectation = references["cases"][fixture_id]
-    filename = f"{name}_400x400.png"
+    name = escape(case["name"])
+    filename = escape(case["image"])
+    suite = escape(case.get("suite", "test_cases"))
+    base = escape(references["base_url"])
+    image = f"{base.replace('/blob/', '/raw/')}/output/v2/{suite}/{filename}"
+    variant_note = (
+        "<p>Same React capture as the default terminal variant.</p>"
+        if reference_id != fixture_id
+        else ""
+    )
     return (
-        f'<div class="web-capture"><img width="400" height="400" '
-        f'src="{web_image_url(fixture_id, references)}" alt="React {name}"></div>'
-        f"<p>{escape(expectation)}</p>"
-        f'<p><a href="{references["base_url"]}/json/v2/test_cases/{name}.json">Compiled source</a> · '
-        f'<a href="{references["base_url"]}/output/v2/test_cases/{filename}">Pinned capture</a></p>'
+        f'<div class="web-capture"><img src="{image}" alt="React {name}" loading="lazy"></div>'
+        f"<p>{escape(case['reviewer_note'])}</p>"
+        f"{variant_note}"
+        f'<p><a href="{base}/json/v2/{suite}/{name}.json">Compiled source</a> · '
+        f'<a href="{base}/output/v2/{suite}/{filename}">Pinned capture</a></p>'
     )
 
 
@@ -112,6 +118,7 @@ def changed(case):
 
 
 def fixture_row(fixture, references):
+    fixture_id = escape(fixture["id"])
     failure = escape(fixture.get("failure", ""))
     if "actual" not in fixture:
         name = escape(fixture["id"])
@@ -130,10 +137,10 @@ def fixture_row(fixture, references):
     diagnosis = "".join(f"<pre>{escape(detail)}</pre>" for detail in details)
     reference = ""
     if references:
-        reference = f"<div><h3>Expected React web</h3>{web_reference(fixture['id'], references)}</div>"
+        reference = f"<div><h3>Pinned React reference</h3>{web_reference(fixture['id'], references)}</div>"
     return f"""
-<section id="{escape(fixture["id"])}">
-<h2>{escape(fixture["id"])} · {width} × {fixture["height"]}</h2>
+<section id="{fixture_id}">
+<h2>{fixture_id} · {width} × {fixture["height"]}</h2>
 <div class="columns">
 <div><h3>Source</h3><pre>{escape(json.dumps(fixture["input"], indent=2, ensure_ascii=False))}</pre></div>
 <div><h3>Actual TUI</h3><img alt="Rasterized preview" src="data:image/png;base64,{fixture["png"]}">{terminal(fixture["actual"], width, index)}{diagnosis}{failure_html}
@@ -149,6 +156,8 @@ def write_report(
     fixtures.sort(
         key=lambda case: (
             not changed(case),
+            case["id"].split("--", 1)[0],
+            not case["id"].endswith("--default"),
             case["id"],
         )
     )
@@ -157,6 +166,15 @@ def write_report(
         items = "".join(f"<li>{escape(error)}</li>" for error in errors)
         problems = f"<h2>Incomplete terminal captures</h2><ul>{items}</ul>"
     rows = "\n".join(fixture_row(case, references) for case in fixtures)
+    first_variant = {}
+    for case in fixtures:
+        fixture_id = case["id"]
+        stem = fixture_id.split("--", 1)[0]
+        first_variant.setdefault(stem, fixture_id)
+    fixture_links = "\n".join(
+        f'<li><a href="#{escape(fixture_id)}">{escape(stem)}</a></li>'
+        for stem, fixture_id in sorted(first_variant.items())
+    )
     columns = 3 if references else 2
     mismatches = sum(map(changed, fixtures))
     deletions = (
@@ -174,11 +192,10 @@ body {{font: 16px system-ui, sans-serif; max-width: 1240px; margin: auto; paddin
 section {{border-top: 1px solid #ddd; margin-top: 24px;}}
 .columns {{display: grid; grid-template-columns: repeat({columns},minmax(0,1fr)); gap: 16px;}}
 pre {{white-space: pre-wrap; overflow-wrap: anywhere; background: #f3f3f3; padding: 12px;}}
+.web-capture {{max-height: 400px; overflow: auto;}}
 img {{max-width: 100%; height: auto;}}
-.web-capture {{max-height: 154px; overflow: hidden;}}
-img {{max-width: 100%; height: auto;}}
-.terminal {{display: grid; width: max-content; white-space: pre; background: #181818; color: #eee;
-font: 17px/1.3 monospace; padding: 12px;}}
+.terminal {{display: grid; width: max-content; max-width: 100%; box-sizing: border-box; overflow: auto;
+white-space: pre; background: #181818; color: #eee; font: 17px/1.3 monospace; padding: 12px;}}
 details {{margin-top: 12px;}}
 @media (max-width: 700px) {{.columns {{grid-template-columns: 1fr;}}}}
 </style>
@@ -186,6 +203,7 @@ details {{margin-top: 12px;}}
 {problems}
 {deletions}
 <p>Checkout {escape(revision)} · {len(fixtures)} fixture captures · {mismatches + len(removed)} changed · {escape(test_status)} {jump}</p>
+<details><summary>Jump to a fixture</summary><ul>{fixture_links}</ul></details>
 {rows}
 </html>
 """,
