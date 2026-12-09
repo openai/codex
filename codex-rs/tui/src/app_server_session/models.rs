@@ -105,6 +105,7 @@ impl AppServerSession {
         &self,
         request_id: Uuid,
         provider: Option<&str>,
+        timeout: Option<std::time::Duration>,
         app_event_tx: AppEventSender,
     ) {
         if self.has_daemon_provider_override() && provider.is_none() {
@@ -123,7 +124,13 @@ impl AppServerSession {
                 .map(str::to_owned),
         );
         tokio::spawn(async move {
-            let result = models.await.map_err(|err| err.to_string());
+            let result = async { models.await.map_err(|err| err.to_string()) };
+            let result = match timeout {
+                Some(timeout) => tokio::time::timeout(timeout, result)
+                    .await
+                    .unwrap_or_else(|_| Err("Model discovery timed out".into())),
+                None => result.await,
+            };
             app_event_tx.send(AppEvent::ModelsLoaded { request_id, result });
         });
     }

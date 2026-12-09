@@ -147,6 +147,7 @@ impl Completion {
         }
         let present = matches!(self.dismissed.has_changed(), Ok(false));
         if app.model_catalog.provider_may_have_changed() {
+            app.chat_widget.finish_daybreak_refresh();
             app.chat_widget.dismiss_stale_model_picker();
         }
         match self.result {

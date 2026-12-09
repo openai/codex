@@ -72,7 +72,12 @@ async fn model_catalog_prefetch_and_refresh_use_server_discovery() -> color_eyre
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let request_id = Uuid::new_v4();
-        session.fetch_models(request_id, Some("alternate"), AppEventSender::new(tx));
+        session.fetch_models(
+            request_id,
+            Some("alternate"),
+            /*timeout*/ None,
+            AppEventSender::new(tx),
+        );
         let event = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await?;
         let (loaded, result) = assert_matches!(
             event,

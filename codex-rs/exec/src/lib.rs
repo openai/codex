@@ -1410,14 +1410,10 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
                 Some(program) => Some(program),
                 None if config.features.enabled(Feature::CliDaybreak) => {
                     daybreak::program_for_turn(
-                        &config.features,
+                        &config,
                         &client,
                         &mut request_ids,
-                        &session_configured.model,
-                        &session_configured.model_provider_id,
-                        config
-                            .model_providers
-                            .get(&session_configured.model_provider_id),
+                        &session_configured,
                         daybreak_enabled,
                     )
                     .await?

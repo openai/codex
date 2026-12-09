@@ -180,7 +180,9 @@ impl ChatWidget {
     }
 
     pub(crate) fn submit_initial_user_message_if_pending(&mut self) {
-        if self.suppress_initial_user_message_submit || self.input_queue.rate_limit_recovery_pending
+        if self.suppress_initial_user_message_submit
+            || self.input_queue.rate_limit_recovery_pending
+            || self.daybreak_refresh_pending
         {
             return;
         }

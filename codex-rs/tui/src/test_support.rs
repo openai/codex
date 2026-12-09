@@ -3,7 +3,9 @@
 use std::sync::LazyLock;
 
 use codex_models_manager::bundled_models_response;
+use codex_protocol::openai_models::ModelAccessPrograms;
 use codex_protocol::openai_models::ModelPreset;
+use codex_protocol::turn_input::CyberAccessProgram;
 pub(crate) use codex_utils_absolute_path::test_support::PathBufExt;
 pub(crate) use codex_utils_absolute_path::test_support::test_path_buf;
 use serde::Serialize;
@@ -17,6 +19,18 @@ pub(crate) static TEST_MODEL_PRESETS: LazyLock<Vec<ModelPreset>> = LazyLock::new
     ModelPreset::mark_default_by_picker_visibility(&mut presets);
     presets
 });
+
+pub(crate) const COMMAND_AUTH_PROXY: &str =
+    "name = 'Proxy'\ncapabilities.cyber_access_programs = true\nauth.command = 'proxy-token'\n";
+
+pub(crate) static DAYBREAK_PROGRAMS: LazyLock<ModelAccessPrograms> =
+    LazyLock::new(|| ModelAccessPrograms {
+        daybreak_availability: Default::default(),
+        cyber: vec![
+            CyberAccessProgram::Standard,
+            CyberAccessProgram::DaybreakBlue,
+        ],
+    });
 
 /// Read client preferences from the fixture's layers, ignoring its resolved session fields.
 pub(crate) fn client_settings(

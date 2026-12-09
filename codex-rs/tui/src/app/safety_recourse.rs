@@ -104,6 +104,25 @@ pub(super) async fn continue_with_rewrite(
         if selected_profile.is_some() {
             app.adopt_inherited_server_selection();
         }
+        Ok(fork_id)
+    }
+    .await;
+    match result {
+        Ok(fork_id) if app.chat_widget.daybreak_refresh_pending => {
+            app.chat_widget.pending_safety_rewrite = Some((fork_id, prompt));
+        }
+        Ok(fork_id) => submit_rewrite(app, app_server, fork_id, prompt).await,
+        Err(error) => finish_rewrite(app, attached_fork, prompt, Err(error)),
+    }
+}
+
+pub(super) async fn submit_rewrite(
+    app: &mut App,
+    app_server: &mut AppServerSession,
+    fork_id: ThreadId,
+    prompt: String,
+) {
+    let result = async {
         ensure!(!app.thread_unavailable(fork_id), "the fork is unavailable");
         let turn = app
             .chat_widget
@@ -112,6 +131,15 @@ pub(super) async fn continue_with_rewrite(
         app.submit_thread_op(app_server, fork_id, turn).await
     }
     .await;
+    finish_rewrite(app, Some(fork_id), prompt, result);
+}
+
+fn finish_rewrite(
+    app: &mut App,
+    attached_fork: Option<ThreadId>,
+    prompt: String,
+    result: Result<()>,
+) {
     match result {
         Ok(()) if app.chat_widget.is_user_turn_pending_or_running() => return,
         Ok(()) => {} // Submission was rejected and already showed its error.

@@ -353,6 +353,7 @@ impl ChatWidget {
             || self.fork_in_progress
             || self.has_misalignment_policy_violation()
             || self.input_queue.submissions_paused()
+            || self.daybreak_refresh_pending
             || self.input_queue.rate_limit_recovery_pending
             || self.input_queue.recovered_queue
             || self.input_queue.recovered_answers

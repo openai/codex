@@ -18,7 +18,6 @@ use crate::config_update::format_config_error;
 use crate::external_agent_config_migration::flow::ExternalAgentConfigMigrationFlowOutcome;
 use crate::pager_overlay::TranscriptHistoryState;
 use crate::session_resume::cwds_differ;
-use crate::status::StatusAccountDisplay;
 use codex_app_server_client::AppServerEvent;
 use codex_app_server_protocol::ThreadGoalStatus;
 use codex_app_server_protocol::ThreadStatus;
@@ -2726,12 +2725,14 @@ impl App {
             AppEvent::FetchModels { request_id } => {
                 if self.chat_widget.model_popup_request_is_current(request_id) {
                     self.model_catalog = self.chat_widget.model_catalog();
-                    app_server.fetch_models(request_id, self.model_catalog.provider(), self.chat_widget.event_sender().clone());
+                    // Only a refresh blocking turn submission needs a bounded wait.
+                    let timeout = self.chat_widget.daybreak_refresh_pending.then_some(Duration::from_secs(/*secs*/ 5));
+                    app_server.fetch_models(request_id, self.model_catalog.provider(), timeout, self.chat_widget.event_sender().clone());
                 }
             }
             AppEvent::ModelsLoaded { request_id, result: Ok(models) }
                 if self.chat_widget.model_popup_request_is_current(request_id)
-                    && self.chat_widget.status_account_display() == Some(&StatusAccountDisplay::ApiKey) =>
+                    && self.chat_widget.daybreak_uses_api_key_auth() =>
             {
                 let checked = app_server.constrain_api_key_models(
                     self.chat_widget.config_ref(),
@@ -2753,6 +2754,12 @@ impl App {
                     _ => result,
                 };
                 self.chat_widget.on_models_loaded(request_id, result);
+                if !self.chat_widget.daybreak_refresh_pending
+                    && let Some((fork_id, prompt)) = self.chat_widget.pending_safety_rewrite.take()
+                    && self.active_thread_id() == Some(fork_id)
+                {
+                    super::safety_recourse::submit_rewrite(self, app_server, fork_id, prompt).await;
+                }
                 let catalog = self.chat_widget.model_catalog();
                 if !Arc::ptr_eq(&self.model_catalog, &catalog) {
                     self.model_catalog = catalog;

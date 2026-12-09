@@ -255,7 +255,7 @@ async fn run_until_thread_start(
 ) -> Result<()> {
     let mut tui = crate::tui::test_support::make_test_tui()?;
     tui.pause_events();
-    let mut run = Box::pin(run_startup_for_test(
+    let run = run_startup_for_test(
         &mut tui,
         InitialBackendSessions::singleton(server),
         config,
@@ -263,16 +263,25 @@ async fn run_until_thread_start(
         Some(bootstrap),
         SessionSelection::StartFresh,
         AppServerTarget::Embedded,
-    ));
+    );
+    run_until_startup_request(run, requests, "thread/start").await
+}
+
+async fn run_until_startup_request(
+    run: impl std::future::Future<Output = Result<AppExitInfo>>,
+    requests: &RecordedRequests,
+    method: &str,
+) -> Result<()> {
+    tokio::pin!(run);
     tokio::time::timeout(Duration::from_secs(/*secs*/ 15), async {
         loop {
-            if !recorded_params(requests, "thread/start").is_empty() {
+            if !recorded_params(requests, method).is_empty() {
                 return Ok::<(), color_eyre::eyre::Report>(());
             }
             tokio::select! {
                 result = &mut run => {
                     result?;
-                    return Err(color_eyre::eyre::eyre!("startup exited before thread/start"));
+                    return Err(color_eyre::eyre::eyre!("startup exited before {method}"));
                 }
                 () = tokio::time::sleep(Duration::from_millis(/*millis*/ 20)) => {}
             }
@@ -768,6 +777,79 @@ async fn first_prompt_uses_the_workspace_selected_after_startup() -> Result<()> 
     let input = sent.single_request().message_input_texts("user");
     assert!(input.iter().any(|message| message.contains(&cwd)));
     server.shutdown().await?;
+    Ok(())
+}
+
+#[test]
+fn daybreak_off_respects_server_only_command_auth_on_first_turn() -> Result<()> {
+    run_embedded_tui_scenario("tui-daybreak-proxy", server_only_command_auth_startup)
+}
+
+async fn server_only_command_auth_startup() -> Result<()> {
+    let client_home = tempdir()?;
+    let cwd = tempdir()?;
+    let build_config = |home: &Path| {
+        ConfigBuilder::default()
+            .codex_home(home.to_path_buf())
+            .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
+            .fallback_cwd(Some(cwd.path().to_path_buf()))
+            .build()
+    };
+    let client = build_config(client_home.path()).await?;
+    let mut catalog = codex_models_manager::bundled_models_response()?;
+    for model in &mut catalog.models {
+        model.available_access_programs = Some(crate::test_support::DAYBREAK_PROGRAMS.clone());
+    }
+    let catalog_path = client_home.path().join("catalog.json");
+    std::fs::write(&catalog_path, serde_json::to_vec(&catalog)?)?;
+    let (command, args) = if cfg!(windows) {
+        ("cmd.exe", vec!["/D", "/C", "echo", "proxy-token"])
+    } else {
+        ("echo", vec!["proxy-token"])
+    };
+    let args = serde_json::to_string(&args)?;
+    for forwarding in [false, true] {
+        let home = tempdir()?;
+        std::fs::write(
+            home.path().join("config.toml"),
+            format!(
+                r#"model_provider = "proxy"
+model = "gpt-6-luna"
+model_catalog_json = {catalog_path:?}
+daybreak = false
+features.api_key_cyber_access_programs = {forwarding}
+[model_providers.proxy]
+name = "Proxy"
+base_url = "http://127.0.0.1:1/v1"
+wire_api = "responses"
+capabilities.cyber_access_programs = true
+auth.command = "{command}"
+auth.args = {args}
+"#,
+            ),
+        )?;
+        let config = build_config(home.path()).await?;
+        let (server, requests, proxy) = start_recording_remote_app_server(&config).await?;
+        let server = server.with_remote_cwd_override(Some(client.cwd.to_path_buf()));
+        let mut tui = crate::tui::test_support::make_test_tui()?;
+        tui.pause_events();
+        let run = run_startup_for_test(
+            &mut tui,
+            InitialBackendSessions::singleton(server),
+            client.clone(),
+            Some("first turn".into()),
+            /*bootstrap*/ None,
+            SessionSelection::StartFresh,
+            remote_target(),
+        );
+        // Inspect the first turn before any user interaction can refresh the model picker.
+        run_until_startup_request(run, &requests, "turn/start").await?;
+        assert_eq!(
+            recorded_params(&requests, "turn/start")[0]["cyberAccessProgram"],
+            serde_json::json!(forwarding.then_some("standard"))
+        );
+        stop_interrupted_startup_recorder(proxy).await?;
+    }
     Ok(())
 }
 

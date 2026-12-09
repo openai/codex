@@ -2292,12 +2292,10 @@ async fn assert_daybreak_catalog_and_account_gates(provider_id: &str) {
         .set_composer_text(String::new(), Vec::new(), Vec::new());
     chat.bottom_pane
         .set_composer_text("/daybreak".to_string(), Vec::new(), Vec::new());
+    let api_help = render_bottom_popup(&chat, /*width*/ 80);
     assert_chatwidget_snapshot!(
         "slash_daybreak_api_key_help",
-        render_bottom_popup(&chat, /*width*/ 80)
-            .lines()
-            .next()
-            .unwrap()
+        api_help.lines().next().unwrap()
     );
     chat.set_daybreak_enabled(/*enabled*/ true);
     chat.set_feature_enabled(Feature::ApiKeyCyberAccessPrograms, /*enabled*/ false);
@@ -2338,6 +2336,42 @@ async fn assert_daybreak_catalog_and_account_gates(provider_id: &str) {
     assert!(chat.daybreak_command_description().is_none());
     chat.dispatch_command(SlashCommand::Daybreak);
     assert!(drain_insert_history(&mut rx).is_empty());
+
+    if provider_id == "proxy" {
+        // Command auth offers the same help and persists the choice without OpenAI sign-in.
+        let provider = toml::from_str(crate::test_support::COMMAND_AUTH_PROXY).unwrap();
+        chat.config
+            .model_providers
+            .insert(provider_id.into(), provider);
+        chat.has_chatgpt_account = false;
+        let thread_id = ThreadId::new();
+        chat.thread_id = Some(thread_id);
+        chat.set_feature_enabled(Feature::CliDaybreak, /*enabled*/ true);
+        chat.set_feature_enabled(Feature::ApiKeyCyberAccessPrograms, /*enabled*/ true);
+        chat.bottom_pane
+            .set_composer_text("/daybreak".into(), Vec::new(), Vec::new());
+        let help = render_bottom_popup(&chat, /*width*/ 80);
+        assert_eq!(help.lines().next(), api_help.lines().next());
+        while rx.try_recv().is_ok() {}
+        chat.dispatch_command(SlashCommand::Daybreak);
+        assert_matches!(
+            rx.try_recv(),
+            Ok(AppEvent::PersistDaybreakSelection { thread_id: actual, enabled: true })
+                if actual == thread_id
+        );
+        chat.set_daybreak_enabled(/*enabled*/ true);
+        chat.set_feature_enabled(Feature::ApiKeyCyberAccessPrograms, /*enabled*/ false);
+        assert!(!chat.daybreak_account_eligible());
+        chat.set_daybreak_enabled(/*enabled*/ true);
+        assert!(!chat.daybreak_enabled);
+
+        // An account update must refresh even a populated command-auth catalog.
+        chat.update_account_state(
+            /*status_account_display*/ None, /*plan_type*/ None,
+            /*has_chatgpt_account*/ false, /*has_codex_backend_auth*/ false,
+        );
+        assert!(chat.model_popup_request_id.is_some());
+    }
 }
 
 #[tokio::test]

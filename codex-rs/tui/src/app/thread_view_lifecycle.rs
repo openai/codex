@@ -396,6 +396,11 @@ impl App {
             chat_widget.event_sender(),
         );
         chat_widget.inherit_view_transition_key_guard(previous);
+        if replacing {
+            // The new widget has no thread ID yet, but its catalog may belong to the old thread.
+            chat_widget.daybreak_refresh_pending =
+                thread_provider.is_some() && previous.thread_id().is_some();
+        }
         chat_widget.fork_in_progress = previous.fork_in_progress;
         // Transfer the last-written terminal title to the replacement widget
         // so it knows what OSC title is currently displayed. Without this, the

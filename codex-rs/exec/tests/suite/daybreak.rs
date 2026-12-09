@@ -159,6 +159,69 @@ async fn exec_custom_provider_daybreak_uses_capability() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_command_auth_selects_daybreak_without_openai_sign_in() -> anyhow::Result<()> {
+    let (test, server) = configured_daybreak_exec().await?;
+    std::fs::remove_file(test.home_path().join("auth.json"))?;
+    let config_path = test.home_path().join("config.toml");
+    let config = std::fs::read_to_string(&config_path)?;
+    let auth = if cfg!(windows) {
+        "auth = { command = 'cmd.exe', args = ['/D', '/C', 'echo', 'proxy-token'] }"
+    } else {
+        "auth = { command = 'echo', args = ['proxy-token'] }"
+    };
+    std::fs::write(
+        config_path,
+        format!(
+            "{config}model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = '{}'\nwire_api = 'responses'\ncapabilities.cyber_access_programs = true\n{auth}\n",
+            server.uri()
+        ),
+    )?;
+
+    std::fs::create_dir(test.cwd_path().join(".git"))?;
+    std::fs::create_dir(test.cwd_path().join(".codex"))?;
+    let command = || {
+        let mut cmd = test.cmd_with_server(&server);
+        cmd.env_remove("CODEX_API_KEY")
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("CODEX_ACCESS_TOKEN")
+            .args(["--skip-git-repo-check", "--json"]);
+        cmd
+    };
+    for (enabled, expected) in [(true, "daybreak_blue"), (false, "standard")] {
+        let response =
+            responses::mount_sse_once(&server, responses::sse_completed("response")).await;
+        let args = ["--trust", "-c", &format!("daybreak={enabled}"), "hello"];
+        let thread_id = started_thread(command().args(args).output()?)?;
+        let request = response.single_request();
+        let auth = request.header("authorization");
+        assert_eq!(auth.as_deref(), Some("Bearer proxy-token"));
+        assert_eq!(
+            request.body_json()["access_programs"],
+            json!({"cyber": expected})
+        );
+
+        if !enabled {
+            // The saved project opts out, while the directory invoking resume still forwards.
+            std::fs::write(
+                test.cwd_path().join(".codex/config.toml"),
+                "features.api_key_cyber_access_programs = false\n",
+            )?;
+            let caller = tempfile::tempdir()?;
+            let resumed =
+                responses::mount_sse_once(&server, responses::sse_completed("resumed")).await;
+            command()
+                .current_dir(caller.path())
+                .args(["resume", &thread_id, "continue"])
+                .assert()
+                .success();
+            let body = resumed.single_request().body_json();
+            assert_eq!(body.get("access_programs"), None);
+        }
+    }
+    Ok(())
+}
+
 async fn configured_daybreak_exec() -> anyhow::Result<(TestCodexExecBuilder, wiremock::MockServer)>
 {
     let test = test_codex_exec();

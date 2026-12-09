@@ -12,15 +12,22 @@ impl ChatWidget {
             .set_daybreak_command_description(self.daybreak_command_description());
     }
 
+    /// Command-backed bearer tokens use the same forwarding policy as API keys.
+    pub(crate) fn daybreak_uses_api_key_auth(&self) -> bool {
+        self.status_account_display == Some(StatusAccountDisplay::ApiKey)
+            || self
+                .config
+                .model_providers
+                .get(&self.config.model_provider_id)
+                .is_some_and(codex_model_provider_info::ModelProviderInfo::has_command_auth)
+    }
+
     fn daybreak_feature_enabled(&self) -> bool {
         // Preserve a resumed preference while account state is still unknown. Once an API-key
-        // account is known, both flags must be enabled before using that preference.
+        // account or command-backed bearer token is configured, both flags must be enabled.
         self.config.features.enabled(Feature::CliDaybreak)
             && (self.has_chatgpt_account
-                || !matches!(
-                    self.status_account_display,
-                    Some(StatusAccountDisplay::ApiKey)
-                )
+                || !self.daybreak_uses_api_key_auth()
                 || self
                     .config
                     .features
@@ -36,12 +43,13 @@ impl ChatWidget {
                 .get(&self.config.model_provider_id)
                 .is_some_and(|provider| {
                     provider.supports_cyber_access_programs(&self.config.model_provider_id)
+                        && (provider.has_command_auth()
+                            || self.has_chatgpt_account
+                            || matches!(
+                                self.status_account_display,
+                                Some(StatusAccountDisplay::ApiKey)
+                            ))
                 })
-            && (self.has_chatgpt_account
-                || matches!(
-                    self.status_account_display,
-                    Some(StatusAccountDisplay::ApiKey)
-                ))
     }
 
     pub(super) fn model_requires_daybreak(&self, model: &str) -> bool {
@@ -332,7 +340,7 @@ impl ChatWidget {
         has_chatgpt_account: bool,
         has_codex_backend_auth: bool,
     ) {
-        let api_key_changed = self.status_account_display == Some(StatusAccountDisplay::ApiKey)
+        let api_key_changed = self.daybreak_uses_api_key_auth()
             || status_account_display == Some(StatusAccountDisplay::ApiKey);
         self.invalidate_account_state();
         self.status_account_display = status_account_display;

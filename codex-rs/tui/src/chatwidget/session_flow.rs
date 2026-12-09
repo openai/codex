@@ -135,6 +135,7 @@ impl ChatWidget {
         self.set_skills(/*skills*/ None);
         self.session_network_proxy = session.network_proxy.clone();
         let previous_thread_id = self.thread_id;
+        let needs_catalog_check = self.daybreak_refresh_pending;
         if previous_thread_id != Some(session.thread_id) || self.cloud_picker_selection.is_some() {
             self.dismiss_stale_model_picker();
         }
@@ -164,14 +165,20 @@ impl ChatWidget {
             .set_voice_command_enabled(self.realtime_conversation_available_for_thread);
         self.bottom_pane
             .set_queue_submissions(/*queue_submissions*/ false);
+        // A server-only provider may already match the catalog even though bootstrap used
+        // the client's default (for example, when the server returned an unscoped list).
+        let provider_changed = self.config.model_provider_id != session.model_provider_id;
         self.set_model_provider(&session.model_provider_id);
         if previous_thread_id != self.thread_id {
             if previous_thread_id.is_some() {
                 self.dismiss_getting_started();
             }
             if self.model_popup_request_id.is_none()
-                && (previous_thread_id.is_some() || cwd_changed)
-                && self.status_account_display == Some(StatusAccountDisplay::ApiKey)
+                && (previous_thread_id.is_some()
+                    || cwd_changed
+                    || provider_changed
+                    || needs_catalog_check)
+                && self.daybreak_uses_api_key_auth()
             {
                 self.refresh_account_scoped_models();
             }

@@ -1,4 +1,5 @@
-//! Compatibility with servers that advertise cyber programs without accepting them for API keys.
+//! Compatibility with servers that advertise cyber programs without accepting them for API keys,
+//! including command-backed bearer tokens.
 //! Remove when supported servers all forward API-key programs. Both callers pass raw catalogs.
 
 use super::AppServerSession;

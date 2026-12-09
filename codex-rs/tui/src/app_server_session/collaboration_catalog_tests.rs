@@ -126,6 +126,7 @@ async fn collaboration_catalog_is_optional_and_refetched_on_bootstrap() -> Resul
             session.fetch_models(
                 uuid::Uuid::new_v4(),
                 /*provider*/ None,
+                /*timeout*/ None,
                 crate::app_event_sender::AppEventSender::new(tx),
             );
             assert!(

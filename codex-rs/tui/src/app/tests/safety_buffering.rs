@@ -86,7 +86,7 @@ fn gated_response_chunks(
     )
 }
 
-fn next_user_turn_event(
+pub(super) fn next_user_turn_event(
     app_event_rx: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
 ) -> AppCommand {
     while let Ok(event) = app_event_rx.try_recv() {
@@ -182,6 +182,9 @@ async fn safety_recourse_handles_a_policy_block() -> Result<()> {
     let model = responses::start_mock_server().await;
     app_test_support::MockResponsesConfig::new(&model.uri())
         .with_root_config("instructions = 'Help the user.'")
+        .with_provider_config("capabilities.cyber_access_programs = true")
+        .enable_feature(Feature::CliDaybreak)
+        .enable_feature(Feature::ApiKeyCyberAccessPrograms)
         .write(app.config.codex_home.as_path())?;
     app.config = app
         .rebuild_config_for_cwd(app.config.cwd.to_path_buf())
@@ -309,7 +312,33 @@ async fn safety_recourse_handles_a_policy_block() -> Result<()> {
         let selection = std::iter::from_fn(|| events.try_recv().ok())
             .find(|event| matches!(event, AppEvent::ContinueSafetyRecourse { .. }))
             .expect("rewrite selection");
+        // The fork must refresh API-key forwarding before submitting the rewrite.
+        app.chat_widget.update_account_state(
+            Some(crate::status::StatusAccountDisplay::ApiKey),
+            /*plan_type*/ None,
+            /*has_chatgpt_account*/ false,
+            /*has_codex_backend_auth*/ false,
+        );
         app.handle_event(&mut tui, &mut server, selection).await?;
+        assert!(app.chat_widget.daybreak_refresh_pending);
+        assert!(!app.chat_widget.has_queued_follow_up_messages());
+        while app.chat_widget.daybreak_refresh_pending {
+            let event = tokio::time::timeout(STARTUP_TIMEOUT, events.recv())
+                .await?
+                .unwrap();
+            if matches!(
+                event,
+                AppEvent::FetchModels { .. }
+                    | AppEvent::ModelsLoaded { .. }
+                    | AppEvent::ApiKeyCompatModelsLoaded { .. }
+            ) {
+                app.handle_event(&mut tui, &mut server, event).await?;
+            }
+        }
+        app.chat_widget.update_account_state(
+            /*status_account_display*/ None, /*plan_type*/ None,
+            /*has_chatgpt_account*/ false, /*has_codex_backend_auth*/ false,
+        );
         let fork_id = app.active_thread_id().expect("forked thread");
         assert_eq!(server.thread_goal_get(fork_id).await?.goal, None);
         assert_eq!(server.thread_goal_get(source_id).await?.goal, Some(goal));

@@ -30,6 +30,12 @@ impl ChatWidget {
 
     pub(crate) fn dismiss_stale_model_picker(&mut self) {
         self.model_popup_request_id = None;
+        self.daybreak_refresh_pending = false;
+        if let Some((fork_id, prompt)) = self.pending_safety_rewrite.take()
+            && self.thread_id == Some(fork_id)
+        {
+            self.restore_user_message_to_composer(prompt.into());
+        }
         self.cloud_picker_selection = None;
         let had_popup = !self.no_modal_or_popup_active();
         for id in [
@@ -56,9 +62,7 @@ impl ChatWidget {
         self.dismiss_stale_model_picker();
         Arc::make_mut(&mut self.model_catalog).select_provider(provider.to_owned());
         // API-key access metadata is scoped to the thread and working directory.
-        if self.model_catalog.models().is_empty()
-            || self.status_account_display == Some(StatusAccountDisplay::ApiKey)
-        {
+        if self.model_catalog.models().is_empty() || self.daybreak_uses_api_key_auth() {
             self.refresh_account_scoped_models();
         } else {
             self.app_event_tx.send(AppEvent::SyncModelCatalog);
@@ -85,7 +89,8 @@ impl ChatWidget {
         if self.model_catalog.provider_may_have_changed() {
             return;
         }
-        if self.status_account_display == Some(StatusAccountDisplay::ApiKey) {
+        if self.daybreak_uses_api_key_auth() {
+            self.daybreak_refresh_pending = self.daybreak_account_eligible();
             for model in Arc::make_mut(&mut self.model_catalog).models_mut() {
                 model.available_access_programs = None;
             }
@@ -114,12 +119,28 @@ impl ChatWidget {
         request_id: uuid::Uuid,
         result: Result<Vec<ModelPreset>, String>,
     ) -> bool {
-        if self.model_catalog.provider_may_have_changed()
-            || !self.model_popup_request_is_current(request_id)
-        {
+        if !self.model_popup_request_is_current(request_id) {
             return false;
         }
         self.model_popup_request_id = None;
+        let updated =
+            !self.model_catalog.provider_may_have_changed() && self.apply_model_list(result);
+        // A failed or empty discovery keeps automatic treatment. Only the current
+        // request can release input, after its forwarding policy has been applied.
+        self.finish_daybreak_refresh();
+        updated
+    }
+
+    pub(crate) fn finish_daybreak_refresh(&mut self) {
+        if std::mem::take(&mut self.daybreak_refresh_pending)
+            && self.pending_safety_rewrite.is_none()
+        {
+            self.submit_initial_user_message_if_pending();
+            self.maybe_send_next_queued_input();
+        }
+    }
+
+    fn apply_model_list(&mut self, result: Result<Vec<ModelPreset>, String>) -> bool {
         let loading = self.bottom_pane.active_view_id() == Some(MODEL_LOADING_VIEW_ID);
         self.bottom_pane.dismiss_view_by_id(MODEL_LOADING_VIEW_ID);
         if loading {
