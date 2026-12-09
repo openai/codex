@@ -1,3 +1,4 @@
+use codex_api::SEARCH_MCP_CONNECTOR_ID;
 use codex_app_server_protocol::JSONRPCErrorError;
 use codex_app_server_protocol::ModelProviderError;
 use codex_app_server_protocol::SandboxPolicy;
@@ -14,6 +15,8 @@ use codex_config::apply_default_gcp_auth;
 use codex_config::config_toml::ConfigToml;
 use codex_config::loader::load_config_layers_state;
 use codex_config::loader::load_managed_requirements_state;
+use codex_connectors::AppToolPolicyEvaluator;
+use codex_connectors::AppToolPolicyInput;
 use codex_core::GuardianPolicyLoader;
 use codex_core::config::Config;
 use codex_core::config::ConfigBuilder;
@@ -23,6 +26,7 @@ use codex_exec_server::LOCAL_FS;
 use codex_features::feature_for_key;
 use codex_login::AuthManager;
 use codex_login::default_client::set_default_client_residency_requirement;
+use codex_model_provider::DEFAULT_CHATGPT_BASE_URL;
 use codex_model_provider_info::AMAZON_BEDROCK_PROVIDER_ID;
 use codex_model_provider_info::AMAZON_BEDROCK_RUNTIME_PROVIDER_ID;
 use codex_model_provider_info::GCP_PROVIDER_ID;
@@ -30,6 +34,7 @@ use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::built_in_model_providers;
 use codex_model_provider_info::merge_configured_model_providers;
+use codex_protocol::config_types::WebSearchMode;
 use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS;
 use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_READ_ONLY;
 use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
@@ -833,6 +838,9 @@ impl ConfigManager {
         config.config_layer_stack = config
             .config_layer_stack
             .with_mcp_ema_cancellation(mcp_ema_cancellation);
+        if config.use_search_mcp == Some(true) && !supports_search_mcp(&config) {
+            config.use_search_mcp = Some(false);
+        }
         Ok(config)
     }
 
@@ -926,6 +934,36 @@ impl ConfigManager {
             CloudConfigBundleLoader::default(),
         )
     }
+}
+
+/// Use the resolved thread settings for start, resume and fork. Core still
+/// checks Apps availability and search policy on each turn.
+fn supports_search_mcp(config: &Config) -> bool {
+    if config.model_provider_id != OPENAI_PROVIDER_ID
+        || config.chatgpt_base_url.trim_end_matches('/')
+            != DEFAULT_CHATGPT_BASE_URL.trim_end_matches('/')
+        || config.web_search_mode.value() == WebSearchMode::Disabled
+    {
+        return false;
+    }
+
+    // MCP carries domain filters, but cannot represent these native options.
+    if config.web_search_config.as_ref().is_some_and(|search| {
+        search.user_location.is_some() || search.search_context_size.is_some()
+    }) {
+        return false;
+    }
+
+    AppToolPolicyEvaluator::new(&config.config_layer_stack)
+        .policy(AppToolPolicyInput {
+            connector_id: Some(SEARCH_MCP_CONNECTOR_ID),
+            tool_name: "search_service.web_run",
+            tool_title: Some("web_run"),
+            link_id: None,
+            destructive_hint: Some(false),
+            open_world_hint: Some(true),
+        })
+        .enabled
 }
 
 impl GuardianPolicyLoader for ConfigManager {

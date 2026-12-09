@@ -710,6 +710,50 @@ personality = true
 }
 
 #[tokio::test]
+async fn search_mcp_preference_uses_effective_thread_settings() -> Result<()> {
+    use serde_json::json;
+
+    let tmp = tempdir()?;
+    let manager = ConfigManager::without_managed_config_for_tests(tmp.path().to_path_buf());
+    std::fs::write(
+        tmp.path().join(CONFIG_TOML_FILE),
+        r#"
+tools.web_search.allowed_domains = ["example.org"]
+openai_base_url = "https://example.org"
+chatgpt_base_url = "https://chatgpt.com/backend-api"
+mcp_servers.codex_apps.url = "https://example.org/mcp"
+"#,
+    )?;
+
+    for (setting, value, expected) in [
+        ("web_search", json!("cached"), true),
+        ("web_search", json!("indexed"), true),
+        ("web_search", json!("disabled"), false),
+        ("mcp_servers.codex_apps.enabled", json!(false), true),
+        ("chatgpt_base_url", json!("https://example.org"), false),
+        ("tools.web_search.location.city", json!("Paris"), false),
+        ("tools.web_search.context_size", json!("high"), false),
+        (
+            "apps.connector_openai_search_service.tools.web_run.enabled",
+            json!(false),
+            false,
+        ),
+    ] {
+        let config = manager
+            .load_with_overrides(
+                Some([(setting.to_string(), value)].into_iter().collect()),
+                codex_core::config::ConfigOverrides {
+                    use_search_mcp: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(config.use_search_mcp, Some(expected), "{setting}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn psp_feature_configures_first_party_routing() -> Result<()> {
     let tmp = tempdir()?;
     let service = ConfigManager::new_for_tests(

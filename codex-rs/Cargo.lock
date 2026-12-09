@@ -2170,6 +2170,7 @@ dependencies = [
  "clap",
  "codex-agent-message-board-host",
  "codex-analytics",
+ "codex-api",
  "codex-app-server-daemon",
  "codex-app-server-protocol",
  "codex-app-server-remote-client",
