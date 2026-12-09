@@ -66,6 +66,7 @@ use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
 use tempfile::TempDir;
+use test_case::test_case;
 use tokio::time::Duration;
 use wiremock::BodyPrintLimit;
 use wiremock::MockServer;
@@ -840,94 +841,108 @@ async fn view_image_routes_to_selected_remote_environment() -> anyhow::Result<()
     Ok(())
 }
 
+#[test_case(
+    "gpt-5.5", ImageBudgetPolicy::DetailBased, json!({"detail": "original"}), "original", (2304, 864);
+    "explicit original preserves resolution"
+)]
+#[test_case(
+    "gpt-5.5", ImageBudgetPolicy::DetailBased, json!({}), "high", (2048, 768);
+    "omitted detail resizes even when original is supported"
+)]
+#[test_case(
+    "gpt-5.5", ImageBudgetPolicy::DetailBased, json!({"detail": null}), "high", (2048, 768);
+    "null detail behaves like omitted detail"
+)]
+#[test_case(
+    "gpt-5.5", ImageBudgetPolicy::Unified, json!({"detail": "original"}), "original", (2304, 864);
+    "unified budget accepts original"
+)]
+#[test_case(
+    "gpt-5.2", ImageBudgetPolicy::DetailBased, json!({}), "high", (2048, 768);
+    "model without original support resizes"
+)]
+#[test_case(
+    "gpt-5.2", ImageBudgetPolicy::Unified, json!({}), "high", (2048, 768);
+    "unified budget stays disabled without original support"
+)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn view_image_tool_can_preserve_original_resolution_when_requested_on_gpt5_5()
--> anyhow::Result<()> {
+async fn view_image_tool_detail_and_resolution(
+    model: &str,
+    image_budget_policy: ImageBudgetPolicy,
+    mut arguments: Value,
+    expected_detail: &str,
+    expected_dimensions: (u32, u32),
+) -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
-    let mut builder = test_codex().with_model("gpt-5.5");
+    let mut builder = test_codex().with_model(model).with_config(move |config| {
+        config
+            .features
+            .set_enabled(
+                Feature::UnifiedImageBudget,
+                image_budget_policy != ImageBudgetPolicy::DetailBased,
+            )
+            .expect("configure image budget");
+    });
     let test = builder.build_with_auto_env(&server).await?;
-    let TestCodex {
-        codex,
-        session_configured,
-        ..
-    } = &test;
-
-    let rel_path = "assets/original-example.png";
-    let original_width = 2304;
-    let original_height = 864;
+    let rel_path = "assets/example.png";
     write_workspace_png(
         &test,
         rel_path,
-        original_width,
-        original_height,
+        /*width*/ 2304,
+        /*height*/ 864,
         [0u8, 80, 255, 255],
     )
     .await?;
 
-    let call_id = "view-image-original";
-    let arguments = serde_json::json!({ "path": rel_path, "detail": "original" }).to_string();
-
+    let call_id = "view-image";
+    arguments["path"] = json!(rel_path);
     let first_response = sse(vec![
         ev_response_created("resp-1"),
-        ev_function_call(call_id, "view_image", &arguments),
+        ev_function_call(call_id, "view_image", &arguments.to_string()),
         ev_completed("resp-1"),
     ]);
-    responses::mount_sse_once(&server, first_response).await;
-
+    let first_mock = responses::mount_sse_once(&server, first_response).await;
     let second_response = sse(vec![
         ev_assistant_message("msg-1", "done"),
         ev_completed("resp-2"),
     ]);
-    let mock = responses::mount_sse_once(&server, second_response).await;
+    let second_mock = responses::mount_sse_once(&server, second_response).await;
 
-    let session_model = session_configured.model.clone();
-
-    codex
+    test.codex
         .start_or_steer_turn(disabled_user_turn(
             &test,
             vec![UserInput::Text {
-                text: "please add the original screenshot".into(),
+                text: "please add the screenshot".into(),
                 text_elements: Vec::new(),
             }],
-            session_model,
+            test.session_configured.model.clone(),
         ))
         .await?;
-
     wait_for_event_with_timeout(
-        codex,
+        &test.codex,
         |event| matches!(event, EventMsg::TurnComplete(_)),
         VIEW_IMAGE_TURN_COMPLETE_TIMEOUT,
     )
     .await;
+    test.codex.shutdown_and_wait().await?;
 
-    let req = mock.single_request();
-    let function_output = req.function_call_output(call_id);
-    let output_items = function_output
-        .get("output")
-        .and_then(Value::as_array)
-        .expect("function_call_output should be a content item array");
-    assert_eq!(output_items.len(), 1);
-    assert_eq!(
-        output_items[0].get("detail").and_then(Value::as_str),
-        Some("original")
-    );
-    let image_url = output_items[0]
-        .get("image_url")
-        .and_then(Value::as_str)
-        .expect("image_url present");
-
-    let (_, encoded) = image_url
-        .split_once(',')
-        .expect("image url contains data prefix");
-    let decoded = BASE64_STANDARD
-        .decode(encoded)
-        .expect("image data decodes from base64 for request");
-    let preserved = load_from_memory(&decoded).expect("load preserved image");
-    let (width, height) = preserved.dimensions();
-    assert_eq!(width, original_width);
-    assert_eq!(height, original_height);
+    first_mock.single_request();
+    let request = second_mock.single_request();
+    let output = request.function_call_output(call_id);
+    let items = output["output"]
+        .as_array()
+        .context("view_image should return image content")?;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["type"], "input_image");
+    assert_eq!(items[0]["detail"], expected_detail);
+    let payload = items[0]["image_url"]
+        .as_str()
+        .and_then(|url| url.strip_prefix("data:image/png;base64,"))
+        .context("view_image should return a base64 PNG")?;
+    let image = load_from_memory(&BASE64_STANDARD.decode(payload)?)?;
+    assert_eq!(image.dimensions(), expected_dimensions);
 
     Ok(())
 }
@@ -1082,303 +1097,6 @@ async fn view_image_tool_errors_clearly_for_unsupported_detail_values() -> anyho
         find_image_message(&body_with_tool_output).is_none(),
         "unsupported detail values should not produce an input_image message"
     );
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn view_image_tool_treats_null_detail_as_omitted() -> anyhow::Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let mut builder = test_codex().with_model("gpt-5.5").with_config(|config| {
-        let _ = config.features.disable(Feature::UnifiedImageBudget);
-    });
-    let test = builder.build_with_auto_env(&server).await?;
-    let TestCodex {
-        codex,
-        session_configured,
-        ..
-    } = &test;
-
-    let rel_path = "assets/null-detail.png";
-    let original_width = 2304;
-    let original_height = 864;
-    write_workspace_png(
-        &test,
-        rel_path,
-        original_width,
-        original_height,
-        [0u8, 80, 255, 255],
-    )
-    .await?;
-
-    let call_id = "view-image-null-detail";
-    let arguments = serde_json::json!({ "path": rel_path, "detail": null }).to_string();
-
-    let first_response = sse(vec![
-        ev_response_created("resp-1"),
-        ev_function_call(call_id, "view_image", &arguments),
-        ev_completed("resp-1"),
-    ]);
-    responses::mount_sse_once(&server, first_response).await;
-
-    let second_response = sse(vec![
-        ev_assistant_message("msg-1", "done"),
-        ev_completed("resp-2"),
-    ]);
-    let mock = responses::mount_sse_once(&server, second_response).await;
-
-    let session_model = session_configured.model.clone();
-
-    codex
-        .start_or_steer_turn(disabled_user_turn(
-            &test,
-            vec![UserInput::Text {
-                text: "please attach the image with a null detail".into(),
-                text_elements: Vec::new(),
-            }],
-            session_model,
-        ))
-        .await?;
-
-    wait_for_event_with_timeout(
-        codex,
-        |event| matches!(event, EventMsg::TurnComplete(_)),
-        VIEW_IMAGE_TURN_COMPLETE_TIMEOUT,
-    )
-    .await;
-
-    let req = mock.single_request();
-    let function_output = req.function_call_output(call_id);
-    let output_items = function_output
-        .get("output")
-        .and_then(Value::as_array)
-        .expect("function_call_output should be a content item array");
-    assert_eq!(output_items.len(), 1);
-    assert_eq!(
-        output_items[0].get("detail").and_then(Value::as_str),
-        Some("high")
-    );
-    let image_url = output_items[0]
-        .get("image_url")
-        .and_then(Value::as_str)
-        .expect("image_url present");
-
-    let (_, encoded) = image_url
-        .split_once(',')
-        .expect("image url contains data prefix");
-    let decoded = BASE64_STANDARD
-        .decode(encoded)
-        .expect("image data decodes from base64 for request");
-    let resized = load_from_memory(&decoded).expect("load resized image");
-    let (width, height) = resized.dimensions();
-    assert_eq!((width, height), (2048, 768));
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn view_image_tool_resizes_when_model_lacks_original_detail_support() -> anyhow::Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    assert_view_image_tool_resizes_without_original_support(ImageBudgetPolicy::DetailBased).await
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn view_image_unified_budget_stays_disabled_for_unsupported_model() -> anyhow::Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    assert_view_image_tool_resizes_without_original_support(ImageBudgetPolicy::Unified).await
-}
-
-async fn assert_view_image_tool_resizes_without_original_support(
-    image_budget_policy: ImageBudgetPolicy,
-) -> anyhow::Result<()> {
-    let server = start_mock_server().await;
-    let mut builder = test_codex()
-        .with_model("gpt-5.2")
-        .with_config(move |config| {
-            if image_budget_policy == ImageBudgetPolicy::DetailBased {
-                let _ = config.features.disable(Feature::UnifiedImageBudget);
-            }
-        });
-    let test = builder.build_with_auto_env(&server).await?;
-    let TestCodex {
-        codex,
-        session_configured,
-        ..
-    } = &test;
-
-    let rel_path = "assets/original-example-lower-model.png";
-    let original_width = 2304;
-    let original_height = 864;
-    write_workspace_png(
-        &test,
-        rel_path,
-        original_width,
-        original_height,
-        [0u8, 80, 255, 255],
-    )
-    .await?;
-
-    let call_id = "view-image-original-lower-model";
-    let arguments = serde_json::json!({ "path": rel_path }).to_string();
-
-    let first_response = sse(vec![
-        ev_response_created("resp-1"),
-        ev_function_call(call_id, "view_image", &arguments),
-        ev_completed("resp-1"),
-    ]);
-    responses::mount_sse_once(&server, first_response).await;
-
-    let second_response = sse(vec![
-        ev_assistant_message("msg-1", "done"),
-        ev_completed("resp-2"),
-    ]);
-    let mock = responses::mount_sse_once(&server, second_response).await;
-
-    let session_model = session_configured.model.clone();
-
-    codex
-        .start_or_steer_turn(disabled_user_turn(
-            &test,
-            vec![UserInput::Text {
-                text: "please add the screenshot".into(),
-                text_elements: Vec::new(),
-            }],
-            session_model,
-        ))
-        .await?;
-
-    wait_for_event_with_timeout(
-        codex,
-        |event| matches!(event, EventMsg::TurnComplete(_)),
-        VIEW_IMAGE_TURN_COMPLETE_TIMEOUT,
-    )
-    .await;
-
-    let req = mock.single_request();
-    let function_output = req.function_call_output(call_id);
-    let output_items = function_output
-        .get("output")
-        .and_then(Value::as_array)
-        .expect("function_call_output should be a content item array");
-    assert_eq!(output_items.len(), 1);
-    assert_eq!(
-        output_items[0].get("detail").and_then(Value::as_str),
-        Some("high")
-    );
-
-    let image_url = output_items[0]
-        .get("image_url")
-        .and_then(Value::as_str)
-        .expect("image_url present");
-
-    let (prefix, encoded) = image_url
-        .split_once(',')
-        .expect("image url contains data prefix");
-    assert_eq!(prefix, "data:image/png;base64");
-
-    let decoded = BASE64_STANDARD
-        .decode(encoded)
-        .expect("image data decodes from base64 for request");
-    let resized = load_from_memory(&decoded).expect("load resized image");
-    let (resized_width, resized_height) = resized.dimensions();
-    assert_eq!((resized_width, resized_height), (2048, 768));
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn view_image_tool_does_not_force_original_resolution_with_capability_only()
--> anyhow::Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let mut builder = test_codex().with_model("gpt-5.5").with_config(|config| {
-        let _ = config.features.disable(Feature::UnifiedImageBudget);
-    });
-    let test = builder.build_with_auto_env(&server).await?;
-    let TestCodex {
-        codex,
-        session_configured,
-        ..
-    } = &test;
-
-    let rel_path = "assets/original-example-capability-only.png";
-    let original_width = 2304;
-    let original_height = 864;
-    write_workspace_png(
-        &test,
-        rel_path,
-        original_width,
-        original_height,
-        [0u8, 80, 255, 255],
-    )
-    .await?;
-
-    let call_id = "view-image-capability-only";
-    let arguments = serde_json::json!({ "path": rel_path }).to_string();
-
-    let first_response = sse(vec![
-        ev_response_created("resp-1"),
-        ev_function_call(call_id, "view_image", &arguments),
-        ev_completed("resp-1"),
-    ]);
-    responses::mount_sse_once(&server, first_response).await;
-
-    let second_response = sse(vec![
-        ev_assistant_message("msg-1", "done"),
-        ev_completed("resp-2"),
-    ]);
-    let mock = responses::mount_sse_once(&server, second_response).await;
-
-    let session_model = session_configured.model.clone();
-
-    codex
-        .start_or_steer_turn(disabled_user_turn(
-            &test,
-            vec![UserInput::Text {
-                text: "please add the screenshot".into(),
-                text_elements: Vec::new(),
-            }],
-            session_model,
-        ))
-        .await?;
-
-    wait_for_event_with_timeout(
-        codex,
-        |event| matches!(event, EventMsg::TurnComplete(_)),
-        VIEW_IMAGE_TURN_COMPLETE_TIMEOUT,
-    )
-    .await;
-
-    let req = mock.single_request();
-    let function_output = req.function_call_output(call_id);
-    let output_items = function_output
-        .get("output")
-        .and_then(Value::as_array)
-        .expect("function_call_output should be a content item array");
-    assert_eq!(output_items.len(), 1);
-    assert_eq!(
-        output_items[0].get("detail").and_then(Value::as_str),
-        Some("high")
-    );
-    let image_url = output_items[0]
-        .get("image_url")
-        .and_then(Value::as_str)
-        .expect("image_url present");
-
-    let (_, encoded) = image_url
-        .split_once(',')
-        .expect("image url contains data prefix");
-    let decoded = BASE64_STANDARD
-        .decode(encoded)
-        .expect("image data decodes from base64 for request");
-    let resized = load_from_memory(&decoded).expect("load resized image");
-    let (resized_width, resized_height) = resized.dimensions();
-    assert_eq!((resized_width, resized_height), (2048, 768));
 
     Ok(())
 }
