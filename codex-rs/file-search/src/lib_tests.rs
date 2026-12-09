@@ -546,6 +546,43 @@ fn run_classifies_followed_directory_symlink_as_directory() {
     }));
 }
 
+/// Ignored files can make an expensive walk produce very few visitor callbacks.
+#[test]
+fn cancellation_stops_an_active_walk_with_ignored_files() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    fs::write(dir.path().join(".gitignore"), "*.tmp\n").unwrap();
+    for name in ["a", "b", "c"] {
+        let child = dir.path().join(name);
+        fs::create_dir(&child).unwrap();
+        fs::write(child.join("ignored.tmp"), "").unwrap();
+    }
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let inner = Arc::new(SessionInner {
+        search_directories: vec![dir.path().to_path_buf()],
+        limit: 50,
+        threads: 1,
+        index_unit: None,
+        respect_gitignore: true,
+        cancelled: cancelled.clone(),
+        shutdown: Arc::new(AtomicBool::new(false)),
+        reporter: Arc::new(RecordingReporter::default()),
+        work_tx: unbounded().0,
+    });
+    // The injector calls notify when it adds an entry, so cancellation cannot
+    // race ahead of the walk or arrive after it has already finished.
+    let nucleo = Nucleo::new(
+        Config::DEFAULT.match_paths(),
+        Arc::new(move || cancelled.store(true, Ordering::Relaxed)),
+        /*num_threads*/ Some(1),
+        /*columns*/ 1,
+    );
+    let injector = nucleo.injector();
+    walker_worker(inner, /*override_matcher*/ None, injector.clone());
+    // With one walker, cancellation on the root should prevent further indexing.
+    assert_eq!(injector.injected_items(), 1);
+}
+
 #[test]
 fn cancel_exits_run() {
     let dir = create_temp_tree(/*file_count*/ 200);

@@ -1213,6 +1213,7 @@ pub async fn run_main_with_transport_options(
                                 let Some(session) = connections.remove(&connection_id) else {
                                     continue;
                                 };
+                                session.disconnect.cancel();
                                 let stdio_closed = session.origin == ConnectionOrigin::Stdio;
                                 session.rpc_gate.close().await;
                                 let outbound_closed = outbound_control_tx

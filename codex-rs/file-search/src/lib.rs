@@ -483,14 +483,18 @@ fn walker_worker(
     let walker = walk_builder.build_parallel();
 
     walker.run(|| {
-        const CHECK_INTERVAL: usize = 1024;
-        let mut n = 0;
         let seen_paths = &seen_paths;
         let injector = injector.clone();
         let cancelled = inner.cancelled.clone();
         let shutdown = inner.shutdown.clone();
 
         Box::new(move |entry| {
+            // Check every visit. A directory can contain thousands of ignored
+            // files that never reach this callback.
+            if cancelled.load(Ordering::Relaxed) || shutdown.load(Ordering::Relaxed) {
+                return ignore::WalkState::Quit;
+            }
+
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(_) => return ignore::WalkState::Continue,
@@ -525,13 +529,6 @@ fn walker_worker(
                 injector.push(indexed_entry, |_, cols| {
                     cols[0] = column;
                 });
-            }
-            n += 1;
-            if n >= CHECK_INTERVAL {
-                if cancelled.load(Ordering::Relaxed) || shutdown.load(Ordering::Relaxed) {
-                    return ignore::WalkState::Quit;
-                }
-                n = 0;
             }
             ignore::WalkState::Continue
         })
