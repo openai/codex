@@ -16,6 +16,8 @@ use codex_utils_home_dir::find_codex_home;
 use codex_windows_sandbox::CODEX_WINDOWS_SANDBOX_ARG1;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use tempfile::TempDir;
 
 /// Pane-scoped credential. Only the interactive CLI may retain a private copy.
@@ -519,49 +521,62 @@ fn janitor_cleanup(temp_root: &Path) -> std::io::Result<()> {
         Err(err) => return Err(err),
     };
 
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
+    let mut first_error = None;
+    for entry in entries {
+        let remove_stale_entry = || -> std::io::Result<()> {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                return Ok(());
+            }
+            let path = entry.path();
+            let Some(lock_file) = try_lock_dir(&path)? else {
+                return Ok(());
+            };
 
-        // Skip the directory if locking fails or the lock is currently held.
-        let Some(_lock_file) = try_lock_dir(&path)? else {
-            continue;
-        };
-
-        #[cfg(unix)]
-        let removal = {
-            // Rename while locked so initializers cannot publish at the old path,
-            // then close the lock before deletion to avoid NFS silly rename.
-            let retired_dir = TempDir::new_in(temp_root)?;
-            match std::fs::rename(&path, retired_dir.path()) {
-                Ok(()) => {
-                    drop(_lock_file);
-                    retired_dir.close()
-                }
-                Err(err) => Err(err),
+            #[cfg(unix)]
+            {
+                // Rename while locked so initializers cannot publish at the old path,
+                // then close the lock before deletion to avoid NFS silly rename.
+                let retired_dir = TempDir::new_in(temp_root)?;
+                std::fs::rename(&path, retired_dir.path())?;
+                drop(lock_file);
+                retired_dir.close()
+            }
+            #[cfg(not(unix))]
+            {
+                // No initializer had this lock file open, and new sessions create
+                // their own directory. Close the handle so Windows can delete it.
+                drop(lock_file);
+                std::fs::remove_dir_all(path)
             }
         };
-        #[cfg(not(unix))]
-        let removal = std::fs::remove_dir_all(&path);
 
-        match removal {
-            Ok(()) => {}
-            // Expected TOCTOU race: directory can disappear after read_dir/lock checks.
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(err),
+        // Another process may have removed the entry after it was listed.
+        if let Err(err) = remove_stale_entry()
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            first_error.get_or_insert(err);
         }
     }
 
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 fn try_lock_dir(dir: &Path) -> std::io::Result<Option<File>> {
+    #[cfg(windows)]
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+
     let lock_path = dir.join(LOCK_FILENAME);
-    let lock_file = match File::options().read(true).write(true).open(&lock_path) {
+    let mut options = File::options();
+    options.read(true).write(true);
+    // Opening exclusively also protects initializers before they acquire the lock.
+    #[cfg(windows)]
+    options.share_mode(/*val*/ 0);
+    let lock_file = match options.open(&lock_path) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        #[cfg(windows)]
+        Err(err) if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => return Ok(None),
         Err(err) => return Err(err),
     };
 
@@ -571,6 +586,10 @@ fn try_lock_dir(dir: &Path) -> std::io::Result<Option<File>> {
         Err(err) => Err(err.into()),
     }
 }
+
+#[cfg(test)]
+#[path = "janitor_tests.rs"]
+mod janitor_tests;
 
 #[cfg(test)]
 mod tests {
