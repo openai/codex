@@ -188,6 +188,9 @@ macro_rules! runtime_group_mut {
     ($runtime_keymap:expr, editor) => {
         Arc::make_mut(&mut $runtime_keymap.editor)
     };
+    ($runtime_keymap:expr, vim_normal) => {
+        Arc::make_mut(&mut $runtime_keymap.vim_normal)
+    };
     ($runtime_keymap:expr, $group:ident) => {
         &mut $runtime_keymap.$group
     };
@@ -434,6 +437,9 @@ define_runtime_action_bindings! {
         delete_to_line_end,
         change_to_line_end,
         yank_line,
+        paste_before,
+        delete_char_backward,
+        substitute_line,
         paste_after,
         start_delete_operator,
         start_yank_operator,

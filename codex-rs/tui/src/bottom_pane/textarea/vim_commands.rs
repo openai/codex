@@ -78,6 +78,7 @@ pub(super) enum VimAction {
     Change(VimEditTarget),
     Replace(char),
     PasteAfter,
+    PasteBefore,
     Yank(std::sync::Arc<super::register::RegisterSnapshot>),
     DeleteBackward,
     DeleteForward,
@@ -473,6 +474,51 @@ impl TextArea {
                 self.replace_range(start..end, &ch.to_string());
                 self.set_cursor(start + usize::from(ch == '\n'));
             }
+            VimAction::PasteBefore => {
+                if self.kill_buffer.is_empty() {
+                    return false;
+                }
+                let linewise = self.kill_buffer_kind == super::KillBufferKind::Linewise;
+                let start = if linewise {
+                    self.beginning_of_current_line()
+                } else {
+                    self.cursor_pos
+                };
+                if linewise && self.text.is_empty() {
+                    self.paste_line_after_current_line();
+                } else {
+                    let mut text = self.kill_buffer.clone();
+                    if linewise && !text.ends_with('\n') {
+                        text.push('\n');
+                    }
+                    self.insert_str_at_with_prefix_policy(
+                        start, &text, /*recognize_prefix*/ false,
+                    );
+                    if let Some(slash) = self.kill_buffer_literal_slash
+                        && (self.literal_slash.is_none() || self.text[..start].trim().is_empty())
+                    {
+                        self.literal_slash = Some(start + slash);
+                    }
+                    super::register::paste(self, start);
+                }
+                if linewise {
+                    self.set_cursor(start);
+                    let first_non_blank = self.first_non_blank_of_current_line();
+                    let end = self.end_of_current_line();
+                    self.set_cursor(if first_non_blank == end && end > start {
+                        self.prev_atomic_boundary(end)
+                    } else {
+                        first_non_blank
+                    });
+                } else {
+                    self.set_cursor(if self.kill_buffer.contains('\n') {
+                        start
+                    } else {
+                        self.prev_atomic_boundary(self.cursor_pos)
+                    });
+                }
+                return self.text.len() != prior_len;
+            }
             VimAction::PasteAfter => {
                 self.paste_after_cursor();
                 return self.text.len() != prior_len;
@@ -710,6 +756,9 @@ impl TextArea {
             } else {
                 0..current.end
             };
+            let append_final_empty = (last || self.cursor_pos == self.text.len())
+                && !range.is_empty()
+                && self.text[range.clone()].ends_with('\n');
             match operator {
                 VimOperator::Delete => self.kill_line_range(range),
                 VimOperator::Yank => self.yank_line_range(range),
@@ -717,6 +766,9 @@ impl TextArea {
                     self.kill_line_range(range);
                     self.vim_mode = VimMode::Insert;
                 }
+            }
+            if append_final_empty {
+                self.kill_buffer.push('\n');
             }
             return;
         }

@@ -53,7 +53,12 @@ impl ProviderInput {
     }
 
     pub(crate) fn paste(&mut self, pasted: &str) {
-        let text: String = pasted.chars().filter(|c| !c.is_control()).collect();
+        // The single-line editor turns embedded line feeds into spaces.
+        let text: String = pasted
+            .trim_matches(['\r', '\n'])
+            .chars()
+            .filter(|c| *c == '\n' || !c.is_control())
+            .collect();
         self.editor().insert_str(&text);
     }
 

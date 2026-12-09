@@ -1137,8 +1137,9 @@ async fn live_center_rename_retains_target_when_status_leaves_filter() -> Result
         assert_eq!(view.rows[view.selected_index().unwrap()].thread_id, other);
         if key == KeyCode::Enter {
             let rename = rx.try_recv().unwrap();
+            // The newline becomes a space, so `cw` changes only the first word.
             assert!(
-                matches!(&rename, AppEvent::RenameAgentsOverviewThread { thread_id, name } if *thread_id == id && name == "Target!")
+                matches!(&rename, AppEvent::RenameAgentsOverviewThread { thread_id, name } if *thread_id == id && name == "Target! get")
             );
             app.threads.overview.threads = threads
                 .iter()
@@ -1158,7 +1159,7 @@ async fn live_center_rename_retains_target_when_status_leaves_filter() -> Result
             let mut retry = app.agents_overview_view(threads.clone(), Some(other));
             assert_eq!(retry.rows[retry.selected_index().unwrap()].thread_id, id);
             retry.handle_key_event(KeyCode::Enter.into());
-            assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(event, AppEvent::RenameAgentsOverviewThread { thread_id, name } if thread_id == id && name == "Target!")));
+            assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(event, AppEvent::RenameAgentsOverviewThread { thread_id, name } if thread_id == id && name == "Target! get")));
             server.shutdown().await?;
         } else {
             assert!(rx.try_recv().is_err());

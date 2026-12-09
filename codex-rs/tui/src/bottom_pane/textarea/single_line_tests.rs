@@ -5,8 +5,8 @@ use pretty_assertions::assert_eq;
 fn single_line_vim_newline_commands_are_noops_and_yanks_stay_inline() {
     let mut input = TextArea::new_single_line();
     input.set_vim_enabled(/*enabled*/ true);
-    input.set_text_clearing_elements("one\r\ntwo");
-    assert_eq!(input.text(), "onetwo");
+    input.set_text_clearing_elements("one\r\ntwo\nthree\rfour\n\nfive");
+    assert_eq!(input.text(), "one two threefour  five");
     input.set_text_clearing_elements("");
     input.enter_vim_insert_mode();
     input.insert_str("word");
@@ -37,4 +37,17 @@ fn single_line_vim_newline_commands_are_noops_and_yanks_stay_inline() {
         input.input(KeyCode::Char(code).into());
     }
     assert_eq!(input.text(), "wordwordwordword");
+}
+
+#[test]
+fn single_line_paste_before_separates_yanked_lines_with_spaces() {
+    let mut input = TextArea::new_single_line();
+    input.set_text_clearing_elements("abc");
+    input.set_cursor(/*pos*/ 1);
+    input.set_vim_enabled(/*enabled*/ true);
+    for code in ['y', 'y', 'P'] {
+        input.input(KeyCode::Char(code).into());
+    }
+    insta::assert_snapshot!(input.text(), @"abc abc");
+    assert_eq!(input.cursor_pos, 0);
 }

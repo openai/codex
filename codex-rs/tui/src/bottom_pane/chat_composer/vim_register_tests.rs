@@ -402,7 +402,8 @@ fn linewise_rich_put_fills_empty_composer_and_supports_undo_repeat() {
     let original = composer.current_text_with_pending();
     let images = composer.local_image_paths();
     let mentions = composer.mention_bindings();
-    commands(&mut composer, "ddp");
+    // A second delete on an empty draft must leave the rich register intact.
+    commands(&mut composer, "ddddp");
     assert_eq!(composer.current_text_with_pending(), original);
     assert_eq!(composer.local_image_paths(), images);
     assert_eq!(composer.mention_bindings(), mentions);
@@ -520,6 +521,80 @@ fn counted_change_preserves_rich_lines_and_trailing_blank_line() {
     assert_eq!(composer.local_image_paths(), images);
     assert_eq!(composer.mention_bindings(), mentions);
     assert_eq!(composer.draft.pending_pastes, pastes);
+}
+
+#[test]
+fn paste_before_preserves_rich_register_payloads_through_undo_and_repeat() {
+    for yank in ["y$", "yy"] {
+        let mut composer = rich_composer();
+        let original = composer.current_text_with_pending();
+        commands(&mut composer, yank);
+        composer.set_text_content("destination".to_owned(), Vec::new(), Vec::new());
+        commands(&mut composer, "0P");
+        let expected = if yank == "yy" {
+            format!("{original}\ndestination")
+        } else {
+            format!("{original}destination")
+        };
+        assert_eq!(composer.current_text_with_pending(), expected);
+        assert_eq!(
+            composer.local_image_paths(),
+            vec![PathBuf::from("/original/photo.png")]
+        );
+        assert_eq!(
+            composer.mention_bindings()[0].path,
+            "/original/skill/SKILL.md"
+        );
+        assert_eq!(composer.draft.pending_pastes.len(), 1);
+        let images = composer.local_image_paths();
+        let mentions = composer.mention_bindings();
+        let pending_pastes = composer.draft.pending_pastes.clone();
+        commands(&mut composer, "u");
+        assert_eq!(composer.current_text(), "destination");
+        assert!(composer.local_image_paths().is_empty());
+        commands(&mut composer, ".");
+        assert_eq!(composer.current_text_with_pending(), expected);
+        assert_eq!(composer.draft.textarea.text_elements().len(), 3);
+        assert_eq!(composer.local_image_paths(), images);
+        assert_eq!(composer.mention_bindings(), mentions);
+        assert_eq!(composer.draft.pending_pastes, pending_pastes);
+    }
+    snapshot_composer_state_with_width(
+        "vim_rich_paste_before",
+        /*width*/ 80,
+        /*enhanced_keys_supported*/ false,
+        |composer| {
+            *composer = rich_composer();
+            commands(composer, "yy");
+            composer.set_text_content("destination".to_owned(), Vec::new(), Vec::new());
+            commands(composer, "P");
+        },
+    );
+}
+
+#[test]
+fn uppercase_delete_and_substitute_preserve_rich_undo_and_repeat() {
+    for command in ["$X", "Snew"] {
+        let mut composer = rich_composer();
+        let original = composer.current_text_with_pending();
+        let images = composer.local_image_paths();
+        let mentions = composer.mention_bindings();
+        commands(&mut composer, command);
+        key(&mut composer, KeyCode::Esc);
+        let edited = composer.current_text_with_pending();
+        let edited_images = composer.local_image_paths();
+        let edited_mentions = composer.mention_bindings();
+        let edited_pending_pastes = composer.draft.pending_pastes.clone();
+        commands(&mut composer, "u");
+        assert_eq!(composer.current_text_with_pending(), original);
+        assert_eq!(composer.local_image_paths(), images);
+        assert_eq!(composer.mention_bindings(), mentions);
+        commands(&mut composer, ".");
+        assert_eq!(composer.current_text_with_pending(), edited);
+        assert_eq!(composer.local_image_paths(), edited_images);
+        assert_eq!(composer.mention_bindings(), edited_mentions);
+        assert_eq!(composer.draft.pending_pastes, edited_pending_pastes);
+    }
 }
 
 #[test]

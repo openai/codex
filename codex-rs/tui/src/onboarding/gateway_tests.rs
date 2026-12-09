@@ -111,7 +111,7 @@ async fn create_highlights_the_saved_gateway_until_explicitly_selected() -> colo
     Enter the environment variable name on the app server.
     tab move · enter next/save · esc back
     ");
-    widget.handle_paste("Team gateway".into());
+    widget.handle_paste("Team\r\nga\tteway".into());
     widget.handle_key_event(KeyCode::Down.into());
     widget.handle_paste("https://team.example.test/v1?".into());
     widget.handle_key_event(KeyCode::Down.into());

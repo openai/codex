@@ -2306,7 +2306,7 @@ mod tests {
                 pane.handle_paste("Phase ".into());
                 pane.handle_key_event(KeyCode::Home.into());
             } else if vim {
-                keymap.vim_normal.substitute_char = f12;
+                std::sync::Arc::make_mut(&mut keymap.vim_normal).substitute_char = f12;
                 pane.handle_paste("Phase x".into());
                 pane.set_vim_enabled(/*enabled*/ true);
                 pane.handle_key_event(KeyCode::Char('$').into());

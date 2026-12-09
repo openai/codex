@@ -102,8 +102,11 @@ impl ProviderForm {
             .zip(&self.inputs)
             .filter_map(|((field, original), (_, input))| {
                 let value = input.value().unwrap_or_default();
-                // A single-line buffer strips line breaks from legacy values on display.
-                let displayed = original.unwrap_or_default().replace(['\r', '\n'], "");
+                // Compare with the displayed single-line value, not the raw legacy value.
+                let displayed = original
+                    .unwrap_or_default()
+                    .replace('\r', "")
+                    .replace('\n', " ");
                 (value != displayed.trim()).then_some((field, value))
             })
     }

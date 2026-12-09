@@ -733,7 +733,7 @@ pub(crate) struct ChatComposer {
     undo_keys: Vec<KeyBinding>,
     redo_keys: Vec<KeyBinding>,
     editor_keymap: Arc<EditorKeymap>,
-    vim_normal_keymap: VimNormalKeymap,
+    vim_normal_keymap: Arc<VimNormalKeymap>,
 }
 
 /// A resolved legacy `$` target plus any catalog built while disambiguating shell syntax.

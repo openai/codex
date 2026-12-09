@@ -428,7 +428,9 @@ fn removing_the_shell_prefix_is_its_own_undoable_edit() {
 fn canceled_reverse_history_preview_preserves_vim_undo_and_repeat() {
     let mut composer = vim_composer("alpha beta alpha");
     let mut keymap = RuntimeKeymap::defaults();
-    keymap.vim_normal.redo.clear();
+    std::sync::Arc::make_mut(&mut keymap.vim_normal)
+        .redo
+        .clear();
     composer.set_keymap_bindings(&keymap);
     composer
         .history
@@ -497,8 +499,10 @@ fn accepted_reverse_history_preview_starts_a_fresh_vim_edit_history() {
 fn undo_and_redo_use_configured_bindings_and_support_unbinding() {
     let mut composer = vim_composer("abc");
     let mut keymap = RuntimeKeymap::defaults();
-    keymap.vim_normal.undo = vec![crate::key_hint::plain(KeyCode::Char('z'))];
-    keymap.vim_normal.redo = vec![crate::key_hint::plain(KeyCode::Char('v'))];
+    std::sync::Arc::make_mut(&mut keymap.vim_normal).undo =
+        vec![crate::key_hint::plain(KeyCode::Char('z'))];
+    std::sync::Arc::make_mut(&mut keymap.vim_normal).redo =
+        vec![crate::key_hint::plain(KeyCode::Char('v'))];
     composer.set_keymap_bindings(&keymap);
     keys(&mut composer, "xu");
     assert_eq!(composer.current_text(), "bc");
@@ -507,8 +511,12 @@ fn undo_and_redo_use_configured_bindings_and_support_unbinding() {
     keys(&mut composer, "v");
     assert_eq!(composer.current_text(), "bc");
     keys(&mut composer, "z");
-    keymap.vim_normal.undo.clear();
-    keymap.vim_normal.redo.clear();
+    std::sync::Arc::make_mut(&mut keymap.vim_normal)
+        .undo
+        .clear();
+    std::sync::Arc::make_mut(&mut keymap.vim_normal)
+        .redo
+        .clear();
     composer.set_keymap_bindings(&keymap);
     keys(&mut composer, "xzv");
     assert_eq!(composer.current_text(), "bc");
@@ -662,7 +670,9 @@ fn find_jump_and_search_navigation_never_snapshot_the_draft() {
         assert_eq!(composer.current_text(), text);
     }
     let mut keymap = RuntimeKeymap::defaults();
-    keymap.vim_normal.redo.clear();
+    std::sync::Arc::make_mut(&mut keymap.vim_normal)
+        .redo
+        .clear();
     composer.set_keymap_bindings(&keymap);
     composer
         .history
@@ -1044,8 +1054,8 @@ fn altgr_delete_word_is_an_undoable_deletion() {
 }
 
 #[test]
-fn linewise_put_keeps_an_exposed_bang_literal_on_submission() {
-    for commands in ["xddp", "xddpu."] {
+fn vim_put_keeps_an_exposed_bang_literal_on_submission() {
+    for commands in ["xddp", "xddpu.", "xddP", "xddPu.", "xDP", "xDPu."] {
         let mut composer = vim_composer("x!echo hello");
         keys(&mut composer, commands);
         let (result, _) = composer.handle_key_event(KeyCode::Enter.into());
@@ -1086,9 +1096,15 @@ fn linewise_put_fills_empty_composer_and_supports_undo_repeat() {
 }
 
 #[test]
-fn empty_draft_put_preserves_recalled_literal_slash() {
-    let text = "/quit";
-    for literal in [true, false] {
+fn vim_put_preserves_recalled_literal_slash() {
+    for (text, command, literal) in [
+        ("/quit", "ddp", true),
+        ("/quit", "ddp", false),
+        ("/quit", "ddP", true),
+        ("/quit", "ddP", false),
+        ("/quit", "0DP", true),
+        ("/quit\nother", "ggddP", true),
+    ] {
         let mut composer = vim_composer("");
         composer.set_text_content_with_command_prefix(
             text.into(),
@@ -1098,10 +1114,24 @@ fn empty_draft_put_preserves_recalled_literal_slash() {
             super::super::CommandPrefixHandling::for_recall(text, literal),
         );
         composer.draft.textarea.enter_vim_normal_mode();
-        keys(&mut composer, "ddp");
+        keys(&mut composer, command);
         assert_eq!(composer.current_text(), text);
         assert_eq!(composer.slash_commands_enabled(), !literal);
     }
+}
+
+#[test]
+fn paste_before_keeps_a_literal_slash_when_later_exposed() {
+    let mut composer = vim_composer("/quit\nalpha\nbeta");
+    composer.draft.textarea.literal_slash = Some(0);
+    keys(&mut composer, "dd");
+    composer.draft.textarea.set_cursor("alpha\n".len());
+    keys(&mut composer, "P");
+    assert_eq!(composer.current_text(), "alpha\n/quit\nbeta");
+    composer.draft.textarea.set_cursor(/*pos*/ 0);
+    keys(&mut composer, "dd");
+    assert_eq!(composer.current_text(), "/quit\nbeta");
+    assert!(!composer.slash_commands_enabled());
 }
 
 #[tokio::test(start_paused = true)]
@@ -1142,8 +1172,9 @@ fn explicit_paste_cancels_bare_count_and_keeps_undo_separate() {
 fn zero_bound_to_repeat_still_extends_decimal_counts() {
     let mut composer = vim_composer("abcdefghijkl");
     let mut keymap = RuntimeKeymap::defaults();
-    keymap.vim_normal.move_line_start = vec![crate::key_hint::plain(KeyCode::Char('z'))];
-    keymap.vim_normal.repeat_last_change = vec![crate::key_hint::plain(KeyCode::Char('0'))];
+    let normal = std::sync::Arc::make_mut(&mut keymap.vim_normal);
+    normal.move_line_start = vec![crate::key_hint::plain(KeyCode::Char('z'))];
+    normal.repeat_last_change = vec![crate::key_hint::plain(KeyCode::Char('0'))];
     composer.set_keymap_bindings(&keymap);
     keys(&mut composer, "10x");
     assert_eq!(composer.current_text(), "kl");

@@ -1,4 +1,4 @@
-//! Single-line editing strips line breaks and keeps a grapheme-aligned cursor viewport.
+//! Single-line editing strips carriage returns, replaces newlines with spaces, and keeps a grapheme-aligned cursor viewport.
 
 use super::*;
 
@@ -12,7 +12,7 @@ impl TextArea {
 
     pub(super) fn filter_line_breaks<'a>(&self, text: &'a str) -> Cow<'a, str> {
         if self.single_line && text.contains(['\r', '\n']) {
-            Cow::Owned(text.replace(['\r', '\n'], ""))
+            Cow::Owned(text.replace('\r', "").replace('\n', " "))
         } else {
             Cow::Borrowed(text)
         }
