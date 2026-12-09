@@ -2323,8 +2323,6 @@ async fn steer_during_compaction_is_sent_after_compaction() {
             ),
         ],
         response_completed_chunks("resp-follow-up"),
-        response_completed_chunks("resp-extra-compaction"),
-        response_completed_chunks("resp-steered"),
     ])
     .await;
     let test = test_codex()
@@ -2364,19 +2362,15 @@ async fn steer_during_compaction_is_sent_after_compaction() {
     .expect("turn should complete after the steer");
 
     let requests = server.requests().await;
-    let steer_counts = requests
-        .iter()
-        .skip(2)
-        .map(|request| {
-            let body: Value = from_slice(request).expect("parse follow-up request");
-            message_input_texts(&body, "user")
-                .into_iter()
-                .filter(|text| text == "old steer")
-                .count()
-        })
-        .collect::<Vec<_>>();
-    assert!(steer_counts.contains(&1), "steer counts: {steer_counts:?}");
-    assert!(steer_counts.iter().all(|count| *count <= 1));
+    assert_eq!(requests.len(), 3);
+    let body: Value = from_slice(&requests[2]).expect("parse first post-compaction request");
+    assert_eq!(
+        message_input_texts(&body, "user")
+            .into_iter()
+            .filter(|text| text == "old steer")
+            .count(),
+        1
+    );
 
     codex
         .shutdown_and_wait()

@@ -548,7 +548,7 @@ pub(crate) async fn run_turn(
     // Pending input is drained into history before building the next model request.
     // However, we defer that drain until after sampling in two cases:
     // 1. At the start of a turn, so the fresh turn input in `input` gets sampled first.
-    // 2. After auto-compact, while a model/tool continuation is pending.
+    // 2. After auto-compact, unless the continuation was preempted or a steer is waiting.
 
     let mut next_step_context = Some(first_step_context);
     let mut guardian_budget_compacted = false;
@@ -839,14 +839,23 @@ pub(crate) async fn run_turn(
                             {
                                 return Ok(None);
                             }
-                            // After interrupted sampling, drain pending input even if compaction
-                            // leaves the estimated context above the token limit.
+                            // The sampling watcher stops before compaction. A later steer
+                            // can be queued without cancelling the step's token.
                             can_drain_pending_input = !model_needs_follow_up
                                 || mailbox_preempted
-                                || step_context
-                                    .preempt
-                                    .as_ref()
-                                    .is_some_and(CancellationToken::is_cancelled);
+                                || match &step_context.preempt {
+                                    Some(preempt) => {
+                                        preempt.is_cancelled()
+                                            || sess
+                                                .input_queue
+                                                .has_pending_user_input(
+                                                    &sess.active_turn,
+                                                    &turn_context.sub_id,
+                                                )
+                                                .await
+                                    }
+                                    None => false,
+                                };
                             continue;
                         }
                         Ok(_) => {}
