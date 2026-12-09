@@ -7,6 +7,74 @@ use pretty_assertions::assert_eq;
 use tokio::sync::Notify;
 
 #[tokio::test]
+async fn startup_only_prompts_when_refresh_requires_login() {
+    for (status, response, prompt) in [
+        (
+            200,
+            json!({"access_token": "renewed", "expires_in": 3600}),
+            false,
+        ),
+        (400, json!({"error": "invalid_grant"}), true),
+        (503, json!({"error": "temporarily_unavailable"}), false),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(path("/token"))
+            .and(body_string_contains("grant_type=refresh_token"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(response))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (manager, _home) = client(config(&server), Default::default());
+        manager
+            .save_token(&StoredToken {
+                authorization_id: Some("grant".into()),
+                access_token: "expired".into(),
+                refresh_token: Some("refresh".into()),
+                expires_at: Some(0),
+            })
+            .unwrap();
+
+        assert!(manager.start_login_if_missing().await.unwrap().is_none());
+        let attempt = manager.start_reauth_if_required().await.unwrap();
+        assert_eq!(attempt.is_some(), prompt, "HTTP {status}");
+        let saved = manager.load_token().unwrap().unwrap();
+        assert_eq!(
+            saved.access_token,
+            if status == 200 { "renewed" } else { "expired" }
+        );
+    }
+}
+
+#[tokio::test]
+async fn startup_retries_saving_a_short_lived_token_without_refreshing_twice() {
+    let server = MockServer::start().await;
+    let keyring = Arc::new(MockKeyringStore::default());
+    let (manager, home) = client(config(&server), keyring.clone());
+    save_token(&manager, "old", Some("refresh"), /*expires_at*/ 0);
+    let account = codex_secrets::compute_keyring_account(
+        home.path(),
+        codex_secrets::LocalSecretsNamespace::GatewayOAuth,
+    );
+    Mock::given(path("/token"))
+        .respond_with(move |_: &wiremock::Request| {
+            keyring.set_error(
+                &account,
+                keyring::Error::Invalid("save".into(), "failed".into()),
+            );
+            ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "short", "refresh_token": "rotated", "expires_in": 1
+            }))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    assert!(manager.start_reauth_if_required().await.unwrap().is_none());
+    let saved = manager.load_token().unwrap().unwrap();
+    assert_eq!(saved.refresh_token.as_deref(), Some("rotated"));
+}
+
+#[tokio::test]
 async fn logout_removes_saved_and_cached_credentials() {
     let server = MockServer::start().await;
     let (manager, _home) = client(config(&server), Arc::new(MockKeyringStore::default()));

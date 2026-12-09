@@ -141,12 +141,40 @@ impl OAuthSessionManager {
     }
 
     /// Reuse a saved sign-in, or reserve a new one before releasing the store lock.
-    pub async fn start_login_if_required(&self) -> io::Result<Option<OAuthLoginAttempt<'_>>> {
+    pub async fn start_login_if_missing(&self) -> io::Result<Option<OAuthLoginAttempt<'_>>> {
         let _store_lock = storage::lock_credentials(&self.state.codex_home).await?;
         if self
             .load_token_async()
             .await?
             .is_some_and(|token| token.authorization_id.is_some())
+        {
+            return Ok(None);
+        }
+        self.try_start_login().map(Some)
+    }
+
+    /// Reserve reauthentication only if the issuer rejected the saved grant.
+    pub async fn start_reauth_if_required(&self) -> io::Result<Option<OAuthLoginAttempt<'_>>> {
+        let session = self.clone().without_interactive_login();
+        let Err(error) = session.resolve_access_token().await else {
+            return Ok(None);
+        };
+        let mut cached = self.lock_cached_token().await?;
+        if !login_required(&error) {
+            // The startup manager is short-lived. Retry a failed save without
+            // requesting another token or overwriting a newer sign-in.
+            if cached.pending.is_some() {
+                let lock = Arc::new(storage::lock_credentials(&self.state.codex_home).await?);
+                self.reconcile_stored_token(&mut cached, &lock).await?;
+            }
+            return Ok(None);
+        }
+
+        // Refresh may have retried a rotated token. Reserve sign-in only for
+        // the credential it actually rejected, while it is still current.
+        let _store_lock = storage::lock_credentials(&self.state.codex_home).await?;
+        if cached.login_required.is_none()
+            || self.load_token_async().await? != cached.login_required
         {
             return Ok(None);
         }

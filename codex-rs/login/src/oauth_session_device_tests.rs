@@ -109,7 +109,7 @@ async fn browser_fallback_requires_an_opt_in_and_an_unsupported_device_grant() {
             .mount(&server)
             .await;
         let (client, _home) = client(device_config(&server), Default::default());
-        let attempt = client.start_login_if_required().await.unwrap().unwrap();
+        let attempt = client.start_login_if_missing().await.unwrap().unwrap();
         let result = attempt
             .login_with_device_code(
                 std::future::pending(),

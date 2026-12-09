@@ -52,6 +52,26 @@ pub async fn config_server_bundle_loader(
     }
 }
 
+pub async fn ensure_config_server_login(
+    auth: codex_login::AuthConfig,
+    requirements: &codex_config::ConfigRequirementsToml,
+    select_method: impl AsyncFnOnce(bool) -> crate::ConfigServerLoginMethod,
+) -> std::io::Result<Option<ConfigServerResolution>> {
+    let Some(config) = &requirements.config_server else {
+        return Ok(None);
+    };
+    let (service, resolution) = create_config_server_service(
+        config,
+        &auth.codex_home,
+        &auth.auth_route_config,
+        /*previous*/ None,
+    )
+    .await
+    .map_err(std::io::Error::other)?;
+    service.ensure_login(select_method).await?;
+    Ok(Some(resolution))
+}
+
 /// Replace credentials only after the caller applies policy for the new grant.
 pub async fn login_to_config_server<T>(
     auth: codex_login::AuthConfig,
@@ -81,6 +101,24 @@ pub async fn login_to_config_server<T>(
 }
 
 impl CloudConfigBundleService<ConfigServerSource> {
+    async fn ensure_login(
+        mut self,
+        select_method: impl AsyncFnOnce(bool) -> crate::ConfigServerLoginMethod,
+    ) -> std::io::Result<()> {
+        let Some(manager) = self.source.auth.take() else {
+            return Ok(());
+        };
+        let method = || select_method(manager.config().device_authorization_url.is_some());
+        if let Some(attempt) = manager.start_login_if_missing().await? {
+            return crate::bundle_loader::sign_in(&manager, attempt, method().await).await;
+        }
+        let Some(attempt) = manager.start_reauth_if_required().await? else {
+            return Ok(());
+        };
+        self.login_with_attempt(attempt, method().await, async || Ok(()), async |_| Ok(()))
+            .await
+    }
+
     async fn login<T>(
         mut self,
         method: crate::ConfigServerLoginMethod,
@@ -91,7 +129,22 @@ impl CloudConfigBundleService<ConfigServerSource> {
             before_fetch().await?;
             return apply_policy(managed_config_bundle_loader_for_service(self).0).await;
         };
-        let mut attempt = manager.try_start_login()?;
+        self.login_with_attempt(
+            manager.try_start_login()?,
+            method,
+            before_fetch,
+            apply_policy,
+        )
+        .await
+    }
+
+    async fn login_with_attempt<T>(
+        mut self,
+        mut attempt: codex_login::OAuthLoginAttempt<'_>,
+        method: crate::ConfigServerLoginMethod,
+        before_fetch: impl AsyncFnOnce() -> std::io::Result<()>,
+        apply_policy: impl AsyncFnOnce(CloudConfigBundleLoader) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
         let (config, publish_cache) = attempt
             .replace_login(async |candidate, attempt| {
                 crate::bundle_loader::sign_in(candidate, attempt, method).await?;

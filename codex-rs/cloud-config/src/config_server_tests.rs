@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::ConfigServerLoginMethod;
-use crate::bundle_loader::ensure_config_server_login_with_manager;
 use crate::bundle_loader::managed_config_bundle_loader_for_service;
 use crate::service::CLOUD_CONFIG_BUNDLE_TIMEOUT;
 use crate::service::CloudConfigBundleService;
@@ -172,21 +171,27 @@ async fn device_endpoint_failure_points_to_config_server_oauth() {
         device_authorization_url: Some(format!("{}/missing", server.uri())),
         ..oauth_config(&server.uri())
     };
-    let manager = OAuthSessionManager::new(
-        oauth,
+    let source = ConfigServerSource::new(
+        server.uri(),
+        Some(oauth),
         home.path().to_path_buf(),
-        transport_default_auth_route_config().http_client_factory(),
-        Arc::new(MockKeyringStore::default()),
+        transport_default_auth_route_config()
+            .http_client_factory()
+            .clone(),
     )
     .unwrap();
-    let error = ensure_config_server_login_with_manager(&manager, async |_| {
-        ConfigServerLoginMethod::DeviceCode {
+    let service = CloudConfigBundleService::from_source(
+        source,
+        home.path().into(),
+        CLOUD_CONFIG_BUNDLE_TIMEOUT,
+    );
+    let error = service
+        .ensure_login(async |_| ConfigServerLoginMethod::DeviceCode {
             browser_fallback: Some(|_| panic!("unexpected browser sign-in")),
             present: |_| panic!("unexpected device code"),
-        }
-    })
-    .await
-    .unwrap_err();
+        })
+        .await
+        .unwrap_err();
     assert_eq!(
         error.to_string(),
         "Config server sign-in failed. Check config_server.oauth and the credential store."
@@ -269,7 +274,18 @@ async fn policy_fetch_uses_replacement_config_server_credentials() {
             "expires_in": 60,
             "interval": 1,
         })))
-        .expect(6)
+        .expect(7)
+        .mount(&server)
+        .await;
+    Mock::given(path("/token"))
+        .and(form_has_field(b"device_code=device-code"))
+        .and(form_has_field(resource_field))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "expired", "refresh_token": "revoked",
+            "token_type": "Bearer", "expires_in": 1,
+        })))
+        .up_to_n_times(1)
+        .expect(1)
         .mount(&server)
         .await;
     let sign_ins = AtomicUsize::new(0);
@@ -357,19 +373,6 @@ async fn policy_fetch_uses_replacement_config_server_credentials() {
         .unwrap()
     };
     let auth = manager().without_interactive_login();
-    tokio::time::timeout(
-        Duration::from_secs(20),
-        ensure_config_server_login_with_manager(&auth, async |supports_device_auth| {
-            assert!(supports_device_auth);
-            ConfigServerLoginMethod::DeviceCode {
-                present: |_| {},
-                browser_fallback: None,
-            }
-        }),
-    )
-    .await
-    .expect("device sign-in should complete")
-    .unwrap();
     let source = || ConfigServerSource {
         cache_namespace: "test".into(),
         client: BackendClient::for_config_endpoint(
@@ -385,21 +388,39 @@ async fn policy_fetch_uses_replacement_config_server_credentials() {
             CLOUD_CONFIG_BUNDLE_TIMEOUT,
         )
     };
-    let service = new_service();
-    let saved_grant = auth.authorization_id().await.unwrap();
     let device = || ConfigServerLoginMethod::DeviceCode {
         browser_fallback: None,
         present: |prompt| assert_eq!(prompt.user_code, "ABCD-EFGH"),
     };
+    // First sign-in persists the grant even when policy is unavailable.
+    new_service()
+        .ensure_login(async |_| device())
+        .await
+        .unwrap();
+    let first_grant = auth.authorization_id().await.unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        new_service().ensure_login(async |supports_device_auth| {
+            assert!(supports_device_auth);
+            device()
+        }),
+    )
+    .await
+    .expect("device sign-in should complete")
+    .unwrap();
+    let service = new_service();
+    let saved_grant = auth.authorization_id().await.unwrap();
+    assert_ne!(saved_grant, first_grant);
     assert_eq!(
         service.load_startup_bundle_with_timeout().await.unwrap(),
         Some(policies[0].clone())
     );
-    ensure_config_server_login_with_manager(&manager(), async |_| {
-        panic!("saved credentials should skip login method selection");
-    })
-    .await
-    .unwrap();
+    new_service()
+        .ensure_login(async |_| {
+            panic!("saved credentials should skip login method selection");
+        })
+        .await
+        .unwrap();
     let login = async || {
         new_service()
             .login(

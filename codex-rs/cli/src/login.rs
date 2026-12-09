@@ -179,7 +179,6 @@ pub async fn login_with_chatgpt(
 async fn sign_in_to_config_server_and_reload_config(
     config: &mut Config,
     cli_config_overrides: &CliConfigOverrides,
-    method: ConfigServerLoginMethod,
 ) -> std::io::Result<()> {
     let requirements = config.config_layer_stack.requirements_toml();
     let network = codex_app_server::in_process::EmbeddedNetworkPolicy::load(
@@ -188,12 +187,8 @@ async fn sign_in_to_config_server_and_reload_config(
     .await;
     let bootstrap_auth = network.bind_bootstrap_auth(config.auth_config());
     let auth_route_config = bootstrap_auth.auth_route_config.clone();
-    let resolution = codex_cloud_config::ensure_config_server_login(
-        bootstrap_auth,
-        requirements,
-        async move |_| method,
-    )
-    .await?;
+    let resolution =
+        codex_cloud_config::login_to_config_server_if_missing(bootstrap_auth, requirements).await?;
     *config = crate::cloud_config::load_config_with_resolution(
         cli_config_overrides,
         Default::default(),
@@ -793,12 +788,8 @@ async fn load_managed_login_config_or_exit(cli_config_overrides: CliConfigOverri
         .config_layer_stack
         .requirements_toml()
         .requires_remote_config()
-        && let Err(error) = sign_in_to_config_server_and_reload_config(
-            &mut config,
-            &cli_config_overrides,
-            ConfigServerLoginMethod::Browser,
-        )
-        .await
+        && let Err(error) =
+            sign_in_to_config_server_and_reload_config(&mut config, &cli_config_overrides).await
     {
         finish_login(Err(error));
     }

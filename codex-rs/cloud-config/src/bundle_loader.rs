@@ -57,30 +57,20 @@ pub fn config_server_device_code_message(prompt: &OAuthDeviceCodePrompt) -> Stri
     format!("{message} and enter code {}.", prompt.user_code)
 }
 
-/// Existing grants are left to the loader's normal cache and refresh handling.
-pub async fn ensure_config_server_login(
+/// Login commands that read stdin leave saved grants to the policy loader.
+pub async fn login_to_config_server_if_missing(
     auth: AuthConfig,
     requirements: &ConfigRequirementsToml,
-    select_method: impl AsyncFnOnce(bool) -> ConfigServerLoginMethod,
 ) -> std::io::Result<Option<ConfigServerResolution>> {
     let Some((resolution, manager)) = managed_config_auth_manager(auth, requirements).await? else {
         return Ok(None);
     };
-    if let Some(manager) = manager {
-        ensure_config_server_login_with_manager(&manager, select_method).await?;
+    if let Some(manager) = manager
+        && let Some(attempt) = manager.start_login_if_missing().await?
+    {
+        attempt.login(CONFIG_SERVER_LOGIN_FAILURE).await?;
     }
     Ok(Some(resolution))
-}
-
-pub(crate) async fn ensure_config_server_login_with_manager(
-    manager: &OAuthSessionManager,
-    select_method: impl AsyncFnOnce(bool) -> ConfigServerLoginMethod,
-) -> std::io::Result<()> {
-    let Some(attempt) = manager.start_login_if_required().await? else {
-        return Ok(());
-    };
-    let method = select_method(manager.config().device_authorization_url.is_some()).await;
-    sign_in(manager, attempt, method).await
 }
 
 pub(crate) async fn sign_in(

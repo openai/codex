@@ -957,17 +957,12 @@ async fn invalid_grant_recovers_external_credentials_with_a_bounded_retry() {
                 .mount(&server)
                 .await;
         }
-        if retry_status == Some(400) {
-            let mut cached = Arc::clone(&manager.state.cached_token).lock_owned().await;
-            cached.token = manager.load_token().expect("initial credential");
-            assert!(matches!(
-                manager
-                    .refresh(&mut cached, &super::RefreshPolicy::WhenExpired)
-                    .await
-                    .expect("bounded recovery"),
-                super::RefreshOutcome::LoginRequired
-            ));
-        } else {
+        let attempt = manager
+            .start_reauth_if_required()
+            .await
+            .expect("bounded recovery");
+        assert_eq!(attempt.is_some(), retry_status == Some(400));
+        if retry_status != Some(400) {
             let expected = if retry_status.is_some() {
                 "retried-access"
             } else {
@@ -1118,7 +1113,11 @@ async fn failed_save_retains_rotation_without_overwriting_a_new_external_login()
                 .mount(&server)
                 .await;
         }
-        assert!(manager.resolve_access_token().await.is_err());
+        if recovery == Recovery::RetrySave {
+            assert!(manager.start_reauth_if_required().await.is_err());
+        } else {
+            assert!(manager.resolve_access_token().await.is_err());
+        }
         std::fs::remove_dir(&path).expect("unblock credential persistence");
         std::fs::rename(&backup, &path).expect("restore old store");
         assert_eq!(

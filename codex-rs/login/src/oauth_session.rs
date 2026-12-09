@@ -72,6 +72,13 @@ pub enum OAuthSessionError {
     LoginInProgress,
 }
 
+fn login_required(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<OAuthSessionError>())
+        == Some(&OAuthSessionError::LoginRequired)
+}
+
 /// Resolves and persists an OAuth access token without knowing how a consumer uses it.
 #[derive(Clone)]
 pub struct OAuthSessionManager {
@@ -282,13 +289,7 @@ impl OAuthSessionManager {
         })
         .await
         .map_err(|_| io::Error::other("provider OAuth refresh task failed"))?;
-        if result.as_ref().is_err_and(|error| {
-            error
-                .get_ref()
-                .and_then(|source| source.downcast_ref::<OAuthSessionError>())
-                == Some(&OAuthSessionError::LoginRequired)
-        }) && self.interactive_login_allowed()
-        {
+        if result.as_ref().is_err_and(login_required) && self.interactive_login_allowed() {
             let _attempt = self.try_start_login()?;
             return self.authorize_with_browser(&mut cached, open_browser).await;
         }
@@ -321,6 +322,22 @@ impl OAuthSessionManager {
         Ok(token)
     }
 
+    async fn reconcile_stored_token(
+        &self,
+        cached: &mut OAuthSessionCache,
+        credential_lock: &Arc<std::fs::File>,
+    ) -> io::Result<()> {
+        let stored = self.load_token_async().await?;
+        if stored != cached.token {
+            cached.token = stored;
+            cached.pending = None;
+        }
+        if cached.pending.is_some() {
+            self.persist_pending(cached, credential_lock).await?;
+        }
+        Ok(())
+    }
+
     async fn refresh(
         &self,
         cached: &mut OAuthSessionCache,
@@ -330,14 +347,8 @@ impl OAuthSessionManager {
         // Recovery always rereads under the cross-process lock before choosing a token.
         // Even a replacement from storage must differ from the token rejected by this request.
         for _ in 0..2 {
-            let stored = self.load_token_async().await?;
-            if stored != cached.token {
-                cached.token = stored;
-                cached.pending = None;
-            }
-            if cached.pending.is_some() {
-                self.persist_pending(cached, &credential_lock).await?;
-            }
+            self.reconcile_stored_token(cached, &credential_lock)
+                .await?;
             if let Some(token) = cached.token.as_ref()
                 && policy.can_reuse(token)
             {
