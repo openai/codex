@@ -18,9 +18,7 @@ pub(super) fn copy(
         .clipboard(arboard::LinuxClipboardKind::Primary)
         .text(text)
         .map_err(|err| format!("primary selection: {err}"))?;
-    Ok(CopyOutcome::Copied(Some(ClipboardLease::native_linux(
-        clipboard,
-    ))))
+    Ok(CopyOutcome::Copied(Some(ClipboardLease::native(clipboard))))
 }
 
 #[cfg(not(target_os = "linux"))]

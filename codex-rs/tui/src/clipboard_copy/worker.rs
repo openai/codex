@@ -466,8 +466,8 @@ impl ClipboardWorker {
                     }
                     frames.schedule_frame();
                 }
-                // Finish Linux clipboard-manager handoff before disconnecting the response channel.
-                #[cfg(target_os = "linux")]
+                // Finish clipboard-manager handoff before disconnecting the response channel.
+                #[cfg(any(target_os = "linux", target_os = "openbsd"))]
                 drop((lease, primary_lease));
                 drop(outgoing);
             })
@@ -559,7 +559,7 @@ impl ClipboardWorker {
 impl Drop for ClipboardWorker {
     fn drop(&mut self) {
         self.backend = Backend::NotStarted;
-        // A confirmed Linux copy needs time to hand ownership to the clipboard manager.
+        // A native copy may need time to hand ownership to the clipboard manager.
         // Keep this bounded: even dropping a native clipboard can stall on an X11 server.
         if let Some(responses) = &self.responses {
             let deadline = Instant::now() + Duration::from_millis(/*millis*/ 250);

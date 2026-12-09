@@ -9,10 +9,8 @@
 //! Wayland clipboard, but host delivery remains unconfirmed. Other sessions also copy natively
 //! because terminal writes have no delivery acknowledgement.
 //!
-//! On Linux, X11 and some Wayland compositors require the process that wrote the
-//! clipboard to keep its handle open. `ClipboardLease` wraps the `arboard::Clipboard`
-//! so the copy worker can retain it for the lifetime of the TUI. On other platforms the lease
-//! is always `None`.
+//! On Linux and OpenBSD, the copy worker retains the native clipboard handle
+//! so it can serve paste requests after the copy finishes.
 //!
 //! Empty selections fail without modifying a clipboard.
 //! Markdown copies also offer HTML on the native clipboard. Terminal and WSL
@@ -144,20 +142,16 @@ fn copy_to_clipboard(
 
 /// Keeps a platform clipboard owner alive when the backend requires one.
 ///
-/// On Linux/X11 and some Wayland compositors, clipboard contents are served by the
-/// owning process. Dropping the `arboard::Clipboard` before the user pastes causes
-/// the content to vanish. Store this lease on a session-lived owner so closing a
-/// transient overlay does not release the clipboard contents. On non-Linux native paths and OSC 52
-/// paths the lease is `None` — those backends do not require process-lifetime
-/// ownership.
+/// X11 and some Wayland compositors rely on the owning process to serve the
+/// clipboard contents. Keep the lease on the worker so it outlives the copy UI.
 pub(crate) struct ClipboardLease {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "openbsd"))]
     _clipboard: Option<arboard::Clipboard>,
 }
 
 impl ClipboardLease {
-    #[cfg(target_os = "linux")]
-    fn native_linux(clipboard: arboard::Clipboard) -> Self {
+    #[cfg(any(target_os = "linux", target_os = "openbsd"))]
+    fn native(clipboard: arboard::Clipboard) -> Self {
         Self {
             _clipboard: Some(clipboard),
         }
@@ -166,7 +160,7 @@ impl ClipboardLease {
     #[cfg(test)]
     pub(crate) fn test() -> Self {
         Self {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "openbsd"))]
             _clipboard: None,
         }
     }
@@ -294,12 +288,11 @@ fn arboard_copy(
         None => clipboard.set_text(text),
     }
     .map_err(|e| format!("failed to set clipboard text: {e}"))?;
-    // Linux clipboard owners must stay alive until the user pastes.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "openbsd"))]
     {
-        Ok(Some(ClipboardLease::native_linux(clipboard)))
+        Ok(Some(ClipboardLease::native(clipboard)))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "openbsd")))]
     {
         Ok(None)
     }
