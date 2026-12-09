@@ -46,5 +46,8 @@ fn reasoning_checks_every_summary_section_and_ignores_raw_content() {
         extract(item, /*in_summary*/ false)
     };
     assert_eq!(reasoning(vec![String::new()]), Some(vec![]));
-    assert_eq!(reasoning(vec![String::new(), "later".into()]), None);
+    assert_eq!(
+        serde_json::to_value(reasoning(vec![String::new(), "later".into()])).unwrap(),
+        json!([{"type": "reasoning"}])
+    );
 }

@@ -27983,6 +27983,54 @@
         "oneOf": [
           {
             "properties": {
+              "type": {
+                "enum": [
+                  "command"
+                ],
+                "title": "CommandThreadTurnMetadataRecordType",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "title": "CommandThreadTurnMetadataRecord",
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "enum": [
+                  "reasoning"
+                ],
+                "title": "ReasoningThreadTurnMetadataRecordType",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "title": "ReasoningThreadTurnMetadataRecord",
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "enum": [
+                  "commentary"
+                ],
+                "title": "CommentaryThreadTurnMetadataRecordType",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "title": "CommentaryThreadTurnMetadataRecord",
+            "type": "object"
+          },
+          {
+            "properties": {
               "clientId": {
                 "description": "Original message ID supplied by the client, only at content index zero.",
                 "type": [

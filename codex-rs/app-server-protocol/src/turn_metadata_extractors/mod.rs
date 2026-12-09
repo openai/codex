@@ -3,6 +3,7 @@
 use crate::ThreadItemPayload;
 use crate::ThreadTurnMetadataRecord;
 
+mod activity;
 mod attachments;
 mod images;
 mod web_search;
@@ -26,9 +27,7 @@ pub fn extract(item: ThreadItemPayload, in_summary: bool) -> Option<Vec<ThreadTu
         }
         ThreadItemPayload::WebSearch(search) => web_search::collect(search, &mut records),
         ThreadItemPayload::ImageGeneration(image) => images::collect(image, &mut records),
-        ThreadItemPayload::Reasoning { summary, .. } if summary.iter().all(String::is_empty) => {}
-        ThreadItemPayload::Sleep(_) => {}
-        _ => return None,
+        item => activity::collect(item, &mut records)?,
     }
     Some(records)
 }

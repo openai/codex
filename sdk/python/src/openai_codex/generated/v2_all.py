@@ -6990,6 +6990,27 @@ class TurnStartedThreadTimelineEntry(BaseModel):
     type: Annotated[Literal["turnStarted"], Field(title="TurnStartedThreadTimelineEntryType")]
 
 
+class CommandThreadTurnMetadataRecord(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    type: Annotated[Literal["command"], Field(title="CommandThreadTurnMetadataRecordType")]
+
+
+class ReasoningThreadTurnMetadataRecord(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    type: Annotated[Literal["reasoning"], Field(title="ReasoningThreadTurnMetadataRecordType")]
+
+
+class CommentaryThreadTurnMetadataRecord(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    type: Annotated[Literal["commentary"], Field(title="CommentaryThreadTurnMetadataRecordType")]
+
+
 class SteerInlineImageThreadTurnMetadataRecord(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -11881,7 +11902,10 @@ class WebSearchThreadTurnMetadataRecord(BaseModel):
 
 class ThreadTurnMetadataRecord(
     RootModel[
-        SteerThreadTurnMetadataRecord
+        CommandThreadTurnMetadataRecord
+        | ReasoningThreadTurnMetadataRecord
+        | CommentaryThreadTurnMetadataRecord
+        | SteerThreadTurnMetadataRecord
         | SteerInlineImageThreadTurnMetadataRecord
         | AttachmentThreadTurnMetadataRecord
         | GeneratedImageThreadTurnMetadataRecord
@@ -11889,7 +11913,10 @@ class ThreadTurnMetadataRecord(
     ]
 ):
     root: (
-        SteerThreadTurnMetadataRecord
+        CommandThreadTurnMetadataRecord
+        | ReasoningThreadTurnMetadataRecord
+        | CommentaryThreadTurnMetadataRecord
+        | SteerThreadTurnMetadataRecord
         | SteerInlineImageThreadTurnMetadataRecord
         | AttachmentThreadTurnMetadataRecord
         | GeneratedImageThreadTurnMetadataRecord

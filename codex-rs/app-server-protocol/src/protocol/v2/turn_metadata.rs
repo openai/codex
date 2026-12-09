@@ -29,6 +29,9 @@ pub struct ThreadTurnMetadataWebSearch {
 #[serde(tag = "type", rename_all = "camelCase")]
 #[ts(tag = "type", rename_all = "camelCase", export_to = "v2/")]
 pub enum ThreadTurnMetadataRecord {
+    Command,
+    Reasoning,
+    Commentary,
     Steer(ThreadTurnMetadataSteer),
     /// Read the original steering input at this index for preview bytes.
     SteerInlineImage {
