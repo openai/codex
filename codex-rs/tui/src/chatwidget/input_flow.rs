@@ -96,6 +96,14 @@ impl ChatWidget {
             }
             return;
         }
+        if matches!(
+            input_result,
+            InputResult::Command(_)
+                | InputResult::ServiceTierCommand(_)
+                | InputResult::CommandWithArgs(..)
+        ) {
+            self.dismiss_getting_started();
+        }
         let follow_transcript = match &input_result {
             // Opening settings is not a request to leave the current reading anchor.
             // Inline commands still follow so their output (including usage errors) is visible.
@@ -262,7 +270,7 @@ impl ChatWidget {
             && !self.input_queue.submissions_paused()
             && !self.input_queue.rate_limit_recovery_pending;
         if action != QueuedInputAction::ParseSlash {
-            self.empty_state_animation.borrow_mut().dismiss();
+            self.dismiss_empty_state();
         }
         if !should_run_now || action != QueuedInputAction::Plain {
             let queued_slash_prompt = action == QueuedInputAction::ParseSlash
@@ -456,6 +464,7 @@ impl ChatWidget {
                     break;
                 }
                 QueuedInputAction::ParseSlash => {
+                    self.dismiss_getting_started();
                     let drain = self.submit_queued_slash_prompt(queued_message);
                     if drain == QueueDrain::Stop {
                         submitted_follow_up = self.is_user_turn_pending_or_running();

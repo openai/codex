@@ -34,6 +34,8 @@ pub(super) struct TranscriptState {
     /// Background command rows awaiting an exit, even after turn cleanup or /stop.
     pub(super) pending_command_rows: std::collections::HashSet<String>,
     pub(super) missing_command_result: bool,
+    /// First-run guidance stays in the live viewport until the conversation starts.
+    pub(super) getting_started: Option<crate::history_cell::PlainHistoryCell>,
     /// Shared retained rows for concurrently running dynamic tools, removed on completion.
     pub(super) dynamic_calls:
         std::collections::HashMap<String, crate::history_cell::DynamicToolCallCell>,

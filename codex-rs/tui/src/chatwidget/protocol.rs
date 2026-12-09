@@ -59,7 +59,7 @@ impl ChatWidget {
                 ServerNotification::TurnStarted(_) | ServerNotification::ItemStarted(_)
             )
         {
-            self.empty_state_animation.borrow_mut().dismiss();
+            self.dismiss_empty_state();
         }
         self.thread_usage.replaying_turn_completion = replay_kind.is_some();
         let from_replay = replay_kind.is_some();

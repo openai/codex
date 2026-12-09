@@ -53,12 +53,7 @@ impl ThreadView {
         {
             return;
         }
-        if !crate::empty_state_animation::is_startup_cell(cell.as_ref()) {
-            self.chat_widget
-                .empty_state_animation
-                .borrow_mut()
-                .dismiss();
-        }
+        self.chat_widget.on_history_cell_inserted(cell.as_ref());
         if let Some(warnings) = cell
             .as_any()
             .downcast_ref::<history_cell::StartupWarningsCell>()

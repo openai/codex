@@ -64,8 +64,8 @@ impl ChatWidget {
         Ok(())
     }
 
-    /// Offer the flourish only for a successful primary thread/start without initial work.
-    pub(crate) fn mark_fresh_task_for_sparkle(
+    /// Show first-run guidance and the composer flourish only on an empty, fresh task.
+    pub(crate) fn mark_fresh_task(
         &mut self,
         started: &crate::app_server_session::AppServerStartedThread,
     ) {
@@ -75,6 +75,10 @@ impl ChatWidget {
             && self.initial_user_message.is_none()
             && !self.is_user_turn_pending_or_running()
         {
+            if self.show_welcome_banner && self.local_settings.tui.show_tooltips {
+                self.transcript.getting_started = Some(history_cell::getting_started());
+                self.bump_active_cell_revision();
+            }
             self.bottom_pane
                 .mark_fresh_task_for_sparkle(&started.session.model, &self.local_settings.tui);
         } else {
@@ -162,6 +166,9 @@ impl ChatWidget {
             .set_queue_submissions(/*queue_submissions*/ false);
         self.set_model_provider(&session.model_provider_id);
         if previous_thread_id != self.thread_id {
+            if previous_thread_id.is_some() {
+                self.dismiss_getting_started();
+            }
             if self.model_popup_request_id.is_none()
                 && (previous_thread_id.is_some() || cwd_changed)
                 && self.status_account_display == Some(StatusAccountDisplay::ApiKey)
@@ -313,7 +320,11 @@ impl ChatWidget {
             && !matches!(display, SessionConfiguredDisplay::SideConversation)
             && self.daybreak_enabled_for_model(self.current_model())
         {
-            self.add_info_message("Daybreak is on for new turns.".into(), /*hint*/ None);
+            let notice = history_cell::new_info_event(
+                "Daybreak is on for new turns.".into(),
+                /*hint*/ None,
+            );
+            self.add_to_history(history_cell::SessionNoticeCell(notice));
         }
         self.transcript.committed_turn_response = None;
         self.refresh_skills_for_current_cwd(/*force_reload*/ true);

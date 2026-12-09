@@ -2131,49 +2131,26 @@ impl ChatWidget {
     /// Returns a cache key describing the current in-flight cells for the transcript overlay.
     ///
     /// `Ctrl+T` renders committed transcript cells plus a render-only live tail derived from the
-    /// current active, realtime, and rate-limit cells, and the overlay caches that tail; this
-    /// key is what it uses to decide whether it must recompute. When there are no live cells, this
+    /// active cell, realtime cells, and live hints. The overlay uses this key to decide
+    /// whether it must recompute its cached tail. When there are no live cells, this
     /// returns `None` so the overlay can drop the tail entirely.
     ///
     /// Sources backed by external mutable state disable reuse even when revision and animation
     /// tick are unchanged. Stable sources still require a revision bump when their content changes.
     pub(crate) fn active_cell_transcript_key(&self) -> Option<ActiveCellTranscriptKey> {
-        let cell = self.transcript.active_cell.as_ref();
+        let cell = self.transcript.active_cell.as_deref();
+        let mut sources = cell
+            .into_iter()
+            .chain(self.live_auxiliary_cells())
+            .peekable();
+        sources.peek()?;
         let mut realtime_cells = self.realtime_conversation.live_transcript_cells();
-        let rate_limit_reset_hint = self.pending_rate_limit_reset_hint();
-        if cell.is_none()
-            && self
-                .realtime_conversation
-                .live_transcript_cells()
-                .next()
-                .is_none()
-            && self.realtime_conversation.pending_history_cells.is_empty()
-            && rate_limit_reset_hint.is_none()
-        {
-            return None;
-        }
-        let live_sources: [Option<&dyn HistoryCell>; 2] = [
-            cell.map(AsRef::as_ref),
-            rate_limit_reset_hint.map(|cell| cell as &dyn HistoryCell),
-        ];
         Some(ActiveCellTranscriptKey {
-            cacheable: live_sources
-                .into_iter()
-                .flatten()
-                .chain(
-                    self.realtime_conversation
-                        .pending_history_cells
-                        .iter()
-                        .chain(self.realtime_conversation.live_transcript_cells())
-                        .map(AsRef::as_ref),
-                )
-                .all(HistoryCell::has_stable_transcript_height),
+            cacheable: sources.all(HistoryCell::has_stable_transcript_height),
             revision: self.transcript.active_cell_revision,
-            is_stream_continuation: cell
-                .map(|cell| cell.is_stream_continuation())
-                .unwrap_or(/*default*/ false),
+            is_stream_continuation: cell.is_some_and(HistoryCell::is_stream_continuation),
             animation_tick: cell
-                .and_then(|cell| cell.transcript_animation_tick())
+                .and_then(HistoryCell::transcript_animation_tick)
                 .or_else(|| realtime_cells.find_map(|cell| cell.transcript_animation_tick())),
         })
     }

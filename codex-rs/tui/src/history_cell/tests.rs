@@ -772,7 +772,7 @@ async fn session_info_preserves_styled_tooltip_links() {
 }
 
 #[tokio::test]
-async fn session_info_first_event_respects_tooltip_preference() {
+async fn session_info_first_event_only_commits_the_header() {
     let config = test_config().await;
     let mut local_settings = crate::test_support::client_settings(&config);
     for show_tooltips in [true, false] {
@@ -789,7 +789,7 @@ async fn session_info_first_event_respects_tooltip_preference() {
         );
 
         let rendered = render_transcript(&cell).join("\n");
-        assert_eq!(rendered.contains("To get started"), show_tooltips);
+        assert!(!rendered.contains("To get started"));
         assert!(!rendered.contains("Model just became available"));
         assert!(!rendered.contains("model changed:"));
     }
