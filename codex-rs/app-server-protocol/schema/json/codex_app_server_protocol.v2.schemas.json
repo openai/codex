@@ -25607,6 +25607,89 @@
     "ThreadTurnMetadataRecord": {
       "oneOf": [
         {
+          "properties": {
+            "clientId": {
+              "description": "Original message ID supplied by the client, only at content index zero.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "contentIndex": {
+              "format": "uint32",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "input": {
+              "$ref": "#/definitions/UserInput"
+            },
+            "type": {
+              "enum": [
+                "steer"
+              ],
+              "title": "SteerThreadTurnMetadataRecordType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "contentIndex",
+            "input",
+            "type"
+          ],
+          "title": "SteerThreadTurnMetadataRecord",
+          "type": "object"
+        },
+        {
+          "description": "Read the original steering input at this index for preview bytes.",
+          "properties": {
+            "clientId": {
+              "description": "Original message ID supplied by the client, only at content index zero.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "contentIndex": {
+              "format": "uint32",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "type": {
+              "enum": [
+                "steerInlineImage"
+              ],
+              "title": "SteerInlineImageThreadTurnMetadataRecordType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "contentIndex",
+            "type"
+          ],
+          "title": "SteerInlineImageThreadTurnMetadataRecord",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "path": {
+              "$ref": "#/definitions/LegacyAppPathString"
+            },
+            "type": {
+              "enum": [
+                "attachment"
+              ],
+              "title": "AttachmentThreadTurnMetadataRecordType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "type"
+          ],
+          "title": "AttachmentThreadTurnMetadataRecord",
+          "type": "object"
+        },
+        {
           "description": "Search occurrences and result links can span multiple entries for the same item.",
           "properties": {
             "links": {

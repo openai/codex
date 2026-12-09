@@ -2,8 +2,16 @@
 
 use crate::JsonSchema;
 use crate::TS;
+use codex_utils_path_uri::LegacyAppPathString;
 use serde::Deserialize;
 use serde::Serialize;
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadTurnMetadataAttachment {
+    pub path: LegacyAppPathString,
+}
 
 /// Search occurrences and result links can span multiple entries for the same item.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]
@@ -21,7 +29,31 @@ pub struct ThreadTurnMetadataWebSearch {
 #[serde(tag = "type", rename_all = "camelCase")]
 #[ts(tag = "type", rename_all = "camelCase", export_to = "v2/")]
 pub enum ThreadTurnMetadataRecord {
+    Steer(ThreadTurnMetadataSteer),
+    /// Read the original steering input at this index for preview bytes.
+    SteerInlineImage {
+        #[serde(rename = "contentIndex")]
+        #[ts(rename = "contentIndex")]
+        content_index: u32,
+        /// Original message ID supplied by the client, only at content index zero.
+        #[serde(rename = "clientId", default, skip_serializing_if = "Option::is_none")]
+        #[ts(rename = "clientId", optional)]
+        client_id: Option<String>,
+    },
+    Attachment(ThreadTurnMetadataAttachment),
     WebSearch(ThreadTurnMetadataWebSearch),
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadTurnMetadataSteer {
+    pub content_index: u32,
+    /// Original message ID supplied by the client, only at content index zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client_id: Option<String>,
+    pub input: super::UserInput,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]
