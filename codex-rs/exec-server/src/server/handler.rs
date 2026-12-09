@@ -22,6 +22,7 @@ use crate::client::http_client::RouteAwareHttpRequestRunner;
 use crate::discover_v2::capability_manager::CapabilityManager;
 use crate::environment_config::ReadEnvironmentConfigError;
 use crate::environment_config::read_environment_config;
+use crate::file_handle::FileOpenRegistration;
 use crate::local_process::Termination;
 use crate::noise_relay::stream_handler::DirectNoiseAttachment;
 use crate::protocol::CapabilityRootsDiscoverParams;
@@ -378,12 +379,20 @@ impl ExecServerHandler {
             .map_err(|error| internal_error(error.to_string()))
     }
 
+    pub(crate) fn reserve_fs_open(
+        &self,
+        handle_id: &str,
+    ) -> Result<FileOpenRegistration, JSONRPCErrorError> {
+        self.require_initialized_for("filesystem")?;
+        self.file_system.reserve_open(handle_id)
+    }
+
     pub(crate) async fn fs_open(
         &self,
         params: FsOpenParams,
+        registration: FileOpenRegistration,
     ) -> Result<FsOpenResponse, JSONRPCErrorError> {
-        self.require_initialized_for("filesystem")?;
-        self.file_system.open(params).await
+        self.file_system.open(params, registration).await
     }
 
     pub(crate) async fn fs_read_block(

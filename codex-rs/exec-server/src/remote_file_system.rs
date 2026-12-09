@@ -13,10 +13,10 @@ use codex_protocol::models::PermissionProfile;
 use codex_protocol::permissions::FileSystemPath;
 use codex_utils_path_uri::PathUri;
 use futures::StreamExt;
-use futures::TryFutureExt;
 use futures::stream::BoxStream;
 use tokio::io;
 use tokio::sync::OnceCell;
+use tokio::sync::OwnedSemaphorePermit;
 use tracing::Instrument;
 use tracing::instrument::WithSubscriber;
 use tracing::trace;
@@ -135,7 +135,8 @@ impl RemoteFileSystem {
         trace!("remote fs read_file_stream");
         let client = self.client.get().await.map_err(map_remote_error)?;
         let sandbox = read_sandbox(&client, path, sandbox).await?;
-        file_stream::open(client, path.clone(), sandbox).await
+        let registration = FileRegistration::open(client, path, FsOpenMode::Read, sandbox).await?;
+        Ok(file_stream::read(registration))
     }
 
     async fn write_file(
@@ -388,26 +389,8 @@ impl ExecutorFileSystem for RemoteFileSystem {
                 return Ok(len);
             }
 
-            // Dropping the JoinHandle lets the open finish. If it succeeds after cancellation,
-            // Tokio drops the unclaimed registration, which closes that exact handle.
-            let open = client
-                .fs_open(FsOpenParams {
-                    handle_id: Uuid::new_v4().simple().to_string(),
-                    path: path.clone(),
-                    mode: FsOpenMode::Replace,
-                    sandbox: sandbox.cloned(),
-                })
-                .map_ok(move |opened| FileWriteRegistration {
-                    client,
-                    handle_id: opened.handle_id,
-                    active: true,
-                    runtime: tokio::runtime::Handle::current(),
-                });
-            let open = tokio::spawn(open.in_current_span().with_current_subscriber());
-            let mut registration = open
-                .await
-                .map_err(io::Error::other)?
-                .map_err(map_remote_error)?;
+            let registration =
+                FileRegistration::open(client, path, FsOpenMode::Replace, sandbox).await?;
 
             let result: io::Result<u64> = async {
                 let mut written = 0_u64;
@@ -430,14 +413,7 @@ impl ExecutorFileSystem for RemoteFileSystem {
                 Ok(written)
             }
             .await;
-            let close_result = registration
-                .client
-                .fs_close(FsCloseParams {
-                    handle_id: registration.handle_id.clone(),
-                })
-                .await
-                .map_err(map_remote_error);
-            registration.active = close_result.is_err();
+            let close_result = registration.close().await;
             let written = result?;
             close_result?;
             Ok(written)
@@ -586,19 +562,71 @@ impl Drop for MetadataInvalidation<'_> {
 }
 
 /// Best-effort remote handle cleanup may outlive a cancelled transfer.
-struct FileWriteRegistration {
+struct FileRegistration {
     client: ExecServerClient,
     handle_id: String,
+    unclaimed_slot: Option<OwnedSemaphorePermit>,
     active: bool,
     runtime: tokio::runtime::Handle,
 }
 
-impl Drop for FileWriteRegistration {
+impl FileRegistration {
+    async fn open(
+        client: ExecServerClient,
+        path: &PathUri,
+        mode: FsOpenMode,
+        sandbox: Option<&FileSystemSandboxContext>,
+    ) -> FileSystemResult<Self> {
+        // Cancellation while waiting must not start an open later, especially a replacement.
+        let slot = client
+            .acquire_file_open_slot()
+            .await
+            .map_err(map_remote_error)?;
+        let params = FsOpenParams {
+            handle_id: Uuid::new_v4().simple().to_string(),
+            path: path.clone(),
+            mode,
+            sandbox: sandbox.cloned(),
+        };
+        // If the caller disappears, the registration carries the slot through fs/close.
+        let open = async move {
+            let opened = client.fs_open(params).await.map_err(map_remote_error)?;
+            Ok::<_, io::Error>(Self {
+                client,
+                handle_id: opened.handle_id,
+                unclaimed_slot: Some(slot),
+                active: true,
+                runtime: tokio::runtime::Handle::current(),
+            })
+        };
+        let mut registration = tokio::spawn(open.in_current_span().with_current_subscriber())
+            .await
+            .map_err(io::Error::other)??;
+        // A live stream may need to open another stream before it can make progress.
+        registration.unclaimed_slot = None;
+        Ok(registration)
+    }
+
+    async fn close(mut self) -> FileSystemResult<()> {
+        self.client
+            .fs_close(FsCloseParams {
+                handle_id: self.handle_id.clone(),
+            })
+            .await
+            .map_err(map_remote_error)?;
+        self.active = false;
+        Ok(())
+    }
+}
+
+impl Drop for FileRegistration {
     fn drop(&mut self) {
         if self.active {
             let client = self.client.clone();
-            let handle_id = self.handle_id.clone();
+            let handle_id = std::mem::take(&mut self.handle_id);
+            let slot = self.unclaimed_slot.take();
             self.runtime.spawn(async move {
+                let _slot = slot;
                 let _ = client.fs_close(FsCloseParams { handle_id }).await;
             });
         }

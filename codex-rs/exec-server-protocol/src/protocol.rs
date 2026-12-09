@@ -693,7 +693,7 @@ pub struct FsOpenParams {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WireFsOpenParams {
-    handle_id: String,
+    pub handle_id: String,
     path: PathUri,
     #[serde(default)]
     mode: FsOpenMode,
@@ -735,6 +735,12 @@ pub struct FsWriteBlockParams {
 #[serde(rename_all = "camelCase")]
 pub struct FsWriteBlockResponse {}
 
+/// `fs/close` prevents a pending `fs/open` from installing its handle. A replacement
+/// that already started can still truncate the file after `fs/close` succeeds.
+/// Wait for the original `fs/open` response before retrying the replacement.
+///
+/// Older executors may still install the handle after acknowledging
+/// the close. If the open succeeds, close the handle again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FsCloseParams {

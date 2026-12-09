@@ -154,9 +154,14 @@ pub(crate) fn build_router() -> RpcRouter<ExecServerHandler> {
     );
     router.request(
         FS_OPEN_METHOD,
-        |handler: Arc<ExecServerHandler>, params: WireFsOpenParams| async move {
-            let params = params.try_into_request(resolve_filesystem_sandbox)?;
-            handler.fs_open(params).await
+        |handler: Arc<ExecServerHandler>, params: WireFsOpenParams| {
+            // Route setup runs before admission, so a later close can cancel even a queued open.
+            let registration = handler.reserve_fs_open(&params.handle_id);
+            async move {
+                let registration = registration?;
+                let params = params.try_into_request(resolve_filesystem_sandbox)?;
+                handler.fs_open(params, registration).await
+            }
         },
     );
     router.request(
