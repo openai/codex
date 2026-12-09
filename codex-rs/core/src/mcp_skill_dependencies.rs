@@ -52,10 +52,14 @@ pub(crate) async fn maybe_prompt_and_install_mcp_dependencies(
     }
 
     let config = turn_context.config.clone();
-    if mentioned_skills.is_empty()
-        || !config
-            .features
-            .enabled(codex_features::Feature::SkillMcpDependencyInstall)
+    if !config
+        .features
+        .enabled(codex_features::Feature::SkillMcpDependencyInstall)
+        || mentioned_skills
+            .iter()
+            .flat_map(mcp_dependencies)
+            .next()
+            .is_none()
     {
         return;
     }
@@ -473,6 +477,14 @@ fn mcp_dependency_to_server_config(
     Err(format!("unsupported transport {transport}"))
 }
 
+fn mcp_dependencies(skill: &SkillMetadata) -> impl Iterator<Item = &SkillToolDependency> {
+    skill
+        .dependencies
+        .iter()
+        .flat_map(|dependencies| &dependencies.tools)
+        .filter(|tool| tool.r#type.eq_ignore_ascii_case("mcp"))
+}
+
 fn collect_missing_mcp_dependencies(
     mentioned_skills: &[SkillMetadata],
     installed: &HashMap<String, McpServerConfig>,
@@ -485,14 +497,7 @@ fn collect_missing_mcp_dependencies(
     let mut seen_canonical_keys = HashSet::new();
 
     for skill in mentioned_skills {
-        let Some(dependencies) = skill.dependencies.as_ref() else {
-            continue;
-        };
-
-        for tool in &dependencies.tools {
-            if !tool.r#type.eq_ignore_ascii_case("mcp") {
-                continue;
-            }
+        for tool in mcp_dependencies(skill) {
             let dependency_key = match canonical_mcp_dependency_key(tool) {
                 Ok(key) => key,
                 Err(err) => {
