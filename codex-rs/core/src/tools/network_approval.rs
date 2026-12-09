@@ -330,8 +330,8 @@ pub(crate) struct NetworkApprovalService {
     calls: Arc<SyncMutex<NetworkApprovalCallState>>,
     // Owner cleanup runs from Drop, so this lock cannot require an async task.
     pending_host_approvals: SyncMutex<PendingNetworkApprovals>,
-    // Keep persisted session policy and the in-memory approval caches in the same order.
-    session_policy_commit_lock: Mutex<()>,
+    // Keep policy writes and host cache updates in order. Readers take the same permit.
+    session_policy_commit: Semaphore,
     session_approved_hosts: Mutex<HashSet<HostApprovalKey>>,
     session_denied_hosts: Mutex<HashSet<HostApprovalKey>>,
 }
@@ -511,7 +511,7 @@ impl Default for NetworkApprovalService {
             shared_ingress_registered: Arc::default(),
             calls: Arc::default(),
             pending_host_approvals: SyncMutex::default(),
-            session_policy_commit_lock: Mutex::new(()),
+            session_policy_commit: Semaphore::new(/*permits*/ 1),
             session_approved_hosts: Mutex::new(HashSet::new()),
             session_denied_hosts: Mutex::new(HashSet::new()),
         }
@@ -521,12 +521,11 @@ impl Default for NetworkApprovalService {
 impl NetworkApprovalService {
     /// Replace the target session's approval cache with the source session's
     /// currently approved hosts.
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "the approval snapshot must not interleave with a session policy commit"
-    )]
     pub(crate) async fn sync_session_approved_hosts_to(&self, other: &Self) {
-        let _commit_guard = self.session_policy_commit_lock.lock().await;
+        let Ok(_commit_permit) = self.session_policy_commit.acquire().await else {
+            other.session_approved_hosts.lock().await.clear();
+            return;
+        };
         let approved_hosts = self.session_approved_hosts.lock().await.clone();
         let mut other_approved_hosts = other.session_approved_hosts.lock().await;
         other_approved_hosts.clear();
@@ -659,12 +658,10 @@ impl NetworkApprovalService {
         (created, true)
     }
 
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "read both host caches under the session policy commit lock"
-    )]
     async fn session_host_decision(&self, key: &HostApprovalKey) -> Option<NetworkDecision> {
-        let _commit_guard = self.session_policy_commit_lock.lock().await;
+        let Ok(_commit_permit) = self.session_policy_commit.acquire().await else {
+            return Some(NetworkDecision::deny(REASON_NOT_ALLOWED));
+        };
         if self.session_denied_hosts.lock().await.contains(key) {
             return Some(NetworkDecision::deny(REASON_NOT_ALLOWED));
         }
@@ -1014,14 +1011,18 @@ impl NetworkApprovalService {
                 .store_call_outcome(&owner_call.registration_id, "rejected by user".to_string());
         }
 
-        let _session_policy_commit_guard = if matches!(
+        let _commit_permit = if matches!(
             &approval_decision,
             ReviewDecision::Approved
                 | ReviewDecision::ApprovedExecpolicyAmendment { .. }
                 | ReviewDecision::ApprovedForSession
                 | ReviewDecision::NetworkPolicyAmendment { .. }
         ) {
-            Some(self.session_policy_commit_lock.lock().await)
+            let Ok(permit) = self.session_policy_commit.acquire().await else {
+                pending_owner.complete(PendingApprovalDecision::Deny);
+                return NetworkDecision::deny(REASON_NOT_ALLOWED);
+            };
+            Some(permit)
         } else {
             None
         };
