@@ -396,11 +396,7 @@ impl App {
         backend_id: BackendId,
         request_handle: AppServerRequestHandle,
     ) {
-        if self.reconnect.offline
-            && self
-                .app_server_backend_id
-                .is_none_or(|owner| owner == backend_id)
-        {
+        if self.reconnect.offline && self.selected_backend_id() == backend_id {
             return;
         }
         let visible = self.overview_selected_index().is_some();

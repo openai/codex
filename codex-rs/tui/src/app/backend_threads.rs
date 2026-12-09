@@ -199,6 +199,8 @@ impl ParkedSubscription {
 pub(super) struct BackendThreads {
     pub(super) overview: agents_overview::OverviewThreads,
     pub(super) thread_event_channels: HashMap<ThreadId, ThreadEventChannel>,
+    /// Saved composer input for conversations that may need a fresh editor.
+    pub(super) input_states: HashMap<ThreadKey, ThreadInputState>,
     /// Subscribed root views and replay buffers for running turns across navigation.
     pub(super) parked_stores: HashMap<ThreadKey, ParkedSubscription>,
     pub(super) thread_event_listener_tasks: HashMap<ThreadId, JoinHandle<()>>,
@@ -326,7 +328,7 @@ impl App {
                     }
                     // The displayed backend transfers its quota state at selection.
                     ServerNotification::AccountRateLimitsUpdated(update)
-                        if owner != self.thread_views.selected_backend_id() =>
+                        if owner != self.selected_backend_id() =>
                     {
                         for (key, view) in self.thread_views.iter_mut() {
                             if key.is_some_and(|key| key.backend_id == owner)

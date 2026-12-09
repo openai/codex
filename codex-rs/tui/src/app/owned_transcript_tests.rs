@@ -770,7 +770,7 @@ async fn owned_details_keep_the_composer_cursor_and_screen() -> Result<()> {
             Some("Preview".to_string()),
             Some(AbsolutePathBuf::try_from(path)?),
         )));
-    app.app_server_backend_id = Some(server.backend_id());
+    app.bind_test_backend(server.backend_id());
     app.backend_registry.connect(&server);
     let mut requests = crate::tui::test_support::record_frame_requests(&mut tui);
     loop {

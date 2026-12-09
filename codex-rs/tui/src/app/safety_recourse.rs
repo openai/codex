@@ -70,6 +70,7 @@ pub(super) async fn continue_with_rewrite(
             )
             .await?;
         let fork_id = started.session.thread_id;
+        app.claim_started_thread(app_server, fork_id).await?;
         let fork_turns = app_server
             .thread_turns_page(fork_id, /*cursor*/ None, /*limit*/ 1)
             .await?;
@@ -87,7 +88,9 @@ pub(super) async fn continue_with_rewrite(
         );
         app.config = config;
         if let Some(input) = app.chat_widget.capture_thread_input_state() {
-            app.agents_overview.input_states.insert(thread_id, input);
+            app.threads
+                .input_states
+                .insert(app.thread_view_key(thread_id), input);
         }
         app.retain_thread_subscriptions();
         attached_fork = Some(fork_id);

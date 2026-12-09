@@ -292,7 +292,7 @@ async fn overview_opens_a_search_only_task_on_the_search_backend() -> Result<()>
     let [hit, collision] = std::array::from_fn(|_| ThreadId::new());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     app.app_event_tx = AppEventSender::new(tx);
-    app.app_server_backend_id = Some(displayed.backend_id());
+    app.bind_test_backend(displayed.backend_id());
     assert!(
         app.backend_registry
             .observe(displayed.backend_id(), collision)
@@ -364,7 +364,7 @@ async fn late_overview_page_only_refills_its_own_backend() {
         AppServerClient::Cloud(client),
         ThreadParamsMode::Cloud,
     );
-    app.app_server_backend_id = Some(displayed);
+    app.bind_test_backend(displayed);
     let id = ThreadId::new();
     assert!(app.backend_registry.observe(displayed, id));
     app.threads.overview.threads.insert(
@@ -425,7 +425,7 @@ async fn queued_overview_page_survives_a_focus_change() -> Result<()> {
         ThreadParamsMode::Cloud,
     );
     app.backend_registry.connect(&session);
-    app.app_server_backend_id = Some(owner);
+    app.bind_test_backend(owner);
     app.agents_overview.initialized.insert(owner);
     app.agents_overview
         .discovery
@@ -434,12 +434,10 @@ async fn queued_overview_page_survives_a_focus_change() -> Result<()> {
     app.open_agents_overview(&session);
     app.show_more_agents_overview(&session);
 
-    app.app_server_backend_id = Some(other);
+    app.bind_test_backend(other);
     app.agents_overview.active_refresh = None;
     app.handle_polled_backend_event(
         &session,
-        other,
-        &mut HashMap::new(),
         crate::app_server_session::AppServerSessionEvent {
             backend_id: owner,
             event: AppServerEvent::CloudInventoryChanged(None),
@@ -450,7 +448,7 @@ async fn queued_overview_page_survives_a_focus_change() -> Result<()> {
     let (page, page_owner) = app.agents_overview.active_refresh.unwrap();
     assert_eq!(page_owner, owner);
 
-    app.app_server_backend_id = Some(owner);
+    app.bind_test_backend(owner);
     let mut tui = crate::tui::test_support::make_test_tui()?;
     app.focus_workspace_composer(&mut tui);
     app.drain_agents_overview_refresh_queue();
@@ -498,7 +496,7 @@ async fn cloud_inventory_polls_when_visible_and_detached() {
     let owner = BackendId::new();
     let (session, _commands, _events) = overview_session_stub(owner, ThreadParamsMode::Cloud);
     app.backend_registry.connect(&session);
-    app.app_server_backend_id = Some(BackendId::new());
+    app.bind_test_backend(BackendId::new());
     app.agents_overview.initialized.insert(owner);
     app.poll_cloud_inventory(&session, /*attached*/ false);
     assert!(app.agents_overview.active_refresh.is_none());
@@ -537,7 +535,7 @@ async fn overview_keeps_rows_and_routes_actions_to_the_owner() -> Result<()> {
     });
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     app.app_event_tx = AppEventSender::new(tx);
-    app.app_server_backend_id = Some(displayed.backend_id());
+    app.bind_test_backend(displayed.backend_id());
     app.backend_registry.connect(&displayed);
     let local_reads = HashMap::from([(local_id, Some((local, false, None))), (remote_id, None)]);
     let remote_reads = HashMap::from([
@@ -664,7 +662,7 @@ async fn overview_keeps_rows_and_routes_actions_to_the_owner() -> Result<()> {
     app.chat_widget.handle_key_event(KeyCode::Enter.into());
     let (mut foreground, _foreground_commands, _foreground_events) =
         overview_session_stub(remote_owner, ThreadParamsMode::Embedded);
-    app.app_server_backend_id = Some(remote_owner);
+    app.bind_test_backend(remote_owner);
     app.bind_thread_view(Some(remote_id));
     app.repaint_agents_overview();
     let selected = app
@@ -1448,15 +1446,13 @@ async fn delayed_activity_restores_a_hidden_startup_task_on_either_backend() -> 
         (BackendId::new(), rename),
         (owner, unarchive),
     ] {
-        app.app_server_backend_id = Some(displayed);
+        app.bind_test_backend(displayed);
         app.threads.overview.unused_startup_thread = Some((owner, startup));
         app.remove_agents_overview_thread(startup);
         app.repaint_agents_overview();
         assert!(app.agents_overview.visible_thread_ids.is_empty());
         app.handle_polled_backend_event(
             &server,
-            displayed,
-            &mut HashMap::new(),
             crate::app_server_session::AppServerSessionEvent {
                 backend_id: owner,
                 event: AppServerEvent::ServerNotification(Box::new(notification)),
@@ -2711,6 +2707,7 @@ async fn root_switch_loads_local_preferences_from_disk() -> Result<()> {
     assert_eq!(app.current_displayed_thread_id(), Some(target_thread_id));
     assert_eq!(app.local_settings, expected);
     assert_eq!(app.chat_widget.local_settings, expected);
+    app.bind_test_backend(app_server.backend_id());
     let mut backends =
         crate::app::backend_sessions::BackendSessions::from_initial(app_server, Vec::new());
     app.release_abandoned_startup(&mut backends).await;
@@ -2722,7 +2719,7 @@ async fn root_switch_loads_local_preferences_from_disk() -> Result<()> {
         .map(|id| rows[id].as_ref().unwrap().preview.as_str())
         .collect::<Vec<_>>();
     insta::assert_snapshot!(format!("{titles:?}"), @r#"["Target task"]"#);
-    let server = backends.session_at_mut(backends.displayed);
+    let server = backends.session_at_mut(backends.registered_slot(app.selected_backend_id()));
     tokio::time::timeout(Duration::from_secs(/*secs*/ 5), async {
         while let Some(event) = server.next_event().await {
             if matches!(event.event, AppServerEvent::ServerNotification(n)
@@ -3465,6 +3462,7 @@ async fn check_resume_round_trip(round_trip: ResumeRoundTrip) -> Result<()> {
         .write(app.config.codex_home.as_path())?;
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     let backend_id = server.backend_id();
+    app.bind_test_backend(backend_id);
     let mut targets = Vec::new();
     for (timestamp, name) in [
         ("2025-01-05T12-00-00", "First task"),
@@ -3655,7 +3653,7 @@ async fn check_resume_round_trip(round_trip: ResumeRoundTrip) -> Result<()> {
     if let Some(release) = release {
         let outgoing = targets[0].thread_id;
         assert_eq!(
-            app.agents_overview.input_states[&outgoing]
+            app.threads.input_states[&app.thread_view_key(outgoing)]
                 .pending_steers
                 .len(),
             1
@@ -3665,10 +3663,11 @@ async fn check_resume_round_trip(round_trip: ResumeRoundTrip) -> Result<()> {
             responses_server.wait_for_request_count(/*count*/ 2),
         )
         .await?;
-        // A is unsubscribed now. Leave the completion out of the TUI event queue so
-        // resuming must discover it from the server's thread history.
+        // Simulate missing the completion while the first task is in the background.
         release.send(()).unwrap();
         wait_for_turn_status(&mut server, outgoing, TurnStatus::Completed).await?;
+        app.handle_app_server_event(&server, AppServerEvent::Lagged { skipped: 1 })
+            .await;
     }
     assert_eq!(
         responses_server.requests().await.len(),
@@ -3843,6 +3842,7 @@ async fn command_center_attach_conflict_opens_read_only_and_retries() -> Result<
         .thread_read(thread_id, /*include_turns*/ false)
         .await?;
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    app.bind_test_backend(server.backend_id());
     app.app_server_target = AppServerTarget::LocalDaemon {
         allow_embedded_fallback: true,
         endpoint: crate::resolve_remote_addr("ws://127.0.0.1:4500")?,
@@ -3857,8 +3857,8 @@ async fn command_center_attach_conflict_opens_read_only_and_retries() -> Result<
         .threads
         .insert(thread_id, Some(thread.clone()));
     app.chat_widget.insert_str("Retained task draft");
-    app.agents_overview.input_states.insert(
-        thread_id,
+    app.threads.input_states.insert(
+        app.thread_view_key(thread_id),
         app.thread_views
             .current_mut()
             .chat_widget
@@ -4186,6 +4186,7 @@ async fn overview_fork_keeps_idle_source_input_queued() -> Result<()> {
         )?;
         let mut tui = crate::tui::test_support::make_test_tui()?;
         let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+        app.bind_test_backend(server.backend_id());
         if cached_primary {
             Box::pin(app.select_agents_overview_thread(&mut tui, &mut server, source)).await?;
             assert_eq!(app.current_displayed_thread_id(), Some(source));
@@ -4199,9 +4200,9 @@ async fn overview_fork_keeps_idle_source_input_queued() -> Result<()> {
             Vec::new(),
         );
         let input = app.chat_widget.capture_thread_input_state().unwrap();
-        app.agents_overview
+        app.threads
             .input_states
-            .insert(source, input.clone());
+            .insert(server.backend_id().thread(source), input.clone());
         if cached_primary {
             app.ensure_thread_channel(source)
                 .store
@@ -4238,7 +4239,7 @@ async fn overview_fork_keeps_idle_source_input_queued() -> Result<()> {
             app.chat_widget.queued_user_message_texts(),
             vec!["Keep this on the source"]
         );
-        let retained = app.agents_overview.input_states[&source].clone();
+        let retained = app.threads.input_states[&app.thread_view_key(source)].clone();
         let mut ready = None;
         while let Ok(event) = events.try_recv() {
             assert!(!matches!(
@@ -4280,7 +4281,10 @@ async fn overview_fork_keeps_idle_source_input_queued() -> Result<()> {
         assert_eq!(app.agents_overview.workspace.is_open(), cached_primary);
         assert!(!app.workspace_center_owns_input());
         assert_ne!(app.current_displayed_thread_id(), Some(source));
-        assert_eq!(app.agents_overview.input_states[&source], retained);
+        assert_eq!(
+            app.threads.input_states[&app.thread_view_key(source)],
+            retained
+        );
         assert!(app.chat_widget.queued_user_message_texts().is_empty());
         assert!(!app.chat_widget.fork_in_progress);
         server.shutdown().await?;

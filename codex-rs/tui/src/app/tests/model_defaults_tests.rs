@@ -877,6 +877,7 @@ async fn changing_cloud_environment_carries_staged_settings_to_first_turn() -> R
         panic!("no native submission");
     });
 
+    app.bind_test_backend(cloud.backend_id());
     let mut backends = BackendSessions::from_initial(cloud, vec![]);
     // Start Default without a project so the caller's Git checkout cannot affect routing.
     app.backend_preference_context.local_cwd = None;
@@ -933,9 +934,10 @@ async fn changing_cloud_environment_carries_staged_settings_to_first_turn() -> R
             _ => None,
         })
         .unwrap_or_else(|| next_user_turn_op(&mut ops));
+    let slot = backends.registered_slot(app.selected_backend_id());
     let submit = Box::pin(super::super::user_turn_submission::try_submit_user_turn(
         &mut app,
-        backends.session_at_mut(backends.displayed),
+        backends.session_at_mut(slot),
         destination,
         &op,
     ));
@@ -991,6 +993,7 @@ async fn cloud_environment_preference_falls_back_when_catalog_is_unavailable() -
         .await?;
     app.chat_widget.apply_external_edit("carry me".into());
 
+    app.bind_test_backend(cloud.backend_id());
     let mut backends = BackendSessions::from_initial(cloud, vec![local]);
     backends.settings.insert(local_owner, local_settings);
     let saved = codex_app_server_client::SavedEnvironment {
@@ -1080,7 +1083,7 @@ async fn cloud_environment_preference_falls_back_when_catalog_is_unavailable() -
     let original_project = app.backend_preference_context.local_cwd.clone();
     let other_project = tempfile::tempdir()?;
     app.backend_preference_context.local_cwd = Some(other_project.path().to_path_buf());
-    let cloud_slot = backends.displayed;
+    let cloud_slot = backends.registered_slot(app.selected_backend_id());
     assert_eq!(
         app.preferred_cloud_environment(&app.local_settings, backends.session_at_mut(cloud_slot))
             .await,
@@ -1146,7 +1149,7 @@ async fn cloud_environment_preference_falls_back_when_catalog_is_unavailable() -
         }
     }
 
-    let cloud_slot = backends.displayed;
+    let cloud_slot = backends.registered_slot(app.selected_backend_id());
     Box::pin(app.handle_event(
         &mut tui,
         backends.session_at_mut(cloud_slot),

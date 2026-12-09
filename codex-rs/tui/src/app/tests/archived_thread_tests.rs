@@ -20,6 +20,7 @@ async fn archived_thread_notice_blocks_input_and_unarchives_with_draft() -> Resu
             create_history_rollout(&app.config, ThreadHistoryMode::Legacy, "Background message")?;
         let mut app_server =
             Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+        app.bind_test_backend(app_server.backend_id());
         let started = Box::pin(app_server.resume_thread(
             &app.local_settings,
             app.config.clone(),
@@ -218,6 +219,7 @@ async fn unarchived_child_writer_conflict_preserves_retry_notice_and_draft() -> 
         "Saved child message",
     )?;
     let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    app.bind_test_backend(app_server.backend_id());
     let started = Box::pin(app_server.resume_thread(
         &app.local_settings,
         app.config.clone(),

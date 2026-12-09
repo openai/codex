@@ -66,8 +66,6 @@ struct SessionEntry {
     listening: bool,
     pending_events: VecDeque<AppServerSessionEvent>,
     side_startup: Vec<AppServerSessionEvent>,
-    // The displayed session keeps its input states in the App.
-    parked_inputs: HashMap<codex_protocol::ThreadId, crate::chatwidget::ThreadInputState>,
 }
 
 /// A session's stable position in an append-only backend collection.
@@ -76,7 +74,6 @@ pub(super) struct SessionSlot(usize);
 
 pub(super) struct BackendSessions {
     entries: Vec<SessionEntry>,
-    pub(super) displayed: SessionSlot,
     pub(super) settings: HashMap<BackendId, BackendSettings>,
     next_source: usize,
 }
@@ -93,7 +90,6 @@ impl BackendSessions {
     pub(super) fn new(session: AppServerSession) -> Self {
         let mut sessions = Self {
             entries: Vec::new(),
-            displayed: SessionSlot(0),
             settings: HashMap::new(),
             next_source: 0,
         };
@@ -109,7 +105,6 @@ impl BackendSessions {
             listening: true,
             pending_events: VecDeque::new(),
             side_startup: Vec::new(),
-            parked_inputs: HashMap::new(),
         });
     }
 
@@ -128,43 +123,14 @@ impl BackendSessions {
         &self.entries[slot.0].session
     }
 
-    pub(super) fn session_and_parked_inputs(
-        &mut self,
-        slot: SessionSlot,
-    ) -> (
-        &AppServerSession,
-        &mut HashMap<codex_protocol::ThreadId, crate::chatwidget::ThreadInputState>,
-    ) {
-        let entry = &mut self.entries[slot.0];
-        (&entry.session, &mut entry.parked_inputs)
+    pub(super) fn registered_slot(&self, owner: BackendId) -> SessionSlot {
+        let Some(slot) = self.slot(owner) else {
+            unreachable!("the selected backend is registered");
+        };
+        slot
     }
 
-    pub(super) fn switch_displayed(
-        &mut self,
-        destination: SessionSlot,
-        displayed_inputs: &mut HashMap<
-            codex_protocol::ThreadId,
-            crate::chatwidget::ThreadInputState,
-        >,
-    ) {
-        *self.parked_inputs_mut(self.displayed) = std::mem::take(displayed_inputs);
-        *displayed_inputs = std::mem::take(self.parked_inputs_mut(destination));
-        self.displayed = destination;
-    }
-
-    pub(super) fn parked_inputs_mut(
-        &mut self,
-        slot: SessionSlot,
-    ) -> &mut HashMap<codex_protocol::ThreadId, crate::chatwidget::ThreadInputState> {
-        &mut self.entries[slot.0].parked_inputs
-    }
-
-    pub(super) fn displayed_owner(&self) -> BackendId {
-        self.session_at(self.displayed).backend_id()
-    }
-
-    pub(super) fn picker_views(&self) -> Vec<AppServerSession> {
-        let displayed_owner = self.displayed_owner();
+    pub(super) fn picker_views(&self, displayed_owner: BackendId) -> Vec<AppServerSession> {
         self.entries
             .iter()
             .filter(|entry| entry.listening || entry.session.backend_id() == displayed_owner)
@@ -172,8 +138,12 @@ impl BackendSessions {
             .collect()
     }
 
-    pub(super) fn displayed_name(&self, target: &AppServerTarget) -> Option<String> {
-        let slot = self.displayed.0;
+    pub(super) fn displayed_name(
+        &self,
+        slot: SessionSlot,
+        target: &AppServerTarget,
+    ) -> Option<String> {
+        let slot = slot.0;
         self.entries[slot].listening.then(|| match (target, slot) {
             (AppServerTarget::Cloud, _) => "Cloud".to_string(),
             (_, 0) => "Local".to_string(),
@@ -182,11 +152,7 @@ impl BackendSessions {
     }
 
     pub(super) fn set_preference_key(&mut self, owner: BackendId, key: &str) {
-        #[expect(
-            clippy::expect_used,
-            reason = "preference keys are assigned only after the backend is registered"
-        )]
-        let slot = self.slot(owner).expect("registered app-server");
+        let slot = self.registered_slot(owner);
         assert!(
             !key.is_empty()
                 && key
@@ -245,13 +211,14 @@ impl BackendSessions {
     }
 
     pub(super) fn replay_ready_side_startup(&mut self, app: &super::App) {
-        let owner = self.displayed_owner();
-        let entry = &mut self.entries[self.displayed.0];
-        entry
-            .pending_events
-            .extend(entry.side_startup.extract_if(.., |event| {
-                !app.defer_side_startup_notification(event, owner)
-            }));
+        let owner = app.selected_backend_id();
+        let slot = self.registered_slot(owner);
+        let entry = &mut self.entries[slot.0];
+        entry.pending_events.extend(
+            entry
+                .side_startup
+                .extract_if(.., |event| !app.defer_side_startup_notification(event)),
+        );
     }
 
     pub(super) fn defer_side_startup(&mut self, event: AppServerSessionEvent) {
@@ -274,9 +241,9 @@ impl BackendSessions {
 
     pub(super) async fn next_event(
         &mut self,
+        request_owner: BackendId,
         paused_backend: Option<BackendId>,
     ) -> (BackendId, Option<AppServerSessionEvent>) {
-        let request_owner = self.displayed_owner();
         std::future::poll_fn(|cx| {
             for offset in 0..self.entries.len() {
                 let index = (self.next_source + offset) % self.entries.len();

@@ -260,7 +260,7 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
             let view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
             app.chat_widget.show_bottom_pane_view(Box::new(view));
         }
-        app.app_server_backend_id = Some(session.backend_id());
+        app.bind_test_backend(session.backend_id());
         let foreign_owner = crate::backend_id::BackendId::new();
         let foreign_thread = ThreadId::new();
         app.backend_registry.observe(foreign_owner, foreign_thread);
@@ -1033,7 +1033,7 @@ async fn interrupt_failure_reaches_its_original_store_while_another_backend_is_o
 
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
     app.app_event_tx = AppEventSender::new(tx);
-    app.app_server_backend_id = Some(crate::backend_id::BackendId::new());
+    app.bind_test_backend(crate::backend_id::BackendId::new());
     app.reconnect.offline = true;
     app.ensure_thread_channel(id);
     app.bind_thread_view(Some(id));

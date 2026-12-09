@@ -24,6 +24,10 @@ pub(super) async fn open_thread_link(
             app.add_agents_overview_error("Invalid linked thread ancestry.".to_string());
             return Ok(AppRunControl::Continue);
         }
+        if let Err(error) = app.check_thread_owner(app_server.backend_id().thread(root)) {
+            app.add_agents_overview_error(error.to_string());
+            return Ok(AppRunControl::Continue);
+        }
         ancestors.push(root);
         let thread = match app_server.thread_read(root, /*include_turns*/ false).await {
             Ok(thread) => thread,

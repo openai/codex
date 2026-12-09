@@ -8,12 +8,9 @@ use crate::app_server_session::AppServerSession;
 use crate::app_server_session::AppServerSessionEvent;
 use crate::backend_id::BackendId;
 use crate::backend_id::ThreadKey;
-use crate::chatwidget::ThreadInputState;
 use codex_app_server_client::AppServerEvent;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ThreadItemPayload;
-use codex_protocol::ThreadId;
-use std::collections::HashMap;
 
 impl App {
     pub(super) fn disconnect_backend(&mut self, owner: BackendId) {
@@ -75,8 +72,6 @@ impl App {
     pub(super) async fn handle_polled_backend_event(
         &mut self,
         app_server: &AppServerSession,
-        displayed_owner: BackendId,
-        parked_inputs: &mut HashMap<ThreadId, ThreadInputState>,
         event: AppServerSessionEvent,
     ) {
         if event.backend_id == app_server.backend_id()
@@ -98,7 +93,7 @@ impl App {
                 }
             }
         }
-        if displayed_owner != event.backend_id {
+        if self.selected_backend_id() != event.backend_id {
             if event.backend_id != app_server.backend_id() {
                 return;
             }
@@ -184,13 +179,14 @@ impl App {
                     let _ = sender.send(notification.clone());
                     return;
                 }
+                let key = event.backend_id.thread(thread_id);
                 if self.observe_side_chat_notification(
                     app_server,
                     notification,
                     thread_id,
                     /*displayed*/ false,
                 ) {
-                    parked_inputs.remove(&thread_id);
+                    self.threads.input_states.remove(&key);
                 }
                 self.observe_background_side_notification(
                     event.backend_id.thread(thread_id),
@@ -203,7 +199,7 @@ impl App {
                             client_id: Some(client_id),
                             ..
                         } = &item.item.payload
-                        && let Some(input) = parked_inputs.get_mut(&thread_id)
+                        && let Some(input) = self.threads.input_states.get_mut(&key)
                     {
                         input.reconcile_confirmed_messages(std::slice::from_ref(client_id));
                     }
@@ -224,12 +220,8 @@ impl App {
                 }
                 if let ServerNotification::ThreadSettingsUpdated(settings) = notification
                     && self.backend_registry.owner(thread_id) == Some(event.backend_id)
-                    && self
-                        .update_retained_blank_settings(thread_id, settings)
-                        .await
-                    && let Some(input) = parked_inputs.get_mut(&thread_id)
                 {
-                    input.pending_thread_settings = Some(settings.clone());
+                    self.update_retained_blank_settings(key, settings).await;
                 }
                 if self.voice_owner_thread_id() == Some(thread_id) {
                     self.deliver_background_voice_notification(thread_id, notification);
@@ -289,7 +281,7 @@ impl App {
 
     pub(super) fn visible_cloud_inventory_owner(&self) -> Option<BackendId> {
         let owner = self.backend_registry.connected_cloud_owner()?;
-        ((self.app_server_backend_id != Some(owner) || !self.reconnect.offline)
+        ((self.selected_backend_id() != owner || !self.reconnect.offline)
             && self.overview_selected_index().is_some())
         .then_some(owner)
     }

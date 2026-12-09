@@ -117,7 +117,7 @@ fn local_daemon<'a>(
     backends: &'a BackendSessions,
 ) -> Option<(&'a AppServerSession, std::path::PathBuf)> {
     let (owner, target) = match &app.app_server_target {
-        target @ crate::AppServerTarget::LocalDaemon { .. } => (backends.displayed_owner(), target),
+        target @ crate::AppServerTarget::LocalDaemon { .. } => (app.selected_backend_id(), target),
         crate::AppServerTarget::Cloud => {
             backends.settings.iter().find_map(|(&owner, settings)| {
                 matches!(settings.target, crate::AppServerTarget::LocalDaemon { .. })

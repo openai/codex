@@ -24,7 +24,7 @@ impl App {
                 .history
                 .as_ref()
                 .is_some_and(|search| search.id == overview.search_id)
-                && owner == self.app_server_backend_id
+                && owner == Some(self.selected_backend_id())
                 && owner
                     .and_then(|owner| self.backend_registry.request_handle(owner))
                     .is_some_and(|handle| !matches!(handle, AppServerRequestHandle::Cloud(_)));

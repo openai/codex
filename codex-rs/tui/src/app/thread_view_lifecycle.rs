@@ -113,7 +113,9 @@ impl App {
             self.local_settings.tui.auto_recap,
             &self.app_event_tx,
         );
-        self.agents_overview.input_states.remove(&thread_id);
+        self.threads
+            .input_states
+            .remove(&self.thread_view_key(thread_id));
         self.prepare_focused_widget(tui, app_server, thread_id);
         self.scrollback_has_older_history = app_server.has_older_history(thread_id);
         self.resume_visible_history(app_server, thread_id);
@@ -361,7 +363,7 @@ impl App {
         let same_backend = match &next {
             WidgetSelection::Replace(..) => true,
             WidgetSelection::Select(key) | WidgetSelection::Install(key) => {
-                self.thread_views.selected_backend_id() == key.backend_id
+                self.selected_backend_id() == key.backend_id
             }
         };
         let departing = &mut self.thread_views.current_mut().chat_widget;

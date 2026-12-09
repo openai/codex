@@ -1471,7 +1471,7 @@ async fn empty_search_moves_archives_below_active_groups_and_opens_them_by_id() 
     let (mut app, mut rx, _) = make_test_app_with_channels().await;
     let session = crate::start_embedded_app_server_for_picker(&app.config).await?;
     let owner = session.backend_id();
-    app.app_server_backend_id = Some(owner);
+    app.bind_test_backend(owner);
     app.backend_registry.connect(&session);
     let [active, pin] = [ThreadId::new(), ThreadId::new()];
     for (id, name) in [(active, "Active task"), (pin, "Saved task")] {

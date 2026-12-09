@@ -423,7 +423,9 @@ impl App {
                 self.threads.overview.last_messages.remove(&removed_id);
                 self.threads.overview.usage.remove(&removed_id);
                 self.threads.overview.refresh_thread_ids.remove(&removed_id);
-                self.agents_overview.input_states.remove(&removed_id);
+                self.threads
+                    .input_states
+                    .remove(&app_server.backend_id().thread(removed_id));
                 self.threads
                     .overview
                     .dispatched_requests

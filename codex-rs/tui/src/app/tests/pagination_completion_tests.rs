@@ -140,7 +140,7 @@ async fn older_page_updates_the_parked_parent_without_moving_focus() -> Result<(
         .await?;
     let (event_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
     app.app_event_tx = crate::app_event_sender::AppEventSender::for_app(event_tx);
-    app.app_server_backend_id = Some(app_server.backend_id());
+    app.bind_test_backend(app_server.backend_id());
     let mut tui = crate::tui::test_support::make_test_tui()?;
     enable_side_retention(&mut app)?;
     tui.set_owned_screen(/*owned*/ true)?;

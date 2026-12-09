@@ -48,11 +48,11 @@ async fn backend_sessions_parked_request_does_not_hide_disconnect() -> Result<()
     assert_eq!(backends.next_listening_backend(displayed_id), None);
     backends.insert(background);
     backends.set_preference_key(background_id, "remote.work");
-    let initial = backends.displayed;
     let thread_id = ThreadId::new();
 
     // A startup failure that arrives before a fork is registered stays on its owning backend.
     let mut app = make_test_app().await;
+    app.bind_test_backend(displayed_id);
     app.sidebar_mut().creation = Some(sidebar::SideCreation {
         owner: background_id,
         state: sidebar::CreationState::Waiting {
@@ -76,26 +76,28 @@ async fn backend_sessions_parked_request_does_not_hide_disconnect() -> Result<()
         backend_id: background_id,
         event: AppServerEvent::ServerNotification(Box::new(failure.clone())),
     };
-    assert!(app.defer_side_startup_notification(&event, displayed_id));
+    assert!(app.defer_side_startup_notification(&event));
     backends.defer_side_startup(event);
     backends.replay_ready_side_startup(&app);
     assert!(
         backends
-            .next_event(/*paused_backend*/ None)
+            .next_event(displayed_id, /*paused_backend*/ None)
             .now_or_never()
             .is_none()
     );
-    backends.displayed = backends.slot(background_id).unwrap();
+    app.bind_test_backend(background_id);
     backends.replay_ready_side_startup(&app);
     assert!(
         backends
-            .next_event(/*paused_backend*/ None)
+            .next_event(background_id, /*paused_backend*/ None)
             .now_or_never()
             .is_none()
     );
     app.ensure_thread_channel(thread_id);
     backends.replay_ready_side_startup(&app);
-    let (owner, event) = backends.next_event(/*paused_backend*/ None).await;
+    let (owner, event) = backends
+        .next_event(background_id, /*paused_backend*/ None)
+        .await;
     assert_eq!(owner, background_id);
     let AppServerEvent::ServerNotification(notification) = event.unwrap().event else {
         panic!("expected the parked MCP startup failure");
@@ -104,7 +106,6 @@ async fn backend_sessions_parked_request_does_not_hide_disconnect() -> Result<()
         serde_json::to_value(notification)?,
         serde_json::to_value(failure)?
     );
-    backends.displayed = initial;
 
     background_events
         .send(AppServerEvent::ServerRequest(Box::new(approval_request(
@@ -113,19 +114,19 @@ async fn backend_sessions_parked_request_does_not_hide_disconnect() -> Result<()
         .unwrap();
     assert!(
         backends
-            .next_event(/*paused_backend*/ None)
+            .next_event(displayed_id, /*paused_backend*/ None)
             .now_or_never()
             .is_none()
     );
-    backends.displayed = backends.slot(background_id).unwrap();
-    let (owner, parked) = backends.next_event(/*paused_backend*/ None).await;
+    let (owner, parked) = backends
+        .next_event(background_id, /*paused_backend*/ None)
+        .await;
     assert_eq!(owner, background_id);
     assert!(matches!(
         parked.unwrap().event,
         AppServerEvent::ServerRequest(_)
     ));
 
-    backends.displayed = initial;
     background_events
         .send(AppServerEvent::ServerRequest(Box::new(approval_request(
             thread_id, /*request_id*/ 2,
@@ -138,13 +139,13 @@ async fn backend_sessions_parked_request_does_not_hide_disconnect() -> Result<()
         .unwrap();
     assert!(
         backends
-            .next_event(/*paused_backend*/ None)
+            .next_event(displayed_id, /*paused_backend*/ None)
             .now_or_never()
             .is_none()
     );
     assert!(
         backends
-            .next_event(/*paused_backend*/ None)
+            .next_event(displayed_id, /*paused_backend*/ None)
             .now_or_never()
             .is_none()
     );
@@ -158,7 +159,9 @@ async fn backend_sessions_parked_request_does_not_hide_disconnect() -> Result<()
             ),
         )))
         .unwrap();
-    let (owner, resolved) = backends.next_event(/*paused_backend*/ None).await;
+    let (owner, resolved) = backends
+        .next_event(displayed_id, /*paused_backend*/ None)
+        .await;
     assert_eq!(owner, background_id);
     assert!(matches!(
         resolved.unwrap().event,
@@ -169,8 +172,9 @@ async fn backend_sessions_parked_request_does_not_hide_disconnect() -> Result<()
                     if resolved.request_id == AppServerRequestId::Integer(2)
             )
     ));
-    backends.displayed = backends.slot(background_id).unwrap();
-    let (owner, unresolved) = backends.next_event(/*paused_backend*/ None).await;
+    let (owner, unresolved) = backends
+        .next_event(background_id, /*paused_backend*/ None)
+        .await;
     assert_eq!(owner, background_id);
     assert!(matches!(
         unresolved.unwrap().event,
@@ -179,12 +183,11 @@ async fn backend_sessions_parked_request_does_not_hide_disconnect() -> Result<()
     ));
     assert!(
         backends
-            .next_event(/*paused_backend*/ None)
+            .next_event(background_id, /*paused_backend*/ None)
             .now_or_never()
             .is_none()
     );
 
-    backends.displayed = initial;
     background_events
         .send(AppServerEvent::ServerRequest(Box::new(approval_request(
             thread_id, /*request_id*/ 4,
@@ -192,7 +195,7 @@ async fn backend_sessions_parked_request_does_not_hide_disconnect() -> Result<()
         .unwrap();
     assert!(
         backends
-            .next_event(/*paused_backend*/ None)
+            .next_event(displayed_id, /*paused_backend*/ None)
             .now_or_never()
             .is_none()
     );
@@ -202,14 +205,17 @@ async fn backend_sessions_parked_request_does_not_hide_disconnect() -> Result<()
         })
         .unwrap();
     drop(background_events);
-    let (owner, disconnected) = backends.next_event(/*paused_backend*/ None).await;
+    let (owner, disconnected) = backends
+        .next_event(displayed_id, /*paused_backend*/ None)
+        .await;
     assert_eq!(owner, background_id);
     assert!(matches!(
         disconnected.unwrap().event,
         AppServerEvent::Disconnected { .. }
     ));
-    backends.displayed = backends.slot(background_id).unwrap();
-    let (owner, closed) = backends.next_event(/*paused_backend*/ None).await;
+    let (owner, closed) = backends
+        .next_event(background_id, /*paused_backend*/ None)
+        .await;
     assert_eq!(owner, background_id);
     assert!(closed.is_none());
     assert!(!backends.is_listening(background_id));
@@ -273,8 +279,11 @@ async fn backend_sessions_poll_three_sources_and_isolate_closed_or_paused_stream
     );
     let mut unpaused = HashSet::new();
     for _ in 0..2 {
-        let (owner, event) =
-            time::timeout(Duration::from_secs(5), backends.next_event(Some(owners[0]))).await?;
+        let (owner, event) = time::timeout(
+            Duration::from_secs(5),
+            backends.next_event(owners[0], Some(owners[0])),
+        )
+        .await?;
         assert_ne!(owner, owners[0]);
         assert_eq!(event.unwrap().backend_id, owner);
         unpaused.insert(owner);
@@ -282,7 +291,7 @@ async fn backend_sessions_poll_three_sources_and_isolate_closed_or_paused_stream
     assert_eq!(unpaused, HashSet::from([owners[1], owners[2]]));
     let (owner, event) = time::timeout(
         Duration::from_secs(5),
-        backends.next_event(/*paused_backend*/ None),
+        backends.next_event(owners[0], /*paused_backend*/ None),
     )
     .await?;
     assert_eq!(owner, owners[0]);
@@ -290,7 +299,7 @@ async fn backend_sessions_poll_three_sources_and_isolate_closed_or_paused_stream
     // Cancel a pending poll, then close only the initial transport.
     assert!(
         backends
-            .next_event(/*paused_backend*/ None)
+            .next_event(owners[0], /*paused_backend*/ None)
             .now_or_never()
             .is_none()
     );
@@ -298,7 +307,7 @@ async fn backend_sessions_poll_three_sources_and_isolate_closed_or_paused_stream
     loop {
         let (owner, event) = time::timeout(
             Duration::from_secs(5),
-            backends.next_event(/*paused_backend*/ None),
+            backends.next_event(owners[0], /*paused_backend*/ None),
         )
         .await?;
         assert_eq!(owner, owners[0]);
@@ -329,7 +338,7 @@ async fn backend_sessions_poll_three_sources_and_isolate_closed_or_paused_stream
     for _ in 0..2 {
         let (owner, event) = time::timeout(
             Duration::from_secs(5),
-            backends.next_event(/*paused_backend*/ None),
+            backends.next_event(owners[0], /*paused_backend*/ None),
         )
         .await?;
         assert_eq!(event.unwrap().backend_id, owner);
@@ -339,7 +348,7 @@ async fn backend_sessions_poll_three_sources_and_isolate_closed_or_paused_stream
     // EOF is reported once, and a later cancelled poll does not spin on the closed source.
     assert!(
         backends
-            .next_event(/*paused_backend*/ None)
+            .next_event(owners[0], /*paused_backend*/ None)
             .now_or_never()
             .is_none()
     );
@@ -367,7 +376,7 @@ async fn backend_sessions_poll_three_sources_and_isolate_closed_or_paused_stream
     loop {
         let (owner, event) = time::timeout(
             Duration::from_secs(5),
-            backends.next_event(/*paused_backend*/ None),
+            backends.next_event(owners[0], /*paused_backend*/ None),
         )
         .await?;
         assert_eq!(owner, owners[0]);

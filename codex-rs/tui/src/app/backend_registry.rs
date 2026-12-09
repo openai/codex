@@ -2,7 +2,6 @@
 //! Disconnecting a backend drops its handle, not the identity used to label its threads.
 
 use crate::app_server_session::AppServerSession;
-use crate::app_server_session::AppServerStartedThread;
 use crate::backend_id::BackendId;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_protocol::ThreadId;
@@ -35,18 +34,6 @@ impl BackendRegistry {
 
     pub(super) fn owner(&self, thread: ThreadId) -> Option<BackendId> {
         self.owners.get(&thread).copied()
-    }
-
-    pub(super) fn register_started(
-        &mut self,
-        owner: BackendId,
-        started: &AppServerStartedThread,
-    ) -> color_eyre::Result<()> {
-        color_eyre::eyre::ensure!(
-            self.observe(owner, started.session.thread_id),
-            "conversation belongs to a different backend"
-        );
-        Ok(())
     }
 
     pub(super) fn observe(&mut self, owner: BackendId, thread: ThreadId) -> bool {

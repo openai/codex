@@ -216,6 +216,10 @@ impl ThreadViews {
         }
     }
 
+    pub(super) fn bind_pending(&mut self, backend_id: BackendId) {
+        self.bind_current(ViewAddress::Pending(backend_id), /*source*/ None);
+    }
+
     /// Stop routing events to the view while continuing to display its transcript.
     pub(super) fn detach(&mut self) {
         self.current_mut().detach();
@@ -421,9 +425,18 @@ impl App {
         }
     }
 
+    pub(super) fn selected_backend_id(&self) -> BackendId {
+        self.thread_views.selected_backend_id()
+    }
+
     #[cfg(test)]
     pub(super) fn bind_test_backend(&mut self, backend_id: BackendId) {
-        self.app_server_backend_id = Some(backend_id);
+        let address = match self.thread_views.selected {
+            ViewAddress::Pending(_) => ViewAddress::Pending(backend_id),
+            ViewAddress::Thread(key) => ViewAddress::Thread(backend_id.thread(key.thread_id)),
+        };
+        let source = self.thread_views.current().source.clone();
+        self.thread_views.bind_current(address, source);
     }
 
     pub(super) fn active_thread_id(&self) -> Option<ThreadId> {
@@ -461,8 +474,8 @@ impl App {
     }
 
     pub(super) fn thread_view_key(&self, thread_id: ThreadId) -> ThreadKey {
-        self.conversation_backend_id(Some(thread_id))
-            .unwrap_or_else(|| self.thread_views.selected_backend_id())
+        self.thread_backend_id(thread_id)
+            .unwrap_or_else(|| self.selected_backend_id())
             .thread(thread_id)
     }
 
@@ -489,10 +502,7 @@ impl App {
     pub(super) fn bind_thread_view(&mut self, thread_id: Option<ThreadId>) {
         let address = match thread_id {
             Some(id) => ViewAddress::Thread(self.thread_view_key(id)),
-            None => ViewAddress::Pending(
-                self.app_server_backend_id
-                    .unwrap_or_else(|| self.thread_views.selected_backend_id()),
-            ),
+            None => ViewAddress::Pending(self.selected_backend_id()),
         };
         let source = address.key().map(|key| self.thread_event_source(key));
         self.thread_views.bind_current(address, source);

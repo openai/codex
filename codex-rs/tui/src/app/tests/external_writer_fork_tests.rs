@@ -150,6 +150,7 @@ async fn external_writer_fork_opens_editable_thread_without_taking_source_lease(
     let (view, _notice) = server
         .read_thread_for_viewing(&app.config, &app.local_settings, thread_id)
         .await?;
+    app.bind_test_backend(server.backend_id());
     app.enqueue_primary_thread_session(view.session, view.turns)
         .await?;
     app.ensure_thread_channel(thread_id).mark_external_writer();

@@ -909,6 +909,7 @@ async fn command_center_new_restores_blank_drafts_and_builtin_permissions() -> R
         LoaderOverrides::default(),
     )
     .await?;
+    app.bind_test_backend(server.backend_id());
     let mut tui = make_test_tui()?;
     tui.pause_events();
     let started = server.start_thread(&app.config).await?;

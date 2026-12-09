@@ -213,10 +213,14 @@ impl App {
                 AgentPickerThreadRefresh::default()
             }
         };
+        let owner = app_server.backend_id();
         for thread in refresh.threads {
             let Ok(thread_id) = ThreadId::from_string(&thread.id) else {
                 continue;
             };
+            if self.claim_thread_owner(owner.thread(thread_id)).is_err() {
+                continue;
+            }
             let sidebar_agent = self.confirm_sidebar_agent(root, thread_id);
             if !completion.visibility_changed_threads.contains(&thread_id) {
                 self.update_agent_picker_thread_visibility(
@@ -271,6 +275,9 @@ impl App {
             }
         }
         for (thread_id, metadata) in refresh.archived_threads {
+            if self.claim_thread_owner(owner.thread(thread_id)).is_err() {
+                continue;
+            }
             // Archived children can label old rows without joining the picker.
             if metadata.agent_nickname.is_some()
                 && self

@@ -221,10 +221,11 @@ impl App {
         {
             return None;
         }
-        let request_handle = self
-            .conversation_backend_id(Some(source))
-            .filter(|owner| Some(*owner) == self.app_server_backend_id)
-            .and_then(|owner| self.backend_registry.request_handle(owner))?;
+        let owner = self.thread_view_key(source).backend_id;
+        if owner != self.selected_backend_id() {
+            return None;
+        }
+        let request_handle = self.backend_registry.request_handle(owner)?;
         let fs = AppServerFileSystem { request_handle };
         Some(async move { fs.preview_workspace(source).await.is_ok() })
     }
@@ -520,11 +521,10 @@ impl App {
                 self.transcript_view
                     .request_visible_images(&frames, local_workspace);
             }
-            let label_style = parent
+            let owner = parent
                 .and_then(|id| self.backend_registry.owner(id))
-                .or(self.app_server_backend_id)
-                .map(|owner| self.backend_registry.thread_label_style(owner))
-                .unwrap_or_default();
+                .unwrap_or_else(|| self.selected_backend_id());
+            let label_style = self.backend_registry.thread_label_style(owner);
             let link_pointer =
                 tui_link_position.filter(|_| self.chat_widget.no_modal_or_popup_active());
             self.transcript_view

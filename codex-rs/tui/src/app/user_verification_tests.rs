@@ -228,7 +228,7 @@ async fn run_verification_rpc_scenario(scenario: RpcScenario) -> color_eyre::Res
     };
     let mut session = AppServerSession::new(crate::backend_id::BackendId::new(), client, mode);
     if scenario == RpcScenario::Success {
-        app.app_server_backend_id = Some(session.backend_id());
+        app.bind_test_backend(session.backend_id());
     }
     let buffered = crate::app::app_server_requests::BufferedServerRequest::new(
         request.clone(),

@@ -256,7 +256,7 @@ impl App {
                 .filter(|id| {
                     self.backend_registry
                         .owner(*id)
-                        .is_none_or(|owner| self.app_server_backend_id == Some(owner))
+                        .is_none_or(|owner| self.selected_backend_id() == owner)
                 })
                 .and_then(|id| self.threads.overview.usage.get(&id))
                 .map(|usage| {

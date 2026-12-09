@@ -1180,7 +1180,6 @@ See the Codex keymap documentation for supported actions and examples."
             feedback_audience,
             environment_manager,
             app_server_target,
-            app_server_backend_id: Some(app_server.backend_id()),
             pending_right_click_paste: None,
             right_click_paste_environment: super::right_click_paste::PasteEnvironment::detect(),
             reconnect: ReconnectState {
@@ -1279,9 +1278,9 @@ See the Codex keymap documentation for supported actions and examples."
             );
         }
         app.backend_registry.connect(&app_server);
-        if let Some(thread_id) = app.current_displayed_thread_id() {
+        if let Some(started) = &initial_started_thread {
             app.backend_registry
-                .observe(app_server.backend_id(), thread_id);
+                .observe(app_server.backend_id(), started.session.thread_id);
         }
         for session in &other_backends {
             app.backend_registry.connect(session);
@@ -1458,7 +1457,7 @@ See the Codex keymap documentation for supported actions and examples."
             app.app_server_target,
             AppServerTarget::Embedded | AppServerTarget::LocalDaemon { .. }
         ) {
-            backends.set_preference_key(backends.displayed_owner(), "local");
+            backends.set_preference_key(app.selected_backend_id(), "local");
         }
         for (&owner, settings) in &backend_settings {
             if settings.target == AppServerTarget::Cloud {
@@ -1476,8 +1475,8 @@ See the Codex keymap documentation for supported actions and examples."
                 if managed_worktree.is_none() {
                     app.release_abandoned_startup(&mut backends).await;
                 }
-                let displayed_session = backends.displayed;
-                let displayed_owner = backends.displayed_owner();
+                let displayed_owner = app.selected_backend_id();
+                let displayed_session = backends.registered_slot(displayed_owner);
                 if let Some(events) = parked_side_completions.remove(&displayed_owner) {
                     for event in events {
                         app.app_event_tx.send(event);
@@ -1490,8 +1489,9 @@ See the Codex keymap documentation for supported actions and examples."
                     .is_some()
                     .then(|| backends.next_listening_backend(displayed_owner))
                     .flatten();
-                let current_label =
-                    next_backend.and_then(|_| backends.displayed_name(&app.app_server_target));
+                let current_label = next_backend.and_then(|_| {
+                    backends.displayed_name(displayed_session, &app.app_server_target)
+                });
                 let cloud_draft = draft.filter(|_| {
                     app.app_server_target == AppServerTarget::Cloud
                         && backends.is_listening(displayed_owner)
@@ -1733,12 +1733,6 @@ See the Codex keymap documentation for supported actions and examples."
                         let Some(event) = app.pop_deferred_view_event().or(event) else { continue };
                         let Some(event) = app.accept_backend_completion(event) else { continue };
                         let Some(event) = app.route_thread_view_event(tui, backends.session_at(displayed_session), event) else { continue };
-                        if let AppEvent::ArchiveFinished { backend_id, thread_id, result: Ok(()) } = &event
-                            && *backend_id != displayed_owner
-                            && let Some(slot) = backends.slot(*backend_id)
-                        {
-                            backends.parked_inputs_mut(slot).remove(thread_id);
-                        }
                         if matches!(&event, AppEvent::RemoteControl(_) | AppEvent::RemoteControlForBackend { .. } | AppEvent::RemoteControlFinished { .. }) {
                             super::remote_control::handle(&mut app, &backends, event);
                             if app.chat_widget.has_active_modal()
@@ -1902,9 +1896,9 @@ See the Codex keymap documentation for supported actions and examples."
                             app.handle_exit_mode(backends.session_at_mut(displayed_session), ExitMode::ShutdownFirst).await
                         }
                     }
-                    (owner, app_server_event) = backends.next_event(paused_backend) => {
+                    (owner, app_server_event) = backends.next_event(displayed_owner, paused_backend) => {
                         match app_server_event {
-                            Some(event) if app.defer_side_startup_notification(&event, displayed_owner) => {
+                            Some(event) if app.defer_side_startup_notification(&event) => {
                                 backends.defer_side_startup(event);
                             }
                             Some(event) if owner != displayed_owner || !app.reconnect.offline => {
@@ -1928,8 +1922,8 @@ See the Codex keymap documentation for supported actions and examples."
                                             }
                                         }
                                         event => {
-                                            let (session, parked_inputs) = backends.session_and_parked_inputs(slot);
-                                            app.handle_polled_backend_event(session, displayed_owner, parked_inputs, event).await;
+                                            let session = backends.session_at(slot);
+                                            app.handle_polled_backend_event(session, event).await;
                                         }
                                     }
                                 }

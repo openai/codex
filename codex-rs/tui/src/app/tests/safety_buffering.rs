@@ -313,7 +313,10 @@ async fn safety_recourse_handles_a_policy_block() -> Result<()> {
         let fork_id = app.active_thread_id().expect("forked thread");
         assert_eq!(server.thread_goal_get(fork_id).await?.goal, None);
         assert_eq!(server.thread_goal_get(source_id).await?.goal, Some(goal));
-        assert_eq!(app.agents_overview.input_states[&source_id], draft);
+        assert_eq!(
+            app.threads.input_states[&app.thread_view_key(source_id)],
+            draft
+        );
         wait_for_turn_completed(&mut app, &mut server, fork_id).await;
         let requests = responses::received_responses_requests(&model).await;
         assert_eq!(requests[1].body_json()["model"], selected_model);
@@ -369,7 +372,7 @@ async fn open_local_task(
     tui.pause_events();
     tui.set_owned_screen(/*owned*/ true)?;
     app.local_settings = app.local_settings.clone().for_tui(&tui);
-    app.app_server_backend_id = Some(server.backend_id());
+    app.bind_test_backend(server.backend_id());
     app.start_agents_overview_session(
         &mut tui,
         server,
@@ -443,7 +446,7 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
         let original_view = app.chat_widget.view_id().clone();
         let backend_id = source.backend_id();
         let mut backends = BackendSessions::new(source);
-        let source_slot = backends.displayed;
+        let source_slot = backends.registered_slot(app.selected_backend_id());
         let thread_id = app.chat_widget.thread_id().unwrap();
         let store = Arc::clone(&app.threads.thread_event_channels[&thread_id].store);
         if !switch_before_first_event {
@@ -465,7 +468,7 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
             loop {
                 let (owner, event) = time::timeout(
                     Duration::from_secs(/*secs*/ 5),
-                    backends.next_event(/*paused_backend*/ None),
+                    backends.next_event(app.selected_backend_id(), /*paused_backend*/ None),
                 )
                 .await
                 .expect("app-server should emit the next reply event");
@@ -473,11 +476,9 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
                 let received = owner == backend_id
                     && matches!(&event.event, AppServerEvent::ServerNotification(n)
                         if ready(n) && server_notification_thread_target(n) == ServerNotificationThreadTarget::Thread(thread_id));
-                let displayed = backends.displayed_owner();
                 let slot = backends.slot(owner).unwrap();
-                let (server, inputs) = backends.session_and_parked_inputs(slot);
-                app.handle_polled_backend_event(server, displayed, inputs, event)
-                    .await;
+                let server = backends.session_at(slot);
+                app.handle_polled_backend_event(server, event).await;
                 drain_active_thread_events(app);
                 if received {
                     break;
@@ -533,7 +534,7 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
             receive_until(&mut app, &mut backends, completed).await;
             assert_eq!(store.lock().await.active_turn_id(), None);
         }
-        let displayed_slot = backends.displayed;
+        let displayed_slot = backends.registered_slot(app.selected_backend_id());
         let displayed = backends.session_at_mut(displayed_slot);
         drain_app_events(&mut app, &mut tui, displayed, &mut events).await?;
 
@@ -948,7 +949,7 @@ async fn embedded_session_switch_routes_background_approval_and_restores_draft()
     let approval = exec_approval_request(second, "turn", "call", /*approval_id*/ None);
     app.handle_app_server_event(&server, AppServerEvent::ServerRequest(Box::new(approval)))
         .await;
-    app.capture_root_for_navigation();
+    app.capture_root_for_navigation().await;
     assert!(app.thread_views.current().parked.is_some());
     app.drain_outgoing_thread_events(/*reattached*/ None).await;
     assert!(app.chat_widget.has_active_modal() || app.chat_widget.has_pending_protected_request());
@@ -1004,6 +1005,7 @@ stream_max_retries = 0
 
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    app.bind_test_backend(app_server.backend_id());
     let started = app_server.start_thread(&app.config).await?;
     let thread_id = started.session.thread_id;
     app.replace_chat_widget_with_app_server_thread(
@@ -1117,7 +1119,10 @@ stream_max_retries = 0
         if let Some(client_id) = committed_id {
             let saved_input = if via_overview {
                 assert!(!app.threads.thread_event_channels.contains_key(&thread_id));
-                app.agents_overview.input_states.get(&thread_id).cloned()
+                app.threads
+                    .input_states
+                    .get(&app.thread_view_key(thread_id))
+                    .cloned()
             } else {
                 let store = app.threads.thread_event_channels[&thread_id]
                     .store

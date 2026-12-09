@@ -754,7 +754,6 @@ impl App {
     pub(super) fn defer_side_startup_notification(
         &self,
         event: &crate::app_server_session::AppServerSessionEvent,
-        displayed: crate::backend_id::BackendId,
     ) -> bool {
         use codex_app_server_client::AppServerEvent;
         use codex_app_server_protocol::ServerNotification;
@@ -770,7 +769,8 @@ impl App {
         };
         id.and_then(|id| ThreadId::from_string(id).ok())
             .is_some_and(|id| {
-                (event.backend_id != displayed || !self.owns_thread_for_routing(id))
+                (event.backend_id != self.selected_backend_id()
+                    || !self.owns_thread_for_routing(id))
                     && self.side_creation_pending(event.backend_id)
             })
     }

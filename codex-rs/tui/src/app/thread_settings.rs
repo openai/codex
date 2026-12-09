@@ -5,6 +5,7 @@ use crate::app_command::AppCommand;
 use crate::app_event::AppEvent;
 use crate::app_event::PermissionProfileSelection;
 use crate::app_server_session::AppServerSession;
+use crate::backend_id::ThreadKey;
 use crate::chatwidget::cyber_model_approval_reviewer;
 use crate::session_state::ThreadSessionState;
 use codex_app_server_protocol::ApprovalsReviewer as AppServerApprovalsReviewer;
@@ -199,9 +200,10 @@ impl App {
     // Retained blank sessions stay subscribed after their event channels are cleared.
     pub(super) async fn update_retained_blank_settings(
         &mut self,
-        thread_id: ThreadId,
+        key: ThreadKey,
         notification: &ThreadSettingsUpdatedNotification,
-    ) -> bool {
+    ) {
+        let thread_id = key.thread_id;
         if !self
             .threads
             .overview
@@ -209,11 +211,13 @@ impl App {
             .contains_key(&thread_id)
             || self.threads.thread_event_channels.contains_key(&thread_id)
         {
-            return false;
+            return;
         }
         self.apply_thread_settings_to_cached_session(thread_id, &notification.thread_settings)
             .await;
-        true
+        if let Some(input) = self.threads.input_states.get_mut(&key) {
+            input.pending_thread_settings = Some(notification.clone());
+        }
     }
 
     pub(super) async fn apply_thread_settings_to_cached_session(

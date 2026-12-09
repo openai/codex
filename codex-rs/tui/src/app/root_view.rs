@@ -98,12 +98,24 @@ impl App {
         }
     }
 
-    pub(super) fn capture_root_for_navigation(&mut self) {
+    pub(super) async fn capture_root_for_navigation(&mut self) {
+        // An untouched thread can reopen from its saved session even if its editor is replaced.
+        if let Some(key) = self.thread_views.current_key()
+            && let Some(blank) = self.threads.overview.blank_sessions.get_mut(&key.thread_id)
+            && let Some(channel) = self.threads.thread_event_channels.get(&key.thread_id)
+            && channel
+                .backend_id
+                .is_none_or(|owner| owner == key.backend_id)
+            && let Some(session) = channel.store.lock().await.session.as_ref()
+        {
+            blank.session = session.clone();
+        }
+
         let Some(id) = self.primary_thread_id else {
             return;
         };
         let key = self.thread_view_key(id);
-        if matches!(self.app_server_backend_id, Some(owner) if owner != key.backend_id) {
+        if self.selected_backend_id() != key.backend_id {
             return;
         }
         for (child, entry) in self.threads.agent_navigation.ordered_threads() {
@@ -165,7 +177,7 @@ impl App {
             return Ok(None);
         };
         let overview = &self.threads.overview;
-        let same_backend = self.thread_views.selected_backend_id() == key.backend_id;
+        let same_backend = self.selected_backend_id() == key.backend_id;
         if self.thread_views.current_key() == Some(key)
             || (same_backend && self.reconnect.offline)
             || self.voice_owner_thread_id().is_some()
@@ -348,8 +360,8 @@ impl App {
         let Some(_guard) = self.begin_loaded_handoff(tui, server, key.thread_id).await else {
             return Ok(None);
         };
-        self.capture_root_for_navigation();
-        self.capture_session_inputs(server.backend_id()).await;
+        self.capture_root_for_navigation().await;
+        self.capture_session_inputs().await;
         self.detach_idle_threads_for_navigation(server, key).await;
         self.save_active_thread_state().await;
         self.activate_loaded_root(tui, server, key, prepared).await;
@@ -509,7 +521,7 @@ impl App {
     pub(super) fn shares_parked_child(&mut self, parent: ThreadKey, child: ThreadId) -> bool {
         let navigation = &self.threads.agent_navigation;
         let owns = |id| self.primary_thread_id == Some(id) || navigation.get(&id).is_some();
-        parent.backend_id == self.thread_views.selected_backend_id()
+        parent.backend_id == self.selected_backend_id()
             && (owns(parent.thread_id) || owns(child))
             && self
                 .thread_views

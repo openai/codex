@@ -3332,6 +3332,7 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
     proxy.await??;
 
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&config)).await?;
+    app.bind_test_backend(server.backend_id());
     let started = server
         .resume_thread(
             &app.local_settings,
@@ -3401,6 +3402,7 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
         ));
     }
     finish_discovery(&mut app, &mut tui, &mut server).await?;
+    assert_eq!(app.backend_registry.owner(child), Some(server.backend_id()));
     assert_eq!(
         app.sidebar().unwrap().latest_prompts,
         HashMap::from([
@@ -4881,7 +4883,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
                     Some(image_path),
                 )));
             app.transcript_view.jump_to_latest();
-            app.app_server_backend_id = Some(app_server.backend_id());
+            app.bind_test_backend(app_server.backend_id());
             app.backend_registry.connect(&app_server);
             let mut requests = crate::tui::test_support::record_frame_requests(&mut tui);
             side_frame(&mut app, &mut tui, wide)?;
@@ -5390,9 +5392,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
     let frame = side_frame(&mut app, &mut tui, even)?;
     let header = frame.lines().next().unwrap().split_once('│').unwrap().1;
     assert_app_snapshot!("side_chat_tabs", header.trim_end());
-    let owner = app
-        .app_server_backend_id
-        .unwrap_or_else(crate::backend_id::BackendId::new);
+    let owner = app.selected_backend_id();
     let local_registry = std::mem::replace(
         &mut app.backend_registry,
         crate::app::backend_registry::BackendRegistry::new([owner].into()),
@@ -9193,7 +9193,6 @@ async fn make_test_app() -> Box<App> {
         feedback_audience: FeedbackAudience::External,
         environment_manager: Arc::new(EnvironmentManager::default_for_tests()),
         app_server_target: crate::AppServerTarget::Embedded,
-        app_server_backend_id: None,
         reconnect: Default::default(),
         pending_right_click_paste: None,
         right_click_paste_environment: super::right_click_paste::PasteEnvironment {
@@ -9310,7 +9309,6 @@ pub(super) async fn make_test_app_with_channels() -> (
             feedback_audience: FeedbackAudience::External,
             environment_manager: Arc::new(EnvironmentManager::default_for_tests()),
             app_server_target: crate::AppServerTarget::Embedded,
-            app_server_backend_id: None,
             reconnect: Default::default(),
             pending_right_click_paste: None,
             right_click_paste_environment: super::right_click_paste::PasteEnvironment {

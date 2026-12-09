@@ -503,6 +503,7 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
     )?;
 
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&config)).await?;
+    app.bind_test_backend(server.backend_id());
     let started = Box::pin(server.resume_thread(
         &app.local_settings,
         config.clone(),

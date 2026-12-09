@@ -66,10 +66,7 @@ impl App {
             message = unsupported.message,
             "rejecting unsupported app-server request"
         );
-        if self
-            .app_server_backend_id
-            .is_none_or(|displayed| displayed == owner)
-        {
+        if self.selected_backend_id() == owner {
             self.chat_widget
                 .add_error_message(unsupported.message.clone());
         }
@@ -537,12 +534,9 @@ impl App {
         let startup_restored = self.track_agents_overview_notification(&notification);
         if let ServerNotification::ThreadSettingsUpdated(settings) = &notification
             && let Ok(thread_id) = ThreadId::from_string(&settings.thread_id)
-            && self
-                .update_retained_blank_settings(thread_id, settings)
-                .await
-            && let Some(input) = self.agents_overview.input_states.get_mut(&thread_id)
         {
-            input.pending_thread_settings = Some(settings.clone());
+            let key = app_server_client.backend_id().thread(thread_id);
+            self.update_retained_blank_settings(key, settings).await;
         }
         if startup_restored
             || matches!(
@@ -771,7 +765,11 @@ impl App {
                         .as_mut()
                         .and_then(|store| store.input_state.as_mut())
                         .into_iter()
-                        .chain(self.agents_overview.input_states.get_mut(&thread_id))
+                        .chain(
+                            self.threads
+                                .input_states
+                                .get_mut(&app_server_client.backend_id().thread(thread_id)),
+                        )
                     {
                         if input
                             .pending_steers

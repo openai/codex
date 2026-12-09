@@ -8,6 +8,7 @@ use super::thread_attachment::Prepared;
 use super::*;
 use crate::app_server_session::SideChatStorage;
 use crate::backend_id::BackendId;
+use crate::backend_id::ThreadKey;
 use crate::bottom_pane::TranscriptFooter;
 use crate::footer_hint::Hint;
 use crate::footer_hint::HintFocus;
@@ -28,7 +29,7 @@ struct Flight {
 }
 
 pub(super) struct Openings {
-    active: HashMap<(BackendId, ThreadId), Flight>,
+    active: HashMap<ThreadKey, Flight>,
     // Background completions survive app event channel rotation on reconnect.
     pub(super) tx: AppEventSender,
     completions: mpsc::UnboundedReceiver<AppEvent>,
@@ -60,7 +61,7 @@ impl Openings {
         channel.is_some_and(|channel| {
             channel
                 .backend_id
-                .and_then(|owner| self.active.get(&(owner, child)))
+                .and_then(|owner| self.active.get(&owner.thread(child)))
                 .and_then(|flight| flight.incoming.as_ref())
                 .is_some_and(|incoming| incoming.uses_channel(channel))
         })
@@ -82,7 +83,7 @@ impl Openings {
     ) -> bool {
         let Some(updates) = self
             .active
-            .get_mut(&(owner, child))
+            .get_mut(&owner.thread(child))
             .filter(|flight| !flight.retired)
             .and_then(|flight| flight.incoming.as_mut())
             .filter(|incoming| incoming.owns_channel(channel, owner))
@@ -161,9 +162,7 @@ impl App {
             return false;
         };
         if opening.target != target
-            || self
-                .app_server_backend_id
-                .is_some_and(|id| id != target.backend_id)
+            || self.selected_backend_id() != target.backend_id
             || matches!(opening.state, OpenState::Failed(_))
         {
             return false;
@@ -185,6 +184,13 @@ impl App {
         server: &mut AppServerSession,
         target: Target,
     ) -> Result<()> {
+        if server.backend_id() != target.backend_id {
+            return Ok(());
+        }
+        if let Err(error) = self.claim_thread_owner(target.key()) {
+            self.add_agents_overview_error(error.to_string());
+            return Ok(());
+        }
         if !self.can_select_thread()
             || (self.scrollback_side_chats_enabled()
                 && (self.overlay.is_some() || !self.sidebar_chooser_available()))

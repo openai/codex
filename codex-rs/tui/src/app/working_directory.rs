@@ -497,7 +497,7 @@ impl App {
                 )
                 .await
         };
-        let mut transitioned = match transitioned {
+        let mut transitioned = match self.accept_primary_session(app_server, transitioned).await {
             Ok(value) => value,
             Err(e) => return self.working_directory_error(format!("Failed to change: {e}")),
         };

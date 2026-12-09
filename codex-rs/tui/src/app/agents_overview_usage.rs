@@ -147,10 +147,14 @@ impl App {
                     usage.estimate = Some(estimate);
                 }
                 Ok(ThreadUsageOutcome::Disabled) => {
-                    let owner = self.app_server_backend_id;
+                    let owner = self.selected_backend_id();
                     self.agents_overview.usage_disabled = true;
                     for (id, usage) in &mut self.threads.overview.usage {
-                        if self.backend_registry.owner(*id).or(owner) == owner {
+                        if self
+                            .backend_registry
+                            .owner(*id)
+                            .is_none_or(|backend| backend == owner)
+                        {
                             usage.estimate = None;
                         }
                     }

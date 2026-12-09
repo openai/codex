@@ -1108,9 +1108,8 @@ impl App {
             self.add_session_picker_error("This task is still being archived.".into());
             return Err(AppRunControl::Continue);
         }
-        if let Some(owner) = self.backend_registry.owner(target_session.thread_id)
-            && let Err(error) = target_session.ensure_backend(owner)
-        {
+        let key = target_session.backend_id.thread(target_session.thread_id);
+        if let Err(error) = self.check_thread_owner(key) {
             self.add_session_picker_error(error.to_string());
             return Err(AppRunControl::Continue);
         }

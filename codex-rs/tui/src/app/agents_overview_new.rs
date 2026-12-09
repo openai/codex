@@ -181,7 +181,7 @@ impl App {
             )),
         )
         .await;
-        let started = match result {
+        let started = match self.accept_primary_session(app_server, result).await {
             Ok(started) => started,
             Err(error) => {
                 let (title, message) = if matches!(
@@ -233,8 +233,6 @@ impl App {
                 return Ok(AppRunControl::Continue);
             }
         }
-        self.backend_registry
-            .register_started(app_server.backend_id(), &started)?;
         self.threads
             .overview
             .blank_sessions

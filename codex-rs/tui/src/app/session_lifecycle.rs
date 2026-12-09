@@ -330,6 +330,10 @@ impl App {
         app_server: &mut AppServerSession,
         thread_id: ThreadId,
     ) -> bool {
+        let key = app_server.backend_id().thread(thread_id);
+        if self.check_thread_owner(key).is_err() {
+            return false;
+        }
         let existing_entry = self.threads.agent_navigation.get(&thread_id).cloned();
         let has_replay_channel = self.threads.thread_event_channels.contains_key(&thread_id);
         match app_server
@@ -419,6 +423,7 @@ impl App {
         app_server: &mut AppServerSession,
         thread_id: ThreadId,
     ) -> Result<bool> {
+        self.check_thread_owner(app_server.backend_id().thread(thread_id))?;
         if self
             .threads
             .thread_event_channels
@@ -488,6 +493,8 @@ impl App {
         prepared: PreparedAttachment,
         channel_mode: ChannelMode<'_>,
     ) -> bool {
+        self.backend_registry
+            .observe(app_server.backend_id(), thread_id);
         self.invalidate_thread_view(self.thread_view_key(thread_id));
         let incoming = match channel_mode {
             ChannelMode::ReplaceLive => None,
@@ -582,7 +589,9 @@ impl App {
                 }
             }
             if let Some(input) = store.input_state.clone() {
-                self.agents_overview.input_states.insert(thread_id, input);
+                self.threads
+                    .input_states
+                    .insert(self.thread_view_key(thread_id), input);
             }
             let mut pending_requests = store.pending_replay_requests();
             if channel.history_may_be_incomplete {
@@ -667,6 +676,10 @@ impl App {
         app_server: &mut AppServerSession,
         thread_id: ThreadId,
     ) -> Result<()> {
+        if let Err(error) = self.check_thread_owner(app_server.backend_id().thread(thread_id)) {
+            self.add_agents_overview_error(error.to_string());
+            return Ok(());
+        }
         if self
             .threads
             .overview
@@ -916,9 +929,10 @@ impl App {
         {
             self.primary_session_configured = Some(session.clone());
         }
-        snapshot.input_state = snapshot
-            .input_state
-            .or(self.agents_overview.input_states.remove(&thread_id));
+        snapshot.input_state = snapshot.input_state.or(self
+            .threads
+            .input_states
+            .remove(&self.thread_view_key(thread_id)));
 
         self.recap.note_focus_gained();
         let mut recap = recap::RecapState::default();
@@ -1080,6 +1094,7 @@ impl App {
         let mut previous_pending = std::mem::take(&mut self.threads.pending_app_server_requests);
         // Move retained tasks' approvals to background routing before clearing request bookkeeping.
         self.threads.prune_parked_stores(&self.thread_views).await;
+        let selected = self.selected_backend_id();
         let chat_widget = &self.thread_views.current().chat_widget;
         for (id, channel) in &self.threads.thread_event_channels {
             let requests = self.threads.overview.dispatched_requests.get_mut(id);
@@ -1087,8 +1102,8 @@ impl App {
                 continue;
             }
             let mut store = channel.store.lock().await;
-            if let Some(owner) = channel.backend_id.or(self.app_server_backend_id)
-                && Some(owner.thread(*id)) != destination
+            let owner = channel.backend_id.unwrap_or(selected);
+            if Some(owner.thread(*id)) != destination
                 && channel.attachment() == ThreadEventAttachment::Live
                 && !channel.history_may_be_incomplete
                 && !(chat_widget.thread_id() == Some(*id) && chat_widget.thread_stream_disconnected)
@@ -1219,6 +1234,7 @@ impl App {
         app_server: &mut AppServerSession,
         result: Result<AppServerStartedThread>,
     ) -> Result<()> {
+        let result = self.accept_primary_session(app_server, result).await;
         let mut startup_losses = std::mem::take(&mut self.reconnect.startup_cloud_losses);
         if !self.pending_startup_thread_start {
             if let Ok(started) = result {
@@ -1580,6 +1596,8 @@ impl App {
         .map_err(|err| {
             color_eyre::eyre::eyre!("Failed to start a fresh session through the app server: {err}")
         })?;
+        self.claim_started_thread(app_server, started.session.thread_id)
+            .await?;
         Ok(PreparedFreshSession {
             started,
             config,
@@ -1666,24 +1684,10 @@ impl App {
             local_settings,
             saved_cloud_environment,
         } = prepared;
-        if let Err(error) = self
-            .backend_registry
-            .register_started(app_server.backend_id(), &started)
-        {
-            self.chat_widget.add_error_message(error.to_string());
-            return;
-        }
         // A completed turn can release queued input while draining the outgoing thread.
         let handoff = self.chat_widget.pause_input_for_resume_handoff();
         let source_thread = self.current_displayed_thread_id();
-        if let Some(thread_id) = source_thread
-            && let Some(blank) = self.threads.overview.blank_sessions.get_mut(&thread_id)
-            && let Some(channel) = self.threads.thread_event_channels.get(&thread_id)
-            && let Some(session) = channel.store.lock().await.session.as_ref()
-        {
-            blank.session = session.clone();
-        }
-        self.capture_root_for_navigation();
+        self.capture_root_for_navigation().await;
         let key = app_server.backend_id().thread(started.session.thread_id);
         self.detach_idle_threads_for_navigation(app_server, key)
             .await;
@@ -1834,7 +1838,9 @@ impl App {
                 || self.chat_widget.has_unsent_input())
             && let Some(input) = self.chat_widget.capture_thread_input_state()
         {
-            self.agents_overview.input_states.insert(thread_id, input);
+            self.threads
+                .input_states
+                .insert(self.thread_view_key(thread_id), input);
         }
         self.save_active_thread_state().await;
         self.park_dot();
@@ -1871,10 +1877,7 @@ impl App {
         } else {
             AppEvent::ResetTranscriptForThreadSwitch
         });
-        let destination = self
-            .app_server_backend_id
-            .unwrap_or_else(|| self.thread_views.selected_backend_id())
-            .thread(started.session.thread_id);
+        let destination = self.selected_backend_id().thread(started.session.thread_id);
         let retained_source = self.reset_thread_event_state_for(Some(destination)).await;
         let mut init = self.chatwidget_init_for_forked_or_resumed_thread(
             tui,
@@ -1993,6 +1996,10 @@ impl App {
 
         let mut refreshed_thread_ids = HashSet::new();
         for thread in find_loaded_subagent_threads_for_primary(threads, primary_thread_id) {
+            let key = app_server.backend_id().thread(thread.thread_id);
+            if self.claim_thread_owner(key).is_err() {
+                continue;
+            }
             self.confirm_sidebar_agent(primary_thread_id, thread.thread_id);
             let agent_path = thread.agent_path;
             let has_live_channel = self
@@ -2146,10 +2153,7 @@ impl App {
         prepared: super::resume_preparation::PreparedResume,
     ) -> Result<AppRunControl> {
         if prepared.backend_id != app_server.backend_id() {
-            self.add_session_picker_error(
-                "This session belongs to a different backend. Open the session picker again."
-                    .to_string(),
-            );
+            self.add_session_picker_error(crate::backend_id::FOREIGN_SESSION.to_string());
             return Ok(AppRunControl::Continue);
         }
         let handoff = self.chat_widget.pause_input_for_resume_handoff();
@@ -2241,7 +2245,9 @@ impl App {
                     && channel.backend_id.is_none_or(|owner| owner == backend_id)
                     && let Some(input) = channel.store.lock().await.input_state.clone()
                 {
-                    self.agents_overview.input_states.insert(*id, input);
+                    self.threads
+                        .input_states
+                        .insert(backend_id.thread(*id), input);
                 }
             }
             if displayed_thread_id != Some(resumed_thread_id)
@@ -2252,11 +2258,13 @@ impl App {
                     .is_none_or(|owner| owner == backend_id)
                 && let Some(input) = self.chat_widget.capture_thread_input_state()
             {
-                self.agents_overview.input_states.insert(id, input);
+                self.threads
+                    .input_states
+                    .insert(backend_id.thread(id), input);
             }
         }
         if !switched_backend {
-            self.capture_root_for_navigation();
+            self.capture_root_for_navigation().await;
         }
         let key = app_server.backend_id().thread(resumed_thread_id);
         self.detach_idle_threads_for_navigation(app_server, key)
@@ -2303,8 +2311,10 @@ impl App {
                     .overview
                     .blank_sessions
                     .contains_key(&resumed_thread_id);
-                if let Some(mut input) =
-                    retained_input.or(self.agents_overview.input_states.remove(&resumed_thread_id))
+                if let Some(mut input) = retained_input.or(self
+                    .threads
+                    .input_states
+                    .remove(&backend_id.thread(resumed_thread_id)))
                 {
                     // A successful resume is the authority for clearing the old rejection.
                     input.provider_error = None;

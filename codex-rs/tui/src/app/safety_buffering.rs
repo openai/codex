@@ -209,7 +209,7 @@ impl App {
                 selected_profile.as_ref(),
             )
             .await;
-        let started = match started {
+        let started = match self.accept_primary_session(app_server, started).await {
             Ok(started) => started,
             Err(err) => {
                 self.fail_safety_buffered_branch(input_state, prompt, err);

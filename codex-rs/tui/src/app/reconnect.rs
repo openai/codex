@@ -288,10 +288,10 @@ impl App {
             {
                 self.chat_widget.restore_user_message_to_composer(message);
             }
+            let backend_id = self.selected_backend_id();
             if self
                 .voice_owner_thread_id()
-                .and_then(|thread| self.backend_registry.owner(thread))
-                == self.app_server_backend_id
+                .is_some_and(|thread| self.thread_view_key(thread).backend_id == backend_id)
             {
                 if let Some(owner) = self.background_voice.as_mut() {
                     owner.record_realtime_disconnect_failure();
@@ -301,7 +301,7 @@ impl App {
             }
             self.saved_openings.abandon();
             for pane in self.threads.sidebars.values_mut() {
-                pane.invalidate_discovery(self.app_server_backend_id);
+                pane.invalidate_discovery(Some(backend_id));
             }
             if let Some(pane) = self.threads.sidebars.get_mut(&self.sidebar_parent()) {
                 pane.opening = None;
@@ -314,8 +314,7 @@ impl App {
             self.threads.overview.blank_sessions.retain(|id, _| {
                 self.backend_registry
                     .owner(*id)
-                    .zip(self.app_server_backend_id)
-                    .is_some_and(|(owner, reconnecting)| owner != reconnecting)
+                    .is_some_and(|owner| owner != backend_id)
             });
             self.reconnect.failed = false;
             if self.pending_server_version_notice.take().is_some() {
@@ -333,7 +332,6 @@ impl App {
             self.overlay = None;
             self.commit_animation = None;
             self.clear_recap_request(crate::app_event::RecapTrigger::Manual);
-            let backend_id = self.thread_views.selected_backend_id();
             self.disconnect_backend(backend_id);
             self.cancel_agents_overview_refresh(backend_id);
             self.reset_agents_overview_discovery(backend_id);
@@ -403,9 +401,7 @@ impl App {
             }
             self.startup_pending_protected_request = false;
             self.abort_all_thread_event_listeners();
-            if let Some(owner) = self.app_server_backend_id {
-                self.cancel_dynamic_tools_for_backend(owner);
-            }
+            self.cancel_dynamic_tools_for_backend(backend_id);
         }
         true
     }
@@ -454,14 +450,13 @@ impl App {
         self.pending_thread_switch_resets = 0;
         self.retain_views_for_reset(/*keep_subscribed_views*/ false);
         let selected = self.thread_views.current_key();
+        let backend = self.selected_backend_id();
         let mut retained = Vec::new();
         for (key, view) in self.thread_views.iter_mut() {
             if key != selected
                 && let Some(key) = key
             {
-                if Some(key.backend_id) != self.app_server_backend_id
-                    && self.threads.retains_side_view(key, view)
-                {
+                if key.backend_id != backend && self.threads.retains_side_view(key, view) {
                     retained.push(view.chat_widget.event_sender());
                 } else {
                     view.chat_widget.rebind_parked_view(&self.app_event_tx, key);
@@ -511,7 +506,6 @@ impl App {
         }
         self.save_active_thread_state().await;
         self.rotate_event_receiver(app_event_rx);
-        self.app_server_backend_id = Some(session.backend_id());
         // Snapshot completions target the discarded receiver, even on the same backend.
         self.model_preview_load = None;
         self.retain_unconfirmed_dot_sends();
@@ -651,8 +645,8 @@ impl App {
                     .owner(*thread)
                     .is_some_and(|owner| owner != reconnecting)
             });
-        for (thread, input) in &mut self.agents_overview.input_states {
-            if registry.owner(*thread) == Some(reconnecting) {
+        for (key, input) in &mut self.threads.input_states {
+            if key.backend_id == reconnecting {
                 input.reconnect_pending = true;
             }
         }
@@ -699,7 +693,9 @@ impl App {
             && let Some(mut input) = input.clone()
         {
             input.reconnect_pending = true;
-            self.agents_overview.input_states.insert(id, input);
+            self.threads
+                .input_states
+                .insert(reconnecting.thread(id), input);
         }
         if let Some(mut started) = thread {
             let id = started.session.thread_id;
@@ -709,7 +705,7 @@ impl App {
             {
                 self.restore_runtime_permissions(&mut started.session, cached);
             }
-            self.agents_overview.input_states.remove(&id);
+            self.threads.input_states.remove(&reconnecting.thread(id));
             if started
                 .turns
                 .iter()

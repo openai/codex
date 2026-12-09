@@ -3,6 +3,7 @@
 use super::*;
 use crate::app_server_session::ResumeModelSettings;
 use crate::backend_id::BackendId;
+use crate::backend_id::ThreadKey;
 use crate::chatwidget::ReadOnlyThread;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadStatus;
@@ -16,8 +17,8 @@ pub(crate) struct Target {
 }
 
 impl Target {
-    pub(super) fn key(self) -> (BackendId, ThreadId) {
-        (self.backend_id, self.child)
+    pub(super) fn key(self) -> ThreadKey {
+        self.backend_id.thread(self.child)
     }
 }
 

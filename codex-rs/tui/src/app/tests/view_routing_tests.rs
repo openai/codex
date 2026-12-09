@@ -36,8 +36,9 @@ pub(super) async fn live_app() -> Result<(
     AppServerSession,
     mpsc::UnboundedReceiver<AppEvent>,
 )> {
-    let (app, tui, events) = make_routed_test_app().await?;
+    let (mut app, tui, events) = make_routed_test_app().await?;
     let server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    app.bind_test_backend(server.backend_id());
     Ok((app, tui, server, events))
 }
 
@@ -46,7 +47,7 @@ pub(super) async fn park_root(
     tui: &mut tui::Tui,
     key: ThreadKey,
 ) -> Result<ThreadId> {
-    app.app_server_backend_id = Some(key.backend_id);
+    app.bind_test_backend(key.backend_id);
     let session = test_thread_session(key.thread_id, app.config.cwd.to_path_buf());
     app.enqueue_primary_thread_session(session, Vec::new())
         .await?;
@@ -56,12 +57,11 @@ pub(super) async fn park_root(
         child, /*agent_nickname*/ None, /*agent_role*/ None, /*is_closed*/ false,
     );
     app.threads.agent_navigation.mark_running(child);
-    app.capture_root_for_navigation();
+    app.capture_root_for_navigation().await;
     let requests = &app.threads.overview.dispatched_requests;
     assert!(requests.contains_key(&child));
     let next = crate::backend_id::BackendId::new().thread(ThreadId::new());
     assert!(app.reset_thread_event_state_for(Some(next)).await);
-    app.app_server_backend_id = Some(next.backend_id);
     app.insert_attached_widget(next, widget(app, tui));
     app.select_loaded_view(next);
     Ok(child)
@@ -89,7 +89,7 @@ async fn check_idle_root_eviction(retain_current: bool) -> Result<()> {
         // Start each root in its own foreground, then collect the parked views on one backend.
         let mut app = make_test_app().await;
         let mut tui = make_test_tui()?;
-        app.app_server_backend_id = Some(owner);
+        app.bind_test_backend(owner);
         let session = test_thread_session(key.thread_id, app.config.cwd.to_path_buf());
         app.enqueue_primary_thread_session(session, Vec::new())
             .await?;
@@ -101,11 +101,10 @@ async fn check_idle_root_eviction(retain_current: bool) -> Result<()> {
         while let Some(event) = app.pop_active_thread_event() {
             app.handle_thread_event_now(event);
         }
-        app.capture_root_for_navigation();
+        app.capture_root_for_navigation().await;
         app.detach_idle_threads_for_navigation(&mut server, next)
             .await;
         assert!(app.reset_thread_event_state_for(Some(next)).await);
-        app.app_server_backend_id = Some(next.backend_id);
         app.insert_attached_widget(next, widget(&app, &mut tui));
         app.select_loaded_view(next);
 
@@ -469,7 +468,6 @@ async fn parked_view_coalesces_refreshes_and_expires_navigation() -> Result<()> 
     use AppEvent::RefreshStatusLineWorkspaceHeadline;
     let (mut app, mut tui, mut server, mut events) = Box::pin(live_app()).await?;
     let owner = server.backend_id();
-    app.app_server_backend_id = Some(owner);
     let (key, sender) = add_parked_widget(&mut app, &mut tui);
     let widget = &mut app.thread_views.get_mut(key).unwrap().chat_widget;
     widget.update_account_state(
@@ -505,8 +503,7 @@ async fn parked_view_coalesces_refreshes_and_expires_navigation() -> Result<()> 
             backend_id: owner,
             event: AppServerEvent::ServerNotification(Box::new(notification)),
         };
-        app.handle_polled_backend_event(&server, owner, &mut HashMap::new(), event)
-            .await;
+        app.handle_polled_backend_event(&server, event).await;
     }
     sender.send(RefreshStatusLineWorkspaceHeadline {
         request_id: Uuid::new_v4(),
@@ -783,10 +780,9 @@ async fn parked_editors_revalidate_account_and_app_changes_on_their_backend() ->
 
     while events.try_recv().is_ok() {}
     let apps = ServerNotification::AppListUpdated(AppListUpdatedNotification { data: vec![] });
+    app.bind_test_backend(other.backend_id);
     app.handle_polled_backend_event(
         &server,
-        other.backend_id,
-        &mut HashMap::new(),
         crate::app_server_session::AppServerSessionEvent {
             backend_id: own.backend_id,
             event: event(apps),
@@ -861,7 +857,7 @@ async fn check_input_recovery(prompt: &str, replace: bool) -> Result<()> {
         assert_ne!(app.current_displayed_thread_id().unwrap(), id);
         app.chat_widget = widget(&app, &mut tui);
         app.bind_thread_view(Some(id));
-        replay.input_state = app.agents_overview.input_states.remove(&id);
+        replay.input_state = app.threads.input_states.remove(&app.thread_view_key(id));
         app.replay_thread_snapshot(replay, /*resume_restored_queue*/ true);
     } else {
         let saved = app.chat_widget.capture_thread_input_state();
@@ -1245,7 +1241,7 @@ async fn activation_presents_only_requests_still_pending_in_the_ledger() -> Resu
 #[tokio::test]
 async fn gap_recovery_revalidates_requests_in_a_running_turn() -> Result<()> {
     let (mut app, _tui, mut server, _events) = Box::pin(live_app()).await?;
-    app.app_server_backend_id = Some(server.backend_id());
+    app.bind_test_backend(server.backend_id());
     start_primary(&mut app, &mut server).await?;
     let mut started = server.start_thread(&app.config).await?;
     let id = started.session.thread_id;

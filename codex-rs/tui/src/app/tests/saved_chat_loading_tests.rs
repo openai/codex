@@ -160,15 +160,23 @@ async fn saved_chat_retry_and_supersession_with_pending_requests() -> Result<()>
         crate::app_server_session::ThreadParamsMode::Remote,
     );
     let backend_id = server.backend_id();
+    app.bind_test_backend(backend_id);
     let target = |child| sidebar_loading::Target {
         backend_id,
         parent,
         child,
     };
+    app.ensure_thread_channel(children[0]);
     // The first two reads can run. Only the most recent extra destination runs afterwards.
     app.open_saved_chat(&mut tui, &mut server, target(children[0]))
         .await?;
     let mut first = Some(held.recv().await.expect("first held read"));
+    let other = crate::backend_id::BackendId::new();
+    assert!(!app.backend_registry.observe(other, children[0]));
+    assert_eq!(
+        app.thread_view_key(children[0]),
+        backend_id.thread(children[0])
+    );
     for child in children {
         app.open_saved_chat(&mut tui, &mut server, target(child))
             .await?;

@@ -6,7 +6,7 @@ pub(super) async fn start_agent_thread_pair(
     app: &mut App,
     server: &mut AppServerSession,
 ) -> Result<(ThreadId, ThreadId)> {
-    app.app_server_backend_id = Some(server.backend_id());
+    app.bind_test_backend(server.backend_id());
     let main = start_primary(app, server).await?.thread_id;
     let other = server.start_thread(&app.config).await?;
     let agent = other.session.thread_id;
@@ -575,6 +575,7 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
         } else {
             (Box::pin(start_config_write_test_app_server(&app)).await?, None)
         };
+        app.bind_test_backend(app_server.backend_id());
         if scenario == "cloud child" {
             app.app_server_target = AppServerTarget::Cloud;
             app.backend_registry.observe(app_server.backend_id(), root);
@@ -613,12 +614,11 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
 
         if scenario == "child" {
             // Restore a Tab-queued follow-up when the link passes through its parent.
-            app.app_server_backend_id = Some(app_server.backend_id());
             app.app_event_tx = AppEventSender::for_app(app.app_event_tx.channel());
             let action = crate::bottom_pane::QueuedInputAction::Plain;
             app.chat_widget.queue_user_message_with_options("For parent".into(), action, Vec::new());
             let input = app.chat_widget.capture_thread_input_state().unwrap();
-            app.agents_overview.input_states.insert(root, input);
+            app.threads.input_states.insert(app_server.backend_id().thread(root), input);
         }
         let event = if scenario == "archived search result" {
             // Search sees the archive while the displayed writer snapshot still lacks its history.

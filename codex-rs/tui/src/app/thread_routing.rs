@@ -7,6 +7,8 @@
 use super::session_lifecycle::ThreadAttachPresentation;
 use super::*;
 use crate::app_event::ThreadTitleDestination;
+use crate::backend_id::BackendId;
+use crate::backend_id::ThreadKey;
 use crate::chatwidget::ThreadInputStateRestoreMode;
 use codex_app_server_protocol::ThreadStartedNotification;
 use codex_app_server_protocol::TurnInterruptParams;
@@ -17,24 +19,40 @@ use codex_utils_path_uri::PathUri;
 const REALTIME_STOP_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 1);
 
 impl App {
-    pub(super) fn conversation_backend_id(
-        &self,
-        thread_id: Option<ThreadId>,
-    ) -> Option<crate::backend_id::BackendId> {
-        thread_id
-            .and_then(|thread_id| self.thread_backend_id(thread_id))
-            .or(self.app_server_backend_id)
-    }
-
-    pub(super) fn thread_backend_id(
-        &self,
-        thread_id: ThreadId,
-    ) -> Option<crate::backend_id::BackendId> {
+    fn channel_backend_id(&self, thread_id: ThreadId) -> Option<BackendId> {
         self.threads
             .thread_event_channels
             .get(&thread_id)
             .and_then(|channel| channel.backend_id)
+    }
+
+    pub(super) fn thread_backend_id(&self, thread_id: ThreadId) -> Option<BackendId> {
+        self.channel_backend_id(thread_id)
             .or_else(|| self.backend_registry.owner(thread_id))
+    }
+
+    // The registry, channel, and selected view must agree on the backend.
+    pub(super) fn check_thread_owner(&self, key: ThreadKey) -> Result<()> {
+        let matches = |owner| owner == key.backend_id;
+        let registered = self.backend_registry.owner(key.thread_id);
+        let channel = self.channel_backend_id(key.thread_id);
+        let selected = self
+            .thread_views
+            .current_key()
+            .filter(|view| view.thread_id == key.thread_id);
+        color_eyre::eyre::ensure!(
+            registered.is_none_or(matches)
+                && channel.is_none_or(matches)
+                && selected.is_none_or(|view| view.backend_id == key.backend_id),
+            crate::backend_id::FOREIGN_SESSION
+        );
+        Ok(())
+    }
+
+    pub(super) fn claim_thread_owner(&mut self, key: ThreadKey) -> Result<()> {
+        self.check_thread_owner(key)?;
+        self.backend_registry.observe(key.backend_id, key.thread_id);
+        Ok(())
     }
 
     pub(super) async fn stop_realtime_conversation(&mut self, app_server: &mut AppServerSession) {
@@ -1123,13 +1141,8 @@ impl App {
             .threads
             .thread_event_channels
             .iter()
-            .filter(|(thread_id, channel)| {
-                self.app_server_backend_id.is_none_or(|displayed| {
-                    channel
-                        .backend_id
-                        .or_else(|| self.backend_registry.owner(**thread_id))
-                        .is_none_or(|owner| owner == displayed)
-                })
+            .filter(|(thread_id, _)| {
+                self.thread_view_key(**thread_id).backend_id == self.selected_backend_id()
             })
             .map(|(thread_id, channel)| (*thread_id, Arc::clone(&channel.store)))
             .collect();
@@ -1779,11 +1792,11 @@ impl App {
             /*is_closed*/ false,
         );
         self.sync_agent_picker_thread(thread_id);
-        let owner = self
-            .app_server_backend_id
-            .or_else(|| self.backend_registry.owner(thread_id));
-        let parked = owner
-            .and_then(|owner| self.threads.parked_stores.remove(&owner.thread(thread_id)))
+        let key = self.selected_backend_id().thread(thread_id);
+        let parked = self
+            .threads
+            .parked_stores
+            .remove(&key)
             .map(|parked| parked.store);
         let channel = self.ensure_thread_channel(thread_id);
         let mut snapshot = None;
@@ -1813,10 +1826,9 @@ impl App {
             self.schedule_recap_check(thread_id, now);
             self.replay_thread_snapshot(snapshot, /*resume_restored_queue*/ false);
             if let Some(turn) = probe
-                && let Some(owner) = owner
-                && let Some(handle) = self.backend_registry.request_handle(owner)
+                && let Some(handle) = self.backend_registry.request_handle(key.backend_id)
             {
-                self.start_cloud_idle_check(owner, handle, thread_id, turn);
+                self.start_cloud_idle_check(key.backend_id, handle, thread_id, turn);
             }
             self.app_event_tx
                 .send(AppEvent::RestoreBackgroundTerminals(thread_id));

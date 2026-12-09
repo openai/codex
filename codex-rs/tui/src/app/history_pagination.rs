@@ -106,7 +106,7 @@ impl App {
             return Ok(());
         }
         let key = app_server.backend_id().thread(thread_id);
-        let foreign = key.backend_id != self.thread_views.selected_backend_id();
+        let foreign = key.backend_id != self.selected_backend_id();
         // The connection mailbox can overtake local resets and their replayed rows.
         let parked = self.thread_views.current_key() != Some(key);
         let replaying = !parked

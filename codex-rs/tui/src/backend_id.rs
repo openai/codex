@@ -7,6 +7,9 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
+pub(crate) const FOREIGN_SESSION: &str =
+    "This session belongs to a different backend. Open the session picker again.";
+
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct BackendId(uuid::Uuid);
 

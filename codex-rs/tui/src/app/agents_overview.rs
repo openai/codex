@@ -129,7 +129,6 @@ pub(super) struct AgentsOverviewState {
     pub(super) selection_after_removal: Option<ThreadId>,
     pub(super) view_state:
         Arc<std::sync::Mutex<super::agents_overview_view::AgentsOverviewViewState>>,
-    pub(super) input_states: HashMap<ThreadId, ThreadInputState>,
     pub(super) new_session_draft: Option<Box<StartupDraftPump>>,
 }
 
@@ -483,10 +482,7 @@ impl App {
             .iter()
             .copied()
             .filter(|&backend_id| {
-                (!self.reconnect.offline
-                    || self
-                        .app_server_backend_id
-                        .is_some_and(|owner| owner != backend_id))
+                (!self.reconnect.offline || self.selected_backend_id() != backend_id)
                     && (visible || !self.agents_overview.initialized.contains(&backend_id))
             })
             .find_map(|backend_id| {
@@ -500,6 +496,7 @@ impl App {
     }
 
     pub(super) fn reset_agents_overview_discovery(&mut self, backend_id: BackendId) {
+        let selected = self.selected_backend_id();
         let overview = &mut self.agents_overview;
         overview.initialized.remove(&backend_id);
         overview.discovery.remove(&backend_id);
@@ -513,7 +510,7 @@ impl App {
             .overview
             .archived_threads
             .retain(|id| self.backend_registry.owner(*id) != Some(backend_id));
-        if self.app_server_backend_id == Some(backend_id) {
+        if selected == backend_id {
             // A notification gap invalidates both the archive markers and any buffered pages.
             self.threads.overview.search_matches.clear();
             self.threads.overview.archived_pins.clear();
@@ -759,12 +756,10 @@ impl App {
             let backend_id = self
                 .backend_registry
                 .owner(thread_id)
-                .or(self.app_server_backend_id);
+                .unwrap_or_else(|| self.selected_backend_id());
             rows.push(AgentsOverviewRow {
-                backend_id,
-                label_style: backend_id
-                    .map(|owner| self.backend_registry.thread_label_style(owner))
-                    .unwrap_or_default(),
+                backend_id: Some(backend_id),
+                label_style: self.backend_registry.thread_label_style(backend_id),
                 archived: self.threads.overview.archived_threads.contains(&thread_id)
                     && self
                         .threads
@@ -836,7 +831,7 @@ impl App {
             self.pending_startup_thread_start || self.current_displayed_thread_id().is_some();
         view.can_return_to_chat |= self.chat_widget.dot_room.is_some();
         view.pin_action_supported = pins
-            .get(&self.thread_views.selected_backend_id())
+            .get(&self.selected_backend_id())
             .map(Option::is_some)
             .unwrap_or(true);
         view.pin_action_pending = self.agents_overview.pending_pin_change.is_some();
@@ -974,13 +969,6 @@ impl App {
         let mut provider_resume_checked = false;
         if self.primary_thread_id != Some(root_thread_id) || refresh_archive {
             let previous_displayed_thread_id = self.current_displayed_thread_id();
-            if let Some(id) = previous_displayed_thread_id
-                && let Some(blank) = self.threads.overview.blank_sessions.get_mut(&id)
-                && let Some(channel) = self.threads.thread_event_channels.get(&id)
-                && let Some(session) = channel.store.lock().await.session.as_ref()
-            {
-                blank.session = session.clone();
-            }
             let mut previous_thread_ids =
                 Vec::from_iter(self.threads.thread_event_channels.keys().copied());
             previous_thread_ids.extend(
@@ -1004,9 +992,9 @@ impl App {
                         previous_running_thread_ids.push(*thread_id);
                     }
                     if let Some(input_state) = store.input_state.clone() {
-                        self.agents_overview
+                        self.threads
                             .input_states
-                            .insert(*thread_id, input_state);
+                            .insert(self.thread_view_key(*thread_id), input_state);
                     }
                     let requests: Vec<_> = store
                         .pending_replay_requests()
@@ -1029,12 +1017,10 @@ impl App {
                     previous_running_thread_ids.push(*thread_id);
                 }
             }
-            if let Some(active_thread_id) = self.current_displayed_thread_id()
+            if let Some(key) = self.thread_views.current_key()
                 && let Some(input_state) = self.chat_widget.capture_thread_input_state()
             {
-                self.agents_overview
-                    .input_states
-                    .insert(active_thread_id, input_state);
+                self.threads.input_states.insert(key, input_state);
             }
 
             let thread_read = app_server.thread_read(root_thread_id, /*include_turns*/ false);
@@ -1243,7 +1229,7 @@ impl App {
                 Some(draft) => draft.run_until(tui, release).await?,
                 None => release.await,
             }
-            self.capture_root_for_navigation();
+            self.capture_root_for_navigation().await;
             // Read-only views retain explicit choices but never another task's restored state.
             let preserve_explicit_permissions =
                 preserve_explicit_permissions || !view.is_interactive();
@@ -1377,7 +1363,10 @@ impl App {
                 .await;
         }
         if self.current_displayed_thread_id() == Some(root_thread_id)
-            && let Some(mut input_state) = self.agents_overview.input_states.remove(&root_thread_id)
+            && let Some(mut input_state) = self
+                .threads
+                .input_states
+                .remove(&self.thread_view_key(root_thread_id))
         {
             // A fresh server result supersedes the saved rejection, but not the draft.
             if provider_resume_checked {

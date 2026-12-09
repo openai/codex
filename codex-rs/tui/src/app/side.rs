@@ -1074,13 +1074,23 @@ impl App {
     ) {
         match result {
             Ok(mut fork) => {
-                app_server.observe_sidebar_fork(&mut fork);
+                let child_thread_id = fork.thread.session.thread_id;
+                let conflict = self
+                    .claim_started_thread(app_server, child_thread_id)
+                    .await
+                    .err();
+                if let Some(error) = &conflict {
+                    fork.boundary = Err(error.to_string());
+                } else {
+                    app_server.observe_sidebar_fork(&mut fork);
+                }
                 let forked = fork.thread;
-                let child_thread_id = forked.session.thread_id;
                 if let Err(err) = fork.boundary {
                     let message =
                         format!("Failed to prepare side conversation {child_thread_id}: {err}");
-                    let discarded = self.discard_side_thread(app_server, child_thread_id).await;
+                    // Cleanup by native ID would discard the original owner's state.
+                    let discarded = conflict.is_some()
+                        || self.discard_side_thread(app_server, child_thread_id).await;
                     if let Some(pending) = self
                         .threads
                         .sidebars
