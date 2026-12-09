@@ -2522,7 +2522,7 @@ impl Drop for TerminalRestoreGuard {
 /// - Otherwise, respect the `tui.alternate_screen` config setting:
 ///   - `always`: Use alternate screen
 ///   - `never`: Inline mode only, preserves scrollback
-///   - `auto` (default): Use native scrollback for Terminal.app over SSH, otherwise alternate screen
+///   - `auto` (default): Use native scrollback when the SSH terminal probe requests it
 fn determine_alt_screen_mode(
     no_alt_screen: bool,
     tui_alternate_screen: AltScreenMode,

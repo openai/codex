@@ -2,7 +2,7 @@
 source: tui/src/startup_draft_tests.rs
 expression: "frames.join(\"\\n---\\n\").replace(crate::version::CODEX_CLI_VERSION, \"<VERSION>\")"
 ---
-terminal_app_over_ssh=false, owned=true
+prefer_inline_screen=false, owned=true
 
   >_ OpenAI Codex (v<VERSION>)
      loading
@@ -20,7 +20,7 @@ terminal_app_over_ssh=false, owned=true
 
   ? for shortcuts
 ---
-terminal_app_over_ssh=true, owned=false
+prefer_inline_screen=true, owned=false
 
   >_ OpenAI Codex (v<VERSION>)
      loading

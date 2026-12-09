@@ -1,10 +1,24 @@
-//! Recognize Terminal.app's device attributes without interpreting pasted text as a reply.
+//! Recognize terminals that need native scrollback over SSH, ignoring pasted replies.
 
 /// A complete pair is required; missing or incomplete replies remain unknown.
 pub(crate) fn requires_inline_screen(input: &[u8]) -> Option<bool> {
+    inline_screen_for(input, std::env::var("DISPLAY").ok().as_deref())
+}
+
+fn inline_screen_for(input: &[u8], display: Option<&str>) -> Option<bool> {
     let primary = device_attributes(input, b"[?")?;
     let secondary = device_attributes(input, b"[>")?;
-    Some(primary == b"1;2" && secondary == b"1;95;0")
+    Some(match (primary, secondary) {
+        (b"1;2", b"1;95;0") => true, // Terminal.app
+        // VTE 0.76.0 ignores OSC 52. Keep fullscreen for OpenSSH's usual
+        // loopback X11 forwarding, but leave selection to VTE for a server-local :0.
+        (b"61;1;21;22", b"61;7600;1") => !matches!(
+            display.and_then(|value| value.rsplit_once(':')),
+            Some(("localhost" | "127.0.0.1" | "[::1]" | "::1", number))
+                if number.starts_with(|c: char| c.is_ascii_digit())
+        ),
+        _ => false,
+    })
 }
 
 fn device_attributes<'a>(input: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
