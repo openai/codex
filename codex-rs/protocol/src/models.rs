@@ -702,6 +702,12 @@ impl PermissionProfile {
         }
     }
 
+    /// Whether a resumed worker needs enforcement of inherited write restrictions.
+    pub fn has_inherited_metadata(&self) -> bool {
+        matches!(self, Self::Managed {file_system: ManagedFileSystemPermissions::Restricted {entries, ..}, ..}
+            if entries.iter().any(|entry| entry.inherited_metadata_source().is_some()))
+    }
+
     /// Whether this profile has filesystem rules relative to the execution host's workspace roots.
     pub fn has_workspace_root_rules(&self) -> bool {
         matches!(

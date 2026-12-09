@@ -2618,25 +2618,48 @@ fn seatbelt_protects_case_variants_of_metadata() {
 fn seatbelt_protects_resolved_target_of_symlinked_metadata_directory() {
     use std::os::unix::fs::symlink;
 
-    for (name, config_name) in [(".codex", "config.toml"), (".aws", "config")] {
+    for (name, config_name, cross_root) in [
+        (".codex", "config.toml", false),
+        (".aws", "config", false),
+        (".codex", "config.toml", true),
+        (".aws", "config", true),
+    ] {
         let tmp = TempDir::new().expect("tempdir");
         let writable_root = tmp.path().join("workspace");
-        let actual_config = writable_root.join("actual-config");
+        let other = if cross_root {
+            tmp.path().join("other")
+        } else {
+            writable_root.clone()
+        };
+        let actual_config = other.join("actual-config");
         let metadata_dir = writable_root.join(name);
         let config = actual_config.join(config_name);
         let probe = writable_root.join("probe");
+        fs::create_dir_all(&writable_root).expect("create workspace");
         fs::create_dir_all(&actual_config).expect("create actual config directory");
         fs::write(&config, "original").expect("write config");
-        symlink(&actual_config, &metadata_dir).expect("create metadata symlink");
-        let policy = restricted_write_policy(&[writable_root.as_path()]);
+        let (hop, policy) = if cross_root {
+            let hop = other.join("current");
+            symlink("actual-config", &hop).expect("create intermediate link");
+            symlink(&hop, &metadata_dir).expect("create metadata symlink");
+            (hop, restricted_write_policy(&[&writable_root, &other]))
+        } else {
+            symlink(&actual_config, &metadata_dir).expect("create metadata symlink");
+            (metadata_dir, restricted_write_policy(&[&writable_root]))
+        };
         let args = create_seatbelt_command_args(CreateSeatbeltCommandArgsParams {
             command: vec![
                 "/bin/sh".to_string(),
                 "-c".to_string(),
-                "printf ran > \"$2\" && printf escaped > \"$1\"".to_string(),
+                r#"printf ran > "$2" && printf ran > "$4" || exit 40
+                    if /bin/rm "$3"; then exit 41; fi
+                    printf escaped > "$1""#
+                    .to_string(),
                 "sh".to_string(),
                 config.display().to_string(),
                 probe.display().to_string(),
+                hop.display().to_string(),
+                other.join("sibling").display().to_string(),
             ],
             file_system_sandbox_policy: &policy,
             network_sandbox_policy: NetworkSandboxPolicy::Restricted,
@@ -2658,6 +2681,8 @@ fn seatbelt_protects_resolved_target_of_symlinked_metadata_directory() {
             fs::read_to_string(&probe).expect("read sibling probe"),
             "ran"
         );
+        assert!(hop.is_symlink());
+        assert_eq!(fs::read_to_string(other.join("sibling")).unwrap(), "ran");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             !output.status.success() && stderr.contains("Operation not permitted"),

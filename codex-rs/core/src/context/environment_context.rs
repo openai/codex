@@ -203,6 +203,8 @@ impl From<ManagedFileSystemPermissions> for ManagedFileSystemContext {
                 mut entries,
                 glob_scan_max_depth,
             } => {
+                // Only the executor needs the parent's metadata paths to protect their targets.
+                entries.retain(|entry| entry.inherited_metadata_source().is_none());
                 dedupe_file_system_entries(&mut entries);
                 Self::Restricted {
                     entries,
@@ -411,6 +413,9 @@ fn render_special_path(value: &FileSystemSpecialPath) -> String {
         }
         FileSystemSpecialPath::Tmpdir => ":tmpdir".to_string(),
         FileSystemSpecialPath::SlashTmp => ":slash_tmp".to_string(),
+        FileSystemSpecialPath::InheritedMetadata { .. } => {
+            unreachable!("inherited metadata is filtered from the filesystem context")
+        }
         FileSystemSpecialPath::Unknown { path, subpath } => {
             render_special_path_with_subpath(path, subpath)
         }

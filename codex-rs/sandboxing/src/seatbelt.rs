@@ -815,9 +815,24 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
     // Protect ancestors of read-only paths so renaming a writable directory
     // cannot move its descendants outside their policy carveouts.
     let mut protected_ancestors = BTreeSet::new();
+    let mut protected_entries = BTreeSet::new();
     for writable_root in &resolved_filesystem_permissions.writable_roots {
         let root = normalize_path_for_sandbox(writable_root.root.as_path())
             .unwrap_or_else(|| writable_root.root.clone());
+        for entry in writable_root
+            .protected_entries
+            .iter()
+            .filter(|entry| entry.starts_with(&root))
+        {
+            // Unlink and rename inspect the physical entry, without following its final symlink.
+            protected_ancestors.extend(
+                entry
+                    .ancestors()
+                    .skip(1)
+                    .take_while(|p| p.starts_with(&root)),
+            );
+            protected_entries.insert(entry.clone());
+        }
         for path in &writable_root.read_only_subpaths {
             // Protect the logical entry's parents as well as its target's:
             // moving a symlink's parent would otherwise bypass its exclusion.
@@ -834,7 +849,7 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
             }
         }
     }
-    let protected_ancestor_params: Vec<(String, PathBuf)> = protected_ancestors
+    let mut protected_ancestor_params: Vec<(String, PathBuf)> = protected_ancestors
         .into_iter()
         .enumerate()
         .map(|(index, path)| (format!("PROTECTED_ANCESTOR_{index}"), path.into_path_buf()))
@@ -966,6 +981,14 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
             )
         }),
     );
+
+    for (index, path) in protected_entries.into_iter().enumerate() {
+        let key = format!("PROTECTED_ENTRY_{index}");
+        policy_sections.push(format!(
+            r#"(deny file-write-unlink (literal (param "{key}")))"#
+        ));
+        protected_ancestor_params.push((key, path.into_path_buf()));
+    }
 
     // These fcntls mutate files through read-only descriptors, bypassing
     // file-write* and file-ioctl. Even deny-default needs this explicit deny.

@@ -138,6 +138,10 @@ pub(super) fn build_request(
         return Err(PolicyError::EmptyCommand);
     }
     let permissions = &command.permissions;
+    if permissions.has_inherited_metadata() {
+        return Err(PolicyError::UnsupportedSymbolicPath);
+    }
+
     let cwd = &command.sandbox_policy_cwd;
     if !cwd.is_absolute() {
         return Err(PolicyError::RelativePolicyCwd);
@@ -465,7 +469,10 @@ pub(super) fn materialize_volume_roots(
             FileSystemPath::Path { .. }
             | FileSystemPath::GlobPattern { .. }
             | FileSystemPath::Special {
-                value: FileSystemSpecialPath::Minimal | FileSystemSpecialPath::Unknown { .. },
+                value:
+                    FileSystemSpecialPath::Minimal
+                    | FileSystemSpecialPath::InheritedMetadata { .. }
+                    | FileSystemSpecialPath::Unknown { .. },
             } => entries.push(entry),
         }
     }

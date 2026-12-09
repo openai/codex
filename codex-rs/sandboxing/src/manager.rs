@@ -542,6 +542,17 @@ impl SandboxManager {
                 sandbox
             }
         };
+        if policy.permissions.has_inherited_metadata()
+            && (!matches!(
+                backend,
+                SandboxType::LinuxSeccomp | SandboxType::MacosSeatbelt
+            ) || backend == SandboxType::LinuxSeccomp && request.use_legacy_landlock)
+        {
+            return Err(SandboxTransformError::InvalidPolicy(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "sandbox cannot enforce inherited metadata boundaries",
+            )));
+        }
         if is_file_system_helper && backend == SandboxType::None {
             return Err(SandboxTransformError::SandboxUnavailable);
         }

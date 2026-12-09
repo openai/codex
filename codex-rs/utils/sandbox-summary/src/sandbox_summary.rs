@@ -92,7 +92,9 @@ fn summarize_with_detail(
                         FileSystemSpecialPath::Root => other_writes = true,
                         FileSystemSpecialPath::Tmpdir => tmpdir_writable = true,
                         FileSystemSpecialPath::SlashTmp => slash_tmp_writable = true,
-                        FileSystemSpecialPath::Minimal | FileSystemSpecialPath::Unknown { .. } => {}
+                        FileSystemSpecialPath::Minimal
+                        | FileSystemSpecialPath::InheritedMetadata { .. }
+                        | FileSystemSpecialPath::Unknown { .. } => {}
                     },
                     FileSystemPath::GlobPattern { .. } => {}
                 }

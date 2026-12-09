@@ -258,6 +258,14 @@ v2_enum_from_core!(
 #[ts(tag = "kind")]
 #[ts(export_to = "v2/")]
 pub enum FileSystemSpecialPath {
+    // This restriction is internal to saved profiles. Never expose it as an
+    // additional grant an app-server client can submit or approve.
+    #[serde(skip)]
+    #[ts(skip)]
+    #[schemars(skip)]
+    InheritedMetadata {
+        source: AbsolutePathBuf,
+    },
     Root,
     Minimal,
     #[serde(alias = "current_working_directory")]
@@ -285,6 +293,9 @@ impl From<CoreFileSystemSpecialPath> for FileSystemSpecialPath {
             },
             CoreFileSystemSpecialPath::Tmpdir => Self::Tmpdir,
             CoreFileSystemSpecialPath::SlashTmp => Self::SlashTmp,
+            CoreFileSystemSpecialPath::InheritedMetadata { source } => {
+                Self::InheritedMetadata { source }
+            }
             CoreFileSystemSpecialPath::Unknown { path, subpath } => Self::Unknown {
                 path,
                 subpath: subpath
@@ -306,6 +317,9 @@ impl From<FileSystemSpecialPath> for CoreFileSystemSpecialPath {
             },
             FileSystemSpecialPath::Tmpdir => Self::Tmpdir,
             FileSystemSpecialPath::SlashTmp => Self::SlashTmp,
+            FileSystemSpecialPath::InheritedMetadata { source } => {
+                Self::InheritedMetadata { source }
+            }
             FileSystemSpecialPath::Unknown { path, subpath } => Self::Unknown {
                 path,
                 subpath: subpath.map(LegacyAppPathString::into_string),

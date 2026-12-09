@@ -327,6 +327,9 @@ fn insert_special_filesystem_permission_toml(
                 FilesystemPermissionToml::Access(access),
             );
         }
+        FileSystemSpecialPath::InheritedMetadata { .. } => {
+            unreachable!("built-in static permissions have no resume boundaries")
+        }
         FileSystemSpecialPath::Unknown { path, subpath } => {
             if let Some(subpath) = subpath {
                 insert_scoped_filesystem_permission_toml(entries, path, subpath, access);

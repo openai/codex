@@ -460,6 +460,7 @@ fn resolve_permission_path(
             }
             FileSystemSpecialPath::SlashTmp
             | FileSystemSpecialPath::Minimal
+            | FileSystemSpecialPath::InheritedMetadata { .. }
             | FileSystemSpecialPath::Unknown { .. } => None,
         },
     }

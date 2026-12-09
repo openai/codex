@@ -1051,6 +1051,9 @@ fn special_path_label(value: &FileSystemSpecialPath) -> String {
         FileSystemSpecialPath::ProjectRoots { subpath } => path_label(":workspace_roots", subpath),
         FileSystemSpecialPath::Tmpdir => ":tmpdir".to_string(),
         FileSystemSpecialPath::SlashTmp => "/tmp".to_string(),
+        FileSystemSpecialPath::InheritedMetadata { source } => {
+            format!("no writes to {}", source.display())
+        }
         FileSystemSpecialPath::Unknown { path, subpath } => path_label(path, subpath),
     }
 }

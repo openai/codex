@@ -34,6 +34,21 @@ impl FileSystemPolicyProjection {
     }
 }
 
+/// Compatibility queries keep configured roots separate from launch restrictions.
+#[derive(Clone, Copy)]
+pub(super) enum RootResolution {
+    Compatibility(FileSystemPolicyProjection),
+    Policy(FileSystemPolicyProjection),
+}
+
+impl RootResolution {
+    pub(super) fn projection(self) -> FileSystemPolicyProjection {
+        match self {
+            Self::Compatibility(p) | Self::Policy(p) => p,
+        }
+    }
+}
+
 /// Filesystem permissions resolved on the host that will enforce them.
 ///
 /// Roots retain policy order. Deny globs remain patterns for the sandbox to enforce or expand.
@@ -71,14 +86,15 @@ impl FileSystemSandboxPolicy {
                 .entries
                 .retain(|entry| !optional_read(entry));
         }
-        policy.resolve_for_enforcement_impl(cwd, projection)
+        policy.resolve_roots(cwd, RootResolution::Policy(projection))
     }
 
-    fn resolve_for_enforcement_impl(
+    fn resolve_roots(
         &self,
         cwd: &Path,
-        projection: FileSystemPolicyProjection,
+        resolution: RootResolution,
     ) -> io::Result<ResolvedFileSystemPermissions> {
+        let projection = resolution.projection();
         let mut resolved = ResolvedFileSystemPermissions {
             has_full_disk_read_access: self.has_full_disk_read_access(),
             has_full_disk_write_access: self.has_full_disk_write_access(),
@@ -108,7 +124,8 @@ impl FileSystemSandboxPolicy {
             if !resolved.has_full_disk_write_access
                 && entries.iter().any(|entry| entry.access.can_write())
             {
-                resolved.writable_roots = Self::writable_roots(cwd, &entries, matching, projection);
+                resolved.writable_roots =
+                    self.writable_roots(cwd, &entries, matching, resolution)?;
             }
         }
         // If the matcher couldn't be prepared, withhold grants but keep explicit denials.

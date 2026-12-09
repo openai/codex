@@ -82,6 +82,7 @@ impl FileSystemSandboxPolicy {
                         | FileSystemPath::Special {
                             value: FileSystemSpecialPath::Root
                                 | FileSystemSpecialPath::Minimal
+                                | FileSystemSpecialPath::InheritedMetadata { .. }
                                 | FileSystemSpecialPath::Unknown { .. }
                         }
                 )

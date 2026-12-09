@@ -181,6 +181,14 @@ fn serialize_environment_context_with_network() {
 fn workspace_write_permission_profile_with_private_denials() -> PermissionProfile {
     PermissionProfile::from_runtime_permissions(
         &FileSystemSandboxPolicy::restricted(vec![
+            FileSystemSandboxEntry::new(
+                FileSystemPath::Special {
+                    value: FileSystemSpecialPath::InheritedMetadata {
+                        source: test_abs_path("/parent-only/.codex"),
+                    },
+                },
+                FileSystemAccessMode::Deny,
+            ),
             FileSystemSandboxEntry {
                 path: FileSystemPath::Special {
                     value: FileSystemSpecialPath::project_roots(/*subpath*/ None),

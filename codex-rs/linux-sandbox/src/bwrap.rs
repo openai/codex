@@ -450,6 +450,7 @@ fn create_filesystem_args(
         writable_roots.push(WritableRoot {
             root: AbsolutePathBuf::from_absolute_path("/")?,
             read_only_subpaths: Vec::new(),
+            protected_entries: Default::default(),
             protected_metadata_names: Vec::new(),
         });
     }

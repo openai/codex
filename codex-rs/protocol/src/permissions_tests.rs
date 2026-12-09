@@ -1518,11 +1518,13 @@ fn compatibility_writable_roots_preserve_the_output_only_fallback() -> io::Resul
                 root: output.clone(),
                 read_only_subpaths: vec![output.join(".git")],
                 protected_metadata_names: Vec::new(),
+                protected_entries: Default::default(),
             },
             WritableRoot {
                 root: cwd.clone(),
                 read_only_subpaths: vec![cwd.join(".codex")],
                 protected_metadata_names: Vec::new(),
+                protected_entries: Default::default(),
             },
         ]
     );

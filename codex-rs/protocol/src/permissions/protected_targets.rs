@@ -1,0 +1,256 @@
+//! Protects metadata symlinks and their targets across writable roots unless explicitly writable.
+
+use crate::protocol::WritableRoot;
+use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_path_uri::PathUri;
+use std::fs;
+use std::io;
+use std::path::Component;
+use std::path::Path;
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Protection {
+    Subtree,
+    Entry,
+}
+
+pub(super) fn protect_metadata_symlink_targets(
+    roots: &mut [WritableRoot],
+    is_source: impl Fn(&AbsolutePathBuf) -> bool,
+    inherited: impl Iterator<Item = AbsolutePathBuf>,
+) -> io::Result<()> {
+    let mut protected = Vec::new();
+    let projects = roots.iter().filter(|r| is_source(&r.root));
+    let local = projects.flat_map(|r| {
+        r.protected_metadata_names
+            .iter()
+            .map(|name| (r.root.join(name), false))
+    });
+    for (source, retained) in local.chain(inherited.map(|s| (s, true))) {
+        let mut paths = Vec::new();
+        if retained {
+            let parent = source.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+            paths.push((physical_path(&parent)?.join(name), Protection::Subtree));
+            if super::is_git_pointer_file(&source)
+                && let Some(target) = super::read_gitdir_pointer(&source)?
+            {
+                paths.extend(protected_link_paths(target, source.clone())?);
+            }
+        }
+        match fs::symlink_metadata(&source) {
+            Ok(meta) if meta.is_symlink() => paths.extend(metadata_link_paths(&source)?),
+            Ok(_) => {}
+            Err(err) if missing_prefix(&source, &err).is_some() => {}
+            Err(err) => return Err(err),
+        }
+
+        if !paths.is_empty() {
+            protected.push((PathUri::from_abs_path(&source), paths));
+        }
+    }
+    if protected.is_empty() {
+        return Ok(());
+    }
+
+    for root in roots {
+        // Compare physical paths, but put each exclusion back under the original root.
+        // Resolving an alias here can restrict a grant; it never redirects the grant.
+        let physical_root = physical_path(&root.root)?;
+        let logical_root = PathUri::from_abs_path(&root.root);
+        for (source, paths) in &protected {
+            if is_source(&root.root) && logical_root.starts_with(source) {
+                // The policy explicitly reopened this part of the protected metadata.
+                continue;
+            }
+            for (path, protection) in paths {
+                let suffix = path.strip_prefix(&physical_root).ok();
+                let exclusion = if let Some(suffix) = suffix {
+                    AbsolutePathBuf::from_absolute_path(root.root.as_path().join(suffix))?
+                } else if physical_root.starts_with(path) {
+                    // A grant rooted inside the protected target must not reopen it either.
+                    root.root.clone()
+                } else {
+                    continue;
+                };
+                match protection {
+                    Protection::Entry => {
+                        if suffix.is_some() {
+                            root.protected_entries.insert(exclusion);
+                        }
+                        root.protected_entries.insert(path.clone());
+                    }
+                    Protection::Subtree => {
+                        if !root.read_only_subpaths.contains(&exclusion) {
+                            root.read_only_subpaths.push(exclusion);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Keep each symlink in the chain from being retargeted. If a target is missing, protect its first
+/// missing component: allowing its creation as a symlink would let the sandbox choose the target.
+pub(crate) fn metadata_link_paths(
+    source: &AbsolutePathBuf,
+) -> io::Result<Vec<(AbsolutePathBuf, Protection)>> {
+    let parent = source.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let directory = parent.canonicalize()?;
+    let link = directory.join(source.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+    let target = fs::read_link(&link)?;
+    // Keep relative targets, including `..` after a symlink, intact until we walk them.
+    protected_link_paths(directory.as_path().join(target), link)
+}
+
+fn protected_link_paths(
+    mut target: PathBuf,
+    link: AbsolutePathBuf,
+) -> io::Result<Vec<(AbsolutePathBuf, Protection)>> {
+    let mut active = vec![(link.clone(), PathBuf::new())];
+    let mut paths = vec![(link, Protection::Subtree)];
+    let mut traversed_parents = Vec::new();
+    let mut path = PathBuf::new();
+    let mut terminal = Protection::Subtree;
+    let destination = 'links: loop {
+        // Components discards a trailing slash or `/.`. Both require a directory even when
+        // the last component is another symlink. Retain that requirement in its pending suffix.
+        let spelling = target.as_os_str().as_encoded_bytes();
+        let requires_directory = spelling.ends_with(b"/") || spelling.ends_with(b"/.");
+        let unresolved_tail = |path: &Path| match requires_directory {
+            true => path.join("."),
+            false => path.to_owned(),
+        };
+        let mut parts = target.components();
+        while let Some(part) = parts.next() {
+            match part {
+                Component::Prefix(_) | Component::RootDir => {
+                    path.push(part.as_os_str());
+                    continue;
+                }
+                Component::CurDir => continue,
+                Component::ParentDir => {
+                    let directory = AbsolutePathBuf::from_absolute_path(&path)?.canonicalize()?;
+                    traversed_parents.push(directory);
+                    path.pop();
+                    continue;
+                }
+                Component::Normal(name) => path.push(name),
+            }
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    // macOS seals top-level aliases such as /tmp -> /private/tmp. Elsewhere
+                    // even a symlink directly under a filesystem root can be user-controlled.
+                    #[cfg(target_os = "macos")]
+                    {
+                        let link = AbsolutePathBuf::from_absolute_path(&path)?;
+                        let system_path = link.normalize_system_aliases()?;
+                        if system_path != link {
+                            target = system_path.as_path().join(unresolved_tail(parts.as_path()));
+                            continue 'links;
+                        }
+                    }
+                    let next = fs::read_link(&path)?;
+                    path.pop();
+                    // Normalize the existing parent's spelling, but protect the link itself.
+                    let directory = AbsolutePathBuf::from_absolute_path(&path)?.canonicalize()?;
+                    let link = AbsolutePathBuf::from_absolute_path(
+                        directory.as_path().join(part.as_os_str()),
+                    )?;
+                    // Re-entering a link while resolving its target is a cycle, even when that
+                    // target adds more components. A later independent use of the link is not.
+                    if active.iter().any(|(resolving, _)| resolving == &link) {
+                        break 'links None;
+                    }
+                    if paths.len() == 40 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("too many links in protected path {}", link.display()),
+                        ));
+                    }
+                    active.push((link.clone(), unresolved_tail(parts.as_path())));
+                    paths.push((link, Protection::Entry));
+                    target = directory.as_path().join(next);
+                    path.clear();
+                    continue 'links;
+                }
+                Ok(meta) if !meta.is_dir() => {
+                    if requires_directory
+                        || !parts.as_path().as_os_str().is_empty()
+                        || active.iter().any(|(_, tail)| !tail.as_os_str().is_empty())
+                    {
+                        terminal = Protection::Entry;
+                    }
+                    break 'links Some(path);
+                }
+                Ok(_) => {}
+                Err(err) if absent(&err) => break 'links Some(path),
+                Err(err) => return Err(err),
+            }
+        }
+        // Finish this link's target before walking the remaining path from its resolved directory.
+        let Some((_, remaining)) = active.pop() else {
+            break Some(path);
+        };
+        target = remaining;
+    };
+    if let Some(path) = destination {
+        paths.push((
+            physical_path(&AbsolutePathBuf::from_absolute_path(path)?)?,
+            terminal,
+        ));
+    }
+    // A directory traversed by `..` could be replaced with a symlink and redirect the target.
+    // Ancestors of an existing carveout, including the metadata link, are already protected.
+    for directory in traversed_parents {
+        if !paths.iter().any(|(path, _)| path.starts_with(&directory)) {
+            paths.push((directory, Protection::Entry));
+        }
+    }
+    Ok(paths)
+}
+
+fn absent(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+fn missing_prefix<'a>(path: &'a Path, err: &io::Error) -> Option<&'a Path> {
+    if absent(err) {
+        return Some(path);
+    }
+    if err.kind() != io::ErrorKind::InvalidFilename {
+        return None;
+    }
+    // A full path can exceed PATH_MAX before the kernel reaches a missing directory. Only
+    // treat it as missing if a shorter prefix proves it; any other lookup failure stays fatal.
+    for prefix in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        if let Err(err) = fs::symlink_metadata(prefix) {
+            return absent(&err).then_some(prefix);
+        }
+    }
+    None
+}
+
+/// A configured writable root can be missing. Resolve its existing prefix for comparison only.
+fn physical_path(path: &AbsolutePathBuf) -> io::Result<AbsolutePathBuf> {
+    let mut ancestor = path.as_path();
+    loop {
+        match fs::canonicalize(ancestor) {
+            Ok(base) => {
+                let suffix = path.strip_prefix(ancestor).map_err(io::Error::other)?;
+                return AbsolutePathBuf::from_absolute_path(base.join(suffix));
+            }
+            Err(err) => {
+                ancestor = missing_prefix(ancestor, &err)
+                    .and_then(Path::parent)
+                    .ok_or(err)?
+            }
+        }
+    }
+}

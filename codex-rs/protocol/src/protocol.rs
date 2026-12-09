@@ -4,6 +4,7 @@
 //! between user and agent.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::Mul;
@@ -1310,6 +1311,10 @@ pub struct WritableRoot {
     /// By construction, these subpaths are all under `root`.
     pub read_only_subpaths: Vec<AbsolutePathBuf>,
 
+    /// Entries protected from replacement in their physical and root-local spellings.
+    #[schemars(skip)]
+    pub protected_entries: BTreeSet<AbsolutePathBuf>,
+
     /// Workspace metadata path names that must not be created or replaced under
     /// `root` unless the policy grants an explicit write rule for that metadata
     /// path.
@@ -1330,7 +1335,11 @@ impl WritableRoot {
             }
         }
 
-        !self.path_contains_protected_metadata_name(path)
+        !self
+            .protected_entries
+            .iter()
+            .any(|entry| entry.as_path() == path)
+            && !self.path_contains_protected_metadata_name(path)
     }
 
     fn path_contains_protected_metadata_name(&self, path: &Path) -> bool {
@@ -1501,6 +1510,7 @@ impl SandboxPolicy {
                                 protect_missing_dot_codex,
                             ),
                             protected_metadata_names: Vec::new(),
+                            protected_entries: BTreeSet::new(),
                             root: writable_root,
                         }
                     })

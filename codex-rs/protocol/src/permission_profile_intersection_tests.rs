@@ -13,6 +13,8 @@ use crate::permissions::FileSystemAccessMode::Deny;
 use crate::permissions::FileSystemAccessMode::Read;
 use crate::permissions::FileSystemAccessMode::Write;
 use crate::permissions::FileSystemPath;
+#[cfg(target_os = "macos")]
+use crate::permissions::FileSystemPolicyProjection;
 use crate::permissions::FileSystemSandboxEntry;
 use crate::permissions::FileSystemSandboxPolicy;
 use crate::permissions::FileSystemSandboxPolicyContext;
@@ -139,7 +141,7 @@ fn effective_workspace_intersection_preserves_network_metadata_and_temp() {
     for name in [".git", ".agents", ".codex", ".aws"] {
         let protected = project.join(name);
         assert!(!policy.can_write_local_path_with_cwd(protected.as_path(), root.as_path()));
-        assert!(policy.entries.contains(&skipped(protected.into(), Read)));
+        assert!(policy.can_read_local_path_with_cwd(&protected, &root));
     }
     assert!(policy.entries.contains(&skipped(gitdir.into(), Read)));
     let strict = rooted(
@@ -346,12 +348,144 @@ fn canonical_grants_cannot_escape_through_readable_or_writable_symlinks() {
     let parent = rooted(&root, Write, []);
     let child = rooted(&internal_alias, Write, []);
     let policy = intersection(&parent, &child, &root).file_system_sandbox_policy();
+    if cfg!(target_os = "macos") {
+        assert!(!policy.can_write_local_path_with_cwd(&inside, &root));
+        assert!(policy.entries.contains(&entry(&internal_alias, Write)));
+        return;
+    }
     assert!(policy.can_write_local_path_with_cwd(inside.as_path(), root.as_path()));
     assert!(
         !policy
             .entries
             .contains(&entry(internal_alias.as_path(), Write))
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn resume_keeps_metadata_link_entries_without_sealing_siblings() {
+    use std::os::unix::fs::symlink;
+
+    let temp = TempDir::new().unwrap();
+    let root = canonical(&temp);
+    let project = root.join("project");
+    let shared = root.join("shared");
+    let settings = shared.join("settings");
+    let bridge = AbsolutePathBuf::from_absolute_path(shared.as_path().join("~")).unwrap();
+    let pivot = shared.join("pivot");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::create_dir_all(&pivot).unwrap();
+    let source = project.join(".codex");
+    let parent = rooted(&project, Write, [entry(&shared, Write)]);
+    let child = rooted(&shared, Write, []);
+
+    // A direct dangling target needs a concrete restriction even if the source is dropped.
+    symlink(&settings, &source).unwrap();
+    let direct = intersection(&parent, &child, &project);
+    let readonly = managed(vec![root_read()]);
+    let reduced = intersection(&direct, &readonly, &project);
+    assert!(reduced.has_inherited_metadata());
+    assert_eq!(intersection(&reduced, &child, &project), reduced);
+    let direct = intersection(&direct, &child, &project).file_system_sandbox_policy();
+    assert!(!direct.can_write_local_path_with_cwd(&settings, &project));
+    assert!(direct.can_write_local_path_with_cwd(&shared.join("sibling"), &project));
+
+    // A replacement must not turn the inherited write exclusion into a read grant.
+    let limited = managed(vec![entry(&shared, Write)]);
+    let resumed = intersection(&parent, &limited, &project).file_system_sandbox_policy();
+    symlink(&project, &settings).unwrap();
+    let reads = resumed.get_readable_roots_with_cwd(&project);
+    assert_eq!(reads, std::slice::from_ref(&shared));
+    std::fs::remove_file(&settings).unwrap();
+
+    // Both the intermediate symlink and the directory visited by `..` must stay
+    // in place, without blocking unrelated writes beneath the latter.
+    std::fs::remove_file(&source).unwrap();
+    std::fs::create_dir(&settings).unwrap();
+    symlink("pivot/../settings", &bridge).unwrap();
+    symlink(&bridge, &source).unwrap();
+    let bounded = intersection(&parent, &child, &project);
+    let limited = managed(vec![entry(&root, Read), entry(&shared, Write)]);
+    for profile in [
+        &bounded,
+        &intersection(&child, &bounded, &project),
+        &intersection(&parent, &limited, &project),
+    ] {
+        let policy = profile.file_system_sandbox_policy();
+        let resolved = policy
+            .resolve_for_enforcement(&project, FileSystemPolicyProjection::Native)
+            .unwrap();
+        let grant = &resolved.writable_roots[0];
+        assert_eq!(grant.root, shared);
+        assert!(grant.protected_entries.contains(&bridge));
+        assert!(grant.protected_entries.contains(&pivot));
+        assert!(grant.read_only_subpaths.contains(&settings));
+        let sibling = pivot.join("sibling");
+        assert!(grant.is_path_writable(&sibling));
+        assert!(policy.can_write_local_path_with_cwd(&sibling, &project));
+        assert!(!policy.can_write_local_path_with_cwd(&project, &project));
+    }
+
+    let other = root.join("other");
+    std::fs::create_dir(&other).unwrap();
+    symlink("local", other.join(".agents")).unwrap();
+    let writes = [entry(&project, Write), entry(&shared, Write)];
+    let owner = rooted(&other, Write, writes.clone());
+    let saved = managed(writes.to_vec());
+    let grants = |p| {
+        intersection(p, &saved, &project)
+            .file_system_sandbox_policy()
+            .get_writable_roots_with_cwd_preserving_mutable_paths(&project)
+    };
+    assert_eq!(grants(&owner), grants(&parent));
+    let reader = managed(vec![entry(&shared, Read)]);
+    let narrow = intersection(&reader, &bounded, &project);
+    assert_eq!(intersection(&reader, &narrow, &project), narrow);
+
+    // A retained project's missing name must not grant new reads after it becomes a link.
+    std::fs::remove_file(&source).unwrap();
+    let write = entry(&project, Write);
+    let local = managed(vec![write.clone()]);
+    let with_metadata = managed(vec![write, skipped(source.clone().into(), Read)]);
+    let read_only = intersection(&with_metadata, &readonly, &project);
+    assert_eq!(read_only, intersection(&local, &readonly, &project));
+    let kept = intersection(&with_metadata, &local, &project).file_system_sandbox_policy();
+    symlink(&settings, &source).unwrap();
+    let roots = kept.get_readable_roots_with_cwd(&project);
+    assert_eq!(roots, std::slice::from_ref(&project));
+    assert!(!kept.can_write_local_path_with_cwd(&source, &project));
+
+    let agents = project.join(".agents");
+    std::fs::create_dir(&agents).unwrap();
+    let common = entry(&agents, Read);
+    let reader = managed(vec![common.clone()]);
+    let wider = managed(vec![common, entry(&shared, Read)]);
+    for authority in [&readonly, &wider] {
+        let policy = intersection(authority, &reader, &project).file_system_sandbox_policy();
+        let roots = policy.get_readable_roots_with_cwd(&project);
+        assert_eq!(roots, std::slice::from_ref(&agents));
+    }
+
+    let nested_child = rooted(&shared, Write, [entry(&pivot, Write)]);
+    let bounded = intersection(&nested_child, &child, &project);
+    let policy = intersection(&bounded, &child, &project).file_system_sandbox_policy();
+    assert!(!policy.can_write_local_path_with_cwd(&pivot.join(".agents"), &project));
+    assert!(policy.can_write_local_path_with_cwd(&pivot.join("sibling"), &project));
+
+    // Dropping a nested project cannot add a new read outside either profile.
+    let outside = TempDir::new().unwrap();
+    std::fs::remove_file(&source).unwrap();
+    let nested = managed(vec![entry(&root, Write), entry(&project, Write)]);
+    let broad = managed(vec![entry(&root, Write)]);
+    for target in [None, Some(outside.path())] {
+        if let Some(target) = target {
+            symlink(target, &source).unwrap();
+        }
+        let result = intersection(&nested, &broad, &root).file_system_sandbox_policy();
+        assert!(!result.can_write_local_path_with_cwd(&source, &root));
+        assert!(result.can_write_local_path_with_cwd(&project.join("ok"), &root));
+        assert!(!result.can_read_local_path_with_cwd(outside.path(), &root));
+    }
 }
 
 #[cfg(target_os = "macos")]
