@@ -193,15 +193,14 @@ impl ToolLifecycleContributor for WebSearchExtension {
             return Ok(None);
         }
         let tool = mcp_tool.tool_info();
+        // Host-owned Apps can route through a local gateway.
         if !matches!(mcp_tool.source(), McpToolSource::Connector)
-            || !matches!(
-                mcp_tool.server_origin(),
-                Some("https://chatgpt.com" | "https://chatgpt-staging.com")
-            )
             || tool.connector_id.as_deref() != Some(SEARCH_MCP_CONNECTOR_ID)
             || tool.tool.name.rsplit('.').next() != Some("web_run")
         {
-            return Err("Search MCP requires a trusted server and Search registration".into());
+            return Err(
+                "Search MCP requires a host-owned Apps connector and Search registration".into(),
+            );
         }
         // Core forwards the registration's Apps resource URI unchanged.
         if let Some(uri) = tool
