@@ -24,6 +24,7 @@ use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_completed_with_tokens;
 use core_test_support::responses::ev_response_created;
+use core_test_support::startup::STARTUP_TIMEOUT;
 use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::StreamingSseServer;
 use core_test_support::streaming_sse::start_streaming_sse_server;
@@ -105,6 +106,14 @@ fn drain_active_thread_events(app: &mut App) {
     while let Some(event) = app.pop_active_thread_event() {
         app.handle_thread_event_now(event);
     }
+}
+
+// Finish startup before timing turn/started. Both callers gate the model response
+// so the turn stays active while we leave app-server events queued.
+async fn wait_for_first_model_request(server: &StreamingSseServer) {
+    tokio::time::timeout(STARTUP_TIMEOUT, server.wait_for_request_count(/*count*/ 1))
+        .await
+        .expect("the first turn should reach the model");
 }
 
 async fn next_turn_started(
@@ -531,6 +540,7 @@ async fn embedded_session_switch_routes_background_approval_and_restores_draft()
     submit_prompt(&mut app, "Run the command");
     app.submit_thread_op(&mut server, first, next_user_turn_event(&mut events))
         .await?;
+    wait_for_first_model_request(&model).await;
     next_turn_started(&mut app, &mut server, first).await;
 
     app.open_agents_overview(&server);
@@ -650,13 +660,10 @@ stream_max_retries = 0
     let turn = next_user_turn_event(&mut app_event_rx);
     app.submit_thread_op(&mut app_server, thread_id, turn)
         .await?;
+    wait_for_first_model_request(&server).await;
+    // Consume only through turn/started so the original message's completion stays
+    // queued until after the identical steer.
     let turn_id = next_turn_started(&mut app, &mut app_server, thread_id).await;
-    // Leave the original message's completion queued until after submitting the identical steer.
-    tokio::time::timeout(
-        std::time::Duration::from_secs(/*secs*/ 5),
-        server.wait_for_request_count(/*count*/ 1),
-    )
-    .await?;
 
     let acknowledged_input = app.chat_widget.capture_thread_input_state();
     submit_prompt(&mut app, COMMITTED_STEER);
