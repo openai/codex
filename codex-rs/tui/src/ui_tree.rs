@@ -14,6 +14,10 @@ use theme::TextWeight;
 #[path = "ui_tree_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "ui_tree/visual_fixture_tests.rs"]
+mod visual_fixture_tests;
+
 use serde::Deserialize;
 use serde::Serialize;
 

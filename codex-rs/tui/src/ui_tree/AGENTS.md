@@ -1,3 +1,15 @@
 For object-shaped UI tree types, pair `#[serde(remote = "Self")]` with
 `impl_object_serde!` in `decode.rs`. Always decode through the `Deserialize` trait.
 Only the guard may call the inherent `Type::deserialize`, which accepts positional arrays.
+
+## Rendering contract
+
+- For shared UI Tree behavior, use the upstream declarations for documented semantics and pinned React renders for observable behavior the declarations leave open.
+- An intentional terminal difference needs a fixture and a short rationale. Terminal allocation uses whole cells. Preserve the current allocation and overflow policies until a behavior change has been reviewed explicitly.
+- Paint stays inside the supplied viewport, including when the viewport starts at a nonzero origin. Clipping and replacement preserve whole graphemes. Glyphs, whitespace, colors, modifiers, and hyperlink coverage are observable output.
+- A complete layout whose content does not stretch with height paints the same occupied cells when given additional height. Measure-then-paint and resize-away-and-back must agree with fresh paint at the same final bounds.
+- Keep text-local `maxLines` behavior and outer viewport overflow independently testable. Exercise their interaction with sibling allocation and styling when changing either path.
+- Add a small wire fixture and a full-cell expectation for a rendering fix. Test optimizations against the corresponding fresh or unoptimized behavior when changing how the renderer reuses measurements or layouts. Consumer-specific behavior belongs in that consumer’s tests.
+
+The visual fixtures live in `../../tests/fixtures/ui_tree/`. The [fixture guide](README.md) explains the format. Each case keeps the input, named variants, and expected cells together. Run
+`just test -p codex-tui --lib ui_tree::visual_fixture_tests`.
