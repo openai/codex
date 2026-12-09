@@ -97,14 +97,27 @@ impl PendingAppServerRequests {
     }
 
     pub(super) fn retain_threads(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.user_verification.retain_threads(&mut keep);
+        self.retain_replayable_requests(keep);
+    }
+
+    /// A verification belongs to its original connection. The server excludes it
+    /// from thread/resume replay, so it lives until resolved or its owner disconnects.
+    pub(super) fn retain_replayable_requests(&mut self, mut keep: impl FnMut(&str) -> bool) {
         self.exec_approvals.retain(|(thread, _), _| keep(thread));
         self.file_change_approvals
             .retain(|(thread, _), _| keep(thread));
         self.permissions_approvals
             .retain(|(thread, _), _| keep(thread));
         self.user_inputs.retain(|(thread, _), _| keep(thread));
-        self.mcp_requests.retain(|key, _| keep(&key.thread_id));
-        self.user_verification.retain_threads(keep);
+        self.mcp_requests.retain(|key, _| {
+            keep(&key.thread_id)
+                || self.user_verification.contains(
+                    &key.thread_id,
+                    &key.server_name,
+                    &key.request_id,
+                )
+        });
     }
 
     pub(super) fn cancel_thread_verification(&mut self, thread_id: &str) {

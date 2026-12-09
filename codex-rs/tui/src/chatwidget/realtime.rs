@@ -261,6 +261,15 @@ impl ChatWidget {
             || self.realtime_conversation.recover_late_transcripts
     }
 
+    pub(super) fn has_realtime_handoff(&self) -> bool {
+        let voice = &self.realtime_conversation;
+        self.may_receive_realtime_transcripts()
+            || !voice.accepted_transcripts.is_empty()
+            || !voice.pending_speech.is_empty()
+            || voice.interleaved_transcript.is_some()
+            || !voice.transcript.is_empty()
+    }
+
     pub(crate) fn toggle_realtime_conversation(&mut self) {
         if self.realtime_conversation.phase == RealtimeConversationPhase::Stopping {
             self.realtime_conversation.startup_retry = StartupRetry::Used;

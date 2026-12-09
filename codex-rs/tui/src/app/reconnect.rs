@@ -437,7 +437,10 @@ impl App {
         self.workspace_command_runner = Some(Arc::new(AppServerWorkspaceCommandRunner::new(
             app_server.request_handle(),
         )));
-        self.file_search = FileSearchManager::new(search_dir, self.app_event_tx.clone());
+        self.file_search.bind(
+            search_dir,
+            self.thread_views.current().chat_widget.event_sender(),
+        );
     }
 
     pub(super) async fn finish_reconnect(
@@ -478,6 +481,7 @@ impl App {
             input.reconnect_pending = true;
         }
         self.save_active_thread_state().await;
+        self.thread_views.clear_inactive();
         // Old request handles stay attached to the dead connection. Rotating the event channel
         // prevents their late completions from submitting follow-up operations on the new one.
         let (tx, rx) = mpsc::unbounded_channel();

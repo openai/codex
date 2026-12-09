@@ -144,9 +144,11 @@ use crate::app_event::HistoryBatchEntryResponse;
 use crate::app_server_session::user_message_submission::ActiveTurnSteerRace;
 use crate::app_server_session::user_message_submission::active_turn_not_steerable_turn_error;
 use crate::app_server_session::user_message_submission::active_turn_steer_race;
+use crate::backend_id::ThreadKey;
 use crate::clipboard_copy::worker::PasteSource;
 use crate::test_support::boxed_future;
 use codex_app_server_protocol::ThreadItem;
+use tokio::sync::mpsc::UnboundedReceiver;
 
 async fn drain_managed_worktree_start(app: &mut App, server: &mut AppServerSession) {
     if let Some((mode, name)) = app.pending_start_managed_worktree.take() {
@@ -1230,13 +1232,26 @@ async fn active_thread_drain_yields_after_frame_deadline_without_dropping_events
     Ok(())
 }
 
+async fn start_primary(app: &mut App, server: &mut AppServerSession) -> Result<ThreadKey> {
+    let source = server.start_thread(&app.config).await?;
+    let key = app.thread_view_key(source.session.thread_id);
+    app.enqueue_primary_thread_session(source.session, source.turns)
+        .await?;
+    Ok(key)
+}
+
+fn next_app_event(app: &mut App, events: &mut UnboundedReceiver<AppEvent>) -> Option<AppEvent> {
+    app.pop_deferred_view_event()
+        .or_else(|| events.try_recv().ok())
+}
+
 async fn drain_app_events(
     app: &mut App,
     tui: &mut tui::Tui,
     server: &mut AppServerSession,
     events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
 ) -> Result<()> {
-    while let Ok(event) = events.try_recv() {
+    while let Some(event) = next_app_event(app, events) {
         boxed_future!(app.handle_event(tui, server, event)).await?;
     }
     Ok(())

@@ -278,13 +278,28 @@ impl ChatWidget {
         self.has_codex_backend_auth
     }
 
+    pub(crate) fn invalidate_plugin_inventory(&mut self) {
+        self.invalidate_connector_scope();
+        self.plugin_account_generation = self.connector_scope_generation();
+        self.on_plugin_mentions_loaded(/*plugins*/ None);
+        self.plugins_cache = PluginsCacheState::Uninitialized;
+        self.plugins_fetch_state = PluginListFetchState::default();
+        self.plugin_remote_sections_loading = false;
+        self.plugin_remote_sections_loaded = false;
+        self.plugin_remote_section_errors.clear();
+        self.plugin_install_auth_flow = None;
+        self.plugin_install_apps_needing_auth.clear();
+        self.bottom_pane
+            .dismiss_view_by_id(super::plugins::PLUGINS_SELECTION_VIEW_ID);
+    }
+
     pub(crate) fn invalidate_account_state(&mut self) {
         // Account-update notifications are the identity boundary. The visible account fields can
         // be identical across two accounts, so always invalidate account-scoped requests and data.
         self.dismiss_stale_model_picker();
         self.invalidate_permission_discovery();
         self.permission_discovery = None;
-        self.invalidate_connector_scope();
+        self.invalidate_plugin_inventory();
         self.clear_pending_rate_limit_reset_requests();
         self.clear_backend_banner();
         self.luna_reserve_notice_account_id = None;

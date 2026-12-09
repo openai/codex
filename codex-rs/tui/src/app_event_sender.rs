@@ -157,7 +157,7 @@ impl AppEventSender {
         }
     }
 
-    pub(crate) fn try_send_scoped(&self, event: AppEvent) -> Option<()> {
+    pub(crate) fn scope_event(&self, event: AppEvent) -> AppEvent {
         let event = if self.routes_to_view() {
             AppEvent::ThreadViewEvent {
                 view_id: self.view_id().clone(),
@@ -166,15 +166,18 @@ impl AppEventSender {
         } else {
             event
         };
-        let event = match (self.backend_id, self.generation) {
+        match (self.backend_id, self.generation) {
             (Some(backend_id), Some(generation)) => AppEvent::BackendCompletion {
                 backend_id,
                 generation,
                 event: Box::new(event),
             },
             _ => event,
-        };
-        self.app_event_tx.send(event).ok()
+        }
+    }
+
+    pub(crate) fn try_send_scoped(&self, event: AppEvent) -> Option<()> {
+        self.app_event_tx.send(self.scope_event(event)).ok()
     }
 
     pub(crate) fn interrupt(&self) {

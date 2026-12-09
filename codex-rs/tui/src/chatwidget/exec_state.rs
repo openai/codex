@@ -11,6 +11,7 @@ pub(super) struct RunningCommand {
     pub(super) command: Vec<String>,
     pub(super) parsed_cmd: Vec<ParsedCommand>,
     pub(super) source: ExecCommandSource,
+    pub(super) ends_with_turn: bool,
 }
 
 pub(super) struct UnifiedExecProcessSummary {

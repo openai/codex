@@ -22,6 +22,25 @@ impl App {
         parked_inputs: &mut HashMap<ThreadId, ThreadInputState>,
         event: AppServerSessionEvent,
     ) {
+        if event.backend_id == app_server.backend_id()
+            && let AppServerEvent::ServerNotification(notification) = &event.event
+        {
+            let notification = notification.as_ref();
+            if let ServerNotification::ExternalAgentConfigImportCompleted(_) = notification {
+                self.refresh_parked_plugin_inventory(event.backend_id);
+            } else if let ServerNotification::SkillsChanged(_) = notification {
+                let selected = self.thread_views.current_key();
+                for (key, view) in self.thread_views.iter_mut() {
+                    if key != selected && key.is_some_and(|key| key.backend_id == event.backend_id)
+                    {
+                        view.chat_widget.handle_server_notification(
+                            notification.clone(),
+                            /*replay_kind*/ None,
+                        );
+                    }
+                }
+            }
+        }
         if displayed_owner != event.backend_id {
             if event.backend_id != app_server.backend_id() {
                 return;

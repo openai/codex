@@ -168,9 +168,7 @@ impl PendingInteractiveReplayState {
                         _ => true,
                     });
             }
-            ServerNotification::TurnCompleted(notification) => self
-                .requests
-                .retain(|(_, request)| request.turn_id() != Some(notification.turn.id.as_str())),
+            ServerNotification::TurnCompleted(event) => self.forget_turn(&event.turn.id),
             ServerNotification::ServerRequestResolved(notification) => {
                 if let Some(index) = self
                     .requests
@@ -184,6 +182,11 @@ impl PendingInteractiveReplayState {
             ServerNotification::ThreadClosed(_) => self.requests.clear(),
             _ => {}
         }
+    }
+
+    pub(super) fn forget_turn(&mut self, turn_id: &str) {
+        self.requests
+            .retain(|(_, request)| request.turn_id() != Some(turn_id));
     }
 
     pub(super) fn note_evicted_server_request(&mut self, request: &ServerRequest) {

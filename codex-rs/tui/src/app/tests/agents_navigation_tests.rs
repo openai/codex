@@ -1,5 +1,113 @@
+use super::view_routing_tests::live_app;
 use super::*;
 use pretty_assertions::assert_eq;
+
+pub(super) async fn start_agent_thread_pair(
+    app: &mut App,
+    server: &mut AppServerSession,
+) -> Result<(ThreadId, ThreadId)> {
+    app.app_server_backend_id = Some(server.backend_id());
+    let main = start_primary(app, server).await?.thread_id;
+    let other = server.start_thread(&app.config).await?;
+    let agent = other.session.thread_id;
+    let store = &app.ensure_thread_channel(agent).store;
+    store.lock().await.set_session(other.session, other.turns);
+    Ok((main, agent))
+}
+
+#[tokio::test]
+async fn selecting_loaded_threads_keeps_local_history_and_the_edit_position() -> Result<()> {
+    use futures::FutureExt;
+
+    let (mut app, mut tui, mut server, mut events) = Box::pin(live_app()).await?;
+    let (main, agent) = start_agent_thread_pair(&mut app, &mut server).await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+
+    let note = plain_line_cell("Main thread note");
+    app.transcript_cells.push(note.clone());
+    app.chat_widget.insert_str("Review it.");
+    app.chat_widget.handle_key_event(KeyCode::Left.into());
+    app.select_agent_thread(&mut tui, &mut server, agent)
+        .await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    assert_eq!(app.current_displayed_thread_id(), Some(agent));
+    assert!(app.chat_widget.composer_is_empty());
+    app.chat_widget
+        .add_plain_history_lines(vec![Line::from("Agent thread note")]);
+
+    // The agent's insertion is still in the app queue when focus returns to main.
+    let select = boxed_future!(app.select_agent_thread(&mut tui, &mut server, main));
+    let ready = tokio::task::unconstrained(select).now_or_never();
+    ready.expect("a loaded view should be selectable in one poll")?;
+    assert_eq!(app.current_displayed_thread_id(), Some(main));
+    let cells = &app.transcript_cells;
+    assert!(cells.iter().any(|cell| Arc::ptr_eq(cell, &note)));
+    app.chat_widget.insert_str(" again");
+    let draft = app.chat_widget.composer_text_with_pending();
+    assert_eq!(draft, "Review it again.");
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+
+    let notes = |app: &mut App| {
+        app.render_transcript_lines_for_reflow(/*width*/ 80)
+            .lines
+            .iter()
+            .map(rendered_line_text)
+            .filter(|line| line.ends_with("thread note"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(notes(&mut app), ["Main thread note"]);
+    let select = boxed_future!(app.select_agent_thread(&mut tui, &mut server, agent));
+    let ready = tokio::task::unconstrained(select).now_or_never();
+    ready.expect("the agent view should remain loaded")?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    assert_eq!(notes(&mut app), ["Agent thread note"]);
+    // A queued external-editor launch must not leave a retained editor stuck active.
+    let widget = &mut app.chat_widget;
+    widget.set_external_editor_state(ExternalEditorState::Active);
+    widget.event_sender().send(AppEvent::LaunchExternalEditor);
+    app.select_agent_thread(&mut tui, &mut server, main).await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    assert!(app.thread_views.get(app.thread_view_key(agent)).is_none());
+    app.select_agent_thread(&mut tui, &mut server, agent)
+        .await?;
+    assert_eq!(app.current_displayed_thread_id(), Some(agent));
+    let state = app.chat_widget.external_editor_state();
+    assert_eq!(state, ExternalEditorState::Closed);
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn selecting_a_thread_after_lost_events_refreshes_it_and_keeps_the_draft() -> Result<()> {
+    use codex_app_server_client::AppServerEvent;
+
+    let (mut app, mut tui, mut server, mut events) = Box::pin(live_app()).await?;
+    let (main, agent) = start_agent_thread_pair(&mut app, &mut server).await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    app.chat_widget.insert_str("Unsent question");
+    app.select_agent_thread(&mut tui, &mut server, agent)
+        .await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    assert!(app.can_select_resident_view(main));
+    let layers = app.config.config_layer_stack.clone();
+    let changes = toml::toml! { developer_instructions = "Updated managed instructions" };
+    app.config.config_layer_stack = layers.clone().with_session_config(changes.into())?;
+    assert!(!app.can_select_resident_view(main));
+    app.config.config_layer_stack = layers;
+    assert!(app.can_select_resident_view(main));
+
+    // Simulate losing the rename notification on the inactive thread's subscription.
+    server.thread_set_name(main, "Renamed".into()).await?;
+    app.handle_app_server_event(&server, AppServerEvent::Lagged { skipped: 1 })
+        .await;
+    app.select_agent_thread(&mut tui, &mut server, main).await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    assert_eq!(app.chat_widget.thread_name().as_deref(), Some("Renamed"));
+    let draft = app.chat_widget.composer_text_with_pending();
+    assert_eq!(draft, "Unsent question");
+    server.shutdown().await?;
+    Ok(())
+}
 
 #[tokio::test]
 async fn clearing_focus_keeps_unread_events_on_the_original_thread() -> Result<()> {

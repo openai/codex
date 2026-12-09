@@ -16,6 +16,19 @@ impl ChatWidget {
             || self.current_goal_status.is_some()
     }
 
+    /// A parked widget continues the session it originally received. Read-only
+    /// snapshots need reattachment, and voice uses its own background owner.
+    pub(crate) fn has_retainable_thread(&self, thread_id: ThreadId) -> bool {
+        self.thread_id == Some(thread_id)
+            && !self.has_undispatched_input()
+            && self.thread_settings_confirmed
+            && !self.read_only_history
+            && !self.is_read_only_view()
+            && !self.has_provider_error()
+            && !self.thread_stream_disconnected
+            && !self.has_realtime_handoff()
+    }
+
     /// Reconcile this task with retained account state before sending its initial or queued prompt.
     pub(crate) fn schedule_backend_banner_fallback(&mut self, thread_id: ThreadId) -> bool {
         if !self.should_prefetch_rate_limits()

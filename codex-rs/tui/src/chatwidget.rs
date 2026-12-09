@@ -682,6 +682,8 @@ pub(crate) struct ChatWidget {
     mcp_startup_last_diagnostics: HashMap<(String, Option<String>), McpStartupStatus>,
     connectors: ConnectorsState,
     ide_context: IdeContextState,
+    /// Plugin requests share the account boundary across thread binding and cwd changes.
+    pub(crate) plugin_account_generation: ConnectorScopeGeneration,
     plugins_cache: PluginsCacheState,
     plugins_fetch_state: PluginListFetchState,
     plugin_remote_sections_loading: bool,

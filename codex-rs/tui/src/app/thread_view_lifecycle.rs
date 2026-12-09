@@ -1,10 +1,148 @@
-//! Install a conversation's chat widget and paint its saved history. Terminal-wide
-//! state, including the yank register and last-written title, follows focus into the new widget.
+//! Selection of a conversation that is still attached to its original event stream.
+//!
+//! A retained view owns the live widget and its transcript. Selecting it transfers
+//! terminal-wide state and repaints the retained cells. Cold attachments still replay
+//! a snapshot. The weak store reference prevents a new subscription for the same
+//! server thread from accidentally reusing its predecessor's view.
 
+use super::thread_views::ThreadView;
 use super::*;
+use crate::backend_id::ThreadKey;
 use crate::streaming::commit_tick::CommitTickScope;
 
+enum WidgetSelection {
+    Replace(Box<ChatWidget>, Option<ThreadId>),
+    Install(ThreadKey),
+    Select(ThreadKey),
+}
+
 impl App {
+    fn live_thread_view(&self, thread_id: ThreadId) -> Option<&ThreadView> {
+        let key = self.thread_view_key(thread_id);
+        let view = self.thread_views.get(key)?;
+        let channel = self.threads.thread_event_channels.get(&thread_id)?;
+        // Native Cloud admits turns only on the worker's selected stream.
+        // Selecting a conversation there must also activate its backend attachment.
+        // Paired panes still hand their display to the side companion on focus changes.
+        if self.side_pair_key(thread_id).is_some()
+            || !view.receives_from(&channel.store)
+            || view.chat_widget.thread_params_mode == crate::ThreadParamsMode::Cloud
+            || self.reconnect.offline
+            || self.pending_thread_switch_resets != 0
+            || self.should_attach_live_thread_for_selection(thread_id)
+            || channel.archived
+            || !view.chat_widget.has_retainable_thread(thread_id)
+        {
+            return None;
+        }
+        // A custom subagent permission definition is verified by thread/resume.
+        if self.primary_thread_id != Some(thread_id)
+            && !self.threads.side_threads.contains_key(&thread_id)
+            && view
+                .chat_widget
+                .config_ref()
+                .permissions
+                .active_permission_profile()
+                .is_some_and(|profile| !profile.id.starts_with(':'))
+        {
+            return None;
+        }
+        Some(view)
+    }
+
+    fn can_park_view(&self, thread_id: ThreadId) -> bool {
+        self.live_thread_view(thread_id)
+            .is_some_and(ThreadView::can_park)
+    }
+
+    pub(super) fn can_select_resident_view(&self, thread_id: ThreadId) -> bool {
+        let Some(view) = self.live_thread_view(thread_id) else {
+            return false;
+        };
+        let Some(previous) = self.thread_views.current_key() else {
+            return false;
+        };
+        if previous.thread_id == thread_id
+            || self.chat_widget.may_receive_realtime_transcripts()
+            || (self.side_pair_key(previous.thread_id).is_some()
+                && !self.can_park_view(previous.thread_id))
+        {
+            return false;
+        }
+        // Preferences and account details can change while another thread is
+        // focused. Reinitialize widgets built against superseded client settings.
+        view.chat_widget.local_settings == self.local_settings
+            && view.chat_widget.config_ref().config_layer_stack == self.config.config_layer_stack
+            && view.matches_backend_config(&self.config)
+            && view.matches_account(&self.chat_widget)
+    }
+
+    pub(super) async fn show_resident_thread_view(
+        &mut self,
+        tui: &mut tui::Tui,
+        app_server: &AppServerSession,
+        thread_id: ThreadId,
+    ) {
+        let key = self.thread_view_key(thread_id);
+        let previous = self.thread_views.current_key();
+        let retain_previous = self.should_retain_previous(thread_id);
+        let presented = self
+            .prepare_screen_for_selection(tui, thread_id)
+            .then(|| std::mem::take(&mut self.conversation_frame));
+        if !retain_previous {
+            self.retain_realtime_replay_state_before_replace();
+        }
+        self.select_loaded_view(key);
+        if let Some(frame) = presented {
+            self.conversation_frame = frame;
+        }
+        if !retain_previous && let Some(previous) = previous {
+            self.thread_views.remove(previous);
+        }
+        self.finish_resident_selection(tui, app_server, thread_id)
+            .await;
+    }
+
+    pub(super) async fn finish_resident_selection(
+        &mut self,
+        tui: &mut tui::Tui,
+        app_server: &AppServerSession,
+        thread_id: ThreadId,
+    ) {
+        let progress = self.threads.thread_event_channels[&thread_id]
+            .store
+            .lock()
+            .await
+            .recap_progress();
+        self.thread_views.current_mut().recap.prepare_for_selection(
+            thread_id,
+            progress,
+            tui.is_terminal_focused(),
+            self.local_settings.tui.auto_recap,
+            &self.app_event_tx,
+        );
+        self.agents_overview.input_states.remove(&thread_id);
+        self.prepare_focused_widget(tui, app_server, thread_id);
+        self.scrollback_has_older_history = app_server.has_older_history(thread_id);
+        self.startup_protected_input_boundary = true;
+        self.resume_thread_view_events().await;
+        self.adopt_selected_permission_profile();
+        self.refresh_status_line();
+
+        self.overlay = None;
+        self.cancel_pending_key_chord();
+        self.threads.turn_tips.dismiss();
+        tui.clear_pending_history_lines();
+        if !tui.is_owned_screen() {
+            tui.defer_thread_switch_clear();
+            self.backtrack_render_pending = true;
+        }
+        if self.chooser_focus().is_some() {
+            self.refresh_sidebar_files(app_server, thread_id).await;
+        }
+        tui.frame_requester().schedule_frame();
+    }
+
     pub(super) async fn render_thread_snapshot(
         &mut self,
         tui: &mut tui::Tui,
@@ -36,14 +174,16 @@ impl App {
             self.apply_session_account(&mut init, account);
         }
         self.park_dot();
+        let retain_previous = self.should_retain_previous(thread_id);
         let presented = preserve_screen.then(|| std::mem::take(&mut self.conversation_frame));
-        self.replace_chat_widget_for_provider(
-            ChatWidget::new_with_app_event(init),
+        self.install_thread_widget(
+            thread_id,
+            init,
             snapshot
                 .session
                 .as_ref()
                 .map(|session| session.model_provider_id.as_str()),
-            Some(thread_id),
+            retain_previous,
         );
         if let Some(frame) = presented {
             self.conversation_frame = frame;
@@ -145,12 +285,28 @@ impl App {
         }
     }
 
-    /// Replaces the chat widget, carrying composer preferences and the editor yank, and
-    /// re-seeding collab metadata from the navigation cache.
-    ///
-    /// Thread switches reconstruct the `ChatWidget`, which loses the `collab_agent_metadata` map.
-    /// This helper copies every known nickname/role from `AgentNavigationState` into the
-    /// replacement widget so that replayed collab items render agent names immediately.
+    pub(super) fn install_thread_widget(
+        &mut self,
+        thread_id: ThreadId,
+        init: crate::chatwidget::ChatWidgetInit,
+        provider: Option<&str>,
+        retain_previous: bool,
+    ) {
+        let widget = ChatWidget::new_with_app_event(init);
+        if retain_previous {
+            let key = self.thread_view_key(thread_id);
+            self.insert_attached_widget(key, widget);
+            self.select_widget(WidgetSelection::Install(key), provider);
+        } else {
+            self.replace_chat_widget_for_provider(widget, provider, Some(thread_id));
+        }
+    }
+
+    fn should_retain_previous(&self, destination: ThreadId) -> bool {
+        self.active_thread_id()
+            .is_some_and(|id| id != destination && self.can_park_view(id))
+    }
+
     pub(super) fn replace_chat_widget(&mut self, chat_widget: ChatWidget) {
         self.replace_chat_widget_for_provider(
             chat_widget,
@@ -159,12 +315,26 @@ impl App {
         );
     }
 
+    pub(super) fn select_loaded_view(&mut self, key: ThreadKey) {
+        self.park_dot();
+        self.select_widget(WidgetSelection::Select(key), /*thread_provider*/ None);
+    }
+
     pub(super) fn replace_chat_widget_for_provider(
         &mut self,
         chat_widget: ChatWidget,
         thread_provider: Option<&str>,
         thread_id: Option<ThreadId>,
     ) {
+        self.select_widget(
+            WidgetSelection::Replace(Box::new(chat_widget), thread_id),
+            thread_provider,
+        );
+    }
+
+    /// Transfer the state shared by all editors in this terminal, including
+    /// the yank register, key guard, account notices and last-written OSC title.
+    fn select_widget(&mut self, next: WidgetSelection, thread_provider: Option<&str>) {
         self.conversation_frame = Default::default();
         self.statusline_picker = None;
         self.pending_right_click_paste = None;
@@ -177,21 +347,40 @@ impl App {
             .cancel_primary();
         self.sync_dot_availability();
         self.config_notification_test_pending = None;
-        if !self.chat_widget.realtime_conversation_is_running() {
+        let replacing = !matches!(next, WidgetSelection::Select(_));
+        if replacing && !self.chat_widget.realtime_conversation_is_running() {
             self.retain_realtime_replay_state_before_replace();
         }
-        self.commit_animation = None;
-        let mut previous = std::mem::replace(&mut self.chat_widget, chat_widget);
-        self.bind_thread_view(thread_id);
-        let chat_widget = &mut self.thread_views.current_mut().chat_widget;
-        chat_widget.inherit_view_transition_key_guard(&mut previous);
+        let mut retired = None;
+        let (previous, chat_widget) = match next {
+            WidgetSelection::Replace(widget, thread_id) => {
+                self.bind_thread_view(thread_id);
+                self.commit_animation = None;
+                self.focus_updates.clear();
+                let previous = retired.insert(widget);
+                let current = &mut self.thread_views.current_mut().chat_widget;
+                std::mem::swap(previous.as_mut(), current);
+                (previous.as_mut(), current)
+            }
+            WidgetSelection::Select(key) | WidgetSelection::Install(key) => {
+                let Some((previous, current)) = self.thread_views.switch(key) else {
+                    unreachable!("both views were validated before selecting the destination");
+                };
+                (&mut previous.chat_widget, &mut current.chat_widget)
+            }
+        };
+        self.file_search.bind(
+            chat_widget.config_ref().cwd.to_path_buf(),
+            chat_widget.event_sender(),
+        );
+        chat_widget.inherit_view_transition_key_guard(previous);
         chat_widget.fork_in_progress = previous.fork_in_progress;
         // Transfer the last-written terminal title to the replacement widget
         // so it knows what OSC title is currently displayed. Without this, the
         // new widget would redundantly clear and rewrite the same title, causing
         // a visible flicker in some terminals.
         let previous_terminal_title = previous.last_terminal_title.take();
-        if chat_widget.last_terminal_title.is_none() {
+        if !replacing || chat_widget.last_terminal_title.is_none() {
             chat_widget.last_terminal_title = previous_terminal_title;
         }
         chat_widget.config_panel_tui = previous.config_panel_tui.clone();
@@ -205,13 +394,17 @@ impl App {
         chat_widget.pending_cloud_turn_settings = previous.pending_cloud_turn_settings.clone();
         chat_widget.set_local_worktree_operations(previous.local_worktree_operations);
         chat_widget.windows_sandbox_local_server = previous.windows_sandbox_local_server;
-        chat_widget.windows_sandbox_host = WindowsSandboxHost::Unknown;
+        if replacing {
+            chat_widget.windows_sandbox_host = WindowsSandboxHost::Unknown;
+        }
         #[cfg(any(target_os = "windows", test))]
         {
             chat_widget.windows_sandbox_elevated_setup_complete =
                 previous.windows_sandbox_elevated_setup_complete;
         }
         // Different providers can report identical account details.
+        let thread_provider =
+            thread_provider.or_else(|| (!replacing).then(|| chat_widget.quota_provider_id()));
         let provider_changed = thread_provider.is_some_and(|provider| {
             provider != previous.quota_provider_id()
                 || chat_widget.config_ref().model_providers.get(provider)
@@ -230,23 +423,29 @@ impl App {
             && chat_widget.has_chatgpt_account() == previous.has_chatgpt_account()
         {
             if !provider_changed {
-                chat_widget.inherit_backend_banner_state(&mut previous);
+                chat_widget.inherit_backend_banner_state(previous);
             }
-            chat_widget.inherit_security_setup(&mut previous);
+            chat_widget.inherit_security_setup(previous);
         }
         chat_widget
             .picker_usage_mut()
             .inherit(previous.picker_usage_mut());
-        for (thread_id, entry) in self.threads.agent_navigation.ordered_threads() {
-            chat_widget.set_collab_agent_metadata(
-                thread_id,
-                entry.agent_nickname.clone(),
-                entry.agent_role.clone(),
-            );
+        if !replacing {
+            chat_widget.collab_agent_metadata = Arc::clone(&previous.collab_agent_metadata);
+        } else {
+            for (thread_id, entry) in self.threads.agent_navigation.ordered_threads() {
+                chat_widget.set_collab_agent_metadata(
+                    thread_id,
+                    entry.agent_nickname.clone(),
+                    entry.agent_role.clone(),
+                );
+            }
         }
         chat_widget.restore_kill_buffer_snapshot(previous.take_kill_buffer_snapshot());
         crate::markdown_render::preferences::init(chat_widget.local_settings.tui.rendering);
-        self.retire_widget(previous);
+        if let Some(previous) = retired {
+            self.retire_widget(*previous);
+        }
         thread_links::defer_parent_input(&mut self.thread_views);
         self.refresh_agent_picker();
     }

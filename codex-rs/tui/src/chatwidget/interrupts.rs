@@ -95,6 +95,12 @@ impl InterruptManager {
         self.queue.push_back(QueuedInterrupt::ItemCompleted(item));
     }
 
+    pub(super) fn has_item_completion(&self, id: &str) -> bool {
+        self.queue
+            .iter()
+            .any(|queued| matches!(queued, QueuedInterrupt::ItemCompleted(item) if item.id() == id))
+    }
+
     /// Settle background activity at turn end without opening queued prompts.
     pub(crate) fn flush_activity(&mut self, chat: &mut ChatWidget) {
         let mut pending_prompts = VecDeque::new();

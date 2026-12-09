@@ -89,6 +89,19 @@ impl UserVerificationRequests {
         })
     }
 
+    pub(super) fn contains(
+        &self,
+        thread_id: &str,
+        server_name: &str,
+        request_id: &RequestId,
+    ) -> bool {
+        self.pending.contains_key(&(
+            thread_id.to_string(),
+            server_name.to_string(),
+            request_id.clone(),
+        ))
+    }
+
     pub(super) fn is_pending(
         &self,
         thread_id: &str,

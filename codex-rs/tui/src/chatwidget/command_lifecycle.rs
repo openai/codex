@@ -295,6 +295,7 @@ impl ChatWidget {
         let ThreadItemPayload::CommandExecution {
             id,
             command,
+            process_id,
             source,
             command_actions,
             ..
@@ -317,6 +318,8 @@ impl ChatWidget {
                 command: command.clone(),
                 parsed_cmd: parsed_cmd.clone(),
                 source,
+                ends_with_turn: source != ExecCommandSource::UnifiedExecStartup
+                    || process_id.is_none(),
             },
         );
         let command_display = command.join(" ");

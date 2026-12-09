@@ -532,7 +532,8 @@ impl ChatWidget {
                 self.restore_user_message_to_composer(merge_user_messages(interrupted));
             }
         } else if send_pending_steers_immediately {
-            let resume_handoff = self.input_queue.resume_handoff.strong_count() > 0
+            let defer_retry = self.input_queue.resume_handoff.strong_count() > 0
+                || !self.app_event_tx.view_focused()
                 || matches!(
                     self.pending_cloud_status,
                     Some(PendingCloudStatus::CheckingIdle(..))
@@ -558,7 +559,7 @@ impl ChatWidget {
                         .rejected_steer_history_records
                         .push_back(pending.history_record);
                 }
-                if !resume_handoff
+                if !defer_retry
                     && let Some((message, history_record)) = self.pop_next_queued_user_message()
                 {
                     let source = message.source;
@@ -576,8 +577,8 @@ impl ChatWidget {
                         .map(|pending| (pending.user_message, pending.history_record))
                         .collect(),
                 );
-                if resume_handoff {
-                    // Capture the retry with the outgoing thread's input.
+                if defer_retry {
+                    // Keep the retry ahead of follow-ups until this editor can send again.
                     self.input_queue
                         .queued_user_messages
                         .push_front(user_message.into());

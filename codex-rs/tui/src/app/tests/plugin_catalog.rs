@@ -15,10 +15,15 @@ async fn successful_plugin_uninstall_dispatches_plugin_list_refresh() -> Result<
         app.chat_widget.config_ref(),
     ))
     .await?;
+    let peer = crate::backend_id::BackendId::new().thread(ThreadId::new());
+    let widget = super::view_routing_tests::widget(&app, &mut tui);
+    let generation = widget.plugin_account_generation;
+    app.insert_attached_widget(peer, widget);
     let control = Box::pin(app.handle_event(
         &mut tui,
         &mut app_server,
         AppEvent::PluginUninstallLoaded {
+            owner: peer.backend_id,
             cwd: cwd.clone(),
             plugin_id: "plugin-docs".to_string(),
             plugin_display_name: "Docs".to_string(),
@@ -27,6 +32,8 @@ async fn successful_plugin_uninstall_dispatches_plugin_list_refresh() -> Result<
     ))
     .await?;
     assert!(matches!(control, AppRunControl::Continue));
+    let parked = app.thread_views.get(peer).unwrap();
+    assert_ne!(parked.chat_widget.plugin_account_generation, generation);
 
     let refresh_result = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -34,6 +41,7 @@ async fn successful_plugin_uninstall_dispatches_plugin_list_refresh() -> Result<
                 Some(AppEvent::PluginsLoaded {
                     cwd: event_cwd,
                     result,
+                    ..
                 }) if event_cwd == cwd => break result,
                 Some(_) => {}
                 None => panic!("app event channel closed before plugin refresh completed"),

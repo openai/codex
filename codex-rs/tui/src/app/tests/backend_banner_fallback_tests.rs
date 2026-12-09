@@ -229,6 +229,46 @@ async fn backend_banner_fallback_uses_current_task_and_accepted_generation() -> 
 }
 
 #[tokio::test]
+async fn returning_to_a_parked_task_releases_its_first_prompt_on_the_recovered_model() -> Result<()>
+{
+    for fallback in [false, true] {
+        let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
+        let (mut server, _, proxy) = start_fallback_thread(&mut app).await?;
+        let mut tui = crate::tui::test_support::make_test_tui()?;
+        let id = app.active_thread_id().expect("active task");
+        let key = app.thread_view_key(id);
+        app.chat_widget.hold_rate_limit_recovery();
+        app.chat_widget.initial_user_message = Some(UserMessage::from("continue"));
+
+        let second = app.thread_view_key(ThreadId::new());
+        let widget = super::view_routing_tests::widget(&app, &mut tui);
+        app.insert_attached_widget(second, widget);
+        app.select_loaded_view(second);
+        configure_fallback_model(&mut app);
+        if fallback {
+            app.chat_widget.update_backend_banner(&fallback_response());
+        }
+        while events.try_recv().is_ok() {}
+        while ops.try_recv().is_ok() {}
+
+        app.select_loaded_view(key);
+        app.finish_resident_selection(&mut tui, &server, id).await;
+        if fallback {
+            assert!(app.chat_widget.initial_user_message.is_some());
+            let event = std::iter::from_fn(|| events.try_recv().ok())
+                .find(|event| matches!(event, AppEvent::ApplyBackendBannerFallback { thread_id } if *thread_id == id))
+                .expect("reconcile the account banner before releasing the prompt");
+            app.handle_event(&mut tui, &mut server, event).await?;
+        }
+        let expected = if fallback { "gpt-5.6-terra" } else { "gpt-5.5" };
+        assert_matches!(next_user_turn_op(&mut ops), AppCommand::UserTurn { model, .. } if model == expected);
+        server.shutdown().await?;
+        proxy.await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn backend_banner_fallback_keeps_existing_recovery_without_candidate() -> Result<()> {
     let (mut app, _events, _ops) = make_test_app_with_channels().await;
     let (mut server, requests, proxy) = start_fallback_thread(&mut app).await?;

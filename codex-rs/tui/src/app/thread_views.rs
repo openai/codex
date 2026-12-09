@@ -6,6 +6,7 @@ use super::InitialHistoryReplayBuffer;
 use super::native_history::NativeHistory;
 use super::recap::RecapState;
 use super::startup_prompts::SkillLoadWarningState;
+use super::thread_events::ThreadEventStore;
 use crate::app_backtrack::BacktrackState;
 use crate::backend_id::BackendId;
 use crate::backend_id::ThreadKey;
@@ -17,13 +18,21 @@ use crate::transcript_view::TranscriptBookmark;
 use crate::transcript_view::TranscriptView;
 use codex_protocol::ThreadId;
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::ops::Deref;
 use std::ops::DerefMut;
 use std::sync::Arc;
 use std::sync::Weak;
+use tokio::sync::Mutex;
 
 /// A widget and the history it has committed share one lifetime.
 pub(crate) struct ThreadView {
+    /// None while detached. An attached view can keep receiving events after
+    /// a gap, but only a matching store permits reusing it after a switch.
+    source: Option<Weak<Mutex<ThreadEventStore>>>,
+    /// Accepted editor actions awaiting focus, replayed in arrival order.
+    /// Redundant refreshes coalesce; accepted actions and their replies do not.
+    pub(super) focus_updates: VecDeque<super::AppEvent>,
     pub(crate) chat_widget: ChatWidget,
     pub(crate) transcript_cells: Vec<Arc<dyn HistoryCell>>,
     pub(crate) transcript_view: TranscriptView,
@@ -43,8 +52,39 @@ pub(crate) struct ThreadView {
 }
 
 impl ThreadView {
+    /// These interactions are completed by foreground handlers. Approvals
+    /// still pending on return can be recovered from the request ledger.
+    pub(super) fn can_park(&self) -> bool {
+        self.chat_widget.external_editor_state() == super::ExternalEditorState::Closed
+            && !self.chat_widget.has_active_modal()
+            && !self.chat_widget.has_pending_protected_request()
+            && !self.chat_widget.fork_in_progress
+            && !self.recap.has_in_flight_request()
+    }
+
+    pub(super) fn matches_backend_config(&self, config: &super::Config) -> bool {
+        let retained = self.chat_widget.config_ref();
+        retained.features == config.features && retained.model_providers == config.model_providers
+    }
+
+    pub(super) fn matches_account(&self, account: &ChatWidget) -> bool {
+        let widget = &self.chat_widget;
+        widget.quota_provider_id() == account.quota_provider_id()
+            && widget.status_account_display() == account.status_account_display()
+            && widget.account_plan == account.account_plan
+            && widget.has_chatgpt_account() == account.has_chatgpt_account()
+    }
+
+    pub(super) fn receives_from(&self, store: &Arc<Mutex<ThreadEventStore>>) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|source| source.ptr_eq(&Arc::downgrade(store)))
+    }
+
     pub(super) fn new(chat_widget: ChatWidget) -> Self {
         Self {
+            source: None,
+            focus_updates: VecDeque::new(),
             chat_widget,
             transcript_cells: Vec::new(),
             transcript_view: TranscriptView::default(),
@@ -123,7 +163,6 @@ impl ViewAddress {
 
 pub(crate) struct ThreadViews {
     selected: ViewAddress,
-    attached: bool,
     views: HashMap<ViewAddress, Box<ThreadView>>,
     /// The link opener holds the target alive for the duration of navigation.
     pub(super) linked_child: Weak<ThreadKey>,
@@ -134,7 +173,6 @@ impl ThreadViews {
         let selected = ViewAddress::Pending(backend_id);
         Self {
             selected,
-            attached: false,
             views: HashMap::from([(selected, Box::new(ThreadView::new(chat_widget)))]),
             linked_child: Weak::new(),
         }
@@ -153,7 +191,7 @@ impl ThreadViews {
 
     /// Stop routing events to the view while continuing to display its transcript.
     pub(super) fn detach(&mut self) {
-        self.attached = false;
+        self.current_mut().source = None;
     }
 
     pub(crate) fn current(&self) -> &ThreadView {
@@ -192,14 +230,42 @@ impl ThreadViews {
         self.views.insert(ViewAddress::Thread(key), Box::new(view));
     }
 
+    /// Select another resident view and borrow both widgets to hand off terminal state.
+    pub(super) fn switch(&mut self, key: ThreadKey) -> Option<(&mut ThreadView, &mut ThreadView)> {
+        let destination = ViewAddress::Thread(key);
+        if destination == self.selected {
+            return None;
+        }
+        let [Some(previous), Some(next)] =
+            self.views.get_disjoint_mut([&self.selected, &destination])
+        else {
+            return None;
+        };
+        if let Some(key) = self.selected.key() {
+            previous.chat_widget.leave_focus(key);
+        }
+        next.chat_widget.view_id().set_parked_key(/*key*/ None);
+        self.selected = destination;
+        Some((previous, next))
+    }
+
     pub(super) fn remove(&mut self, key: ThreadKey) {
         if self.current_key() != Some(key) {
             self.views.remove(&ViewAddress::Thread(key));
         }
     }
 
-    fn bind_current(&mut self, address: ViewAddress) {
-        self.attached = address.key().is_some();
+    pub(super) fn clear_inactive(&mut self) {
+        let selected = self.selected;
+        self.views.retain(|key, _| *key == selected);
+    }
+
+    fn bind_current(
+        &mut self,
+        address: ViewAddress,
+        source: Option<Weak<Mutex<ThreadEventStore>>>,
+    ) {
+        self.current_mut().source = source;
         if address != self.selected {
             let Some(view) = self.views.remove(&self.selected) else {
                 unreachable!("the selected key always has a view");
@@ -211,11 +277,52 @@ impl ThreadViews {
 }
 
 impl App {
+    pub(super) fn invalidate_thread_view(&mut self, key: ThreadKey) {
+        if self.thread_views.current_key() == Some(key) {
+            if let Some(source) = &mut self.thread_views.current_mut().source {
+                *source = Weak::new();
+            }
+        } else {
+            self.thread_views.remove(key);
+        }
+    }
+
+    /// Keep the receiver, but require a fresh snapshot before returning to a
+    /// view whose subscription skipped events.
+    pub(super) fn note_thread_stream_gap(&mut self, key: ThreadKey) {
+        if let Some(channel) = self.threads.thread_event_channels.get_mut(&key.thread_id)
+            && channel
+                .backend_id
+                .is_none_or(|owner| owner == key.backend_id)
+        {
+            channel.history_may_be_incomplete = true;
+        }
+        self.invalidate_thread_view(key);
+    }
+
+    pub(super) fn note_backend_stream_gap(&mut self, owner: BackendId) {
+        let channels = self
+            .threads
+            .thread_event_channels
+            .keys()
+            .map(|id| self.thread_view_key(*id));
+        let views = self
+            .thread_views
+            .views
+            .keys()
+            .filter_map(|address| address.key());
+        let keys: std::collections::HashSet<_> = channels
+            .chain(views)
+            .filter(|key| key.backend_id == owner)
+            .collect();
+        for key in keys {
+            self.note_thread_stream_gap(key);
+        }
+    }
+
     pub(super) fn active_thread_id(&self) -> Option<ThreadId> {
-        self.thread_views
-            .current_key()
-            .filter(|_| self.thread_views.attached)
-            .map(|key| key.thread_id)
+        self.thread_views.current().source.as_ref()?;
+        self.current_displayed_thread_id()
     }
 
     pub(super) fn current_displayed_thread_id(&self) -> Option<ThreadId> {
@@ -236,22 +343,53 @@ impl App {
             .map(|(key, view)| (key, &mut view.chat_widget))
     }
 
+    pub(super) fn refresh_parked_plugin_inventory(&mut self, owner: BackendId) {
+        let selected = self.thread_views.current_key();
+        for (key, widget) in self.displayed_backend_editors(owner) {
+            if key != selected {
+                widget.invalidate_plugin_inventory();
+                widget.refresh_connector_mentions(/*force_refresh*/ true);
+                widget.refresh_plugin_mentions();
+            }
+        }
+    }
+
     pub(super) fn thread_view_key(&self, thread_id: ThreadId) -> ThreadKey {
         self.conversation_backend_id(Some(thread_id))
             .unwrap_or_else(|| self.thread_views.selected_backend_id())
             .thread(thread_id)
     }
 
+    fn thread_event_source(&self, key: ThreadKey) -> Weak<Mutex<ThreadEventStore>> {
+        self.threads
+            .thread_event_channels
+            .get(&key.thread_id)
+            .filter(|channel| {
+                channel
+                    .backend_id
+                    .is_none_or(|owner| owner == key.backend_id)
+            })
+            .map(|channel| Arc::downgrade(&channel.store))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn insert_attached_widget(&mut self, key: ThreadKey, widget: ChatWidget) {
+        let mut view = ThreadView::new(widget);
+        view.source = Some(self.thread_event_source(key));
+        self.thread_views.insert(key, view);
+    }
+
     /// Attach a thread or install a pending selection on the current backend.
     pub(super) fn bind_thread_view(&mut self, thread_id: Option<ThreadId>) {
-        let selection = match thread_id {
+        let address = match thread_id {
             Some(id) => ViewAddress::Thread(self.thread_view_key(id)),
             None => ViewAddress::Pending(
                 self.app_server_backend_id
                     .unwrap_or_else(|| self.thread_views.selected_backend_id()),
             ),
         };
-        self.thread_views.bind_current(selection);
+        let source = address.key().map(|key| self.thread_event_source(key));
+        self.thread_views.bind_current(address, source);
     }
 }
 

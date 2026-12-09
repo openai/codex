@@ -201,10 +201,7 @@ impl ChatWidget {
         };
         self.clear_safety_buffering();
         self.update_task_running_state();
-        self.running_commands.clear();
-        self.suppressed_exec_calls.clear();
-        self.last_unified_wait = None;
-        self.unified_exec_wait_streak = None;
+        self.clear_turn_command_state();
         if !from_replay {
             let body = Notification::agent_turn_preview(&notification_response);
             self.set_ambient_pet_notification(crate::pets::PetNotificationKind::Review, body);
@@ -388,10 +385,7 @@ impl ChatWidget {
             crate::terminal_program_status::ProgramStatus::Error
         };
         self.update_task_running_state();
-        self.running_commands.clear();
-        self.suppressed_exec_calls.clear();
-        self.last_unified_wait = None;
-        self.unified_exec_wait_streak = None;
+        self.clear_turn_command_state();
         self.adaptive_chunking.reset();
         self.stream_controller = None;
         self.plan_stream_controller = None;
@@ -402,6 +396,15 @@ impl ChatWidget {
         self.request_status_line_git_summary_refresh();
         self.refresh_thread_usage_after_turn();
         self.maybe_show_pending_rate_limit_prompt();
+    }
+
+    fn clear_turn_command_state(&mut self) {
+        self.transcript.missing_command_result |= !self.app_event_tx.view_focused()
+            && self.running_commands.values().any(|cmd| cmd.ends_with_turn);
+        self.running_commands.clear();
+        self.suppressed_exec_calls.clear();
+        self.last_unified_wait = None;
+        self.unified_exec_wait_streak = None;
     }
 
     pub(super) fn on_server_overloaded_error(&mut self, message: String) {

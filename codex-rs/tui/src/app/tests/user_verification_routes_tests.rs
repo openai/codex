@@ -1,7 +1,10 @@
 use super::*;
 use pretty_assertions::assert_eq;
 
-fn user_verification_server_request(thread_id: ThreadId, request_id: i64) -> ServerRequest {
+pub(super) fn user_verification_server_request(
+    thread_id: ThreadId,
+    request_id: i64,
+) -> ServerRequest {
     ServerRequest::McpServerElicitationRequest {
         request_id: AppServerRequestId::Integer(request_id),
         params: McpServerElicitationRequestParams {

@@ -324,6 +324,7 @@ impl App {
     }
 
     pub(super) fn fetch_plugins_list(&mut self, app_server: &AppServerSession, cwd: PathBuf) {
+        let generation = self.chat_widget.plugin_account_generation;
         self.chat_widget.on_plugins_list_fetch_started(cwd.clone());
         let request_handle = app_server.request_handle();
         let app_event_tx = self.chat_widget.event_sender().clone();
@@ -335,6 +336,7 @@ impl App {
                 .map_err(|err| err.to_string());
             let should_fetch_additional_remote_sections = result.is_ok();
             app_event_tx.send(AppEvent::PluginsLoaded {
+                generation,
                 cwd: cwd.clone(),
                 result,
             });
@@ -347,6 +349,7 @@ impl App {
                 )
                 .await;
                 app_event_tx.send(AppEvent::PluginRemoteSectionsLoaded {
+                    generation,
                     cwd,
                     marketplaces,
                     section_errors,
@@ -392,6 +395,7 @@ impl App {
         cwd: PathBuf,
         source: String,
     ) {
+        let owner = app_server.backend_id();
         let request_handle = app_server.request_handle();
         let app_event_tx = self.app_event_tx.clone();
         tokio::spawn(async move {
@@ -401,6 +405,7 @@ impl App {
                 .await
                 .map_err(|err| format!("Failed to add marketplace: {err}"));
             app_event_tx.send(AppEvent::MarketplaceAddLoaded {
+                owner,
                 cwd: cwd_for_event,
                 source: source_for_event,
                 result,
@@ -415,6 +420,7 @@ impl App {
         marketplace_name: String,
         marketplace_display_name: String,
     ) {
+        let owner = app_server.backend_id();
         let request_handle = app_server.request_handle();
         let app_event_tx = self.app_event_tx.clone();
         tokio::spawn(async move {
@@ -424,6 +430,7 @@ impl App {
                 .await
                 .map_err(|err| format!("Failed to remove marketplace: {err}"));
             app_event_tx.send(AppEvent::MarketplaceRemoveLoaded {
+                owner,
                 cwd: cwd_for_event,
                 marketplace_name: marketplace_name_for_event,
                 marketplace_display_name,
@@ -438,6 +445,7 @@ impl App {
         cwd: PathBuf,
         marketplace_name: Option<String>,
     ) {
+        let owner = app_server.backend_id();
         let request_handle = app_server.request_handle();
         let app_event_tx = self.app_event_tx.clone();
         tokio::spawn(async move {
@@ -446,6 +454,7 @@ impl App {
                 .await
                 .map_err(|err| format!("Failed to upgrade marketplace: {err}"));
             app_event_tx.send(AppEvent::MarketplaceUpgradeLoaded {
+                owner,
                 cwd: cwd_for_event,
                 result,
             });
@@ -460,6 +469,7 @@ impl App {
         plugin_name: String,
         plugin_display_name: String,
     ) {
+        let owner = app_server.backend_id();
         let request_handle = app_server.request_handle();
         let app_event_tx = self.app_event_tx.clone();
         tokio::spawn(async move {
@@ -470,6 +480,7 @@ impl App {
                 .await
                 .map_err(|err| format!("Failed to install plugin: {err}"));
             app_event_tx.send(AppEvent::PluginInstallLoaded {
+                owner,
                 cwd: cwd_for_event,
                 location: location_for_event,
                 plugin_name: plugin_name_for_event,
@@ -486,6 +497,7 @@ impl App {
         plugin_id: String,
         plugin_display_name: String,
     ) {
+        let owner = app_server.backend_id();
         let request_handle = app_server.request_handle();
         let app_event_tx = self.app_event_tx.clone();
         tokio::spawn(async move {
@@ -495,6 +507,7 @@ impl App {
                 .await
                 .map_err(|err| format!("Failed to uninstall plugin: {err}"));
             app_event_tx.send(AppEvent::PluginUninstallLoaded {
+                owner,
                 cwd: cwd_for_event,
                 plugin_id: plugin_id_for_event,
                 plugin_display_name,
@@ -527,6 +540,7 @@ impl App {
         plugin_id: String,
         enabled: bool,
     ) {
+        let owner = app_server.backend_id();
         let request_handle = app_server.request_handle();
         let app_event_tx = self.app_event_tx.clone();
         tokio::spawn(async move {
@@ -537,6 +551,7 @@ impl App {
                 .map(|_| ())
                 .map_err(|err| format!("Failed to update plugin config: {err}"));
             app_event_tx.send(AppEvent::PluginEnabledSet {
+                owner,
                 cwd: cwd_for_event,
                 plugin_id: plugin_id_for_event,
                 enabled,
@@ -624,8 +639,13 @@ impl App {
         let cwd = self.config.cwd.to_path_buf();
         let request_handle = app_server.request_handle();
         let app_event_tx = self.chat_widget.event_sender().clone();
+        let generation = self.chat_widget.plugin_account_generation;
         if !self.config.features.enabled(Feature::Plugins) {
-            app_event_tx.send(AppEvent::PluginMentionsLoaded { cwd, plugins: None });
+            app_event_tx.send(AppEvent::PluginMentionsLoaded {
+                generation,
+                cwd,
+                plugins: None,
+            });
             return;
         }
 
@@ -633,6 +653,7 @@ impl App {
             match fetch_plugin_mentions(request_handle, cwd.clone()).await {
                 Ok(plugins) => {
                     app_event_tx.send(AppEvent::PluginMentionsLoaded {
+                        generation,
                         cwd,
                         plugins: Some(plugins),
                     });

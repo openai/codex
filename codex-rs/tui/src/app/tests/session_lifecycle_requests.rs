@@ -9324,7 +9324,11 @@ async fn change_directory_scenario() -> Result<()> {
     let (cwd, result) = (current.clone().abs().into(), Err("stale skills".into()));
     let skills = AppEvent::SkillsListLoaded { cwd, result };
     let (cwd, plugins) = (current.clone(), Some(vec![]));
-    let plugins = AppEvent::PluginMentionsLoaded { cwd, plugins };
+    let plugins = AppEvent::PluginMentionsLoaded {
+        generation: app.chat_widget.plugin_account_generation,
+        cwd,
+        plugins,
+    };
     let diff = AppEvent::DiffResult {
         thread_id: Some(original),
         cwd: current.clone().abs().into(),

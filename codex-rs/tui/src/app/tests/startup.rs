@@ -993,6 +993,27 @@ async fn unattended_modals_survive_unfinished_terminal_input() -> Result<()> {
     assert!(!crossterm::event::poll(std::time::Duration::ZERO)?);
     tui.set_owned_screen(/*owned*/ false)?;
 
+    // A retained editor can already own a different modal when selection changes.
+    let mut previous_view = app.chat_widget.view_id().clone();
+    assert!(app.chat_widget.has_active_modal());
+    let id = ThreadId::new();
+    let destination = app.thread_view_key(id);
+    let mut widget = super::view_routing_tests::widget(&app, &mut tui);
+    widget.handle_thread_session(test_thread_session(id, test_path_buf("/tmp/project")));
+    let request = exec_approval_request(id, "new-turn", "new-call", /*approval_id*/ None);
+    let ledger = &mut app.threads.pending_app_server_requests;
+    ledger.note_server_request(&request);
+    widget.handle_server_request(request.clone(), /*replay_kind*/ None);
+    app.insert_attached_widget(destination, widget);
+    assert!(app.thread_views.switch(destination).is_some());
+    app.startup_protected_input_boundary = false;
+    crossterm::event::buffer_input(b"y")?;
+    app.protect_new_view_input(&mut previous_view, &mut tui, &app_event_rx)?;
+    assert!(app.chat_widget.has_active_modal());
+    assert!(!crossterm::event::poll(std::time::Duration::ZERO)?);
+    let ledger = &app.threads.pending_app_server_requests;
+    assert!(ledger.contains_server_request(&request));
+
     // Overview can open before the first real input, and survives a server reconnect.
     let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
     app.startup_protected_input_boundary = true;
