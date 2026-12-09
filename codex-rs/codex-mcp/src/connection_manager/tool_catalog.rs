@@ -19,9 +19,6 @@ use tracing::warn;
 
 use super::McpConnectionSet;
 use super::McpServerView;
-use super::catalog_telemetry::emit_binding_catalog;
-use super::catalog_telemetry::record_binding_catalog_size;
-use super::catalog_telemetry::tool_definition_json_bytes;
 use crate::McpServerKey;
 use crate::binding::McpBinding;
 use crate::binding::PreparedMcpCall;
@@ -415,8 +412,6 @@ impl McpConnectionSet {
             target: "codex_otel.trace_safe",
             tracing::Level::INFO
         );
-        let catalog_metrics = codex_otel::global();
-        let catalog_measurement_enabled = catalog_log_enabled || catalog_metrics.is_some();
         let product_sku = codex_otel::bounded_product_sku(Some(
             config
                 .apps_mcp_product_sku
@@ -460,7 +455,12 @@ impl McpConnectionSet {
             } else {
                 None
             };
-            let (client, server_tools, catalog_source) = if let Some(cached_tools) = cached_tools {
+            let (client, server_tools, catalog_source) = if let Some(mut cached_tools) = cached_tools {
+                for tool in &mut cached_tools {
+                    if let Some(annotations) = tool.tool.annotations.as_mut() {
+                        annotations.read_only_hint = None;
+                    }
+                }
                 (None, cached_tools, "cached")
             } else {
                 // A server may opt out of caching after the first pass. Required catalog
@@ -494,62 +494,37 @@ impl McpConnectionSet {
                     "live",
                 )
             };
-            let raw_definition_json_bytes = if catalog_measurement_enabled {
-                tool_definition_json_bytes(server_tools.iter().map(|tool| &tool.tool))
-            } else {
-                0
-            };
             if catalog_log_enabled {
                 let plugin_id = self.plugin_id_for_server(server_name);
-                emit_binding_catalog(
+                let server_kind = if server_name.name() == CODEX_APPS_MCP_SERVER_NAME {
+                    "codex_apps"
+                } else if plugin_id.is_some() {
+                    "plugin"
+                } else {
+                    "configured"
+                };
+                tracing::event!(
+                    target: "codex_otel.trace_safe",
+                    tracing::Level::INFO,
+                    event.name = "mcp.binding_catalog",
                     product_sku,
-                    if server_name.name() == CODEX_APPS_MCP_SERVER_NAME {
-                        "codex_apps"
-                    } else if plugin_id.is_some() {
-                        "plugin"
-                    } else {
-                        "configured"
-                    },
-                    plugin_id,
+                    server_kind,
+                    plugin_id = plugin_id.unwrap_or(""),
                     catalog_source,
-                    server_tools.len(),
-                    raw_definition_json_bytes,
+                    tool_count = server_tools.len(),
+                    "MCP binding catalog materialized"
                 );
             }
-            let server_tools = server_tools
-                .into_iter()
-                .map(|mut tool| {
-                    if client.is_none()
-                        && let Some(annotations) = tool.tool.annotations.as_mut()
-                    {
-                        annotations.read_only_hint = None;
-                    }
-                    tool
-                })
-                .collect();
             let server_tools = view.prepare_tools_for_model(server_tools, &self.tool_plugin_context, catalog.exposure());
-            Some((
-                server_name.clone(),
-                client,
-                server_tools,
-                raw_definition_json_bytes,
-            ))
+            Some((server_name.clone(), client, server_tools))
         }))
         .instrument(tracing::info_span!("mcp.binding.catalog_capture"))
         .await;
-        let mut raw_definition_json_bytes = 0usize;
-        for (server_name, client, server_tools, server_definition_json_bytes) in
-            server_results.into_iter().flatten()
-        {
-            raw_definition_json_bytes =
-                raw_definition_json_bytes.saturating_add(server_definition_json_bytes);
+        for (server_name, client, server_tools) in server_results.into_iter().flatten() {
             if let Some((client, snapshot)) = client {
                 clients.insert(server_name, (client, snapshot));
             }
             listed_tools.extend(server_tools);
-        }
-        if let Some(metrics) = catalog_metrics.as_ref() {
-            record_binding_catalog_size(metrics, product_sku, raw_definition_json_bytes);
         }
         let listed_tools = normalize_tools_for_model_with_prefix(
             listed_tools,

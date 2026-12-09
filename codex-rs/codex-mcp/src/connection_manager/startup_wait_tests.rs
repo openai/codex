@@ -142,7 +142,14 @@ async fn capture_binding_exports_concurrent_server_startup_waits() -> anyhow::Re
 async fn capture_binding_distinguishes_skipped_waits_and_startup_errors() -> anyhow::Result<()> {
     let (exported, _provider, _subscriber) = trace_startup();
     let mut manager = McpConnectionSet::empty(/*prefix_mcp_tool_names*/ false);
-    manager.insert_test_client("complete", create_ready_async_managed_client(vec![]).await);
+    let mut hidden = create_test_tool("complete", "app_only");
+    hidden.tool.meta = Some(serde_json::from_value(serde_json::json!({
+        "ui": {"visibility": ["app"]}
+    }))?);
+    manager.insert_test_client(
+        "complete",
+        create_ready_async_managed_client(vec![create_test_tool("complete", "echo"), hidden]).await,
+    );
 
     let home = tempdir()?;
     let cache = create_codex_apps_tools_cache_context(
@@ -179,13 +186,36 @@ async fn capture_binding_distinguishes_skipped_waits_and_startup_errors() -> any
         manager.insert_test_client(name, client);
     }
 
-    capture_binding(&Arc::new(manager)).await;
+    let binding = capture_binding(&Arc::new(manager)).await;
     let spans = exported.get_finished_spans()?;
     server_wait(&spans, "complete", "already_complete");
     server_wait(&spans, CODEX_APPS_MCP_SERVER_NAME, "cached");
     server_wait(&spans, "cancelled", "cancelled");
     let failed = server_wait(&spans, "failed", "error");
     assert!(!format!("{:?}", failed.attributes).contains("sensitive startup detail"));
+
+    // Catalog events count all definitions before filtering for model visibility.
+    assert_eq!(binding.tools().len(), 2);
+    let catalogs = spans
+        .iter()
+        .flat_map(|span| span.events.iter())
+        .filter(|event| {
+            event
+                .attributes
+                .contains(&KeyValue::new("event.name", "mcp.binding_catalog"))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(catalogs.len(), 2);
+    for (source, count) in [("live", "2"), ("cached", "1")] {
+        assert!(catalogs.iter().any(|event| {
+            event
+                .attributes
+                .contains(&KeyValue::new("catalog_source", source))
+                && event
+                    .attributes
+                    .contains(&KeyValue::new("tool_count", count))
+        }));
+    }
     Ok(())
 }
 

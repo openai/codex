@@ -5,8 +5,6 @@
 //! events, keeps server metadata, and aggregates tools and resources across
 //! running RMCP clients.
 
-#[path = "connection_manager/catalog_telemetry.rs"]
-mod catalog_telemetry;
 #[path = "connection_manager/network_policy.rs"]
 mod network_policy;
 #[path = "connection_manager/required.rs"]
