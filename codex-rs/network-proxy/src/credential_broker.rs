@@ -1,6 +1,8 @@
 mod configured;
 mod destination;
 mod environment;
+#[cfg(test)]
+mod file;
 mod matching;
 mod providers;
 mod registry;
