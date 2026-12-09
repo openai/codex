@@ -144,6 +144,26 @@ index {ZERO_OID}..{right_oid}
 }
 
 #[test]
+fn windows_case_aliases_render_once_in_display_order() {
+    let mut tracker = TurnDiffTracker::new();
+    let root = PathUri::parse("file:///C:/workspace").expect("valid Windows display root");
+    tracker.update_environment_display_roots([("windows".to_string(), root.clone())]);
+    let path = |name: &str| TrackedPath::new("windows", &root.join(name).expect("valid path"));
+    tracker.apply_delete(path("a.txt"), "before\n");
+    tracker.apply_add(path("A.txt"), "after\n", /*overwritten_content*/ None);
+    tracker.apply_add(path("B.txt"), "other\n", /*overwritten_content*/ None);
+    tracker.refresh_unified_diff();
+
+    let diff = tracker.get_unified_diff().expect("turn diff");
+    assert_eq!(
+        diff.lines()
+            .filter(|line| line.starts_with("diff --git "))
+            .collect::<Vec<_>>(),
+        ["diff --git a/A.txt b/A.txt", "diff --git a/B.txt b/B.txt"]
+    );
+}
+
+#[test]
 fn displays_foreign_paths_relative_to_their_environment_root() {
     let mut tracker = TurnDiffTracker::new();
     tracker.update_environment_display_roots([(

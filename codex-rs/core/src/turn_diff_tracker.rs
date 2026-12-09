@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::collections::hash_map::Entry;
 use std::time::Duration;
 
 use sha1::digest::Output;
@@ -132,36 +133,30 @@ impl TurnDiffTracker {
 
     fn refresh_unified_diff(&mut self) {
         let rename_pairs = self.rename_pairs();
-        let paired_destinations = rename_pairs.values().cloned().collect::<HashSet<_>>();
-        let mut handled = HashSet::new();
+        let paired_destinations = rename_pairs.values().collect::<HashSet<_>>();
+        // A rename renders at its source. Keep distinct Windows spellings until the
+        // display sort so the first spelling still wins when we fill the cache.
+        let additional_paths = self.current_by_path.keys().filter(|path| {
+            !paired_destinations.contains(path)
+                && self
+                    .baseline_by_path
+                    .get_key_value(*path)
+                    .is_none_or(|(baseline, _)| {
+                        baseline.path.encoded_path() != path.path.encoded_path()
+                    })
+        });
         let mut paths = self
             .baseline_by_path
             .keys()
-            .chain(self.current_by_path.keys())
-            .cloned()
+            .chain(additional_paths)
             .collect::<Vec<_>>();
-        paths.sort_by_key(|path| self.display_path(path));
-        paths.dedup();
+        paths.sort_by_cached_key(|path| self.display_path(path));
 
         let mut previous_diffs = std::mem::take(&mut self.rendered_diffs);
-        let mut rendered_diffs = HashMap::new();
+        let mut rendered_diffs = HashMap::with_capacity(paths.len());
         let mut aggregated = String::new();
-        for path in paths {
-            if !handled.insert(path.clone()) {
-                continue;
-            }
-
-            if paired_destinations.contains(&path) {
-                continue;
-            }
-
-            let (left_path, right_path) = if let Some(dest) = rename_pairs.get(&path) {
-                handled.insert(dest.clone());
-                (&path, dest)
-            } else {
-                (&path, &path)
-            };
-
+        for left_path in paths {
+            let right_path = rename_pairs.get(left_path).unwrap_or(left_path);
             let left_content = self.baseline_by_path.get(left_path);
             let right_content = self.current_by_path.get(right_path);
             let key = DiffCacheKey {
@@ -170,7 +165,10 @@ impl TurnDiffTracker {
                 right_path: right_path.clone(),
                 right_revision: right_content.map(|content| content.revision),
             };
-            let rendered = previous_diffs.remove(&key).unwrap_or_else(|| {
+            let Entry::Vacant(entry) = rendered_diffs.entry(key) else {
+                continue;
+            };
+            let rendered = previous_diffs.remove(entry.key()).unwrap_or_else(|| {
                 self.render_diff(
                     left_path,
                     left_content.map(|content| content.content.as_str()),
@@ -185,7 +183,7 @@ impl TurnDiffTracker {
                     aggregated.push('\n');
                 }
             }
-            rendered_diffs.insert(key, rendered);
+            entry.insert(rendered);
         }
 
         self.rendered_diffs = rendered_diffs;
