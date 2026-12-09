@@ -62,7 +62,7 @@ const PROJECT_DOC_BUDGET_GUIDANCE: &str = "Trim your project instructions to fit
 const MAX_CONCURRENT_ANCESTOR_PROBES: usize = 256;
 
 /// Discovery and reads share one deadline across all selected environments.
-const PROJECT_INSTRUCTIONS_TIMEOUT: Duration = Duration::from_secs(10);
+const PROJECT_INSTRUCTIONS_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// Loads repository instructions across the selected environments.
 pub(crate) async fn load_project_instructions(

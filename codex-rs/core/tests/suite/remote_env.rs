@@ -3688,8 +3688,8 @@ async fn stall_agents_md_and_skills(listener: TcpListener, delay: Duration) {
     .await;
 }
 
-#[test_case(11, "looking for project instructions"; "discovery stalls")]
-#[test_case(6, "AGENTS.md`"; "discovery and read share the deadline")]
+#[test_case(301, "looking for project instructions"; "discovery stalls")]
+#[test_case(151, "AGENTS.md`"; "discovery and read share the deadline")]
 #[tokio::test]
 async fn thread_start_times_out_loading_agents_md(delay_secs: u64, expected: &str) -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -3705,7 +3705,7 @@ async fn thread_start_times_out_loading_agents_md(delay_secs: u64, expected: &st
         _ = executor => panic!("executor stopped during startup"),
     };
     let message = err.to_string();
-    assert!(message.contains("Timed out after 10s"), "{message}");
+    assert!(message.contains("Timed out after 300s"), "{message}");
     assert!(message.contains(expected), "{message}");
     Ok(())
 }
@@ -3741,19 +3741,19 @@ async fn turn_times_out_loading_agents_md_when_executor_becomes_ready() -> Resul
         .await?;
     wait_for_response_request_count(&response, /*expected_count*/ 1).await;
 
-    let executor = stall_agents_md_and_skills(listener, Duration::from_secs(6));
-    // Discovery and reading advance the clock by 12s, past the default 10s event wait.
+    let executor = stall_agents_md_and_skills(listener, Duration::from_secs(151));
+    // Allow for both 151s advances of the mock clock.
     let completion = wait_for_event_with_timeout(
         &test.codex,
         |event| matches!(event, EventMsg::TurnComplete(_)),
-        Duration::from_secs(30),
+        Duration::from_secs(330),
     );
     let error = tokio::select! {
         EventMsg::TurnComplete(turn) = completion => turn.error.context("turn must fail")?,
         _ = executor => panic!("executor stopped during turn"),
     };
     assert!(
-        error.message.contains("Timed out after 10s reading"),
+        error.message.contains("Timed out after 300s reading"),
         "{error:?}"
     );
     assert_eq!(response.requests().len(), 1);
