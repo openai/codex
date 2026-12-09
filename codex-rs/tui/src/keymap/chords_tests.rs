@@ -499,7 +499,7 @@ async fn matcher_cancels_on_escape_context_change_and_timeout() {
         matcher.advance(prefix, &runtime.chords, list),
         KeyChordMatch::Pending(_)
     ));
-    assert!(matcher.expire(pager));
+    assert_eq!(matcher.expire(pager), Some(list));
     matcher.advance(prefix, &runtime.chords, list);
     tokio::time::advance(super::KEY_CHORD_TIMEOUT).await;
     assert_eq!(
@@ -608,7 +608,7 @@ fn activity_context_preserves_list_chords_and_its_remapped_focus_toggle() {
         matcher.advance(KeyCode::F(12).into(), &runtime.chords, combined),
         KeyChordMatch::Pending(_)
     ));
-    assert!(matcher.expire(KeymapContextSet::activity()));
+    assert_eq!(matcher.expire(KeymapContextSet::activity()), Some(combined));
     assert!(!matcher.is_pending());
 }
 

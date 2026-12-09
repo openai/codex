@@ -69,6 +69,9 @@ pub(crate) trait BottomPaneView: Renderable {
     /// Observe key releases that the bottom pane otherwise filters before view dispatch.
     fn handle_key_release(&mut self, _key_event: KeyEvent) {}
 
+    /// Discard a count when the focused input's key chord is canceled.
+    fn cancel_vim_count(&mut self) {}
+
     /// Return the keymap contexts whose handlers are active in this view.
     fn keymap_contexts(&self) -> KeymapContextSet {
         KeymapContextSet::default()

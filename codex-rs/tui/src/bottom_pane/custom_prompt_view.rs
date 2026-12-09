@@ -219,6 +219,10 @@ impl CustomPromptView {
 }
 
 impl BottomPaneView for CustomPromptView {
+    fn cancel_vim_count(&mut self) {
+        self.textarea.cancel_vim_count();
+    }
+
     fn keymap_contexts(&self) -> KeymapContextSet {
         KeymapContextSet::new(self.textarea.keymap_context())
     }

@@ -125,6 +125,10 @@ impl AsyncQuestions {
 }
 
 impl BottomPaneView for AsyncQuestions {
+    fn cancel_vim_count(&mut self) {
+        self.composer.cancel_vim_count();
+    }
+
     fn keymap_contexts(&self) -> crate::keymap::KeymapContextSet {
         if self.focus_is_notes() {
             self.composer.keymap_contexts().with(KeymapContext::Chat)

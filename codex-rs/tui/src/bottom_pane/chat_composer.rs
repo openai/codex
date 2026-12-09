@@ -1,3 +1,5 @@
+//! Numeric Vim prefixes stay in the textarea and keep counted operators in one undo transaction.
+//! Explicit paste and removing the shell prefix cancel bare counts before starting their edits.
 //! The chat composer is the bottom-pane text input state machine.
 //! Rich registers retain original payloads across draft clears and composer replacement;
 //! only the live register transfers, not undo or repeat history. Copies receive fresh IDs and labels
@@ -1183,6 +1185,10 @@ impl ChatComposer {
         self.footer.reasoning_up_key =
             keymap.primary_hint(KeymapContext::Chat, "increase_reasoning_effort");
         self.footer.toggle_voice_key = keymap.primary_hint(KeymapContext::Chat, "toggle_voice");
+    }
+
+    pub(crate) fn cancel_vim_count(&mut self) {
+        self.draft.textarea.cancel_vim_count();
     }
 
     /// Return the contexts whose handlers can consume the next composer key.
@@ -3915,6 +3921,10 @@ impl ChatComposer {
             && self.draft.textarea.is_delete_backward_key(input)
             && self.draft.textarea.cursor() == 0
         {
+            if self.draft.textarea.keymap_context() == KeymapContext::VimNormal {
+                self.cancel_vim_count();
+                self.finish_edit();
+            }
             let started_edit = self.begin_direct_edit();
             if self.draft.textarea.is_vim_replace_mode() {
                 self.draft.textarea.input(input);
@@ -3928,10 +3938,12 @@ impl ChatComposer {
 
         let prefix_insertion_revision = self.draft.textarea.prefix_insertion_revision();
         self.begin_vim_edit(input);
-        if self.draft.textarea.is_vim_normal_mode()
-            && !self.draft.textarea.is_vim_operator_pending()
+        if self.draft.textarea.keymap_context() == KeymapContext::VimNormal
             && self.vim_normal_keymap.repeat_last_change.is_pressed(input)
         {
+            if self.draft.textarea.consume_vim_count(input) {
+                return (InputResult::None, true);
+            }
             self.draft.textarea.set_cursor(self.draft.textarea.cursor());
             if let Some(edits) = self.draft.textarea.begin_vim_repeat() {
                 for edit in edits {

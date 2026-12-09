@@ -2180,3 +2180,34 @@ async fn search_sort_tab_respects_configured_list_bindings_and_rename() {
         HistorySort::Updated
     );
 }
+
+#[tokio::test]
+async fn chord_cancellation_reaches_docked_rename() {
+    let mut app = make_test_app().await;
+    app.chat_widget.toggle_vim_mode_and_notify();
+    let mut view = app.agents_overview_view(
+        vec![overview_thread(
+            ThreadId::new(),
+            /*parent_thread_id*/ None,
+            "one two three",
+            ThreadStatus::Idle,
+        )],
+        /*selected_thread_id*/ None,
+    );
+    for key in [
+        KeyCode::Char('r'),
+        KeyCode::Esc,
+        KeyCode::Char('0'),
+        KeyCode::Char('2'),
+    ] {
+        view.handle_key_event(key.into());
+    }
+    app.agents_overview.workspace.view = Some(view);
+    app.agents_overview.workspace.focus_center();
+    app.cancel_focused_vim_count();
+    let view = app.agents_overview.workspace.view.as_mut().unwrap();
+    for ch in ['d', 'w'] {
+        view.handle_key_event(KeyCode::Char(ch).into());
+    }
+    assert!(screen(view, /*width*/ 88, /*height*/ 16).contains("Rename › two three"));
+}

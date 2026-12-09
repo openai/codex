@@ -1042,3 +1042,111 @@ fn altgr_delete_word_is_an_undoable_deletion() {
     composer.handle_key_event(KeyCode::F(7).into());
     assert_eq!(composer.current_text(), "hello world");
 }
+
+#[test]
+fn linewise_put_keeps_an_exposed_bang_literal_on_submission() {
+    for commands in ["xddp", "xddpu."] {
+        let mut composer = vim_composer("x!echo hello");
+        keys(&mut composer, commands);
+        let (result, _) = composer.handle_key_event(KeyCode::Enter.into());
+        assert_eq!(
+            result,
+            InputResult::Queued {
+                text: "!echo hello".to_owned(),
+                text_elements: Vec::new(),
+                action: super::super::QueuedInputAction::Literal,
+                pending_pastes: Vec::new(),
+            },
+            "{commands}"
+        );
+    }
+}
+
+#[test]
+fn linewise_put_fills_empty_composer_and_supports_undo_repeat() {
+    let mut composer = vim_composer("testing");
+    keys(&mut composer, "ddp");
+    assert_eq!(
+        (composer.current_text(), composer.cursor()),
+        ("testing".to_owned(), 0)
+    );
+    keys(&mut composer, "u");
+    assert_eq!(composer.current_text(), "");
+    keys(&mut composer, ".");
+    assert_eq!(
+        (composer.current_text(), composer.cursor()),
+        ("testing".to_owned(), 0)
+    );
+    snapshot_composer_state_with_width(
+        "vim_linewise_put_into_empty_composer",
+        /*width*/ 80,
+        /*enhanced_keys_supported*/ false,
+        |target| *target = composer,
+    );
+}
+
+#[test]
+fn empty_draft_put_preserves_recalled_literal_slash() {
+    let text = "/quit";
+    for literal in [true, false] {
+        let mut composer = vim_composer("");
+        composer.set_text_content_with_command_prefix(
+            text.into(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            super::super::CommandPrefixHandling::for_recall(text, literal),
+        );
+        composer.draft.textarea.enter_vim_normal_mode();
+        keys(&mut composer, "ddp");
+        assert_eq!(composer.current_text(), text);
+        assert_eq!(composer.slash_commands_enabled(), !literal);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn expired_count_before_undo_preserves_redo_after_movement() {
+    let mut composer = vim_composer("abc");
+    keys(&mut composer, "x2");
+    tokio::time::advance(std::time::Duration::from_secs(10)).await;
+    keys(&mut composer, "ul");
+    assert_eq!(composer.current_text(), "abc");
+    ctrl_r(&mut composer);
+    assert_eq!(composer.current_text(), "bc");
+}
+
+#[test]
+fn shell_prefix_backspace_cancels_bare_count() {
+    let mut composer = vim_composer("echo hello world");
+    composer.draft.is_bash_mode = true;
+    keys(&mut composer, "2");
+    let _ = composer.handle_key_event(KeyCode::Backspace.into());
+    keys(&mut composer, "dw");
+    assert_eq!(composer.current_text(), "hello world");
+}
+
+#[test]
+fn explicit_paste_cancels_bare_count_and_keeps_undo_separate() {
+    let mut composer = vim_composer("abc");
+    keys(&mut composer, "2");
+    composer.handle_paste("X".into());
+    keys(&mut composer, "x");
+    assert_eq!(composer.current_text(), "Xbc");
+    keys(&mut composer, "u");
+    assert_eq!(composer.current_text(), "Xabc");
+    keys(&mut composer, "u");
+    assert_eq!(composer.current_text(), "abc");
+}
+
+#[test]
+fn zero_bound_to_repeat_still_extends_decimal_counts() {
+    let mut composer = vim_composer("abcdefghijkl");
+    let mut keymap = RuntimeKeymap::defaults();
+    keymap.vim_normal.move_line_start = vec![crate::key_hint::plain(KeyCode::Char('z'))];
+    keymap.vim_normal.repeat_last_change = vec![crate::key_hint::plain(KeyCode::Char('0'))];
+    composer.set_keymap_bindings(&keymap);
+    keys(&mut composer, "10x");
+    assert_eq!(composer.current_text(), "kl");
+    keys(&mut composer, "0");
+    assert_eq!(composer.current_text(), "");
+}

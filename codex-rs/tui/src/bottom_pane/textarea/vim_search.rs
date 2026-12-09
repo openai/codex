@@ -97,6 +97,7 @@ impl TextArea {
     }
     pub(crate) fn cancel_vim_search(&mut self) -> bool {
         self.vim_search.input.take().is_some_and(|_| {
+            self.vim_commands.counts = Default::default();
             self.vim_pending = VimPending::None;
             true
         })

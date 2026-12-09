@@ -809,6 +809,9 @@ impl BottomPane {
     }
 
     fn push_view(&mut self, view: Box<dyn BottomPaneView>) {
+        if self.key_chord_pending {
+            self.cancel_vim_count();
+        }
         self.key_chord_reset_requested = true;
         self.view_stack.push(view);
         self.schedule_active_view_frame();
@@ -1091,6 +1094,19 @@ impl BottomPane {
                 self.request_redraw_in(ChatComposer::recommended_paste_flush_delay());
             }
             input_result
+        }
+    }
+
+    pub(crate) fn cancel_vim_count(&mut self) {
+        if self.warnings_active() {
+            return;
+        }
+        if let Some(view) = self.view_stack.last_mut() {
+            view.cancel_vim_count();
+        } else if let Some(questions) = self.questions.as_mut().filter(|q| q.expanded) {
+            questions.cancel_vim_count();
+        } else {
+            self.composer.cancel_vim_count();
         }
     }
 
@@ -2924,6 +2940,7 @@ mod tests {
     use ratatui::layout::Rect;
     use std::cell::Cell;
     use std::rc::Rc;
+    use std::sync::Arc;
     use std::time::Instant;
     use tokio::sync::mpsc::unbounded_channel;
 
@@ -3358,11 +3375,18 @@ mod tests {
         assert_eq!(pane.composer_text(), "draft");
         assert!(!pane.composer.popup_active());
         assert!(!pane.quit_shortcut_hint_visible());
+        pane.insert_str(" one two");
         pane.composer.set_vim_enabled(/*enabled*/ true);
-        pane.handle_key_event(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        for ch in "02/foo".chars() {
+            pane.handle_key_event(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
         assert_eq!(CancellationEvent::Handled, pane.on_ctrl_c());
-        assert_eq!(pane.composer_text(), "draft");
+        assert_eq!(pane.composer_text(), "draft one two");
         assert!(!pane.composer.popup_active());
+        for ch in "dw".chars() {
+            pane.handle_key_event(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        assert_eq!(pane.composer_text(), "one two");
     }
 
     // live ring removed; related tests deleted.
@@ -3618,6 +3642,51 @@ mod tests {
             pane.view_stack.last().and_then(|view| view.view_id()),
             Some("top")
         );
+    }
+
+    #[test]
+    fn cancel_vim_count_targets_the_focused_prompt() {
+        let (tx, _rx) = unbounded_channel::<AppEvent>();
+        let mut pane = test_pane(AppEventSender::new(tx));
+        pane.set_vim_enabled(/*enabled*/ true);
+        pane.composer
+            .set_text_content("one two three".to_owned(), Vec::new(), Vec::new());
+        for code in [KeyCode::Esc, KeyCode::Char('0'), KeyCode::Char('2')] {
+            pane.handle_key_event(code.into());
+        }
+        let submitted = Arc::new(std::sync::Mutex::new(String::new()));
+        let result = submitted.clone();
+        pane.show_text_prompt(custom_prompt_view::CustomPromptView::new(
+            "Rename".to_owned(),
+            "Name".to_owned(),
+            "one two three".to_owned(),
+            /*context_label*/ None,
+            Box::new(move |text| *result.lock().unwrap() = text),
+        ));
+        for code in [KeyCode::Esc, KeyCode::Char('0'), KeyCode::Char('2')] {
+            pane.handle_key_event(code.into());
+        }
+        pane.cancel_vim_count();
+        for code in [KeyCode::Char('d'), KeyCode::Char('w'), KeyCode::Enter] {
+            pane.handle_key_event(code.into());
+        }
+        assert_eq!(*submitted.lock().unwrap(), "two three");
+        for ch in ['d', 'w'] {
+            pane.handle_key_event(KeyCode::Char(ch).into());
+        }
+        assert_eq!(pane.composer.current_text(), "three");
+
+        pane.handle_key_event(KeyCode::Char('2').into());
+        pane.key_chord_pending = true;
+        pane.show_text_prompt(custom_prompt_view::CustomPromptView::new(
+            "Rename".to_owned(),
+            "Name".to_owned(),
+            String::new(),
+            /*context_label*/ None,
+            Box::new(|_| {}),
+        ));
+        let _ = pane.composer.handle_key_event(KeyCode::Char('x').into());
+        assert_eq!(pane.composer.current_text(), "hree");
     }
 
     #[test]

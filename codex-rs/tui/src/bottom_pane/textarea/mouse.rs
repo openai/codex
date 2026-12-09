@@ -181,6 +181,7 @@ impl TextArea {
         self.preferred_col = None;
         self.clear_vim_replace_recovery();
         self.vim_pending = VimPending::None;
+        self.cancel_vim_count();
         if down {
             selection.origin = range.clone();
         }

@@ -1298,6 +1298,14 @@ impl ListSelectionView {
 }
 
 impl BottomPaneView for ListSelectionView {
+    fn cancel_vim_count(&mut self) {
+        if self.search_field_visible()
+            && let Some(editor) = &mut self.search_editor
+        {
+            editor.cancel_vim_count();
+        }
+    }
+
     fn presentation(&self) -> super::ViewPresentation {
         self.presentation
     }
@@ -2023,6 +2031,37 @@ mod tests {
     use ratatui::style::Color;
     use ratatui::style::Style;
     use tokio::sync::mpsc::unbounded_channel;
+
+    #[test]
+    fn chord_cancellation_reaches_editable_filter() {
+        let (tx, _rx) = unbounded_channel();
+        let mut editor = crate::bottom_pane::TextArea::new_single_line();
+        editor.set_vim_enabled(/*enabled*/ true);
+        editor.enter_vim_insert_mode();
+        let mut view = new_view(
+            SelectionViewParams {
+                is_searchable: true,
+                search_editor: Some(Box::new(editor)),
+                ..Default::default()
+            },
+            AppEventSender::new(tx),
+        );
+        view.handle_paste("one two three".into());
+        for key in [KeyCode::Esc, KeyCode::Char('0'), KeyCode::Char('2')] {
+            view.handle_key_event(key.into());
+        }
+        view.cancel_vim_count();
+        for ch in ['d', 'w'] {
+            view.handle_key_event(KeyCode::Char(ch).into());
+        }
+        assert_eq!(view.search_editor.as_ref().unwrap().text(), "two three");
+        view.handle_key_event(KeyCode::Char('2').into());
+        view.handle_paste("X".into());
+        for ch in ['d', 'w'] {
+            view.handle_key_event(KeyCode::Char(ch).into());
+        }
+        assert_eq!(view.search_editor.as_ref().unwrap().text(), "Xthree");
+    }
 
     struct MarkerRenderable {
         marker: &'static str,

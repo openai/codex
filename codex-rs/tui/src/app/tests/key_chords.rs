@@ -411,6 +411,8 @@ async fn vim_buffer_jumps_route_default_chords_in_normal_and_operator_contexts()
         ("one\ntwo\nthree", "dgg", "!"),
         ("ag bg", "0fg", "a!g bg"),
         ("ag bg", "0dfg", "! bg"),
+        ("one two three", "02g\x1bdw", "!two three"),
+        ("one two three", "02gdw", "!two three"),
     ] {
         let (mut app, mut tui, mut app_server) = chord_app().await?;
         app.chat_widget.toggle_vim_mode_and_notify();
@@ -421,7 +423,12 @@ async fn vim_buffer_jumps_route_default_chords_in_normal_and_operator_contexts()
                 &mut app,
                 &mut tui,
                 &mut app_server,
-                KeyCode::Char(key).into(),
+                if key == '\x1b' {
+                    KeyCode::Esc
+                } else {
+                    KeyCode::Char(key)
+                }
+                .into(),
             )
             .await?;
             if key == 'g' && index + 1 < command.len() {
@@ -432,6 +439,90 @@ async fn vim_buffer_jumps_route_default_chords_in_normal_and_operator_contexts()
         assert!(!app.key_chord_matcher.is_pending());
         app.chat_widget.insert_str("!");
         assert_eq!(app.chat_widget.composer_text_with_pending(), expected);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn vim_count_survives_only_completed_chords() -> Result<()> {
+    for (command, expected) in [
+        ("02gzz", "a!bcdef"),
+        ("02XXzz", "a!bcdef"),
+        ("02zz", "ab!cdef"),
+    ] {
+        let (mut app, mut tui, mut app_server) = chord_app().await?;
+        let config: TuiKeymap = toml::from_str("[vim_normal]\nmove_right = 'z z'")?;
+        let runtime =
+            RuntimeKeymap::from_config(&config).map_err(|error| color_eyre::eyre::eyre!(error))?;
+        app.chat_widget.apply_keymap_update(config, &runtime);
+        app.keymap = runtime;
+        app.chat_widget.toggle_vim_mode_and_notify();
+        app.chat_widget.insert_str("abcdef");
+        for (index, key) in command.chars().enumerate() {
+            let event = match key {
+                'X' => ctrl('x'), // Pressing the leader twice cancels the chord.
+                _ => KeyCode::Char(key).into(),
+            };
+            press(&mut app, &mut tui, &mut app_server, event).await?;
+            if command == "02zz" && index == 2 {
+                for kind in [KeyEventKind::Repeat, KeyEventKind::Release] {
+                    let event =
+                        KeyEvent::new_with_kind(KeyCode::Char(key), KeyModifiers::NONE, kind);
+                    assert_eq!(app.route_key_chord_event(&mut tui, event), None);
+                }
+            }
+        }
+        app.chat_widget.insert_str("!");
+        assert_eq!(app.chat_widget.composer_text_with_pending(), expected);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn focus_loss_cancels_count_with_pending_vim_chord() -> Result<()> {
+    let (mut app, mut tui, mut app_server) = chord_app().await?;
+    app.chat_widget.toggle_vim_mode_and_notify();
+    app.chat_widget.insert_str("one two three");
+    let key = |ch| TuiEvent::Key(KeyCode::Char(ch).into());
+    for event in [
+        key('0'),
+        key('2'),
+        key('g'),
+        TuiEvent::FocusLost,
+        key('d'),
+        key('w'),
+    ] {
+        app.handle_tui_event(&mut tui, &mut app_server, event)
+            .await?;
+    }
+    assert_eq!(app.chat_widget.composer_text_with_pending(), "two three");
+    Ok(())
+}
+
+#[tokio::test]
+async fn vim_count_clears_when_a_chord_times_out() -> Result<()> {
+    for expire_on_draw in [false, true] {
+        let (mut app, mut tui, mut app_server) = chord_app().await?;
+        app.chat_widget.toggle_vim_mode_and_notify();
+        app.chat_widget.insert_str("one two three");
+        for key in "02gdw".chars() {
+            if key == 'd' {
+                tokio::time::pause();
+                tokio::time::advance(crate::keymap::KEY_CHORD_TIMEOUT).await;
+                if expire_on_draw {
+                    app.expire_pending_key_chord(&tui);
+                }
+                tokio::time::resume();
+            }
+            press(
+                &mut app,
+                &mut tui,
+                &mut app_server,
+                KeyCode::Char(key).into(),
+            )
+            .await?;
+        }
+        assert_eq!(app.chat_widget.composer_text_with_pending(), "two three");
     }
     Ok(())
 }

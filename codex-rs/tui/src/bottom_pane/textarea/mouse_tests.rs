@@ -226,3 +226,22 @@ fn mouse_multiclick_preserves_the_initial_word_or_wrapped_line_when_reversing() 
         assert_eq!(&t.text()[t.mouse_selection_range().unwrap()], backward);
     }
 }
+
+#[test]
+fn mouse_click_cancels_pending_vim_counts() {
+    for prefix in ["d2", "2"] {
+        let mut t = TextArea::new();
+        t.insert_str("one two three");
+        t.set_vim_enabled(/*enabled*/ true);
+        let mut state = TextAreaState::default();
+        render(&t, Rect::new(0, 0, 20, 1), &mut state);
+        for ch in prefix.chars() {
+            t.input(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        mouse(&mut t, state, Down(Left), /*x*/ 0, /*y*/ 0);
+        for ch in "dw".chars() {
+            t.input(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        assert_eq!(t.text(), "two three", "prefix {prefix}");
+    }
+}

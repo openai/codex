@@ -84,6 +84,10 @@ impl ChatWidget {
         self.bottom_pane.agents_navigation_key_available()
     }
 
+    pub(crate) fn cancel_vim_count(&mut self) {
+        self.bottom_pane.cancel_vim_count();
+    }
+
     pub(crate) fn keymap_contexts(&self) -> crate::keymap::KeymapContextSet {
         let mut contexts = self.bottom_pane.keymap_contexts();
         if let Some((cycle, choose_environment)) = self.visible_new_backend_control() {

@@ -397,6 +397,132 @@ fn plain_replace_yank_preserves_previous_backspace_recovery() {
 }
 
 #[test]
+fn linewise_rich_put_fills_empty_composer_and_supports_undo_repeat() {
+    let mut composer = rich_composer();
+    let original = composer.current_text_with_pending();
+    let images = composer.local_image_paths();
+    let mentions = composer.mention_bindings();
+    commands(&mut composer, "ddp");
+    assert_eq!(composer.current_text_with_pending(), original);
+    assert_eq!(composer.local_image_paths(), images);
+    assert_eq!(composer.mention_bindings(), mentions);
+    assert_eq!(composer.draft.textarea.text_elements().len(), 3);
+    assert_eq!(composer.draft.textarea.cursor(), 0);
+    commands(&mut composer, "u");
+    assert_eq!(composer.current_text(), "");
+    commands(&mut composer, ".");
+    assert_eq!(composer.current_text_with_pending(), original);
+    assert_eq!(composer.local_image_paths(), images);
+    assert_eq!(composer.mention_bindings(), mentions);
+    snapshot_composer_state_with_width(
+        "vim_linewise_rich_put_into_empty_composer",
+        /*width*/ 80,
+        /*enhanced_keys_supported*/ false,
+        |target| *target = composer,
+    );
+}
+
+#[test]
+fn counted_rich_delete_is_one_undo_and_repeat_transaction() {
+    let mut composer = rich_composer();
+    commands(&mut composer, "A");
+    composer.handle_paste("\nsecond\nthird".to_owned());
+    key(&mut composer, KeyCode::Esc);
+    composer.draft.textarea.set_cursor(/*pos*/ 0);
+    let original = composer.current_text_with_pending();
+    let images = composer.local_image_paths();
+    let mentions = composer.mention_bindings();
+    commands(&mut composer, "2dd");
+    assert_eq!(composer.current_text(), "third");
+    assert!(composer.local_image_paths().is_empty());
+    commands(&mut composer, "u");
+    assert_eq!(composer.current_text_with_pending(), original);
+    assert_eq!(composer.local_image_paths(), images);
+    assert_eq!(composer.mention_bindings(), mentions);
+    commands(&mut composer, ".");
+    assert_eq!(composer.current_text(), "third");
+    snapshot_composer_state_with_width(
+        "vim_counted_line_delete",
+        /*width*/ 80,
+        /*enhanced_keys_supported*/ false,
+        |target| *target = composer,
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn count_prefix_does_not_bypass_rich_repeat_reconciliation() {
+    let mut composer = rich_composer();
+    commands(&mut composer, "c$");
+    let _ = composer.handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
+    key(&mut composer, KeyCode::Esc);
+    commands(&mut composer, "0");
+    let original = composer.current_text_with_pending();
+    let mentions = composer.mention_bindings();
+    assert!(!mentions.is_empty());
+    commands(&mut composer, "2.");
+    assert_eq!(composer.draft.textarea.cursor(), 0);
+    assert_eq!(composer.current_text_with_pending(), original);
+    assert_eq!(composer.mention_bindings(), mentions);
+    commands(&mut composer, "2");
+    tokio::time::advance(std::time::Duration::from_secs(10)).await;
+    commands(&mut composer, ".");
+    assert_eq!(composer.current_text_with_pending(), original);
+    assert_eq!(composer.mention_bindings(), mentions);
+    assert!(composer.draft.textarea.cursor() > 0);
+    commands(&mut composer, "0.");
+    assert_eq!(composer.current_text_with_pending(), original);
+    assert_eq!(composer.mention_bindings(), mentions);
+}
+
+#[test]
+fn empty_counted_change_enters_insert_and_records_replacement() {
+    let (mut composer, _) = new_test_composer();
+    composer.set_disable_paste_burst(/*disabled*/ true);
+    composer.set_vim_enabled(/*enabled*/ true);
+    key(&mut composer, KeyCode::Esc);
+    commands(&mut composer, "2c$X");
+    key(&mut composer, KeyCode::Esc);
+    assert_eq!(composer.current_text(), "X");
+    commands(&mut composer, "u");
+    assert_eq!(composer.current_text(), "");
+    commands(&mut composer, ".");
+    assert_eq!(composer.current_text(), "X");
+    commands(&mut composer, "u2cw");
+    snapshot_composer_state_with_width(
+        "vim_empty_counted_change_insert",
+        /*width*/ 80,
+        /*enhanced_keys_supported*/ false,
+        |target| *target = composer,
+    );
+}
+
+#[test]
+fn counted_change_preserves_rich_lines_and_trailing_blank_line() {
+    let mut composer = rich_composer();
+    let rich = composer.current_text_with_pending();
+    let images = composer.local_image_paths();
+    let mentions = composer.mention_bindings();
+    let pastes = composer.draft.pending_pastes.clone();
+    commands(&mut composer, "A");
+    composer.handle_paste("\n\nb".to_owned());
+    key(&mut composer, KeyCode::Esc);
+    composer.draft.textarea.set_cursor(/*pos*/ 0);
+    commands(&mut composer, "2ccX");
+    key(&mut composer, KeyCode::Esc);
+    assert_eq!(composer.current_text(), "X\nb");
+    commands(&mut composer, "u");
+    assert_eq!(composer.current_text_with_pending(), format!("{rich}\n\nb"));
+    commands(&mut composer, ".p");
+    assert_eq!(
+        composer.current_text_with_pending(),
+        format!("X\n{rich}\n\nb")
+    );
+    assert_eq!(composer.local_image_paths(), images);
+    assert_eq!(composer.mention_bindings(), mentions);
+    assert_eq!(composer.draft.pending_pastes, pastes);
+}
+
+#[test]
 fn internal_snapshot_restores_exact_mention_identity() {
     let (mut composer, _) = new_test_composer();
     composer.set_vim_enabled(/*enabled*/ true);

@@ -142,9 +142,9 @@ impl ChatComposer {
         let normal = self.draft.textarea.is_vim_normal_mode();
         if !normal {
             self.flush_pending_paste_burst();
-            self.finish_edit();
             self.popups.active = super::ActivePopup::None;
         }
+        self.finish_edit();
         let direction = if (normal && self.vim_normal_keymap.redo.is_pressed(event))
             || (!normal && self.redo_keys.is_pressed(event))
         {

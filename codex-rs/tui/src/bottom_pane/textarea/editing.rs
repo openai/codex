@@ -35,6 +35,9 @@ impl TextArea {
     }
 
     pub fn insert_str(&mut self, text: &str) {
+        if !text.is_empty() && self.keymap_context() == KeymapContext::VimNormal {
+            self.cancel_vim_count();
+        }
         self.insert_str_at_target(self.edit_target(), text);
     }
 

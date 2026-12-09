@@ -71,6 +71,8 @@ pub(crate) use bindings::keymap_action_ids;
 use bindings::runtime_action_bindings;
 #[cfg(test)]
 pub(crate) use chords::CHORD_REVEAL_DELAY;
+#[cfg(test)]
+pub(crate) use chords::KEY_CHORD_TIMEOUT;
 pub(crate) use chords::KeyChordMatch;
 pub(crate) use chords::KeyChordMatcher;
 pub(crate) use chords::KeymapContextSet;
@@ -2346,6 +2348,24 @@ impl RuntimeKeymap {
     /// 2. Contexts with hard-coded sequence behavior, such as edit-previous
     ///    backtracking, intentionally stay outside this configurable keymap.
     fn validate_conflicts(&self) -> Result<(), String> {
+        for action in runtime_action_bindings(self).filter(|action| {
+            matches!(
+                action.id.context,
+                KeymapContext::VimNormal | KeymapContext::VimOperator | KeymapContext::VimSearch
+            )
+        }) {
+            if action.bindings.iter().any(|binding| {
+                matches!(
+                    binding.parts(),
+                    (KeyCode::Char('1'..='9'), KeyModifiers::NONE)
+                )
+            }) {
+                let path = action.id.config_path();
+                return Err(format!(
+                    "Invalid `{path}`: plain digits 1-9 are reserved for Vim counts. Choose a different binding."
+                ));
+            }
+        }
         // Non-ASCII characters can alias denial or cancellation keys on another
         // layout, including plain UTF-8 input without physical-key metadata.
         // Keep consent shortcuts ASCII and validate resolved strokes so
@@ -3946,6 +3966,54 @@ mod tests {
             };
             expect_conflict(&keymap, "move_left", action);
         }
+    }
+
+    #[test]
+    fn vim_count_digits_reject_bindings_and_chord_prefixes() {
+        for digit in '0'..='9' {
+            for spec in [digit.to_string(), format!("{digit} g")] {
+                if spec == "0" {
+                    continue;
+                }
+                for context in [0, 1, 2] {
+                    let mut config = TuiKeymap::default();
+                    let path = if context == 2 {
+                        config.vim_search.forward = Some(one(&spec));
+                        "tui.keymap.vim_search.forward"
+                    } else if context == 1 {
+                        config.vim_operator.motion_left = Some(one(&spec));
+                        "tui.keymap.vim_operator.motion_left"
+                    } else {
+                        config.vim_normal.move_left = Some(one(&spec));
+                        "tui.keymap.vim_normal.move_left"
+                    };
+                    let error = RuntimeKeymap::from_config(&config).unwrap_err();
+                    assert!(
+                        error.contains(path) && error.contains("reserved for Vim counts"),
+                        "{error}"
+                    );
+                }
+            }
+        }
+        for spec in ["0", "ctrl-1", "ctrl-0 z", "g 1", "g 0"] {
+            let mut config = TuiKeymap::default();
+            config.vim_normal.move_line_start = Some(one(spec));
+            config.vim_operator.motion_line_start = Some(one(spec));
+            RuntimeKeymap::from_config(&config)
+                .expect("zero, modified digits and chord completions remain available");
+        }
+        let mut config = TuiKeymap::default();
+        config.vim_text_object.word = Some(one("0 z"));
+        assert!(
+            RuntimeKeymap::from_config(&config)
+                .unwrap_err()
+                .contains("reserved for Vim counts")
+        );
+        config.vim_text_object.word = Some(one("0"));
+        RuntimeKeymap::from_config(&config).expect("standalone object zero remains available");
+        config.vim_text_object.word = Some(one("1"));
+        config.list.move_up = Some(one("2"));
+        RuntimeKeymap::from_config(&config).expect("other contexts do not reserve count digits");
     }
 
     #[test]

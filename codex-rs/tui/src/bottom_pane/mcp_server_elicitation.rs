@@ -1590,6 +1590,10 @@ impl BottomPaneView for McpServerElicitationOverlay {
         self.composer.footer_flash_delay()
     }
 
+    fn cancel_vim_count(&mut self) {
+        self.composer.cancel_vim_count();
+    }
+
     fn keymap_contexts(&self) -> crate::keymap::KeymapContextSet {
         if self.current_field_is_select() {
             crate::keymap::KeymapContextSet::new(crate::keymap::KeymapContext::List)

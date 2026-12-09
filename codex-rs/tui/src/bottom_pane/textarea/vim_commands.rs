@@ -34,7 +34,10 @@ pub(crate) struct VimPersistentState {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct VimEditorEdit(VimAction);
+pub(crate) struct VimEditorEdit {
+    action: VimAction,
+    count: usize,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum VimInsertPosition {
@@ -95,6 +98,7 @@ pub(super) enum VimAction {
 
 #[derive(Debug, Default)]
 pub(crate) struct VimCommandState {
+    pub(super) counts: super::vim_counts::VimCounts,
     pub(super) pending_change: Vec<VimEdit>,
     pub(crate) last_change: Vec<VimEdit>,
     changed: bool,
@@ -275,7 +279,7 @@ impl TextArea {
             && !self.vim_commands.replaying
             && !self.vim_commands.pending_change.is_empty();
         let prior_len = self.text.len();
-        if !self.apply_vim_editor_action(action.clone()) {
+        if !self.apply_vim_editor_action(action.clone(), /*count*/ 1) {
             return false;
         }
         let changed = self.text.len() != prior_len
@@ -284,17 +288,21 @@ impl TextArea {
         if recording && (changed || !deletion) {
             self.vim_commands
                 .pending_change
-                .push(VimEdit::Editor(VimEditorEdit(action)));
+                .push(VimEdit::Editor(VimEditorEdit { action, count: 1 }));
         }
         self.vim_commands.changed |= recording && changed;
         true
     }
 
     pub(super) fn start_vim_edit(&mut self, action: VimAction) -> bool {
+        let count = self.vim_commands.counts.value();
         let prior_len = self.text.len();
-        self.vim_commands.pending_change = vec![VimEdit::Editor(VimEditorEdit(action.clone()))];
+        self.vim_commands.pending_change = vec![VimEdit::Editor(VimEditorEdit {
+            action: action.clone(),
+            count,
+        })];
         self.vim_commands.changed = false;
-        if !self.apply_vim_editor_action(action.clone()) {
+        if !self.apply_vim_editor_action(action.clone(), count) {
             self.vim_commands.pending_change.clear();
             return false;
         }
@@ -316,6 +324,9 @@ impl TextArea {
     }
 
     pub(crate) fn begin_vim_repeat(&mut self) -> Option<Vec<VimEdit>> {
+        if std::mem::take(&mut self.vim_commands.counts).active() {
+            return None;
+        }
         let edits = self.vim_repeat_actions()?;
         self.vim_commands.replaying = true;
         Some(edits)
@@ -331,7 +342,9 @@ impl TextArea {
 
     pub(crate) fn apply_vim_edit(&mut self, edit: &VimEdit) -> bool {
         match edit {
-            VimEdit::Editor(VimEditorEdit(action)) => self.apply_vim_editor_action(action.clone()),
+            VimEdit::Editor(VimEditorEdit { action, count }) => {
+                self.apply_vim_editor_action(action.clone(), *count)
+            }
             VimEdit::Text(text) => {
                 if !matches!(self.vim_mode, VimMode::Insert | VimMode::Replace) {
                     return false;
@@ -342,7 +355,7 @@ impl TextArea {
         }
     }
 
-    fn apply_vim_editor_action(&mut self, action: VimAction) -> bool {
+    fn apply_vim_editor_action(&mut self, action: VimAction, count: usize) -> bool {
         // Plain yanks extend contiguous Replace recovery through insert_str. Rich yanks reset
         // recovery through replace_range, just like inserting an element.
         if !matches!(
@@ -394,22 +407,29 @@ impl TextArea {
                 } else {
                     VimOperator::Change
                 };
+                use VimEditTarget as Target;
+                let target = match target {
+                    Target::Character
+                        if count > 1 && self.cursor_pos < self.end_of_current_line() =>
+                    {
+                        Target::Motion(VimMotion::Right)
+                    }
+                    Target::LineEnd if count > 1 => Target::Motion(VimMotion::LineEnd),
+                    Target::Character | Target::Line | Target::Motion(_) => target,
+                    _ if count > 1 => return false,
+                    _ => target,
+                };
                 match target {
+                    VimEditTarget::Line | VimEditTarget::Motion(_) => {
+                        if !self.apply_vim_operator(operator, &target, count) {
+                            return false;
+                        }
+                    }
                     VimEditTarget::Character => {
                         if self.cursor_pos < self.end_of_current_line() {
                             self.delete_forward_kill(/*n*/ 1);
                         }
                         if operator == VimOperator::Change {
-                            self.vim_mode = VimMode::Insert;
-                        }
-                    }
-                    VimEditTarget::Line => {
-                        if operator == VimOperator::Delete {
-                            self.kill_current_line();
-                        } else {
-                            let range =
-                                self.beginning_of_current_line()..self.end_of_current_line();
-                            self.kill_line_range(range);
                             self.vim_mode = VimMode::Insert;
                         }
                     }
@@ -419,7 +439,6 @@ impl TextArea {
                             self.vim_mode = VimMode::Insert;
                         }
                     }
-                    VimEditTarget::Motion(motion) => self.apply_vim_operator(operator, motion),
                     VimEditTarget::Search(query) => {
                         if !self.apply_vim_search(&query, Some(operator)) {
                             return false;
