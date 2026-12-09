@@ -136,8 +136,16 @@ def fixture_row(fixture, references):
         details.append(change)
     diagnosis = "".join(f"<pre>{escape(detail)}</pre>" for detail in details)
     reference = ""
-    if references:
+    if url := fixture.get("react_url"):
+        reference = f'<div><h3>Pinned React reference</h3><img loading="lazy" alt="React {fixture_id}" src="{escape(url)}"></div>'
+    elif references:
         reference = f"<div><h3>Pinned React reference</h3>{web_reference(fixture['id'], references)}</div>"
+    if parity := fixture.get("parity"):
+        details = escape(json.dumps(parity, ensure_ascii=False, indent=2))
+        summary = f"{parity['checks']} React checks, {len(parity['differences'])} differences, {len(parity['unsupported'])} limits"
+        diagnosis += (
+            f"<details><summary>{summary}</summary><pre>{details}</pre></details>"
+        )
     return f"""
 <section id="{fixture_id}">
 <h2>{fixture_id} · {width} × {fixture["height"]}</h2>
@@ -175,7 +183,7 @@ def write_report(
         f'<li><a href="#{escape(fixture_id)}">{escape(stem)}</a></li>'
         for stem, fixture_id in sorted(first_variant.items())
     )
-    columns = 3 if references else 2
+    columns = 3 if references or any("react_url" in case for case in fixtures) else 2
     mismatches = sum(map(changed, fixtures))
     deletions = (
         "<p>Removed variants: " + escape(", ".join(removed)) + "</p>" if removed else ""
@@ -253,6 +261,7 @@ def main():
         if args.bazel_testlogs is not None:
             command.extend(["--bazel-testlogs", str(args.bazel_testlogs)])
         else:
+            command.append("--parity")
             env = dict(os.environ, UI_TREE_REVIEW_OUTPUT=directory)
             env.pop("UI_TREE_REGENERATE", None)
             status = subprocess.run(

@@ -6,6 +6,7 @@ import base64
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import struct
@@ -223,6 +224,22 @@ def review_case(case, previous):
     return record
 
 
+def attach_parity(cases, records, errors):
+    from fixture_layout import verify
+
+    results, problems = verify(cases)
+    for case in cases:
+        case["parity"] = results[case["id"]]
+    for key, issues in problems.items():
+        if key not in records:
+            # A deleted fixture has no preview row on which to flag stale evidence.
+            errors.extend(f"{key}: {issue}" for issue in issues)
+            continue
+        for issue in issues:
+            print(f"{key}: {issue}", file=sys.stderr)
+        records[key]["problems"].extend(issues)
+
+
 def main():
     from blake3 import blake3
 
@@ -240,6 +257,8 @@ def main():
         "--save-cells", type=Path, help="Save verified cells for the candidate report"
     )
     parser.add_argument("--web-references", type=Path)
+    parser.add_argument("--parity", action="store_true")
+    parser.add_argument("--react", type=Path, help="Verified React image manifest")
     parser.add_argument("--font", type=Path, default=FONT_PATH)
     parser.add_argument(
         "--verify", action="store_true", help="Check the captured fixture digests"
@@ -299,6 +318,27 @@ def main():
         record.update(digests.get(key, {}))
         records[key] = record
         case["review"] = record
+    if args.parity and not errors:
+        try:
+            attach_parity(cases, records, errors)
+        except (KeyError, ValueError, OSError) as error:
+            errors.append(f"React verification incomplete: {error}")
+    commit = None
+    if args.react:
+        try:
+            media = json.loads(args.react.read_bytes())
+            if media["cases"].keys() != records.keys():
+                raise ValueError("Expected one React preview per terminal capture")
+            commit = media["react_commit"]
+            for case in cases:
+                key = case["id"]
+                react = media["cases"][key]["react"]
+                records[key]["react"] = react
+                case["react_url"] = (
+                    f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/raw/{commit}/{react['blob']}.png"
+                )
+        except (KeyError, ValueError, OSError) as error:
+            errors.append(f"React previews incomplete: {error}")
     for error in errors:
         print(error, file=sys.stderr)
     failed = bool(errors) or any(record["problems"] for record in records.values())
@@ -311,6 +351,8 @@ def main():
         "stale_digests": changed,
         "digests_match": not changed if args.verify and not errors else None,
     }
+    if commit:
+        review["react_commit"] = commit
     if args.save_cells and args.verify and not failed:
         args.save_cells.write_text(
             json.dumps(

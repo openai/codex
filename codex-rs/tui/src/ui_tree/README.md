@@ -67,7 +67,30 @@ so that theme-dependent styles are reproducible in a terminal and in CI.
 In both modes each variant also checks measure-then-render, resize away
 and back, and rendering at a nonzero viewport origin.
 
-The rasterizer uses an unmodified copy of the [GNU Unifont 16.0.04 bitmap][source].
+### Automatic React comparisons
+
+Every Markdown variant participates. Rust resolves the input and viewport,
+paints the terminal and exports the actual cells. A normal Cargo fixture run
+uses Python 3 (standard library only) to compare those cells offline. GNU Linux
+Bazel CI runs the same verifier on the collected captures. The browser runs
+only during a deliberate reference refresh.
+
+`web-parity.json` pins the browser profile, viewport, tree, measured glyphs
+and preview identity for each variant. Terminal regeneration cannot rewrite
+it or the two files in `fixture-layout/`. The assertion inventory records
+the rules executed per case and path. The exception baseline pins both
+sides of each known difference and any limits on the available evidence.
+New, changed and resolved differences, lost or gained checks, mismatched
+inputs and missing captures all require review.
+
+The verifier compares visible text in screen order, line membership and
+starts, comparable cell positions, whitespace, emphasis and link destinations.
+Terminal cells do not identify which child painted them. Root checks protect
+the final screen, including indented continuations. Independent verification
+of child rectangles and ownership requires renderer tracing. Uncertain
+clipping and non-cell glyph advances are reported as limits.
+
+The rasterizer uses the [GNU Unifont 16.0.04 bitmaps][source].
 The [font directory][font] includes the upstream README and SIL Open Font
 License 1.1 with its copyright notice.
 

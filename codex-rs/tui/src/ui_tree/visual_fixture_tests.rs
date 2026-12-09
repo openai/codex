@@ -304,6 +304,32 @@ fn rejects_invalid_regeneration_setting() {
     regeneration_requested(Some(OsStr::new("false")));
 }
 
+// Refresh can run before new fixtures have terminal or browser expectations.
+#[test]
+#[ignore = "export the resolved inputs for a deliberate browser refresh"]
+fn export_react_inputs() {
+    let path = std::env::var_os("UI_TREE_REACT_INPUTS").expect("set UI_TREE_REACT_INPUTS");
+    let mut samples = BTreeMap::new();
+    for name in fixture_names(FIXTURE_DIR) {
+        let resource = format!("{FIXTURE_DIR}/{name}");
+        let file = codex_utils_cargo_bin::find_resource!(resource).unwrap();
+        let fixture = parse_fixture(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let stem = name.strip_suffix(".md").unwrap();
+        for (variant_name, variant) in fixture.variants {
+            let id = format!("{stem}--{variant_name}");
+            let sample = json!({
+                "input": variant.input.as_ref().unwrap_or(&fixture.input),
+                "terminal": variant.viewport,
+            });
+            assert!(
+                samples.insert(id.clone(), sample).is_none(),
+                "duplicate {id}"
+            );
+        }
+    }
+    std::fs::write(path, serde_json::to_vec(&samples).unwrap()).unwrap();
+}
+
 #[test]
 fn render_fixtures() {
     let update = regeneration_requested(std::env::var_os("UI_TREE_REGENERATE").as_deref());
@@ -329,6 +355,10 @@ fn render_fixtures() {
     } else {
         Mode::Compare
     };
+    // Bazel hands these same captures to the read-only CI verifier.
+    let local = mode == Mode::Compare && !codex_utils_cargo_bin::runfiles_available();
+    let scratch = (local && output.is_none()).then(|| tempfile::tempdir().unwrap());
+    let output = output.or_else(|| scratch.as_ref().map(|dir| dir.path().to_owned()));
     if let Some(dir) = &output {
         std::fs::create_dir_all(dir).unwrap();
         // An interrupted run must never leave a previous inventory looking complete.
@@ -447,6 +477,22 @@ fn render_fixtures() {
         .unwrap();
     }
     assert!(failures.is_empty(), "failed UI Tree fixtures: {failures:?}");
+    if local {
+        let script =
+            codex_utils_cargo_bin::find_resource!("tools/ui_tree/fixture_layout.py").unwrap();
+        let result = Command::new(if cfg!(windows) { "python" } else { "python3" })
+            .arg(script)
+            .arg("--captures")
+            .arg(output.unwrap())
+            .output()
+            .expect("run the offline UI Tree verifier with Python 3");
+        assert!(
+            result.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
     if let Some(temporary) = temporary {
         let digests = preview_digests(temporary.path());
         for fixture in updates {
