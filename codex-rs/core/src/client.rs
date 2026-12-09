@@ -1504,7 +1504,7 @@ impl ModelClient {
         if attempt.is_enabled()
             && let Some(recorder) = &self.executed_tool_calls
         {
-            recorder.scope_request_metadata_with(|| &mut Arc::make_mut(&mut prepared).input);
+            recorder.scope_request_metadata(|| &mut Arc::make_mut(&mut prepared).input);
         }
         prepared
     }
@@ -2266,7 +2266,7 @@ impl ResponsesHttpExecutor<'_> {
             self.client
                 .prepare_response_items_for_request(&mut request.input);
             if let Some(recorder) = &self.client.executed_tool_calls {
-                let _ = recorder.scope_request_metadata(&mut request.input);
+                recorder.scope_request_metadata(|| &mut request.input);
             }
             let request_session_telemetry =
                 session_telemetry_for_request(session_telemetry, &request);
@@ -2660,11 +2660,12 @@ impl ModelClientSession {
             let mut original_metadata = Vec::new();
             if let Some(recorder) = &self.client.executed_tool_calls {
                 if let Some(items) = &mut incremental_items {
-                    let _ = recorder.scope_request_metadata(items);
+                    recorder.scope_request_metadata(|| items);
                 }
                 // A continuation from a warmup also records the full context for rollout replay.
                 if incremental_items.is_none() || previous_response_id_from_untraced_warmup {
-                    original_metadata = recorder.scope_request_metadata(&mut request.input);
+                    original_metadata =
+                        recorder.scope_request_metadata_for_reuse(&mut request.input);
                 }
             }
             let mut request = Arc::new(request);

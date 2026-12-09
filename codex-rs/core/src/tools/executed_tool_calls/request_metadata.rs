@@ -10,29 +10,37 @@ enum RequestKind {
 }
 
 impl ExecutedToolCalls {
-    /// Projects only the wire metadata; retained calls keep their original indexes for late results.
-    /// Restore full WebSocket inputs before saving them as the continuation baseline.
-    pub(crate) fn scope_request_metadata(
+    /// Defer mutable access so tracing can keep sharing the prompt when no filtering is needed.
+    pub(crate) fn scope_request_metadata<'a>(
+        &self,
+        items: impl FnOnce() -> &'a mut [ResponseItem],
+    ) {
+        self.project_request_metadata(items, /*originals*/ None);
+    }
+
+    /// Save only changed rows so the full WebSocket request can become the continuation baseline.
+    pub(crate) fn scope_request_metadata_for_reuse(
         &self,
         items: &mut [ResponseItem],
     ) -> Vec<(usize, InternalChatMessageMetadataPassthrough)> {
-        self.scope_request_metadata_with(|| items)
+        let mut originals = Vec::new();
+        self.project_request_metadata(|| items, Some(&mut originals));
+        originals
     }
 
-    /// Only request mutable input when a connector-only projection is needed.
-    pub(crate) fn scope_request_metadata_with<'a>(
+    fn project_request_metadata<'a>(
         &self,
         items: impl FnOnce() -> &'a mut [ResponseItem],
-    ) -> Vec<(usize, InternalChatMessageMetadataPassthrough)> {
+        mut originals: Option<&mut Vec<(usize, InternalChatMessageMetadataPassthrough)>>,
+    ) {
         if !self.captures_result_bodies
             || self
                 .lock_state()
                 .as_ref()
                 .is_some_and(|state| state.include_general_metadata)
         {
-            return Vec::new();
+            return;
         }
-        let mut originals = Vec::new();
         for (index, item) in items().iter_mut().enumerate() {
             let (ResponseItem::FunctionCallOutput {
                 internal_chat_message_metadata_passthrough: Some(metadata),
@@ -62,7 +70,9 @@ impl ExecutedToolCalls {
             {
                 continue;
             }
-            originals.push((index, metadata.clone()));
+            if let Some(originals) = &mut originals {
+                originals.push((index, metadata.clone()));
+            }
             if let Some(calls) = metadata.executed_tool_calls.as_mut() {
                 calls.retain(|call| call.tool_result_id().is_some());
             }
@@ -78,7 +88,6 @@ impl ExecutedToolCalls {
                 metadata.cell_id = None;
             }
         }
-        originals
     }
 
     pub(crate) fn restore_request_metadata(

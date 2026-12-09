@@ -281,7 +281,10 @@ fn capture_only_request_metadata_omits_unbound_calls_and_empty_waits() {
     for enabled in [false, true, false] {
         features.set_enabled(Feature::ExecutedToolCallMetadata, enabled);
         recorder.refresh(&features);
-        let saved = recorder.scope_request_metadata(&mut items);
+        let mut disposable = original.clone();
+        recorder.scope_request_metadata(|| &mut disposable);
+        let saved = recorder.scope_request_metadata_for_reuse(&mut items);
+        assert_eq!(disposable, items);
         assert_eq!(
             items,
             if enabled {
@@ -344,7 +347,7 @@ async fn capture_only_request_metadata_preserves_late_bindings_and_restores_full
     assert_eq!(selected(&items), [(1, 1)]);
     assert_eq!(tool_calls_complete(&items[1]), Some(true));
     let original = items.clone();
-    let saved = recorder.scope_request_metadata(&mut items);
+    let saved = recorder.scope_request_metadata_for_reuse(&mut items);
     assert_eq!(selected(&items), [(1, 0)]);
     assert_eq!(tool_calls_complete(&items[1]), None);
     assert_eq!(
@@ -355,7 +358,11 @@ async fn capture_only_request_metadata_preserves_late_bindings_and_restores_full
             .as_deref(),
         Some("exec"),
     );
-    assert!(recorder.scope_request_metadata(&mut items).is_empty());
+    assert!(
+        recorder
+            .scope_request_metadata_for_reuse(&mut items)
+            .is_empty()
+    );
     ExecutedToolCalls::restore_request_metadata(&mut items, saved);
     assert_eq!(items, original);
 
@@ -364,7 +371,7 @@ async fn capture_only_request_metadata_preserves_late_bindings_and_restores_full
     items = history;
     recorder.attach_to_prompt(&mut items, &mut retry_cache);
     assert_eq!(selected(&items), [(1, 1), (1, 2)]);
-    let _ = recorder.scope_request_metadata(&mut items);
+    recorder.scope_request_metadata(|| &mut items);
     assert_eq!(selected(&items), [(1, 0), (1, 1)]);
     assert_eq!(tool_calls_complete(&items[1]), None);
 }
