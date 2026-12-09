@@ -51,8 +51,10 @@ async fn prediction_fork_keeps_inherited_tools() -> Result<()> {
     );
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
+    let command = remote_aware_stdio_server_bin()?;
     let deferred: McpServerConfig = serde_json::from_value(json!({
-        "command": remote_aware_stdio_server_bin()?,
+        "command": command,
+        "cwd": std::path::Path::new(&command).parent(),
         "environment_id": remote_aware_environment_id(),
         "enabled_tools": ["echo"],
         "required": true,
@@ -500,6 +502,7 @@ async fn tool_removal_appends_a_standalone_notice_without_rewriting_history(
     let server_config = |enabled_tools: &[&str], instructions: &str| {
         serde_json::from_value(json!({
             "command": command,
+            "cwd": std::path::Path::new(&command).parent(),
             "environment_id": environment_id,
             "env": {"MCP_TEST_SERVER_INSTRUCTIONS": instructions},
             "enabled_tools": enabled_tools,

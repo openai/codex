@@ -35,6 +35,7 @@ async fn changed_sections_and_entries_append_without_repeating_the_catalog(
     let server_config = |tools: &[&str], instructions: &str, omitted: &[&str]| {
         serde_json::from_value(json!({
             "command": command,
+            "cwd": std::path::Path::new(&command).parent(),
             "environment_id": environment_id,
             "env": {"MCP_TEST_SERVER_INSTRUCTIONS": instructions},
             "enabled_tools": tools,
