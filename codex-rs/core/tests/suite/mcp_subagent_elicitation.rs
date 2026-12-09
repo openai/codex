@@ -110,7 +110,9 @@ pub(super) async fn mcp_server_elicitation_scenario(
     request_kind: RequestKind,
 ) -> Result<Vec<ResponsesRequest>> {
     let server = responses::start_mock_server().await;
-    let test = test_codex().build_with_auto_env(&server).await?;
+    let test = test_codex()
+        .build_with_remote_and_local_env(&server)
+        .await?;
     let mut elicitation = json!({
         "mode": "form",
         "message": "Provide the requested input.",
@@ -146,6 +148,7 @@ pub(super) async fn mcp_server_elicitation_scenario(
     config.mcp_servers.set(serde_json::from_value(json!({
         "elicitation": {
             "command": if cfg!(windows) { "python" } else { "python3" },
+            "cwd": std::env::current_dir()?,
             "args": ["-u", "-c", SERVER, elicitation.to_string()],
             "default_tools_approval_mode": "approve"
         }
