@@ -485,6 +485,9 @@ callers must convert them to `file:` URIs before sending requests:
 Writable handles require `fileWriteStreaming`; `fs/writeBlock` writes a nonempty
 base64 `chunk` of up to 1 MiB at an explicit `offset`.
 
+`fs/writeFile` requires a regular file. On Unix, `fs/copy` checks for an
+existing FIFO destination before starting a file copy.
+
 Path-based filesystem requests accept an optional `sandbox` object. When `sandbox`
 contains a `ReadOnly` or `WorkspaceWrite` policy, the operation runs in a
 hidden helper process launched from the top-level `codex` executable and

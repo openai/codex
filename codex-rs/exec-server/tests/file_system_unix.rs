@@ -15,6 +15,7 @@ use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixListener;
@@ -465,7 +466,7 @@ async fn file_system_no_follow_operations_support_search_only_ancestors(
 #[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn file_system_no_follow_write_rejects_fifo_without_blocking(
+async fn file_system_writes_reject_fifo_without_blocking(
     implementation: FileSystemImplementation,
 ) -> Result<()> {
     let context = create_file_system_context(implementation).await?;
@@ -476,20 +477,54 @@ async fn file_system_no_follow_write_rejects_fifo_without_blocking(
         return Err(std::io::Error::last_os_error().into());
     }
 
-    let result = timeout(
-        Duration::from_secs(1),
-        context.file_system.write_file(
-            &PathUri::from_host_native_path(&fifo)?,
+    let source = tmp.path().join("source");
+    std::fs::write(&source, "must not be copied")?;
+    let source = PathUri::from_host_native_path(source)?;
+    let destination = PathUri::from_host_native_path(&fifo)?;
+    let open_reader = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+    };
+    let fs = context.file_system;
+    let write = |options| {
+        fs.write_file(
+            &destination,
             b"must not be written".to_vec(),
-            WriteFileOptions {
-                follow_symlinks: false,
-            },
+            options,
             /*sandbox*/ None,
+        )
+    };
+    let copy = fs.copy(
+        &source,
+        &destination,
+        CopyOptions { recursive: false },
+        /*sandbox*/ None,
+    );
+    for (name, mut operation) in [
+        (
+            "no-follow write",
+            write(WriteFileOptions {
+                follow_symlinks: false,
+            }),
         ),
-    )
-    .await
-    .context("strict FIFO write must not block")?;
-    assert!(result.is_err());
+        ("write", write(WriteFileOptions::default())),
+        ("copy", copy),
+    ] {
+        let Ok(result) = timeout(Duration::from_secs(1), &mut operation).await else {
+            // Release a blocked open so runtime shutdown can finish on regression.
+            let _reader = open_reader()?;
+            let _ = operation.await;
+            anyhow::bail!("{name} waited for a FIFO reader");
+        };
+        assert!(result.is_err(), "{name} should reject a FIFO");
+    }
+    let _reader = open_reader()?;
+    let error = write(WriteFileOptions::default())
+        .await
+        .expect_err("write should reject a FIFO with a reader");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert!(fifo.symlink_metadata()?.file_type().is_fifo());
     Ok(())
 }

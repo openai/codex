@@ -23,7 +23,7 @@ pub(crate) fn open_sync(path: &Path, mode: FsOpenMode) -> io::Result<std::fs::Fi
             options.read(true);
         }
         FsOpenMode::Replace => {
-            options.write(true).create(true).truncate(true);
+            options.write(true).create(true);
         }
     }
     configure_open(&mut options);
@@ -34,6 +34,10 @@ pub(crate) fn open_sync(path: &Path, mode: FsOpenMode) -> io::Result<std::fs::Fi
             io::ErrorKind::InvalidInput,
             format!("path `{}` is not a file", path.display()),
         ));
+    }
+    // A writable file can still deny metadata access. Validate it before truncating.
+    if mode == FsOpenMode::Replace {
+        file.set_len(/*size*/ 0)?;
     }
     Ok(file)
 }
