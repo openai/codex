@@ -26,6 +26,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use syntect::highlighting::Theme;
 
+#[path = "generated_tests.rs"]
+mod generated_tests;
+
 const FIXTURE_DIR: &str = "tests/fixtures/ui_tree";
 
 struct Fixture {
@@ -617,6 +620,15 @@ fn verify_render(
         assert_eq!(rendered, expected, "{id}");
     }
     // Translation and containment must hold even when accepting new expectations.
+    let (guard, translated) = translated_buffers(actual, paint);
+    assert_eq!(
+        guard, translated,
+        "{id}: viewport origin or surrounding cells"
+    );
+}
+
+// A blank surround would hide a renderer that clears cells outside the viewport.
+fn translated_buffers(actual: &Buffer, paint: impl FnOnce(Rect, &mut Buffer)) -> (Buffer, Buffer) {
     let viewport = Rect::new(2, 1, actual.area.width, actual.area.height);
     let surround = Rect::new(0, 0, viewport.right() + 2, viewport.bottom() + 1);
     let mut guard = Buffer::empty(surround);
@@ -632,10 +644,16 @@ fn verify_render(
         }
     }
     paint(viewport, &mut guard);
-    assert_eq!(
-        guard, translated,
-        "{id}: viewport origin or surrounding cells"
-    );
+    (guard, translated)
+}
+
+#[test]
+fn clearing_a_surrounding_cell_is_observable() {
+    let blank = Buffer::empty(Rect::new(0, 0, 1, 1));
+    let (painted, expected) = translated_buffers(&blank, |_, buffer| {
+        buffer[(0, 0)].reset();
+    });
+    assert_ne!(painted, expected);
 }
 
 #[test]
@@ -852,4 +870,84 @@ fn complete_non_stretching_text_is_height_independent() {
             }
         }
     }
+}
+
+#[test]
+fn single_line_clamp_preserves_its_sibling_across_viewports() {
+    let text = "abcdefghij";
+    let input = json!({"type":"row","props":{"gap":1},"children":[
+        {"type":"text","props":{"maxLines":1},"children":[text]},
+        "!"
+    ]});
+    for width in 3..=10 {
+        let retained = usize::from(width - 3);
+        let row = format!("{}… !", &text[..retained]);
+        for height in 1..=3 {
+            let area = Rect::new(0, 0, width, height);
+            let mut expected = Buffer::empty(area);
+            expected.set_string(0, 0, &row, Style::default());
+            assert_render_paths(&input, &expected);
+        }
+    }
+}
+
+#[test]
+fn styled_clamp_preserves_whole_graphemes_and_marker_style() {
+    for (label, widths) in [("界", [1, 3, 4]), ("e\u{301}", [1, 2, 3])] {
+        let input = json!({"type":"text","props":{"color":"red","weight":"bold","maxLines":1},
+            "children":[format!("a{label}{label}\nnext")]});
+        let style = Style::default().fg(Color::Red).add_modifier(Modifier::BOLD);
+        for (width, row) in
+            widths
+                .into_iter()
+                .zip(["…".to_owned(), "a…".to_owned(), format!("a{label}…")])
+        {
+            for height in 1..=3 {
+                let area = Rect::new(0, 0, width, height);
+                let mut expected = Buffer::empty(area);
+                expected.set_string(0, 0, &row, style);
+                assert_render_paths(&input, &expected);
+            }
+        }
+    }
+}
+
+fn assert_render_paths(input: &Value, expected: &Buffer) {
+    let prepare = || input.to_string().parse::<UiTree>().unwrap().prepare();
+    let theme = Theme::default();
+    let render = |tree: &super::PreparedUiTree, area| {
+        let mut buffer = Buffer::empty(area);
+        tree.render(area, &theme, &mut buffer, /*plain_style*/ None);
+        buffer
+    };
+    let area = expected.area;
+    let alternate = Rect::new(0, 0, area.width + 2, area.height + 1);
+    let fresh = render(&prepare(), area);
+    assert_eq!(&fresh, expected, "{input}, {area:?}: fresh render");
+
+    for measure_area in [area, alternate] {
+        let measured = prepare();
+        measured.measure(measure_area.as_size());
+        assert_eq!(
+            render(&measured, area),
+            fresh,
+            "{input}, measure at {measure_area:?}, render at {area:?}"
+        );
+    }
+    let resized = prepare();
+    assert_eq!(
+        render(&resized, area),
+        fresh,
+        "{input}, {area:?}: before resize"
+    );
+    assert_eq!(
+        render(&resized, alternate),
+        render(&prepare(), alternate),
+        "{input}, {alternate:?}: intermediate resize"
+    );
+    assert_eq!(
+        render(&resized, area),
+        fresh,
+        "{input}, {area:?}: resize away and back"
+    );
 }
