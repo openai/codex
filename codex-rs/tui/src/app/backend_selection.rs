@@ -759,9 +759,11 @@ impl App {
                 Ok(warm) => warm,
                 Err(control) => return Ok(control),
             };
-            if let Some(prepared) = warm {
-                let handoff = self.chat_widget.pause_input_for_resume_handoff();
-                let _handoff = self.prepare_resume_handoff(tui, handoff).await?;
+            if let Some(prepared) = warm
+                && let Some(_handoff) = self
+                    .begin_loaded_handoff(tui, destination, key.thread_id)
+                    .await
+            {
                 self.switch_backend_context(
                     tui,
                     backends,

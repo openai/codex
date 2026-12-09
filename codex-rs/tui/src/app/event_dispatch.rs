@@ -377,7 +377,7 @@ impl App {
             }
             AppEvent::PluginMentionsLoaded { backend, request_id, ref cwd, .. }
                 if backend != app_server.backend_id()
-                    || app_server.pending_plugin_mentions_refresh != Some(request_id)
+                    || self.chat_widget.pending_plugin_mentions_refresh != Some(request_id)
                     || cwds_differ(cwd, self.config.cwd.as_path()) => {}
             AppEvent::ChooseNewSessionCheckout { name }
                 if self.chat_widget.managed_worktree_available() =>
@@ -3120,7 +3120,7 @@ impl App {
             }
             AppEvent::RefreshCloudPluginPicker => {
                 if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud
-                    && app_server.pending_plugin_mentions_refresh.is_none()
+                    && self.chat_widget.pending_plugin_mentions_refresh.is_none()
                 {
                     self.refresh_plugin_mentions(app_server);
                 }
@@ -3129,7 +3129,7 @@ impl App {
                 self.refresh_plugin_mentions(app_server);
             }
             AppEvent::PluginMentionsLoaded { mut result, .. } => {
-                app_server.pending_plugin_mentions_refresh = None;
+                self.chat_widget.pending_plugin_mentions_refresh = None;
                 if !self.config.features.enabled(Feature::Plugins) {
                     result = Ok(None);
                 }

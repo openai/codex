@@ -253,7 +253,10 @@ impl App {
         app_server: &AppServerSession,
         lifecycle: Option<&ServerNotification>,
     ) {
-        if app_server.thread_params_mode() != crate::app_server_session::ThreadParamsMode::Cloud {
+        // Native release hints are consumed by observe_parked_root_event.
+        if app_server.thread_params_mode() != crate::app_server_session::ThreadParamsMode::Cloud
+            || matches!(lifecycle, Some(ServerNotification::ThreadClosed(_)))
+        {
             return;
         }
         let owner = app_server.backend_id();

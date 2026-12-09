@@ -327,8 +327,12 @@ impl ThreadView {
             {
                 return;
             }
-            AppEvent::PluginMentionsLoaded { generation, .. }
-                if generation != self.chat_widget.plugin_account_generation =>
+            AppEvent::PluginMentionsLoaded {
+                generation,
+                request_id,
+                ..
+            } if generation != self.chat_widget.plugin_account_generation
+                || self.chat_widget.pending_plugin_mentions_refresh != Some(request_id) =>
             {
                 return;
             }
@@ -414,6 +418,7 @@ impl ThreadView {
             | AppEvent::FetchModels { .. }
             | AppEvent::ModelsLoaded { .. }
             | AppEvent::ApiKeyCompatModelsLoaded { .. }
+            | AppEvent::RefreshCloudPluginPicker
             | AppEvent::RefreshPluginMentions
             | AppEvent::PluginMentionsLoaded { .. }
             | AppEvent::FetchInstalledConnectorMentions { .. }

@@ -9379,7 +9379,7 @@ async fn change_directory_scenario() -> Result<()> {
     let skills = AppEvent::SkillsListLoaded { cwd, result };
     let generation = app.chat_widget.plugin_account_generation;
     let plugin_refresh = uuid::Uuid::new_v4();
-    server.pending_plugin_mentions_refresh = Some(plugin_refresh);
+    app.chat_widget.pending_plugin_mentions_refresh = Some(plugin_refresh);
     let backend = server.backend_id();
     let plugin_mentions = |cwd, request_id| AppEvent::PluginMentionsLoaded {
         generation,
@@ -9403,11 +9403,14 @@ async fn change_directory_scenario() -> Result<()> {
     for event in [diff, skills, plugins, superseded_plugins, branch] {
         app.handle_event(&mut tui, &mut server, event).await?;
     }
-    assert_eq!(server.pending_plugin_mentions_refresh, Some(plugin_refresh));
+    assert_eq!(
+        app.chat_widget.pending_plugin_mentions_refresh,
+        Some(plugin_refresh)
+    );
     let current_plugins = plugin_mentions(trusted.clone(), plugin_refresh);
     app.handle_event(&mut tui, &mut server, current_plugins)
         .await?;
-    assert_eq!(server.pending_plugin_mentions_refresh, None);
+    assert_eq!(app.chat_widget.pending_plugin_mentions_refresh, None);
     let path = trusted.to_str().expect("trusted path");
     let output = history().join("").replace(path, "<PROJECT>");
     let message = &output[output.rfind('•').expect("change")..];

@@ -153,10 +153,6 @@ impl App {
         backend: &BackendSettings,
         picker: bool,
     ) -> std::result::Result<Option<LoadedRoot>, AppRunControl> {
-        // A native Cloud worker admits writes on its foreground stream only.
-        if server.thread_params_mode() == crate::app_server_session::ThreadParamsMode::Cloud {
-            return Ok(None);
-        }
         let store = self
             .threads
             .parked_stores
@@ -294,6 +290,37 @@ impl App {
         }))
     }
 
+    pub(super) async fn begin_loaded_handoff(
+        &mut self,
+        tui: &mut tui::Tui,
+        server: &AppServerSession,
+        id: ThreadId,
+    ) -> Option<Arc<()>> {
+        let guard = self.chat_widget.pause_input_for_resume_handoff();
+        self.drain_outgoing_thread_events(/*reattached*/ None).await;
+        if server.thread_params_mode() == crate::app_server_session::ThreadParamsMode::Cloud {
+            self.cancel_cloud_inventory_refresh(server).await;
+            let writable = match server.request_handle() {
+                AppServerRequestHandle::Cloud(cloud) => cloud
+                    .select_loaded_thread(id.to_string())
+                    .await
+                    .unwrap_or(false),
+                _ => false,
+            };
+            if !writable {
+                self.invalidate_parked_view(server.backend_id().thread(id));
+                drop(guard);
+                self.chat_widget.maybe_send_next_queued_input();
+                tui.frame_requester().schedule_frame();
+                return None;
+            }
+        }
+        if !self.docked_task_opening(tui) {
+            tui.defer_thread_switch_clear();
+        }
+        Some(guard)
+    }
+
     pub(super) async fn select_loaded_root(
         &mut self,
         tui: &mut tui::Tui,
@@ -301,7 +328,10 @@ impl App {
         key: ThreadKey,
         from_picker: bool,
     ) -> Result<Option<AppRunControl>> {
-        if !self.threads.parked_stores.contains_key(&key) {
+        // The same-backend picker interrupts recovery before issuing its cold resume.
+        if (from_picker && self.reconnect.cloud_resume.is_some())
+            || !self.threads.parked_stores.contains_key(&key)
+        {
             return Ok(None);
         }
         let prepared = match self
@@ -315,8 +345,9 @@ impl App {
         if !from_picker {
             self.paint_docked_task_opening(tui, key.thread_id)?;
         }
-        let guard = self.chat_widget.pause_input_for_resume_handoff();
-        let _guard = self.prepare_resume_handoff(tui, guard).await?;
+        let Some(_guard) = self.begin_loaded_handoff(tui, server, key.thread_id).await else {
+            return Ok(None);
+        };
         self.capture_root_for_navigation();
         self.capture_session_inputs(server.backend_id()).await;
         self.detach_idle_threads_for_navigation(server, key).await;

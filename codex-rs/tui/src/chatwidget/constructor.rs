@@ -286,6 +286,7 @@ impl ChatWidget {
             ide_context: IdeContextState::default(),
             plugins_cache: PluginsCacheState::default(),
             plugin_account_generation: ConnectorScopeGeneration::default(),
+            pending_plugin_mentions_refresh: None,
             plugins_fetch_state: PluginListFetchState::default(),
             plugin_remote_sections_loading: false,
             plugin_remote_sections_loaded: false,

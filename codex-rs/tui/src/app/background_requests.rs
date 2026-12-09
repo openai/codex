@@ -635,9 +635,9 @@ impl App {
         });
     }
 
-    pub(super) fn refresh_plugin_mentions(&mut self, app_server: &mut AppServerSession) {
+    pub(super) fn refresh_plugin_mentions(&mut self, app_server: &AppServerSession) {
         let request_id = Uuid::new_v4();
-        app_server.pending_plugin_mentions_refresh = Some(request_id);
+        self.chat_widget.pending_plugin_mentions_refresh = Some(request_id);
         let cwd = self.config.cwd.to_path_buf();
         let request_handle = app_server.request_handle();
         let app_event_tx = self.chat_widget.event_sender().clone();

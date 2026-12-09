@@ -281,6 +281,7 @@ impl ChatWidget {
     pub(crate) fn invalidate_plugin_inventory(&mut self) {
         self.invalidate_connector_scope();
         self.plugin_account_generation = self.connector_scope_generation();
+        self.pending_plugin_mentions_refresh = None;
         self.on_plugin_mentions_loaded(Ok(None));
         self.plugins_cache = PluginsCacheState::Uninitialized;
         self.plugins_fetch_state = PluginListFetchState::default();

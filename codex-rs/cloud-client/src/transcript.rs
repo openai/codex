@@ -17,6 +17,7 @@ pub struct TranscriptEvent {
 /// Changes to the account's thread list reported over an attachment.
 pub enum InventoryChange {
     Archived(String),
+    SettingsUpdated(String),
     Unarchived(String),
     Refresh,
 }
@@ -111,6 +112,7 @@ const THREAD_STATUS_CHANGED: u32 = 3;
 const THREAD_ARCHIVED: u32 = 4;
 const THREAD_UNARCHIVED: u32 = 6;
 const THREAD_NAME_UPDATED: u32 = 10;
+const THREAD_SETTINGS_UPDATED: u32 = 19;
 const TURN_STARTED: u32 = 21;
 const TURN_COMPLETED: u32 = 23;
 pub(super) const ITEM_STARTED: u32 = 27;
@@ -142,7 +144,7 @@ impl Event {
         };
         let (tag, values) = wire::notification(bytes).ok().flatten()?;
         match tag {
-            THREAD_ARCHIVED | THREAD_UNARCHIVED => {
+            THREAD_ARCHIVED | THREAD_UNARCHIVED | THREAD_SETTINGS_UPDATED => {
                 let envelope =
                     wire::merge_messages::<wire::Envelope<crate::wire::ThreadIdRequest>>(values)
                         .ok()?;
@@ -152,6 +154,8 @@ impl Event {
                 }
                 Some(if tag == THREAD_ARCHIVED {
                     InventoryChange::Archived(id)
+                } else if tag == THREAD_SETTINGS_UPDATED {
+                    InventoryChange::SettingsUpdated(id)
                 } else {
                     InventoryChange::Unarchived(id)
                 })

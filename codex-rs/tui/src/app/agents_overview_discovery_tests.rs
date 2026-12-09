@@ -8,6 +8,7 @@ use crate::app::backend_sessions::BackendSessions;
 use crate::app::resume_preparation::BackendSettings;
 use crate::app::tests::test_thread_session;
 use crate::app::tests::test_turn;
+use crate::app::thread_events::ThreadEventStore;
 use crate::app_event::AgentsOverviewAction;
 use crate::app_server_session::AppServerSessionEvent;
 use crate::app_server_session::ThreadParamsMode;
@@ -1003,6 +1004,55 @@ async fn navigation_without_an_unsubscribe_keeps_the_cloud_page() -> Result<()> 
         Err(tokio::sync::oneshot::error::TryRecvError::Empty)
     ));
     app.agents_overview.refresh_task.take().unwrap().abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn selecting_a_loaded_cloud_root_releases_an_in_flight_inventory_page() -> Result<()> {
+    let mut app = make_test_app().await;
+    let owner = BackendId::new();
+    let id = ThreadId::new();
+    let (cloud, mut commands, _events) = overview_session_stub(owner, ThreadParamsMode::Cloud);
+    attach_current_cloud_chat(&mut app, &cloud, owner, "codex_cloud");
+    let key = owner.thread(id);
+    let session = test_thread_session(id, app.config.cwd.to_path_buf());
+    let mut store = ThreadEventStore::new_with_session(
+        /*capacity*/ 8,
+        session,
+        vec![test_turn("running", TurnStatus::InProgress, Vec::new())],
+    );
+    assert!(store.has_parked_turn());
+    let replay_store = Arc::new(tokio::sync::Mutex::new(store));
+    app.threads.parked_stores.insert(
+        key,
+        super::backend_threads::ParkedSubscription::new(Arc::clone(&replay_store)),
+    );
+    app.refresh_agents_overview_threads(&cloud);
+    let mut page = next_cloud_overview_list(&mut commands).await;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    app.chat_widget.insert_str("source draft");
+    let source_viewport = ratatui::layout::Rect::new(0, 3, 80, 20);
+    tui.terminal.set_viewport_area(source_viewport);
+    let (handoff, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(app.begin_loaded_handoff(&mut tui, &cloud, id), async {
+            page.response.closed().await;
+            let select = commands.recv().await.expect("select loaded Cloud thread");
+            assert!(matches!(select.operation, CloudOperation::SelectLoadedThread(thread_id) if thread_id == id.to_string()));
+            select.response.send(Ok(Ok(json!(false)))).unwrap();
+        })
+    }).await?;
+    assert!(handoff.is_none());
+    assert_eq!(app.chat_widget.composer_text_with_pending(), "source draft");
+    assert_eq!(tui.terminal.viewport_area, source_viewport);
+    assert!(!tui.has_deferred_thread_switch_clear());
+    let retained = &app
+        .threads
+        .parked_stores
+        .get(&key)
+        .expect("parked replay store")
+        .store;
+    assert!(Arc::ptr_eq(retained, &replay_store));
+    assert_eq!(retained.lock().await.active_turn_id(), Some("running"));
     Ok(())
 }
 

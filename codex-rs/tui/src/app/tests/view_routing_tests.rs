@@ -546,6 +546,92 @@ async fn parked_view_coalesces_refreshes_and_expires_navigation() -> Result<()> 
 }
 
 #[tokio::test]
+async fn warm_cloud_editors_keep_their_own_plugin_picker_refresh() -> Result<()> {
+    use codex_app_server_client::AppServerClient;
+    use codex_app_server_client::CloudClient;
+    use codex_app_server_client::CloudCommand;
+    use codex_app_server_client::CloudOperation;
+    use codex_app_server_protocol::ClientRequest;
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    async fn catalog(commands: &mut mpsc::Receiver<CloudCommand>) -> Result<CloudCommand> {
+        let command = timeout(Duration::from_secs(5), commands.recv())
+            .await?
+            .expect("catalog request");
+        assert!(
+            matches!(&command.operation, CloudOperation::Request(request)
+            if matches!(request.as_ref(), ClientRequest::PluginInstalled { params, .. } if params.cwds.is_none())),
+            "expected a Cloud plugin/installed catalog request"
+        );
+        Ok(command)
+    }
+
+    let (mut app, mut tui, mut events) = Box::pin(make_routed_test_app()).await?;
+    app.config.features.enable(Feature::Plugins)?;
+    let owner = crate::backend_id::BackendId::new();
+    let (client, mut commands, _notifications) = CloudClient::channel(/*capacity*/ 4);
+    let mut server = AppServerSession::new(
+        owner,
+        AppServerClient::Cloud(client),
+        crate::ThreadParamsMode::Cloud,
+    );
+    app.bind_test_backend(owner);
+    let first = owner.thread(ThreadId::new());
+    app.bind_thread_view(Some(first.thread_id));
+    let first_sender = app.chat_widget.event_sender().clone();
+    let (second, second_sender) = add_parked_widget(&mut app, &mut tui);
+    while events.try_recv().is_ok() {}
+
+    first_sender.send(AppEvent::RefreshCloudPluginPicker);
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    let older = catalog(&mut commands).await?;
+    first_sender.send(AppEvent::RefreshPluginMentions);
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    let newer = catalog(&mut commands).await?;
+
+    app.select_loaded_view(second);
+    while events.try_recv().is_ok() {}
+    for (request, result) in [
+        (newer, Ok(Ok(serde_json::json!({"marketplaces": []})))),
+        (older, Err(std::io::Error::other("superseded catalog"))),
+    ] {
+        request.response.send(result).unwrap();
+        let event = timeout(Duration::from_secs(5), events.recv())
+            .await?
+            .expect("catalog result");
+        app.handle_event(&mut tui, &mut server, event).await?;
+    }
+
+    // Both queries belong to the parked editor. One refresh can serve them on return.
+    first_sender.send(AppEvent::RefreshCloudPluginPicker);
+    first_sender.send(AppEvent::RefreshCloudPluginPicker);
+    second_sender.send(AppEvent::RefreshCloudPluginPicker);
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    let pending = queued_updates(&app, first, |event| {
+        matches!(
+            event,
+            AppEvent::PluginMentionsLoaded { .. } | AppEvent::RefreshCloudPluginPicker
+        )
+    });
+    assert_matches!(
+        pending.as_slice(),
+        [
+            AppEvent::PluginMentionsLoaded {
+                result: Ok(Some(_)),
+                ..
+            },
+            AppEvent::RefreshCloudPluginPicker
+        ]
+    );
+    let _second_query = catalog(&mut commands).await?;
+    app.select_loaded_view(first);
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    let _first_query = catalog(&mut commands).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn parked_inventory_keeps_every_request_and_result() -> Result<()> {
     use codex_app_server_protocol::McpServerStatusDetail::Full;
     use codex_app_server_protocol::McpServerStatusDetail::ToolsAndAuthOnly;
@@ -707,12 +793,18 @@ async fn parked_editors_revalidate_account_and_app_changes_on_their_backend() ->
         },
     )
     .await;
+    let request_id = uuid::Uuid::new_v4();
+    app.thread_views
+        .get_mut(own)
+        .unwrap()
+        .chat_widget
+        .pending_plugin_mentions_refresh = Some(request_id);
     let sender = parked(&app, own).event_sender();
     for generation in [generation, previous] {
         sender.send(AppEvent::PluginMentionsLoaded {
             generation,
             backend: server.backend_id(),
-            request_id: uuid::Uuid::new_v4(),
+            request_id,
             cwd: app.config.cwd.to_path_buf(),
             result: Ok(None),
         });

@@ -46,6 +46,8 @@ pub enum CloudOperation {
     },
     /// Sent on the scoped channel after the caller has prepared the replacement view.
     CommitPreparedResume,
+    /// Select a continuously observed attachment without fetching another snapshot.
+    SelectLoadedThread(String),
     /// Environment selection stays on the private transport, outside the app-server wire.
     StartThreadWithEnvironment {
         request_id: RequestId,
@@ -153,7 +155,7 @@ pub struct CloudRequestHandle {
     plugin_catalog: Option<Arc<CloudPluginCatalog>>,
 }
 
-/// Tracks only losses queued for delivery. The worker remains the sole owner
+/// Tracks disconnects and orderly releases queued for delivery. The worker remains the sole owner
 /// of the active attachment. A successful replacement supersedes earlier losses
 /// for that conversation, even if the replacement itself later ends.
 #[derive(Clone, Default)]
@@ -259,6 +261,13 @@ impl CloudClient {
 
     pub(crate) async fn next_event(&mut self) -> Option<AppServerEvent> {
         while let Some(event) = self.events.recv().await {
+            if let AppServerEvent::CloudInventoryChanged(Some(notification)) = &event
+                && let codex_app_server_protocol::ServerNotification::ThreadClosed(closed) =
+                    notification.as_ref()
+                && !self.stream_losses.should_deliver(&closed.thread_id)
+            {
+                continue;
+            }
             if let AppServerEvent::ThreadStreamDisconnected(error) = &event
                 && !self.stream_losses.should_deliver(&error.thread_id)
             {
@@ -579,6 +588,12 @@ impl CloudRequestHandle {
         let response = self.send(CloudOperation::CommitPreparedResume).await;
         let reused: Option<bool> = crate::decode_typed_response("thread/resume", response)?;
         Ok(reused.unwrap_or_default())
+    }
+
+    /// Makes a loaded stream writable. A miss leaves the foreground attachment in place.
+    pub async fn select_loaded_thread(&self, thread_id: String) -> Result<bool, TypedRequestError> {
+        let select = CloudOperation::SelectLoadedThread(thread_id);
+        crate::decode_typed_response("select loaded Cloud thread", self.send(select).await)
     }
 
     /// Returns a receiver when navigation retains the attachment. It identifies the

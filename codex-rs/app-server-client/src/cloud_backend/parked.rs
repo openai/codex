@@ -38,6 +38,11 @@ impl Attachment {
         event: &cloud::Event,
         follow_starts: bool,
     ) -> Option<cloud::ThreadStatus> {
+        if let Some(cloud::InventoryChange::SettingsUpdated(id)) = event.inventory_change()
+            && id == self.thread_id
+        {
+            self.settings_changed_at = Some(tokio::time::Instant::now());
+        }
         let status = event.thread_status_for(&self.thread_id);
         match &status {
             Some(cloud::ThreadStatus::Active { .. }) => {
@@ -71,7 +76,7 @@ pub(super) struct Reply {
     pub(super) attachment: Attachment,
     pub(super) reservation: std::sync::Weak<()>,
     pub(super) checking: bool,
-    pub(super) thread: Option<protocol::Thread>,
+    pub(super) settings: Option<Box<protocol::ThreadResumeResponse>>,
     pub(super) status: Option<(String, cloud::ThreadStatus)>,
 }
 
@@ -83,6 +88,18 @@ impl Reply {
 }
 
 impl Replies {
+    // Report local stream retirement after the final frames, leaving the conversation open.
+    pub(super) fn notify_released(
+        &self,
+        thread_id: String,
+        output: &mpsc::UnboundedSender<AppServerEvent>,
+    ) {
+        self.stream_losses.record(&thread_id);
+        let closed = protocol::ThreadClosedNotification { thread_id };
+        let notice = Box::new(protocol::ServerNotification::ThreadClosed(closed));
+        let _ = output.send(AppServerEvent::CloudInventoryChanged(Some(notice)));
+    }
+
     pub(super) fn retain_for_navigation(
         &mut self,
         id: &str,
@@ -133,6 +150,10 @@ impl Replies {
         // its ordinary events until selection commits new settings.
         self.probe_suspended = true;
         self.refresh = None;
+        self.poll_ready_turn_events(output)
+    }
+
+    fn poll_ready_turn_events(&mut self, output: &mpsc::UnboundedSender<AppServerEvent>) -> bool {
         for _ in 0..PREPARED_EVENT_LIMIT {
             if self.active.is_none()
                 || tokio::task::unconstrained(self.forward_next(output))
@@ -154,7 +175,7 @@ impl Replies {
         if let Some(thread) = self
             .parked
             .iter_mut()
-            .filter_map(|reply| reply.thread.as_mut())
+            .filter_map(|reply| reply.settings.as_mut().map(|settings| &mut settings.thread))
             .find(|thread| thread.id == params.thread_id)
         {
             thread.name = Some(params.name.clone());
@@ -172,10 +193,73 @@ impl Replies {
                 attachment,
                 reservation: Default::default(),
                 checking,
-                thread: None,
+                settings: None,
                 status: self.latest_status.take(),
             });
         }
+    }
+
+    pub(super) fn select_loaded_thread(
+        &mut self,
+        id: &str,
+        requests: &mut requests::Requests,
+        output: &mpsc::UnboundedSender<AppServerEvent>,
+        response: oneshot::Sender<std::io::Result<crate::RequestResult>>,
+    ) {
+        if response.is_closed() {
+            return;
+        }
+        let selected = matches!(&requests.loaded, Some(saved) if saved.thread.id == id);
+        if selected && !self.poll_ready_turn_events(output) {
+            let active = self.active.as_ref();
+            if active.is_some_and(|a| a.thread_id == id && a.settings_changed_at.is_none()) {
+                if response.send(Ok(Ok(Value::Bool(true)))).is_ok() {
+                    self.probe_suspended = false;
+                }
+                return;
+            }
+        }
+        let parked = self.connected_parked(id, output).filter(|&(index, quiet)| {
+            let reply = &self.parked[index];
+            let current = quiet && reply.attachment.settings_changed_at.is_none();
+            current && reply.settings.is_some() && reply.attachment.turn.is_some()
+        });
+        // Transfer write admission and settings only if the caller accepts.
+        if response.send(Ok(Ok(Value::Bool(parked.is_some())))).is_ok()
+            && let Some((index, _)) = parked
+            && let Some(settings) = self.parked[index].settings.take()
+        {
+            self.promote_parked(id, output);
+            self.park_loaded(requests.loaded.replace(settings));
+        }
+    }
+
+    pub(super) fn connected_parked(
+        &mut self,
+        id: &str,
+        output: &mpsc::UnboundedSender<AppServerEvent>,
+    ) -> Option<(usize, bool)> {
+        let mut index = self
+            .parked
+            .iter()
+            .position(|reply| reply.attachment.thread_id == id)?;
+        // Cold preparation can reuse a live stream. Cached settings also need a quiet probe.
+        for _ in 0..PREPARED_EVENT_LIMIT {
+            let reply = &mut self.parked[index];
+            match check_reply_stream(&mut reply.attachment.stream) {
+                Ok(None) => return Some((index, true)),
+                Ok(Some(event)) => {
+                    reply.checking = true;
+                    self.forward_parked(index, Some(Ok(event)), output);
+                    index = self.parked.len() - 1;
+                }
+                Err(error) => {
+                    self.forward_parked(index, error.map(Err), output);
+                    return None;
+                }
+            }
+        }
+        Some((index, false))
     }
 
     pub(super) fn promote_parked(
@@ -255,6 +339,12 @@ impl Replies {
         settings: Box<protocol::ThreadResumeResponse>,
     ) {
         self.probe_suspended = false;
+        // A settings change received during activation can be newer than the snapshot.
+        if let Some(active) = &mut self.active {
+            active
+                .settings_changed_at
+                .take_if(|at| Some(*at) < self.settings_read_at);
+        }
         if self.turn_revision == 0
             && let Some(active) = &mut self.active
             && matches!(
@@ -274,7 +364,7 @@ impl Replies {
                 .iter_mut()
                 .find(|reply| reply.attachment.thread_id == previous.thread.id)
         {
-            parked.thread = Some(previous.thread);
+            parked.settings = Some(previous);
         }
     }
 
@@ -297,7 +387,9 @@ impl Replies {
                 reply.checking = false;
                 if reply.attachment.turn.is_none() {
                     budget.made_progress();
-                    self.parked.remove(index);
+                    if let Some(retired) = self.parked.remove(index) {
+                        self.notify_released(retired.attachment.thread_id, output);
+                    }
                     return Poll::Ready(());
                 }
                 continue;
@@ -330,6 +422,8 @@ impl Replies {
             }
             if reply.checking || reply.attachment.turn.is_some() {
                 self.parked.push_back(reply);
+            } else {
+                self.notify_released(reply.attachment.thread_id, output);
             }
         } else if reply.attachment.turn.is_some() {
             self.report_loss(
@@ -337,6 +431,8 @@ impl Replies {
                 Some(REOPEN_CLOUD_THREAD),
                 output,
             );
+        } else {
+            self.notify_released(reply.attachment.thread_id, output);
         }
     }
 }

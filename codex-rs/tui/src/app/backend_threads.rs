@@ -343,6 +343,10 @@ impl App {
             return;
         };
         let key = owner.thread(id);
+        if inventory && matches!(notification, ServerNotification::ThreadClosed(_)) {
+            self.forget_parked_root(key);
+            return;
+        }
         // Inventory rows report agent status; only removals also end a stream.
         let affects_stream = !inventory
             || matches!(

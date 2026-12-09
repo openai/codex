@@ -77,6 +77,7 @@ pub struct CloudRecoverySignInChanged;
 
 struct Attachment {
     turn: Option<RunningTurn>,
+    settings_changed_at: Option<tokio::time::Instant>,
     identified: Vec<oneshot::Sender<String>>,
     thread_id: String,
     stream: ReplyStream,
@@ -101,6 +102,7 @@ enum RestoredTurn {
 
 #[derive(Default)]
 struct Replies {
+    settings_read_at: Option<tokio::time::Instant>,
     catching_up: bool,
     restored_turn: Option<RestoredTurn>,
     probe_suspended: bool,
@@ -427,6 +429,11 @@ impl Replies {
         }
         self.stream_losses.supersede(id);
         self.park_outgoing(checking);
+        if let Some(idle) = self.active.take()
+            && idle.thread_id != id
+        {
+            self.notify_released(idle.thread_id, output);
+        }
         self.latest_status = None;
     }
 
@@ -442,6 +449,9 @@ impl Replies {
             turn: restored_turn_id.as_ref().map(|id| RunningTurn {
                 turn_id: Some(id.clone()),
             }),
+            // A new stream may have missed updates between the settings read and Attach.
+            // Require a settings read under observation before using its cached settings.
+            settings_changed_at: Some(tokio::time::Instant::now()),
             identified: Vec::new(),
             thread_id: id.to_owned(),
             stream,
@@ -594,6 +604,7 @@ async fn run_worker_with_prepared(
         }
         // A deliberate selection owns the next attachment, even if its handshake fails.
         let canceled = if selects_attachment {
+            replies.settings_read_at = Some(tokio::time::Instant::now());
             let previous = prepared
                 .take()
                 .and_then(|candidate| candidate.canceled_recovery);
@@ -609,6 +620,14 @@ async fn run_worker_with_prepared(
             CloudOperation::Shutdown => {
                 let _ = command.response.send(Ok(Ok(Value::Null)));
                 return;
+            }
+            CloudOperation::SelectLoadedThread(id) => {
+                if prepared.is_some() {
+                    let _ = command.response.send(Ok(Ok(Value::Bool(false))));
+                } else {
+                    replies.select_loaded_thread(&id, requests, output, command.response);
+                }
+                continue;
             }
             CloudOperation::ThreadNameSaved(params) => {
                 replies.thread_name_saved(requests, params, output);
@@ -971,8 +990,8 @@ async fn prepare_thread_resume(
             let value = serde_json::to_value(&settings)?;
             let id = &settings.thread.id;
             let reservation = Arc::new(());
-            let opened = if let Some(reply) = replies.parked.iter_mut().find(|reply| &reply.attachment.thread_id == id) {
-                reply.reservation = Arc::downgrade(&reservation);
+            let opened = if let Some((index, _)) = replies.connected_parked(id, output) {
+                replies.parked[index].reservation = Arc::downgrade(&reservation);
                 None
             } else {
                 replies.open_attachment(id, requests.client.attach(id), output).await?
@@ -1142,7 +1161,7 @@ async fn handle_request(
         return requests.read_thread(
             params,
             status,
-            parked.and_then(|reply| reply.thread.as_ref()),
+            parked.and_then(|reply| reply.settings.as_ref().map(|settings| &settings.thread)),
         );
     }
     if let protocol::ClientRequest::ThreadUnsubscribe { params, .. } = &request {
@@ -1331,6 +1350,7 @@ fn forward(
                     ),
                 ),
                 Some(cloud::InventoryChange::Refresh) => None,
+                Some(cloud::InventoryChange::SettingsUpdated(_)) => return,
                 None => return,
             };
             let _ = output.send(AppServerEvent::CloudInventoryChanged(lifecycle.map(Box::new)));
