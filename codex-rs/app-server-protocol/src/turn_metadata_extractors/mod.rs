@@ -1,4 +1,5 @@
 //! Derives ordered facts from one projected item. Unsupported items leave the turn unavailable.
+//! Keep the combined records smaller than their source item apart from minor encoding overhead.
 
 use crate::ThreadItemPayload;
 use crate::ThreadTurnMetadataRecord;

@@ -22,16 +22,15 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[tokio::test]
 async fn resumed_summary_continues_into_metadata_list() -> Result<()> {
-    let queries: Vec<_> = (0..17).map(|i| format!("query {}", i % 16)).collect();
-    let mut call = responses::ev_web_search_call_done("search-0", "completed", "source");
-    call["item"]["action"]["queries"] = json!(queries);
-    let model = create_mock_responses_server_sequence_unchecked(vec![responses::sse(vec![
-        responses::ev_response_created("search"),
-        call,
+    let mut events = vec![responses::ev_response_created("search")];
+    events.extend((0..17).map(|i| {
+        responses::ev_web_search_call_done(&format!("search-{i}"), "completed", "source")
+    }));
+    events.extend([
         responses::ev_assistant_message("answer", "Found it."),
         responses::ev_completed("search"),
-    ])])
-    .await;
+    ]);
+    let model = create_mock_responses_server_sequence_unchecked(vec![responses::sse(events)]).await;
     let home = TempDir::new()?;
     MockResponsesConfig::new(&model.uri()).write(home.path())?;
     let mut writer = TestAppServer::builder()
@@ -48,15 +47,11 @@ async fn resumed_summary_continues_into_metadata_list() -> Result<()> {
         .thread;
     let (turn, saved) = complete_with_metadata(&mut writer, &thread.id).await?;
     let records = saved["data"].as_array().unwrap();
-    assert_eq!(records[0]["record"]["query"], "source");
-    assert!(records[1..].iter().all(|r| r["record"]["query"].is_null()));
-    assert_eq!(
-        records
-            .iter()
-            .map(|r| r["record"]["queries"][0].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        queries
-    );
+    assert_eq!(records.len(), 17);
+    for (i, entry) in records.iter().enumerate() {
+        assert_eq!(entry["sourceItemId"], format!("search-{i}"));
+        assert_eq!(entry["record"]["query"], "source");
+    }
     drop(writer);
 
     let mut reader = TestAppServer::builder()
