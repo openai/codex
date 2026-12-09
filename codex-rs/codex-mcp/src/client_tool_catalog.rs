@@ -3,6 +3,7 @@
 //! Apps clients read the provider's current catalog without retaining old arrays.
 //! Only active readers, calls, and frozen model bindings pin earlier snapshots.
 //! Explicit refreshes publish after calls using this client's current revision finish.
+//! Shared Apps updates can be adopted while calls run, including by nested calls.
 //! Equivalent shared publications preserve calls, but explicit refreshes invalidate them.
 //! Ordinary servers coalesce list-change notifications and publish only a stable listing.
 //! Notifications update discovery without waiting for admitted calls to finish.
@@ -23,6 +24,7 @@ use codex_rmcp_client::ToolListRevision;
 use tokio::sync::Mutex;
 use tokio::sync::RwLock;
 use tokio::sync::RwLockReadGuard;
+use tokio::sync::Semaphore;
 use tokio::sync::watch;
 use tokio::time::Instant;
 use tracing::Instrument;
@@ -30,6 +32,8 @@ use tracing::Instrument;
 use crate::tools::ToolInfo;
 
 type ToolCatalogUpdates = watch::Receiver<Option<Arc<ConnectorRuntimeSnapshot<ToolInfo>>>>;
+// Match Tokio's RwLock reader limit, including on 32-bit targets.
+const CALL_PERMITS: u32 = u32::MAX >> 3;
 const NOTIFICATION_REFRESH_COOLDOWN: Duration = Duration::from_secs(5);
 
 /// The exact Apps catalog returned by an awaited refresh of one published runtime.
@@ -43,10 +47,11 @@ pub struct CodexAppsToolSnapshot {
 
 pub(crate) struct ClientToolCatalog {
     current: RwLock<CatalogState>,
-    /// Explicit refreshes still wait for call preparation and execution.
-    calls: RwLock<()>,
-    /// Serialize fetches and retain the next retry time after failure or cancellation.
-    refresh_lock: Mutex<Option<Instant>>,
+    /// A hard refresh waits for every admitted call before publishing.
+    calls: Semaphore,
+    /// Serialize fetches without locking the catalog or cooldown across I/O.
+    refresh_slot: Semaphore,
+    retry_after: Mutex<Option<Instant>>,
     /// Starts at zero so notifications during the initial listing stay pending.
     listed_notification_revision: AtomicU64,
 }
@@ -106,8 +111,9 @@ impl ClientToolCatalog {
                 last_refresh_revision: 0,
                 source,
             }),
-            refresh_lock: Mutex::new(None),
-            calls: RwLock::new(()),
+            refresh_slot: Semaphore::new(/*permits*/ 1),
+            retry_after: Mutex::new(None),
+            calls: Semaphore::new(CALL_PERMITS as usize),
             listed_notification_revision: AtomicU64::new(0),
         }
     }
@@ -129,7 +135,7 @@ impl ClientToolCatalog {
                         // Hold the watch borrow while checking its version so the tools and
                         // revision come from the same publication.
                         let snapshot = updates.borrow();
-                        (!updates.has_changed().unwrap_or(false)).then(|| {
+                        (!snapshot.has_changed()).then(|| {
                             snapshot
                                 .as_ref()
                                 .map(|snapshot| {
@@ -177,10 +183,6 @@ impl ClientToolCatalog {
     /// Refresh ordinary server catalogs, coalescing concurrent readers. Never mark a
     /// listing current if another notification arrived while fetching its pages.
     /// Retry once; persistent churn stays pending until the retry cooldown expires.
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "refreshes must remain serialized through fetching and catalog publication"
-    )]
     pub(crate) async fn refresh_after_notifications<F, Fut>(
         &self,
         notifications: &ToolListRevision,
@@ -195,16 +197,19 @@ impl ClientToolCatalog {
             return Ok(());
         }
         let deadline = Instant::now() + timeout;
-        let mut retry_after = tokio::time::timeout_at(deadline, self.refresh_lock.lock())
+        let _refresh = tokio::time::timeout_at(deadline, self.refresh_slot.acquire())
             .await
-            .context("MCP tool catalog refresh timed out")?;
-        if self.notifications_current(notifications)
-            || retry_after.is_some_and(|deadline| Instant::now() < deadline)
+            .context("MCP tool catalog refresh timed out")??;
         {
-            return Ok(());
+            let mut retry_after = self.retry_after.lock().await;
+            if self.notifications_current(notifications)
+                || retry_after.is_some_and(|deadline| Instant::now() < deadline)
+            {
+                return Ok(());
+            }
+            // Also bound retries if the caller cancels this future during the fetch.
+            *retry_after = Some(deadline + NOTIFICATION_REFRESH_COOLDOWN);
         }
-        // Also bound retries if the caller cancels this future during the fetch.
-        *retry_after = Some(deadline + NOTIFICATION_REFRESH_COOLDOWN);
         let result = tokio::time::timeout_at(deadline, async {
             for _ in 0..2 {
                 let revision = notifications.current();
@@ -228,7 +233,7 @@ impl ClientToolCatalog {
         .await
         .context("MCP tool catalog refresh timed out")
         .and_then(std::convert::identity);
-        *retry_after = result
+        *self.retry_after.lock().await = result
             .is_err()
             .then(|| Instant::now() + NOTIFICATION_REFRESH_COOLDOWN);
         result
@@ -236,10 +241,6 @@ impl ClientToolCatalog {
 
     /// Validate under the caller's publication guard after fetching and draining calls.
     /// The guard covers both shared-provider publication and this client's revision update.
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "refreshes must remain serialized through fetching and catalog publication"
-    )]
     pub(crate) async fn refresh<C, R, Fut, G>(
         &self,
         fetch: impl FnOnce() -> Fut,
@@ -250,18 +251,18 @@ impl ClientToolCatalog {
         Fut: Future<Output = Result<(Vec<ToolInfo>, Option<Arc<serde_json::Value>>, C)>>,
     {
         let _refresh = self
-            .refresh_lock
-            .lock()
+            .refresh_slot
+            .acquire()
             .instrument(tracing::info_span!("mcp.catalog.refresh_lock_wait"))
-            .await;
+            .await?;
         let (tools, meta, context) = fetch()
             .instrument(tracing::info_span!("mcp.catalog.fetch"))
             .await?;
         let _calls = self
             .calls
-            .write()
+            .acquire_many(CALL_PERMITS)
             .instrument(tracing::info_span!("mcp.catalog.active_calls_wait"))
-            .await;
+            .await?;
         let mut current = self
             .current
             .write()
@@ -297,10 +298,7 @@ impl ClientToolCatalog {
 
     /// Reject stale calls before preparation. Explicit refreshes wait for execution;
     /// ordinary list-change notifications may publish while an admitted call runs.
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "catalog publication must wait for call preparation and execution"
-    )]
+    /// The callback may make nested calls after a broadcast, but must not await its own hard refresh.
     pub(crate) async fn run_with_snapshot<R, F, Fut>(
         &self,
         expected: &ToolCatalogSnapshot,
@@ -310,24 +308,17 @@ impl ClientToolCatalog {
         F: FnOnce() -> Fut,
         Fut: Future<Output = R>,
     {
-        let _calls = self.calls.read().await;
-        let (current, snapshot) = self.read_current().await;
-        if current.last_refresh_revision > expected.revision
-            || (snapshot.revision != expected.revision
-                && !catalogs_match(&snapshot.tools, &expected.tools))
+        let _admission = self.calls.acquire().await.ok()?;
         {
-            return None;
-        }
-        let current = match current.source {
-            CatalogSource::Local { .. } => {
-                drop(current);
-                None
+            let (current, snapshot) = self.read_current().await;
+            if current.last_refresh_revision > expected.revision
+                || (snapshot.revision != expected.revision
+                    && !catalogs_match(&snapshot.tools, &expected.tools))
+            {
+                return None;
             }
-            CatalogSource::Live { .. } => Some(current),
-        };
-        let result = run().await;
-        drop(current);
-        Some(result)
+        }
+        Some(run().await)
     }
 }
 
@@ -371,3 +362,7 @@ impl PartialEq for ClientToolCatalogRevision {
 }
 
 impl Eq for ClientToolCatalogRevision {}
+
+#[cfg(test)]
+#[path = "client_tool_catalog_tests.rs"]
+mod tests;

@@ -6139,20 +6139,17 @@ async fn apps_catalog_broadcast_preserves_running_calls_and_rejects_stale_calls(
         "an unchanged startup broadcast must not invalidate prepared calls"
     );
 
-    let (release, released) = tokio::sync::oneshot::channel::<()>();
-    let running = catalog.run_with_snapshot(&snapshot, || async { released.await.unwrap() });
-    tokio::pin!(running);
-    assert!(futures::poll!(&mut running).is_pending());
-    store_current_tools(&context, updated.clone());
-    let stale = catalog.run_with_snapshot(&snapshot, || async { panic!("stale preparation") });
-    tokio::pin!(stale);
-    assert!(
-        futures::poll!(&mut stale).is_pending(),
-        "publication does not wait, but adoption must wait for the running call"
-    );
-    release.send(()).unwrap();
-    assert_eq!(running.await, Some(()));
-    assert_eq!(stale.await, None::<()>);
+    let running = catalog.run_with_snapshot(&snapshot, || async {
+        store_current_tools(&context, updated.clone());
+        let latest = catalog.read(Arc::new).await;
+        let stale = catalog.run_with_snapshot(&snapshot, || async { panic!("stale preparation") });
+        assert_eq!(stale.await, None::<()>);
+        catalog
+            .run_with_snapshot(&latest, || async {})
+            .await
+            .expect("current tools must be usable");
+    });
+    assert_eq!(running.now_or_never(), Some(Some(())));
     assert_eq!(
         catalog
             .read(|catalog| (catalog.revision, catalog.tools.to_vec()))
