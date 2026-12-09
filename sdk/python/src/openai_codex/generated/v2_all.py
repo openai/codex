@@ -7015,6 +7015,21 @@ class AttachmentThreadTurnMetadataRecord(BaseModel):
     type: Annotated[Literal["attachment"], Field(title="AttachmentThreadTurnMetadataRecordType")]
 
 
+class GeneratedImageThreadTurnMetadataRecord(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    failure: ImageGenerationFailure | None = None
+    file_id: Annotated[str | None, Field(alias="fileId")] = None
+    has_panorama_prompt: Annotated[bool | None, Field(alias="hasPanoramaPrompt")] = None
+    saved_path: Annotated[LegacyAppPathString | None, Field(alias="savedPath")] = None
+    status: str
+    transparent_background: Annotated[bool | None, Field(alias="transparentBackground")] = None
+    type: Annotated[
+        Literal["generatedImage"], Field(title="GeneratedImageThreadTurnMetadataRecordType")
+    ]
+
+
 class ThreadTurnSearchLink(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -11869,6 +11884,7 @@ class ThreadTurnMetadataRecord(
         SteerThreadTurnMetadataRecord
         | SteerInlineImageThreadTurnMetadataRecord
         | AttachmentThreadTurnMetadataRecord
+        | GeneratedImageThreadTurnMetadataRecord
         | WebSearchThreadTurnMetadataRecord
     ]
 ):
@@ -11876,6 +11892,7 @@ class ThreadTurnMetadataRecord(
         SteerThreadTurnMetadataRecord
         | SteerInlineImageThreadTurnMetadataRecord
         | AttachmentThreadTurnMetadataRecord
+        | GeneratedImageThreadTurnMetadataRecord
         | WebSearchThreadTurnMetadataRecord
     )
 

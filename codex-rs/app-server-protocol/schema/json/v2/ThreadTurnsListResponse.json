@@ -2374,6 +2374,64 @@
           "type": "object"
         },
         {
+          "properties": {
+            "failure": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ImageGenerationFailure"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "fileId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "hasPanoramaPrompt": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "savedPath": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/LegacyAppPathString"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "type": "string"
+            },
+            "transparentBackground": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "type": {
+              "enum": [
+                "generatedImage"
+              ],
+              "title": "GeneratedImageThreadTurnMetadataRecordType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "type"
+          ],
+          "title": "GeneratedImageThreadTurnMetadataRecord",
+          "type": "object"
+        },
+        {
           "description": "Search occurrences and result links can span multiple entries for the same item.",
           "properties": {
             "links": {

@@ -4,6 +4,7 @@ use crate::ThreadItemPayload;
 use crate::ThreadTurnMetadataRecord;
 
 mod attachments;
+mod images;
 mod web_search;
 
 /// Storage format shared by compatible records. Use a new tag for incompatible record semantics.
@@ -24,6 +25,7 @@ pub fn extract(item: ThreadItemPayload, in_summary: bool) -> Option<Vec<ThreadTu
             attachments::collect(content, client_id, in_summary, &mut records)?;
         }
         ThreadItemPayload::WebSearch(search) => web_search::collect(search, &mut records),
+        ThreadItemPayload::ImageGeneration(image) => images::collect(image, &mut records),
         ThreadItemPayload::Reasoning { summary, .. } if summary.iter().all(String::is_empty) => {}
         ThreadItemPayload::Sleep(_) => {}
         _ => return None,

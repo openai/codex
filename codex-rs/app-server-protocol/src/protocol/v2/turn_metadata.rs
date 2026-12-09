@@ -41,6 +41,7 @@ pub enum ThreadTurnMetadataRecord {
         client_id: Option<String>,
     },
     Attachment(ThreadTurnMetadataAttachment),
+    GeneratedImage(ThreadTurnMetadataGeneratedImage),
     WebSearch(ThreadTurnMetadataWebSearch),
 }
 
@@ -62,6 +63,18 @@ pub struct ThreadTurnMetadataSteer {
 pub struct ThreadTurnSearchLink {
     pub url: String,
     pub title: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadTurnMetadataGeneratedImage {
+    pub status: String,
+    pub file_id: Option<String>,
+    pub saved_path: Option<LegacyAppPathString>,
+    pub has_panorama_prompt: Option<bool>,
+    pub failure: Option<super::ImageGenerationFailure>,
+    pub transparent_background: Option<bool>,
 }
 
 /// List metadata records for a thread or a single visible turn.

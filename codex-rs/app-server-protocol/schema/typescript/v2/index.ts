@@ -660,6 +660,7 @@ export type { ThreadTimelineEntry } from "./ThreadTimelineEntry";
 export type { ThreadTokenUsage } from "./ThreadTokenUsage";
 export type { ThreadTokenUsageUpdatedNotification } from "./ThreadTokenUsageUpdatedNotification";
 export type { ThreadTurnMetadataAttachment } from "./ThreadTurnMetadataAttachment";
+export type { ThreadTurnMetadataGeneratedImage } from "./ThreadTurnMetadataGeneratedImage";
 export type { ThreadTurnMetadataPage } from "./ThreadTurnMetadataPage";
 export type { ThreadTurnMetadataRecord } from "./ThreadTurnMetadataRecord";
 export type { ThreadTurnMetadataSteer } from "./ThreadTurnMetadataSteer";
