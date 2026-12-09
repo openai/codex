@@ -128,8 +128,7 @@ impl App {
         if matches!(room.reactions.get(&id), Some(Write::Pending(_))) {
             return;
         }
-        let target = room.find_message(&id);
-        if !target.is_some_and(|m| m.is_confirmed_participant_message(&room.viewer, &room.member)) {
+        if !room.find_message(&id).is_some_and(|m| room.is_visible(m)) {
             self.dot_action_notice(&id, "That message is no longer available.");
             return;
         }

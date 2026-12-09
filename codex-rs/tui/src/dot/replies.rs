@@ -70,8 +70,19 @@ impl ReplyTo {
 
 impl Content {
     pub(crate) fn preview_text(&self) -> String {
-        let text = self.text.as_deref().unwrap_or_default();
-        let safe = crate::history_cell::sanitize_user_text(text.into());
+        if !self.has_body() {
+            return self
+                .attachments
+                .iter()
+                .find_map(|a| match a {
+                    super::transport::Attachment::Automation {
+                        label: Some(label), ..
+                    } => Some(label.title.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| "Original message unavailable".into());
+        }
+        let safe = self.sanitized_text();
         let mut plain = String::new();
         for event in pulldown_cmark::Parser::new(&safe) {
             use pulldown_cmark::Event;

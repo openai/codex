@@ -3,10 +3,18 @@ use super::reply_history::ReplyThreadHistory;
 use super::*;
 use crate::dot::MessageAction;
 use crate::dot::ReplyFocus;
+use crate::dot::transport::Attachment;
 use crate::dot::transport::ReplyTo;
+use crate::dot::transport::automation::Id;
 use crate::pager_overlay::TranscriptHistoryState;
 use crate::transcript_view::TranscriptView;
 use std::collections::HashSet;
+
+pub(super) struct DraftSource {
+    pub(super) message: Arc<Message>,
+    // The selected chip proves prior access. Keep only its ID across label reloads.
+    pub(super) task: Option<Id>,
+}
 
 pub(super) fn root_id<'a>(
     message: &'a Message,
@@ -40,18 +48,37 @@ impl Room {
         self.loaded_messages().map(|m| (m.id.as_str(), m)).collect()
     }
 
+    fn reply_preview(&self, message: &Message) -> Option<crate::dot::transport::ReplyPreview> {
+        let mut preview = message.reply_preview(&self.viewer, &self.member)?;
+        if let Some(content) = &mut preview.content
+            && self.has_automation(message)
+        {
+            self.decorate_automations(content);
+        }
+        Some(preview)
+    }
+
     pub(super) fn project_message(
         &self,
         message: &Arc<Message>,
         by_id: &HashMap<&str, &Arc<Message>>,
     ) -> Arc<Message> {
         let mut cell = self.previews.decorate(Arc::clone(message));
+        if self.has_automation(message) {
+            self.decorate_automations(&mut Arc::make_mut(&mut cell).content);
+        }
         if let Some(reply) = &message.reply_to {
             let id = reply.message_id.as_str();
             let preview = if let Some(parent) = by_id.get(id) {
-                parent.reply_preview(&self.viewer, &self.member)
+                self.reply_preview(parent)
             } else if self.reply_histories.iter().any(|h| h.verifying(id)) {
                 None
+            } else if self.embedded_task(reply).is_some() {
+                let mut embedded = reply.message.clone();
+                if let Some(content) = embedded.as_mut().and_then(|m| m.content.as_mut()) {
+                    self.decorate_automations(content);
+                }
+                embedded
             } else {
                 return cell;
             };
@@ -72,6 +99,15 @@ impl Room {
             .map(Arc::as_ref)
     }
 
+    fn action_target(&self, id: &str) -> Option<std::borrow::Cow<'_, Message>> {
+        let message = self.find_message(id).filter(|m| self.is_visible(m))?;
+        let mut target = std::borrow::Cow::Borrowed(message);
+        if self.has_automation(message) {
+            self.decorate_automations(&mut target.to_mut().content);
+        }
+        Some(target)
+    }
+
     pub(super) fn linked_messages(&self) -> impl Iterator<Item = &Message> {
         let mut seen = HashSet::new();
         self.loaded_messages()
@@ -84,15 +120,31 @@ impl Room {
         if self.reply_histories.iter().any(|h| h.verifying(id)) {
             return self.messages.iter().find(|m| m.id == id).map(Arc::as_ref);
         }
-        self.find_message(id)
-            .or_else(|| self.reply_draft_source.as_ref().filter(|m| m.id == id))
+        self.find_message(id).or_else(|| {
+            self.reply_draft_source
+                .as_ref()
+                .map(|s| s.message.as_ref())
+                .filter(|m| m.id == id)
+        })
+    }
+
+    pub(super) fn can_send_reply(&self, parent: &Message) -> bool {
+        parent.is_confirmed_participant_message(&self.viewer, &self.member)
+            && parent.reply_blocked(&self.viewer).is_none()
+            && (self.is_visible(parent)
+                || self.reply_draft_source.as_ref().is_some_and(|source| {
+                    source.message.id == parent.id
+                        && source.task.as_ref().is_some_and(|id| {
+                            parent.content.automation_ids().any(|task| task == id)
+                        })
+                }))
     }
 
     pub(super) fn refresh_reply_draft(&self, draft: &mut Option<ReplyTo>) {
         if let Some(reply) = draft {
             reply.message = self
                 .reply_parent(&reply.message_id)
-                .and_then(|parent| parent.reply_preview(&self.viewer, &self.member));
+                .and_then(|parent| self.reply_preview(parent));
         }
     }
 }
@@ -197,10 +249,7 @@ impl App {
             | MessageAction::Reply(id)
             | MessageAction::Exchange(id) => id,
         };
-        let Some(message) = room
-            .find_message(id)
-            .filter(|m| m.is_confirmed_participant_message(&room.viewer, &room.member))
-        else {
+        let Some(message) = room.action_target(id) else {
             self.dot_action_notice(id, "That message is no longer available.");
             return;
         };
@@ -211,7 +260,7 @@ impl App {
                 }
                 let (picker, target) = crate::dot::reactions::picker(
                     room.generation,
-                    message,
+                    &message,
                     &room.viewer,
                     matches!(
                         room.reactions.get(id),
@@ -229,14 +278,18 @@ impl App {
                     self.dot_action_notice(id, notice);
                     return;
                 }
-                let source = room.reply_parent(id).cloned();
+                let task = message.content.attachments.iter().find_map(|a| match a {
+                    Attachment::Automation { id, label: Some(_) } => Some(id.clone()),
+                    _ => None,
+                });
+                let source = room.reply_parent(id).cloned().map(Arc::new);
                 let target = ReplyTo {
                     composer_root: room.reply_histories.first()
                         .filter(|_| matches!(&self.overlay, Some(Overlay::Transcript(o)) if o.is_dot_exchange()))
                         .map(|e| e.root.clone()),
                     composer_author: Some(room.profile.display_name.clone()),
                     message_id: message.id.clone(),
-                    message: source.as_ref().and_then(|m| m.reply_preview(&room.viewer, &room.member)),
+                    message: source.as_ref().and_then(|m| room.reply_preview(m)),
                 };
                 if let Some(Overlay::Transcript(reader)) = &mut self.overlay
                     && reader.is_dot_exchange()
@@ -252,7 +305,7 @@ impl App {
                 }
                 self.chat_widget.dot_reply = Some(target);
                 if let Some(room) = &mut self.threads.dots.room {
-                    room.reply_draft_source = source;
+                    room.reply_draft_source = source.map(|message| DraftSource { message, task });
                 }
             }
             MessageAction::Exchange(_) => {
@@ -260,7 +313,7 @@ impl App {
                     return;
                 }
                 let by_id = room.message_index();
-                let Some(root) = root_id(message, &by_id).map(str::to_owned) else {
+                let Some(root) = root_id(&message, &by_id).map(str::to_owned) else {
                     return;
                 };
                 let around = (message.id != root).then(|| message.id.clone());
@@ -314,10 +367,7 @@ impl App {
             return;
         };
         if let Some(target) = self.threads.dots.reaction_target.upgrade() {
-            target.update(
-                room.find_message(&target.id)
-                    .filter(|m| m.is_confirmed_participant_message(&room.viewer, &room.member)),
-            );
+            target.update(room.action_target(&target.id).as_deref());
         }
         room.refresh_reply_draft(&mut thread_view.chat_widget.dot_reply);
         let draft = thread_view
@@ -357,7 +407,7 @@ impl App {
             .values()
             .copied()
             .filter(|m| {
-                m.is_participant_message(&room.viewer, &room.member)
+                room.is_visible(m)
                     && (m.id == e.root
                         || root_id(m, &by_id) == Some(e.root.as_str())
                         || e.replies.contains_key(&m.id))
@@ -400,10 +450,11 @@ impl App {
             } else if e.verifying(&e.root) {
                 "Original message unavailable".into()
             } else {
-                group
+                cells
                     .iter()
                     .rev()
-                    .filter_map(|m| m.reply_to.as_ref())
+                    .filter_map(|cell| DotMessageCell::from_cell(cell.as_ref()))
+                    .filter_map(|cell| cell.message.reply_to.as_ref())
                     .find(|reply| reply.message_id == e.root)
                     .map_or_else(
                         || "Original message unavailable".into(),

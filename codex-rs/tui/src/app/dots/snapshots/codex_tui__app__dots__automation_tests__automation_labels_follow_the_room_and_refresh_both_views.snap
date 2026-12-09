@@ -1,0 +1,15 @@
+---
+source: tui/src/app/dots/automation_tests.rs
+expression: "format!(\"{}\\n---\\n{}\", render(70), render(26))"
+---
+12:00 dot │ Keep me posted.
+12:00 dot │ Two tasks
+│ ◷ Verify the build  Monitoring
+│ ◷ Morning brief  Paused
+12:00 dot │ ◷ Verify the build  Monitoring
+---
+dot │ Keep me posted.
+dot │ Two tasks
+│ ◷ Verify the bu…
+│ ◷ Morning brief
+dot │ ◷ Verify the bu…

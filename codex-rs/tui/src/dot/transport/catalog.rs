@@ -10,6 +10,10 @@ pub(crate) struct Entry {
     is_primary: Option<bool>,
     pub(super) messaging_room_id: Option<String>,
     scope: Option<String>,
+    created_by_me: Option<bool>,
+    service_account_account_user_id: Option<String>,
+    active_root_thread_id: Option<String>,
+    permissions: Option<Vec<String>>,
     pub(crate) status: Option<String>,
     pub(crate) is_paused: Option<bool>,
 }
@@ -17,6 +21,22 @@ pub(crate) struct Entry {
 impl Entry {
     pub(crate) fn shared(&self) -> bool {
         self.scope.as_deref() == Some("shared")
+    }
+
+    pub(super) fn can_read_automations(&self, room: &str) -> bool {
+        if self.shared() {
+            return self.permissions.as_ref().is_some_and(|permissions| {
+                permissions.iter().any(|p| p == "chatgpt.orbit.manage")
+            });
+        }
+        self.personal_room() == Some(room)
+            && matches!(self.scope.as_deref(), None | Some("personal"))
+            && self.created_by_me != Some(false)
+            && self.service_account_account_user_id.is_none()
+            && self
+                .active_root_thread_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty())
     }
 
     pub(crate) fn personal_room(&self) -> Option<&str> {

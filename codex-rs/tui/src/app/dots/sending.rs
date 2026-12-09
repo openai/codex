@@ -227,10 +227,7 @@ impl App {
             // Enter and close can be handled before the queued Send reaches the app.
             let parent = reply_id.as_deref().and_then(|id| room.reply_parent(id));
             let root = parent.map(|m| m.reply_root_message_id.as_ref().unwrap_or(&m.id).clone());
-            let missing = reply_id.is_some()
-                && parent.is_none_or(|m| {
-                    !m.is_confirmed_participant_message(&room.viewer, &room.member)
-                });
+            let missing = reply_id.is_some() && parent.is_none_or(|m| !room.can_send_reply(m));
             if closed || missing {
                 room.retries.push_back(retry);
                 if self.chat_widget.dot_room.as_ref() == Some(&key) && missing {

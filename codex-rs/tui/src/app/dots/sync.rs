@@ -35,6 +35,7 @@ pub(super) struct RoomSync {
     pub(super) offsets: Offsets,
     pub(super) viewer_read: Option<DateTime<Utc>>,
     pub(super) observed: Option<String>,
+    observed_reviews: Vec<String>,
     pub(super) read_task: Option<AbortOnDropHandle<()>>,
     subscribed: bool,
     snapshot: bool,
@@ -123,16 +124,35 @@ impl RoomSync {
 
     pub(super) fn blur(&mut self) {
         self.observed = None;
+        self.observed_reviews.clear();
         self.heartbeat = None;
     }
 }
 
 impl Room {
+    // A review at the end of the opened page may not have a label yet. Only reviews
+    // already present at this interaction can become read when the lookup finishes.
+    pub(super) fn observe_tail(&mut self) {
+        self.sync.observed = None;
+        self.sync.observed_reviews.clear();
+        for m in self.messages.iter().rev() {
+            if self.is_visible(m) {
+                self.sync.observed = Some(m.id.clone());
+                break;
+            }
+            if m.account_user_id.as_deref() == Some(&self.member)
+                && m.content.automation_ids().next().is_some()
+            {
+                self.sync.observed_reviews.push(m.id.clone());
+            }
+        }
+    }
+
     pub(super) fn last_visible_message(&self) -> Option<&Message> {
         self.messages
             .iter()
             .rev()
-            .find(|m| m.is_participant_message(&self.viewer, &self.member))
+            .find(|m| self.is_visible(m))
             .map(Arc::as_ref)
     }
 
@@ -277,7 +297,7 @@ impl App {
             _ => false,
         };
         if interaction && let Some(room) = self.threads.dots.room.as_mut() {
-            room.sync.observed = room.last_visible_message().map(|m| m.id.clone());
+            room.observe_tail();
             if matches!(event, TuiEvent::FocusGained) && room.history == HistoryState::Presented {
                 room.sync.request_snapshot();
                 room.start_read(&self.app_event_tx);
@@ -337,7 +357,8 @@ impl App {
                 &room.sync.pending,
                 Some((Read::Snapshot { .. } | Read::After(_), _))
             )
-            || room.sync.observed.as_ref() != Some(&tail.id)
+            || (room.sync.observed.as_ref() != Some(&tail.id)
+                && !room.sync.observed_reviews.contains(&tail.id))
             || room
                 .sync
                 .viewer_read
@@ -427,7 +448,7 @@ impl App {
                     if room
                         .reply_draft_source
                         .as_ref()
-                        .is_some_and(|m| m.id == message)
+                        .is_some_and(|s| s.message.id == message)
                     {
                         room.reply_draft_source = None;
                     }
@@ -620,7 +641,7 @@ impl App {
                             exchange.observe(&Update::Changed(target.clone()));
                         }
                         room.reply_draft_source
-                            .take_if(|source| source.id == target);
+                            .take_if(|source| source.message.id == target);
                         if room.sync.after.as_ref() == Some(&target) {
                             room.sync.after = None;
                         }

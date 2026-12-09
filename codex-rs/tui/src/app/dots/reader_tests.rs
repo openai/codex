@@ -209,7 +209,8 @@ async fn dot_reader_searches_and_jumps_to_a_reply_outside_room_history() -> Resu
     app.handle_backtrack_overlay_event(&mut tui, &mut server, key('g'))
         .await?;
     let history = serde_json::from_value(json!({"items":[{
-        "id":"other","role":"user","account_user_id":"viewer","created_at":"2026-10-23T00:00:00Z"
+        "id":"other","role":"user","account_user_id":"viewer","created_at":"2026-10-23T00:00:00Z",
+        "content":{"text":"Another exchange"}
     }]}))?;
     for event in [
         Event::Older(generation, Ok(history)),

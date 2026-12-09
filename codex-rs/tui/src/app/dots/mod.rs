@@ -1,6 +1,9 @@
 //! Switch between native coding threads and the signed-in account's Dot rooms.
 //! A room has its own composer and retained transcript but never submits an app-server turn.
 mod account;
+#[cfg(test)]
+#[path = "automation_tests.rs"]
+mod automation_tests;
 mod directory;
 #[cfg(test)]
 #[path = "directory_tests.rs"]
@@ -84,7 +87,7 @@ struct Room {
     // Current reader first, followed by the draft's thread if it has another root.
     reply_histories: Vec<reply_history::ReplyThreadHistory>,
     reply_target: Option<crate::dot::transport::ReplyTo>,
-    reply_draft_source: Option<Message>,
+    reply_draft_source: Option<replies::DraftSource>,
     profile: Profile,
     client: Client,
     input: Option<ThreadInputState>,
@@ -293,6 +296,53 @@ impl App {
                     room.links
                         .resolved
                         .extend(links.into_iter().map(|link| (link.id, link)));
+                    self.paint_dot_messages(tui, /*history_page*/ false);
+                }
+            }
+            Event::Automations(generation, job, result) => {
+                use crate::dot::transport::automation::Lookup;
+                let Some(room) = self.threads.dots.room_for_generation(generation) else {
+                    return Ok(());
+                };
+                let cache = &mut room.links.automations;
+                if cache.job.take_if(|(active, _)| *active == job).is_none() {
+                    return Ok(());
+                }
+                let (mut labels, mut definitive) = match result {
+                    Lookup::Complete(labels) => (labels, true),
+                    Lookup::Transient(labels) => (labels, false),
+                };
+                // A login can change after the worker queues its result.
+                if let Err(error) = room.client.check_login().await {
+                    if error.is::<LoginChanged>() {
+                        return self.forget_dot_login(tui, server, generation).await;
+                    }
+                    labels.values_mut().for_each(|label| *label = None);
+                    definitive = true;
+                }
+                if definitive && let Some(source) = &mut room.reply_draft_source {
+                    source
+                        .task
+                        .take_if(|id| labels.get(id).is_some_and(Option::is_none));
+                }
+                cache.last_refresh = Some(Instant::now());
+                if cache.labels != labels {
+                    let removed = cache.labels.iter().any(|(id, old)| {
+                        old.is_some() && labels.get(id).is_none_or(Option::is_none)
+                    });
+                    cache.labels = labels;
+                    if removed {
+                        // A selection pins the old cells even after their labels disappear.
+                        self.transcript_view.discard_retained_selection();
+                        for reader in [
+                            self.overlay.as_mut(),
+                            self.threads.dots.exchange_opener.as_deref_mut(),
+                        ] {
+                            if let Some(Overlay::Transcript(reader)) = reader {
+                                reader.dot_view().discard_retained_selection();
+                            }
+                        }
+                    }
                     self.paint_dot_messages(tui, /*history_page*/ false);
                 }
             }
@@ -576,9 +626,7 @@ impl App {
                     self.paint_dot_messages(tui, /*history_page*/ false);
                 }
                 if let Some(room) = self.threads.dots.room.as_mut() {
-                    room.sync.observed = room
-                        .last_visible_message()
-                        .map(|message| message.id.clone());
+                    room.observe_tail();
                 }
                 self.sync_dot_footer();
                 self.restore_next_dot_send();
@@ -719,7 +767,7 @@ impl App {
                         {
                             let messages = room.reply_histories[index].receive(result);
                             room.reply_draft_source
-                                .take_if(|m| room.reply_histories[index].verifying(&m.id));
+                                .take_if(|s| room.reply_histories[index].verifying(&s.message.id));
                             let repaint = !messages.is_empty()
                                 && self.thread_views.current().chat_widget.dot_room.as_ref()
                                     == Some(&room.profile.messaging_room_id);
@@ -826,6 +874,7 @@ impl App {
         }
         if let Some(room) = self.threads.dots.room.as_mut() {
             room.previews.pause();
+            room.links.automations = Default::default();
             room.sync.blur();
             // PresentHistory takes the parked state before editing resumes.
             // If opening was interrupted, the new widget doesn't own it yet.

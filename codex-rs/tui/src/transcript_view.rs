@@ -715,14 +715,19 @@ impl TranscriptView {
         changed
     }
 
-    pub(crate) fn set_presentation(&mut self, detailed: bool, mode: HistoryRenderMode) {
-        if self.detailed == detailed && self.mode == mode {
-            return;
-        }
+    /// Drop pinned cells and layouts without moving the reading position.
+    pub(crate) fn discard_retained_selection(&mut self) {
         self.selection = None;
         self.select_mode = None;
         self.copy_mode = None;
         self.release_live_reading();
+    }
+
+    pub(crate) fn set_presentation(&mut self, detailed: bool, mode: HistoryRenderMode) {
+        if self.detailed == detailed && self.mode == mode {
+            return;
+        }
+        self.discard_retained_selection();
         self.cache.clear();
         self.suppressed_prompt_header = None;
         self.live_key = None;
@@ -789,10 +794,7 @@ impl TranscriptView {
         self.cancel_search();
         self.cancel_beginning();
         self.position = Position::Latest;
-        self.selection = None;
-        self.select_mode = None;
-        self.copy_mode = None;
-        self.release_live_reading();
+        self.discard_retained_selection();
         self.unseen_activity = false;
         self.disclosure.focused = None;
     }

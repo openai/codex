@@ -5,11 +5,8 @@ use ratatui::style::Stylize;
 use ratatui::text::Line;
 use unicode_width::UnicodeWidthStr;
 
-pub(super) fn render(link: Option<&super::session::Link>, width: usize) -> HyperlinkLine {
-    let (title, status) = link.map_or(("Managed session", "Loading"), |link| {
-        (link.title.as_str(), link.state)
-    });
-    let icon = if width < 8 { "" } else { "›_ " };
+pub(super) fn render(icon: &'static str, title: &str, status: &str, width: usize) -> HyperlinkLine {
+    let icon = if width < 8 { "" } else { icon };
     let budget = width.saturating_sub(icon.width());
     let state_width = status.width().min(budget.saturating_sub(14));
     let title_width = budget.saturating_sub(state_width + usize::from(state_width > 0) * 2);
@@ -19,7 +16,11 @@ pub(super) fn render(link: Option<&super::session::Link>, width: usize) -> Hyper
     if state_width > 0 {
         line.push_span("  ");
         line.spans.extend(
-            truncate_line_with_ellipsis_if_overflow(Line::from(status.dim()), state_width).spans,
+            truncate_line_with_ellipsis_if_overflow(
+                Line::from(status.to_owned().dim()),
+                state_width,
+            )
+            .spans,
         );
     }
     HyperlinkLine::new(line)

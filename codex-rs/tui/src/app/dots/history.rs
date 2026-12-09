@@ -18,22 +18,24 @@ pub(super) enum Window {
 
 /// Only the most recent outgoing message gets a receipt.
 fn messages_with_receipt<'a>(
-    history: &'a [Arc<Message>],
+    history: impl IntoIterator<Item = &'a Arc<Message>>,
     pending: &'a [sending::PendingSend],
     viewer: &str,
     read: Option<&crate::dot::transport::Receipt>,
 ) -> Vec<(&'a Arc<Message>, Option<String>)> {
     let mut messages: Vec<_> = history
-        .iter()
+        .into_iter()
         .map(|m| (m, None))
         .chain(pending.iter().map(|p| (&p.message, p.uploading())))
         .collect();
     if !pending.is_empty() {
         messages.sort_by_key(|(m, _)| m.created_at);
     }
-    if let Some((m, label)) = messages.iter_mut().rev().find(|(m, _)| {
-        m.role == "user" && m.account_user_id.as_deref() == Some(viewer) && m.deleted_at.is_none()
-    }) {
+    if let Some((m, label)) = messages
+        .iter_mut()
+        .rev()
+        .find(|(m, _)| m.account_user_id.as_deref() == Some(viewer))
+    {
         *label = Some(if pending.iter().any(|p| p.message.id == m.id) {
             label.take().unwrap_or_else(|| "Sending…".into())
         } else {
@@ -52,6 +54,12 @@ fn version(
 }
 
 impl Room {
+    // Keep unsupported messages in the index for paging, live reconciliation and reply ancestry.
+    pub(super) fn is_visible(&self, message: &Message) -> bool {
+        message.is_confirmed_participant_message(&self.viewer, &self.member)
+            && message.is_displayable(&self.viewer, &self.links.automations.labels)
+    }
+
     /// Reconcile each ID by service version. Hydrated parents carry their own timestamps.
     fn latest_messages(
         &self,
@@ -64,10 +72,13 @@ impl Room {
             Window::OlderRoom => (incoming, room),
             Window::Room | Window::Replies(_) => (room, incoming),
         };
+        // An embedded preview can report a deletion even when the draft's parent is
+        // outside both windows. Reconcile its version without inserting a history row.
         let messages = self
-            .reply_histories
+            .reply_draft_source
             .iter()
-            .flat_map(|h| h.replies.values())
+            .map(|source| &source.message)
+            .chain(self.reply_histories.iter().flat_map(|h| h.replies.values()))
             .chain(first)
             .chain(last);
         let row_version = |m: &Message| version(m.updated_at, m.deleted_at);
@@ -137,9 +148,9 @@ impl Room {
         }
         let current = self.latest_messages(&incoming, window);
         if let Some(source) = &mut self.reply_draft_source
-            && let Some(fresh) = current.get(&source.id)
+            && let Some(fresh) = current.get(&source.message.id)
         {
-            source.clone_from(fresh);
+            source.message.clone_from(fresh);
         }
         for row in self.messages.iter_mut().chain(
             self.reply_histories
@@ -283,15 +294,13 @@ impl App {
             .set_dot_typing(room.sync.typing.label());
         room.prune_preview_names();
         room.refresh_reply_draft(&mut thread_view.chat_widget.dot_reply);
-        let mut messages = messages_with_receipt(
-            &room.messages,
+        let messages = messages_with_receipt(
+            room.messages.iter().filter(|m| room.is_visible(m)),
             &room.pending_sends,
             &room.viewer,
             room.sync.read.as_ref(),
         );
         let by_id = room.message_index();
-        // Group only displayed rows. A deleted or filtered message cannot split a chain.
-        messages.retain(|(m, _)| m.is_participant_message(&room.viewer, &room.member));
         let mut descendants = HashMap::new();
         let mut quotes = Vec::with_capacity(messages.len());
         let mut previous_root = None;
@@ -355,11 +364,15 @@ impl App {
         let upload = thread_view
             .transcript_view
             .pending_dot_anchor(&thread_view.transcript_cells);
-        let stored: std::collections::HashSet<_> =
-            visible.iter().map(|c| c.message.id.as_str()).collect();
+        // The room's ordered IDs break timestamp ties, including cards resolved later.
+        let order: HashMap<_, _> = visible
+            .iter()
+            .enumerate()
+            .map(|(index, cell)| (cell.message.id.clone(), index))
+            .collect();
         thread_view.transcript_cells.retain(|existing| {
             DotMessageCell::from_cell(existing.as_ref())
-                .is_none_or(|b| stored.contains(b.message.id.as_str()))
+                .is_none_or(|b| order.contains_key(&b.message.id))
         });
         let mut reflow = thread_view.transcript_cells.len() != prior_len;
         let mut refresh_overlay = reflow;
@@ -379,7 +392,7 @@ impl App {
                 Some((cell.message.id.clone(), index))
             })
             .collect();
-        for cell in visible {
+        for (position, cell) in visible.into_iter().enumerate() {
             if let Some(&index) = indices.get(&cell.message.id) {
                 if DotMessageCell::from_cell(self.transcript_cells[index].as_ref()) != Some(&cell) {
                     let replacement: Arc<dyn HistoryCell> = Arc::new(cell);
@@ -407,7 +420,7 @@ impl App {
                 .iter()
                 .position(|c| {
                     DotMessageCell::from_cell(c.as_ref())
-                        .is_some_and(|b| b.message.created_at > cell.message.created_at)
+                        .is_some_and(|b| order[&b.message.id] > position)
                 })
                 .or_else(|| history_page.then_some(self.transcript_cells.len()))
             {

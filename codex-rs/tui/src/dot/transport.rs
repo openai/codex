@@ -13,6 +13,7 @@ pub(crate) use upload::ReceivedFile;
 pub(crate) use upload::RetryDeadline;
 pub(crate) use upload::UploadedImage;
 pub(crate) use upload::is_image_type;
+pub(crate) mod automation;
 pub(crate) mod catalog;
 use crate::legacy_core::config::Config;
 use anyhow::Context as _;
@@ -131,6 +132,11 @@ pub(crate) enum Attachment {
     Thread {
         thread_id: String,
     },
+    #[serde(skip)]
+    Automation {
+        id: automation::Id,
+        label: Option<automation::Label>,
+    },
     #[serde(other)]
     Other,
 }
@@ -146,11 +152,42 @@ where
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|entry| Attachment::deserialize(entry).ok())
+        .filter_map(|entry| {
+            if entry["type"] == "widget" {
+                automation::review(entry).map(|id| Attachment::Automation { id, label: None })
+            } else {
+                Attachment::deserialize(entry).ok()
+            }
+        })
         .collect())
 }
 
 impl Content {
+    pub(crate) fn sanitized_text(&self) -> std::borrow::Cow<'_, str> {
+        crate::history_cell::sanitize_user_text(self.text.as_deref().unwrap_or_default().into())
+    }
+
+    pub(crate) fn has_files(&self) -> bool {
+        self.attachments
+            .iter()
+            .any(|a| matches!(a, Attachment::File { .. }))
+    }
+
+    pub(crate) fn has_body(&self) -> bool {
+        !self.sanitized_text().trim().is_empty()
+            || self.has_files()
+            || self.thread_ids().next().is_some()
+    }
+
+    pub(crate) fn automation_ids(&self) -> impl Iterator<Item = &automation::Id> {
+        self.attachments
+            .iter()
+            .filter_map(|attachment| match attachment {
+                Attachment::Automation { id, .. } => Some(id),
+                Attachment::File { .. } | Attachment::Thread { .. } | Attachment::Other => None,
+            })
+    }
+
     pub(crate) fn thread_ids(&self) -> impl Iterator<Item = codex_protocol::ThreadId> + '_ {
         self.attachments
             .iter()
@@ -158,7 +195,7 @@ impl Content {
                 Attachment::Thread { thread_id } => {
                     codex_protocol::ThreadId::from_string(thread_id).ok()
                 }
-                Attachment::File { .. } | Attachment::Other => None,
+                Attachment::File { .. } | Attachment::Automation { .. } | Attachment::Other => None,
             })
     }
 }
@@ -491,14 +528,18 @@ impl Client {
         Ok(socket.websocket_url)
     }
 
-    pub(crate) async fn resolve_named_dot(&self, id: &str) -> Result<Profile> {
+    async fn named_entry(&self, id: &str) -> Result<catalog::Entry> {
         let mut url = url::Url::parse(&self.base)?;
         url.path_segments_mut()
             .map_err(|_| anyhow::anyhow!("Invalid Dot service URL"))?
             .extend(["tbo", id]);
         let entry: catalog::Entry = self.json(self.http.get(url)).await?;
         ensure!(id == entry.id, "The selected Dot changed");
-        self.resolve_room(entry).await
+        Ok(entry)
+    }
+
+    pub(crate) async fn resolve_named_dot(&self, id: &str) -> Result<Profile> {
+        self.resolve_room(self.named_entry(id).await?).await
     }
 
     pub(crate) async fn primary(&self) -> Result<Option<Profile>> {

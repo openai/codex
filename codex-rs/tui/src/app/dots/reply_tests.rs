@@ -181,7 +181,7 @@ async fn uninterrupted_dot_replies_keep_the_exchange_accessible() -> Result<()> 
     tui.set_owned_screen(/*owned*/ true)?;
     install_fixture_dot(&mut app, &mut tui, client);
     let generation = app.threads.dots.room.as_ref().unwrap().generation;
-    let message = |id: u8, author: &str, text: &str, parent: Option<&str>| {
+    let message = |id: u8, author: &str, text: &str, parent: Option<&str>| -> Message {
         serde_json::from_value(json!({
             "id": id.to_string(), "role": "user", "account_user_id": author,
             "created_at": format!("2026-10-24T00:0{id}:00Z"), "content": {"text":text},
@@ -189,12 +189,18 @@ async fn uninterrupted_dot_replies_keep_the_exchange_accessible() -> Result<()> 
         }))
         .unwrap()
     };
+    // An unsupported widget must not interrupt the visible reply chain or steal its receipt.
+    let mut widget = message(1, "viewer", "", None);
+    widget.id = "widget".into();
+    widget.created_at += chrono::Duration::seconds(20);
+    widget.content = serde_json::from_value(json!({"attachments": [{"type":"widget"}]}))?;
     app.merge_dot_messages(
         &mut tui,
         generation,
         vec![
             message(0, "dot-member", "Run the tests?", None),
             message(1, "viewer", "Yes, please.", Some("0")),
+            widget,
             message(2, "dot-member", "They passed.", Some("1")),
         ],
     );
@@ -214,6 +220,8 @@ async fn uninterrupted_dot_replies_keep_the_exchange_accessible() -> Result<()> 
             .join("\n")
     };
     let mut frames = vec![transcript(&app)];
+    let room = app.threads.dots.room.as_ref().unwrap();
+    assert!(room.find_message("widget").is_some());
     Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Draw)).await?;
     let (x, y) = locate(
         &buffer_text(tui.terminal.previous_buffer()),
@@ -321,6 +329,57 @@ async fn uninterrupted_dot_replies_keep_the_exchange_accessible() -> Result<()> 
         (false, false)
     );
     insta::assert_snapshot!(frames.join("\n---\n"));
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn hidden_dot_rows_stay_out_of_replies_and_read_targets() -> Result<()> {
+    let (mut app, server, mut tui) = fixture(/*owned*/ true).await?;
+    let room = app.threads.dots.room.as_mut().unwrap();
+    room.messages.truncate(6);
+    for i in [0, 3] {
+        Arc::make_mut(&mut room.messages[i]).content = serde_json::from_value(json!({
+            "text":" \u{1b}[31m\n", "attachments":[{"type":"widget"},{"type":"thread","thread_id":"bad"}]
+        }))?;
+    }
+    let child = Arc::make_mut(&mut room.messages[1]);
+    child.reply_to = Some(serde_json::from_value(json!({"message_id":"0"}))?);
+    child.content = serde_json::from_value(json!({
+        "text":"Question 1?", "attachments":[{"type":"future_card"}]
+    }))?;
+    Arc::make_mut(&mut room.messages[2]).content = serde_json::from_value(json!({
+        "attachments":[{"type":"future_card"}]
+    }))?;
+    Arc::make_mut(&mut room.messages[4]).content = serde_json::from_value(json!({
+        "attachments":[{"type":"future_card"},{"type":"file","file":{"name":"notes.md"}}]
+    }))?;
+    Arc::make_mut(&mut room.messages[5]).content = serde_json::from_value(json!({
+        "text":"[ref]: https://example.com"
+    }))?;
+    app.paint_dot_messages(&mut tui, /*history_page*/ false);
+    let room = app.threads.dots.room.as_ref().unwrap();
+    assert_eq!(room.last_visible_message().unwrap().id, "4");
+    assert_eq!(app.transcript_cells.len(), 2);
+    for id in ["2", "3", "5"] {
+        app.dot_message_action(&mut tui, MessageAction::Reply(id.into()));
+        assert!(app.chat_widget.dot_reply.is_none());
+    }
+    app.dot_message_action(&mut tui, MessageAction::Exchange("1".into()));
+    let Some(Overlay::Transcript(reader)) = &app.overlay else {
+        panic!("expected Replies");
+    };
+    let replies = reader
+        .dot_cells()
+        .iter()
+        .flat_map(|cell| cell.display_lines(/*width*/ 40))
+        .map(|line| line.to_string().trim().to_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::assert_snapshot!(replies, @r"
+    dot │ Question 1?
+    dot │ 📎 notes.md
+    ");
     server.shutdown().await?;
     Ok(())
 }

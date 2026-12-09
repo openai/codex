@@ -1,11 +1,17 @@
 //! Render Dot messages with a responsive clock and speaker gutter.
+use super::transport::Attachment;
+use super::transport::FileInfo;
 use super::transport::Message;
+use super::transport::Preview;
+use super::transport::automation::Label;
+use super::transport::automation::Labels;
 use crate::history_cell::HistoryCell;
 use crate::terminal_hyperlinks::HyperlinkLine;
 use crate::terminal_hyperlinks::prefix_hyperlink_lines;
 use crate::terminal_hyperlinks::visible_lines;
 use crate::transcript_view::TextLayout;
 use chrono::Local;
+use codex_protocol::ThreadId;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
 use ratatui::text::Span;
@@ -141,22 +147,11 @@ impl DotMessageCell {
     }
 
     pub(crate) fn has_files(&self) -> bool {
-        self.message
-            .content
-            .attachments
-            .iter()
-            .any(|a| matches!(a, super::transport::Attachment::File { .. }))
+        self.message.content.has_files()
     }
 
     pub(crate) fn sanitized_text(&self) -> std::borrow::Cow<'_, str> {
-        crate::history_cell::sanitize_user_text(
-            self.message
-                .content
-                .text
-                .as_deref()
-                .unwrap_or_default()
-                .into(),
-        )
+        self.message.content.sanitized_text()
     }
 }
 
@@ -184,6 +179,80 @@ impl HistoryCell for DotMessageCell {
     fn display_hyperlink_lines(&self, width: u16) -> Vec<HyperlinkLine> {
         self.layout(width, /*protocol*/ None, /*cell_size*/ None)
             .into_dot_lines()
+    }
+}
+
+/// Only these parts produce a message row. Quotes, timestamps and receipts decorate it.
+enum Part<'a> {
+    Text(std::borrow::Cow<'a, str>),
+    Session(ThreadId),
+    Automation(&'a Label),
+    File {
+        file: &'a Option<FileInfo>,
+        preview: &'a Option<Preview>,
+        file_id: &'a Option<String>,
+    },
+}
+
+fn markdown(text: &str, width: Option<usize>) -> Vec<HyperlinkLine> {
+    crate::markdown_render::render_markdown_lines_with_width_cwd_and_hidden_link_destinations(
+        text,
+        width,
+        /*cwd*/ None,
+        &|_| false,
+    )
+}
+
+impl Message {
+    pub(crate) fn is_displayable(&self, viewer: &str, labels: &Labels) -> bool {
+        self.parts(viewer, Some(labels)).next().is_some()
+    }
+
+    // Room queries use the current lookup. Projected cells carry their own labels.
+    fn parts<'a>(
+        &'a self,
+        viewer: &str,
+        labels: Option<&'a Labels>,
+    ) -> impl Iterator<Item = Part<'a>> {
+        let outgoing = self.account_user_id.as_deref() == Some(viewer);
+        let text = self.content.sanitized_text();
+        let trimmed = text.trim();
+        // Ordinary prose always paints. For Markdown syntax, let the renderer decide
+        // whether the source contains more than definitions or other invisible markup.
+        let visible = !trimmed.is_empty()
+            && (outgoing
+                || trimmed.starts_with(char::is_alphanumeric)
+                || markdown(&text, /*width*/ None)
+                    .iter()
+                    .any(|row| row.line.spans.iter().any(|s| s.content.trim().width() > 0)));
+        visible
+            .then_some(Part::Text(text))
+            .into_iter()
+            .chain(self.content.thread_ids().map(Part::Session))
+            .chain(
+                self.content
+                    .attachments
+                    .iter()
+                    .filter_map(move |attachment| match attachment {
+                        Attachment::File {
+                            file,
+                            preview,
+                            file_id,
+                        } => Some(Part::File {
+                            file,
+                            preview,
+                            file_id,
+                        }),
+                        Attachment::Automation { id, label } if !outgoing => match labels {
+                            Some(labels) => labels.get(id)?.as_ref(),
+                            None => label.as_ref(),
+                        }
+                        .map(Part::Automation),
+                        Attachment::Automation { .. }
+                        | Attachment::Other
+                        | Attachment::Thread { .. } => None,
+                    }),
+            )
     }
 }
 
@@ -216,39 +285,47 @@ impl DotMessageCell {
             .saturating_sub(gutter.text_left())
             .saturating_sub(4)
             .max(1);
-        let body = self.sanitized_text().replace('\t', "    ");
         let outgoing = self.message.account_user_id.as_ref() == Some(&self.viewer);
-        let lines = if body.is_empty() {
-            Vec::new()
-        } else if outgoing {
-            body.split('\n')
-                .map(|line| HyperlinkLine::new(Line::from(line.to_string())))
-                .collect()
-        } else {
-            crate::markdown_render::render_markdown_lines_with_width_cwd_and_hidden_link_destinations(
-                &body,
-                Some(columns),
-                /*cwd*/ None,
-                &|_| false,
-            )
-        };
-        let mut layout = TextLayout::new(lines, columns as u16);
+        let mut lines = Vec::new();
+        let mut images = Vec::new();
         let mut before = Vec::new();
         let mut after = Vec::new();
         before.extend(super::replies::quote(self, columns));
         after.extend(super::replies::replies(self));
-        after.extend(self.message.content.thread_ids().map(|id| {
-            let link = self.links.iter().find(|link| link.id == id);
-            super::session_chip::render(link, columns)
-        }));
         let mut files = Vec::new();
-        for attachment in &self.message.content.attachments {
-            if let super::transport::Attachment::File {
+        let parts = self.message.parts(&self.viewer, /*labels*/ None);
+        parts.for_each(|part| match part {
+            Part::Text(text) => {
+                let body = text.replace('\t', "    ");
+                lines = if outgoing {
+                    body.split('\n')
+                        .map(|line| HyperlinkLine::new(Line::from(line.to_string())))
+                        .collect()
+                } else {
+                    markdown(&body, Some(columns))
+                };
+            }
+            Part::Session(id) => {
+                let (title, status) = self
+                    .links
+                    .iter()
+                    .find(|link| link.id == id)
+                    .map_or(("Managed session", "Loading"), |link| {
+                        (link.title.as_str(), link.state)
+                    });
+                after.push(super::session_chip::render("›_ ", title, status, columns));
+            }
+            Part::Automation(label) => after.push(super::session_chip::render(
+                "◷ ",
+                &label.title,
+                &label.status,
+                columns,
+            )),
+            Part::File {
                 file,
                 preview,
                 file_id,
-            } = attachment
-            {
+            } => {
                 let first = after.len();
                 let name = file
                     .as_ref()
@@ -277,9 +354,7 @@ impl DotMessageCell {
                         start + usize::from(image.image.rows),
                         HyperlinkLine::default,
                     );
-                    layout
-                        .embedded_images
-                        .push((start, gutter.text_left() as u16, image.image));
+                    images.push((start, gutter.text_left() as u16, image.image));
                 }
                 let downloadable = columns >= 3
                     && file
@@ -294,7 +369,9 @@ impl DotMessageCell {
                     downloadable,
                 });
             }
-        }
+        });
+        let mut layout = TextLayout::new(lines, columns as u16);
+        layout.embedded_images = images;
         let mut metadata: Vec<_> = self.receipt.iter().cloned().collect();
         let mut reactions = Vec::new();
         for (actor, emoji) in self.message.reactions.iter().flatten() {
@@ -346,9 +423,6 @@ impl DotMessageCell {
             .to_string();
         if self.show_time && width < 44 {
             before.insert(0, HyperlinkLine::new(Line::from(clock.clone().dim())));
-        }
-        if layout.row_count() == 0 && before.is_empty() && after.is_empty() {
-            after.push(HyperlinkLine::default());
         }
         for (start, _, _) in &mut layout.embedded_images {
             *start = after.len() - *start;
