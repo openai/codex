@@ -1,6 +1,7 @@
 //! Turn-scoped state, input waiters, and active turn metadata.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex as SyncMutex;
 use std::sync::PoisonError;
@@ -12,6 +13,7 @@ use tokio_util::task::AbortOnDropHandle;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use codex_diagnostics::GaugeGuard;
+use codex_protocol::ResponseItemId;
 use codex_protocol::dynamic_tools::DynamicToolCallResult;
 use codex_rmcp_client::ElicitationResponse;
 use rmcp::model::RequestId;
@@ -43,6 +45,8 @@ pub(crate) struct ActiveTurn {
     /// Present when input admission is closed; cancelled when the final batch is recorded.
     /// Reservations that have not started still accept inputs.
     pub(crate) finishing: Option<CancellationToken>,
+    /// Hosted mail can leave the queue before its ID is visible in history.
+    pub(crate) injected_mail_ids: HashSet<ResponseItemId>,
     pub(crate) prompts: Prompts,
     pub(crate) turn_state: Arc<Mutex<TurnState>>,
 }
@@ -75,6 +79,7 @@ impl Default for ActiveTurn {
             task: None,
             sampling_interrupt: None,
             finishing: None,
+            injected_mail_ids: HashSet::new(),
             prompts: Prompts::default(),
             turn_state: Arc::new(Mutex::new(TurnState::default())),
         }

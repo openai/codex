@@ -51,6 +51,7 @@ use crate::session::PreviousTurnSettings;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
 use crate::session::daemon_recovery::RecordedTurnInput;
+use crate::session::input_queue::PendingInputInFlight;
 use crate::session::sampling_interrupt::SamplingInterrupt;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
@@ -583,8 +584,12 @@ pub(crate) async fn run_turn(
             break;
         }
 
-        // Input and turn-start injections are recorded before recovery can continue this turn.
-        turn_context.extension_data.insert(RecordedTurnInput);
+        turn_context
+            .extension_data
+            .get_or_init(|| RecordedTurnInput);
+        if turn_context.config.multi_agent_v2.disable_native_tools {
+            turn_context.extension_data.remove::<PendingInputInFlight>();
+        }
         let window_id = sess.current_window_id().await;
         super::rollout_budget::maybe_record_reminder(
             sess.as_ref(),

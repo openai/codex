@@ -89,6 +89,7 @@ impl Session {
             // Keep the slot occupied so injected mail can wake only after TurnAborted.
             turn.finishing = Some(CancellationToken::new());
             let finishing_turn = ActiveTurn {
+                injected_mail_ids: std::mem::take(&mut turn.injected_mail_ids),
                 prompts: turn.prompts.clone(),
                 turn_id: turn.turn_id.clone(),
                 admitted: turn.admitted,

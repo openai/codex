@@ -827,6 +827,9 @@ impl CodexThread {
     /// Stops the active unfinished root turn without recording TurnAborted or
     /// TurnComplete, so another worker can recover its original turn ID.
     ///
+    /// A hosted turn can return `UnsupportedTask` while startup or input recording
+    /// is in progress. It keeps running and the host can retry suspension.
+    ///
     /// After stopping the root turn, fences new starts and initiates shutdown of all sessions
     /// sharing its local agent runtime. Descendant turns are interrupted and are not automatically
     /// recovered. Queued user input and outstanding approval, elicitation, or server-request

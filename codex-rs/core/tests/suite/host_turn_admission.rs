@@ -75,7 +75,7 @@ use wiremock::MockServer;
 
 type Decision = oneshot::Sender<CodexResult<AgentExecutionGuard>>;
 type Attempt = (AgentTurnAdmissionRequest, Decision);
-struct HostAdmission(mpsc::UnboundedSender<Attempt>);
+pub(in crate::suite) struct HostAdmission(pub(in crate::suite) mpsc::UnboundedSender<Attempt>);
 
 fn with_idle_notifications(builder: TestCodexBuilder) -> TestCodexBuilder {
     let mut extensions = ExtensionRegistryBuilder::<codex_core::config::Config>::new();
@@ -119,6 +119,7 @@ impl AgentTurnAdmission for HostAdmission {
 struct PendingRosterRead {
     turn_start_entered: Notify,
     roster_read_entered: Notify,
+    release: CancellationToken,
 }
 
 impl TurnLifecycleContributor for PendingRosterRead {
@@ -163,7 +164,8 @@ impl AgentSessionReader for PendingRosterRead {
     fn children(&self) -> BoxFuture<'_, CodexResult<Vec<AgentRef>>> {
         Box::pin(async {
             self.roster_read_entered.notify_one();
-            std::future::pending().await
+            self.release.cancelled().await;
+            Ok(Vec::new())
         })
     }
 }
@@ -573,6 +575,12 @@ async fn followup_task_then_send_message_reaches_worker_in_order(hosted: bool) -
     child
         .inject_response_items(vec![correction.to_model_input_item()])
         .await?;
+    if hosted {
+        // A retry while the follow-up is still queued must not repeat its correction.
+        child
+            .inject_response_items(vec![correction.to_model_input_item()])
+            .await?;
+    }
     child
         .submit(Op::DynamicToolResponse {
             id: "hold".into(),
@@ -785,6 +793,76 @@ async fn injected_child_final_survives_parent_interrupt() -> Result<()> {
         &ContextSnapshotOptions::default().rewrite_known_segments(),
     ));
     test.codex.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hosted_suspension_can_retry_after_roster_read() -> Result<()> {
+    let server = responses::start_mock_server().await;
+    let model = responses::mount_sse_once(
+        &server,
+        responses::sse(vec![
+            responses::ev_response_created("work"),
+            responses::ev_function_call("hold", "hold_turn", "{}"),
+            responses::ev_completed("work"),
+        ]),
+    )
+    .await;
+    let builder = test_codex().with_config(|config| {
+        config
+            .features
+            .enable(Feature::MultiAgentV2)
+            .expect("enable multi-agent V2");
+        config.multi_agent_v2.disable_native_tools = true;
+    });
+    let roster = Arc::new(PendingRosterRead::default());
+    let (test, mut attempts) = root_with_admission(&server, builder, Some(roster.clone())).await?;
+    let prompt = "Keep this prompt across handoff.";
+    let (turn_id, grant) = start(&test, &mut attempts, prompt).await?;
+    assert_eq!(
+        test.codex.suspend_turn_and_shutdown().await?,
+        SuspendTurnOutcome::UnsupportedTask
+    );
+    assert!(grant.send(Ok(AgentExecutionGuard::new(()))).is_ok());
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        roster.roster_read_entered.notified(),
+    )
+    .await?;
+    assert!(test.codex.interrupted_turn().await.is_none());
+    assert_eq!(
+        test.codex.suspend_turn_and_shutdown().await?,
+        SuspendTurnOutcome::UnsupportedTask
+    );
+    roster.release.cancel();
+    wait_for_event(
+        &test.codex,
+        |event| matches!(event, EventMsg::DynamicToolCallRequest(call) if call.call_id == "hold"),
+    )
+    .await;
+    assert!(model.single_request().body_contains_text(prompt));
+    assert_eq!(
+        test.codex.suspend_turn_and_shutdown().await?,
+        SuspendTurnOutcome::Suspended {
+            turn_id: turn_id.clone()
+        }
+    );
+    let history = test
+        .thread_store
+        .load_latest_model_context(LoadThreadHistoryParams {
+            thread_id: test.session_configured.thread_id,
+            include_archived: false,
+        })
+        .await?;
+    assert!(history.items.iter().any(|item| {
+        matches!(item, RolloutItem::TurnContext(ctx) if ctx.turn_id.as_ref() == Some(&turn_id))
+    }));
+    let expected = vec![input_text(prompt)];
+    assert!(history.items.iter().any(|item| {
+        matches!(item, RolloutItem::ResponseItem(item)
+            if matches!(&item.item, ResponseItem::Message { role, content, .. }
+                if role == "user" && content == &expected))
+    }));
     Ok(())
 }
 
