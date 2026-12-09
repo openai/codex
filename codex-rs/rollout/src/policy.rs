@@ -4,6 +4,7 @@ use crate::RolloutItem;
 use crate::protocol::EventMsg;
 use codex_extension_items::ExtensionItem;
 use codex_protocol::items::CommandExecutionItem;
+use codex_protocol::items::McpToolCallError;
 use codex_protocol::items::McpToolCallItem;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::ResponseItem;
@@ -11,7 +12,14 @@ use codex_protocol::protocol::ItemCompletedEvent;
 use codex_protocol::protocol::SubAgentActivityKind;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_utils_output_truncation::truncate_mcp_tool_result;
+use codex_utils_string::serialized_json_bytes;
 use codex_utils_string::truncate_middle_with_marker;
+use serde_json::Value;
+
+const PERSISTED_MCP_ARGUMENTS_MAX_BYTES: usize = 256 * 1024;
+const PERSISTED_MCP_ERROR_MAX_BYTES: usize = 64 * 1024;
+const PERSISTED_MCP_ERROR_TRUNCATION_MARKER: &str =
+    "\n... MCP error truncated for persistence ...\n";
 
 /// Maximum encoded size of an untruncated MCP result in durable history.
 pub const PERSISTED_MCP_RESULT_MAX_BYTES: usize = 64 * 1024;
@@ -274,24 +282,67 @@ fn persisted_item_completed_event<'a>(
                 }
                 Some(Cow::Owned(EventMsg::ItemCompleted(event)))
             }
-            TurnItem::McpToolCall(McpToolCallItem {
-                result: Some(result),
-                ..
-            }) => {
-                let Cow::Owned(result) =
-                    truncate_mcp_tool_result(result, PERSISTED_MCP_RESULT_MAX_BYTES)
-                else {
+            TurnItem::McpToolCall(call) => {
+                let Cow::Owned(call) = truncate_mcp_tool_call(call) else {
                     return Some(Cow::Borrowed(ev));
                 };
-                let mut event = event.clone();
-                if let TurnItem::McpToolCall(tool_call) = &mut event.item {
-                    tool_call.result = Some(result);
-                }
-                Some(Cow::Owned(EventMsg::ItemCompleted(event)))
+                Some(Cow::Owned(EventMsg::ItemCompleted(ItemCompletedEvent {
+                    turn_id: event.turn_id.clone(),
+                    item: TurnItem::McpToolCall(call),
+                    ..*event
+                })))
             }
             _ => Some(Cow::Borrowed(ev)),
         },
     }
+}
+
+fn truncate_mcp_tool_call(call: &McpToolCallItem) -> Cow<'_, McpToolCallItem> {
+    let mut projected = Cow::Borrowed(call);
+
+    if serialized_json_bytes(&call.arguments).unwrap_or(usize::MAX)
+        > PERSISTED_MCP_ARGUMENTS_MAX_BYTES
+    {
+        let projected = projected.to_mut();
+        // Without the original arguments, replay can't detect a mismatch between the
+        // requested and resolved accounts. Omit the widget origin to prevent restoring
+        // it under the wrong account.
+        if has_ambiguous_account(call) {
+            projected.mcp_app_resource_uri = None;
+            projected.mcp_app_ui = None;
+        }
+        projected.arguments = Value::Null;
+    }
+
+    if let Some(result) = &call.result
+        && let Cow::Owned(result) = truncate_mcp_tool_result(result, PERSISTED_MCP_RESULT_MAX_BYTES)
+    {
+        projected.to_mut().result = Some(result);
+    }
+
+    if let Some(error) = &call.error
+        && error.message.len() > PERSISTED_MCP_ERROR_MAX_BYTES
+    {
+        projected.to_mut().error = Some(McpToolCallError {
+            message: truncate_middle_with_marker(
+                &error.message,
+                PERSISTED_MCP_ERROR_MAX_BYTES,
+                PERSISTED_MCP_ERROR_TRUNCATION_MARKER,
+            ),
+        });
+    }
+
+    projected
+}
+
+fn has_ambiguous_account(call: &McpToolCallItem) -> bool {
+    call.server == "codex_apps"
+        && call
+            .arguments
+            .get("link_id")
+            .and_then(Value::as_str)
+            .filter(|requested| !requested.trim().is_empty())
+            .is_some_and(|requested| Some(requested) != call.link_id.as_deref())
 }
 
 #[cfg(test)]
