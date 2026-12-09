@@ -73,6 +73,7 @@ pub(super) struct RecordingFileAttachmentStore {
     pub(super) resolve_errors: Mutex<HashMap<String, AttachmentStoreErrorKind>>,
     pub(super) resolves: Mutex<HashMap<String, usize>>,
     pub(super) resolve_barrier: Option<Arc<tokio::sync::Barrier>>,
+    pub(super) stall_next_resolve: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
 }
 
 impl AttachmentStore for RecordingFileAttachmentStore {
@@ -115,7 +116,16 @@ impl AttachmentStore for RecordingFileAttachmentStore {
             .get(request.file_id)
             .copied();
         let barrier = self.resolve_barrier.clone();
+        let stall = self
+            .stall_next_resolve
+            .lock()
+            .expect("resolve stalls lock")
+            .remove(request.file_id);
         Box::pin(async move {
+            if let Some(started) = stall {
+                let _ = started.send(());
+                std::future::pending::<()>().await;
+            }
             if let Some(barrier) = barrier {
                 barrier.wait().await;
             }

@@ -127,7 +127,7 @@ fn normalize_image_details(items: &mut [ResponseItem], model_info: &ModelInfo) {
     }
 }
 
-fn normalize_image_detail(detail: &mut Option<ImageDetail>, model_info: &ModelInfo) {
+pub(crate) fn normalize_image_detail(detail: &mut Option<ImageDetail>, model_info: &ModelInfo) {
     if model_info.use_responses_lite {
         *detail = None;
     } else if *detail == Some(ImageDetail::Original) && !model_info.supports_image_detail_original {

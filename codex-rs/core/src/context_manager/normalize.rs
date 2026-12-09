@@ -20,7 +20,7 @@ const SYNTHETIC_OUTPUT_ID_NAMESPACE: Uuid = Uuid::from_u128(0x90d38d3e_6a5b_4d52
 
 // Call IDs are scoped to their output kind. Local shell calls use function outputs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PairKey<'a> {
+pub(super) enum PairKey<'a> {
     Function(&'a str),
     Custom(&'a str),
     Search(&'a str),
@@ -186,21 +186,27 @@ fn synthetic_output_id(prefix: &str, item_id: Option<&str>) -> Option<ResponseIt
     ))
 }
 
-pub(crate) fn remove_orphan_outputs(items: &mut Vec<ResponseItemEnvelope>) {
+pub(super) fn orphan_outputs(
+    items: &[ResponseItemEnvelope],
+) -> impl Iterator<Item = (usize, PairKey<'_>)> {
     let calls = items
         .iter()
         .filter_map(|entry| call_key(&entry.item))
         .collect::<PairIndex>();
-    let mut orphan_positions = Vec::new();
-    for (position, envelope) in items.iter().enumerate() {
-        let Some(key) = output_key(&envelope.item) else {
-            continue;
-        };
+    items.iter().enumerate().filter_map(move |(position, envelope)| {
+        let key = output_key(&envelope.item)?;
         if calls.contains(key)
             || matches!(&envelope.item, ResponseItem::ToolSearchOutput { execution, .. } if execution == "server")
         {
-            continue;
+            return None;
         }
+        Some((position, key))
+    })
+}
+
+pub(crate) fn remove_orphan_outputs(items: &mut Vec<ResponseItemEnvelope>) {
+    let mut orphan_positions = Vec::new();
+    for (position, key) in orphan_outputs(items) {
         let (kind, call_id) = match key {
             PairKey::Function(id) => ("function call", id),
             PairKey::Custom(id) => ("custom tool call", id),

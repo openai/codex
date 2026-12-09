@@ -58,18 +58,7 @@ pub(crate) async fn replace_unresolvable_media_files<'a>(
             _ => {}
         }
     }
-    let mut checks = stream::iter(file_ids)
-        .map(|file_id| async move {
-            let resolvable = store.is_resolvable(&file_id).await;
-            (file_id, resolvable)
-        })
-        .buffer_unordered(MAX_CONCURRENT_FILE_AVAILABILITY_CHECKS);
-    let mut unavailable_file_ids = HashSet::new();
-    while let Some((file_id, resolvable)) = checks.next().await {
-        if !resolvable {
-            unavailable_file_ids.insert(file_id);
-        }
-    }
+    let unavailable_file_ids = unavailable_file_ids(file_ids, store).await;
     if unavailable_file_ids.is_empty() {
         return;
     }
@@ -131,4 +120,32 @@ pub(crate) async fn replace_unresolvable_media_files<'a>(
             _ => {}
         }
     }
+}
+
+/// Checks deduplicated file IDs through the host attachment store in the supplied order.
+pub(crate) fn file_availability_checks<'a>(
+    file_ids: impl Iterator<Item = String> + 'a,
+    store: &'a dyn AttachmentStore,
+) -> impl futures::Stream<Item = (String, bool)> + 'a {
+    stream::iter(file_ids)
+        .map(move |file_id| async move {
+            let resolvable = store.is_resolvable(&file_id).await;
+            (file_id, resolvable)
+        })
+        .buffer_unordered(MAX_CONCURRENT_FILE_AVAILABILITY_CHECKS)
+}
+
+async fn unavailable_file_ids(
+    file_ids: HashSet<String>,
+    store: &dyn AttachmentStore,
+) -> HashSet<String> {
+    let checks = file_availability_checks(file_ids.into_iter(), store);
+    tokio::pin!(checks);
+    let mut unavailable_file_ids = HashSet::new();
+    while let Some((file_id, resolvable)) = checks.next().await {
+        if !resolvable {
+            unavailable_file_ids.insert(file_id);
+        }
+    }
+    unavailable_file_ids
 }

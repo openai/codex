@@ -8,6 +8,10 @@ use core_test_support::responses::WebSocketTestServer;
 use core_test_support::responses::start_websocket_server_with_headers;
 use pretty_assertions::assert_eq;
 
+fn continuation_snapshot_body(request: &responses::WebSocketRequest) -> serde_json::Value {
+    request.body_json()
+}
+
 fn image_input(id: &str) -> UserInput {
     UserInput::Image {
         image: ImageReference::File { file_id: id.into() },
@@ -189,7 +193,7 @@ async fn base_continuation_sends_interrupted_and_injected_images() -> anyhow::Re
     let bodies: Vec<_> = connections
         .iter()
         .flatten()
-        .map(responses::WebSocketRequest::body_json)
+        .map(continuation_snapshot_body)
         .collect();
     let labels = [
         "initial warm-up",
@@ -245,7 +249,9 @@ async fn upgrade_required_falls_back_to_http_generation_with_saved_image() -> an
     assert_ne!(body["generate"], false);
     assert!(body["input"].to_string().contains("file_prior"));
     let resolve_count = store.resolves.lock().expect("resolve counts lock")["file_prior"];
-    assert_eq!(resolve_count, 1);
+    // Parallel warm-up may start a check before the server declines the WebSocket.
+    let max_resolves = 1;
+    assert!((1..=max_resolves).contains(&resolve_count));
     test.codex.shutdown_and_wait().await?;
     server.shutdown().await;
     Ok(())
@@ -291,7 +297,7 @@ async fn vision_resume_resends_previously_omitted_image_then_continues_from_gene
     let bodies: Vec<_> = connections
         .iter()
         .flatten()
-        .map(responses::WebSocketRequest::body_json)
+        .map(continuation_snapshot_body)
         .collect();
     assert_eq!(connections.len(), 2);
     assert_eq!(connections[1].len(), 3);
