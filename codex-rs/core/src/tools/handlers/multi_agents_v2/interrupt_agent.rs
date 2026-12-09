@@ -77,9 +77,12 @@ async fn handle_interrupt_agent(
             status,
         );
         match action {
-            Handler::Interrupt => boxed_tool_output(InterruptAgentResult {
-                previous_status: status.cloned().unwrap_or(AgentStatus::NotFound),
-            }),
+            Handler::Interrupt => agent_tool_output(
+                action.name(),
+                InterruptAgentResult {
+                    previous_status: status.cloned().unwrap_or(AgentStatus::NotFound),
+                },
+            ),
             Handler::Stop => {
                 boxed_tool_output(FunctionToolOutput::from_text(String::new(), Some(true)))
             }
@@ -141,22 +144,4 @@ struct InterruptAgentArgs {
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct InterruptAgentResult {
     pub(crate) previous_status: AgentStatus,
-}
-
-impl ToolOutput for InterruptAgentResult {
-    fn log_output(&self) -> String {
-        tool_output_json_text(self, "interrupt_agent")
-    }
-
-    fn success_for_logging(&self) -> bool {
-        true
-    }
-
-    fn to_response_item(&self, call_id: &str, payload: &ToolPayload) -> ResponseInputItem {
-        tool_output_response_item(call_id, payload, self, Some(true), "interrupt_agent")
-    }
-
-    fn code_mode_result(&self, _payload: &ToolPayload) -> CodeModeToolResult {
-        tool_output_code_mode_result(self, "interrupt_agent")
-    }
 }

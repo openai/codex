@@ -23,7 +23,10 @@ impl ToolExecutor<ToolInvocation> for Handler {
     }
 
     fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
-        Box::pin(async move { handle_close_agent(invocation).await.map(boxed_tool_output) })
+        Box::pin(async move {
+            let result = handle_close_agent(invocation).await?;
+            Ok(agent_tool_output("close_agent", result))
+        })
     }
 }
 
@@ -148,24 +151,6 @@ impl CoreToolRuntime for Handler {
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct CloseAgentResult {
     pub(crate) previous_status: AgentStatus,
-}
-
-impl ToolOutput for CloseAgentResult {
-    fn log_output(&self) -> String {
-        tool_output_json_text(self, "close_agent")
-    }
-
-    fn success_for_logging(&self) -> bool {
-        true
-    }
-
-    fn to_response_item(&self, call_id: &str, payload: &ToolPayload) -> ResponseInputItem {
-        tool_output_response_item(call_id, payload, self, Some(true), "close_agent")
-    }
-
-    fn code_mode_result(&self, _payload: &ToolPayload) -> CodeModeToolResult {
-        tool_output_code_mode_result(self, "close_agent")
-    }
 }
 
 #[derive(Debug, Deserialize)]

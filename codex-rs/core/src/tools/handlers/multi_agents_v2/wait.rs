@@ -124,7 +124,7 @@ impl Handler {
             )
             .await;
 
-        Ok(boxed_tool_output(result))
+        Ok(wait_agent_output(result))
     }
 }
 
@@ -167,23 +167,5 @@ impl WaitAgentResult {
             message,
             timed_out: outcome == WaitOutcome::TimedOut,
         }
-    }
-}
-
-impl ToolOutput for WaitAgentResult {
-    fn log_output(&self) -> String {
-        tool_output_json_text(self, "wait_agent")
-    }
-
-    fn success_for_logging(&self) -> bool {
-        true
-    }
-
-    fn to_response_item(&self, call_id: &str, payload: &ToolPayload) -> ResponseInputItem {
-        tool_output_response_item(call_id, payload, self, /*success*/ None, "wait_agent")
-    }
-
-    fn code_mode_result(&self, _payload: &ToolPayload) -> CodeModeToolResult {
-        tool_output_code_mode_result(self, "wait_agent")
     }
 }

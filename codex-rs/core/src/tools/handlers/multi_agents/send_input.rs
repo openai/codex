@@ -143,7 +143,10 @@ impl Handler {
             .await;
         let submission_id = result.map_err(|err| collab_agent_error(receiver_thread_id, err))?;
 
-        Ok(boxed_tool_output(SendInputResult { submission_id }))
+        Ok(agent_tool_output(
+            "send_input",
+            SendInputResult { submission_id },
+        ))
     }
 }
 
@@ -165,22 +168,4 @@ struct SendInputArgs {
 #[derive(Debug, Serialize)]
 pub(crate) struct SendInputResult {
     submission_id: String,
-}
-
-impl ToolOutput for SendInputResult {
-    fn log_output(&self) -> String {
-        tool_output_json_text(self, "send_input")
-    }
-
-    fn success_for_logging(&self) -> bool {
-        true
-    }
-
-    fn to_response_item(&self, call_id: &str, payload: &ToolPayload) -> ResponseInputItem {
-        tool_output_response_item(call_id, payload, self, Some(true), "send_input")
-    }
-
-    fn code_mode_result(&self, _payload: &ToolPayload) -> CodeModeToolResult {
-        tool_output_code_mode_result(self, "send_input")
-    }
 }

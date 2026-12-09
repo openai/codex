@@ -23,7 +23,10 @@ impl ToolExecutor<ToolInvocation> for Handler {
     }
 
     fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
-        Box::pin(async move { handle_resume_agent(invocation).await.map(boxed_tool_output) })
+        Box::pin(async move {
+            let result = handle_resume_agent(invocation).await?;
+            Ok(agent_tool_output("resume_agent", result))
+        })
     }
 }
 
@@ -157,22 +160,4 @@ struct ResumeAgentArgs {
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct ResumeAgentResult {
     pub(crate) status: AgentStatus,
-}
-
-impl ToolOutput for ResumeAgentResult {
-    fn log_output(&self) -> String {
-        tool_output_json_text(self, "resume_agent")
-    }
-
-    fn success_for_logging(&self) -> bool {
-        true
-    }
-
-    fn to_response_item(&self, call_id: &str, payload: &ToolPayload) -> ResponseInputItem {
-        tool_output_response_item(call_id, payload, self, Some(true), "resume_agent")
-    }
-
-    fn code_mode_result(&self, _payload: &ToolPayload) -> CodeModeToolResult {
-        tool_output_code_mode_result(self, "resume_agent")
-    }
 }

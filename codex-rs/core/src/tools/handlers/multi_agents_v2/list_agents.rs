@@ -65,7 +65,10 @@ impl Handler {
                 agent_status: agent.status,
             })
             .collect();
-        Ok(boxed_tool_output(ListAgentsResult { agents }))
+        Ok(agent_tool_output(
+            "list_agents",
+            ListAgentsResult { agents },
+        ))
     }
 }
 
@@ -90,22 +93,4 @@ struct ListedAgent {
 #[derive(Debug, Serialize)]
 pub(crate) struct ListAgentsResult {
     agents: Vec<ListedAgent>,
-}
-
-impl ToolOutput for ListAgentsResult {
-    fn log_output(&self) -> String {
-        tool_output_json_text(self, "list_agents")
-    }
-
-    fn success_for_logging(&self) -> bool {
-        true
-    }
-
-    fn to_response_item(&self, call_id: &str, payload: &ToolPayload) -> ResponseInputItem {
-        tool_output_response_item(call_id, payload, self, Some(true), "list_agents")
-    }
-
-    fn code_mode_result(&self, _payload: &ToolPayload) -> CodeModeToolResult {
-        tool_output_code_mode_result(self, "list_agents")
-    }
 }
