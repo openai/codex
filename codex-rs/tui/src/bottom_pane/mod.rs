@@ -511,6 +511,10 @@ impl BottomPane {
         self.request_redraw();
     }
 
+    pub(crate) fn set_cloud_plugin_refresh(&mut self, enabled: bool) {
+        self.composer.set_cloud_plugin_refresh(enabled);
+    }
+
     pub fn set_plugin_mentions(&mut self, plugins: Option<Vec<PluginCapabilitySummary>>) {
         self.composer.set_plugin_mentions(plugins);
         self.request_redraw();

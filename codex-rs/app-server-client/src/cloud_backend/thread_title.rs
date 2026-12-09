@@ -31,6 +31,23 @@ use serde_json::json;
 use std::time::Duration;
 use url::Url;
 
+pub(super) fn resolve_backend_url(
+    auth: &CodexAuth,
+    chatgpt_base_url: &ChatgptBaseUrl,
+) -> Result<Url> {
+    let url = Url::parse(chatgpt_base_url.resolve(auth))?;
+    ensure!(
+        url.scheme() == "https"
+            && url.host_str().is_some_and(is_allowed_chatgpt_host)
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "invalid Cloud ChatGPT backend URL"
+    );
+    Ok(url)
+}
+
 pub(crate) struct CloudTitleClient {
     factory: HttpClientFactory,
     auth: SharedAuthProvider,
@@ -44,19 +61,10 @@ impl CloudTitleClient {
         factory: HttpClientFactory,
         auth: &CodexAuth,
         account_id: String,
-        chatgpt_base_url: ChatgptBaseUrl,
+        chatgpt_base_url: &ChatgptBaseUrl,
     ) -> Result<Self> {
         let require_origin_match = matches!(chatgpt_base_url, ChatgptBaseUrl::Configured(_));
-        let bootstrap = Url::parse(chatgpt_base_url.resolve(auth))?;
-        ensure!(
-            bootstrap.scheme() == "https"
-                && bootstrap.host_str().is_some_and(is_allowed_chatgpt_host)
-                && bootstrap.username().is_empty()
-                && bootstrap.password().is_none()
-                && bootstrap.query().is_none()
-                && bootstrap.fragment().is_none(),
-            "invalid Cloud title routing bootstrap"
-        );
+        let bootstrap = resolve_backend_url(auth, chatgpt_base_url)?;
         Ok(Self {
             factory,
             auth: auth_provider_from_auth(auth),

@@ -1,8 +1,10 @@
 #![cfg(test)]
 
 use super::CloudTitleClient;
+use super::resolve_backend_url;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
+use codex_login::CodexAuth;
 use codex_model_provider::BearerAuthProvider;
 use codex_protocol::openai_models::ReasoningEffort;
 use pretty_assertions::assert_eq;
@@ -15,6 +17,36 @@ use wiremock::matchers::body_json;
 use wiremock::matchers::header;
 use wiremock::matchers::method;
 use wiremock::matchers::path;
+
+#[test]
+fn preserves_the_configured_cloud_backend_path() -> color_eyre::Result<()> {
+    let auth = CodexAuth::create_dummy_chatgpt_auth_for_testing();
+    let base_url = "https://chatgpt-staging.com/custom/backend-api/";
+    assert_eq!(
+        resolve_backend_url(&auth, &base_url.into())?.as_str(),
+        base_url
+    );
+    Ok(())
+}
+
+#[test]
+fn rejects_invalid_cloud_backend_urls() {
+    let auth = CodexAuth::create_dummy_chatgpt_auth_for_testing();
+    for base_url in [
+        "not a URL",
+        "http://chatgpt.com/backend-api",
+        "https://chatgpt.com.example.test/backend-api",
+        "https://username@chatgpt.com/backend-api",
+        "https://:password@chatgpt.com/backend-api",
+        "https://chatgpt.com/backend-api?query=1",
+        "https://chatgpt.com/backend-api#fragment",
+    ] {
+        assert!(
+            resolve_backend_url(&auth, &base_url.into()).is_err(),
+            "{base_url}"
+        );
+    }
+}
 
 #[tokio::test]
 async fn generates_a_structured_title_using_the_selected_cloud_account() -> color_eyre::Result<()> {

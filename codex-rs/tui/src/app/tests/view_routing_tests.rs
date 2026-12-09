@@ -478,8 +478,10 @@ async fn parked_editors_revalidate_account_and_app_changes_on_their_backend() ->
     for generation in [generation, previous] {
         sender.send(AppEvent::PluginMentionsLoaded {
             generation,
+            backend: server.backend_id(),
+            request_id: uuid::Uuid::new_v4(),
             cwd: app.config.cwd.to_path_buf(),
-            plugins: None,
+            result: Ok(None),
         });
     }
     drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;

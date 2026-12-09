@@ -326,7 +326,7 @@ impl Recovery {
     pub(super) fn new(
         state: watch::Sender<IdleReconnect>,
         client: Arc<cloud::Client>,
-        login: Login,
+        login: impl Into<Arc<Login>>,
     ) -> Self {
         Self {
             state,
@@ -336,7 +336,7 @@ impl Recovery {
             attempts: 0,
             observed_idle: None,
             client,
-            login: Arc::new(login),
+            login: login.into(),
         }
     }
 

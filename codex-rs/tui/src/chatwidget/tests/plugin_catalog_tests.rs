@@ -2,6 +2,49 @@ use super::*;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
+async fn cloud_plugin_autocomplete_submits_the_selected_hosted_link() {
+    let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.thread_id = Some(ThreadId::new());
+    chat.thread_params_mode = crate::ThreadParamsMode::Cloud;
+    chat.set_feature_enabled(Feature::Plugins, /*enabled*/ true);
+    chat.bottom_pane.set_mentions_v2_enabled(/*enabled*/ true);
+    chat.bottom_pane
+        .set_plugin_mentions(Some(vec![PluginCapabilitySummary {
+            config_name: "plugins~Plugin_calendar".into(),
+            display_name: "Calendar".into(),
+            plugin_namespace: Some("calendar".into()),
+            description: None,
+            has_skills: true,
+            mcp_server_names: Vec::new(),
+            app_connector_ids: Vec::new(),
+        }]));
+    chat.insert_str("Draft @Cal");
+    chat.handle_key_event(KeyEvent::from(KeyCode::Tab));
+    for (source, keep_plugins) in [
+        (std::io::Error::from(std::io::ErrorKind::TimedOut), true),
+        (std::io::Error::other(CloudRecoverySignInChanged), false),
+    ] {
+        let error = TypedRequestError::Transport {
+            method: "plugin/installed".into(),
+            source,
+        };
+        chat.on_plugin_mentions_loaded(Err(error.into()));
+        assert_eq!(chat.plugins_for_mentions().is_some(), keep_plugins);
+    }
+    chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
+    let Op::UserTurn { items, .. } = next_submit_op(&mut op_rx) else {
+        panic!("expected a submitted user turn");
+    };
+    let [UserInput::Text { text, .. }] = items.as_slice() else {
+        panic!("expected text without a structured mention");
+    };
+    assert_eq!(
+        text.trim_end(),
+        "Draft [@Calendar](plugin://plugins~Plugin_calendar)"
+    );
+}
+
+#[tokio::test]
 async fn cloud_recall_resubmits_desktop_links_and_legacy_mentions() {
     let desktop =
         "Open [@Team Site](plugin://sites@openai-curated-remote?site=sites-project://team)";

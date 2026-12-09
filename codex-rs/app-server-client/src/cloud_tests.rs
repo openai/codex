@@ -259,6 +259,7 @@ async fn native_model_list_bypasses_the_cloud_command_queue() -> color_eyre::Res
         /*capacity*/ 1,
         Some(native),
         /*title_client*/ None,
+        /*plugin_catalog*/ None,
     );
     let handle = AppServerClient::Cloud(client).request_handle();
     let result = tokio::time::timeout(

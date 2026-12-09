@@ -2581,6 +2581,27 @@ async fn load_auth_reads_personal_access_token_from_env() {
         );
         assert_eq!(auth.account_plan_type(), Some(AccountPlanType::Business));
         assert!(auth.is_fedramp_account());
+        let mut config = build_config(
+            codex_home.path(),
+            /*forced_login_method*/ None,
+            /*forced_chatgpt_workspace_id*/ None,
+        )
+        .await;
+        config.auth_credentials_store_mode = auth_credentials_store_mode;
+        for workspace in [WORKSPACE_ID_ALLOWED, WORKSPACE_ID_DISALLOWED] {
+            config.forced_chatgpt_workspace_id = Some(vec![workspace.into()]);
+            assert_eq!(
+                config
+                    .load_auth_with_cached_auth(
+                        /*enable_codex_api_key_env*/ false,
+                        Some(&[AuthMode::PersonalAccessToken]),
+                        Some(&auth),
+                    )
+                    .await
+                    .unwrap(),
+                (workspace == WORKSPACE_ID_ALLOWED).then(|| auth.clone()),
+            );
+        }
     }
     assert!(
         !get_auth_file(codex_home.path()).exists(),

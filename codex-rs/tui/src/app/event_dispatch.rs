@@ -375,8 +375,10 @@ impl App {
             {
                 self.skill_load_warnings.startup_complete = true;
             }
-            AppEvent::PluginMentionsLoaded { ref cwd, .. }
-                if cwds_differ(cwd, self.config.cwd.as_path()) => {}
+            AppEvent::PluginMentionsLoaded { backend, request_id, ref cwd, .. }
+                if backend != app_server.backend_id()
+                    || app_server.pending_plugin_mentions_refresh != Some(request_id)
+                    || cwds_differ(cwd, self.config.cwd.as_path()) => {}
             AppEvent::ChooseNewSessionCheckout { name }
                 if self.chat_widget.managed_worktree_available() =>
             {
@@ -3116,14 +3118,22 @@ impl App {
                     self.fetch_plugins_list(app_server, cwd);
                 }
             }
+            AppEvent::RefreshCloudPluginPicker => {
+                if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud
+                    && app_server.pending_plugin_mentions_refresh.is_none()
+                {
+                    self.refresh_plugin_mentions(app_server);
+                }
+            }
             AppEvent::RefreshPluginMentions => {
                 self.refresh_plugin_mentions(app_server);
             }
-            AppEvent::PluginMentionsLoaded { mut plugins, .. } => {
+            AppEvent::PluginMentionsLoaded { mut result, .. } => {
+                app_server.pending_plugin_mentions_refresh = None;
                 if !self.config.features.enabled(Feature::Plugins) {
-                    plugins = None;
+                    result = Ok(None);
                 }
-                self.chat_widget.on_plugin_mentions_loaded(plugins);
+                self.chat_widget.on_plugin_mentions_loaded(result);
             }
             AppEvent::OpenRealtimeSettings => {
                 if crate::boxed_future!(self.ensure_voice_account()).await {

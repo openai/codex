@@ -9375,12 +9375,19 @@ async fn change_directory_scenario() -> Result<()> {
     );
     let (cwd, result) = (current.clone().abs().into(), Err("stale skills".into()));
     let skills = AppEvent::SkillsListLoaded { cwd, result };
-    let (cwd, plugins) = (current.clone(), Some(vec![]));
-    let plugins = AppEvent::PluginMentionsLoaded {
-        generation: app.chat_widget.plugin_account_generation,
+    let generation = app.chat_widget.plugin_account_generation;
+    let plugin_refresh = uuid::Uuid::new_v4();
+    server.pending_plugin_mentions_refresh = Some(plugin_refresh);
+    let backend = server.backend_id();
+    let plugin_mentions = |cwd, request_id| AppEvent::PluginMentionsLoaded {
+        generation,
+        backend,
+        request_id,
         cwd,
-        plugins,
+        result: Ok(Some(Vec::new())),
     };
+    let plugins = plugin_mentions(current.clone(), plugin_refresh);
+    let superseded_plugins = plugin_mentions(trusted.clone(), uuid::Uuid::new_v4());
     let diff = AppEvent::DiffResult {
         thread_id: Some(original),
         cwd: current.clone().abs().into(),
@@ -9391,9 +9398,14 @@ async fn change_directory_scenario() -> Result<()> {
         branch: "stale".to_string(),
         cwd: current.clone(),
     };
-    for event in [diff, skills, plugins, branch] {
+    for event in [diff, skills, plugins, superseded_plugins, branch] {
         app.handle_event(&mut tui, &mut server, event).await?;
     }
+    assert_eq!(server.pending_plugin_mentions_refresh, Some(plugin_refresh));
+    let current_plugins = plugin_mentions(trusted.clone(), plugin_refresh);
+    app.handle_event(&mut tui, &mut server, current_plugins)
+        .await?;
+    assert_eq!(server.pending_plugin_mentions_refresh, None);
     let path = trusted.to_str().expect("trusted path");
     let output = history().join("").replace(path, "<PROJECT>");
     let message = &output[output.rfind('•').expect("change")..];

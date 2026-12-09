@@ -1356,12 +1356,15 @@ pub(crate) enum AppEvent {
 
     /// Refresh plugin mention bindings from the current config.
     RefreshPluginMentions,
+    RefreshCloudPluginPicker,
 
     /// Result of refreshing plugin mention bindings.
     PluginMentionsLoaded {
         generation: ConnectorScopeGeneration,
+        backend: crate::backend_id::BackendId,
+        request_id: Uuid,
         cwd: PathBuf,
-        plugins: Option<Vec<PluginCapabilitySummary>>,
+        result: color_eyre::Result<Option<Vec<PluginCapabilitySummary>>>,
     },
 
     /// Advance the post-install plugin app-auth flow.

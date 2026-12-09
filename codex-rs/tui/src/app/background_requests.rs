@@ -635,33 +635,37 @@ impl App {
         });
     }
 
-    pub(super) fn refresh_plugin_mentions(&mut self, app_server: &AppServerSession) {
+    pub(super) fn refresh_plugin_mentions(&mut self, app_server: &mut AppServerSession) {
+        let request_id = Uuid::new_v4();
+        app_server.pending_plugin_mentions_refresh = Some(request_id);
         let cwd = self.config.cwd.to_path_buf();
         let request_handle = app_server.request_handle();
         let app_event_tx = self.chat_widget.event_sender().clone();
         let generation = self.chat_widget.plugin_account_generation;
+        let backend = app_server.backend_id();
+        let mode = app_server.thread_params_mode();
         if !self.config.features.enabled(Feature::Plugins) {
             app_event_tx.send(AppEvent::PluginMentionsLoaded {
                 generation,
+                backend,
+                request_id,
                 cwd,
-                plugins: None,
+                result: Ok(None),
             });
             return;
         }
 
         tokio::spawn(async move {
-            match fetch_plugin_mentions(request_handle, cwd.clone()).await {
-                Ok(plugins) => {
-                    app_event_tx.send(AppEvent::PluginMentionsLoaded {
-                        generation,
-                        cwd,
-                        plugins: Some(plugins),
-                    });
-                }
-                Err(err) => {
-                    tracing::warn!(error = %err, "plugin/installed failed while refreshing plugin mention candidates");
-                }
-            }
+            let result = fetch_plugin_mentions(request_handle, request_id, cwd.clone(), mode)
+                .await
+                .map(Some);
+            app_event_tx.send(AppEvent::PluginMentionsLoaded {
+                generation,
+                backend,
+                request_id,
+                cwd,
+                result,
+            });
         });
     }
 

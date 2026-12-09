@@ -37,6 +37,7 @@ use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
+pub(crate) use auth::CloudPluginCatalog;
 pub use auth::connect_cli;
 pub use auth::validate_cli_config;
 pub use cloud_project::project_from_local_cwd;
@@ -68,7 +69,7 @@ struct PreflightRejection(&'static str);
 #[error("Cloud stream is not connected. Reopen the conversation before sending.")]
 struct MissingReplyAttachment;
 
-/// Local rejection when recovery history no longer belongs to the bound sign-in.
+/// Local rejection when a Cloud operation no longer belongs to the bound sign-in.
 /// This carries no credentials and never enters the app-server wire envelope.
 #[derive(Debug, thiserror::Error)]
 #[error("{}", idle::SIGN_IN_AGAIN)]
@@ -511,12 +512,17 @@ fn activation_stream_error(_: Option<cloud::Error>) -> color_eyre::Report {
 /// Opens an app-server client backed by the authenticated native Cloud client.
 fn start_worker(
     client: cloud::Client,
-    login: idle::Login,
+    plugins: CloudPluginCatalog,
     account: protocol::GetAccountResponse,
     title_client: Option<CloudTitleClient>,
 ) -> AppServerClient {
-    let (app_client, commands, output) =
-        CloudClient::channel_with_native(/*capacity*/ 32, Some(client.clone()), title_client);
+    let login = Arc::clone(&plugins.login);
+    let (app_client, commands, output) = CloudClient::channel_with_native(
+        /*capacity*/ 32,
+        Some(client.clone()),
+        title_client,
+        Some(plugins),
+    );
     let client = Arc::new(client);
     let mut requests = requests::Requests {
         client: Arc::clone(&client),

@@ -417,6 +417,8 @@ pub(crate) struct AppServerSession {
     pub(crate) side_chat_fork_names: HashMap<ThreadId, Option<String>>,
     /// The newest docked replay refresh on this connection.
     pub(crate) pending_side_skills_refresh: Option<Uuid>,
+    /// The newest plugin mention refresh on this connection.
+    pub(crate) pending_plugin_mentions_refresh: Option<Uuid>,
     history_pagination: HashMap<ThreadId, history::ThreadHistoryPagination>,
     pub(crate) attachment_subscribed: Option<bool>,
     pub(crate) focused_conversation: Option<ThreadId>,
@@ -715,6 +717,7 @@ impl AppServerSession {
             automatic_name_writes: HashMap::new(),
             side_chat_fork_names: HashMap::new(),
             pending_side_skills_refresh: None,
+            pending_plugin_mentions_refresh: None,
             attachment_subscribed: None,
             history_pagination: HashMap::new(),
             focused_conversation: None,

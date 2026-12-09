@@ -4,6 +4,7 @@
 use crate::AppServerEvent;
 use crate::RequestResult;
 use crate::TypedRequestError;
+use crate::cloud_backend::CloudPluginCatalog;
 use crate::cloud_backend::CloudTitleClient;
 use codex_app_server_protocol::ClientNotification;
 use codex_app_server_protocol::ClientRequest;
@@ -149,6 +150,7 @@ pub struct CloudRequestHandle {
     native: Option<Arc<codex_cloud_client::Client>>,
     prepared_turns: Option<(Arc<str>, Arc<codex_cloud_client::Client>)>,
     title_client: Option<Arc<CloudTitleClient>>,
+    plugin_catalog: Option<Arc<CloudPluginCatalog>>,
 }
 
 /// Tracks only losses queued for delivery. The worker remains the sole owner
@@ -214,13 +216,17 @@ impl CloudClient {
         mpsc::Receiver<CloudCommand>,
         mpsc::UnboundedSender<AppServerEvent>,
     ) {
-        Self::channel_with_native(capacity, /*native*/ None, /*title_client*/ None)
+        Self::channel_with_native(
+            capacity, /*native*/ None, /*title_client*/ None,
+            /*plugin_catalog*/ None,
+        )
     }
 
     pub(super) fn channel_with_native(
         capacity: usize,
         native: Option<codex_cloud_client::Client>,
         title_client: Option<CloudTitleClient>,
+        plugin_catalog: Option<CloudPluginCatalog>,
     ) -> (
         Self,
         mpsc::Receiver<CloudCommand>,
@@ -238,6 +244,7 @@ impl CloudClient {
                     native: native.map(Arc::new),
                     prepared_turns: None,
                     title_client: title_client.map(Arc::new),
+                    plugin_catalog: plugin_catalog.map(Arc::new),
                 },
                 events: event_receiver,
             },
@@ -562,6 +569,7 @@ impl CloudRequestHandle {
                 native: None,
                 prepared_turns,
                 title_client: None,
+                plugin_catalog: None,
             },
         ))
     }
@@ -633,6 +641,13 @@ impl CloudRequestHandle {
         if let (Some(catalog), ClientRequest::ModelList { params, .. }) = (&self.native, &request) {
             // Keep the catalog HTTP state out of the shared request future.
             return Ok(Box::pin(Self::model_list(catalog, params)).await);
+        }
+        if let (Some(catalog), ClientRequest::PluginInstalled { params, .. }) =
+            (&self.plugin_catalog, &request)
+            && params.cwds.is_none()
+            && params.install_suggestion_plugin_names.is_none()
+        {
+            return Box::pin(catalog.installed()).await;
         }
         self.send(CloudOperation::Request(Box::new(request))).await
     }

@@ -79,6 +79,8 @@ use crate::text_formatting::proper_join;
 use crate::token_usage::TokenUsage;
 use crate::token_usage::TokenUsageInfo;
 use crate::version::CODEX_CLI_VERSION;
+use codex_app_server_client::CloudRecoverySignInChanged;
+use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::AddCreditsNudgeCreditType;
 use codex_app_server_protocol::AddCreditsNudgeEmailStatus;
 use codex_app_server_protocol::AppSummary;
@@ -2030,6 +2032,10 @@ impl ChatWidget {
     }
 
     pub(crate) fn refresh_plugin_mentions(&mut self) {
+        self.bottom_pane.set_cloud_plugin_refresh(
+            self.thread_params_mode == crate::ThreadParamsMode::Cloud
+                && self.config.features.enabled(Feature::Plugins),
+        );
         if !self.config.features.enabled(Feature::Plugins) {
             self.bottom_pane.set_plugin_mentions(/*plugins*/ None);
             return;
@@ -2040,8 +2046,27 @@ impl ChatWidget {
 
     pub(crate) fn on_plugin_mentions_loaded(
         &mut self,
-        plugins: Option<Vec<PluginCapabilitySummary>>,
+        result: color_eyre::Result<Option<Vec<PluginCapabilitySummary>>>,
     ) {
+        let plugins = match result {
+            Ok(plugins) => plugins,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "plugin/installed failed while refreshing plugin mention candidates"
+                );
+                if self.thread_params_mode != crate::ThreadParamsMode::Cloud
+                    || !matches!(
+                        error.downcast_ref::<TypedRequestError>(),
+                        Some(TypedRequestError::Transport { source, .. })
+                            if matches!(source.get_ref(), Some(cause) if cause.is::<CloudRecoverySignInChanged>())
+                    )
+                {
+                    return;
+                }
+                None
+            }
+        };
         if self.bottom_pane.plugins() == plugins.as_ref() {
             return;
         }
