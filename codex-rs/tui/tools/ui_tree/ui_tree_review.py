@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Render the Rust UI Tree acceptance cases in an HTML report."""
+
+import argparse
+from html import escape
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[4]
+PALETTE = {
+    "black": "#202020",
+    "red": "#cd3131",
+    "green": "#0dbc79",
+    "yellow": "#e5e510",
+    "blue": "#2472c8",
+    "magenta": "#bc3fbc",
+    "cyan": "#11a8cd",
+    "gray": "#cccccc",
+    "darkgray": "#666666",
+    "lightred": "#f14c4c",
+    "lightgreen": "#23d18b",
+    "lightyellow": "#f5f543",
+    "lightblue": "#3b8eea",
+    "lightmagenta": "#d670d6",
+    "lightcyan": "#29b8db",
+    "white": "#ffffff",
+}
+
+
+def color(value):
+    if re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+        return value
+    if value.isascii() and value.isdigit() and len(value) <= 3:
+        index = int(value)
+        if index < 16:
+            return tuple(PALETTE.values())[index]
+        if index < 232:
+            offsets = (0, 95, 135, 175, 215, 255)
+            red, rest = divmod(index - 16, 36)
+            green, blue = divmod(rest, 6)
+            return f"#{offsets[red]:02x}{offsets[green]:02x}{offsets[blue]:02x}"
+        if index < 256:
+            return "#" + f"{8 + (index - 232) * 10:02x}" * 3
+    return PALETTE.get(value.lower().replace(" ", ""))
+
+
+def terminal(cells, width, difference=None):
+    tiles = []
+    index = 0
+    while index < len(cells):
+        cell = cells[index]
+        span = min(max(cell["width"], 1), width - index % width)
+        styles = [f"grid-column: span {span}"]
+        for key, css in [("fg", "color"), ("bg", "background-color")]:
+            if value := color(cell[key]):
+                styles.append(f"{css}:{value}")
+        if "BOLD" in cell["modifiers"]:
+            styles.append("font-weight:bold")
+        if "ITALIC" in cell["modifiers"]:
+            styles.append("font-style:italic")
+        decorations = [
+            css
+            for modifier, css in (
+                ("UNDERLINED", "underline"),
+                ("CROSSED_OUT", "line-through"),
+            )
+            if modifier in cell["modifiers"]
+        ]
+        if decorations:
+            styles.append("text-decoration:" + " ".join(decorations))
+        if difference is not None and index <= difference < index + span:
+            styles.append("outline:2px solid #ffb020;outline-offset:-2px")
+        tiles.append(
+            f'<span style="{";".join(styles)}" title="{escape(cell["cell"])}">'
+            f"{escape(cell['text'])}</span>"
+        )
+        index += span
+    return (
+        f'<div class="terminal" style="grid-template-columns:repeat({width},1ch)">'
+        f"{''.join(tiles)}</div>"
+    )
+
+
+def changed(case):
+    return (
+        "failure" in case
+        or case["difference"] is not None
+        or case["digest"] != case["rendered_digest"]
+    )
+
+
+def fixture_row(fixture):
+    failure = escape(fixture.get("failure", ""))
+    if "actual" not in fixture:
+        name = escape(fixture["id"])
+        return f'<section id="{name}"><h2>{name}</h2><p>Capture failed</p><pre>{failure}</pre></section>'
+    failure_html = f"<pre>{failure}</pre>" if failure else ""
+    index = fixture["difference"]
+    width = fixture["width"]
+    diagnosis = ""
+    if index is not None:
+        expected = escape(fixture["expected"][index]["cell"])
+        actual = escape(fixture["actual"][index]["cell"])
+        diagnosis = (
+            f"<p>First differing cell ({index % width}, {index // width})</p>"
+            f"<pre>Expected {expected}\nActual   {actual}</pre>"
+        )
+    if fixture["digest"] != fixture["rendered_digest"]:
+        diagnosis += (
+            f"<p><strong>Stale preview digest</strong></p>"
+            f"<pre>Expected {escape(fixture['digest'])}\nRendered {escape(fixture['rendered_digest'])}</pre>"
+        )
+    return f"""
+<section id="{escape(fixture["id"])}">
+<h2>{escape(fixture["id"])} · {width} × {fixture["height"]}</h2>
+<div class="columns">
+<div><h3>Source</h3><pre>{escape(json.dumps(fixture["input"], indent=2, ensure_ascii=False))}</pre></div>
+<div><h3>Actual TUI</h3><img alt="Rasterized preview" src="data:image/png;base64,{fixture["png"]}">{terminal(fixture["actual"], width, index)}{diagnosis}{failure_html}
+<details><summary>Expected TUI</summary>{terminal(fixture["expected"], width, index)}</details></div>
+</div>
+</section>"""
+
+
+def write_report(output, fixtures, revision, test_status, *, errors=()):
+    fixtures.sort(
+        key=lambda case: (
+            not changed(case),
+            case["id"],
+        )
+    )
+    problems = ""
+    if errors:
+        items = "".join(f"<li>{escape(error)}</li>" for error in errors)
+        problems = f"<h2>Incomplete terminal captures</h2><ul>{items}</ul>"
+    rows = "\n".join(map(fixture_row, fixtures))
+    mismatches = sum(map(changed, fixtures))
+    jump = (
+        f'<a href="#{escape(fixtures[0]["id"])}">First change</a>' if mismatches else ""
+    )
+    output.write_text(
+        f"""<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UI Tree rendering review</title>
+<style>
+body {{font: 16px system-ui, sans-serif; max-width: 1240px; margin: auto; padding: 24px; color: #222;}}
+section {{border-top: 1px solid #ddd; margin-top: 24px;}}
+.columns {{display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px;}}
+pre {{white-space: pre-wrap; overflow-wrap: anywhere; background: #f3f3f3; padding: 12px;}}
+img {{max-width: 100%; height: auto;}}
+.terminal {{display: grid; width: max-content; white-space: pre; background: #181818; color: #eee;
+font: 17px/1.3 monospace; padding: 12px;}}
+details {{margin-top: 12px;}}
+@media (max-width: 700px) {{.columns {{grid-template-columns: 1fr;}}}}
+</style>
+<h1>UI Tree rendering review</h1>
+{problems}
+<p>Checkout {escape(revision)} · {len(fixtures)} fixture captures · {mismatches} changed · {escape(test_status)} {jump}</p>
+{rows}
+</html>
+""",
+        encoding="utf-8",
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path, help="HTML report destination")
+    parser.add_argument(
+        "--bazel-testlogs", type=Path, help="Read existing Bazel test outputs"
+    )
+    args = parser.parse_args()
+    revision = subprocess.check_output(
+        ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True
+    ).strip()
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True):
+        revision += " (working tree changes)"
+    # Invalidate an earlier report even if the build produces no captures.
+    args.output.write_text(
+        "<p>UI Tree review incomplete. See the command output.</p>", encoding="utf-8"
+    )
+    with tempfile.TemporaryDirectory(prefix="ui-tree-review-") as directory:
+        root = Path(directory)
+        command = [
+            "uv",
+            "run",
+            "--no-project",
+            "--with",
+            "blake3==1.0.8",
+            "--with",
+            "Pillow==12.1.1",
+            "python",
+            str(Path(__file__).with_name("ui_tree_previews.py")),
+            "--verify",
+            "--revision",
+            revision,
+            "--html",
+            str(args.output),
+            str(root / "previews"),
+        ]
+        status = 0
+        if args.bazel_testlogs is not None:
+            command.extend(["--bazel-testlogs", str(args.bazel_testlogs)])
+        else:
+            env = dict(os.environ, UI_TREE_REVIEW_OUTPUT=directory)
+            env.pop("UI_TREE_REGENERATE", None)
+            status = subprocess.run(
+                [
+                    "just",
+                    "test",
+                    "-p",
+                    "codex-tui",
+                    "--lib",
+                    "ui_tree::visual_fixture_tests::render_fixtures",
+                ],
+                cwd=ROOT,
+                env=env,
+                check=False,
+            ).returncode
+            command.extend(
+                [
+                    "--captures",
+                    directory,
+                    "--status",
+                    "acceptance tests failed" if status else "acceptance tests passed",
+                ]
+            )
+        report = subprocess.run(command, check=False)
+        print(args.output.resolve())
+        return status or report.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

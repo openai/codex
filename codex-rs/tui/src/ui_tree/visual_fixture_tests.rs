@@ -1,5 +1,5 @@
 #![cfg(test)]
-//! Compare fixture snapshots of rendered UI Tree text and styling.
+//! Compare or update fixture snapshots of rendered UI Tree text and styling.
 
 use super::UiTree;
 use crate::custom_terminal::osc8_hyperlink_parts;
@@ -12,11 +12,18 @@ use ratatui::layout::Position;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui::style::Modifier;
+use ratatui::style::Style;
 use serde::Deserialize;
+use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::num::NonZeroU16;
+use std::ops::Range;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
 use syntect::highlighting::Theme;
 
 const FIXTURE_DIR: &str = "tests/fixtures/ui_tree";
@@ -30,7 +37,16 @@ struct Variant {
     viewport: (u16, u16),
     input: Option<Value>,
     expected: Snapshot,
-    has_styles: bool,
+    blake3: String,
+    render_section: Section,
+    styles_section: Option<Section>,
+}
+
+#[derive(Clone, Copy)]
+struct Section {
+    heading: usize,
+    opening: usize,
+    closing: usize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -51,42 +67,64 @@ impl Snapshot {
     }
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct CellStyle {
     at: (u16, u16),
     text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     fg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     bg: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     modifiers: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     href: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Compare,
+    Capture,
+    Update,
+}
+
+struct FixtureUpdate {
+    path: PathBuf,
+    source: String,
+    variants: Vec<(String, Variant, Snapshot)>,
+}
+
 fn parse_fixture(source: &str) -> Result<Fixture, String> {
-    let mut lines = source.lines();
+    let mut lines = source.lines().enumerate();
     let mut input = None;
     let mut variants: BTreeMap<String, Variant> = BTreeMap::new();
     let mut current = None;
-    while let Some(heading) = lines.find(|line| !line.trim().is_empty()) {
-        let fence = lines
-            .find(|line| !line.trim().is_empty())
-            .and_then(|line| {
+    while let Some((heading_line, heading)) = lines.find(|(_, line)| !line.trim().is_empty()) {
+        let (opening, fence) = lines
+            .find(|(_, line)| !line.trim().is_empty())
+            .and_then(|(opening, line)| {
                 let fence = line
                     .strip_suffix("json")
                     .or_else(|| line.strip_suffix("text"))
                     .unwrap_or(line);
-                (fence.len() >= 3 && fence.bytes().all(|byte| byte == b'`')).then_some(fence)
+                (fence.len() >= 3 && fence.bytes().all(|byte| byte == b'`'))
+                    .then_some((opening, fence))
             })
             .ok_or_else(|| format!("{heading}: expected an opening code fence"))?;
         let mut rows = Vec::new();
-        loop {
+        let closing = loop {
             match lines.next() {
-                Some(line) if line == fence => break,
-                Some(line) => rows.push(line),
+                Some((closing, line)) if line == fence => break closing,
+                Some((_, line)) => rows.push(line),
                 None => return Err(format!("{heading}: missing closing code fence")),
             }
-        }
+        };
+        let section = Section {
+            heading: heading_line,
+            opening,
+            closing,
+        };
         let parse_json =
             || serde_json::from_str(&rows.join("\n")).map_err(|err| format!("{heading}: {err}"));
         match heading {
@@ -100,10 +138,10 @@ fn parse_fixture(source: &str) -> Result<Fixture, String> {
                     .ok_or_else(|| format!("{heading}: expected a Render section first"))?;
                 match heading {
                     "## Input" if variant.input.is_none() => variant.input = Some(parse_json()?),
-                    "## Styles" if !variant.has_styles => {
+                    "## Styles" if variant.styles_section.is_none() => {
                         variant.expected.styles = serde_json::from_str(&rows.join("\n"))
                             .map_err(|err| format!("{heading}: {err}"))?;
-                        variant.has_styles = true;
+                        variant.styles_section = Some(section);
                     }
                     _ => return Err(format!("{heading}: duplicate section")),
                 }
@@ -112,8 +150,9 @@ fn parse_fixture(source: &str) -> Result<Fixture, String> {
                 if input.is_none() {
                     return Err("expected # Input before the first Render section".into());
                 }
-                let render = heading
+                let (render, blake3) = heading
                     .strip_prefix("# Render(")
+                    .and_then(|heading| heading.split_once(" @ "))
                     .ok_or_else(|| format!("unexpected heading {heading}"))?;
                 let (viewport, name) = render
                     .split_once(')')
@@ -133,6 +172,13 @@ fn parse_fixture(source: &str) -> Result<Fixture, String> {
                         format!("{heading}: expected a space before the variant name")
                     })?
                 };
+                if blake3.len() != 64
+                    || !blake3
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+                {
+                    return Err(format!("{heading}: expected a lowercase BLAKE3 digest"));
+                }
                 let previous = variants.insert(
                     name.to_owned(),
                     Variant {
@@ -142,7 +188,9 @@ fn parse_fixture(source: &str) -> Result<Fixture, String> {
                             rows.into_iter().map(str::to_owned).collect(),
                             Vec::new(),
                         ),
-                        has_styles: false,
+                        blake3: blake3.to_owned(),
+                        render_section: section,
+                        styles_section: None,
                     },
                 );
                 if previous.is_some() {
@@ -191,8 +239,11 @@ fn fixture_names() -> Vec<String> {
 
 #[test]
 fn explicit_blank_padding_matches_omitted_padding() {
-    let source = "# Input\n```\n{}\n```\n\n# Render(4,4)\n```\n a  \n    \n b\n    \n```\n";
-    let fixture = parse_fixture(source).unwrap();
+    let source = format!(
+        "# Input\n```\n{{}}\n```\n\n# Render(4,4) @ {}\n```\n a  \n    \n b\n    \n```\n",
+        "0".repeat(64)
+    );
+    let fixture = parse_fixture(&source).unwrap();
     assert_eq!(fixture.variants["default"].expected.rows, [" a", "", " b"]);
 }
 
@@ -226,8 +277,64 @@ fn rejects_cell_that_spills_into_the_next_row() {
     snapshot(&buffer);
 }
 
+fn regeneration_requested(value: Option<&OsStr>) -> bool {
+    match value {
+        None => false,
+        Some(value) if value == "0" => false,
+        Some(value) if value == "1" => true,
+        Some(_) => panic!("UI_TREE_REGENERATE must be 0 or 1"),
+    }
+}
+
+#[test]
+fn regeneration_requires_explicit_opt_in() {
+    assert!(!regeneration_requested(/*value*/ None));
+    assert!(!regeneration_requested(Some(OsStr::new("0"))));
+    assert!(regeneration_requested(Some(OsStr::new("1"))));
+}
+
+#[test]
+#[should_panic(expected = "UI_TREE_REGENERATE must be 0 or 1")]
+fn rejects_invalid_regeneration_setting() {
+    regeneration_requested(Some(OsStr::new("false")));
+}
+
 #[test]
 fn render_fixtures() {
+    let update = regeneration_requested(std::env::var_os("UI_TREE_REGENERATE").as_deref());
+    let temporary = update.then(|| {
+        assert!(
+            !codex_utils_cargo_bin::runfiles_available(),
+            "regenerate fixtures with `just test` from a Cargo checkout"
+        );
+        tempfile::tempdir().unwrap()
+    });
+    let output = temporary
+        .as_ref()
+        .map(|dir| dir.path().join("captures"))
+        .or_else(|| std::env::var_os("UI_TREE_REVIEW_OUTPUT").map(PathBuf::from))
+        .or_else(|| {
+            std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR")
+                .map(|dir| PathBuf::from(dir).join("ui-tree-review"))
+        });
+    let mode = if update {
+        Mode::Update
+    } else if output.is_some() && std::env::var_os("UI_TREE_CAPTURE_ONLY").is_some() {
+        Mode::Capture
+    } else {
+        Mode::Compare
+    };
+    if let Some(dir) = &output {
+        std::fs::create_dir_all(dir).unwrap();
+        // An interrupted run must never leave a previous inventory looking complete.
+        let inventory = dir.join("expected.json");
+        if inventory.exists() {
+            std::fs::remove_file(inventory).unwrap();
+        }
+    }
+    let mut discovered = Vec::new();
+    let mut failures = Vec::new();
+    let mut updates = Vec::new();
     for name in fixture_names() {
         let resource = format!("{FIXTURE_DIR}/{name}");
         let path = codex_utils_cargo_bin::find_resource!(resource).unwrap();
@@ -235,6 +342,7 @@ fn render_fixtures() {
         let fixture = parse_fixture(&source).unwrap_or_else(|err| panic!("{name}: {err}"));
         assert!(!fixture.variants.is_empty(), "{name}: no variants");
         let stem = name.strip_suffix(".md").unwrap();
+        let mut variants = Vec::new();
         for (variant_name, variant) in fixture.variants {
             for slug in [stem, variant_name.as_str()] {
                 assert!(
@@ -246,11 +354,68 @@ fn render_fixtures() {
                 );
             }
             let id = format!("{stem}--{variant_name}");
-            check(
-                &id,
-                variant.input.as_ref().unwrap_or(&fixture.input),
-                &variant,
-            );
+            discovered.push(id.clone());
+
+            // Assertion diagnostics still go through the test panic hook. Finish
+            // collecting the other variants before failing the test and report.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                check(
+                    &id,
+                    variant.input.as_ref().unwrap_or(&fixture.input),
+                    &variant,
+                    mode,
+                    output.as_deref(),
+                )
+            }));
+            let actual = match result {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    if let Some(dir) = &output {
+                        // A malformed expected span can fail before we have cells.
+                        // Keep that variant visible alongside the successful captures.
+                        let path = dir.join(format!("{id}.json"));
+                        let mut capture: Value = if path.exists() {
+                            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+                        } else {
+                            json!({"id":id})
+                        };
+                        let message = error
+                            .downcast_ref::<String>()
+                            .map(String::as_str)
+                            .or_else(|| error.downcast_ref::<&str>().copied())
+                            .unwrap_or("fixture assertion failed");
+                        capture["failure"] = json!(message);
+                        std::fs::write(path, serde_json::to_vec(&capture).unwrap()).unwrap();
+                    }
+                    failures.push(id);
+                    continue;
+                }
+            };
+            if update {
+                variants.push((id, variant, actual));
+            }
+        }
+        if update {
+            updates.push(FixtureUpdate {
+                path,
+                source,
+                variants,
+            });
+        }
+    }
+    // Include failed variants so a partial report can name every missing capture.
+    if let Some(dir) = &output {
+        std::fs::write(
+            dir.join("expected.json"),
+            serde_json::to_vec(&discovered).unwrap(),
+        )
+        .unwrap();
+    }
+    assert!(failures.is_empty(), "failed UI Tree fixtures: {failures:?}");
+    if let Some(temporary) = temporary {
+        let digests = preview_digests(temporary.path());
+        for fixture in updates {
+            update_fixture(fixture, &digests);
         }
     }
 }
@@ -318,7 +483,75 @@ fn cell_text_and_href(symbol: &str) -> (&str, Option<&str>) {
     (text, href)
 }
 
-fn check(id: &str, input: &Value, variant: &Variant) {
+fn expected_buffer(id: &str, area: Rect, variant: &Variant) -> Buffer {
+    let mut buffer = Buffer::empty(area);
+    assert!(
+        variant.expected.rows.len() <= usize::from(area.height),
+        "{id}: too many expected rows"
+    );
+    for (row, text) in variant.expected.rows.iter().enumerate() {
+        assert!(
+            text.cell_width() <= area.width,
+            "{id}: expected text exceeds the viewport"
+        );
+        buffer.set_string(0, row as u16, text, Style::default());
+    }
+    for span in &variant.expected.styles {
+        let (x, y) = span.at;
+        let width = span.text.cell_width();
+        let end = x.checked_add(width).unwrap();
+        assert!(
+            width > 0 && end <= area.width && y < area.height,
+            "{id}: style exceeds the viewport"
+        );
+
+        let mut column = 0;
+        while column < x {
+            column += buffer[(column, y)].cell_width().max(1);
+        }
+        assert_eq!(column, x, "{id}: style starts inside a glyph");
+        let mut cells = Vec::new();
+        let mut text = String::new();
+        while column < end {
+            let cell = &buffer[(column, y)];
+            let width = NonZeroU16::new(cell.cell_width().max(1)).unwrap();
+            text.push_str(cell_text_and_href(cell.symbol()).0);
+            cells.push((column, width));
+            column += width.get();
+        }
+        assert_eq!(column, end, "{id}: style ends inside a glyph");
+        assert_eq!(text, span.text, "{id}: styled text at ({x}, {y})");
+
+        let mut style = Style::default();
+        if let Some(fg) = &span.fg {
+            style = style.fg(fg.parse().unwrap());
+        }
+        if let Some(bg) = &span.bg {
+            style = style.bg(bg.parse().unwrap());
+        }
+        for modifier in &span.modifiers {
+            style = style.add_modifier(Modifier::from_name(modifier).unwrap());
+        }
+        for (column, width) in cells {
+            let cell = &mut buffer[(column, y)];
+            cell.set_style(style);
+            if let Some(href) = &span.href {
+                let linked = osc8_hyperlink(href, cell_text_and_href(cell.symbol()).0);
+                cell.set_symbol(&linked)
+                    .set_diff_option(CellDiffOption::ForcedWidth(width));
+            }
+        }
+    }
+    buffer
+}
+
+fn check(
+    id: &str,
+    input: &Value,
+    variant: &Variant,
+    mode: Mode,
+    output: Option<&Path>,
+) -> Snapshot {
     let (width, height) = variant.viewport;
     assert!(width > 0 && height > 0, "{id}: viewport must be nonempty");
     let theme = Theme::default();
@@ -328,8 +561,56 @@ fn check(id: &str, input: &Value, variant: &Variant) {
     tree.render(area, &theme, &mut actual, /*plain_style*/ None);
 
     let snapshot = snapshot(&actual);
-    assert_eq!(snapshot, variant.expected, "{id}");
-    let viewport = Rect::new(2, 1, width, height);
+    if let Some(directory) = output {
+        // The HTML report shows cells side by side. In update mode the captures
+        // only supply the rasterizer, and the old rows may exceed the new viewport.
+        let expected = if mode == Mode::Update {
+            actual.clone()
+        } else {
+            expected_buffer(id, area, variant)
+        };
+        let difference = expected
+            .content
+            .iter()
+            .zip(&actual.content)
+            .position(|(want, got)| want != got);
+        let capture = json!({
+            "id": id, "digest": variant.blake3, "input": input, "width": width, "height": height,
+            "expected": review_cells(&expected), "actual": review_cells(&actual), "difference": difference,
+        });
+        std::fs::write(
+            directory.join(format!("{id}.json")),
+            serde_json::to_vec(&capture).unwrap(),
+        )
+        .unwrap();
+    }
+
+    verify_render(
+        id,
+        mode,
+        &variant.expected,
+        &snapshot,
+        &actual,
+        |viewport, buffer| {
+            tree.render(viewport, &theme, buffer, /*plain_style*/ None);
+        },
+    );
+    snapshot
+}
+
+fn verify_render(
+    id: &str,
+    mode: Mode,
+    expected: &Snapshot,
+    rendered: &Snapshot,
+    actual: &Buffer,
+    paint: impl FnOnce(Rect, &mut Buffer),
+) {
+    if mode == Mode::Compare {
+        assert_eq!(rendered, expected, "{id}");
+    }
+    // Translation and containment must hold even when accepting new expectations.
+    let viewport = Rect::new(2, 1, actual.area.width, actual.area.height);
     let surround = Rect::new(0, 0, viewport.right() + 2, viewport.bottom() + 1);
     let mut guard = Buffer::empty(surround);
     let mut translated = guard.clone();
@@ -343,11 +624,161 @@ fn check(id: &str, input: &Value, variant: &Variant) {
             }
         }
     }
-    tree.render(viewport, &theme, &mut guard, /*plain_style*/ None);
+    paint(viewport, &mut guard);
     assert_eq!(
         guard, translated,
         "{id}: viewport origin or surrounding cells"
     );
+}
+
+#[test]
+#[should_panic(expected = "viewport origin or surrounding cells")]
+fn regeneration_rejects_paint_outside_the_viewport() {
+    let mut actual = Buffer::empty(Rect::new(0, 0, 1, 1));
+    actual[(0, 0)].set_symbol("A");
+    let rendered = snapshot(&actual);
+    verify_render(
+        "origin",
+        Mode::Update,
+        &rendered,
+        &rendered,
+        &actual,
+        |_, buffer| {
+            // Simulate a renderer that ignores the viewport origin.
+            buffer[(0, 0)].set_symbol("A");
+        },
+    );
+}
+
+fn preview_digests(directory: &Path) -> BTreeMap<String, String> {
+    #[derive(Deserialize)]
+    struct Preview {
+        digest: String,
+    }
+    #[derive(Deserialize)]
+    struct Previews {
+        cases: BTreeMap<String, Preview>,
+    }
+    let script = codex_utils_cargo_bin::find_resource!("tools/ui_tree/ui_tree_previews.py")
+        .expect("UI Tree preview rasterizer");
+    let previews = directory.join("previews");
+    let status = Command::new("uv")
+        .args([
+            "run",
+            "--no-project",
+            "--with",
+            "blake3==1.0.8",
+            "--with",
+            "Pillow==12.1.1",
+            "python",
+        ])
+        .arg(script)
+        .arg("--captures")
+        .arg(directory.join("captures"))
+        .args(["--revision", "local"])
+        .arg(&previews)
+        .status()
+        .expect("run the UI Tree preview rasterizer with uv");
+    assert!(
+        status.success(),
+        "UI Tree preview rasterizer failed: {status}"
+    );
+    let rendered: Previews =
+        serde_json::from_slice(&std::fs::read(previews.join("captures.json")).unwrap()).unwrap();
+    rendered
+        .cases
+        .into_iter()
+        .map(|(id, preview)| (id, preview.digest))
+        .collect()
+}
+
+fn update_fixture(fixture: FixtureUpdate, digests: &BTreeMap<String, String>) {
+    let mut lines: Vec<_> = fixture
+        .source
+        .split_inclusive('\n')
+        .map(str::to_owned)
+        .collect();
+    let mut edits: Vec<(Range<usize>, Vec<String>)> = Vec::new();
+    for (id, variant, actual) in fixture.variants {
+        let Section {
+            heading,
+            opening,
+            closing,
+        } = variant.render_section;
+        let newline = if lines[heading].ends_with("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let digest = &digests[&id];
+        if variant.blake3 != *digest {
+            let prefix = lines[heading].rsplit_once(" @ ").unwrap().0;
+            lines[heading] = format!("{prefix} @ {digest}{newline}");
+        }
+        if variant.expected.rows != actual.rows {
+            let old_fence = lines[closing].trim_end_matches(['\r', '\n']);
+            let fence_len = actual
+                .rows
+                .iter()
+                .filter(|row| row.bytes().all(|byte| byte == b'`'))
+                .map(|row| row.len() + 1)
+                .max()
+                .unwrap_or_default()
+                .max(old_fence.len());
+            let fence = "`".repeat(fence_len);
+            let language = lines[opening][old_fence.len()..].trim_end_matches(['\r', '\n']);
+            let mut replaced = vec![format!("{fence}{language}{newline}")];
+            replaced.extend(actual.rows.iter().map(|row| format!("{row}{newline}")));
+            replaced.push(format!("{fence}{newline}"));
+            edits.push((opening..closing + 1, replaced));
+        }
+        if variant.expected.styles != actual.styles {
+            let styles_json = serde_json::to_string_pretty(&actual.styles).unwrap();
+            let rows = styles_json.lines().map(|row| format!("{row}{newline}"));
+            match variant.styles_section {
+                Some(section) if actual.styles.is_empty() => {
+                    let mut start = section.heading;
+                    if start > 0 && lines[start - 1].trim().is_empty() {
+                        start -= 1;
+                    }
+                    edits.push((start..section.closing + 1, Vec::new()));
+                }
+                Some(section) => edits.push((section.opening + 1..section.closing, rows.collect())),
+                None => {
+                    let mut section =
+                        vec![format!("{newline}## Styles{newline}{newline}```{newline}")];
+                    section.extend(rows);
+                    section.push(format!("```{newline}"));
+                    edits.push((closing + 1..closing + 1, section));
+                }
+            }
+        }
+    }
+    // Apply later sections first so the line positions from parsing remain valid.
+    edits.sort_unstable_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    for (range, replacement) in edits {
+        lines.splice(range, replacement);
+    }
+    let updated = lines.concat();
+    if updated != fixture.source {
+        std::fs::write(fixture.path, updated).unwrap();
+    }
+}
+
+fn review_cells(buffer: &Buffer) -> Vec<Value> {
+    buffer
+        .content
+        .iter()
+        .map(|cell| {
+            json!({
+                "text": cell_text_and_href(cell.symbol()).0,
+                "width": cell.cell_width(),
+                "fg": cell.fg.to_string(), "bg": cell.bg.to_string(),
+                "modifiers": format!("{:?}", cell.modifier),
+                "cell": format!("{cell:?}"),
+            })
+        })
+        .collect()
 }
 
 #[test]

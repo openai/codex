@@ -9,3 +9,7 @@ codex-rs/models-manager/models.json
 codex-rs/tui/tests/fixtures/oss-story.jsonl
 codex-rs/tui_app_server/tests/fixtures/oss-story.jsonl
 codex-rs/tui/src/app.rs
+codex-rs/tui/tools/ui_tree/vendor/unifont/unifont-16.0.04.hex.gz
+codex-rs/tui/tools/ui_tree/vendor/unifont/unifont-16.0.04.woff2
+codex-rs/tui/tools/ui_tree/vendor/unifont/unifont_upper-16.0.04.hex.gz
+codex-rs/tui/tools/ui_tree/vendor/unifont/unifont_upper-16.0.04.woff2

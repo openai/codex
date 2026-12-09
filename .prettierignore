@@ -7,3 +7,6 @@ prompt.md
 *_instructions.md
 
 /codex-rs/skills/src/assets/samples/create-statusline/references/statusline.d.ts
+
+# Preserve the upstream font documentation and license.
+/codex-rs/tui/tools/ui_tree/vendor/

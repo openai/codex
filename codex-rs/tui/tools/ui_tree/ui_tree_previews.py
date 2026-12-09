@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Rasterize UI Tree terminal captures and verify their visual digests."""
+
+import argparse
+import base64
+import gzip
+import hashlib
+import json
+from pathlib import Path
+import re
+import struct
+import sys
+from zipfile import ZipFile
+
+# The public checkout runs this script by path, including with PYTHONSAFEPATH.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ui_tree_review import (
+    changed as fixture_changed,
+    color,
+    write_report,
+)
+
+
+FONT_PATH = (
+    Path(__file__).resolve().parent / "vendor" / "unifont" / "unifont-16.0.04.hex.gz"
+)
+FONT_SHA256 = "f9c8c7802453f47be02677176aeac2342ee96d354fad7a26cedcce48e68e1d9f"
+UPPER_FONT_PATH = FONT_PATH.with_name("unifont_upper-16.0.04.hex.gz")
+UPPER_FONT_SHA256 = "cb7ac49fb0e5d23fafad38c3b14cd084d07e120a8d14e5998988be8be0be37c0"
+CASE_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*--[a-z0-9]+(?:-[a-z0-9]+)*")
+
+
+def load_font(path, sha256):
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise ValueError(f"GNU Unifont checksum mismatch: {path}")
+    return {
+        chr(int(key, 16)): bytes.fromhex(glyph)
+        for key, glyph in (
+            line.split(":")
+            for line in gzip.decompress(data).decode("ascii").splitlines()
+        )
+    }
+
+
+def terminal_image(case, font):
+    from PIL import Image, ImageColor, ImageDraw
+
+    width, height = case["width"], case["height"]
+    cells = case["actual"]
+    if width < 1 or height < 1 or len(cells) != width * height:
+        raise ValueError(f"Invalid terminal capture for {case['id']}")
+    image = Image.new("RGB", (width * 8 + 8, height * 16 + 8), "#181818")
+    draw = ImageDraw.Draw(image)
+    index = 0
+    while index < len(cells):
+        cell = cells[index]
+        column, row = index % width, index // width
+        span = min(max(cell["width"], 1), width - column)
+        x, y = 4 + column * 8, 4 + row * 16
+        fg = color(cell["fg"]) or "#eeeeee"
+        bg = color(cell["bg"]) or "#181818"
+        modifiers = cell["modifiers"]
+        if "REVERSED" in modifiers:
+            fg, bg = bg, fg
+        if "DIM" in modifiers:
+            fg = tuple(
+                (left + right) // 2
+                for left, right in zip(ImageColor.getrgb(fg), ImageColor.getrgb(bg))
+            )
+        draw.rectangle((x, y, x + span * 8 - 1, y + 15), fill=bg)
+        for character in cell["text"]:
+            # Joiners and variation selectors affect shaping but have no ink.
+            code = ord(character)
+            if (
+                character in ("\u200c", "\u200d")
+                or 0xFE00 <= code <= 0xFE0F
+                or 0xE0100 <= code <= 0xE01EF
+            ):
+                continue
+            if character.isspace() or "HIDDEN" in modifiers:
+                continue
+            bitmap = font.get(character, font["�"])
+            stride = len(bitmap) // 16
+            for dy in range(16):
+                bits = int.from_bytes(bitmap[dy * stride : (dy + 1) * stride], "big")
+                for dx in range(8 * stride):
+                    slant = (15 - dy) // 6 if "ITALIC" in modifiers else 0
+                    if bits & (1 << (stride * 8 - dx - 1)) and dx + slant < span * 8:
+                        draw.point((x + dx + slant, y + dy), fill=fg)
+                        if "BOLD" in modifiers and dx + slant + 1 < span * 8:
+                            draw.point((x + dx + slant + 1, y + dy), fill=fg)
+        for modifier, offset in (("UNDERLINED", 14), ("CROSSED_OUT", 8)):
+            if modifier in modifiers:
+                draw.line((x, y + offset, x + span * 8 - 1, y + offset), fill=fg)
+        index += span
+    return image.resize((image.width * 2, image.height * 2), Image.Resampling.NEAREST)
+
+
+def capture_files(captures, testlogs):
+    if captures is not None:
+        for path in sorted(captures.glob("*.json")):
+            yield path.name, path.read_bytes()
+        return
+
+    for outputs in sorted(
+        (testlogs / "codex-rs/tui").glob("tui-unit-tests/**/test.outputs")
+    ):
+        yield from capture_files(outputs / "ui-tree-review", None)
+        archive = outputs / "outputs.zip"
+        if archive.is_file():
+            with ZipFile(archive) as files:
+                for entry in files.infolist():
+                    path = Path(entry.filename)
+                    if path.parent.name == "ui-tree-review" and path.suffix == ".json":
+                        yield path.name, files.read(entry)
+
+
+def read_captures(files):
+    # Compare against Rust discovery for this run, including failed variants.
+    # Keep usable captures for the report even when the set is incomplete.
+    expected = None
+    cases = {}
+    errors = []
+    for name, data in files:
+        try:
+            value = json.loads(data)
+        except ValueError as error:
+            errors.append(f"Invalid {name}: {error}")
+            continue
+        if name == "expected.json":
+            if expected is not None:
+                errors.append("Duplicate expected.json")
+            elif (
+                not isinstance(value, list)
+                or not value
+                or not all(
+                    isinstance(key, str) and CASE_ID.fullmatch(key) for key in value
+                )
+                or len(set(value)) != len(value)
+            ):
+                errors.append("Invalid expected.json (expected unique fixture IDs)")
+            else:
+                expected = set(value)
+            continue
+        key = value.get("id") if isinstance(value, dict) else None
+        if not isinstance(key, str) or not CASE_ID.fullmatch(key):
+            errors.append(f"Invalid fixture ID in {name}")
+        elif key in cases:
+            errors.append(f"Duplicate capture: {key}")
+        else:
+            cases[key] = value
+
+    if expected is None:
+        errors.append("Missing valid expected.json from fixture discovery")
+    else:
+        for key in sorted(expected - cases.keys()):
+            errors.append(f"Missing capture: {key}")
+        for key in sorted(cases.keys() - expected):
+            errors.append(f"Unexpected capture: {key}")
+    if not cases:
+        errors.append("no terminal captures found")
+    return list(cases.values()), errors
+
+
+def main():
+    from blake3 import blake3
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--bazel-testlogs", type=Path)
+    source.add_argument("--captures", type=Path)
+    parser.add_argument("--font", type=Path, default=FONT_PATH)
+    parser.add_argument(
+        "--verify", action="store_true", help="Check the captured fixture digests"
+    )
+    parser.add_argument("--html", type=Path)
+    parser.add_argument("--status", default="terminal fixture output")
+    parser.add_argument("--revision", required=True)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    manifest = args.output / "captures.json"
+    manifest.unlink(missing_ok=True)
+    cases, errors = read_captures(capture_files(args.captures, args.bazel_testlogs))
+    font = load_font(UPPER_FONT_PATH, UPPER_FONT_SHA256) | load_font(
+        args.font, FONT_SHA256
+    )
+    digests = {}
+    changed = []
+    for case in cases:
+        case_id = case["id"]
+        if "actual" not in case:
+            case.setdefault("failure", "Missing terminal cells")
+            continue
+        image = terminal_image(case, font)
+        image.save(args.output / f"{case_id}.png")
+        key = f"{case_id}/{case['width']}x{case['height']}/default"
+        digests[case_id] = {
+            "key": key,
+            "digest": blake3(
+                struct.pack(">II", *image.size) + image.tobytes()
+            ).hexdigest(),
+        }
+        rendered = digests[case_id]["digest"]
+        case["rendered_digest"] = rendered
+        case["png"] = base64.b64encode(
+            (args.output / f"{case_id}.png").read_bytes()
+        ).decode("ascii")
+        if args.verify and rendered != case["digest"]:
+            changed.append(case_id)
+            print(f"{case_id}: checked in {case['digest']}, rendered {rendered}")
+    for case in cases:
+        if case["id"] not in digests:
+            errors.append(f"Capture failed: {case['id']}")
+    for error in errors:
+        print(error, file=sys.stderr)
+    if not errors:
+        manifest.write_text(
+            json.dumps(
+                {
+                    "revision": args.revision,
+                    "cases": digests,
+                    "digests_match": not changed if args.verify else None,
+                },
+                sort_keys=True,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    write_report(
+        args.html or args.output / "index.html",
+        cases,
+        args.revision,
+        args.status,
+        errors=errors,
+    )
+    if changed:
+        print(
+            "UI Tree previews differ. Regenerate the fixture expectations with UI_TREE_REGENERATE=1 and review the PR previews."
+        )
+    return int(bool(errors) or (args.verify and any(map(fixture_changed, cases))))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
