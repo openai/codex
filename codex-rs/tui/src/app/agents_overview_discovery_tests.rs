@@ -994,7 +994,7 @@ async fn navigation_without_an_unsubscribe_keeps_the_cloud_page() -> Result<()> 
         std::future::pending::<()>().await;
     }));
 
-    app.detach_current_thread_for_navigation(&mut cloud, Some(ThreadId::new()))
+    app.detach_current_thread_for_navigation(&mut cloud, Some(owner.thread(ThreadId::new())))
         .await;
 
     assert_eq!(app.agents_overview.active_refresh, Some((request, owner)));

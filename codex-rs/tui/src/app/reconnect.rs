@@ -452,7 +452,7 @@ impl App {
         let (tx, rx) = mpsc::unbounded_channel();
         self.app_event_tx = self.app_event_tx.new_scope(tx.clone());
         self.pending_thread_switch_resets = 0;
-        self.retain_side_views_for_reset();
+        self.retain_views_for_reset(/*keep_subscribed_views*/ false);
         let selected = self.thread_views.current_key();
         let mut retained = Vec::new();
         for (key, view) in self.thread_views.iter_mut() {

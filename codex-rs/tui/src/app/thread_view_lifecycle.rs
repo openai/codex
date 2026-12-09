@@ -67,6 +67,7 @@ impl App {
         // focused. Reinitialize widgets built against superseded client settings.
         view.chat_widget.local_settings == self.local_settings
             && view.chat_widget.config_ref().config_layer_stack == self.config.config_layer_stack
+            && !view.chat_widget.needs_config_rebuild
             && view.matches_backend_config(&self.config)
             && view.matches_account(&self.chat_widget)
     }
@@ -453,7 +454,7 @@ impl App {
         chat_widget
             .picker_usage_mut()
             .inherit(previous.picker_usage_mut());
-        if same_backend && !replacing {
+        if same_backend && !replacing && self.primary_thread_id != chat_widget.thread_id() {
             chat_widget.collab_agent_metadata = Arc::clone(&previous.collab_agent_metadata);
         } else if same_backend {
             for (thread_id, entry) in self.threads.agent_navigation.ordered_threads() {

@@ -401,12 +401,12 @@ impl App {
         let outgoing_has_queue = self.chat_widget.has_queued_follow_up_messages();
         if switching_backend {
             self.switch_backend_context(
+                tui,
                 backends,
                 slot,
                 started.session.thread_id,
                 settings,
-                config.cwd.to_path_buf(),
-                bootstrap,
+                Some((bootstrap, config.cwd.to_path_buf())),
             )
             .await;
         }
@@ -583,20 +583,25 @@ impl App {
     // Both create and resume call this after the destination thread is ready.
     async fn switch_backend_context(
         &mut self,
+        tui: &mut tui::Tui,
         backends: &mut BackendSessions,
         destination_slot: SessionSlot,
         thread_id: ThreadId,
         settings: super::resume_preparation::BackendSettings,
-        cwd: PathBuf,
-        bootstrap: AppServerBootstrap,
+        bootstrap: Option<(AppServerBootstrap, PathBuf)>,
     ) {
         let outgoing = backends.displayed_owner();
         self.saved_openings.abandon();
+        self.capture_root_for_navigation();
         self.capture_session_inputs(outgoing).await;
         for channel in self.threads.thread_event_channels.values_mut() {
             channel.backend_id.get_or_insert(outgoing);
         }
         backends.settings.insert(outgoing, self.backend_settings());
+        let key = backends
+            .session_at(destination_slot)
+            .backend_id()
+            .thread(thread_id);
         let outgoing_session = backends.session_at_mut(backends.displayed);
         // Switching backends does not replace the outgoing worker's foreground attachment.
         // Let its restored turn finish normally while its widget's probe is suspended.
@@ -608,11 +613,29 @@ impl App {
             probe.abort();
             let _ = handle.unsubscribe_if_idle(source.to_string()).await;
         }
-        self.detach_idle_threads_for_navigation(outgoing_session, thread_id)
+        self.detach_idle_threads_for_navigation(outgoing_session, key)
             .await;
         let destination = backends.session_at_mut(destination_slot);
         self.save_active_thread_state().await;
-        self.clear_active_thread().await;
+        if bootstrap.is_some() {
+            if self.thread_views.current().parked.is_some()
+                && self.reset_thread_event_state_for(Some(key)).await
+            {
+                // The destination bootstrap updates widget-local account and connection settings.
+                // Transfer terminal state to its staging widget before applying those settings.
+                let init = self.chatwidget_init_for_forked_or_resumed_thread(
+                    tui,
+                    settings.config.clone(),
+                    /*initial_user_message*/ None,
+                );
+                self.thread_views.insert(
+                    key,
+                    super::thread_views::ThreadView::new(ChatWidget::new_with_app_event(init)),
+                );
+                self.select_loaded_view(key);
+            }
+            self.clear_active_thread().await;
+        }
         self.threads.overview.search_matches.clear();
         self.agents_overview.pending_usage = None;
         self.reset_agents_overview_usage_for_backend_switch();
@@ -632,6 +655,9 @@ impl App {
         self.rate_limit_refresh_state.invalidate_recovery();
         self.account_email_request_id = None;
         self.file_search.on_user_query(String::new());
+        let Some((bootstrap, cwd)) = bootstrap else {
+            return;
+        };
         self.bind_backend_workspace(destination, cwd);
         self.model_catalog = Arc::new(
             ModelCatalog::new(bootstrap.available_models, bootstrap.catalog_provider)
@@ -694,8 +720,6 @@ impl App {
                 return Ok(AppRunControl::Continue);
             }
             if owner == outgoing {
-                self.cancel_cloud_inventory_refresh(backends.session_at(displayed_session))
-                    .await;
                 return self
                     .apply_resume_picker_selection(
                         tui,
@@ -727,6 +751,33 @@ impl App {
             };
             let destination = backends.session_at_mut(destination_slot);
             self.cancel_cloud_inventory_refresh(destination).await;
+            let key = owner.thread(target.thread_id);
+            let warm = match self
+                .prepare_loaded_root(tui, destination, key, &settings, /*picker*/ true)
+                .await
+            {
+                Ok(warm) => warm,
+                Err(control) => return Ok(control),
+            };
+            if let Some(prepared) = warm {
+                let handoff = self.chat_widget.pause_input_for_resume_handoff();
+                let _handoff = self.prepare_resume_handoff(tui, handoff).await?;
+                self.switch_backend_context(
+                    tui,
+                    backends,
+                    destination_slot,
+                    key.thread_id,
+                    settings,
+                    /*bootstrap*/ None,
+                )
+                .await;
+                backends.switch_displayed(destination_slot, &mut self.agents_overview.input_states);
+                let destination = backends.session_at_mut(destination_slot);
+                self.activate_loaded_root(tui, destination, key, prepared)
+                    .await;
+                self.bind_backend_workspace(destination, self.config.cwd.to_path_buf());
+                return Ok(AppRunControl::Continue);
+            }
             let bootstrap = match self
                 .wait_for_opening_task(tui, destination.bootstrap(&settings.config))
                 .await
@@ -748,12 +799,12 @@ impl App {
             let handoff = self.chat_widget.pause_input_for_resume_handoff();
             let _handoff = self.prepare_resume_handoff(tui, handoff).await?;
             self.switch_backend_context(
+                tui,
                 backends,
                 destination_slot,
                 target.thread_id,
                 settings,
-                prepared.config.cwd.to_path_buf(),
-                bootstrap,
+                Some((bootstrap, prepared.config.cwd.to_path_buf())),
             )
             .await;
             backends.switch_displayed(destination_slot, &mut self.agents_overview.input_states);

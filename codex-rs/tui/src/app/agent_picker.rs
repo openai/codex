@@ -78,6 +78,9 @@ impl App {
             .thread_views
             .iter_including_voice_mut(&mut self.background_voice)
         {
+            if view.parked.is_some() && key != selected {
+                continue;
+            }
             if let (Some(selected), Some(key)) = (selected, key)
                 && key.backend_id != selected.backend_id
             {
@@ -324,11 +327,10 @@ impl App {
         thread_id: ThreadId,
         visibility: AgentPickerThreadVisibility,
     ) {
-        if matches!(visibility, AgentPickerThreadVisibility::Hidden) {
-            self.threads.agent_navigation.mark_stopped(thread_id);
-            if let Some(channel) = self.threads.thread_event_channels.get_mut(&thread_id) {
-                channel.mark_replay_only();
-            }
+        if matches!(visibility, AgentPickerThreadVisibility::Hidden)
+            && let Some(channel) = self.threads.thread_event_channels.get_mut(&thread_id)
+        {
+            channel.mark_replay_only();
         }
         self.threads
             .agent_navigation
@@ -340,10 +342,8 @@ impl App {
         app_server: &AppServerSession,
         notification: &ServerNotification,
     ) {
-        let visibility = match notification {
-            ServerNotification::ThreadArchived(_) => AgentPickerThreadVisibility::Hidden,
-            ServerNotification::ThreadUnarchived(_) => AgentPickerThreadVisibility::Visible,
-            _ => return,
+        let Some(visibility) = AgentPickerThreadVisibility::for_notification(notification) else {
+            return;
         };
         let ServerNotificationThreadTarget::Thread(thread_id) =
             server_notification_thread_target(notification)

@@ -29,8 +29,13 @@ use pretty_assertions::assert_ne;
 
 async fn history_fixture(
     item_counts: &[usize],
-) -> Result<(Box<App>, tempfile::TempDir, SessionTarget)> {
-    let mut app = make_test_app().await;
+) -> Result<(
+    Box<App>,
+    tempfile::TempDir,
+    SessionTarget,
+    tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
+)> {
+    let (mut app, events, _ops) = make_test_app_with_channels().await;
     let codex_home = tempdir()?;
     app.config.codex_home = codex_home.path().to_path_buf().abs();
     app.config.sqlite = SqliteConfig::new_for_testing(codex_home.path().abs());
@@ -112,13 +117,13 @@ async fn history_fixture(
         cwd: None,
         history_mode: Some(codex_app_server_protocol::ThreadHistoryMode::Paginated),
     };
-    Ok((app, codex_home, target))
+    Ok((app, codex_home, target, events))
 }
 
 #[tokio::test]
 async fn history_hydration_metadata_tracks_missing_turns_and_stale_completions_keep_new_request()
 -> Result<()> {
-    let (mut app, _codex_home, target) =
+    let (mut app, _codex_home, target, mut events) =
         history_fixture(&[1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1]).await?;
     app.local_settings.transcript_mode = TranscriptMode::Terminal;
     app.local_settings.tui.terminal_resize_reflow_max_rows = Some(1);
@@ -241,6 +246,22 @@ async fn history_hydration_metadata_tracks_missing_turns_and_stale_completions_k
             TranscriptHistoryState::LoadingOlder
         );
     }
+    // A cold resume after reconnect replaces this pending page with a fresh first cursor.
+    let settings = app.backend_settings();
+    view_routing_tests::park_root(&mut app, &mut tui, key).await?;
+    app.rotate_event_receiver(&mut events);
+    assert!(app.thread_views.get(key).is_none());
+    app.open_thread_for_navigation(
+        &mut tui,
+        &mut server,
+        (&settings.config, &settings.local_settings),
+        key.thread_id,
+        crate::app_server_session::ResumeModelSettings::RestoreFromThread,
+        Default::default(),
+    )
+    .await?;
+    let page = server.begin_older_history_page(key.thread_id);
+    assert_eq!(page, Some(old_cursor));
     server.shutdown().await?;
     proxy.await??;
     Ok(())
@@ -256,7 +277,7 @@ async fn history_hydration_archived_retry_uses_first_attempt_runtime_settings() 
         SessionStartAction::Fork(crate::app_server_session::ForkPermissionMode::InheritSaved),
     ] {
         for mode in [TranscriptMode::Terminal, TranscriptMode::Owned] {
-            let (mut app, codex_home, mut target) = history_fixture(&[500]).await?;
+            let (mut app, codex_home, mut target, _events) = history_fixture(&[500]).await?;
             app.config.tui_fullscreen_transcript = !mode.is_owned();
             app.config.tui_alternate_screen = codex_config::types::AltScreenMode::Always;
             app.config.terminal_resize_reflow.max_rows = TerminalResizeReflowMaxRows::Limit(1);

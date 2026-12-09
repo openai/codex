@@ -102,8 +102,7 @@ impl App {
             if event.backend_id != app_server.backend_id() {
                 return;
             }
-            self.threads
-                .observe_parked_event(event.backend_id, &event.event)
+            self.observe_parked_root_event(event.backend_id, &event.event)
                 .await;
             if let AppServerEvent::CloudInventoryChanged(lifecycle) = &event.event {
                 self.invalidate_cloud_inventory(app_server, lifecycle.as_deref());

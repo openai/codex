@@ -133,12 +133,13 @@ async fn new_and_resumed_sessions_use_quota_for_the_active_provider() -> Result<
     let (mut server, _requests, proxy) =
         Box::pin(session_lifecycle_requests::start_recording_remote_app_server(&server_config))
             .await?;
+    app.bind_test_backend(server.backend_id());
     app.app_server_target = AppServerTarget::Remote {
         endpoint: crate::resolve_remote_addr("ws://127.0.0.1:4500")?,
     };
     let mut tui = crate::tui::test_support::make_test_tui()?;
     super::backend_banner_recovery_tests::mock_account_usage(/*used*/ 91)
-        .expect(/*r*/ 5)
+        .expect(/*r*/ 6)
         .mount(&backend)
         .await;
     for (provider, saved_providers) in [
@@ -149,6 +150,7 @@ async fn new_and_resumed_sessions_use_quota_for_the_active_provider() -> Result<
             "openai",
             &[
                 ("custom", false),
+                ("alt", true),
                 ("alt", true),
                 ("alt", false),
                 ("openai", true),
@@ -252,8 +254,14 @@ async fn new_and_resumed_sessions_use_quota_for_the_active_provider() -> Result<
             )
         );
         // Resume saved chats without changing the server default or its login.
+        let mut saved_alt = None;
         for &(provider, shares_quota) in saved_providers {
-            if provider == "alt" && !shares_quota {
+            server_config.model_provider_id = provider.into();
+            let id = if provider == "alt" && !shares_quota {
+                let id = saved_alt.unwrap();
+                let key = server.backend_id().thread(id);
+                let view = app.thread_views.get(key).unwrap();
+                assert!(view.parked.is_some());
                 crate::config_update::write_config_batch(
                     server.request_handle(),
                     vec![crate::config_update::replace_config_value(
@@ -262,13 +270,19 @@ async fn new_and_resumed_sessions_use_quota_for_the_active_provider() -> Result<
                     )],
                 )
                 .await?;
-            }
-            server_config.model_provider_id = provider.into();
-            let id =
-                create_history_rollout(&server_config, ThreadHistoryMode::Legacy, "Saved chat")?;
+                id
+            } else {
+                create_history_rollout(&server_config, ThreadHistoryMode::Legacy, "Saved chat")?
+            };
             let resume = AppEvent::ResumeSessionByIdOrName(id.to_string());
             Box::pin(app.handle_event(&mut tui, &mut server, resume)).await?;
             app.drain_active_thread_events(&mut tui).await?;
+            drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+            if provider == "alt" && saved_alt.is_none() {
+                saved_alt = Some(id);
+                let overview = &mut app.threads.overview;
+                overview.dispatched_requests.entry(id).or_default();
+            }
             assert_eq!(app.chat_widget.quota_provider_id(), provider);
             assert_eq!(app.chat_widget.has_chatgpt_account(), chatgpt);
             assert_eq!(
@@ -288,6 +302,7 @@ async fn new_and_resumed_sessions_use_quota_for_the_active_provider() -> Result<
                 app.chat_widget.usage_notice(/*width*/ 100).is_some(),
                 shares_quota
             );
+            app.chat_widget.handle_key_event(KeyCode::Esc.into());
         }
     }
     server.shutdown().await?;
@@ -2154,6 +2169,18 @@ async fn check_retained_draft_handoff(
     app.backend_registry
         .register_started(destination_id, &blank)?;
     if retained_blank {
+        // A changed configuration can leave only the idle store and the blank-session fallback.
+        let store = crate::app::thread_events::ThreadEventStore::new_with_session(
+            /*capacity*/ 1,
+            blank.session.clone(),
+            Vec::new(),
+        );
+        app.threads.parked_stores.insert(
+            destination_id.thread(thread_id),
+            crate::app::backend_threads::ParkedSubscription::new(Arc::new(
+                tokio::sync::Mutex::new(store),
+            )),
+        );
         app.threads.overview.blank_sessions.insert(thread_id, blank);
     }
     if !saved_history {
@@ -2553,7 +2580,10 @@ async fn returning_to_cloud_replays_a_turn_identified_after_navigation() -> Resu
     app.enqueue_primary_thread_session(session.clone(), Vec::new())
         .await?;
     let ((), identified) = tokio::join!(
-        app.detach_idle_threads_for_navigation(&mut server, ThreadId::new()),
+        app.detach_idle_threads_for_navigation(
+            &mut server,
+            crate::backend_id::BackendId::new().thread(id)
+        ),
         async {
             let command = commands.recv().await.unwrap();
             let CloudOperation::UnsubscribeIfIdle { identified, .. } = command.operation else {
@@ -2572,12 +2602,11 @@ async fn returning_to_cloud_replays_a_turn_identified_after_navigation() -> Resu
         turn_started_notification(id, "running"),
         agent_message_delta_notification(id, "running", "answer", "One"),
     ] {
-        app.threads
-            .observe_parked_event(
-                owner,
-                &AppServerEvent::ServerNotification(Box::new(notification)),
-            )
-            .await;
+        app.observe_parked_root_event(
+            owner,
+            &AppServerEvent::ServerNotification(Box::new(notification)),
+        )
+        .await;
     }
     app.enqueue_primary_thread_session(session, Vec::new())
         .await?;

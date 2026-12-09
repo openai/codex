@@ -3,6 +3,7 @@ use super::sidebar::PaneFocus;
 use super::sidebar::SidebarContent;
 use super::*;
 use crate::backend_id::BackendId;
+use crate::backend_id::ThreadKey;
 use crate::keymap::ListAction;
 use crate::sidebar_chooser::AgentRow;
 use codex_app_server_protocol::CollabAgentStatus;
@@ -39,6 +40,27 @@ pub(super) struct Overview {
 }
 
 impl Overview {
+    pub(super) fn observe_status(&mut self, event: &ServerNotification) {
+        status::observe(event, self);
+    }
+
+    /// Returns whether the child still needs ancestry confirmation.
+    pub(super) fn observe_parked_child(
+        &mut self,
+        root: ThreadId,
+        parent: ThreadId,
+        child: ThreadId,
+        confirmed: bool,
+    ) -> bool {
+        if child != root && (root == parent || self.members.contains(&parent)) {
+            self.members.insert(child);
+            if confirmed && (root == parent || self.confirmed_members.contains(&parent)) {
+                self.confirmed_members.insert(child);
+            }
+        }
+        self.members.contains(&child) && !self.confirmed_members.contains(&child)
+    }
+
     pub(super) fn chooser_rows(&self, nav: &AgentNavigationState) -> Vec<AgentRow> {
         let mut rows: Vec<_> = nav
             .visible_threads()
@@ -96,6 +118,22 @@ impl Overview {
 }
 
 impl App {
+    pub(super) fn observe_parked_spawn(&mut self, parent: ThreadKey, item: &ThreadItemPayload) {
+        status::visit_item(item, |raw, state, spawned| {
+            let created_worker = spawned && state != State::Unavailable;
+            if created_worker && let Ok(id) = ThreadId::from_string(raw) {
+                self.update_parked_child(parent, id, /*confirmed*/ false, |navigation, _| {
+                    if navigation.get(&id).is_none() {
+                        navigation.upsert(
+                            id, /*agent_nickname*/ None, /*agent_role*/ None,
+                            /*is_closed*/ false,
+                        );
+                    }
+                });
+            }
+        });
+    }
+
     pub(super) async fn handle_docked_agent_input(
         &mut self,
         tui: &mut tui::Tui,
@@ -353,13 +391,18 @@ impl App {
         true
     }
 
+    pub(super) fn queue_sidebar_agent_discovery(&mut self, root: ThreadId) {
+        self.threads.agent_navigation.needs_discovery = true;
+        self.app_event_tx
+            .send(AppEvent::DiscoverSidebarAgents(root));
+    }
+
     fn discover_observed_sidebar_agent(&mut self, child: ThreadId) {
         if let Some(root) = self.primary_thread_id
             && !self.is_confirmed_sidebar_agent(root, child)
             && !self.threads.agent_navigation.queue_picker_refresh(root)
         {
-            self.app_event_tx
-                .send(AppEvent::DiscoverSidebarAgents(root));
+            self.queue_sidebar_agent_discovery(root);
         }
     }
 

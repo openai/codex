@@ -113,7 +113,11 @@ impl App {
             && (self.pending_thread_switch_resets != 0
                 || self.initial_history_replay_buffer.is_some());
         let waiting_side = foreign && self.threads.live_side_channel(key).is_some();
-        if replaying || waiting_side {
+        let retained = self
+            .thread_views
+            .get(key)
+            .is_some_and(|view| view.parked.is_some());
+        if replaying || waiting_side || retained {
             app_server.defer_history_page(thread_id, result);
             return Ok(());
         }
@@ -340,7 +344,7 @@ impl App {
             .chain(&mut split_images)
             .filter_map(Arc::get_mut)
         {
-            self.link_viewed_image(cell);
+            self.link_viewed_image(cell, &self.app_server_target);
         }
         (cells, split_images)
     }

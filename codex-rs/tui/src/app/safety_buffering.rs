@@ -220,7 +220,8 @@ impl App {
         *approval_policy = started.session.approval_policy;
         *active_permission_profile = started.session.active_permission_profile.clone();
 
-        self.detach_current_thread_for_navigation(app_server, Some(retry_thread_id))
+        let destination = app_server.backend_id().thread(retry_thread_id);
+        self.detach_current_thread_for_navigation(app_server, Some(destination))
             .await;
         if let Err(err) = self
             .replace_chat_widget_with_app_server_thread(

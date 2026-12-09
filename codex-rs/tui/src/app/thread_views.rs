@@ -33,6 +33,7 @@ pub(crate) struct ThreadView {
     /// Accepted editor actions awaiting focus, replayed in arrival order.
     /// Redundant refreshes coalesce; accepted actions and their replies do not.
     pub(super) focus_updates: VecDeque<super::AppEvent>,
+    pub(super) parked: Option<super::root_view::RootContext>,
     pub(crate) chat_widget: ChatWidget,
     pub(crate) transcript_cells: Vec<Arc<dyn HistoryCell>>,
     pub(crate) transcript_view: TranscriptView,
@@ -109,6 +110,7 @@ impl ThreadView {
         Self {
             source: None,
             focus_updates: VecDeque::new(),
+            parked: None,
             chat_widget,
             transcript_cells: Vec::new(),
             transcript_view: TranscriptView::default(),
@@ -290,6 +292,15 @@ impl ThreadViews {
         self.views.remove(&ViewAddress::Thread(key))
     }
 
+    pub(super) fn owns_parked_view(
+        &self,
+        key: ThreadKey,
+        store: &Arc<Mutex<ThreadEventStore>>,
+    ) -> bool {
+        self.get(key)
+            .is_some_and(|view| view.parked.is_some() && view.receives_from(store))
+    }
+
     fn bind_current(
         &mut self,
         address: ViewAddress,
@@ -333,7 +344,7 @@ impl App {
         }
     }
 
-    pub(super) fn retain_side_views_for_reset(&mut self) {
+    pub(super) fn retain_views_for_reset(&mut self, keep_subscribed_views: bool) {
         let peers: std::collections::HashSet<_> = self
             .threads
             .side_threads
@@ -347,6 +358,16 @@ impl App {
             if *key == selected {
                 return true;
             }
+            if keep_subscribed_views
+                && view.parked.is_some()
+                && key
+                    .key()
+                    .and_then(|key| self.threads.parked_stores.get(&key))
+                    .is_some_and(|parked| view.receives_from(&parked.store))
+            {
+                return true;
+            }
+            view.parked = None;
             if key
                 .key()
                 .is_some_and(|key| self.threads.retains_side_view(key, view))
@@ -368,7 +389,15 @@ impl App {
         {
             channel.history_may_be_incomplete = true;
         }
-        self.invalidate_thread_view(key);
+        if self
+            .thread_views
+            .get(key)
+            .is_some_and(|view| view.parked.is_some())
+        {
+            self.invalidate_parked_view(key);
+        } else {
+            self.invalidate_thread_view(key);
+        }
     }
 
     pub(super) fn note_backend_stream_gap(&mut self, owner: BackendId) {

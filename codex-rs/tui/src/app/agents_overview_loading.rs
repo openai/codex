@@ -14,7 +14,7 @@ use std::future::Future;
 use std::time::Instant;
 
 impl App {
-    pub(super) fn paint_docked_task_opening(
+    pub(in crate::app) fn paint_docked_task_opening(
         &mut self,
         tui: &mut Tui,
         thread_id: ThreadId,

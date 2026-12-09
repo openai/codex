@@ -490,11 +490,16 @@ impl ThreadEventStore {
 
     /// A continuous attachment's snapshot ends exactly where the unread events
     /// begin. A new history page may be ahead of or behind that boundary.
+    pub(super) fn can_resume_parked_turn(&mut self, session: &ThreadSessionState) -> bool {
+        self.poll_cloud_turn();
+        !session.read_only_history && !self.buffer_truncated && self.active_turn_id().is_some()
+    }
+
     pub(super) fn resume_parked_turn(
         &mut self,
         session: &ThreadSessionState,
     ) -> Option<ThreadEventSnapshot> {
-        if session.read_only_history || self.buffer_truncated || self.active_turn_id().is_none() {
+        if !self.can_resume_parked_turn(session) {
             return None;
         }
         self.session = Some(session.clone());

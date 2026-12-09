@@ -1662,7 +1662,7 @@ impl App {
         .await
     }
 
-    fn sync_session_permissions(config: &mut Config, session: &ThreadSessionState) {
+    pub(super) fn sync_session_permissions(config: &mut Config, session: &ThreadSessionState) {
         if let Err(err) = config
             .permissions
             .approval_policy
@@ -1769,8 +1769,7 @@ impl App {
                 &turns,
                 super::sidebar_subagents::OutcomeReplay::History,
             );
-            self.app_event_tx
-                .send(AppEvent::DiscoverSidebarAgents(thread_id));
+            self.queue_sidebar_agent_discovery(thread_id);
         }
         self.threads.overview.hidden_threads.remove(&thread_id);
         self.threads.overview.threads.entry(thread_id).or_default();
@@ -1783,8 +1782,9 @@ impl App {
         let owner = self
             .app_server_backend_id
             .or_else(|| self.backend_registry.owner(thread_id));
-        let parked =
-            owner.and_then(|owner| self.threads.parked_stores.remove(&owner.thread(thread_id)));
+        let parked = owner
+            .and_then(|owner| self.threads.parked_stores.remove(&owner.thread(thread_id)))
+            .map(|parked| parked.store);
         let channel = self.ensure_thread_channel(thread_id);
         let mut snapshot = None;
         let mut probe = None;

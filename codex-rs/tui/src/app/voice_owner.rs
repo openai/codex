@@ -210,11 +210,12 @@ impl App {
     pub(super) async fn detach_current_thread_for_navigation(
         &mut self,
         app_server: &mut AppServerSession,
-        destination: Option<ThreadId>,
+        destination: Option<crate::backend_id::ThreadKey>,
     ) {
         app_server.task_search.cancel();
+        let owner = app_server.backend_id();
         if self.reconnect.cloud_resume.as_ref().is_some_and(|resume| {
-            resume.backend_id == app_server.backend_id() && Some(resume.thread_id) != destination
+            resume.backend_id == owner && Some(owner.thread(resume.thread_id)) != destination
         }) {
             self.reconnect.cloud_resume = None;
         }
@@ -231,7 +232,7 @@ impl App {
             .collect();
         for thread_id in thread_ids {
             if self.voice_owner_thread_id() == Some(thread_id)
-                || destination == Some(thread_id)
+                || destination == Some(owner.thread(thread_id))
                 || self.threads.side_threads.contains_key(&thread_id)
                 || self
                     .threads
@@ -260,6 +261,7 @@ impl App {
                 Ok(true) => {}
                 Err(err) => tracing::warn!("failed to unsubscribe thread {thread_id}: {err}"),
             }
+            self.forget_parked_root(owner.thread(thread_id));
             self.abort_thread_event_listener(thread_id);
             self.threads.pending_server_profiles.remove(&thread_id);
         }

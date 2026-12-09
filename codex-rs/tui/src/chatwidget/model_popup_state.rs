@@ -65,6 +65,17 @@ impl ChatWidget {
         }
     }
 
+    pub(crate) fn refresh_retained_model_catalog(&mut self, catalog: Arc<ModelCatalog>) {
+        if Arc::ptr_eq(&self.model_catalog, &catalog) {
+            return;
+        }
+        self.model_catalog = catalog;
+        self.set_daybreak_enabled(self.daybreak_enabled);
+        self.queue_unavailable_daybreak_disable(self.current_model());
+        self.refresh_effective_service_tier();
+        self.refresh_model_dependent_surfaces();
+    }
+
     pub(crate) fn clear_account_models(&mut self) {
         Arc::make_mut(&mut self.model_catalog).clear_models();
         self.sync_service_tier_commands();

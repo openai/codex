@@ -732,7 +732,9 @@ impl App {
             self.queue_tool_reply(task, response);
         }
         self.abort_thread_event_listener(thread_id);
-        self.thread_views.remove(self.thread_view_key(thread_id));
+        let key = self.thread_view_key(thread_id);
+        self.thread_views.remove(key);
+        self.threads.parked_stores.remove(&key);
         self.threads.thread_event_channels.remove(&thread_id);
         self.threads
             .overview

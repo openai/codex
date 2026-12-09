@@ -178,11 +178,13 @@ impl App {
         {
             return None;
         }
-        if let AppEvent::InsertHistoryCell(cell) = &mut *event
-            && key.backend_id == server.backend_id()
-        {
-            self.prepare_collab_history(server, cell.as_mut());
-            self.link_viewed_image(cell.as_mut());
+        if let AppEvent::InsertHistoryCell(cell) = &mut *event {
+            if key.backend_id == server.backend_id() {
+                self.prepare_collab_history(server, cell.as_mut());
+                self.link_viewed_image(cell.as_mut(), &self.app_server_target);
+            } else if let Some(root) = self.thread_views.get(key).and_then(|v| v.parked.as_ref()) {
+                self.link_viewed_image(cell.as_mut(), root.target());
+            }
         }
         self.thread_views
             .get_including_voice_mut(key, &mut self.background_voice)?

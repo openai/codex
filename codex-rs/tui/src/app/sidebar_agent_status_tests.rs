@@ -854,7 +854,7 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
         Box::pin(app.handle_event(&mut tui, &mut server, event)).await?;
     }
     // Retiring subscriptions on reconnect keeps the docked child's visible links.
-    app.retain_side_views_for_reset();
+    app.retain_views_for_reset(/*keep_subscribed_views*/ true);
     let screen = side_frame(&mut app, &mut tui, Size::new(140, 20))?;
     let (row, column) = screen
         .lines()

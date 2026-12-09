@@ -78,7 +78,7 @@ pub(super) fn has_explicit_resume_permission_override(
 }
 
 impl RuntimeOverrides {
-    fn explicit_permissions(&self) -> crate::resume_permissions::ResumePermissions {
+    pub(super) fn explicit_permissions(&self) -> crate::resume_permissions::ResumePermissions {
         crate::resume_permissions::ResumePermissions {
             approvals_reviewer: self.approvals_reviewer.is_some(),
             approval_policy: matches!(

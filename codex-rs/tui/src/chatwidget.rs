@@ -560,6 +560,7 @@ pub(crate) struct ChatWidget {
     codex_op_target: CodexOpTarget,
     bottom_pane: BottomPane,
     transcript: TranscriptState,
+    pub(crate) needs_config_rebuild: bool,
     config: Config,
     pub(crate) local_settings: crate::local_settings::LocalSettings,
     pub(crate) config_panel_tui: codex_config::types::Tui,
@@ -2081,6 +2082,7 @@ impl ChatWidget {
         }
         self.bottom_pane
             .set_dot_command_enabled(config.features.enabled(Feature::TuiDots));
+        self.needs_config_rebuild |= self.config.config_layer_stack != config.config_layer_stack;
         self.config.config_layer_stack = config.config_layer_stack.clone();
         self.config.memories = config.memories.clone();
         self.sync_mentions_v2_enabled();

@@ -41,6 +41,239 @@ pub(super) async fn live_app() -> Result<(
     Ok((app, tui, server, events))
 }
 
+pub(super) async fn park_root(
+    app: &mut App,
+    tui: &mut tui::Tui,
+    key: ThreadKey,
+) -> Result<ThreadId> {
+    app.app_server_backend_id = Some(key.backend_id);
+    let session = test_thread_session(key.thread_id, app.config.cwd.to_path_buf());
+    app.enqueue_primary_thread_session(session, Vec::new())
+        .await?;
+    // A running child can keep its idle parent subscribed before it has a channel.
+    let child = ThreadId::new();
+    app.threads.agent_navigation.upsert(
+        child, /*agent_nickname*/ None, /*agent_role*/ None, /*is_closed*/ false,
+    );
+    app.threads.agent_navigation.mark_running(child);
+    app.capture_root_for_navigation();
+    let requests = &app.threads.overview.dispatched_requests;
+    assert!(requests.contains_key(&child));
+    let next = crate::backend_id::BackendId::new().thread(ThreadId::new());
+    assert!(app.reset_thread_event_state_for(Some(next)).await);
+    app.app_server_backend_id = Some(next.backend_id);
+    app.insert_attached_widget(next, widget(app, tui));
+    app.select_loaded_view(next);
+    Ok(child)
+}
+
+#[tokio::test]
+async fn navigation_releases_older_idle_roots_but_keeps_working_roots() -> Result<()> {
+    check_idle_root_eviction(/*retain_current*/ false).await
+}
+
+#[tokio::test]
+async fn cold_open_releases_idle_roots_while_retaining_the_current_task() -> Result<()> {
+    check_idle_root_eviction(/*retain_current*/ true).await
+}
+
+async fn check_idle_root_eviction(retain_current: bool) -> Result<()> {
+    let (mut receiver, _tui, mut server, _events) = Box::pin(live_app()).await?;
+    let owner = server.backend_id();
+    let oldest = owner.thread(ThreadId::new());
+    let newest = owner.thread(ThreadId::new());
+    let running = owner.thread(ThreadId::new());
+    let next = crate::backend_id::BackendId::new().thread(ThreadId::new());
+
+    for (key, completed) in [(oldest, true), (newest, true), (running, false)] {
+        // Start each root in its own foreground, then collect the parked views on one backend.
+        let mut app = make_test_app().await;
+        let mut tui = make_test_tui()?;
+        app.app_server_backend_id = Some(owner);
+        let session = test_thread_session(key.thread_id, app.config.cwd.to_path_buf());
+        app.enqueue_primary_thread_session(session, Vec::new())
+            .await?;
+        app.enqueue_thread_notification(
+            key.thread_id,
+            turn_started_notification(key.thread_id, "turn"),
+        )
+        .await?;
+        while let Some(event) = app.pop_active_thread_event() {
+            app.handle_thread_event_now(event);
+        }
+        app.capture_root_for_navigation();
+        app.detach_idle_threads_for_navigation(&mut server, next)
+            .await;
+        assert!(app.reset_thread_event_state_for(Some(next)).await);
+        app.app_server_backend_id = Some(next.backend_id);
+        app.insert_attached_widget(next, widget(&app, &mut tui));
+        app.select_loaded_view(next);
+
+        if completed {
+            let event = AppServerEvent::ServerNotification(Box::new(turn_completed_notification(
+                key.thread_id,
+                "turn",
+                TurnStatus::Completed,
+            )));
+            app.observe_parked_root_event(owner, &event).await;
+        }
+        let parked = app
+            .threads
+            .parked_stores
+            .remove(&key)
+            .expect("parked store");
+        assert_eq!(parked.store.lock().await.has_parked_turn(), !completed);
+        let view = app.thread_views.remove(key).expect("parked view");
+        assert_eq!(
+            view.chat_widget.is_user_turn_pending_or_running(),
+            !completed
+        );
+        receiver.thread_views.insert(key, *view);
+        receiver.threads.parked_stores.insert(key, parked);
+    }
+
+    let older = receiver
+        .thread_views
+        .get_mut(oldest)
+        .expect("older idle view");
+    older.parked.as_mut().expect("parked root").parked_at -= std::time::Duration::from_secs(1);
+    let target = owner.thread(ThreadId::new());
+    if retain_current {
+        receiver
+            .release_idle_threads(&mut server, target, /*detach_current*/ false)
+            .await;
+    } else {
+        receiver
+            .detach_idle_threads_for_navigation(&mut server, target)
+            .await;
+    }
+
+    assert!(!receiver.threads.parked_stores.contains_key(&oldest));
+    assert!(receiver.thread_views.get(oldest).is_none());
+    for key in [newest, running] {
+        assert!(
+            receiver
+                .thread_views
+                .owns_parked_view(key, &receiver.threads.parked_stores[&key].store)
+        );
+    }
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn connector_changes_invalidate_parked_views_on_their_backend() -> Result<()> {
+    use crate::backend_id::BackendId;
+    let mut app = make_test_app().await;
+    let mut tui = make_test_tui()?;
+    let key = BackendId::new().thread(ThreadId::new());
+    park_root(&mut app, &mut tui, key).await?;
+    app.threads
+        .side_threads
+        .insert(ThreadId::new(), SideThreadState::new(key.thread_id));
+    app.handle_background_notification(key, turn_started_notification(key.thread_id, "running"));
+    let store = Arc::clone(&app.threads.parked_stores[&key].store);
+    let update = AppServerEvent::ServerNotification(Box::new(ServerNotification::AppListUpdated(
+        codex_app_server_protocol::AppListUpdatedNotification { data: Vec::new() },
+    )));
+    for (owner, retained) in [(BackendId::new(), true), (key.backend_id, false)] {
+        app.observe_parked_root_event(owner, &update).await;
+        let view = app.thread_views.get(key).unwrap();
+        assert_eq!(view.parked.is_some(), retained);
+        assert_eq!(view.chat_widget.is_agent_turn_running(), retained);
+        assert!(Arc::ptr_eq(&app.threads.parked_stores[&key].store, &store));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalidated_root_unsubscribes_only_after_its_child_and_request_finish() -> Result<()> {
+    use super::session_lifecycle_requests::recorded_params;
+    use super::session_lifecycle_requests::start_recording_app_server;
+
+    core_test_support::skip_if_no_network!(Ok(()));
+    let (mut app, mut tui, _events) = make_routed_test_app().await?;
+    let (mut server, requests, proxy) = start_recording_app_server(
+        &app.config,
+        /*blocked_thread_list*/ None,
+        /*failed_thread_name*/ None,
+    )
+    .await?;
+    let owner = server.backend_id();
+    let key = owner.thread(ThreadId::new());
+    let child = park_root(&mut app, &mut tui, key).await?;
+    let target = owner.thread(ThreadId::new());
+    let update =
+        ServerNotification::AppListUpdated(codex_app_server_protocol::AppListUpdatedNotification {
+            data: Vec::new(),
+        });
+    app.observe_parked_root_event(owner, &AppServerEvent::ServerNotification(Box::new(update)))
+        .await;
+    assert!(app.thread_views.get(key).is_none());
+    app.threads.prune_parked_stores(&app.thread_views).await;
+    app.detach_idle_threads_for_navigation(&mut server, target)
+        .await;
+    assert!(recorded_params(&requests, "thread/unsubscribe").is_empty());
+
+    let request = exec_approval_request(key.thread_id, "turn", "item", /*approval_id*/ None);
+    app.handle_app_server_event(
+        &server,
+        AppServerEvent::ServerRequest(Box::new(request.clone())),
+    )
+    .await;
+    let done = turn_completed_notification(child, "work", TurnStatus::Completed);
+    app.observe_parked_root_event(owner, &AppServerEvent::ServerNotification(Box::new(done)))
+        .await;
+    app.detach_idle_threads_for_navigation(&mut server, target)
+        .await;
+    assert!(recorded_params(&requests, "thread/unsubscribe").is_empty());
+
+    // The retired tree can still discover a worker while handling the request.
+    let worker = ThreadId::new();
+    let thread = crate::app::agents_overview::tests::overview_thread(
+        worker,
+        Some(key.thread_id),
+        "Worker",
+        codex_app_server_protocol::ThreadStatus::Active {
+            active_flags: Vec::new(),
+        },
+    );
+    let started = ServerNotification::ThreadStarted(ThreadStartedNotification { thread });
+    app.observe_parked_root_event(
+        owner,
+        &AppServerEvent::ServerNotification(Box::new(started)),
+    )
+    .await;
+    let resolved = ServerNotification::ServerRequestResolved(
+        codex_app_server_protocol::ServerRequestResolvedNotification {
+            thread_id: key.thread_id.to_string(),
+            request_id: request.id().clone(),
+        },
+    );
+    app.handle_app_server_event(
+        &server,
+        AppServerEvent::ServerNotification(Box::new(resolved)),
+    )
+    .await;
+    app.detach_idle_threads_for_navigation(&mut server, target)
+        .await;
+    assert!(recorded_params(&requests, "thread/unsubscribe").is_empty());
+
+    let done = turn_completed_notification(worker, "new work", TurnStatus::Completed);
+    app.observe_parked_root_event(owner, &AppServerEvent::ServerNotification(Box::new(done)))
+        .await;
+    app.detach_idle_threads_for_navigation(&mut server, target)
+        .await;
+    assert_eq!(
+        recorded_params(&requests, "thread/unsubscribe"),
+        [serde_json::json!({"threadId": key.thread_id.to_string()})]
+    );
+    assert!(!app.threads.parked_stores.contains_key(&key));
+    server.shutdown().await?;
+    proxy.await??;
+    Ok(())
+}
+
 fn add_parked_widget(app: &mut App, tui: &mut tui::Tui) -> (ThreadKey, AppEventSender) {
     let key = app.thread_view_key(ThreadId::new());
     let widget = widget(app, tui);
@@ -1236,6 +1469,144 @@ async fn history_search_uses_the_retained_editors_store_without_its_channel() ->
             view.chat_widget.composer_text_with_pending(),
             "needle from history"
         );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalidated_root_unsubscribes_after_its_child_finishes() -> Result<()> {
+    use codex_app_server_protocol::ClientRequest;
+    use codex_app_server_protocol::ThreadUnsubscribeParams;
+    use codex_app_server_protocol::ThreadUnsubscribeResponse;
+    use codex_app_server_protocol::ThreadUnsubscribeStatus;
+
+    let (mut app, mut tui, mut server, _events) = Box::pin(live_app()).await?;
+    let thread_id = server.start_thread(&app.config).await?.session.thread_id;
+    let owner = server.backend_id();
+    let key = owner.thread(thread_id);
+    let child = park_root(&mut app, &mut tui, key).await?;
+    let target = owner.thread(ThreadId::new());
+    let update =
+        ServerNotification::AppListUpdated(codex_app_server_protocol::AppListUpdatedNotification {
+            data: Vec::new(),
+        });
+    app.observe_parked_root_event(owner, &AppServerEvent::ServerNotification(Box::new(update)))
+        .await;
+    app.release_idle_threads(&mut server, target, /*detach_current*/ false)
+        .await;
+    assert!(app.threads.parked_stores.contains_key(&key));
+    let approval = exec_approval_request(child, "child", "item", /*approval_id*/ None);
+    let request = crate::app::app_server_requests::BufferedServerRequest::new(
+        approval,
+        &server.request_handle(),
+    );
+    app.threads
+        .overview
+        .dispatched_requests
+        .get_mut(&child)
+        .unwrap()
+        .push(request);
+    let done = turn_completed_notification(child, "child", TurnStatus::Completed);
+    app.observe_parked_root_event(owner, &AppServerEvent::ServerNotification(Box::new(done)))
+        .await;
+    app.release_idle_threads(&mut server, target, /*detach_current*/ false)
+        .await;
+    assert!(app.threads.parked_stores.contains_key(&key));
+    app.threads.overview.dispatched_requests.remove(&child);
+    app.threads.prune_parked_stores(&app.thread_views).await;
+    app.release_idle_threads(&mut server, target, /*detach_current*/ false)
+        .await;
+
+    // A second unsubscribe reports whether the first one reached the server.
+    let request = ClientRequest::ThreadUnsubscribe {
+        request_id: server.next_request_id(),
+        params: ThreadUnsubscribeParams {
+            thread_id: thread_id.to_string(),
+        },
+    };
+    let response: ThreadUnsubscribeResponse =
+        server.request_handle().request_typed(request).await?;
+    assert_ne!(response.status, ThreadUnsubscribeStatus::Unsubscribed);
+    assert!(!app.threads.parked_stores.contains_key(&key));
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalidated_root_survives_failed_unsubscribe_until_stream_replacement() -> Result<()> {
+    let (mut app, mut tui, mut server, _events) = Box::pin(live_app()).await?;
+    let id = server.start_thread(&app.config).await?.session.thread_id;
+    let owner = server.backend_id();
+    let key = owner.thread(id);
+    let child = park_root(&mut app, &mut tui, key).await?;
+    app.note_thread_stream_gap(key);
+    let original = Arc::clone(&app.threads.parked_stores[&key].store);
+    for notification in [
+        turn_started_notification(id, "missing-completion"),
+        turn_started_notification(id, "turn"),
+        turn_completed_notification(child, "child", TurnStatus::Completed),
+        turn_completed_notification(id, "turn", TurnStatus::Completed),
+    ] {
+        let event = AppServerEvent::ServerNotification(Box::new(notification));
+        app.observe_parked_root_event(owner, &event).await;
+    }
+    assert!(Arc::ptr_eq(
+        &original,
+        &app.threads.parked_stores[&key].store
+    ));
+    assert!(original.lock().await.buffer_truncated);
+    let mut disconnected = server.request_view();
+    server.shutdown().await?;
+    assert!(disconnected.thread_unsubscribe(id).await.is_err());
+    let next = owner.thread(ThreadId::new());
+    app.release_idle_threads(&mut disconnected, next, /*detach_current*/ false)
+        .await;
+    assert!(app.threads.parked_stores.contains_key(&key));
+    app.observe_parked_root_event(
+        owner,
+        &AppServerEvent::ThreadStreamReconnected(id.to_string()),
+    )
+    .await;
+    assert!(!app.threads.parked_stores.contains_key(&key));
+    Ok(())
+}
+
+#[tokio::test]
+async fn parked_image_links_use_the_originating_workspace() -> Result<()> {
+    use codex_utils_path_uri::LegacyAppPathString;
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("local.png");
+    image::RgbaImage::new(1, 1).save(&path)?;
+    for (origin, foreground) in [
+        (AppServerTarget::Embedded, AppServerTarget::Cloud),
+        (AppServerTarget::Cloud, AppServerTarget::Embedded),
+    ] {
+        let (mut app, mut tui, server, _events) = Box::pin(live_app()).await?;
+        let key = crate::backend_id::BackendId::new().thread(ThreadId::new());
+        let expect_link =
+            !origin.uses_remote_workspace() && !crate::terminal_capabilities::is_ssh_session();
+        app.app_server_target = origin;
+        park_root(&mut app, &mut tui, key).await?;
+        app.app_server_target = foreground;
+        let image = history_cell::new_view_image_tool_call(
+            "view".into(),
+            LegacyAppPathString::from_path(&path),
+        );
+        let view = app.thread_views.get(key).unwrap();
+        let event = view
+            .chat_widget
+            .event_sender()
+            .scope_event(AppEvent::InsertHistoryCell(Box::new(image)));
+        assert!(app.route_thread_view_event(&tui, &server, event).is_none());
+        let view = app.thread_views.get(key).unwrap();
+        let cell = view.transcript_cells.last().unwrap();
+        let rows = cell.compact_hyperlink_lines(/*width*/ 80);
+        assert_eq!(
+            rows.iter().any(|row| !row.hyperlinks.is_empty()),
+            expect_link
+        );
+        server.shutdown().await?;
     }
     Ok(())
 }

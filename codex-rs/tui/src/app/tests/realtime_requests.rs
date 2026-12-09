@@ -604,13 +604,14 @@ async fn switching_agent_threads_preserves_backend_voice_and_routes_pending_spee
         vec![serde_json::json!({"threadId": source.to_string()})]
     );
     // Resuming the ended owner must keep its newly attached subscription.
-    app.detach_current_thread_for_navigation(&mut app_server, Some(source))
+    let owner = app_server.backend_id();
+    app.detach_current_thread_for_navigation(&mut app_server, Some(owner.thread(source)))
         .await;
     assert_eq!(
         recorded_params(&requests, "thread/unsubscribe"),
         vec![serde_json::json!({"threadId": target.to_string()})]
     );
-    app.detach_current_thread_for_navigation(&mut app_server, Some(ThreadId::new()))
+    app.detach_current_thread_for_navigation(&mut app_server, Some(owner.thread(ThreadId::new())))
         .await;
     assert!(
         recorded_params(&requests, "thread/unsubscribe")

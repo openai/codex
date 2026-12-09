@@ -176,8 +176,7 @@ impl App {
         app_server_client: &AppServerSession,
         event: AppServerEvent,
     ) {
-        self.threads
-            .observe_parked_event(app_server_client.backend_id(), &event)
+        self.observe_parked_root_event(app_server_client.backend_id(), &event)
             .await;
         match event {
             AppServerEvent::CloudInventoryChanged(lifecycle) => {
@@ -527,6 +526,7 @@ impl App {
                 .dispatched_requests
                 .contains_key(parent_thread_id)
             && let Ok(thread_id) = codex_protocol::ThreadId::from_string(&started.thread.id)
+            && !self.shares_parked_child(self.thread_view_key(*parent_thread_id), thread_id)
         {
             self.threads
                 .overview
@@ -1167,6 +1167,12 @@ impl App {
             let Ok(ThreadReadResponse { thread, .. }) = thread else {
                 return;
             };
+            if let Some(requests) =
+                self.observe_parked_subagent(backend_id.thread(thread_id), &thread)
+            {
+                requests.push(buffered_request);
+                return;
+            }
             let SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
                 parent_thread_id, ..
             }) = thread.source

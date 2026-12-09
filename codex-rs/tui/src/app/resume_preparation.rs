@@ -33,6 +33,12 @@ pub(super) struct RuntimeOverrides {
     pub(super) permission_profile: Option<RuntimePermissionProfileOverride>,
 }
 
+pub(super) fn needs_remote_provider_config(mode: crate::ThreadParamsMode, provider: &str) -> bool {
+    mode == crate::ThreadParamsMode::Remote
+        && !codex_model_provider_info::built_in_model_providers(/*openai_base_url*/ None)
+            .contains_key(provider)
+}
+
 /// The settings source for a resume attempt.
 ///
 /// The active source may refresh the displayed conversation's settings eagerly. A stored backend
@@ -966,11 +972,14 @@ impl App {
     ) -> Option<AppServerStartedThread> {
         // Admission can precede the first turn notification and history page.
         // A parked turn needs a live resume even if readback still looks blank.
-        if !matches!(thread.status, codex_app_server_protocol::ThreadStatus::Idle)
-            || self
-                .threads
-                .parked_stores
-                .contains_key(&app_server.backend_id().thread(thread_id))
+        if !matches!(thread.status, codex_app_server_protocol::ThreadStatus::Idle) {
+            return None;
+        }
+        if let Some(parked) = self
+            .threads
+            .parked_stores
+            .get(&app_server.backend_id().thread(thread_id))
+            && parked.store.lock().await.has_parked_turn()
         {
             return None;
         }
@@ -1067,11 +1076,18 @@ impl App {
         if self.threads.overview.archived_threads.contains(&thread_id) {
             self.unarchive_agents_overview_thread(thread_id);
         }
-        if resumed.replaced_stream {
-            self.threads.parked_stores.remove(&key);
-        } else if let Some(page) = parked_pagination {
-            // Page backwards from the transcript that will actually be replayed.
+        if !resumed.replaced_stream
+            && let Some(page) = parked_pagination
+            && let Some(parked) = self.threads.parked_stores.get(&key)
+            && parked
+                .store
+                .lock()
+                .await
+                .can_resume_parked_turn(&resumed.thread.session)
+        {
             app_server.restore_history_pagination(thread_id, page);
+        } else {
+            self.forget_parked_root(key);
         }
         Ok((resumed.thread, ThreadOpenState::default()))
     }
@@ -1173,9 +1189,7 @@ impl App {
         };
         let provider = &resumed.session.model_provider_id;
         if !restored_blank_session
-            && app_server.thread_params_mode() == crate::ThreadParamsMode::Remote
-            && !codex_model_provider_info::built_in_model_providers(/*openai_base_url*/ None)
-                .contains_key(provider)
+            && needs_remote_provider_config(app_server.thread_params_mode(), provider)
         {
             // The server may have changed credentials under the same ID since the last chat.
             // Without a current definition, this chat can only use turn-derived quota.

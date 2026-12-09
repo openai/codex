@@ -952,6 +952,15 @@ impl App {
         if self.reject_pending_permission_root_switch() {
             return Ok(AppRunControl::Continue);
         }
+        if !is_new_session && self.primary_thread_id != Some(root_thread_id) {
+            let key = app_server.backend_id().thread(root_thread_id);
+            if let Some(control) = self
+                .select_loaded_root(tui, app_server, key, /*from_picker*/ false)
+                .await?
+            {
+                return Ok(control);
+            }
+        }
         let docked_resume =
             !is_new_session && self.agents_overview.workspace.is_open() && tui.is_owned_screen();
         if docked_resume {
@@ -1225,28 +1234,16 @@ impl App {
                     }
                 }
             }
-            if previous_running_thread_ids.is_empty()
+            let detach_current = previous_running_thread_ids.is_empty()
                 && !previous_displayed_thread_id
-                    .is_some_and(|id| self.threads.overview.blank_sessions.contains_key(&id))
-            {
-                match startup_draft.as_deref_mut() {
-                    Some(draft) => {
-                        draft
-                            .run_until(
-                                tui,
-                                self.detach_current_thread_for_navigation(
-                                    app_server,
-                                    Some(root_thread_id),
-                                ),
-                            )
-                            .await?
-                    }
-                    None => {
-                        self.detach_current_thread_for_navigation(app_server, Some(root_thread_id))
-                            .await
-                    }
-                }
+                    .is_some_and(|id| self.threads.overview.blank_sessions.contains_key(&id));
+            let destination = app_server.backend_id().thread(root_thread_id);
+            let release = self.release_idle_threads(app_server, destination, detach_current);
+            match startup_draft.as_deref_mut() {
+                Some(draft) => draft.run_until(tui, release).await?,
+                None => release.await,
             }
+            self.capture_root_for_navigation();
             // Read-only views retain explicit choices but never another task's restored state.
             let preserve_explicit_permissions =
                 preserve_explicit_permissions || !view.is_interactive();

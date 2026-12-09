@@ -6206,6 +6206,15 @@ async fn remote_resume_rejects_explicit_permission_override() -> Result<()> {
         lines_to_single_string(&cell.display_lines(/*width*/ 80)),
         @"■ Permission overrides are not supported when resuming a remote task."
     );
+    let key = backend_id.thread(ThreadId::new());
+    app.app_server_target = settings.target.clone();
+    app.refresh_in_memory_config_from_disk().await?;
+    app.chat_widget = view_routing_tests::widget(&app, &mut tui);
+    view_routing_tests::park_root(&mut app, &mut tui, key).await?;
+    let loaded = app
+        .prepare_loaded_root(&mut tui, &mut server, key, &settings, /*picker*/ true)
+        .await;
+    assert!(matches!(loaded, Err(AppRunControl::Continue)));
     server.shutdown().await?;
     Ok(())
 }
