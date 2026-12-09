@@ -1,4 +1,4 @@
-//! Exercises cross-process serialization and retrying an interrupted baseline reset.
+//! Exercises baseline locking, recovery, and isolation from Git replacement refs.
 
 use super::baseline_control;
 use super::diff_since_latest_init;
@@ -83,6 +83,20 @@ async fn concurrent_operations_share_the_workspace_lock() -> Result<()> {
     }
     assert_eq!(git_stdout(root, &["show", "HEAD:MEMORY.md"]), "updated\n");
     assert_eq!(git_stdout(root, &["show", ":MEMORY.md"]), "updated\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn baseline_ignores_replacement_refs() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    fs::write(root.join("MEMORY.md"), "original\n")?;
+    reset_git_repository(root).await?;
+
+    // Replacing the tree with a blob makes following the ref fail without creating a cycle.
+    git_stdout(root, &["replace", "-f", "HEAD^{tree}", "HEAD:MEMORY.md"]);
+    let diff = diff_since_latest_init(root).await?;
+    assert_eq!(diff.changes, Vec::new());
     Ok(())
 }
 

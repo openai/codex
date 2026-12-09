@@ -418,7 +418,7 @@ file-id = "0.2.3"
 flate2 = "1.1.8"
 futures = { version = "0.3", default-features = false }
 gethostname = "1.1.0"
-gix = { version = "0.89.0", default-features = false, features = ["sha1"] }
+gix = { version = "0.90.0", default-features = false, features = ["sha1"] }
 gix-url = "0.40.0"
 glob = "0.3"
 globset = "0.4"

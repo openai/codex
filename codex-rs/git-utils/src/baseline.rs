@@ -90,6 +90,11 @@ pub async fn ensure_git_baseline_repository(root: &Path) -> anyhow::Result<()> {
     with_baseline_lock(root, ensure_git_baseline_repository_sync).await
 }
 
+fn baseline_open_options() -> gix::open::Options {
+    // Replacement refs can redirect a child tree to its ancestor during the baseline walk.
+    gix::open::Options::isolated().config_overrides(["core.useReplaceRefs=false"])
+}
+
 fn ensure_git_baseline_repository_sync(root: &Path) -> anyhow::Result<()> {
     let git_dir = root.join(".git");
     let mut version = Vec::new();
@@ -102,7 +107,7 @@ fn ensure_git_baseline_repository_sync(root: &Path) -> anyhow::Result<()> {
             })
             .is_ok()
         && version == BASELINE_VERSION
-        && let Ok(repo) = gix::open::Options::isolated().open(&git_dir)
+        && let Ok(repo) = baseline_open_options().open(&git_dir)
     {
         let repo = repo.to_thread_local();
         if repo.common_dir() == repo.git_dir() && head_file_entries(&repo).is_ok() {
@@ -187,7 +192,7 @@ fn reset_git_repository_sync(root: &Path, contents: BaselineContents) -> anyhow:
         root,
         gix::create::Kind::WithWorktree,
         gix::create::Options::default(),
-        gix::open::Options::isolated(),
+        baseline_open_options(),
     )?
     .to_thread_local();
     let tree_id = match contents {
@@ -231,7 +236,7 @@ fn write_index_from_head(root: &Path) -> anyhow::Result<()> {
 pub async fn diff_since_latest_init(root: &Path) -> anyhow::Result<GitBaselineDiff> {
     with_baseline_lock(root, |root| {
         ensure_git_baseline_repository_sync(root)?;
-        let mut repo = gix::open::Options::isolated().open(root)?.to_thread_local();
+        let mut repo = baseline_open_options().open(root)?.to_thread_local();
         let mut head_entries = head_file_entries(&repo)?;
         let mut current_entries = BTreeMap::new();
         let mut excluded = BTreeSet::new();
@@ -240,7 +245,7 @@ pub async fn diff_since_latest_init(root: &Path) -> anyhow::Result<GitBaselineDi
         if excluded.iter().any(|path| head_entries.contains_key(path)) {
             drop(repo);
             reset_git_repository_sync(root, BaselineContents::Empty)?;
-            repo = gix::open::Options::isolated().open(root)?.to_thread_local();
+            repo = baseline_open_options().open(root)?.to_thread_local();
             head_entries.clear();
         }
         let changes = diff_entries(&head_entries, &current_entries);
