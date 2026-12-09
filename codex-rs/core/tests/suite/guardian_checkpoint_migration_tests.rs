@@ -47,7 +47,10 @@ async fn finish_turn(thread: &CodexThread) {
     .await;
 }
 
-async fn saved_history(test: &TestCodex, thread: &CodexThread) -> Result<Vec<RolloutItem>> {
+pub(super) async fn saved_history(
+    test: &TestCodex,
+    thread: &CodexThread,
+) -> Result<Vec<RolloutItem>> {
     thread.flush_rollout().await?;
     Ok(test
         .thread_store
