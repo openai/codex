@@ -3008,6 +3008,7 @@ async fn intercepted_output_reaches_trace_and_websocket_bookkeeping() -> anyhow:
     drop(tx_event);
     let (last_response_tx, last_response_rx) = tokio::sync::oneshot::channel();
     let mut stream = super::OpenedModelResponse {
+        wait_for_output: false,
         stream: codex_api::ResponseStream {
             routing_affinity: None,
             rx_event,

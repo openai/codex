@@ -62,6 +62,8 @@ pub(crate) use approved_command_prefix_saved::ApprovedCommandPrefixSaved;
 pub(crate) use approved_command_prefix_saved::SAVED_PREFIX_KIND;
 pub(crate) use apps_instructions::AppsInstructions;
 pub(crate) use apps_instructions::CatalogAppsInstructions;
+pub use audio_transcript_provider::AudioTranscriber;
+pub use audio_transcript_provider::AudioTranscriptContext;
 pub use audio_transcript_provider::AudioTranscriptProvider;
 pub(crate) use available_plugins_instructions::AvailablePluginsInstructions;
 pub(crate) use base_instructions::BaseInstructionsFragment;

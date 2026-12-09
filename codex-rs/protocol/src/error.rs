@@ -75,6 +75,19 @@ pub enum SandboxErr {
     LandlockRestrict,
 }
 
+/// Which audio input, if any, the provider's validation error identifies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioInputErrorKind {
+    /// An invalid individual recording, including its encoded size.
+    Recording,
+    /// An individual recording exceeds the duration limit.
+    RecordingTooLong,
+    /// Only the combined decoded size is known to exceed the limit.
+    CombinedTooLarge,
+    /// The provider reported a size limit without identifying its scope.
+    UnknownSizeLimit,
+}
+
 /// Which customer-configured spend limit prevented inference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpendLimitScope {
@@ -192,8 +205,7 @@ pub enum CodexErrorDetails {
     #[error("{message}")]
     InvalidAudioInput {
         message: String,
-        /// True when the provider rejected an individual clip, independent of request size.
-        per_recording: bool,
+        kind: AudioInputErrorKind,
     },
     #[error("{message}")]
     ModelNotFound {

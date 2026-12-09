@@ -1416,7 +1416,7 @@ impl CodexThread {
         Ok(self
             .session
             .inject_client_response_items(items, &turn_context)
-            .await)
+            .await?)
     }
 
     pub fn rollout_path(&self) -> Option<PathBuf> {

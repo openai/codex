@@ -48,6 +48,62 @@ fn history_sums_measured_and_unknown_file_audio() {
 }
 
 #[test]
+fn decoded_audio_budget_combines_messages_and_custom_tool_parts() {
+    use serde_json::json;
+
+    let mut first = ResponseItemEnvelope::new(
+        serde_json::from_value(json!({
+            "type": "custom_tool_call_output", "call_id": "tool", "output": [
+                {"type": "input_audio", "file_id": "old"},
+                {"type": "input_text", "text": "transcript"},
+                {"type": "input_audio", "file_id": "recent"}
+            ]
+        }))
+        .unwrap(),
+    );
+    let metadata = first.metadata.get_or_insert_default();
+    metadata
+        .file_audio_transcripts
+        .insert("old".to_string(), "private evidence".into());
+    metadata
+        .omitted_tool_audio_transcripts
+        .insert("recent".to_string());
+    let message = ResponseItemEnvelope::new(
+        serde_json::from_value(json!({
+            "type": "message", "role": "user", "content": [{"type":"input_audio","file_id":"user"}]
+        }))
+        .unwrap(),
+    );
+    let mut items = vec![first, message];
+    // At 24 kHz, 1,398.101333 seconds round up to exactly 33,554,432 samples.
+    let mut durations = FileAudioDurations(BTreeMap::from([
+        ("old".to_owned(), Duration::from_secs(1)),
+        ("recent".to_owned(), Duration::from_secs(600)),
+        ("user".to_owned(), Duration::from_micros(797_101_333)),
+    ]));
+    let original = items.clone();
+    crate::compact_audio::trim_request(&mut items, &durations);
+    assert_eq!(items, original);
+
+    durations
+        .0
+        .insert("user".into(), Duration::from_micros(797_101_334));
+    crate::compact_audio::trim_request(&mut items, &durations);
+    let mut expected = original;
+    let ResponseItem::CustomToolCallOutput { output, .. } = &mut expected[0].item else {
+        unreachable!();
+    };
+    output.content_items_mut().unwrap().remove(0);
+    expected[0]
+        .metadata
+        .as_mut()
+        .unwrap()
+        .file_audio_transcripts
+        .clear();
+    assert_eq!(items, expected);
+}
+
+#[test]
 fn transient_upload_failure_retains_inline_audio_but_invalid_attachments_are_omitted() {
     use codex_attachment_store::AttachmentStoreError;
     use codex_attachment_store::AttachmentStoreErrorKind;
@@ -63,8 +119,12 @@ fn transient_upload_failure_retains_inline_audio_but_invalid_attachments_are_omi
         ),
     ] {
         let result = Err(AttachmentStoreError::new(kind, "upload failed"));
-        let part =
-            tool_audio_after_upload(result, "audio/wav", "data:audio/x-wav;base64,QQ==".into());
+        let part = tool_audio_after_upload(
+            result,
+            "audio/wav",
+            "data:audio/x-wav;base64,QQ==".into(),
+            &mut None,
+        );
         assert_eq!(serde_json::to_value(part).unwrap(), expected);
     }
 }
@@ -81,9 +141,9 @@ async fn prepared_tool_output(
         .unwrap(),
         metadata: Some(metadata),
     };
-    prepare_new_items(
-        std::slice::from_mut(&mut item),
-        &codex_attachment_store::InlineAttachmentStore,
+    prepare_new_item(
+        &mut item,
+        Some(&codex_attachment_store::InlineAttachmentStore),
         "thread",
         /*ephemeral*/ false,
         limit,
@@ -130,6 +190,63 @@ async fn producer_bounded_audio_keeps_the_same_parts_as_inline_history() {
         };
         assert_eq!(prepared_tool_output(parts, metadata, limit).await, expected);
     }
+}
+
+/// Transcript capture preserves an admitted clip and caption even when a short
+/// sibling is missing its transcript and the Code Mode result is already bounded.
+#[tokio::test]
+async fn producer_bounded_audio_keeps_siblings_after_a_transcript_miss() {
+    use codex_history::CodexHarnessMetadata;
+    use serde_json::json;
+
+    use crate::context::AudioTranscriptProvider;
+    use crate::session::audio_transcript_capture::capture_tool_audio;
+
+    let first = json!({"type":"input_audio","audio_url":"data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQIAAAAAAA=="});
+    let healthy = json!({"type":"input_audio","file_id":"file_healthy_clip"});
+    let caption = json!({"type":"input_text","text":"Second clip."});
+    let mut envelope = ResponseItemEnvelope {
+        item: serde_json::from_value(json!({
+            "type": "custom_tool_call_output",
+            "call_id": "code-mode",
+            "output": [first, healthy, caption],
+        }))
+        .unwrap(),
+        metadata: Some(CodexHarnessMetadata {
+            producer_bounded_tool_audio: true,
+            ..Default::default()
+        }),
+    };
+    let provider = AudioTranscriptProvider::new(|file_id| {
+        (file_id == "file_healthy_clip").then(|| Arc::from("Healthy recording."))
+    });
+
+    prepare_new_item(
+        &mut envelope,
+        Some(&codex_attachment_store::InlineAttachmentStore),
+        "thread",
+        /*ephemeral*/ false,
+        /*default_token_limit*/ 24_000,
+    )
+    .await;
+    assert_eq!(
+        serde_json::to_value(&envelope.item).unwrap()["output"],
+        json!([first, healthy, caption])
+    );
+    capture_tool_audio(&provider, &mut envelope, BTreeMap::new());
+
+    assert_eq!(
+        serde_json::to_value(envelope.item).unwrap()["output"],
+        json!([
+            healthy,
+            caption,
+            {"type":"input_text","text":"audio content omitted because its transcript is unavailable"},
+        ])
+    );
+    assert_eq!(
+        envelope.metadata.unwrap().file_audio_transcripts,
+        BTreeMap::from([("file_healthy_clip".to_owned(), "Healthy recording.".into())])
+    );
 }
 
 #[tokio::test]

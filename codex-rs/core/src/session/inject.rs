@@ -1,9 +1,11 @@
 //! Records client injections and preserves their existing active-turn delivery.
 
+use super::HistorySource;
 use super::InputOrigin;
 use super::RealtimeRecord;
 use super::TurnInput as PendingTurnInput;
 use super::session::Session;
+use super::step_context::StepContext;
 use super::turn_context::TurnContext;
 use crate::agent::host::AgentRuntimeServices;
 use codex_features::Feature;
@@ -210,7 +212,7 @@ impl Session {
         &self,
         items: Vec<impl Into<ResponseItemEnvelope>>,
         turn_context: &TurnContext,
-    ) -> u64 {
+    ) -> std::io::Result<u64> {
         let mut items = items
             .into_iter()
             .map(Into::into)
@@ -223,7 +225,7 @@ impl Session {
                 .try_enqueue_after_followup(&mut items)
                 .await
         {
-            return 0;
+            return Ok(0);
         }
         if let Some(active_turn) = active.as_mut().filter(|turn| turn.finishing.is_none()) {
             self.input_queue
@@ -235,15 +237,38 @@ impl Session {
                         .collect(),
                 )
                 .await;
-            return 0;
+            return Ok(0);
         }
         let finishing = active.as_ref().and_then(|turn| turn.finishing.clone());
         drop(active);
         if let Some(finishing) = finishing {
             finishing.cancelled().await;
         }
-        self.record_annotated_conversation_items(turn_context, turn_context.model_info(), items)
-            .await
+        self.record_idle_client_items(turn_context, items).await
+    }
+
+    #[tracing::instrument(
+        name = "record_conversation_items",
+        level = "trace",
+        skip_all,
+        fields(item_count = items.len())
+    )]
+    async fn record_idle_client_items(
+        &self,
+        turn_context: &TurnContext,
+        items: Vec<ResponseItemEnvelope>,
+    ) -> std::io::Result<u64> {
+        let (items, images) = self
+            .prepare_input_items(turn_context, turn_context.model_info(), items)
+            .await?;
+        Ok(self
+            .record_prepared_conversation_items(
+                turn_context,
+                turn_context.model_info(),
+                items,
+                images,
+            )
+            .await)
     }
 
     pub(crate) fn annotate_client_response_item(
@@ -262,28 +287,47 @@ impl Session {
         envelope
     }
 
-    #[tracing::instrument(
-        name = "record_conversation_items",
-        level = "trace",
-        skip_all,
-        fields(item_count = items.len())
-    )]
     pub(crate) async fn record_annotated_conversation_items(
         &self,
         turn_context: &TurnContext,
         model_info: &ModelInfo,
         items: Vec<ResponseItemEnvelope>,
     ) -> u64 {
-        let (annotated_items, image_preparations) = self
-            .prepare_conversation_items_for_history(turn_context, model_info, items)
-            .await;
-        self.record_prepared_conversation_items(
-            turn_context,
-            model_info,
-            annotated_items,
-            image_preparations,
+        self.record_history_items(turn_context, model_info, items, HistorySource::Internal)
+            .await
+    }
+
+    pub(super) async fn record_step_items(
+        &self,
+        step: &StepContext,
+        items: Vec<ResponseItemEnvelope>,
+        tool_cancellation: &CancellationToken,
+    ) -> u64 {
+        self.record_history_items(
+            &step.turn,
+            &step.settings.model_info,
+            items,
+            HistorySource::Tool(tool_cancellation),
         )
         .await
+    }
+
+    #[tracing::instrument(
+        name = "record_conversation_items",
+        level = "trace",
+        skip_all,
+        fields(item_count = items.len())
+    )]
+    async fn record_history_items(
+        &self,
+        turn: &TurnContext,
+        model: &ModelInfo,
+        items: Vec<ResponseItemEnvelope>,
+        source: HistorySource<'_>,
+    ) -> u64 {
+        let (items, images) = self.prepare_history_media(turn, model, items, source).await;
+        self.record_prepared_conversation_items(turn, model, items, images)
+            .await
     }
 
     pub(crate) async fn record_input_item(
@@ -303,8 +347,8 @@ impl Session {
                 .await?;
         }
         let (items, images) = self
-            .prepare_conversation_items_for_history(turn, model_info, vec![item])
-            .await;
+            .prepare_input_items(turn, model_info, vec![item])
+            .await?;
         self.record_prepared_items(
             turn,
             model_info,

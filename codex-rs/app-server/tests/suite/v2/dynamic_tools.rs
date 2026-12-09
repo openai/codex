@@ -45,6 +45,9 @@ use tempfile::TempDir;
 use tokio::time::timeout;
 use wiremock::MockServer;
 
+#[path = "dynamic_tool_audio_tests.rs"]
+mod audio;
+
 const TINY_PNG_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
 const INLINE_AUDIO_DATA_URL: &str = "data:audio/wav;base64,YXVkaW8=";
 const INVALID_AUDIO_URL_ERROR: &str = "audio URLs must use an inline data URL";

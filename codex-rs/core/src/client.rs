@@ -1767,6 +1767,12 @@ impl Drop for ModelClientSession {
 }
 
 impl ModelClientSession {
+    /// Keep the connection and routing state while forcing the next request to send full input.
+    pub(crate) fn discard_websocket_continuation(&mut self, reason: &'static str) {
+        self.websocket_session.last_response_rx = None;
+        self.websocket_session.continuation_reset_reason = Some(reason);
+    }
+
     pub(crate) fn inference_tools_changed(&self, tools: &Arc<[ToolSpec]>) -> bool {
         let previous = self
             .client
@@ -2306,6 +2312,7 @@ impl ResponsesHttpExecutor<'_> {
                 Ok(stream) => {
                     return Ok(OpenedModelResponse {
                         stream,
+                        wait_for_output: false,
                         telemetry: request_session_telemetry,
                         trace: inference_trace_attempt,
                         client: Arc::clone(&self.client.state),
@@ -2745,6 +2752,7 @@ impl ModelClientSession {
             let (last_response_tx, last_response_rx) = oneshot::channel();
             let stream = OpenedModelResponse {
                 stream: stream_result,
+                wait_for_output: false,
                 telemetry: request_session_telemetry,
                 trace: inference_trace_attempt,
                 client: Arc::clone(&self.client.state),
@@ -2844,9 +2852,7 @@ impl ModelClientSession {
                 if !reuse_response {
                     // Keep the socket and its normalized images. Drop the continuation
                     // before waiting so cancellation cannot expose the warm-up ID.
-                    self.websocket_session.last_response_rx = None;
-                    self.websocket_session.continuation_reset_reason =
-                        Some("restored_history_warmup");
+                    self.discard_websocket_continuation("restored_history_warmup");
                 }
                 let mut stream = (*opened).into_raw_stream()?;
                 // Wait for the v2 warmup request to complete before sending the first turn request.
@@ -3072,6 +3078,8 @@ const STREAM_DROPPED_REASON: &str = "response stream dropped before provider ter
 /// a synchronous post-hook must finish before Core can use the response.
 pub(crate) struct OpenedModelResponse {
     stream: codex_api::ResponseStream,
+    /// Defer provisional events until this attempt has output to publish.
+    pub(crate) wait_for_output: bool,
     telemetry: SessionTelemetry,
     trace: InferenceTraceAttempt,
     client: Arc<ModelClientState>,
@@ -3093,7 +3101,7 @@ impl OpenedModelResponse {
         sampling_turn: Option<Arc<TurnContext>>,
         settlement: Option<(Arc<crate::session::session::Session>, Arc<TurnContext>)>,
     ) -> Result<SamplingStream> {
-        let delivery = ResponseDelivery::new(attempt, settlement);
+        let delivery = ResponseDelivery::new(attempt, settlement, self.wait_for_output);
         let routing_affinity = self.stream.routing_affinity.take();
         let request_id = self.stream.upstream_request_id.take();
         let interrupt = self.stream.interrupt.take();

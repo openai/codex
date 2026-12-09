@@ -52,9 +52,17 @@ fn trailing_media_start(content: &[AnnotatedContent]) -> Option<usize> {
         }
         _ => return None,
     };
+    Some(media_range(content, media).start)
+}
+
+/// Media annotations and their harness-generated labels are one retention unit.
+pub(crate) fn media_range(content: &[AnnotatedContent], media: usize) -> std::ops::Range<usize> {
     let has_open_tag = media > 0
         && matches!(content[media - 1].content(), ContentItem::InputText { text } if is_opening_media_label(text, content[media].content()));
-    Some(media - usize::from(has_open_tag))
+    let has_close_tag = content.get(media + 1).is_some_and(|next| {
+        matches!(next.content(), ContentItem::InputText { text } if is_closing_media_label(text, content[media].content()))
+    });
+    media - usize::from(has_open_tag)..media + 1 + usize::from(has_close_tag)
 }
 
 /// Keep the newest suffix. A media part and its labels must fit together even
@@ -103,6 +111,23 @@ pub(super) fn truncate_message_to_token_budget(
     set_annotated_content(&mut envelope.item, retained)?;
     retain_referenced_audio_transcripts(&mut envelope);
     if let Some(metadata) = &mut envelope.metadata {
+        // Inline transcripts are positional. Only the discarded prefix remains
+        // in `content`, including any older clips separated by charged media.
+        let slots = &mut metadata.inline_audio_transcripts;
+        if !slots.is_empty() {
+            let dropped = content
+                .iter()
+                .filter(|part| {
+                    matches!(
+                        part.content(),
+                        ContentItem::InputAudio {
+                            audio: AudioReference::Inline { .. }
+                        }
+                    )
+                })
+                .count();
+            slots.drain(..dropped.min(slots.len()));
+        }
         metadata.mark_retained_sources_incomplete();
     }
     Some(envelope)

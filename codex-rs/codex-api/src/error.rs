@@ -1,6 +1,7 @@
 use crate::rate_limits::RateLimitError;
 use codex_client::TransportError;
 use codex_http_client::RetryAfter;
+use codex_protocol::error::AudioInputErrorKind;
 use codex_protocol::error::CodexErrorSubreason;
 use codex_protocol::error::ResponseIncompleteError;
 use codex_protocol::error::SpendLimitScope;
@@ -52,8 +53,7 @@ pub enum ApiError {
     #[error("{message}")]
     InvalidAudioInput {
         message: String,
-        /// True when the provider rejected an individual clip, independent of request size.
-        per_recording: bool,
+        kind: AudioInputErrorKind,
     },
     #[error("{message}")]
     ModelNotFound {
@@ -92,6 +92,43 @@ impl From<RateLimitError> for ApiError {
     fn from(err: RateLimitError) -> Self {
         Self::RateLimit(err.to_string())
     }
+}
+
+/// Responses uses the same code and parameter for per-recording and combined
+/// limits. Only its exact combined-limit message permits dropping history.
+fn audio_input_error_kind(code: &str, message: Option<&str>) -> AudioInputErrorKind {
+    if code != "audio_too_large" {
+        return AudioInputErrorKind::Recording;
+    }
+    let message = message.unwrap_or_default().trim();
+    match message {
+        "The combined audio input is too large." => return AudioInputErrorKind::CombinedTooLarge,
+        "The audio input is too long." => return AudioInputErrorKind::RecordingTooLong,
+        "The audio input is too large." => return AudioInputErrorKind::Recording,
+        _ => {}
+    }
+
+    // For encoded recordings the sanitizer includes the measured duration
+    // or file-size limit. Recognize only those complete message formats.
+    let positive = |s: &str| s.parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0);
+    if let Some((duration, limit)) = message
+        .strip_prefix("Audio duration ")
+        .and_then(|s| s.strip_suffix('.'))
+        .and_then(|s| s.split_once(" exceeds maximum duration of "))
+        && let (Some(duration), Some(limit)) = (positive(duration), positive(limit))
+        && duration > limit
+    {
+        return AudioInputErrorKind::RecordingTooLong;
+    }
+    if message
+        .strip_prefix("Audio must be less than ")
+        .and_then(|s| s.strip_suffix(" MB in size."))
+        .and_then(positive)
+        .is_some()
+    {
+        return AudioInputErrorKind::Recording;
+    }
+    AudioInputErrorKind::UnknownSizeLimit
 }
 
 pub(crate) fn parse_terminal_provider_error(
@@ -186,7 +223,7 @@ pub(crate) fn parse_terminal_provider_error(
             | "missing_audio_sample_rate",
             None | Some(StatusCode::BAD_REQUEST),
         ) => Some(ApiError::InvalidAudioInput {
-            per_recording: code != "audio_too_large",
+            kind: audio_input_error_kind(code, message),
             message: message.unwrap_or("Invalid audio input.").to_owned(),
         }),
         ("flex_unavailable", None | Some(StatusCode::TOO_MANY_REQUESTS)) => {

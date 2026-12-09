@@ -2210,6 +2210,7 @@ dependencies = [
  "codex-uds",
  "codex-user-verification",
  "codex-utils-absolute-path",
+ "codex-utils-audio",
  "codex-utils-cargo-bin",
  "codex-utils-cli",
  "codex-utils-json-to-toml",
@@ -5636,6 +5637,7 @@ dependencies = [
  "codex-utils-string",
  "pretty_assertions",
  "symphonia",
+ "symphonia-common",
  "thiserror 2.0.18",
  "tracing",
 ]

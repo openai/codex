@@ -428,7 +428,7 @@ fn completed_audio_uses_its_own_budget_and_preserves_the_delta_cursor() {
             &tool_result,
             AudioTranscript::ToolOutput {
                 call_id,
-                text: &long_transcript,
+                text: Some(&long_transcript),
             },
         ),
     ];

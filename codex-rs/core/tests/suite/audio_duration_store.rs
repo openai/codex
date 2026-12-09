@@ -26,6 +26,7 @@ pub(super) struct TestAudioDurationStore {
     pub(super) tool_uploads: Mutex<Vec<UploadRequest>>,
     pub(super) tool_file_expired: AtomicBool,
     pub(super) tool_duration_reads: AtomicUsize,
+    pub(super) tool_duration_ms: Option<u64>,
 }
 
 impl AttachmentStore for TestAudioDurationStore {
@@ -64,7 +65,7 @@ impl AttachmentStore for TestAudioDurationStore {
                 "file_tool_audio" => {
                     self.tool_duration_reads.fetch_add(1, Ordering::SeqCst);
                     Some(FormatSpecificMetadata::Audio(AudioMetadata {
-                        duration_ms: Some(500),
+                        duration_ms: Some(self.tool_duration_ms.unwrap_or(500)),
                     }))
                 }
                 "file_audio_1" | "file_audio_7" if self.measure_short_clips => {

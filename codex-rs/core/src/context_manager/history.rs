@@ -302,20 +302,82 @@ impl ConversationHistorySnapshot for SharedConversationHistory {
         item: &'a ResponseItem,
         metadata: Option<&'a CodexHarnessMetadata>,
     ) -> Box<dyn Iterator<Item = AudioTranscript<'a>> + Send + 'a> {
-        if let Some(metadata) = metadata
-            && !metadata.file_audio_transcripts.is_empty()
-            && matches!(item, ResponseItem::Message { role, .. } if role == "user")
-            && let Some(turn_id) = item.turn_id()
-        {
-            return Box::new(item.file_audio_ids().filter_map(move |file_id| {
-                if self.rejected_audio_file_ids.contains(file_id) {
-                    return None;
+        let Some(metadata) = metadata.filter(|meta| {
+            !meta.file_audio_transcripts.is_empty()
+                || !meta.inline_audio_transcripts.is_empty()
+                || !meta.omitted_tool_audio_transcripts.is_empty()
+        }) else {
+            return Box::new(std::iter::empty());
+        };
+        let is_tool_output = matches!(
+            item,
+            ResponseItem::FunctionCallOutput { .. } | ResponseItem::CustomToolCallOutput { .. }
+        );
+        let mut seen_tool_files = BTreeSet::new();
+        let mut reported_omission = false;
+        let mut inline = metadata.inline_audio_transcripts.iter();
+        Box::new(item.audio_references().filter_map(move |audio| {
+            let text = match audio {
+                AudioReference::Inline { .. } => {
+                    let text = inline.next()?.as_deref();
+                    // Standalone outputs can retain a recording without a cache hit.
+                    // Consume its positional slot without reporting a budget omission.
+                    if text.is_none()
+                        && matches!(item, ResponseItem::FunctionCallOutput { call_id: None, .. })
+                    {
+                        return None;
+                    }
+                    text
                 }
-                let text = metadata.file_audio_transcripts.get(file_id)?.as_ref();
-                Some(AudioTranscript::UserInput { turn_id, text })
-            }));
-        }
-        Box::new(std::iter::empty())
+                AudioReference::File { file_id } => {
+                    if self.rejected_audio_file_ids.contains(file_id)
+                        || (is_tool_output && !seen_tool_files.insert(file_id))
+                    {
+                        return None;
+                    }
+                    if !is_tool_output {
+                        metadata
+                            .file_audio_transcripts
+                            .get(file_id)
+                            .map(AsRef::as_ref)
+                    } else if metadata.omitted_tool_audio_transcripts.contains(file_id) {
+                        None
+                    } else {
+                        Some(metadata.file_audio_transcripts.get(file_id)?.as_ref())
+                    }
+                }
+            };
+            if text.is_none() && std::mem::replace(&mut reported_omission, true) {
+                return None;
+            }
+            match item {
+                ResponseItem::Message { role, .. } if role == "user" => {
+                    let turn_id = item.turn_id()?;
+                    Some(match text {
+                        Some(text) => AudioTranscript::UserInput { turn_id, text },
+                        None => AudioTranscript::UnavailableUserInput { turn_id },
+                    })
+                }
+                ResponseItem::FunctionCallOutput {
+                    call_id: Some(call_id),
+                    ..
+                }
+                | ResponseItem::CustomToolCallOutput { call_id, .. } => {
+                    Some(AudioTranscript::ToolOutput { call_id, text })
+                }
+                ResponseItem::FunctionCallOutput {
+                    call_id: None,
+                    name: Some(tool_name),
+                    namespace,
+                    ..
+                } => Some(AudioTranscript::StandaloneToolOutput {
+                    namespace: namespace.as_deref(),
+                    tool_name,
+                    text,
+                }),
+                _ => None,
+            }
+        }))
     }
 
     fn items(&self) -> Box<dyn Iterator<Item = &ResponseItem> + Send + '_> {
@@ -983,6 +1045,14 @@ impl ContextManager {
     /// Keeps shared response items while releasing the snapshot's unrelated metadata.
     pub(crate) fn into_shared_annotated_items(self) -> Arc<Vec<ResponseItemEnvelope>> {
         self.items
+    }
+
+    /// Appends and late duration lookups can change an audio plan without
+    /// advancing the rewrite generation. Both buffers are copy-on-write.
+    pub(crate) fn same_audio_input(&self, snapshot: &Self) -> bool {
+        self.history_version == snapshot.history_version
+            && Arc::ptr_eq(&self.items, &snapshot.items)
+            && Arc::ptr_eq(&self.file_audio_durations, &snapshot.file_audio_durations)
     }
 
     pub(crate) fn history_version(&self) -> u64 {

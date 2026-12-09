@@ -36,7 +36,7 @@ fn message(content: Vec<ContentItem>) -> ResponseItem {
 
 fn audio_error() -> CodexErrorDetails {
     CodexErrorDetails::InvalidAudioInput {
-        per_recording: true,
+        kind: AudioInputErrorKind::Recording,
         message: "invalid recording".to_string(),
     }
 }
@@ -82,13 +82,30 @@ fn previously_accepted_file_only_disambiguates_clip_specific_errors() {
     assert!(
         !candidate.matches_rejection(&CodexErrorDetails::InvalidAudioInput {
             message: "The combined audio input is too large.".into(),
-            per_recording: false,
+            kind: AudioInputErrorKind::CombinedTooLarge,
         })
     );
     assert_eq!(
         candidate.rejected_file_id(&audio_error()).as_deref(),
         Some("file_b")
     );
+}
+
+#[test]
+fn unscoped_and_combined_limits_never_reject_an_individual_upload() {
+    for kind in [
+        AudioInputErrorKind::CombinedTooLarge,
+        AudioInputErrorKind::UnknownSizeLimit,
+    ] {
+        let error = CodexErrorDetails::InvalidAudioInput {
+            kind,
+            message: "too large".into(),
+        };
+        assert_eq!(
+            rejected_file_audio_id(&error, &[message(vec![file_audio("only")])]),
+            None
+        );
+    }
 }
 
 #[test]
@@ -260,6 +277,7 @@ fn projection_removes_only_rejected_audio_and_keeps_metadata_aligned() {
         &mut projected,
         &mut metadata,
         &BTreeSet::from(["file_a".to_string()]),
+        /*durations*/ None,
     );
     assert_eq!(
         metadata,

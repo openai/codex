@@ -8,6 +8,7 @@ use codex_attachment_store::AttachmentStore;
 use codex_history::AcceptedFileAudio;
 use codex_history::CodexHarnessMetadata;
 use codex_history::ResponseItemEnvelope;
+use codex_protocol::error::AudioInputErrorKind;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::models::AudioReference;
 use codex_protocol::models::ContentItem;
@@ -202,8 +203,12 @@ impl SubmittedFileAudio {
         let index = self.candidate?;
         let unique_file = self.file_ids.len() == 1;
         let attributable = match error {
-            CodexErrorDetails::InvalidAudioInput { per_recording, .. } => {
-                !self.has_competing_audio && (unique_file || *per_recording)
+            CodexErrorDetails::InvalidAudioInput { kind, .. } => {
+                !self.has_competing_audio
+                    && matches!(
+                        kind,
+                        AudioInputErrorKind::Recording | AudioInputErrorKind::RecordingTooLong
+                    )
             }
             _ => unique_file && !self.has_competing_file && is_unknown_file_error(error),
         };
@@ -295,21 +300,38 @@ pub(crate) fn project_compaction_audio(
     input: &mut Vec<ResponseItem>,
     metadata: &mut Vec<Option<CodexHarnessMetadata>>,
     unavailable: &BTreeSet<String>,
+    durations: Option<&crate::session::FileAudioDurations>,
 ) {
-    if unavailable.is_empty() {
+    if unavailable.is_empty() && durations.is_none() {
         return;
     }
+    edit_compaction_input(input, metadata, |envelopes| {
+        if !unavailable.is_empty() {
+            project_file_audio(envelopes, unavailable);
+        }
+        if let Some(durations) = durations {
+            crate::compact_audio::trim_request(envelopes, durations);
+        }
+    });
+}
+
+pub(crate) fn edit_compaction_input<T>(
+    input: &mut Vec<ResponseItem>,
+    metadata: &mut Vec<Option<CodexHarnessMetadata>>,
+    edit: impl FnOnce(&mut Vec<ResponseItemEnvelope>) -> T,
+) -> T {
     debug_assert_eq!(input.len(), metadata.len());
     let mut envelopes = input
         .drain(..)
         .zip(metadata.drain(..))
         .map(|(item, metadata)| ResponseItemEnvelope { item, metadata })
         .collect();
-    project_file_audio(&mut envelopes, unavailable);
+    let result = edit(&mut envelopes);
     for envelope in envelopes {
         input.push(envelope.item);
         metadata.push(envelope.metadata);
     }
+    result
 }
 
 pub(super) fn project_file_audio(
@@ -354,10 +376,11 @@ pub(super) fn project_file_audio(
     });
 }
 
-/// Keep persisted transcripts paired with the audio that remains after a rewrite.
+/// Keep persisted transcripts and omission markers paired with the audio that remains.
 pub(crate) fn retain_referenced_audio_transcripts(envelope: &mut ResponseItemEnvelope) {
     if let Some(metadata) = &mut envelope.metadata
-        && !metadata.file_audio_transcripts.is_empty()
+        && (!metadata.file_audio_transcripts.is_empty()
+            || !metadata.omitted_tool_audio_transcripts.is_empty())
     {
         let file_ids = envelope
             .item
@@ -367,6 +390,9 @@ pub(crate) fn retain_referenced_audio_transcripts(envelope: &mut ResponseItemEnv
         metadata
             .file_audio_transcripts
             .retain(|file_id, _| file_ids.contains(file_id.as_str()));
+        metadata
+            .omitted_tool_audio_transcripts
+            .retain(|file_id| file_ids.contains(file_id.as_str()));
     }
 }
 

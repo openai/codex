@@ -15,12 +15,17 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::OnceLock;
+use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::formats::TrackType;
 use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::well_known::FORMAT_ID_ISOMP4;
+use symphonia::core::formats::well_known::FORMAT_ID_MKV;
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use tracing::warn;
+
+mod mp4;
 
 const AUDIO_PROCESSING_ERROR_PLACEHOLDER: &str =
     "audio content omitted because it could not be processed";
@@ -30,15 +35,19 @@ const UNSUPPORTED_AUDIO_FORMAT_PLACEHOLDER: &str =
     "audio content omitted because its format is not supported; use wav, mp3, m4a, webm, or ogg";
 
 const MAX_PROMPT_AUDIO_BASE64_BYTES: usize = MAX_PROMPT_AUDIO_INPUT_BYTES.div_ceil(3) * 4;
-const AUDIO_TOKEN_ESTIMATE_CACHE_SIZE: usize = 32;
+// A single request can include dozens of short tool clips. Cache only the digest and duration.
+const AUDIO_DURATION_CACHE_SIZE: usize = 128;
 const AUDIO_TOKENS_PER_SECOND: u32 = 10;
+/// The maximum duration accepted for a single recording by Responses.
+pub const MAX_AUDIO_SECONDS: u64 = 20 * 60;
+/// Responses hydrates each recording as 24 kHz mono PCM16.
+pub const RESPONSES_SAMPLE_RATE: u64 = 24_000;
 
-static AUDIO_TOKEN_ESTIMATE_CACHE: LazyLock<BlockingLruCache<[u8; 20], Arc<OnceLock<usize>>>> =
-    LazyLock::new(|| {
-        BlockingLruCache::new(
-            NonZeroUsize::new(AUDIO_TOKEN_ESTIMATE_CACHE_SIZE).unwrap_or(NonZeroUsize::MIN),
-        )
-    });
+type AudioDurationCache = BlockingLruCache<[u8; 20], Arc<OnceLock<Option<u64>>>>;
+
+static AUDIO_DURATION_CACHE: LazyLock<AudioDurationCache> = LazyLock::new(|| {
+    BlockingLruCache::new(NonZeroUsize::new(AUDIO_DURATION_CACHE_SIZE).unwrap_or(NonZeroUsize::MIN))
+});
 
 #[derive(Debug, thiserror::Error)]
 pub enum AudioPreparationError {
@@ -64,7 +73,7 @@ impl AudioPreparationError {
 pub fn prepare_response_items(items: &mut [ResponseItem]) {
     for item in items {
         match item {
-            ResponseItem::Message { content, .. } => prepare_message_content(content),
+            ResponseItem::Message { content, .. } => prepare_message_content(content, drop),
             ResponseItem::FunctionCallOutput { output, .. }
             | ResponseItem::CustomToolCallOutput { output, .. } => {
                 if let Some(content) = output.content_items_mut() {
@@ -90,17 +99,22 @@ pub fn prepare_response_items(items: &mut [ResponseItem]) {
     }
 }
 
-fn prepare_message_content(items: &mut [ContentItem]) {
+/// Yields validated inline clips in message order, skipping invalid and file-backed parts.
+pub fn prepare_message_content(items: &mut [ContentItem], mut retain: impl FnMut(PreparedAudio)) {
     for item in items {
         if let ContentItem::InputAudio {
             audio: AudioReference::Inline { audio_url },
         } = item
-            && let Err(error) = prepare_audio(audio_url)
         {
-            warn!(%error, "failed to prepare message audio");
-            *item = ContentItem::InputText {
-                text: error.placeholder().to_string(),
-            };
+            match prepare_inline_audio(audio_url) {
+                Ok(audio) => retain(audio),
+                Err(error) => {
+                    warn!(%error, "failed to prepare message audio");
+                    *item = ContentItem::InputText {
+                        text: error.placeholder().to_string(),
+                    };
+                }
+            }
         }
     }
 }
@@ -110,7 +124,7 @@ fn prepare_tool_output_content(items: &mut [FunctionCallOutputContentItem]) {
         if let FunctionCallOutputContentItem::InputAudio {
             audio: AudioReference::Inline { audio_url },
         } = item
-            && let Err(error) = prepare_audio(audio_url)
+            && let Err(error) = prepare_inline_audio(audio_url)
         {
             warn!(%error, "failed to prepare tool output audio");
             *item = FunctionCallOutputContentItem::InputText {
@@ -152,7 +166,7 @@ fn canonical_audio_mime(mime: &str) -> Option<&'static str> {
 /// Budget one file reference at the inline audio rate. Missing or unusable metadata
 /// reserves the full 20 minutes accepted by Responses. Admission belongs to Responses.
 pub fn estimate_file_audio_tokens(duration: Option<std::time::Duration>) -> usize {
-    const MAX_DURATION: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+    const MAX_DURATION: std::time::Duration = std::time::Duration::from_secs(MAX_AUDIO_SECONDS);
     let duration = duration
         .filter(|value| !value.is_zero())
         .unwrap_or(MAX_DURATION)
@@ -184,37 +198,51 @@ fn estimate_tool_audio_tokens_with(
 
 /// Estimates audio tokens from decoded duration, falling back to the data URL size.
 fn estimate_audio_token_count(audio_url: &str) -> usize {
-    let key = sha1_digest(audio_url.as_bytes());
-    AUDIO_TOKEN_ESTIMATE_CACHE
-        .get_or_init(key, || estimate_audio_token_count_without_cache(audio_url))
+    token_count_from_samples(audio_url, cached_audio_sample_count(audio_url))
 }
 
 /// The same duration-based estimate without accessing the Tokio-dependent cache.
 /// Suitable for bounded output rendered on a current-thread runtime.
 fn estimate_audio_token_count_without_cache(audio_url: &str) -> usize {
-    let Ok((mime, bytes)) = decode_audio(audio_url) else {
-        return approx_token_count(audio_url);
-    };
-    decoded_audio_token_count(mime, bytes, audio_url)
+    token_count_from_samples(audio_url, audio_sample_count(audio_url))
 }
 
-fn decoded_audio_token_count(mime: &str, bytes: Vec<u8>, audio_url: &str) -> usize {
-    let Some(duration_seconds) = audio_duration_seconds(mime, bytes) else {
-        return approx_token_count(audio_url);
-    };
-    let token_count = (duration_seconds * f64::from(AUDIO_TOKENS_PER_SECOND)).ceil();
-    if token_count >= usize::MAX as f64 {
-        usize::MAX
-    } else {
-        token_count as usize
+fn token_count_from_samples(audio_url: &str, samples: Option<u64>) -> usize {
+    match samples {
+        Some(samples) => usize::try_from(
+            samples.div_ceil(RESPONSES_SAMPLE_RATE / u64::from(AUDIO_TOKENS_PER_SECOND)),
+        )
+        .unwrap_or(usize::MAX),
+        None => approx_token_count(audio_url),
     }
 }
 
-fn audio_duration_seconds(canonical_mime: &str, bytes: Vec<u8>) -> Option<f64> {
-    let media_source = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
+/// Shares the 24 kHz sample estimate used for token estimation on multi-thread runtimes.
+pub fn cached_audio_sample_count(audio_url: &str) -> Option<u64> {
+    AUDIO_DURATION_CACHE.get_or_init(sha1_digest(audio_url.as_bytes()), || {
+        audio_sample_count(audio_url)
+    })
+}
+
+/// Estimates the number of decoded 24 kHz samples without caching.
+pub fn audio_sample_count(audio_url: &str) -> Option<u64> {
+    let (mime, bytes) = decode_audio(audio_url).ok()?;
+    decoded_sample_count(mime, &bytes)
+}
+
+// Round once, after scaling the container time base. A round trip through
+// floating-point seconds can add a sample even to an exact 24 kHz input.
+fn normalized_samples(ticks: u64, numerator: u32, denominator: u32) -> u64 {
+    let scaled = u128::from(ticks) * u128::from(numerator) * u128::from(RESPONSES_SAMPLE_RATE);
+    u64::try_from(scaled.div_ceil(u128::from(denominator))).unwrap_or(u64::MAX)
+}
+
+fn decoded_sample_count(canonical_mime: &str, bytes: &[u8]) -> Option<u64> {
+    let media_source: MediaSourceStream<'_> =
+        MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
     let mut hint = Hint::new();
     hint.mime_type(canonical_mime);
-    let format = match symphonia::default::get_probe().probe(
+    let mut format = match symphonia::default::get_probe().probe(
         &hint,
         media_source,
         FormatOptions::default(),
@@ -233,25 +261,80 @@ fn audio_duration_seconds(canonical_mime: &str, bytes: Vec<u8>) -> Option<f64> {
             .time_base
             .zip(format.media_info().duration)
     });
-    let (time_base, duration) = timing?;
-    let duration_seconds =
-        duration.get() as f64 * f64::from(time_base.numer.get()) / f64::from(time_base.denom.get());
-    duration_seconds.is_finite().then_some(duration_seconds)
+    let declared = timing.map(|(time_base, duration)| {
+        normalized_samples(duration.get(), time_base.numer.get(), time_base.denom.get())
+    });
+    // An incomplete MP4 fragment can look like clean end-of-stream to the
+    // demuxer. Check box boundaries and count samples without reading payloads.
+    if format.format_info().format == FORMAT_ID_ISOMP4 {
+        return mp4::audio_sample_count(bytes, format.as_ref(), declared);
+    }
+    let codec = track
+        .codec_params
+        .as_ref()
+        .and_then(|params| params.audio());
+    if format.format_info().format != FORMAT_ID_MKV
+        || codec.is_none_or(|p| p.codec != CODEC_ID_OPUS)
+    {
+        return declared;
+    }
+    // Chrome's WebM can omit the duration or advertise only the first cluster.
+    if format
+        .tracks()
+        .iter()
+        .filter(|t| t.track_type() == Some(TrackType::Audio))
+        .count()
+        != 1
+    {
+        return None;
+    }
+    let id = track.id;
+    let mut samples = 0_u64;
+    while let Some(packet) = format.next_packet().ok()? {
+        if packet.track_id == id {
+            samples = samples.checked_add(opus_packet_samples(&packet.data)?)?;
+        }
+    }
+    (samples > 0)
+        .then(|| normalized_samples(samples, /*numerator*/ 1, /*denominator*/ 48_000))
 }
 
-/// Validate the data URL and measure its decoded duration in the same pass.
-pub fn prepare_and_measure_inline_audio(
+/// Sample count at 48 kHz from the Opus TOC (RFC 6716 sections 3.1 and 3.2.5).
+fn opus_packet_samples(packet: &[u8]) -> Option<u64> {
+    let toc = *packet.first()?;
+    let config = usize::from(toc >> 3);
+    let samples_per_frame = match config {
+        0..=11 => [480, 960, 1920, 2880][config % 4],
+        12..=15 => [480, 960][config % 2],
+        _ => [120, 240, 480, 960][config % 4],
+    };
+    let frames = match toc & 3 {
+        0 => 1,
+        1 | 2 => 2,
+        _ => u64::from(packet.get(1)? & 0x3f),
+    };
+    let samples = frames * samples_per_frame;
+    (1..=5760).contains(&samples).then_some(samples)
+}
+
+/// A validated recording. Reuse the decoded bytes for measurement and transcription.
+pub struct PreparedAudio {
+    pub mime: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+impl PreparedAudio {
+    pub fn token_count(&self, audio_url: &str) -> usize {
+        token_count_from_samples(audio_url, decoded_sample_count(self.mime, &self.bytes))
+    }
+}
+
+pub fn prepare_inline_audio(
     audio_url: &mut String,
-) -> Result<usize, AudioPreparationError> {
+) -> Result<PreparedAudio, AudioPreparationError> {
     let (mime, bytes) = decode_audio(audio_url)?;
     normalize_validated_header(audio_url, mime);
-    Ok(decoded_audio_token_count(mime, bytes, audio_url))
-}
-
-fn prepare_audio(audio_url: &mut String) -> Result<(), AudioPreparationError> {
-    let (mime, _) = decode_audio(audio_url)?;
-    normalize_validated_header(audio_url, mime);
-    Ok(())
+    Ok(PreparedAudio { mime, bytes })
 }
 
 // The standard base64 decoder has already validated the payload, including padding.

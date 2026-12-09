@@ -29,7 +29,27 @@ use std::sync::Arc;
 
 const TEST_WAV_SAMPLE_RATE: u32 = 8_000;
 
+#[test]
+fn audio_duration_counts_packets_beyond_the_declared_duration() {
+    // WebM advertises 10 ms but has three 20 ms Opus packets. The fragmented
+    // MP4 contains two initial AAC frames and four more after the header.
+    let clips = include_str!("fixtures/browser-audio-urls.txt");
+    let [opus, aac]: [&str; 2] = clips.lines().collect::<Vec<_>>().try_into().unwrap();
+    for (clip, expected, trailer_len) in [(opus, 1_440, 0), (aac, 3_072, 86)] {
+        assert_eq!(codex_utils_audio::audio_sample_count(clip), Some(expected));
+        // Remove the final media byte, including the MP4's trailing index if present.
+        let (mime, mut bytes) = codex_utils_audio::decode_audio(clip).unwrap();
+        bytes.truncate(bytes.len() - trailer_len - 1);
+        let truncated = codex_utils_audio::audio_data_url(mime, &bytes);
+        assert_eq!(codex_utils_audio::audio_sample_count(&truncated), None);
+    }
+}
+
 pub(super) fn pcm_wav_data_url(sample_count: u32) -> String {
+    pcm_wav_data_url_at_rate(TEST_WAV_SAMPLE_RATE, sample_count)
+}
+
+pub(super) fn pcm_wav_data_url_at_rate(sample_rate: u32, sample_count: u32) -> String {
     let padding = sample_count % 2;
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"RIFF");
@@ -38,8 +58,8 @@ pub(super) fn pcm_wav_data_url(sample_count: u32) -> String {
     bytes.extend_from_slice(&16u32.to_le_bytes());
     bytes.extend_from_slice(&1u16.to_le_bytes());
     bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&TEST_WAV_SAMPLE_RATE.to_le_bytes());
-    bytes.extend_from_slice(&TEST_WAV_SAMPLE_RATE.to_le_bytes());
+    bytes.extend_from_slice(&sample_rate.to_le_bytes());
+    bytes.extend_from_slice(&sample_rate.to_le_bytes());
     bytes.extend_from_slice(&1u16.to_le_bytes());
     bytes.extend_from_slice(&8u16.to_le_bytes());
     bytes.extend_from_slice(b"data");

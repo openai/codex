@@ -475,6 +475,8 @@ pub enum Feature {
     SendMessageToUserAsync,
     /// Enable automatic review for approval prompts.
     GuardianApproval,
+    /// Capture speech from local recordings for automatic approval reviews.
+    GuardianAudioTranscription,
     /// Include standalone additional-context tool outputs in Guardian review history.
     GuardianIncludeAdditionalContext,
     /// Forward private reviewer items and interruptions to raw-event observers.
@@ -2351,6 +2353,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "guardian_approval",
         stage: Stage::Stable,
         default_enabled: true,
+    },
+    FeatureSpec {
+        id: Feature::GuardianAudioTranscription,
+        key: "guardian_audio_transcription",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::GuardianIncludeAdditionalContext,

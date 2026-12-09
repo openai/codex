@@ -1428,8 +1428,8 @@ pub enum ResponseItem {
 }
 
 impl ResponseItem {
-    /// File-backed audio in messages and tool results, in request order.
-    pub fn file_audio_ids(&self) -> impl Iterator<Item = &String> + Clone {
+    /// Audio with its original content index, in request order.
+    pub fn audio_parts(&self) -> impl DoubleEndedIterator<Item = (usize, &AudioReference)> + Clone {
         let (message, tool): (&[ContentItem], &[FunctionCallOutputContentItem]) = match self {
             Self::Message { content, .. } => (content, &[]),
             Self::FunctionCallOutput { output, .. } | Self::CustomToolCallOutput { output, .. } => {
@@ -1439,18 +1439,31 @@ impl ResponseItem {
         };
         message
             .iter()
-            .filter_map(|part| match part {
-                ContentItem::InputAudio {
-                    audio: AudioReference::File { file_id },
-                } => Some(file_id),
+            .enumerate()
+            .filter_map(|(index, part)| match part {
+                ContentItem::InputAudio { audio } => Some((index, audio)),
                 _ => None,
             })
-            .chain(tool.iter().filter_map(|part| match part {
-                FunctionCallOutputContentItem::InputAudio {
-                    audio: AudioReference::File { file_id },
-                } => Some(file_id),
-                _ => None,
-            }))
+            .chain(
+                tool.iter()
+                    .enumerate()
+                    .filter_map(|(index, part)| match part {
+                        FunctionCallOutputContentItem::InputAudio { audio } => Some((index, audio)),
+                        _ => None,
+                    }),
+            )
+    }
+
+    pub fn audio_references(&self) -> impl Iterator<Item = &AudioReference> + Clone {
+        self.audio_parts().map(|(_, audio)| audio)
+    }
+
+    /// File-backed audio in messages and tool results, in request order.
+    pub fn file_audio_ids(&self) -> impl Iterator<Item = &String> + Clone {
+        self.audio_references().filter_map(|audio| match audio {
+            AudioReference::File { file_id } => Some(file_id),
+            AudioReference::Inline { .. } => None,
+        })
     }
 
     /// Clears the top-level `encrypted_content` fields.

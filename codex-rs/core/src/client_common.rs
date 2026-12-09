@@ -159,6 +159,45 @@ pub(crate) struct SamplingEvent {
     pub(crate) hook_output: SamplingCharge,
 }
 
+pub(crate) enum SamplingOutput {
+    Status,
+    Provisional,
+    Accepted,
+}
+
+/// A retryable request holds the response identity and empty item headers until
+/// the model yields content, finalizes an item, or successfully completes.
+pub(crate) fn sampling_output(event: &ResponseEvent) -> SamplingOutput {
+    let accepted = match event {
+        ResponseEvent::ServerModel(_)
+        | ResponseEvent::ModelVerifications(_)
+        | ResponseEvent::SafetyBuffering(_)
+        | ResponseEvent::ServerReasoningIncluded(_)
+        | ResponseEvent::RateLimits(_)
+        | ResponseEvent::ModelsEtag(_) => return SamplingOutput::Status,
+        ResponseEvent::Created { .. }
+        | ResponseEvent::TurnModerationMetadata(_)
+        | ResponseEvent::GuardianAssessment(_)
+        | ResponseEvent::ReasoningSummaryPartAdded { .. } => false,
+        ResponseEvent::Completed { .. } | ResponseEvent::OutputItemDone(_) => true,
+        ResponseEvent::OutputItemAdded(item) => match item {
+            ResponseItem::FunctionCall { arguments, .. } => !arguments.is_empty(),
+            ResponseItem::CustomToolCall { input, .. } => !input.is_empty(),
+            _ => crate::turn_timing::response_item_records_turn_ttft(item),
+        },
+        ResponseEvent::OutputTextDelta(delta)
+        | ResponseEvent::ToolCallInputDelta { delta, .. }
+        | ResponseEvent::ReasoningSummaryDelta { delta, .. }
+        | ResponseEvent::ReasoningContentDelta { delta, .. }
+        | ResponseEvent::ReasoningSummaryDone { text: delta, .. } => !delta.is_empty(),
+    };
+    if accepted {
+        SamplingOutput::Accepted
+    } else {
+        SamplingOutput::Provisional
+    }
+}
+
 /// The provider's usage and the hook's contribution describe the same
 /// response. Keeping them separate preserves the provider's original numbers.
 #[derive(Debug)]

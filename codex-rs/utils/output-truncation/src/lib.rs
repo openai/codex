@@ -348,10 +348,24 @@ pub fn truncate_measured_tool_output(
     truncate_measured_output_iter(
         items
             .into_iter()
-            .map(|(item, charge)| (Cow::Owned(item), charge)),
+            .map(|(item, charge)| (Cow::Owned(item), charge, ())),
         policy,
         &mut [],
-        |item, charge| (item, charge),
+        |item, charge, ()| (item, charge),
+    )
+}
+
+/// Keep each retained part paired with its preparation data. Consume the input
+/// lazily so a rejected recording can release its bytes before the next decode.
+pub fn truncate_measured_tool_output_with_metadata<M: Default>(
+    items: impl ExactSizeIterator<Item = (FunctionCallOutputContentItem, usize, M)>,
+    policy: TruncationPolicy,
+) -> Vec<(FunctionCallOutputContentItem, usize, M)> {
+    truncate_measured_output_iter(
+        items.map(|(item, charge, data)| (Cow::Owned(item), charge, data)),
+        policy,
+        &mut [],
+        |item, charge, data| (item, charge, data),
     )
 }
 
@@ -368,16 +382,16 @@ fn truncate_output_iter<'a>(
             }
             _ => 0,
         };
-        (item, charge)
+        (item, charge, ())
     });
-    truncate_measured_output_iter(measured, policy, boundaries, |item, _| item)
+    truncate_measured_output_iter(measured, policy, boundaries, |item, _, ()| item)
 }
 
-fn truncate_measured_output_iter<'a, T>(
-    items: impl ExactSizeIterator<Item = (Cow<'a, FunctionCallOutputContentItem>, usize)>,
+fn truncate_measured_output_iter<'a, T, M: Default>(
+    items: impl ExactSizeIterator<Item = (Cow<'a, FunctionCallOutputContentItem>, usize, M)>,
     policy: TruncationPolicy,
     boundaries: &mut [OutputBoundary],
-    emit: impl Fn(FunctionCallOutputContentItem, usize) -> T,
+    emit: impl Fn(FunctionCallOutputContentItem, usize, M) -> T,
 ) -> Vec<T> {
     let mut out = Vec::with_capacity(items.len());
     let mut remaining_budget = match policy {
@@ -388,7 +402,7 @@ fn truncate_measured_output_iter<'a, T>(
     let mut omitted_audio_items = 0usize;
     let mut next_boundary = 0;
 
-    for (index, (item, audio_tokens)) in items.enumerate() {
+    for (index, (item, audio_tokens, data)) in items.enumerate() {
         let item_out = out.len();
         let item_policy = match policy {
             TruncationPolicy::Bytes(_) => TruncationPolicy::Bytes(remaining_budget),
@@ -419,6 +433,7 @@ fn truncate_measured_output_iter<'a, T>(
                         out.push(emit(
                             FunctionCallOutputContentItem::InputText { text: snippet },
                             0,
+                            M::default(),
                         ));
                     }
                     remaining_budget = 0;
@@ -454,7 +469,7 @@ fn truncate_measured_output_iter<'a, T>(
             next_boundary += 1;
         }
         if keep {
-            out.push(emit(item.into_owned(), audio_tokens));
+            out.push(emit(item.into_owned(), audio_tokens, data));
         }
     }
     // End boundaries precede generated omission counts: counts are not original
@@ -470,6 +485,7 @@ fn truncate_measured_output_iter<'a, T>(
                 text: format!("[omitted {omitted_text_items} text items ...]"),
             },
             0,
+            M::default(),
         ));
     }
     if omitted_audio_items > 0 {
@@ -478,6 +494,7 @@ fn truncate_measured_output_iter<'a, T>(
                 text: format!("[omitted {omitted_audio_items} audio items ...]"),
             },
             0,
+            M::default(),
         ));
     }
     out

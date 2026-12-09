@@ -27,7 +27,6 @@ use crate::attestation::AttestationProvider;
 use crate::compact;
 use crate::compact::CompactedHistoryMetadata;
 use crate::config::ManagedFeatures;
-use crate::context::AudioTranscriptProvider;
 use crate::context::ContextualUserFragment;
 use crate::context::DeveloperInstructions;
 use crate::context::GuardianPolicy;
@@ -469,6 +468,13 @@ pub(crate) enum NetworkApprovalTurn {
     AnyActive,
 }
 
+enum HistorySource<'a> {
+    Internal,
+    /// Client messages have already passed the fallible user-audio check.
+    Client,
+    Tool(&'a CancellationToken),
+}
+
 enum RealtimeRecord<'a> {
     Handoff(&'a crate::realtime_history::handoff::PreparedRealtimeInput),
     Chunk,
@@ -523,6 +529,12 @@ pub(crate) struct CompactionPrefix {
 }
 
 pub(crate) enum CompactedHistoryInstallation<'a> {
+    /// Install a local audio-only checkpoint if this exact history is still current.
+    AudioBudget {
+        snapshot: &'a ContextManager,
+        turn_context: &'a TurnContext,
+        started_item: &'a TurnItem,
+    },
     Complete(
         CompactedHistoryMetadata,
         Option<(&'a CompactionTraceContext, &'a ContextManager)>,
@@ -4243,8 +4255,20 @@ impl Session {
         &self,
         turn_context: &TurnContext,
         model_info: &ModelInfo,
-        mut items: Vec<ResponseItemEnvelope>,
+        items: Vec<ResponseItemEnvelope>,
     ) -> (Vec<ResponseItemEnvelope>, Vec<ImagePreparationMetadata>) {
+        self.prepare_history_media(turn_context, model_info, items, HistorySource::Internal)
+            .await
+    }
+
+    async fn prepare_history_media(
+        &self,
+        turn_context: &TurnContext,
+        model_info: &ModelInfo,
+        mut items: Vec<ResponseItemEnvelope>,
+        source: HistorySource<'_>,
+    ) -> (Vec<ResponseItemEnvelope>, Vec<ImagePreparationMetadata>) {
+        let thread_id = self.thread_id.to_string();
         let image_mode = ImagePreparationMode::for_model(&turn_context.config.features, model_info);
         let resize_notices = if turn_context
             .config
@@ -4257,7 +4281,7 @@ impl Session {
         };
         // Keep nested image-upload futures out of every caller's future frame.
         let image_preparations = Box::pin(prepare_image_response_items(
-            &self.thread_id.to_string(),
+            &thread_id,
             turn_context.config.ephemeral,
             &mut items,
             image_mode,
@@ -4265,25 +4289,24 @@ impl Session {
             self.services.image_store.as_ref(),
         ))
         .await;
-        let file_backed = turn_context
-            .config
-            .features
-            .enabled(Feature::FileBackedToolAudio);
-        if file_backed {
-            Box::pin(file_audio::prepare_new_items(
-                &mut items,
-                self.services.image_store.as_ref(),
-                &self.thread_id.to_string(),
-                turn_context.config.ephemeral,
-                with_serialization_allowance(model_info.truncation_policy.into()).token_budget(),
-            ))
-            .await;
-        }
+        let budget =
+            with_serialization_allowance(model_info.truncation_policy.into()).token_budget();
         for envelope in &mut items {
-            let item = &mut envelope.item;
-            if !file_backed {
-                prepare_audio_response_items(std::slice::from_mut(item));
+            if matches!(
+                envelope.item,
+                ResponseItem::FunctionCallOutput { .. } | ResponseItem::CustomToolCallOutput { .. }
+            ) && envelope.item.audio_parts().next().is_some()
+            {
+                let cancellation = match source {
+                    HistorySource::Tool(token) => token.clone(),
+                    _ => turn_context.input_audio_cancellation(),
+                };
+                self.prepare_tool_audio(turn_context, envelope, &cancellation, &thread_id, budget)
+                    .await;
+            } else if !matches!(source, HistorySource::Client) || !envelope.item.is_user_message() {
+                prepare_audio_response_items(std::slice::from_mut(&mut envelope.item));
             }
+            let item = &mut envelope.item;
             // Most response items get their passthrough turn ID at the durable history boundary.
             Self::stamp_response_item_for_history(item, &turn_context.sub_id);
             self.assign_missing_response_item_id(item);
@@ -5252,16 +5275,22 @@ impl Session {
         let installation = installation.into();
         let (compaction_model_hash, trace) = match &installation {
             CompactedHistoryInstallation::Complete(metadata, trace) => {
-                (&metadata.compaction_model_hash, *trace)
+                (Some(&metadata.compaction_model_hash), *trace)
             }
-            CompactedHistoryInstallation::Prefix(prefix) => (&prefix.model_info.comp_hash, None),
+            CompactedHistoryInstallation::Prefix(prefix) => {
+                (Some(&prefix.model_info.comp_hash), None)
+            }
+            // Audio compaction retains existing encrypted summaries and their producer hashes.
+            CompactedHistoryInstallation::AudioBudget { .. } => (None, None),
         };
-        if let Some(checkpoint) = items.iter_mut().rev().find(|envelope| {
-            matches!(
-                envelope.item,
-                ResponseItem::Compaction { .. } | ResponseItem::ContextCompaction { .. }
-            )
-        }) {
+        if let Some(compaction_model_hash) = compaction_model_hash
+            && let Some(checkpoint) = items.iter_mut().rev().find(|envelope| {
+                matches!(
+                    envelope.item,
+                    ResponseItem::Compaction { .. } | ResponseItem::ContextCompaction { .. }
+                )
+            })
+        {
             checkpoint
                 .metadata
                 .get_or_insert_default()
@@ -5279,6 +5308,30 @@ impl Session {
             let complete_replacement =
                 matches!(&installation, CompactedHistoryInstallation::Complete(..));
             let replacement = match installation {
+                CompactedHistoryInstallation::AudioBudget {
+                    snapshot,
+                    turn_context,
+                    started_item,
+                } => {
+                    if !state.history.same_audio_input(snapshot) {
+                        return false;
+                    }
+                    let (window_number, window_ids) = state.advance_auto_compact_window();
+                    CompactedHistoryReplacement {
+                        items,
+                        world_state_baseline,
+                        metadata: CompactedHistoryMetadata {
+                            input_goal_ids: Default::default(),
+                            message: String::new(),
+                            window_number,
+                            window_ids,
+                            compaction_response_id: None,
+                            compaction_model_hash: None,
+                            reviewer_compaction_hash: None,
+                        },
+                        started_item: Some((turn_context, started_item)),
+                    }
+                }
                 CompactedHistoryInstallation::Complete(metadata, _) => {
                     let mut world_state_baseline = world_state_baseline;
                     if let Some(previous) = state.history.world_state_baseline() {
@@ -6475,56 +6528,34 @@ impl Session {
                 codex_history::HEARTBEAT_CONTENT_KIND.to_owned(),
             )]);
         }
-        let (mut prepared_items, image_preparations) = self
-            .prepare_conversation_items_for_history(
+        let envelope = ResponseItemEnvelope {
+            item: response_item,
+            metadata: metadata.acceptance_order.map(|order| CodexHarnessMetadata {
+                user_input_order: Some(order),
+                ..Default::default()
+            }),
+        };
+        let record_result = async {
+            let (items, images) = self
+                .prepare_input_items(turn_context, model_info, vec![envelope])
+                .await?;
+            apply_prepared_image_file_ids(
+                &mut user_message_item,
+                &items,
+                &user_image_content_indices,
+            );
+            self.record_prepared_items(
                 turn_context,
                 model_info,
-                vec![ResponseItemEnvelope {
-                    item: response_item,
-                    metadata: metadata.acceptance_order.map(|order| CodexHarnessMetadata {
-                        user_input_order: Some(order),
-                        ..Default::default()
-                    }),
-                }],
+                items,
+                images,
+                realtime.as_ref().map(RealtimeRecord::Handoff),
+                (!input.is_empty())
+                    .then_some(InputOrigin::Accepted(metadata.native_realtime_origin)),
             )
-            .await;
-        apply_prepared_image_file_ids(
-            &mut user_message_item,
-            &prepared_items,
-            &user_image_content_indices,
-        );
-        let capture_result = if let Some(user_envelope) = prepared_items.first_mut()
-            && user_envelope.item.file_audio_ids().next().is_some()
-            && let Some(provider) = self
-                .services
-                .thread_extension_data
-                .get::<AudioTranscriptProvider>()
-        {
-            let rejected_file_ids = self.state.lock().await.history.rejected_audio_file_ids();
-            audio_transcript_capture::capture_user_audio(
-                provider.as_ref(),
-                user_envelope,
-                rejected_file_ids.as_ref(),
-            )
-            .map_err(std::io::Error::other)
-        } else {
-            Ok(())
-        };
-        let record_result = match capture_result {
-            Ok(()) => self
-                .record_prepared_items(
-                    turn_context,
-                    model_info,
-                    prepared_items,
-                    image_preparations,
-                    realtime.as_ref().map(RealtimeRecord::Handoff),
-                    (!input.is_empty())
-                        .then_some(InputOrigin::Accepted(metadata.native_realtime_origin)),
-                )
-                .await
-                .map(|_| ()),
-            Err(error) => Err(error),
-        };
+            .await
+        }
+        .await;
         if let Err(error) = record_result {
             if let Some(prepared) = realtime {
                 self.reject_realtime_handoff(prepared.id).await;
