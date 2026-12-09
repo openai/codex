@@ -120,9 +120,15 @@ runs:
         echo "$destination" >> "$GITHUB_PATH"
 
     - name: Install just
+      if: runner.os != 'Windows'
       uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21
       with:
         tool: just@1.51.0
+
+    - name: Install just (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: ./.github/scripts/install-just-windows.ps1
 
     # Some integration tests spawn DotSlash from a stable system path rather
     # than inheriting the action-local PATH entry.

@@ -4,20 +4,16 @@ use anyhow::Context;
 use anyhow::Result;
 use app_test_support::DEFAULT_APP_SERVER_TEST_ARGS;
 use app_test_support::TestAppServer;
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use codex_app_server_protocol::CommandExecParams;
 use codex_app_server_protocol::FsReadFileParams;
-use codex_app_server_protocol::FsWriteFileParams;
 use codex_app_server_protocol::JSONRPCMessage;
 use codex_app_server_protocol::SandboxPolicy;
+use codex_protocol::MemoryVersion;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_cargo_bin::cargo_bin;
 use core_test_support::skip_if_remote;
 use pretty_assertions::assert_eq;
 use serde_json::json;
-use std::io::ErrorKind;
-use std::io::Read;
 use std::process::Command;
 use std::process::Stdio;
 use std::time::Instant;
@@ -112,46 +108,41 @@ async fn stdio_sigterm_times_out_with_blocked_stderr() -> Result<()> {
 #[test_case(Shutdown::Sigterm; "sigterm")]
 #[test_case(Shutdown::Eof; "eof_then_sigterm")]
 #[tokio::test]
-async fn stdio_shutdown_times_out_with_blocked_file_write(shutdown: Shutdown) -> Result<()> {
+async fn stdio_shutdown_times_out_with_blocked_memory_read(shutdown: Shutdown) -> Result<()> {
     let codex_home = TempDir::new()?;
-    let path = codex_home.path().join("blocked-write");
-    let status = Command::new("mkfifo").arg(&path).status()?;
-    assert!(status.success(), "failed to create FIFO: {status}");
-    let mut reader = std::fs::File::from(
-        pipe::OpenOptions::new()
-            .open_receiver(&path)?
-            .into_nonblocking_fd()?,
-    );
+    std::fs::write(
+        codex_home.path().join("config.toml"),
+        "[features]\nsqlite = true\n",
+    )?;
     let mut app = TestAppServer::builder()
         .with_codex_home(codex_home.path())
-        // The FIFO belongs to the app-server's local filesystem, even in remote CI.
+        .with_env_overrides(&[("CODEX_SQLITE_HOME", None)])
         .without_auto_env()
         .build_initialized()
         .await?;
-    app.send_fs_write_file_request(FsWriteFileParams {
-        path: AbsolutePathBuf::try_from(path)?,
-        data_base64: STANDARD.encode(vec![b'x'; 1024 * 1024]),
-    })
-    .await?;
 
-    // Confirm the write has started, then leave the FIFO unread. The blocking
-    // filesystem write cannot finish, even if its async request is cancelled.
-    let mut first_byte = [0];
-    timeout(Duration::from_secs(10), async {
+    let root = codex_home.path().join(MemoryVersion::V2.directory_name());
+    std::fs::create_dir_all(&root)?;
+    let path = root.join("memory_summary.md");
+    let status = Command::new("mkfifo").arg(&path).status()?;
+    assert!(status.success(), "failed to create FIFO: {status}");
+    app.send_raw_request("memory/status", Some(json!({})))
+        .await?;
+
+    // Opening the sender confirms memory/status is reading the FIFO. Keep it
+    // open so the blocking filesystem worker cannot read to EOF.
+    let writer = timeout(Duration::from_secs(10), async {
         loop {
-            match reader.read(&mut first_byte) {
-                Ok(0) => {}
-                Ok(_) => break,
-                Err(err) if err.kind() == ErrorKind::WouldBlock => {}
+            match pipe::OpenOptions::new().open_sender(&path) {
+                Ok(writer) => return Ok(writer),
+                Err(err) if err.raw_os_error() == Some(libc::ENXIO) => {}
                 Err(err) => return Err(err),
             }
             sleep(Duration::from_millis(20)).await;
         }
-        Ok::<_, std::io::Error>(())
     })
     .await
-    .context("filesystem write did not start")??;
-    assert_eq!(first_byte, [b'x']);
+    .context("memory summary read did not start")??;
 
     let shutdown_at = Instant::now();
     match shutdown {
@@ -177,7 +168,7 @@ async fn stdio_shutdown_times_out_with_blocked_file_write(shutdown: Shutdown) ->
         shutdown_at.elapsed() >= Duration::from_secs(45),
         "app-server exited before allowing graceful cleanup"
     );
-    drop(reader);
+    drop(writer);
     Ok(())
 }
 
