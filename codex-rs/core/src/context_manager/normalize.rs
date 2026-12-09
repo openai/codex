@@ -250,89 +250,57 @@ where
     }
 }
 
-/// Strip image content from messages and tool outputs when the model does not support images.
-/// When `input_modalities` contains `InputModality::Image`, no stripping is performed.
-pub(crate) fn strip_images_when_unsupported(
+/// Replace unsupported media in place, keeping message annotations aligned with their content.
+pub(crate) fn strip_unsupported_media(
     input_modalities: &[InputModality],
     items: &mut [ResponseItemEnvelope],
 ) {
     let supports_images = input_modalities.contains(&InputModality::Image);
-    if supports_images {
+    let supports_audio = input_modalities.contains(&InputModality::Audio);
+    if supports_images && supports_audio {
         return;
     }
 
-    for envelope in items.iter_mut() {
+    for envelope in items {
         match &mut envelope.item {
             ResponseItem::Message { .. } => {
                 let Some(mut content) = to_annotated_content(&mut envelope.item) else {
                     continue;
                 };
-                for content_item in &mut content {
-                    if matches!(content_item.content(), ContentItem::InputImage { .. }) {
-                        *content_item = UnsupportedMedia::IMAGE.render_fragment().into_parts().1;
-                    }
+                for part in &mut content {
+                    let replacement = match part.content() {
+                        ContentItem::InputImage { .. } if !supports_images => {
+                            UnsupportedMedia::IMAGE
+                        }
+                        ContentItem::InputAudio { .. } if !supports_audio => {
+                            UnsupportedMedia::AUDIO
+                        }
+                        _ => continue,
+                    };
+                    *part = replacement.render_fragment().into_parts().1;
                 }
                 let _ = set_annotated_content(&mut envelope.item, content);
             }
             ResponseItem::FunctionCallOutput { output, .. }
             | ResponseItem::CustomToolCallOutput { output, .. } => {
-                if let Some(content_items) = output.content_items_mut() {
-                    let mut normalized_content_items = Vec::with_capacity(content_items.len());
-                    for content_item in content_items.iter() {
-                        match content_item {
-                            FunctionCallOutputContentItem::InputImage { .. } => {
-                                normalized_content_items
-                                    .push(UnsupportedMedia::IMAGE.render().into());
-                            }
-                            _ => normalized_content_items.push(content_item.clone()),
+                let Some(content) = output.content_items_mut() else {
+                    continue;
+                };
+                for part in content {
+                    let replacement = match part {
+                        FunctionCallOutputContentItem::InputImage { .. } if !supports_images => {
+                            UnsupportedMedia::IMAGE
                         }
-                    }
-                    *content_items = normalized_content_items;
+                        FunctionCallOutputContentItem::InputAudio { .. } if !supports_audio => {
+                            UnsupportedMedia::AUDIO
+                        }
+                        _ => continue,
+                    };
+                    *part = replacement.render().into();
                 }
             }
-            ResponseItem::ImageGenerationCall { result, .. } => {
+            ResponseItem::ImageGenerationCall { result, .. } if !supports_images => {
                 result.clear();
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Strip audio content from messages and tool outputs when the model does not support audio.
-/// When `input_modalities` contains `InputModality::Audio`, no stripping is performed.
-pub(crate) fn strip_audio_when_unsupported(
-    input_modalities: &[InputModality],
-    items: &mut [ResponseItemEnvelope],
-) {
-    if input_modalities.contains(&InputModality::Audio) {
-        return;
-    }
-
-    for envelope in items.iter_mut() {
-        match &mut envelope.item {
-            ResponseItem::Message { .. } => {
-                let Some(mut content) = to_annotated_content(&mut envelope.item) else {
-                    continue;
-                };
-                for content_item in &mut content {
-                    if matches!(content_item.content(), ContentItem::InputAudio { .. }) {
-                        *content_item = UnsupportedMedia::AUDIO.render_fragment().into_parts().1;
-                    }
-                }
-                let _ = set_annotated_content(&mut envelope.item, content);
-            }
-            ResponseItem::FunctionCallOutput { output, .. }
-            | ResponseItem::CustomToolCallOutput { output, .. } => {
-                if let Some(content_items) = output.content_items_mut() {
-                    for content_item in content_items.iter_mut() {
-                        if matches!(
-                            content_item,
-                            FunctionCallOutputContentItem::InputAudio { .. }
-                        ) {
-                            *content_item = UnsupportedMedia::AUDIO.render().into();
-                        }
-                    }
-                }
             }
             _ => {}
         }
