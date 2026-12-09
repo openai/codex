@@ -12,6 +12,8 @@ use codex_core::AgentRuntimeOwnership;
 use codex_core::AgentTurnAdmission;
 use codex_core::InheritedSessionId;
 use codex_core::RestrictRootCapabilities;
+use codex_core::SleepFuture;
+use codex_core::SleepRequest;
 use codex_core::StartThreadOptions;
 use codex_core::ThreadConfigSnapshot;
 use codex_core::TurnInputRequest;
@@ -1753,11 +1755,7 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
                 Ok(chrono::Utc::now())
             }
 
-            fn sleep(
-                &self,
-                _thread_id: ThreadId,
-                _duration: Duration,
-            ) -> codex_core::SleepFuture<'_> {
+            fn sleep(&self, _: SleepRequest) -> SleepFuture<'_> {
                 Box::pin(async { Ok(()) })
             }
         }

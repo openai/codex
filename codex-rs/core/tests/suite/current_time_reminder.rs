@@ -5,7 +5,6 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use anyhow::Result;
 use anyhow::anyhow;
@@ -13,6 +12,7 @@ use chrono::DateTime;
 use chrono::Utc;
 use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core::SleepFuture;
+use codex_core::SleepRequest;
 use codex_core::TimeProvider;
 use codex_core::TurnInputRequest;
 use codex_core::config::CurrentTimeReminderConfig;
@@ -122,9 +122,9 @@ impl TimeProvider for TestTimeProvider {
         Ok(DateTime::<Utc>::from_timestamp(timestamp, 0).expect("test timestamp should be valid"))
     }
 
-    fn sleep(&self, _thread_id: ThreadId, duration: Duration) -> SleepFuture<'_> {
+    fn sleep(&self, request: SleepRequest) -> SleepFuture<'_> {
         self.sleep_seconds
-            .store(duration.as_secs(), Ordering::Relaxed);
+            .store(request.duration.as_secs(), Ordering::Relaxed);
         Box::pin(async { Ok(()) })
     }
 }
@@ -136,7 +136,7 @@ impl TimeProvider for FailingTimeProvider {
         Err(anyhow!("test clock unavailable"))
     }
 
-    fn sleep(&self, _thread_id: ThreadId, _duration: Duration) -> SleepFuture<'_> {
+    fn sleep(&self, _: SleepRequest) -> SleepFuture<'_> {
         Box::pin(async { Err(anyhow!("test clock unavailable")) })
     }
 }

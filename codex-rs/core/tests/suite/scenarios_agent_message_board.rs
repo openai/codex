@@ -1,6 +1,8 @@
 //! Exercises board tools through the runtime, including resume and native mailbox notifications.
 
 use anyhow::Context;
+use codex_core::SleepFuture;
+use codex_core::SleepRequest;
 use codex_core::TurnInputRequest;
 use codex_features::Feature;
 use codex_message_board::PostMetadata;
@@ -55,11 +57,7 @@ impl codex_core::TimeProvider for BoardClock {
         }
     }
 
-    fn sleep(
-        &self,
-        _thread_id: codex_protocol::ThreadId,
-        _duration: std::time::Duration,
-    ) -> codex_core::SleepFuture<'_> {
+    fn sleep(&self, _: SleepRequest) -> SleepFuture<'_> {
         Box::pin(async { Ok(()) })
     }
 }

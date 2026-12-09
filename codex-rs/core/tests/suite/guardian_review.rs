@@ -11,6 +11,7 @@ use chrono::Utc;
 use codex_config::types::McpServerConfig;
 use codex_config::types::OtelExporterKind;
 use codex_core::SleepFuture;
+use codex_core::SleepRequest;
 use codex_core::TimeProvider;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
@@ -141,7 +142,7 @@ impl TimeProvider for RecordingTimeProvider {
             .expect("test timestamp should be valid"))
     }
 
-    fn sleep(&self, _thread_id: ThreadId, _duration: Duration) -> SleepFuture<'_> {
+    fn sleep(&self, _: SleepRequest) -> SleepFuture<'_> {
         Box::pin(async { Ok(()) })
     }
 }

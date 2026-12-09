@@ -1,4 +1,6 @@
 use crate::McpRefreshReason;
+use crate::SleepFuture;
+use crate::SleepRequest;
 use crate::agent::LocalAgentControl;
 use codex_mcp::McpServerKey;
 use codex_protocol::ContextWindowId;

@@ -1,3 +1,4 @@
+use crate::SleepRequest;
 use crate::context::CurrentTimeUnavailable;
 use crate::function_tool::FunctionCallError;
 use crate::tools::context::FunctionToolOutput;
@@ -113,10 +114,12 @@ impl ToolExecutor<ToolInvocation> for SleepHandler {
             let sleep_result = if pending_activity.is_some() {
                 Ok(true)
             } else {
-                let sleep = session
-                    .services
-                    .time_provider
-                    .sleep(session.thread_id, Duration::from_millis(args.duration_ms));
+                let sleep = session.services.time_provider.sleep(SleepRequest {
+                    thread_id: session.thread_id,
+                    turn_id: turn.sub_id.clone(),
+                    call_id: item.id(),
+                    duration: Duration::from_millis(args.duration_ms),
+                });
                 tokio::pin!(sleep);
                 tokio::select! {
                     result = &mut sleep => result.map(|()| false),
