@@ -11,6 +11,103 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 use std::ffi::OsStr;
 use std::path::Path;
 
+#[cfg(target_os = "linux")]
+pub(crate) mod pinned {
+    use std::fs::File;
+    use std::io;
+    use std::os::fd::AsRawFd;
+    use std::path::Path;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    use std::sync::OnceLock;
+
+    static SELF_HELPER: OnceLock<SelfHelper> = OnceLock::new();
+
+    type SealBwrap = Box<dyn FnMut() -> io::Result<Option<File>> + Send>;
+
+    enum SealedBwrap {
+        Pending(SealBwrap),
+        Ready(Option<File>),
+        Rejected,
+        Unsupported,
+    }
+
+    struct SelfHelper {
+        exe: PathBuf,
+        alias: Option<PathBuf>,
+        sealed_bwrap: Mutex<SealedBwrap>,
+    }
+
+    /// Register this process's helper paths and retain the opened bundle until
+    /// the first gate-enabled self-helper launch consumes the initializer.
+    pub fn register_self_helper(
+        exe: PathBuf,
+        alias: Option<PathBuf>,
+        seal_bwrap: impl FnMut() -> io::Result<Option<File>> + Send + 'static,
+    ) {
+        let _ = SELF_HELPER.set(SelfHelper {
+            exe,
+            alias,
+            sealed_bwrap: Mutex::new(SealedBwrap::Pending(Box::new(seal_bwrap))),
+        });
+    }
+
+    pub(crate) fn prepare(
+        exe: &Path,
+        exec: &mut crate::SandboxExecRequest,
+        gate_enabled: impl FnOnce() -> bool,
+    ) {
+        let Some(helper) = SELF_HELPER.get() else {
+            return;
+        };
+        if (helper.exe != exe && helper.alias.as_deref() != Some(exe)) || !gate_enabled() {
+            return;
+        }
+        let Some(saved_exe) = helper.exe.to_str() else {
+            return;
+        };
+        exec.native_program = None;
+        exec.command[0] = "/proc/self/exe".into();
+        exec.command
+            .insert(1, format!("--pin-inner-helper-with-fallback={saved_exe}"));
+        let mut bundle = helper
+            .sealed_bwrap
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let outcome = match &mut *bundle {
+            SealedBwrap::Pending(seal) => match seal() {
+                Ok(file) => Some(SealedBwrap::Ready(file)),
+                Err(err) if err.kind() == io::ErrorKind::InvalidData => Some(SealedBwrap::Rejected),
+                Err(err) if err.kind() == io::ErrorKind::Unsupported => {
+                    Some(SealedBwrap::Unsupported)
+                }
+                Err(_) => None,
+            },
+            SealedBwrap::Ready(_) | SealedBwrap::Rejected | SealedBwrap::Unsupported => None,
+        };
+        if let Some(outcome) = outcome {
+            *bundle = outcome;
+        }
+        match &*bundle {
+            SealedBwrap::Ready(Some(file)) => {
+                let fd = file.as_raw_fd();
+                exec.attached_fds.push(fd);
+                exec.command.insert(2, format!("--bundled-bwrap-fd={fd}"));
+            }
+            SealedBwrap::Unsupported => {
+                exec.command.insert(2, "--allow-unsealed-bwrap".into());
+            }
+            SealedBwrap::Rejected => {
+                exec.command.insert(2, "--bundled-bwrap-rejected".into());
+            }
+            SealedBwrap::Pending(_) | SealedBwrap::Ready(None) => {}
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use pinned::register_self_helper;
+
 /// Managed proxy and socket grants belong to bubblewrap. Legacy Landlock is a compatibility mode.
 enum LinuxSandboxMode<'a> {
     Bubblewrap {
@@ -136,6 +233,10 @@ impl SandboxBackend for Linux<'_> {
             CODEX_LINUX_SANDBOX_ARG0
         };
         exec.arg0 = Some(arg0.to_owned());
+        #[cfg(target_os = "linux")]
+        pinned::prepare(exe, exec, || {
+            codex_statsig::Gate::new("codex_linux_pin_sandbox_helpers").is_enabled()
+        });
         Ok(())
     }
 }

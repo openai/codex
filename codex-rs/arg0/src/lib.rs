@@ -234,6 +234,13 @@ where
     let path_entry_guard = arg0_dispatch();
     let current_exe = std::env::current_exe().ok();
 
+    #[cfg(target_os = "linux")]
+    if let Some(exe) = &current_exe {
+        let seal_bwrap = codex_linux_sandbox::prepare_bundled_bwrap(exe);
+        let alias = linux_sandbox_exe_path(path_entry_guard.as_ref(), /*current_exe*/ None);
+        codex_sandboxing::linux::register_self_helper(exe.clone(), alias, seal_bwrap);
+    }
+
     // Regular invocation. Run the async entry point on a thread with the same
     // stack budget as Tokio workers; `Runtime::block_on` otherwise runs the
     // top-level future on the caller's OS stack.

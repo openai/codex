@@ -42,6 +42,7 @@ pub(crate) struct SpawnChildRequest<'a> {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub arg0: Option<&'a str>,
+    pub attached_fds: Vec<i32>,
     pub cwd: AbsolutePathBuf,
     pub network_sandbox_policy: NetworkSandboxPolicy,
     pub network: Option<&'a NetworkProxy>,
@@ -54,6 +55,7 @@ pub(crate) async fn spawn_child_async(request: SpawnChildRequest<'_>) -> std::io
         program,
         args,
         arg0,
+        attached_fds,
         cwd,
         network_sandbox_policy,
         network,
@@ -85,6 +87,10 @@ pub(crate) async fn spawn_child_async(request: SpawnChildRequest<'_>) -> std::io
     if let Some(arg0) = arg0 {
         cmd.arg0(arg0);
     }
+    #[cfg(unix)]
+    codex_utils_pty::attach_fds(cmd.as_std_mut(), &attached_fds);
+    #[cfg(not(unix))]
+    let _ = attached_fds;
     cmd.args(args);
     cmd.current_dir(cwd);
     if let Some(network) = network {

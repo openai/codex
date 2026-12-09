@@ -556,6 +556,7 @@ impl<'a> SandboxAttempt<'a> {
             effective_permission_profile(self.exec_server_permissions, additional_permissions);
         let request = SandboxExecRequest {
             native_program: None,
+            attached_fds: Vec::new(),
             command: argv,
             cwd,
             env,

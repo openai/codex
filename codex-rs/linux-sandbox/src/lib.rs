@@ -41,6 +41,8 @@ mod wslg;
 #[cfg(target_os = "linux")]
 pub use bundled_bwrap::find_bundled_bwrap_for_exe;
 #[cfg(target_os = "linux")]
+pub use bundled_bwrap::prepare_bundled_bwrap;
+#[cfg(target_os = "linux")]
 pub use bwrap::expand_unreadable_globs;
 
 /// Exit status returned when bundled bubblewrap fails digest verification.

@@ -196,6 +196,7 @@ async fn exec_server_params_use_path_uri_and_env_policy_overlay_contract() {
     let launch = SandboxExecRequest {
         command: vec!["bash".to_string(), "-lc".to_string(), "true".to_string()],
         native_program: None,
+        attached_fds: Vec::new(),
         cwd: command_cwd.clone(),
         sandbox_policy_cwd: policy_cwd.clone(),
         env: HashMap::from([

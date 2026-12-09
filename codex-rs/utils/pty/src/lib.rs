@@ -22,6 +22,20 @@ mod win;
 #[cfg(windows)]
 mod windows_input;
 
+/// Attach process-owned descriptors to a standard command, only in its child.
+#[cfg(unix)]
+pub fn attach_fds(command: &mut std::process::Command, fds: &[i32]) {
+    use std::os::unix::process::CommandExt;
+    if fds.is_empty() {
+        return;
+    }
+    let fds = fds.to_vec();
+    // SAFETY: the child hook only uses async-signal-safe fcntl.
+    unsafe {
+        command.pre_exec(move || pty::make_fds_inheritable(&fds));
+    }
+}
+
 pub const DEFAULT_OUTPUT_BYTES_CAP: usize = 1024 * 1024;
 
 /// Spawn a non-interactive process using regular pipes for stdin/stdout/stderr.

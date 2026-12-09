@@ -62,6 +62,7 @@ impl WrappedSandboxCommand {
                 sandbox_override: SandboxOverride::NoOverride,
                 command: argv,
                 native_program: None,
+                attached_fds: Vec::new(),
                 sandbox_policy_cwd: cwd.clone(),
                 cwd,
                 env,
@@ -122,6 +123,8 @@ impl WrappedSandboxCommand {
         let request = &self.request;
         let (program, _) = request.program_and_args()?;
         let mut command = Command::new(program);
+        #[cfg(unix)]
+        codex_utils_pty::attach_fds(&mut command, &request.attached_fds);
         command
             .args(&request.command[1..index])
             .arg(script)
@@ -169,6 +172,14 @@ impl WrappedSandboxCommand {
         let (program, args) = request
             .program_and_args()
             .context("missing program for process spawn")?;
+        let mut attachments;
+        let inherited_fds = if !request.attached_fds.is_empty() {
+            attachments = options.inherited_fds.as_slice().to_vec();
+            attachments.extend_from_slice(&request.attached_fds);
+            codex_utils_pty::ChildFds::Attached(&attachments)
+        } else {
+            options.inherited_fds
+        };
         spawn_process(SpawnRequest {
             program,
             args,
@@ -179,7 +190,7 @@ impl WrappedSandboxCommand {
             windows_sandbox,
             tty: options.tty,
             stdin_open: options.stdin_open,
-            inherited_fds: options.inherited_fds,
+            inherited_fds,
         })
         .await
     }
@@ -208,6 +219,8 @@ impl WrappedSandboxCommand {
             io::Error::new(io::ErrorKind::InvalidInput, "sandbox command is empty")
         })?;
         let mut command = Command::new(program);
+        #[cfg(unix)]
+        codex_utils_pty::attach_fds(&mut command, &request.attached_fds);
         #[cfg(unix)]
         if let Some(arg0) = &request.arg0 {
             use std::os::unix::process::CommandExt;

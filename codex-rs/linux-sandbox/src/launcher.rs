@@ -15,10 +15,11 @@ use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_sandboxing::find_system_bwrap_in_path;
 use codex_utils_absolute_path::AbsolutePathBuf;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 enum BubblewrapLauncher {
     System(SystemBwrapLauncher),
     Bundled(BundledBwrapLauncher),
+    Sealed(File),
     Unavailable,
 }
 
@@ -64,6 +65,7 @@ pub(crate) fn exec_bwrap(
             exec_system_bwrap(&launcher.program, argv)
         }
         BubblewrapLauncher::Bundled(launcher) => launcher.exec(argv, preserved_files),
+        BubblewrapLauncher::Sealed(file) => bundled_bwrap::exec_file(file, argv, preserved_files),
         BubblewrapLauncher::Unavailable => {
             panic!(
                 "bubblewrap is unavailable: no system bwrap was found on PATH and no bundled \
@@ -144,6 +146,9 @@ pub(crate) fn initialize_bwrap_launcher(
     file_system_policy: &FileSystemSandboxPolicy,
     sandbox_policy_cwd: &Path,
     require_system: bool,
+    bundled: Option<File>,
+    require_sealed_bundle: bool,
+    bundled_bwrap_rejected: bool,
 ) {
     LAUNCHER.get_or_init(|| {
         if let Some(path) = find_system_bwrap_in_path(file_system_policy, sandbox_policy_cwd)
@@ -154,6 +159,18 @@ pub(crate) fn initialize_bwrap_launcher(
 
         if require_system {
             panic!("transparent TCP requires a supported distro bubblewrap on PATH");
+        }
+        if require_sealed_bundle {
+            let Some(bundled) = bundled else {
+                if bundled_bwrap_rejected {
+                    eprintln!("bundled bubblewrap digest mismatch");
+                    std::process::exit(
+                        crate::BUNDLED_BWRAP_DIGEST_VERIFICATION_FAILURE_EXIT_CODE,
+                    );
+                }
+                panic!("no supported system bubblewrap and no verified sealed copy of bundled bubblewrap");
+            };
+            return BubblewrapLauncher::Sealed(bundled);
         }
         match bundled_bwrap::launcher() {
             Some(launcher) => BubblewrapLauncher::Bundled(launcher),
@@ -205,7 +222,9 @@ fn system_bwrap_launcher_for_path_with_probe(
 pub(crate) fn preferred_bwrap_supports_argv0() -> bool {
     match preferred_bwrap_launcher() {
         BubblewrapLauncher::System(launcher) => launcher.supports_argv0,
-        BubblewrapLauncher::Bundled(_) | BubblewrapLauncher::Unavailable => true,
+        BubblewrapLauncher::Bundled(_)
+        | BubblewrapLauncher::Sealed(_)
+        | BubblewrapLauncher::Unavailable => true,
     }
 }
 

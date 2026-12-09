@@ -1303,6 +1303,26 @@ async fn pty_rejects_invalid_working_directory() -> anyhow::Result<()> {
         )
         .await;
         assert!(result.is_err(), "PTY launched with invalid cwd {dir:?}");
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+
+            let snapshot = std::fs::File::open("/dev/null")?;
+            let result = spawn_pty_process(
+                &program,
+                &args,
+                &home.path().join(dir),
+                &env,
+                &None,
+                TerminalSize::default(),
+                crate::ChildFds::Attached(&[snapshot.as_raw_fd()]),
+            )
+            .await;
+            assert!(
+                result.is_err(),
+                "PTY with a snapshot launched with invalid cwd {dir:?}"
+            );
+        }
     }
     Ok(())
 }

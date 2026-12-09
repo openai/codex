@@ -38,20 +38,7 @@ pub(crate) fn verify_fd_mounts(mounts: &[String]) -> io::Result<()> {
             ));
         }
 
-        // The launcher transfers each distinct descriptor exactly once across
-        // bubblewrap, so first confirm it is live before assuming ownership.
-        let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
-        if flags < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: the launcher transferred this live descriptor to this stage,
-        // and the set above prevents claiming the same descriptor twice.
-        let file = unsafe { File::from_raw_fd(descriptor) };
-        let result =
-            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, flags | libc::FD_CLOEXEC) };
-        if result < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let file = take_attachment(descriptor)?;
 
         let destination = Path::new(destination);
         if !destination.is_absolute() {
@@ -84,6 +71,24 @@ pub(crate) fn verify_fd_mounts(mounts: &[String]) -> io::Result<()> {
     }
 
     Ok(())
+}
+
+pub(crate) fn take_attachment(descriptor: i32) -> io::Result<File> {
+    // The launcher transfers each distinct descriptor exactly once across
+    // bubblewrap, so first confirm it is live before assuming ownership.
+    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the launcher transferred this live descriptor to this stage,
+    // and the caller claims each attachment only once.
+    let file = unsafe { File::from_raw_fd(descriptor) };
+    let result = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, flags | libc::FD_CLOEXEC) };
+    if result < 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    Ok(file)
 }
 
 #[cfg(test)]

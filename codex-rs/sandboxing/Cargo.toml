@@ -30,6 +30,9 @@ tokio = { workspace = true, features = ["rt", "sync"] }
 tracing = { workspace = true, features = ["log"] }
 which = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+codex-statsig = { workspace = true }
+
 [target.'cfg(unix)'.dependencies]
 codex-shell-command = { workspace = true }
 

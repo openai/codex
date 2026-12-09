@@ -289,6 +289,7 @@ async fn exec_full_buffer_capture_ignores_expiration() -> Result<()> {
             arg0: None,
         },
         /*native_program*/ None,
+        /*attached_fds*/ Vec::new(),
         NetworkSandboxPolicy::Enabled,
         /*stdout_stream*/ None,
         /*after_spawn*/ None,
@@ -326,6 +327,7 @@ async fn exec_full_buffer_capture_keeps_io_drain_timeout_when_descendant_holds_p
                 arg0: None,
             },
             /*native_program*/ None,
+            /*attached_fds*/ Vec::new(),
             NetworkSandboxPolicy::Enabled,
             /*stdout_stream*/ None,
             /*after_spawn*/ None,
@@ -1357,6 +1359,7 @@ fn command_runs_after_integrity_check_failure(time_out: bool) -> anyhow::Result<
     // a native sandbox installation to test the checker's failure isolation.
     let request = SandboxExecRequest {
         native_program: None,
+        attached_fds: Vec::new(),
         command: if cfg!(windows) {
             vec![
                 "cmd.exe".into(),
@@ -1477,6 +1480,7 @@ async fn kill_child_process_group_kills_grandchildren_on_timeout() -> Result<()>
     let output = exec(
         params,
         /*native_program*/ None,
+        /*attached_fds*/ Vec::new(),
         NetworkSandboxPolicy::Restricted,
         /*stdout_stream*/ None,
         /*after_spawn*/ None,

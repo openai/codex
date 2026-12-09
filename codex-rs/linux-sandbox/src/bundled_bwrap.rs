@@ -2,9 +2,12 @@ use std::ffi::CStr;
 use std::ffi::CString;
 use std::ffi::OsString;
 use std::fs::File;
+use std::io;
 use std::io::Read;
+use std::io::Seek;
 use std::os::fd::AsRawFd;
 use std::os::raw::c_char;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
@@ -13,8 +16,10 @@ use std::sync::OnceLock;
 use crate::bazel_bwrap;
 use crate::exec_util::argv_to_cstrings;
 use crate::exec_util::make_files_inheritable;
+use crate::proxy_lifecycle::move_fd_above_stdio;
 use codex_install_context::InstallContext;
 use codex_utils_absolute_path::AbsolutePathBuf;
+use rustix::fs;
 use sha2::Digest as _;
 use sha2::Sha256;
 
@@ -26,15 +31,103 @@ pub(crate) struct BundledBwrapLauncher {
     program: AbsolutePathBuf,
 }
 
+/// Keep the installed bwrap open across an upgrade. On the first enabled launch,
+/// the initializer copies the retained file, seals the copy, and verifies its digest.
+pub fn prepare_bundled_bwrap(
+    exe: &Path,
+) -> impl FnMut() -> io::Result<Option<File>> + Send + use<> {
+    let source = running_installation_bwrap(exe)
+        .map(|program| -> io::Result<_> {
+            let file = File::options()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(program.as_path())?;
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::other("invalid bundled bubblewrap file"));
+            }
+            Ok((program, File::from(move_fd_above_stdio(file.into())?)))
+        })
+        .transpose();
+    move || {
+        let source = match &source {
+            Ok(Some(source)) => source,
+            Ok(None) => return Ok(None),
+            Err(err) => return Err(io::Error::new(err.kind(), err.to_string())),
+        };
+        let (program, file) = source;
+        seal_bundled_bwrap(file, program.as_path()).map(Some)
+    }
+}
+
+fn seal_bundled_bwrap(source: &File, path: &Path) -> io::Result<File> {
+    use rustix::fs::MemfdFlags;
+    use rustix::fs::SealFlags;
+    use rustix::fs::fcntl_add_seals;
+    use rustix::fs::memfd_create;
+
+    const MAX_BYTES: u64 = 8 * 1024 * 1024;
+    let expected = expected_sha256().ok_or(io::ErrorKind::Unsupported)?;
+    let size = source.metadata()?.len();
+    if size > MAX_BYTES {
+        return Err(io::Error::other("bundled bwrap exceeds 8 MiB"));
+    }
+    // Check execution permission on the same inode whose bytes we are about to copy.
+    fs::accessat(
+        fs::CWD,
+        format!("/proc/self/fd/{}", source.as_raw_fd()),
+        fs::Access::EXEC_OK,
+        fs::AtFlags::EACCESS,
+    )?;
+    // The source may grow after the size check. Bound both reads to the inspected size.
+    let mut source = File::open(format!("/proc/self/fd/{}", source.as_raw_fd()))?.take(size);
+    let mut limit = libc::rlimit64 {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit64 writes the process limits to a valid output pointer.
+    let status = unsafe { libc::getrlimit64(libc::RLIMIT_FSIZE, &raw mut limit) };
+    if status == -1 || size > limit.rlim_cur {
+        // Treat the size limit as unsupported only after authenticating the bundle.
+        verify_digest(&mut source, Some(expected), path)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        if source.limit() != 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let memfd_error = |err| match err {
+        rustix::io::Errno::NOSYS | rustix::io::Errno::ACCESS | rustix::io::Errno::PERM => {
+            io::Error::new(io::ErrorKind::Unsupported, err)
+        }
+        err => io::Error::from(err),
+    };
+    let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
+    let fd = match memfd_create("codex-bwrap", flags | MemfdFlags::EXEC) {
+        Err(rustix::io::Errno::INVAL) => memfd_create("codex-bwrap", flags),
+        result => result,
+    }
+    .map_err(memfd_error)?;
+    let mut image = File::from(fd);
+    io::copy(&mut source, &mut image)?;
+    let seals = SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL;
+    fcntl_add_seals(&image, seals).map_err(memfd_error)?;
+    image.rewind()?;
+    verify_digest(&image, Some(expected), path)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    // Reopen read-only with an independent offset and release the writable handle.
+    let file = File::open(format!("/proc/self/fd/{}", image.as_raw_fd()))?;
+    Ok(File::from(move_fd_above_stdio(file.into())?))
+}
+
 pub(crate) fn launcher() -> Option<BundledBwrapLauncher> {
-    let current_exe = std::env::current_exe().ok()?;
-    find_program(
-        InstallContext::current(),
-        &current_exe,
-        Path::new("."),
-        |key| std::env::var_os(key),
-    )
-    .map(|program| BundledBwrapLauncher { program })
+    let program = running_installation_bwrap(&std::env::current_exe().ok()?)?;
+    Some(BundledBwrapLauncher { program })
+}
+
+fn running_installation_bwrap(exe: &Path) -> Option<AbsolutePathBuf> {
+    find_program(InstallContext::current(), exe, Path::new("."), |key| {
+        std::env::var_os(key)
+    })
 }
 
 /// Discover the bundled fallback for an explicit launcher and its environment.
@@ -75,30 +168,30 @@ impl BundledBwrapLauncher {
             std::process::exit(crate::BUNDLED_BWRAP_DIGEST_VERIFICATION_FAILURE_EXIT_CODE);
         }
 
-        make_files_inheritable(&preserved_files);
-
-        let fd_path = format!("/proc/self/fd/{}", bwrap_file.as_raw_fd());
-        let program_cstring = CString::new(fd_path.as_str())
-            .unwrap_or_else(|err| panic!("invalid bundled bubblewrap fd path: {err}"));
-        let cstrings = argv_to_cstrings(&argv);
-        let mut argv_ptrs: Vec<*const c_char> = cstrings
-            .iter()
-            .map(CString::as_c_str)
-            .map(CStr::as_ptr)
-            .collect();
-        argv_ptrs.push(std::ptr::null());
-
-        // SAFETY: `program_cstring` and every entry in `argv_ptrs` are valid C
-        // strings for the duration of the call. On success `execv` does not return.
-        unsafe {
-            libc::execv(program_cstring.as_ptr(), argv_ptrs.as_ptr());
-        }
-        let err = std::io::Error::last_os_error();
-        panic!(
-            "failed to exec bundled bubblewrap {} via {fd_path}: {err}",
-            self.program.as_path().display()
-        );
+        exec_file(&bwrap_file, argv, preserved_files)
     }
+}
+
+pub(crate) fn exec_file(bwrap_file: &File, argv: Vec<String>, preserved_files: Vec<File>) -> ! {
+    make_files_inheritable(&preserved_files);
+    let fd_path = format!("/proc/self/fd/{}", bwrap_file.as_raw_fd());
+    let program_cstring = CString::new(fd_path.as_str())
+        .unwrap_or_else(|err| panic!("invalid bundled bubblewrap fd path: {err}"));
+    let cstrings = argv_to_cstrings(&argv);
+    let mut argv_ptrs: Vec<*const c_char> = cstrings
+        .iter()
+        .map(CString::as_c_str)
+        .map(CStr::as_ptr)
+        .collect();
+    argv_ptrs.push(std::ptr::null());
+
+    // SAFETY: `program_cstring` and every entry in `argv_ptrs` are valid C
+    // strings for the duration of the call. On success `execv` does not return.
+    unsafe {
+        libc::execv(program_cstring.as_ptr(), argv_ptrs.as_ptr());
+    }
+    let err = std::io::Error::last_os_error();
+    panic!("failed to exec bundled bubblewrap via {fd_path}: {err}")
 }
 
 fn find_for_install_context(context: &InstallContext) -> Option<AbsolutePathBuf> {
@@ -155,14 +248,15 @@ fn expected_sha256() -> Option<[u8; 32]> {
     })
 }
 
-fn verify_digest(file: &File, expected: Option<[u8; 32]>, path: &Path) -> Result<(), String> {
+fn verify_digest(
+    mut file: impl Read,
+    expected: Option<[u8; 32]>,
+    path: &Path,
+) -> Result<(), String> {
     let Some(expected) = expected else {
         return Ok(());
     };
 
-    let mut file = file
-        .try_clone()
-        .map_err(|err| format!("failed to clone bundled bubblewrap fd: {err}"))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 8192];
     loop {

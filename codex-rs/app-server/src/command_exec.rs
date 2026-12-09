@@ -274,11 +274,19 @@ impl CommandExecManager {
                 env,
                 arg0,
                 size.unwrap_or_default(),
-                codex_utils_pty::ChildFds::Inherited(&[]),
+                codex_utils_pty::ChildFds::Attached(command.attachments),
             )
             .await
         } else if stream_stdin {
-            codex_utils_pty::spawn_pipe_process(program, args, cwd.as_path(), env, arg0, &[]).await
+            codex_utils_pty::spawn_pipe_process(
+                program,
+                args,
+                cwd.as_path(),
+                env,
+                arg0,
+                command.attachments,
+            )
+            .await
         } else {
             codex_utils_pty::spawn_pipe_process_no_stdin(
                 program,
@@ -286,7 +294,7 @@ impl CommandExecManager {
                 cwd.as_path(),
                 env,
                 arg0,
-                &[],
+                command.attachments,
             )
             .await
         };

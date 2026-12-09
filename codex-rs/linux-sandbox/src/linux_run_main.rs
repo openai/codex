@@ -108,6 +108,27 @@ pub struct LinuxSandboxCommand {
     )]
     pin_inner_helper_with_fallback: Option<PathBuf>,
 
+    #[arg(long, hide = true, requires = "pin_inner_helper_with_fallback", value_parser = clap::value_parser!(i32).range(3..))]
+    bundled_bwrap_fd: Option<i32>,
+
+    /// Sealing was unsupported, so the installed bundle may be used.
+    #[arg(
+        long,
+        hide = true,
+        requires = "pin_inner_helper_with_fallback",
+        conflicts_with = "bundled_bwrap_fd"
+    )]
+    allow_unsealed_bwrap: bool,
+
+    /// The retained bundled bwrap failed digest verification.
+    #[arg(
+        long,
+        hide = true,
+        requires = "pin_inner_helper_with_fallback",
+        conflicts_with_all = ["bundled_bwrap_fd", "allow_unsealed_bwrap"]
+    )]
+    bundled_bwrap_rejected: bool,
+
     #[arg(long, hide = true, requires = "apply_seccomp_then_exec", value_parser = clap::value_parser!(i32).range(3..))]
     inner_exe_fd: Option<i32>,
 
@@ -173,12 +194,19 @@ pub fn run_main() -> ! {
         transparent_tcp,
         transparent_tcp_fd,
         pin_inner_helper_with_fallback,
+        bundled_bwrap_fd,
+        allow_unsealed_bwrap,
+        bundled_bwrap_rejected,
         inner_exe_fd,
         verify_fd_mounts,
         no_proc,
         inherit_pid_namespace,
         command,
     } = LinuxSandboxCommand::parse();
+    let bundled = bundled_bwrap_fd.map(|fd| {
+        crate::fd_mount::take_attachment(fd)
+            .unwrap_or_else(|err| exit_with_bwrap_build_error(err.into()))
+    });
     if let Some(fd) = inner_exe_fd {
         close_fd_or_panic(fd, "close inner sandbox executable");
     }
@@ -447,6 +475,9 @@ pub fn run_main() -> ! {
             InnerLaunch {
                 command: inner,
                 pin_helper,
+                bundled,
+                allow_unsealed_bwrap,
+                bundled_bwrap_rejected,
             },
             proxy_bridges,
         );
@@ -527,6 +558,9 @@ fn ensure_legacy_landlock_mode_supports_policy(
 struct InnerLaunch {
     command: Vec<String>,
     pin_helper: bool,
+    bundled: Option<fs::File>,
+    allow_unsealed_bwrap: bool,
+    bundled_bwrap_rejected: bool,
 }
 
 fn run_bwrap_with_proc_fallback(
@@ -555,6 +589,9 @@ fn run_bwrap_with_proc_fallback(
         file_system_sandbox_policy,
         sandbox_policy_cwd,
         transparent_tcp,
+        inner.bundled,
+        inner.pin_helper && !inner.allow_unsealed_bwrap,
+        inner.bundled_bwrap_rejected,
     );
 
     // Transparent TCP with PID isolation requires a fresh procfs. With PID

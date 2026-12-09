@@ -17,6 +17,7 @@ async fn spawn_trace_omits_sensitive_inputs() -> std::io::Result<()> {
         program: dir.path().join("missing-test-program"),
         args: vec!["canary-argument".into()],
         arg0: Some("canary-arg0"),
+        attached_fds: Vec::new(),
         cwd: AbsolutePathBuf::from_absolute_path(dir.path())?,
         network_sandbox_policy: NetworkSandboxPolicy::Enabled,
         network: None,

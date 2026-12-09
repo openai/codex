@@ -1885,6 +1885,7 @@ mod daemon_sockets_tests;
 
 #[tokio::test]
 async fn pinned_inner_helper_uses_saved_path_only_when_proc_is_hidden() {
+    use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
 
     if should_skip_bwrap_tests().await {
@@ -1893,8 +1894,15 @@ async fn pinned_inner_helper_uses_saved_path_only_when_proc_is_hidden() {
     let temp = tempfile::tempdir().unwrap();
     let saved = temp.path().join("codex-linux-sandbox");
     codex_utils_cargo_bin::write_executable(&saved, "#!/bin/sh\nexit 73\n").unwrap();
+    let helper = codex_linux_sandbox_exe();
+    // This test starts the standalone helper directly, so supply the enabled launch's sealing result.
+    let mut seal_bwrap = codex_linux_sandbox::prepare_bundled_bwrap(&helper);
+    let (bundle, allow_unsealed) = match seal_bwrap() {
+        Err(err) if err.kind() == std::io::ErrorKind::Unsupported => (None, true),
+        result => (result.expect("capture bundled bwrap"), false),
+    };
     let proc_control = |proc_flag: Option<&str>, script: &str| {
-        let output = std::process::Command::new(codex_linux_sandbox_exe())
+        let output = std::process::Command::new(&helper)
             .args(proc_flag)
             .args(["--sandbox-policy-cwd", "/", "--permission-profile"])
             .arg(serde_json::to_string(&PermissionProfile::read_only()).unwrap())
@@ -1934,7 +1942,15 @@ test "$pid" = "$$" || exit 73"#,
         }
         let profile =
             PermissionProfile::from_runtime_permissions(policy, NetworkSandboxPolicy::Restricted);
-        let output = std::process::Command::new(codex_linux_sandbox_exe())
+        let mut command = std::process::Command::new(&helper);
+        if let Some(bundle) = &bundle {
+            let fd = bundle.as_raw_fd();
+            codex_utils_pty::attach_fds(&mut command, &[fd]);
+            command.arg(format!("--bundled-bwrap-fd={fd}"));
+        } else if allow_unsealed {
+            command.arg("--allow-unsealed-bwrap");
+        }
+        let output = command
             .arg0(&saved)
             .arg("--pin-inner-helper-with-fallback")
             .arg(&saved)
@@ -1950,7 +1966,7 @@ read -r pid comm state parent rest < /proc/self/stat
 test ! -r "/proc/$parent/exe""#,
                 "sh",
             ])
-            .arg(codex_linux_sandbox_exe())
+            .arg(&helper)
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(expected), "{output:?}");
