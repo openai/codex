@@ -86,35 +86,51 @@ def terminal(cells, width, difference=None):
     )
 
 
-def changed(case):
+def web_image_url(fixture_id, references):
+    if fixture_id not in references["cases"]:
+        return None
+    name, _ = references["cases"][fixture_id]
+    return f"{references['base_url'].replace('/blob/', '/raw/')}/output/v2/test_cases/{name}_400x400.png"
+
+
+def web_reference(fixture_id, references):
+    if fixture_id not in references["cases"]:
+        return "<p>No pinned web reference for this case.</p>"
+    name, expectation = references["cases"][fixture_id]
+    filename = f"{name}_400x400.png"
     return (
-        "failure" in case
-        or case["difference"] is not None
-        or case["digest"] != case["rendered_digest"]
+        f'<div class="web-capture"><img width="400" height="400" '
+        f'src="{web_image_url(fixture_id, references)}" alt="React {name}"></div>'
+        f"<p>{escape(expectation)}</p>"
+        f'<p><a href="{references["base_url"]}/json/v2/test_cases/{name}.json">Compiled source</a> · '
+        f'<a href="{references["base_url"]}/output/v2/test_cases/{filename}">Pinned capture</a></p>'
     )
 
 
-def fixture_row(fixture):
+def changed(case):
+    return bool(case["review"]["problems"] or case["review"].get("change"))
+
+
+def fixture_row(fixture, references):
     failure = escape(fixture.get("failure", ""))
     if "actual" not in fixture:
         name = escape(fixture["id"])
         return f'<section id="{name}"><h2>{name}</h2><p>Capture failed</p><pre>{failure}</pre></section>'
-    failure_html = f"<pre>{failure}</pre>" if failure else ""
+    failure_html = (
+        f"<details><summary>Full assertion</summary><pre>{failure}</pre></details>"
+        if failure
+        else ""
+    )
     index = fixture["difference"]
     width = fixture["width"]
-    diagnosis = ""
-    if index is not None:
-        expected = escape(fixture["expected"][index]["cell"])
-        actual = escape(fixture["actual"][index]["cell"])
-        diagnosis = (
-            f"<p>First differing cell ({index % width}, {index // width})</p>"
-            f"<pre>Expected {expected}\nActual   {actual}</pre>"
-        )
-    if fixture["digest"] != fixture["rendered_digest"]:
-        diagnosis += (
-            f"<p><strong>Stale preview digest</strong></p>"
-            f"<pre>Expected {escape(fixture['digest'])}\nRendered {escape(fixture['rendered_digest'])}</pre>"
-        )
+    record = fixture["review"]
+    details = [*record["problems"]]
+    if change := record.get("change"):
+        details.append(change)
+    diagnosis = "".join(f"<pre>{escape(detail)}</pre>" for detail in details)
+    reference = ""
+    if references:
+        reference = f"<div><h3>Expected React web</h3>{web_reference(fixture['id'], references)}</div>"
     return f"""
 <section id="{escape(fixture["id"])}">
 <h2>{escape(fixture["id"])} · {width} × {fixture["height"]}</h2>
@@ -122,11 +138,14 @@ def fixture_row(fixture):
 <div><h3>Source</h3><pre>{escape(json.dumps(fixture["input"], indent=2, ensure_ascii=False))}</pre></div>
 <div><h3>Actual TUI</h3><img alt="Rasterized preview" src="data:image/png;base64,{fixture["png"]}">{terminal(fixture["actual"], width, index)}{diagnosis}{failure_html}
 <details><summary>Expected TUI</summary>{terminal(fixture["expected"], width, index)}</details></div>
+{reference}
 </div>
 </section>"""
 
 
-def write_report(output, fixtures, revision, test_status, *, errors=()):
+def write_report(
+    output, fixtures, revision, test_status, references=None, *, errors=(), removed=()
+):
     fixtures.sort(
         key=lambda case: (
             not changed(case),
@@ -137,8 +156,12 @@ def write_report(output, fixtures, revision, test_status, *, errors=()):
     if errors:
         items = "".join(f"<li>{escape(error)}</li>" for error in errors)
         problems = f"<h2>Incomplete terminal captures</h2><ul>{items}</ul>"
-    rows = "\n".join(map(fixture_row, fixtures))
+    rows = "\n".join(fixture_row(case, references) for case in fixtures)
+    columns = 3 if references else 2
     mismatches = sum(map(changed, fixtures))
+    deletions = (
+        "<p>Removed variants: " + escape(", ".join(removed)) + "</p>" if removed else ""
+    )
     jump = (
         f'<a href="#{escape(fixtures[0]["id"])}">First change</a>' if mismatches else ""
     )
@@ -149,8 +172,10 @@ def write_report(output, fixtures, revision, test_status, *, errors=()):
 <style>
 body {{font: 16px system-ui, sans-serif; max-width: 1240px; margin: auto; padding: 24px; color: #222;}}
 section {{border-top: 1px solid #ddd; margin-top: 24px;}}
-.columns {{display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px;}}
+.columns {{display: grid; grid-template-columns: repeat({columns},minmax(0,1fr)); gap: 16px;}}
 pre {{white-space: pre-wrap; overflow-wrap: anywhere; background: #f3f3f3; padding: 12px;}}
+img {{max-width: 100%; height: auto;}}
+.web-capture {{max-height: 154px; overflow: hidden;}}
 img {{max-width: 100%; height: auto;}}
 .terminal {{display: grid; width: max-content; white-space: pre; background: #181818; color: #eee;
 font: 17px/1.3 monospace; padding: 12px;}}
@@ -159,7 +184,8 @@ details {{margin-top: 12px;}}
 </style>
 <h1>UI Tree rendering review</h1>
 {problems}
-<p>Checkout {escape(revision)} · {len(fixtures)} fixture captures · {mismatches} changed · {escape(test_status)} {jump}</p>
+{deletions}
+<p>Checkout {escape(revision)} · {len(fixtures)} fixture captures · {mismatches + len(removed)} changed · {escape(test_status)} {jump}</p>
 {rows}
 </html>
 """,
@@ -173,6 +199,7 @@ def main():
     parser.add_argument(
         "--bazel-testlogs", type=Path, help="Read existing Bazel test outputs"
     )
+    parser.add_argument("--web-references", type=Path)
     args = parser.parse_args()
     revision = subprocess.check_output(
         ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True
@@ -202,6 +229,8 @@ def main():
             str(args.output),
             str(root / "previews"),
         ]
+        if args.web_references:
+            command.extend(["--web-references", str(args.web_references)])
         status = 0
         if args.bazel_testlogs is not None:
             command.extend(["--bazel-testlogs", str(args.bazel_testlogs)])

@@ -85,7 +85,7 @@ struct CellStyle {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Compare,
-    Capture,
+    Baseline,
     Update,
 }
 
@@ -206,14 +206,14 @@ fn parse_fixture(source: &str) -> Result<Fixture, String> {
     })
 }
 
-fn fixture_names() -> Vec<String> {
+fn fixture_names(directory: &str) -> Vec<String> {
     let mut names: Vec<_> = if codex_utils_cargo_bin::runfiles_available() {
         // Bazel's manifest lists files, including on Windows where no runfiles
         // directory is available. Resolve paths through the normal runfile helper.
         let Some(package) = option_env!("BAZEL_PACKAGE") else {
             panic!("Bazel runfiles require a Bazel package");
         };
-        let prefix = format!("_main/{package}/{FIXTURE_DIR}/");
+        let prefix = format!("_main/{package}/{directory}/");
         let manifest = std::env::var_os("RUNFILES_MANIFEST_FILE").expect("Bazel runfiles manifest");
         std::fs::read_to_string(manifest)
             .unwrap()
@@ -224,7 +224,7 @@ fn fixture_names() -> Vec<String> {
             .map(str::to_owned)
             .collect()
     } else {
-        let directory = codex_utils_cargo_bin::find_resource!(FIXTURE_DIR).unwrap();
+        let directory = codex_utils_cargo_bin::find_resource!(directory).unwrap();
         std::fs::read_dir(directory)
             .unwrap()
             .map(|entry| entry.unwrap())
@@ -319,8 +319,8 @@ fn render_fixtures() {
         });
     let mode = if update {
         Mode::Update
-    } else if output.is_some() && std::env::var_os("UI_TREE_CAPTURE_ONLY").is_some() {
-        Mode::Capture
+    } else if output.is_some() && std::env::var_os("UI_TREE_BASELINE_PREVIEWS").is_some() {
+        Mode::Baseline
     } else {
         Mode::Compare
     };
@@ -335,8 +335,13 @@ fn render_fixtures() {
     let mut discovered = Vec::new();
     let mut failures = Vec::new();
     let mut updates = Vec::new();
-    for name in fixture_names() {
-        let resource = format!("{FIXTURE_DIR}/{name}");
+    let directory = if mode == Mode::Baseline {
+        "tests/fixtures/ui_tree_before"
+    } else {
+        FIXTURE_DIR
+    };
+    for name in fixture_names(directory) {
+        let resource = format!("{directory}/{name}");
         let path = codex_utils_cargo_bin::find_resource!(resource).unwrap();
         let source = std::fs::read_to_string(&path).unwrap();
         let fixture = parse_fixture(&source).unwrap_or_else(|err| panic!("{name}: {err}"));
@@ -355,6 +360,21 @@ fn render_fixtures() {
             }
             let id = format!("{stem}--{variant_name}");
             discovered.push(id.clone());
+            if mode == Mode::Baseline {
+                // Only the advisory preview step reads base snapshots. Reconstruct
+                // their cells without parsing the input with the candidate renderer.
+                let (width, height) = variant.viewport;
+                let expected = expected_buffer(&id, Rect::new(0, 0, width, height), &variant);
+                write_capture(
+                    output.as_deref().unwrap(),
+                    &id,
+                    variant.input.as_ref().unwrap_or(&fixture.input),
+                    &variant,
+                    &expected,
+                    &expected,
+                );
+                continue;
+            }
 
             // Assertion diagnostics still go through the test panic hook. Finish
             // collecting the other variants before failing the test and report.
@@ -569,20 +589,7 @@ fn check(
         } else {
             expected_buffer(id, area, variant)
         };
-        let difference = expected
-            .content
-            .iter()
-            .zip(&actual.content)
-            .position(|(want, got)| want != got);
-        let capture = json!({
-            "id": id, "digest": variant.blake3, "input": input, "width": width, "height": height,
-            "expected": review_cells(&expected), "actual": review_cells(&actual), "difference": difference,
-        });
-        std::fs::write(
-            directory.join(format!("{id}.json")),
-            serde_json::to_vec(&capture).unwrap(),
-        )
-        .unwrap();
+        write_capture(directory, id, input, variant, &expected, &actual);
     }
 
     verify_render(
@@ -648,6 +655,31 @@ fn regeneration_rejects_paint_outside_the_viewport() {
             buffer[(0, 0)].set_symbol("A");
         },
     );
+}
+
+fn write_capture(
+    directory: &Path,
+    id: &str,
+    input: &Value,
+    variant: &Variant,
+    expected: &Buffer,
+    actual: &Buffer,
+) {
+    let (width, height) = variant.viewport;
+    let difference = expected
+        .content
+        .iter()
+        .zip(&actual.content)
+        .position(|(want, got)| want != got);
+    let capture = json!({
+        "id": id, "digest": variant.blake3, "input": input, "width": width, "height": height,
+        "expected": review_cells(expected), "actual": review_cells(actual), "difference": difference,
+    });
+    std::fs::write(
+        directory.join(format!("{id}.json")),
+        serde_json::to_vec(&capture).unwrap(),
+    )
+    .unwrap();
 }
 
 fn preview_digests(directory: &Path) -> BTreeMap<String, String> {
@@ -770,8 +802,10 @@ fn review_cells(buffer: &Buffer) -> Vec<Value> {
         .content
         .iter()
         .map(|cell| {
+            let (text, href) = cell_text_and_href(cell.symbol());
             json!({
-                "text": cell_text_and_href(cell.symbol()).0,
+                "text": text,
+                "href": href,
                 "width": cell.cell_width(),
                 "fg": cell.fg.to_string(), "bg": cell.bg.to_string(),
                 "modifiers": format!("{:?}", cell.modifier),

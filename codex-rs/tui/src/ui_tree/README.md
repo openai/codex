@@ -32,6 +32,22 @@ the captures. Missing, duplicate or unexpected captures make the report
 incomplete and fail verification. This inventory is generated locally and
 does not restrict adding or removing fixtures.
 
+CI reuses captures from the GNU Linux Bazel tests of the candidate merge
+revision. The same required job verifies its snapshots and
+digests. For the optional before images, CI reconstructs the checked-in
+base cells and verifies their pixel digests. A missing or broken base
+preview leaves the candidate checks in force. No base build is required.
+
+The HTML report and PR comment share per-variant failures and the first
+changed cell property. For example, a changed link destination remains
+visible after regeneration even when its pixels match the base. An
+incomplete run records its errors in `incomplete.json` and cannot supply a
+verified `captures.json`. Keep failures distinct from intentional changes.
+
+The publisher runs on the default branch and treats artifacts as untrusted
+data. It checks the live PR revisions, tested merge parents and run attempt
+before updating one comment. A clean run retires earlier warnings.
+
 After changing the input, viewport, or renderer, regenerate the expected text,
 styles, and digest from the actual terminal cells. Review the generated diff
 and rerun the tests normally to check the new expectations:

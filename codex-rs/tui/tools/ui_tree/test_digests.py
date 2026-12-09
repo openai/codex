@@ -1,5 +1,6 @@
 """Run with the same Pillow and BLAKE3 dependencies as the preview tool."""
 
+from html import unescape
 import json
 import os
 from pathlib import Path
@@ -138,10 +139,100 @@ class DigestTest(unittest.TestCase):
                     result = run(files)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertFalse(manifest.exists())
+                    partial = json.loads((output / "incomplete.json").read_bytes())
+                    self.assertIn(diagnostic, json.dumps(partial))
                     html = (output / "index.html").read_text()
                     self.assertIn("Incomplete terminal captures", html)
                     self.assertIn(diagnostic, html)
                     self.assertIn("data:image/png;base64,", html)
+
+    def test_equivalent_blank_cells_do_not_hide_later_link_changes(self):
+        from ui_tree_previews import cell_change
+
+        # Reconstructing a snapshot can write an explicit space where the
+        # renderer left a default blank. Both cells expose the same symbol.
+        blank = dict(text=" ", cell='Cell { symbol: Some(" ") }')
+        empty = dict(text=" ", cell="Cell { symbol: None }")
+        labels = ("Base", "head")
+        self.assertIsNone(cell_change([blank], [empty], 1, labels))
+        link = dict(text="A", href="/old")
+        self.assertEqual(
+            cell_change([blank, link], [empty, dict(link, href="/new")], 2, labels),
+            'Cell (1, 0) href. Base "/old", head "/new"',
+        )
+
+    def test_link_changes_survive_regeneration_and_reach_both_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "codex-rs/tui/tui-unit-tests"
+            base = target / "test.outputs"
+            head = target / "shard_3_of_8/test.outputs"
+            key = "link--default"
+            old = dict(
+                width=1,
+                text="A",
+                cell="A",
+                fg="reset",
+                bg="reset",
+                modifiers=[],
+                href="/old",
+            )
+            new = dict(old, href="/new")
+            case = dict(
+                id=key,
+                width=1,
+                height=1,
+                input="A",
+                expected=[old],
+                actual=[old],
+                difference=None,
+                digest="0" * 64,
+            )
+            output = root / "review"
+            before = root / "before.json"
+
+            def capture(directory, args, status):
+                data = directory / "ui-tree-review"
+                data.mkdir(parents=True, exist_ok=True)
+                (data / "expected.json").write_text(json.dumps([key]))
+                (data / "link.json").write_text(json.dumps(case))
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        TOOL,
+                        "--verify",
+                        "--revision",
+                        "test",
+                        *args,
+                        output,
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, status, result.stderr)
+                return json.loads((output / "captures.json").read_bytes())["cases"][key]
+
+            args = ["--bazel-outputs", base, "--save-cells", before]
+            digest = capture(base, args, 1)["digest"]
+            self.assertFalse(before.exists())
+            case["digest"] = digest
+            capture(base, args, 0)
+            base.rename(root / "saved-base")
+            args = ["--bazel-testlogs", root, "--before", before]
+            case.update(actual=[new], difference=0)
+            failed = capture(head, args, 1)
+            self.assertIn('href. Expected "/old", actual "/new"', failed["problems"][0])
+            self.assertIn(
+                failed["problems"][0], unescape((output / "index.html").read_text())
+            )
+            case.update(expected=[new], difference=None)
+            accepted = capture(head, args, 0)
+            self.assertEqual(accepted["digest"], digest)
+            self.assertEqual(accepted["problems"], [])
+            self.assertIn('href. Base "/old", head "/new"', accepted["change"])
+            self.assertIn(
+                accepted["change"], unescape((output / "index.html").read_text())
+            )
 
     def test_invisible_selectors_and_joiners_do_not_paint_diagnostic_glyphs(self):
         import ui_tree_previews as previews
