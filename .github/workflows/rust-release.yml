@@ -1823,7 +1823,24 @@ jobs:
             echo "::error::Expected x86_64 and aarch64 Windows archives for $RELEASE_TAG"
             exit 1
           fi
-          komac sync-fork
+          # GitHub sometimes fails the fork's updateRef mutation. Komac checks
+          # for an up-to-date fork on each attempt. Never replay PR submission.
+          for attempt in 1 2 3; do
+            status=0
+            output="$(komac sync-fork 2>&1)" || status=$?
+            printf '%s\n' "$output"
+            if (( status == 0 )); then
+              break
+            fi
+            if [[ $attempt == 3 || $status != 1 ||
+                  $output != *"failed to sync upstream changes"* ||
+                  $output != *"Something went wrong while executing your query"* ]]; then
+              exit "$status"
+            fi
+            delay=$((attempt * 10 + RANDOM % 10))
+            echo "Retrying WinGet fork sync in ${delay}s after a GitHub query error."
+            sleep "$delay"
+          done
           komac update OpenAI.Codex --version "$RELEASE_VERSION" --submit --urls "${urls[@]}"
           komac cleanup --only-merged
 
