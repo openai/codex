@@ -429,7 +429,7 @@ use crate::render::Insets;
 use crate::render::RectExt;
 use crate::render::renderable::Renderable;
 use crate::slash_command::SlashCommand;
-use crate::style::user_message_style;
+use crate::style::draft_prompt_style;
 use codex_protocol::ThreadId;
 use codex_protocol::user_input::ByteRange;
 use codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
@@ -4948,7 +4948,7 @@ impl ChatComposer {
             selection.register(status.intersection(buf.area), changed);
             selection.register(footer_rect.intersection(buf.area), changed);
         }
-        let style = user_message_style();
+        let style = draft_prompt_style();
         let mut block = Block::default().style(style);
         // Mark the padding without guessing a fill that could hide the terminal's cursor.
         if style.bg.is_none() && !textarea_rect.is_empty() {

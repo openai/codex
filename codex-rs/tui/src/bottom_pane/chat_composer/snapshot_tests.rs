@@ -18,6 +18,66 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 #[test]
+fn painted_draft_preserves_text_cursor_and_element_styles() {
+    use crate::terminal_palette::with_test_default_colors;
+    use crate::terminal_probe::DefaultColors;
+    use ratatui::style::Color;
+
+    for colors in [
+        DefaultColors {
+            fg: (30, 30, 30),
+            bg: (255, 255, 255),
+        },
+        DefaultColors {
+            fg: (238, 238, 238),
+            bg: (16, 16, 16),
+        },
+    ] {
+        with_test_default_colors(colors, || {
+            let (mut composer, _rx) = new_test_composer();
+            composer.insert_str("Inspect ");
+            composer.attach_image("image.png".into());
+            let area = Rect::new(
+                /*x*/ 0, /*y*/ 0, /*width*/ 48, /*height*/ 6,
+            );
+            let textarea = composer
+                .layout_with_options(area, Default::default())
+                .textarea;
+            let before = (
+                composer.draft.textarea.text().to_owned(),
+                composer.cursor_pos(area),
+            );
+            let foreground = crate::terminal_palette::rgb_color(colors.fg);
+            let background = crate::style::user_message_style().bg.unwrap();
+            for (mask, first, element, element_fg) in [
+                (None, "I", "[", Color::Cyan),
+                (Some('*'), "*", "*", foreground),
+            ] {
+                let mut buffer = Buffer::empty(area);
+                composer.render_with_mask(area, &mut buffer, mask);
+                let draft = &buffer[(textarea.x, textarea.y)];
+                let label = &buffer[(textarea.x + 8, textarea.y)];
+                assert_eq!(
+                    (draft.symbol(), draft.fg, draft.bg),
+                    (first, foreground, background)
+                );
+                assert_eq!(
+                    (label.symbol(), label.fg, label.bg),
+                    (element, element_fg, background)
+                );
+                assert_eq!(
+                    (
+                        composer.draft.textarea.text().to_owned(),
+                        composer.cursor_pos(area)
+                    ),
+                    before
+                );
+            }
+        });
+    }
+}
+
+#[test]
 fn typing_preview_matches_settled_row_and_cursor_without_changing_draft() {
     let paint = |composer: &super::ChatComposer, width| {
         let area = Rect::new(

@@ -9,6 +9,49 @@ use ratatui::text::Line;
 use ratatui::widgets::Widget;
 
 #[test]
+fn painted_prompts_pair_known_colors_with_each_fill() {
+    use crate::style::draft_prompt_style;
+    use crate::style::history_prompt_style;
+    use crate::terminal_palette::DefaultColors;
+    use crate::terminal_palette::with_test_palette;
+
+    let mut snapshots = Vec::new();
+    for (fg, bg) in [
+        ((30, 30, 30), (255, 255, 255)),
+        ((238, 238, 238), (16, 16, 16)),
+        // Readable on the terminal background, but too faint on either prompt fill.
+        ((221, 221, 221), (85, 85, 85)),
+    ] {
+        with_test_palette(Some(DefaultColors { fg: Some(fg), bg }), || {
+            let styles = [draft_prompt_style(), history_prompt_style()];
+            for style in styles {
+                let foreground = super::super::explicit_rgb(style.fg.unwrap()).unwrap();
+                let background = super::super::explicit_rgb(style.bg.unwrap()).unwrap();
+                assert!(ratio(foreground, background) >= MIN_TEXT_CONTRAST);
+            }
+            snapshots.push(format!("{fg:?} on {bg:?}: {styles:?}"));
+            assert_eq!(
+                super::super::painted_prompt_style(Color::Reset),
+                Style::default().bg(Color::Reset)
+            );
+        });
+        with_test_palette(Some(DefaultColors { fg: None, bg }), || {
+            for style in [draft_prompt_style(), history_prompt_style()] {
+                assert_eq!(style, Style::default().bg(style.bg.unwrap()));
+            }
+        });
+    }
+    with_test_palette(/*colors*/ None, || {
+        assert_eq!(draft_prompt_style(), Style::default());
+        assert_eq!(
+            history_prompt_style(),
+            super::super::history_prompt_fallback(StdoutColorLevel::TrueColor)
+        );
+    });
+    insta::assert_snapshot!(snapshots.join("\n"));
+}
+
+#[test]
 fn prompt_fallback_preserves_contrast_at_each_color_level() {
     for level in [StdoutColorLevel::TrueColor, StdoutColorLevel::Ansi256] {
         let style = super::super::history_prompt_fallback(level);

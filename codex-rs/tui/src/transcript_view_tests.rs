@@ -1395,15 +1395,32 @@ fn user_prompt_has_a_background_without_a_terminal_palette() {
 }
 
 #[test]
-fn spoken_prompt_selection_keeps_its_fallback_contrast() {
+fn spoken_prompt_selection_keeps_its_surface_contrast() {
     use crate::history_cell::new_spoken_user_prompt;
     use crate::terminal_palette::rgb_color;
     use ratatui::style::Color;
     use ratatui::style::Modifier;
 
-    crate::terminal_palette::with_test_default_colors(
-        /*colors*/ None::<crate::terminal_probe::DefaultColors>,
-        || {
+    for (colors, foreground, background) in [
+        (None, (238, 238, 238), (68, 68, 68)),
+        (
+            Some(crate::terminal_probe::DefaultColors {
+                fg: (30, 30, 30),
+                bg: (255, 255, 255),
+            }),
+            (30, 30, 30),
+            (249, 249, 249),
+        ),
+        (
+            Some(crate::terminal_probe::DefaultColors {
+                fg: (238, 238, 238),
+                bg: (16, 16, 16),
+            }),
+            (238, 238, 238),
+            (54, 54, 54),
+        ),
+    ] {
+        crate::terminal_palette::with_test_default_colors(colors, || {
             let cells: Vec<Arc<dyn HistoryCell>> =
                 vec![Arc::new(new_spoken_user_prompt("one\nnext".into()))];
             for detailed in [false, true] {
@@ -1436,14 +1453,14 @@ fn spoken_prompt_selection_keeps_its_fallback_contrast() {
                     (
                         Some("one\n"),
                         Color::Red,
-                        rgb_color((238, 238, 238)),
-                        rgb_color((68, 68, 68)),
+                        rgb_color(foreground),
+                        rgb_color(background),
                         true
                     )
                 );
             }
-        },
-    );
+        });
+    }
 }
 
 fn parked_screen(

@@ -170,7 +170,7 @@ impl ChatComposer {
         }
         ratatui::widgets::Clear.render(area, buf);
         Block::default()
-            .style(Style::reset().patch(user_message_style()))
+            .style(Style::reset().patch(draft_prompt_style()))
             .render(area, buf);
         let mut area = area;
         if self.footer.flash_visible()

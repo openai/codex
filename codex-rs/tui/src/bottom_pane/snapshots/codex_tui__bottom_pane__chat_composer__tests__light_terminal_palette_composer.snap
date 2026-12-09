@@ -1,5 +1,6 @@
 ---
 source: tui/src/bottom_pane/chat_composer.rs
+assertion_line: 5231
 expression: "format!(\"{buffer:?}\")"
 ---
 Buffer {
@@ -13,11 +14,11 @@ Buffer {
         "  ? for shortcuts            100% context left  ",
     ],
     styles: [
-        x: 0, y: 0, fg: Reset, bg: Rgb(244, 244, 244), underline: Reset, modifier: NONE,
-        x: 0, y: 1, fg: Reset, bg: Rgb(244, 244, 244), underline: Reset, modifier: BOLD,
-        x: 1, y: 1, fg: Reset, bg: Rgb(244, 244, 244), underline: Reset, modifier: NONE,
-        x: 2, y: 1, fg: Reset, bg: Rgb(244, 244, 244), underline: Reset, modifier: DIM,
-        x: 26, y: 1, fg: Reset, bg: Rgb(244, 244, 244), underline: Reset, modifier: NONE,
+        x: 0, y: 0, fg: Rgb(85, 87, 83), bg: Rgb(244, 244, 244), underline: Reset, modifier: NONE,
+        x: 0, y: 1, fg: Rgb(85, 87, 83), bg: Rgb(244, 244, 244), underline: Reset, modifier: BOLD,
+        x: 1, y: 1, fg: Rgb(85, 87, 83), bg: Rgb(244, 244, 244), underline: Reset, modifier: NONE,
+        x: 2, y: 1, fg: Rgb(85, 87, 83), bg: Rgb(244, 244, 244), underline: Reset, modifier: DIM,
+        x: 26, y: 1, fg: Rgb(85, 87, 83), bg: Rgb(244, 244, 244), underline: Reset, modifier: NONE,
         x: 0, y: 5, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 2, y: 5, fg: Rgb(110, 112, 108), bg: Reset, underline: Reset, modifier: BOLD,
         x: 3, y: 5, fg: Rgb(118, 119, 117), bg: Reset, underline: Reset, modifier: NONE,

@@ -85,6 +85,14 @@ pub fn user_message_style() -> Style {
     user_message_style_for(default_bg())
 }
 
+pub(crate) fn draft_prompt_style() -> Style {
+    let style = user_message_style();
+    match style.bg {
+        Some(background) => painted_prompt_style(background),
+        None => style,
+    }
+}
+
 /// Blend the floating HUD slightly away from the terminal background in either theme.
 const SHORTCUT_HUD_TINT: f32 = 0.052;
 
@@ -109,7 +117,7 @@ pub(crate) fn history_prompt_style() -> Style {
     } else {
         ((255, 255, 255), 0.16)
     };
-    Style::default().bg(best_color(blend(foreground, background, alpha)))
+    painted_prompt_style(best_color(blend(foreground, background, alpha)))
 }
 
 // These grays are exact entries in the xterm extended palette and have 8.4:1 contrast.
@@ -313,6 +321,18 @@ pub fn user_message_style_for(terminal_bg: Option<(u8, u8, u8)>) -> Style {
     match terminal_bg {
         Some(bg) => Style::default().bg(user_message_bg(bg)),
         None => Style::default(),
+    }
+}
+
+/// Pair known text with its fill even when the terminal silently changes its defaults.
+fn painted_prompt_style(background: Color) -> Style {
+    let style = Style::default().bg(background);
+    if background != Color::Reset
+        && let Some(foreground) = default_fg()
+    {
+        style.fg(readable_color_on(rgb_color(foreground), Some(background)))
+    } else {
+        style
     }
 }
 

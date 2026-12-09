@@ -1,0 +1,7 @@
+---
+source: tui/src/style/contrast_tests.rs
+expression: "snapshots.join(\"\\n\")"
+---
+(30, 30, 30) on (255, 255, 255): [Style::new().fg(Color::Rgb(30, 30, 30)).bg(Color::Rgb(244, 244, 244)), Style::new().fg(Color::Rgb(30, 30, 30)).bg(Color::Rgb(249, 249, 249))]
+(238, 238, 238) on (16, 16, 16): [Style::new().fg(Color::Rgb(238, 238, 238)).bg(Color::Rgb(44, 44, 44)), Style::new().fg(Color::Rgb(238, 238, 238)).bg(Color::Rgb(54, 54, 54))]
+(221, 221, 221) on (85, 85, 85): [Style::new().fg(Color::Rgb(233, 233, 233)).bg(Color::Rgb(105, 105, 105)), Style::new().fg(Color::Rgb(244, 244, 244)).bg(Color::Rgb(112, 112, 112))]
