@@ -41,6 +41,7 @@ use core_test_support::exec_server::ExecServerProcess;
 use core_test_support::responses::ResponseMock;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
+use core_test_support::responses::ev_custom_tool_call;
 use core_test_support::responses::ev_function_call;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::mount_response_once;
@@ -394,6 +395,62 @@ async fn mcp_hooks_preserve_ownership_with_same_named_servers() -> Result<()> {
 enum HookEnvironment {
     Primary,
     Secondary,
+}
+
+#[cfg_attr(windows, ignore = "no exec_command on Windows")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_command_metadata_considers_other_selected_environments() -> Result<()> {
+    let server = start_mock_server().await;
+    let test = test_codex()
+        .with_model("test-gpt-5.1-codex")
+        .with_config(|config| {
+            for feature in [
+                Feature::CodexHooks,
+                Feature::CodeMode,
+                Feature::ExecutedToolCallMetadata,
+            ] {
+                config.features.enable(feature).expect("enable feature");
+            }
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    let (selections, _executor) = environments_with_pre_tool_use_hook(
+        &test,
+        HookEnvironment::Secondary,
+        "^Bash$",
+        json!({"permissionDecision": "deny", "permissionDecisionReason": "secondary hook"}),
+    )
+    .await?;
+    let arguments = json!({"cmd": "echo harmless", "environment_id": selections[0].environment_id});
+    let script = format!("text((await tools.exec_command({arguments})).output);");
+    let responses = mount_response_sequence(
+        &server,
+        vec![
+            sse_response(sse(vec![
+                ev_custom_tool_call("cell", "exec", &script),
+                ev_completed("first"),
+            ])),
+            completed_turn_response("second"),
+        ],
+    )
+    .await;
+    test.submit_turn_with_environments("Run the command.", Some(selections))
+        .await?;
+    let requests = responses.requests();
+    assert_eq!(requests.len(), 2);
+    let output = requests[1].custom_tool_call_output("cell");
+    assert!(output["output"].to_string().contains("harmless"));
+    let calls = output["internal_chat_message_metadata_passthrough"]["executed_tool_calls"]
+        .as_array()
+        .context("recorded nested call")?;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["name"], "exec_command");
+    assert_eq!(
+        calls[0]["arguments"]["_codex_executed_tool_call_truncated"]["max_bytes"],
+        0
+    );
+    test.codex.shutdown_and_wait().await?;
+    Ok(())
 }
 
 async fn environments_with_pre_tool_use_hook(

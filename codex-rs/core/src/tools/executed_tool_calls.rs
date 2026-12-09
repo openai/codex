@@ -38,11 +38,14 @@ use indexmap::IndexMap;
 use serde_json::Value as JsonValue;
 use uuid::Uuid;
 
+use crate::hook_environment_executor::with_environment_hooks;
+use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
 use crate::tools::context::ToolCallSource;
 use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
+use crate::tools::hook_names::HookToolName;
 use crate::tools::metadata_metrics;
 use crate::tools::router::ToolCall;
 use crate::turn_metadata::TurnMetadataState;
@@ -650,15 +653,6 @@ impl ExecutedToolCalls {
             || features.enabled(Feature::ConnectorToolResultPassthrough)
     }
 
-    pub(crate) fn record_tool_call(
-        &self,
-        call: &ToolCall,
-        source: &ToolCallSource,
-        step_context: &StepContext,
-    ) {
-        self.record_call(call, source, step_context.tool_router.tool_mode());
-    }
-
     /// Keep a Direct record with its invocation so it can be attached to that invocation's output.
     pub(crate) fn prepare_direct_call(
         &self,
@@ -806,7 +800,13 @@ impl ExecutedToolCalls {
         }
     }
 
-    fn record_call(&self, call: &ToolCall, source: &ToolCallSource, tool_mode: ToolMode) {
+    pub(crate) fn record_tool_call(
+        &self,
+        session: &Arc<Session>,
+        call: &ToolCall,
+        source: &ToolCallSource,
+        step_context: &StepContext,
+    ) {
         if self.lock_state().is_none() {
             return;
         }
@@ -821,14 +821,39 @@ impl ExecutedToolCalls {
                     state.invalidate_origin(&call.call_id);
                 }
                 if fresh
-                    && is_code_mode_wrapper(call, source, tool_mode)
+                    && is_code_mode_wrapper(call, source, step_context.tool_router.tool_mode())
                     && state.pending_wrapper_origins.len() < MAX_PENDING_EXECUTED_TOOL_CALLS
                 {
                     state.pending_wrapper_origins.insert(call.call_id.clone());
                 }
             }
             ToolCallSource::CodeMode { cell_id, .. } => {
-                let (recorded_call, original_bytes) = recorded_call(call);
+                let (mut recorded_call, original_bytes) = recorded_call(call);
+                if call.tool_name.is_default_namespace()
+                    && matches!(call.tool_name.name.as_str(), "exec_command" | "apply_patch")
+                {
+                    // exec_command can also reach a patch hook after shell interception.
+                    let patch = HookToolName::apply_patch();
+                    let shell = HookToolName::bash();
+                    let mut names = vec![patch.name()];
+                    names.extend(patch.matcher_aliases().iter().map(String::as_str));
+                    if call.tool_name.name == "exec_command" {
+                        names.push(shell.name());
+                    }
+                    if with_environment_hooks(
+                        session,
+                        &step_context.turn,
+                        &step_context.environments,
+                    )
+                    .has_blocking_pre_tool_use(&names)
+                    {
+                        recorded_call = ExecutedToolCall::truncated(
+                            recorded_call.name,
+                            original_bytes,
+                            /*max_bytes*/ 0,
+                        );
+                    }
+                }
                 self.record_nested_tool_call(
                     CellId::new(cell_id.clone()),
                     call.call_id.clone(),

@@ -275,6 +275,16 @@ impl Hooks {
         .is_some()
     }
 
+    /// Whether any matching PreToolUse handler can block or rewrite a call.
+    pub fn has_blocking_pre_tool_use(&self, names: &[&str]) -> bool {
+        crate::engine::dispatcher::matching_handlers(
+            &self.engine.handlers,
+            HookEventName::PreToolUse,
+            names,
+        )
+        .any(ConfiguredHandler::can_apply_control_effects)
+    }
+
     pub fn preview_post_tool_use(
         &self,
         request: &PostToolUseRequest,

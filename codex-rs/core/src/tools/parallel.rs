@@ -210,10 +210,12 @@ impl ToolCallRuntime {
             &call.tool_name,
             registered_tool,
         );
-        self.session
-            .services
-            .executed_tool_calls
-            .record_tool_call(&call, &source, &step_context);
+        self.session.services.executed_tool_calls.record_tool_call(
+            &self.session,
+            &call,
+            &source,
+            &step_context,
+        );
         let router = &step_context.tool_router;
         let supports_parallel = router.tool_supports_parallel(&call);
         let tool_runtime = registered_tool.map(|tool| Arc::clone(&tool.runtime));
