@@ -2274,6 +2274,7 @@ dependencies = [
  "codex-cloud-client",
  "codex-config",
  "codex-core",
+ "codex-core-plugins",
  "codex-exec-server",
  "codex-feedback",
  "codex-git-utils",
