@@ -84,9 +84,10 @@ jobs:
           if metadata["target"] != os.environ["TARGET"]:
               raise ValueError("Package target does not match this release job")
           PY
-      - name: Set up the existing AKV signer
-        uses: ./.github/actions/setup-akv-pkcs11-codesigning
+      - name: Sign and notarize the provisioned CLI
+        uses: ./.github/scripts/macos-signing/actions/sign
         with:
+          artifact: provisioned
           rcodesign-blob-uri: ${{ secrets.AKV_CODESIGN_RCODESIGN_BLOB_URI }}
           rcodesign-sha256: ${{ secrets.AKV_CODESIGN_RCODESIGN_SHA256 }}
           akv-pkcs11-library-blob-uri: ${{ secrets.AKV_CODESIGN_PKCS11_LIBRARY_BLOB_URI }}
@@ -102,17 +103,9 @@ jobs:
           signer-service-endpoint: ${{ vars.CODEX_PUBLIC_MACOS_SIGNER_SERVICE_ENDPOINT }}
           signer-service-purpose: ${{ vars.CODEX_PUBLIC_MACOS_SIGNER_SERVICE_PURPOSE }}
           signer-service-key-id: ${{ vars.CODEX_PUBLIC_MACOS_SIGNER_SERVICE_KEY_ID }}
-      - name: Sign and notarize the provisioned bundle
-        env:
-          APPLE_NOTARIZATION_AKV_KEY_NAME: ${{ secrets.AKV_NOTARIZATION_KEY_NAME }}
-          APPLE_NOTARIZATION_AKV_KEY_VERSION: ${{ secrets.AKV_NOTARIZATION_KEY_VERSION }}
-        run: |
-          python3 .github/scripts/macos-signing/sign_macos_cli_package.py sign package \
-            --profile "$RUNNER_TEMP/codex-cli.provisionprofile" --profile-sha256 "$PROFILE_SHA256" \
-            --certificate-sha256 "$CERTIFICATE_SHA256" --team-id "$TEAM_ID"
-          mkdir signed
-          tar -czf "signed/codex-provisioned-package-$TARGET$ARTIFACT_SUFFIX.tar.gz" -C package \
-            bin codex-resources codex-path codex-package.json CodexCLI.app
+          akv-notarization-key-name: ${{ secrets.AKV_NOTARIZATION_KEY_NAME }}
+          akv-notarization-key-version: ${{ secrets.AKV_NOTARIZATION_KEY_VERSION }}
+
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: provisioned-macos-signed-candidate-${{ matrix.target }}${{ env.ARTIFACT_SUFFIX }}
@@ -179,20 +172,11 @@ jobs:
           with tarfile.open(f"signed/codex-provisioned-package-{os.environ['TARGET']}{os.environ['ARTIFACT_SUFFIX']}.tar.gz") as archive:
               archive.extractall("package", filter="data")
           PY
-      - name: Verify signatures, profile, architecture, stapling and Gatekeeper
-        run: |
-          profile_args=(--profile "$RUNNER_TEMP/codex-cli.provisionprofile"
-            --profile-sha256 "$PROFILE_SHA256" --certificate-sha256 "$CERTIFICATE_SHA256"
-            --team-id "$TEAM_ID")
-          python3 .github/scripts/macos-signing/sign_macos_cli_package.py verify package "${profile_args[@]}"
-          xcrun stapler staple package/CodexCLI.app
-          xcrun stapler validate package/CodexCLI.app
-          spctl --assess --type execute --verbose=4 package/CodexCLI.app
-          python3 .github/scripts/macos-signing/sign_macos_cli_package.py verify package "${profile_args[@]}"
-          mkdir verified
-          tar -czf "verified/codex-provisioned-package-$TARGET$ARTIFACT_SUFFIX.tar.gz" -C package \
-            bin codex-resources codex-path codex-package.json CodexCLI.app
-          (cd verified && shasum -a 256 "codex-provisioned-package-$TARGET$ARTIFACT_SUFFIX.tar.gz" > SHA256SUMS)
+      - name: Verify the provisioned CLI
+        uses: ./.github/scripts/macos-signing/actions/verify
+        with:
+          artifact: provisioned
+
       - uses: ./.github/actions/setup-ci
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:

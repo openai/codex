@@ -1,0 +1,116 @@
+name: Verify macOS release artifacts
+description: Verify macOS release artifacts for the macOS CLI release.
+inputs:
+  artifact:
+    description: Verification stage (binaries, artifacts, or provisioned).
+    required: true
+  target:
+    description: Rust target triple from the release matrix.
+    required: false
+  binaries:
+    description: Space-separated executable names from the release matrix.
+    required: false
+  bundle:
+    description: Release bundle name (primary or app-server).
+    required: false
+  verify-dmg:
+    description: Whether this bundle includes a signed disk image.
+    required: false
+runs:
+  using: composite
+  steps:
+    - name: Validate verification inputs
+      shell: bash
+      env:
+        ARTIFACT: ${{ inputs.artifact }}
+        VERIFY_TARGET: ${{ inputs.target }}
+        BINARIES: ${{ inputs.binaries }}
+        BUNDLE: ${{ inputs.bundle }}
+        VERIFY_DMG: ${{ inputs.verify-dmg }}
+      run: |
+        case "$ARTIFACT" in
+          binaries|artifacts)
+            [[ -n "$VERIFY_TARGET" && -n "$BINARIES" ]]
+            [[ "$BUNDLE" == primary || "$BUNDLE" == app-server ]]
+            if [[ "$ARTIFACT" == artifacts ]]; then
+              [[ "$VERIFY_DMG" == true || "$VERIFY_DMG" == false ]]
+            fi
+            ;;
+          provisioned) ;;
+          *) echo "Unknown verification stage: $ARTIFACT" >&2; exit 1 ;;
+        esac
+
+    - name: Verify signed voice runtime
+      if: inputs.artifact == 'binaries' && inputs.bundle == 'primary'
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        set -euo pipefail
+        root="${RUNNER_TEMP}/signed-voice/${TARGET}"
+        mkdir -p "$root"
+        tar -xzf "${RUNNER_TEMP}/signed-voice/signed-voice-${TARGET}.tar.gz" -C "$root"
+        case "$TARGET" in
+          aarch64-apple-darwin) arch=arm64 ;;
+          x86_64-apple-darwin) arch=x86_64 ;;
+          *) exit 1 ;;
+        esac
+        PYTHONPATH="${GITHUB_WORKSPACE}/third_party/voice" python3 - "$root/runtime" "$TARGET" <<'PY'
+        from pathlib import Path
+        import sys
+        from package_runtime import runtime_files
+        runtime_files(Path(sys.argv[1]).resolve(strict=True), sys.argv[2], public_release=True)
+        PY
+        while IFS= read -r -d '' binary; do
+          lipo "$binary" -verify_arch "$arch"
+          codesign --verify --strict --verbose=2 "$binary"
+        done < <(find "$root/runtime" -name '*.dylib' -type f -print0)
+        lipo "$root/codex-voice-host" -verify_arch "$arch"
+        codesign --verify --strict --verbose=2 "$root/codex-voice-host"
+
+    - name: Verify signed macOS binaries
+      if: inputs.artifact == 'binaries'
+      shell: bash
+      working-directory: codex-rs
+      env:
+        BINARIES: ${{ inputs.binaries }}
+        TARGET: ${{ inputs.target }}
+      run: |
+        set -euo pipefail
+        for binary in ${BINARIES}; do
+          binary_path="target/${TARGET}/release/${binary}"
+          chmod 0755 "$binary_path"
+          codesign --verify --strict --verbose=2 "$binary_path"
+        done
+
+        resource_path="signed-resources/${TARGET}/rg"
+        chmod 0755 "$resource_path"
+        codesign --verify --strict --verbose=2 "$resource_path"
+
+    - name: Verify signed macOS artifacts
+      if: inputs.artifact == 'artifacts'
+      shell: bash
+      working-directory: codex-rs
+      env:
+        TARGET: ${{ inputs.target }}
+        BINARIES: ${{ inputs.binaries }}
+        BUNDLE: ${{ inputs.bundle }}
+        VERIFY_DMG: ${{ inputs.verify-dmg }}
+      run: bash -eo pipefail "$GITHUB_ACTION_PATH/artifacts.sh"
+
+    - name: Verify signatures, profile, architecture, stapling and Gatekeeper
+      if: inputs.artifact == 'provisioned'
+      shell: bash
+      run: |
+        profile_args=(--profile "$RUNNER_TEMP/codex-cli.provisionprofile"
+          --profile-sha256 "$PROFILE_SHA256" --certificate-sha256 "$CERTIFICATE_SHA256"
+          --team-id "$TEAM_ID")
+        python3 .github/scripts/macos-signing/sign_macos_cli_package.py verify package "${profile_args[@]}"
+        xcrun stapler staple package/CodexCLI.app
+        xcrun stapler validate package/CodexCLI.app
+        spctl --assess --type execute --verbose=4 package/CodexCLI.app
+        python3 .github/scripts/macos-signing/sign_macos_cli_package.py verify package "${profile_args[@]}"
+        mkdir verified
+        tar -czf "verified/codex-provisioned-package-$TARGET$ARTIFACT_SUFFIX.tar.gz" -C package \
+          bin codex-resources codex-path codex-package.json CodexCLI.app
+        (cd verified && shasum -a 256 "codex-provisioned-package-$TARGET$ARTIFACT_SUFFIX.tar.gz" > SHA256SUMS)

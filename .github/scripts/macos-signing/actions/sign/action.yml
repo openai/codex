@@ -1,0 +1,297 @@
+name: Sign macOS CLI release artifacts
+description: Configure the signing provider, then sign and notarize the selected release artifacts.
+inputs:
+  artifact:
+    description: Artifact to sign (binaries, dmg, or provisioned).
+    required: true
+  rcodesign-blob-uri:
+    description: Azure Blob URI for the prebuilt Linux/amd64 rcodesign binary.
+    required: true
+  rcodesign-sha256:
+    description: Expected SHA-256 digest for the prebuilt rcodesign binary.
+    required: true
+  akv-pkcs11-library-blob-uri:
+    description: Azure Blob URI for the prebuilt Linux/amd64 AKV PKCS11 provider library.
+    required: true
+  akv-pkcs11-library-sha256:
+    description: Expected SHA-256 digest for the prebuilt AKV PKCS11 provider library.
+    required: true
+  azure-client-id:
+    description: GitHub OIDC client ID for the Azure signer application.
+    required: true
+  azure-tenant-id:
+    description: Azure tenant ID for the signer application.
+    required: true
+  azure-subscription-id:
+    description: Azure subscription ID that owns the signing vault.
+    required: true
+  key-vault-name:
+    description: Azure Key Vault name containing the certificate-backed signing key.
+    required: true
+  key-name:
+    description: Key Vault certificate/key name used as the PKCS11 key label.
+    required: true
+  key-version:
+    description: Optional Key Vault key version to pin while signing.
+    required: false
+    default: ""
+  certificate-sha256:
+    description: Optional expected SHA-256 fingerprint for the downloaded public certificate.
+    required: false
+    default: ""
+  signer-service-enabled:
+    description: Opt in to signer-service for signing only; Azure still supplies tools, certificates, and notarization.
+    required: false
+    default: "false"
+  signer-service-endpoint:
+    description: Approved signer-service HTTPS origin and GitHub OIDC audience.
+    required: false
+    default: ""
+  signer-service-purpose:
+    description: Approved signer-service purpose for this release caller.
+    required: false
+    default: ""
+  signer-service-key-id:
+    description: Exact signer-service key ID matching the pinned signing certificate.
+    required: false
+    default: ""
+  akv-notarization-key-name:
+    description: Key Vault name of the App Store Connect signing key.
+    required: true
+  akv-notarization-key-version:
+    description: Key Vault version of the App Store Connect signing key.
+    required: true
+  target:
+    description: Rust target triple from the release matrix.
+    required: false
+  binaries:
+    description: Space-separated executable names from the release matrix.
+    required: false
+  bundle:
+    description: Release bundle name (primary or app-server).
+    required: false
+runs:
+  using: composite
+  steps:
+    - name: Validate the signing request
+      shell: bash
+      env:
+        ARTIFACT: ${{ inputs.artifact }}
+        BUNDLE: ${{ inputs.bundle }}
+        BINARIES: ${{ inputs.binaries }}
+        SIGNING_TARGET: ${{ inputs.target }}
+      run: |
+        case "$ARTIFACT" in
+          binaries) test -n "$SIGNING_TARGET" && test -n "$BINARIES" && [[ "$BUNDLE" == primary || "$BUNDLE" == app-server ]] ;;
+          dmg) test -n "$SIGNING_TARGET" ;;
+          provisioned) ;;
+          *) echo "Unknown signing artifact: $ARTIFACT" >&2; exit 1 ;;
+        esac
+
+    - name: Configure the signing provider
+      uses: ./.github/actions/setup-akv-pkcs11-codesigning
+      with:
+        rcodesign-blob-uri: ${{ inputs.rcodesign-blob-uri }}
+        rcodesign-sha256: ${{ inputs.rcodesign-sha256 }}
+        akv-pkcs11-library-blob-uri: ${{ inputs.akv-pkcs11-library-blob-uri }}
+        akv-pkcs11-library-sha256: ${{ inputs.akv-pkcs11-library-sha256 }}
+        azure-client-id: ${{ inputs.azure-client-id }}
+        azure-tenant-id: ${{ inputs.azure-tenant-id }}
+        azure-subscription-id: ${{ inputs.azure-subscription-id }}
+        key-vault-name: ${{ inputs.key-vault-name }}
+        key-name: ${{ inputs.key-name }}
+        key-version: ${{ inputs.key-version }}
+        certificate-sha256: ${{ inputs.certificate-sha256 }}
+        signer-service-enabled: ${{ inputs.signer-service-enabled }}
+        signer-service-endpoint: ${{ inputs.signer-service-endpoint }}
+        signer-service-purpose: ${{ inputs.signer-service-purpose }}
+        signer-service-key-id: ${{ inputs.signer-service-key-id }}
+
+    - name: Sign and notarize macOS binaries
+      if: inputs.artifact == 'binaries'
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        BINARIES: ${{ inputs.binaries }}
+        APPLE_NOTARIZATION_AKV_KEY_NAME: ${{ inputs.akv-notarization-key-name }}
+        APPLE_NOTARIZATION_AKV_KEY_VERSION: ${{ inputs.akv-notarization-key-version }}
+      run: |
+        set -euo pipefail
+
+        input_dir="${RUNNER_TEMP}/unsigned-macos"
+        output_dir="${GITHUB_WORKSPACE}/signed-macos/${TARGET}"
+        report_dir="${GITHUB_WORKSPACE}/macos-binary-signing-verification/${TARGET}"
+        mkdir -p "$output_dir" "$report_dir"
+
+        for binary in ${BINARIES}; do
+          unsigned_path="${input_dir}/${binary}-${TARGET}-unsigned.zst"
+          signed_path="${output_dir}/${binary}"
+          if [[ ! -f "$unsigned_path" ]]; then
+            echo "Unsigned binary $unsigned_path not found"
+            exit 1
+          fi
+
+          zstd -d --stdout "$unsigned_path" >"$signed_path"
+          chmod 0755 "$signed_path"
+
+          entitlements="${GITHUB_WORKSPACE}/.github/scripts/macos-signing/${binary}.entitlements.plist"
+          if [[ ! -f "$entitlements" ]]; then
+            echo "Entitlements file $entitlements not found"
+            exit 1
+          fi
+
+          .github/scripts/macos-signing/sign_macos_code.sh \
+            --target "$signed_path" \
+            --identity unused \
+            --deep false \
+            --identifier "$binary" \
+            --options runtime \
+            --timestamp true \
+            --entitlements "$entitlements"
+
+          mkdir -p "${report_dir}/${binary}"
+          rcodesign print-signature-info "$signed_path" \
+            >"${report_dir}/${binary}/signature-info.yaml"
+
+          .github/scripts/macos-signing/notarize_macos_binary_with_akv.sh \
+            --binary "$signed_path" \
+            --report-dir "${report_dir}/${binary}"
+        done
+
+    - name: Fetch, sign, and notarize pinned macOS helpers
+      if: ${{ inputs.artifact == 'binaries' && inputs.bundle == 'primary' }}
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        APPLE_NOTARIZATION_AKV_KEY_NAME: ${{ inputs.akv-notarization-key-name }}
+        APPLE_NOTARIZATION_AKV_KEY_VERSION: ${{ inputs.akv-notarization-key-version }}
+      run: |
+        set -euo pipefail
+
+        signed_root="${GITHUB_WORKSPACE}/signed-resources/${TARGET}"
+        mkdir -p "$signed_root"
+
+        PYTHONPATH="${GITHUB_WORKSPACE}/scripts" python3 - "$TARGET" "$signed_root" <<'PY'
+        import shutil
+        import sys
+        from pathlib import Path
+
+        from codex_package.ripgrep import fetch_rg
+        from codex_package.targets import TARGET_SPECS
+
+        spec = TARGET_SPECS[sys.argv[1]]
+        signed_root = Path(sys.argv[2])
+        shutil.copy2(fetch_rg(spec), signed_root / "rg")
+        PY
+
+        for resource in rg; do
+          binary="${signed_root}/${resource}"
+          report_dir="${GITHUB_WORKSPACE}/macos-binary-signing-verification/${TARGET}/${resource}"
+          mkdir -p "$report_dir"
+          chmod 0755 "$binary"
+          .github/scripts/macos-signing/sign_macos_code.sh \
+            --target "$binary" \
+            --identity unused \
+            --deep false \
+            --identifier "com.openai.codex.${resource}" \
+            --options runtime \
+            --timestamp true
+
+          rcodesign print-signature-info "$binary" \
+            >"${report_dir}/signature-info.yaml"
+
+          .github/scripts/macos-signing/notarize_macos_binary_with_akv.sh \
+            --binary "$binary" \
+            --report-dir "$report_dir"
+        done
+
+    - name: Sign and notarize voice runtime
+      if: ${{ inputs.artifact == 'binaries' && inputs.bundle == 'primary' }}
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        APPLE_NOTARIZATION_AKV_KEY_NAME: ${{ inputs.akv-notarization-key-name }}
+        APPLE_NOTARIZATION_AKV_KEY_VERSION: ${{ inputs.akv-notarization-key-version }}
+      run: |
+        set -euo pipefail
+        unsigned="${RUNNER_TEMP}/unsigned-voice/extracted"
+        signed="${GITHUB_WORKSPACE}/signed-voice/${TARGET}"
+        mkdir -p "$unsigned" "$signed"
+        tar -xzf "${RUNNER_TEMP}/unsigned-voice/voice-unsigned-${TARGET}.tar.gz" -C "$unsigned"
+        python3 third_party/voice/release_runtime.py stage \
+          --target "$TARGET" --source "$unsigned/runtime" --output "$signed/runtime"
+        cp "$unsigned/codex-voice-host" "$signed/codex-voice-host"
+        chmod 0755 "$signed/codex-voice-host"
+
+        while IFS= read -r -d '' library; do
+          name="$(basename "$library")"
+          .github/scripts/macos-signing/sign_macos_code.sh \
+            --target "$library" --identity unused --deep false \
+            --identifier "com.openai.codex.voice.${name}" \
+            --options runtime --timestamp true
+        done < <(find "$signed/runtime" -name '*.dylib' -type f -print0)
+        .github/scripts/macos-signing/sign_macos_code.sh \
+          --target "$signed/codex-voice-host" --identity unused --deep false \
+          --identifier com.openai.codex.voice-host --options runtime --timestamp true \
+          --entitlements .github/scripts/macos-signing/codex-voice-host.entitlements.plist
+
+        # Notarize the actual signed closure together, then hash those bytes.
+        (cd "$signed" && zip -qr "${RUNNER_TEMP}/voice-${TARGET}.zip" runtime codex-voice-host)
+        report_dir="${GITHUB_WORKSPACE}/macos-binary-signing-verification/${TARGET}/voice"
+        mkdir -p "$report_dir"
+        python3 .github/scripts/macos-signing/notarize_with_akv.py \
+          --file "${RUNNER_TEMP}/voice-${TARGET}.zip" \
+          --report-log "${report_dir}/notarization.json" \
+          --max-wait-seconds 600
+        python3 third_party/voice/release_runtime.py seal \
+          --target "$TARGET" --output "$signed/runtime"
+        tar -C "$signed" -czf "${GITHUB_WORKSPACE}/signed-voice-${TARGET}.tar.gz" \
+          runtime codex-voice-host
+
+    - name: Sign, notarize, and staple macOS DMG
+      if: inputs.artifact == 'dmg'
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        APPLE_NOTARIZATION_AKV_KEY_NAME: ${{ inputs.akv-notarization-key-name }}
+        APPLE_NOTARIZATION_AKV_KEY_VERSION: ${{ inputs.akv-notarization-key-version }}
+      run: |
+        set -euo pipefail
+
+        dmg_path="${RUNNER_TEMP}/unsigned-dmg/codex-${TARGET}.dmg"
+        report_dir="${GITHUB_WORKSPACE}/macos-dmg-signing-verification/${TARGET}"
+        if [[ ! -f "$dmg_path" ]]; then
+          echo "Unsigned DMG $dmg_path not found"
+          exit 1
+        fi
+
+        .github/scripts/macos-signing/sign_macos_code.sh \
+          --target "$dmg_path" \
+          --identity unused \
+          --deep false \
+          --timestamp true
+
+        mkdir -p "$report_dir"
+        rcodesign print-signature-info "$dmg_path" \
+          >"${report_dir}/signature-info-before-notarization.yaml"
+
+        .github/scripts/macos-signing/notarize_macos_dmg_with_akv.sh \
+          --dmg "$dmg_path" \
+          --report-dir "$report_dir"
+
+        rcodesign print-signature-info "$dmg_path" \
+          >"${report_dir}/signature-info.yaml"
+
+    - name: Sign and notarize the provisioned bundle
+      if: inputs.artifact == 'provisioned'
+      env:
+        APPLE_NOTARIZATION_AKV_KEY_NAME: ${{ inputs.akv-notarization-key-name }}
+        APPLE_NOTARIZATION_AKV_KEY_VERSION: ${{ inputs.akv-notarization-key-version }}
+      shell: bash
+      run: |
+        python3 .github/scripts/macos-signing/sign_macos_cli_package.py sign package \
+          --profile "$RUNNER_TEMP/codex-cli.provisionprofile" --profile-sha256 "$PROFILE_SHA256" \
+          --certificate-sha256 "$CERTIFICATE_SHA256" --team-id "$TEAM_ID"
+        mkdir signed
+        tar -czf "signed/codex-provisioned-package-$TARGET$ARTIFACT_SUFFIX.tar.gz" -C package \
+          bin codex-resources codex-path codex-package.json CodexCLI.app

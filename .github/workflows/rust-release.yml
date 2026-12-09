@@ -701,9 +701,10 @@ jobs:
           name: voice-${{ matrix.target }}-unsigned
           path: ${{ runner.temp }}/unsigned-voice
 
-      - name: Set up AKV PKCS11 macOS signing
-        uses: ./.github/actions/setup-akv-pkcs11-codesigning
+      - name: Sign and notarize macOS binaries and helpers
+        uses: ./.github/scripts/macos-signing/actions/sign
         with:
+          artifact: binaries
           rcodesign-blob-uri: ${{ secrets.AKV_CODESIGN_RCODESIGN_BLOB_URI }}
           rcodesign-sha256: ${{ secrets.AKV_CODESIGN_RCODESIGN_SHA256 }}
           akv-pkcs11-library-blob-uri: ${{ secrets.AKV_CODESIGN_PKCS11_LIBRARY_BLOB_URI }}
@@ -719,146 +720,11 @@ jobs:
           signer-service-endpoint: ${{ vars.CODEX_PUBLIC_MACOS_SIGNER_SERVICE_ENDPOINT }}
           signer-service-purpose: ${{ vars.CODEX_PUBLIC_MACOS_SIGNER_SERVICE_PURPOSE }}
           signer-service-key-id: ${{ vars.CODEX_PUBLIC_MACOS_SIGNER_SERVICE_KEY_ID }}
-
-      - name: Sign and notarize macOS binaries
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-          BINARIES: ${{ matrix.binaries }}
-          APPLE_NOTARIZATION_AKV_KEY_NAME: ${{ secrets.AKV_NOTARIZATION_KEY_NAME }}
-          APPLE_NOTARIZATION_AKV_KEY_VERSION: ${{ secrets.AKV_NOTARIZATION_KEY_VERSION }}
-        run: |
-          set -euo pipefail
-
-          input_dir="${RUNNER_TEMP}/unsigned-macos"
-          output_dir="${GITHUB_WORKSPACE}/signed-macos/${TARGET}"
-          report_dir="${GITHUB_WORKSPACE}/macos-binary-signing-verification/${TARGET}"
-          mkdir -p "$output_dir" "$report_dir"
-
-          for binary in ${BINARIES}; do
-            unsigned_path="${input_dir}/${binary}-${TARGET}-unsigned.zst"
-            signed_path="${output_dir}/${binary}"
-            if [[ ! -f "$unsigned_path" ]]; then
-              echo "Unsigned binary $unsigned_path not found"
-              exit 1
-            fi
-
-            zstd -d --stdout "$unsigned_path" >"$signed_path"
-            chmod 0755 "$signed_path"
-
-            entitlements="${GITHUB_WORKSPACE}/.github/scripts/macos-signing/${binary}.entitlements.plist"
-            if [[ ! -f "$entitlements" ]]; then
-              echo "Entitlements file $entitlements not found"
-              exit 1
-            fi
-
-            .github/scripts/macos-signing/sign_macos_code.sh \
-              --target "$signed_path" \
-              --identity unused \
-              --deep false \
-              --identifier "$binary" \
-              --options runtime \
-              --timestamp true \
-              --entitlements "$entitlements"
-
-            mkdir -p "${report_dir}/${binary}"
-            rcodesign print-signature-info "$signed_path" \
-              >"${report_dir}/${binary}/signature-info.yaml"
-
-            .github/scripts/macos-signing/notarize_macos_binary_with_akv.sh \
-              --binary "$signed_path" \
-              --report-dir "${report_dir}/${binary}"
-          done
-
-      - name: Fetch, sign, and notarize pinned macOS helpers
-        if: ${{ matrix.bundle == 'primary' }}
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-          APPLE_NOTARIZATION_AKV_KEY_NAME: ${{ secrets.AKV_NOTARIZATION_KEY_NAME }}
-          APPLE_NOTARIZATION_AKV_KEY_VERSION: ${{ secrets.AKV_NOTARIZATION_KEY_VERSION }}
-        run: |
-          set -euo pipefail
-
-          signed_root="${GITHUB_WORKSPACE}/signed-resources/${TARGET}"
-          mkdir -p "$signed_root"
-
-          PYTHONPATH="${GITHUB_WORKSPACE}/scripts" python3 - "$TARGET" "$signed_root" <<'PY'
-          import shutil
-          import sys
-          from pathlib import Path
-
-          from codex_package.ripgrep import fetch_rg
-          from codex_package.targets import TARGET_SPECS
-
-          spec = TARGET_SPECS[sys.argv[1]]
-          signed_root = Path(sys.argv[2])
-          shutil.copy2(fetch_rg(spec), signed_root / "rg")
-          PY
-
-          for resource in rg; do
-            binary="${signed_root}/${resource}"
-            report_dir="${GITHUB_WORKSPACE}/macos-binary-signing-verification/${TARGET}/${resource}"
-            mkdir -p "$report_dir"
-            chmod 0755 "$binary"
-            .github/scripts/macos-signing/sign_macos_code.sh \
-              --target "$binary" \
-              --identity unused \
-              --deep false \
-              --identifier "com.openai.codex.${resource}" \
-              --options runtime \
-              --timestamp true
-
-            rcodesign print-signature-info "$binary" \
-              >"${report_dir}/signature-info.yaml"
-
-            .github/scripts/macos-signing/notarize_macos_binary_with_akv.sh \
-              --binary "$binary" \
-              --report-dir "$report_dir"
-          done
-
-      - name: Sign and notarize voice runtime
-        if: ${{ matrix.bundle == 'primary' }}
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-          APPLE_NOTARIZATION_AKV_KEY_NAME: ${{ secrets.AKV_NOTARIZATION_KEY_NAME }}
-          APPLE_NOTARIZATION_AKV_KEY_VERSION: ${{ secrets.AKV_NOTARIZATION_KEY_VERSION }}
-        run: |
-          set -euo pipefail
-          unsigned="${RUNNER_TEMP}/unsigned-voice/extracted"
-          signed="${GITHUB_WORKSPACE}/signed-voice/${TARGET}"
-          mkdir -p "$unsigned" "$signed"
-          tar -xzf "${RUNNER_TEMP}/unsigned-voice/voice-unsigned-${TARGET}.tar.gz" -C "$unsigned"
-          python3 third_party/voice/release_runtime.py stage \
-            --target "$TARGET" --source "$unsigned/runtime" --output "$signed/runtime"
-          cp "$unsigned/codex-voice-host" "$signed/codex-voice-host"
-          chmod 0755 "$signed/codex-voice-host"
-
-          while IFS= read -r -d '' library; do
-            name="$(basename "$library")"
-            .github/scripts/macos-signing/sign_macos_code.sh \
-              --target "$library" --identity unused --deep false \
-              --identifier "com.openai.codex.voice.${name}" \
-              --options runtime --timestamp true
-          done < <(find "$signed/runtime" -name '*.dylib' -type f -print0)
-          .github/scripts/macos-signing/sign_macos_code.sh \
-            --target "$signed/codex-voice-host" --identity unused --deep false \
-            --identifier com.openai.codex.voice-host --options runtime --timestamp true \
-            --entitlements .github/scripts/macos-signing/codex-voice-host.entitlements.plist
-
-          # Notarize the actual signed closure together, then hash those bytes.
-          (cd "$signed" && zip -qr "${RUNNER_TEMP}/voice-${TARGET}.zip" runtime codex-voice-host)
-          report_dir="${GITHUB_WORKSPACE}/macos-binary-signing-verification/${TARGET}/voice"
-          mkdir -p "$report_dir"
-          python3 .github/scripts/macos-signing/notarize_with_akv.py \
-            --file "${RUNNER_TEMP}/voice-${TARGET}.zip" \
-            --report-log "${report_dir}/notarization.json" \
-            --max-wait-seconds 600
-          python3 third_party/voice/release_runtime.py seal \
-            --target "$TARGET" --output "$signed/runtime"
-          tar -C "$signed" -czf "${GITHUB_WORKSPACE}/signed-voice-${TARGET}.tar.gz" \
-            runtime codex-voice-host
+          akv-notarization-key-name: ${{ secrets.AKV_NOTARIZATION_KEY_NAME }}
+          akv-notarization-key-version: ${{ secrets.AKV_NOTARIZATION_KEY_VERSION }}
+          target: ${{ matrix.target }}
+          binaries: ${{ matrix.binaries }}
+          bundle: ${{ matrix.bundle }}
 
       - name: Upload signed voice runtime
         if: ${{ matrix.bundle == 'primary' }}
@@ -959,49 +825,13 @@ jobs:
           name: voice-${{ matrix.target }}-signed${{ env.ARTIFACT_SUFFIX }}
           path: ${{ runner.temp }}/signed-voice
 
-      - name: Verify signed voice runtime
-        if: ${{ matrix.bundle == 'primary' }}
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          root="${RUNNER_TEMP}/signed-voice/${TARGET}"
-          mkdir -p "$root"
-          tar -xzf "${RUNNER_TEMP}/signed-voice/signed-voice-${TARGET}.tar.gz" -C "$root"
-          case "$TARGET" in
-            aarch64-apple-darwin) arch=arm64 ;;
-            x86_64-apple-darwin) arch=x86_64 ;;
-            *) exit 1 ;;
-          esac
-          PYTHONPATH="${GITHUB_WORKSPACE}/third_party/voice" python3 - "$root/runtime" "$TARGET" <<'PY'
-          from pathlib import Path
-          import sys
-          from package_runtime import runtime_files
-          runtime_files(Path(sys.argv[1]).resolve(strict=True), sys.argv[2], public_release=True)
-          PY
-          while IFS= read -r -d '' binary; do
-            lipo "$binary" -verify_arch "$arch"
-            codesign --verify --strict --verbose=2 "$binary"
-          done < <(find "$root/runtime" -name '*.dylib' -type f -print0)
-          lipo "$root/codex-voice-host" -verify_arch "$arch"
-          codesign --verify --strict --verbose=2 "$root/codex-voice-host"
-
-      - name: Verify signed macOS binaries
-        shell: bash
-        run: |
-          set -euo pipefail
-          for binary in ${{ matrix.binaries }}; do
-            binary_path="target/${{ matrix.target }}/release/${binary}"
-            chmod 0755 "$binary_path"
-            codesign --verify --strict --verbose=2 "$binary_path"
-          done
-
-          for resource in rg; do
-            resource_path="signed-resources/${{ matrix.target }}/${resource}"
-            chmod 0755 "$resource_path"
-            codesign --verify --strict --verbose=2 "$resource_path"
-          done
+      - name: Verify macOS binaries and voice runtime
+        uses: ./.github/scripts/macos-signing/actions/verify
+        with:
+          artifact: binaries
+          target: ${{ matrix.target }}
+          binaries: ${{ matrix.binaries }}
+          bundle: ${{ matrix.bundle }}
 
       - name: Stage macOS artifacts
         shell: bash
@@ -1217,9 +1047,10 @@ jobs:
           name: ${{ matrix.artifact_name }}-unsigned-dmg${{ env.ARTIFACT_SUFFIX }}
           path: ${{ runner.temp }}/unsigned-dmg
 
-      - name: Set up AKV PKCS11 macOS signing
-        uses: ./.github/actions/setup-akv-pkcs11-codesigning
+      - name: Sign and notarize the macOS DMG
+        uses: ./.github/scripts/macos-signing/actions/sign
         with:
+          artifact: dmg
           rcodesign-blob-uri: ${{ secrets.AKV_CODESIGN_RCODESIGN_BLOB_URI }}
           rcodesign-sha256: ${{ secrets.AKV_CODESIGN_RCODESIGN_SHA256 }}
           akv-pkcs11-library-blob-uri: ${{ secrets.AKV_CODESIGN_PKCS11_LIBRARY_BLOB_URI }}
@@ -1235,39 +1066,9 @@ jobs:
           signer-service-endpoint: ${{ vars.CODEX_PUBLIC_MACOS_SIGNER_SERVICE_ENDPOINT }}
           signer-service-purpose: ${{ vars.CODEX_PUBLIC_MACOS_SIGNER_SERVICE_PURPOSE }}
           signer-service-key-id: ${{ vars.CODEX_PUBLIC_MACOS_SIGNER_SERVICE_KEY_ID }}
-
-      - name: Sign, notarize, and staple macOS DMG
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-          APPLE_NOTARIZATION_AKV_KEY_NAME: ${{ secrets.AKV_NOTARIZATION_KEY_NAME }}
-          APPLE_NOTARIZATION_AKV_KEY_VERSION: ${{ secrets.AKV_NOTARIZATION_KEY_VERSION }}
-        run: |
-          set -euo pipefail
-
-          dmg_path="${RUNNER_TEMP}/unsigned-dmg/codex-${TARGET}.dmg"
-          report_dir="${GITHUB_WORKSPACE}/macos-dmg-signing-verification/${TARGET}"
-          if [[ ! -f "$dmg_path" ]]; then
-            echo "Unsigned DMG $dmg_path not found"
-            exit 1
-          fi
-
-          .github/scripts/macos-signing/sign_macos_code.sh \
-            --target "$dmg_path" \
-            --identity unused \
-            --deep false \
-            --timestamp true
-
-          mkdir -p "$report_dir"
-          rcodesign print-signature-info "$dmg_path" \
-            >"${report_dir}/signature-info-before-notarization.yaml"
-
-          .github/scripts/macos-signing/notarize_macos_dmg_with_akv.sh \
-            --dmg "$dmg_path" \
-            --report-dir "$report_dir"
-
-          rcodesign print-signature-info "$dmg_path" \
-            >"${report_dir}/signature-info.yaml"
+          akv-notarization-key-name: ${{ secrets.AKV_NOTARIZATION_KEY_NAME }}
+          akv-notarization-key-version: ${{ secrets.AKV_NOTARIZATION_KEY_VERSION }}
+          target: ${{ matrix.target }}
 
       - name: Upload signed macOS DMG
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
@@ -1355,181 +1156,14 @@ jobs:
           name: ${{ matrix.artifact_name }}-signed-dmg${{ env.ARTIFACT_SUFFIX }}
           path: ${{ runner.temp }}/signed-dmg
 
-      - name: Verify signed macOS artifacts
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          target="${{ matrix.target }}"
-          packaged_dir="dist/${target}"
-          case "$target" in
-            aarch64-apple-darwin) expected_arch="arm64" ;;
-            x86_64-apple-darwin) expected_arch="x86_64" ;;
-            *)
-              echo "Unexpected macOS target: $target"
-              exit 1
-              ;;
-          esac
-
-          verify_signed_binary() {
-            local path="$1"
-            local binary="$2"
-            local actual_entitlements expected_entitlements normalized_actual normalized_expected
-
-            chmod 0755 "$path"
-            lipo "$path" -verify_arch "$expected_arch"
-            codesign --verify --strict --verbose=2 "$path"
-
-            expected_entitlements="${GITHUB_WORKSPACE}/.github/scripts/macos-signing/${binary}.entitlements.plist"
-            if [[ ! -f "$expected_entitlements" ]]; then
-              echo "Expected entitlements file $expected_entitlements not found"
-              exit 1
-            fi
-            actual_entitlements="$(mktemp)"
-            normalized_actual="$(mktemp)"
-            normalized_expected="$(mktemp)"
-            codesign -d --entitlements :- "$path" >"$actual_entitlements"
-            # An omitted entitlement blob is valid only when the expected plist is empty.
-            python3 - "$expected_entitlements" "$actual_entitlements" <<'PY'
-          import plistlib
-          import sys
-          from pathlib import Path
-          expected, actual = map(Path, sys.argv[1:])
-          if not actual.stat().st_size and plistlib.loads(expected.read_bytes()) == {}:
-              actual.write_bytes(expected.read_bytes())
-          PY
-            plutil -convert xml1 -o "$normalized_actual" "$actual_entitlements"
-            plutil -convert xml1 -o "$normalized_expected" "$expected_entitlements"
-            diff -u "$normalized_expected" "$normalized_actual"
-            rm -f "$actual_entitlements" "$normalized_actual" "$normalized_expected"
-          }
-
-          for binary in ${{ matrix.binaries }}; do
-            binary_path="${RUNNER_TEMP}/signed-binaries/${binary}"
-            verify_signed_binary "$binary_path" "$binary"
-
-            # The app-server package contains both helpers, but their standalone archives
-            # are omitted above to avoid duplicate release asset names.
-            if [[ "${{ matrix.bundle }}" == "app-server" && ( "$binary" == "codex-code-mode-host" || "$binary" == "codex-exec-server" ) ]]; then
-              continue
-            fi
-
-            direct_archive_dir="${RUNNER_TEMP}/direct-archive-${binary}-${target}"
-            rm -rf "$direct_archive_dir"
-            mkdir -p "$direct_archive_dir"
-            tar -xzf "${packaged_dir}/${binary}-${target}.tar.gz" -C "$direct_archive_dir"
-            verify_signed_binary "${direct_archive_dir}/${binary}-${target}" "$binary"
-
-            direct_zstd_path="${RUNNER_TEMP}/${binary}-${target}-from-zstd"
-            zstd -d --stdout "${packaged_dir}/${binary}-${target}.zst" >"$direct_zstd_path"
-            verify_signed_binary "$direct_zstd_path" "$binary"
-          done
-
-          case "${{ matrix.bundle }}" in
-            primary)
-              package_stem="codex-package"
-              package_entrypoint="codex"
-              ;;
-            app-server)
-              package_stem="codex-app-server-package"
-              package_entrypoint="codex-app-server"
-              ;;
-            *)
-              echo "Unexpected macOS bundle: ${{ matrix.bundle }}"
-              exit 1
-              ;;
-          esac
-
-          package_dir="${RUNNER_TEMP}/${package_stem}-${target}"
-          rm -rf "$package_dir"
-          mkdir -p "$package_dir"
-          tar -xzf "${packaged_dir}/${package_stem}-${target}.tar.gz" -C "$package_dir"
-          verify_signed_binary "${package_dir}/bin/${package_entrypoint}" "$package_entrypoint"
-          verify_signed_binary "${package_dir}/bin/codex-code-mode-host" "codex-code-mode-host"
-          verify_signed_binary "${package_dir}/bin/codex-exec-server" "codex-exec-server"
-
-          for resource in \
-            "${package_dir}/codex-path/rg"
-          do
-            chmod 0755 "$resource"
-            lipo "$resource" -verify_arch "$expected_arch"
-            codesign --verify --strict --verbose=2 "$resource"
-            entitlements="$(mktemp)"
-            codesign -d --entitlements :- "$resource" >"$entitlements"
-            if [[ -s "$entitlements" ]]; then
-              echo "Bundled helper $resource must not have code-signing entitlements." >&2
-              plutil -p "$entitlements" >&2
-              exit 1
-            fi
-            rm -f "$entitlements"
-          done
-
-          if [[ "${{ matrix.bundle }}" == "primary" ]]; then
-            voice="${package_dir}/codex-resources/voice"
-            [[ -f "${voice}/lib/libgstreamer-1.0.0.dylib" ]]
-            export VOICE_BUILD_COMMIT="$(git rev-parse HEAD)"
-            PYTHONPATH="${GITHUB_WORKSPACE}/third_party/voice" python3 - "$voice" "$target" "$package_dir" <<'PY'
-          import json
-          import sys
-          from pathlib import Path
-          from package_runtime import runtime_files
-          from runtime import digest
-
-          voice, target, package = map(Path, sys.argv[1:])
-          runtime_files(voice.resolve(strict=True), str(target), public_release=True)
-          manifest = json.loads((voice / "manifest.json").read_text())
-          assert manifest["buildCommit"] == __import__("os").environ["VOICE_BUILD_COMMIT"]
-          for relative, expected in manifest["sha256"].items():
-              assert digest(package / relative) == expected, relative
-          PY
-            helper="${voice}/bin/codex-voice-host"
-            [[ "$("$helper" --build-commit)" == "$VOICE_BUILD_COMMIT" ]]
-            while IFS= read -r -d '' library; do
-              lipo "$library" -verify_arch "$expected_arch"
-              codesign --verify --strict --verbose=2 "$library"
-            done < <(find "$voice" -name '*.dylib' -type f -print0)
-            verify_signed_binary "$helper" "codex-voice-host"
-          fi
-
-          if [[ "${{ matrix.verify_dmg }}" != "true" ]]; then
-            exit 0
-          fi
-
-          dmg_path="${RUNNER_TEMP}/signed-dmg/codex-${target}.dmg"
-          mount_dir="${RUNNER_TEMP}/codex-dmg-mount-${target}"
-          if [[ ! -f "$dmg_path" ]]; then
-            echo "Signed DMG $dmg_path not found"
-            exit 1
-          fi
-
-          hdiutil verify "$dmg_path"
-          codesign --verify --strict --verbose=2 "$dmg_path"
-          xcrun stapler validate "$dmg_path"
-
-          rm -rf "$mount_dir"
-          mkdir -p "$mount_dir"
-          hdiutil attach "$dmg_path" -nobrowse -readonly -mountpoint "$mount_dir"
-          cleanup_mount() {
-            hdiutil detach "$mount_dir" >/dev/null
-          }
-          trap cleanup_mount EXIT
-
-          for binary in ${{ matrix.binaries }}; do
-            verify_signed_binary "${mount_dir}/${binary}" "$binary"
-          done
-
-          if [[ "${{ matrix.bundle }}" == "primary" ]]; then
-            [[ "$(readlink "${mount_dir}/codex")" == "bin/codex" ]]
-            cmp "${mount_dir}/codex-package.json" "${package_dir}/codex-package.json"
-            cmp "${mount_dir}/codex-resources/voice/manifest.json" \
-              "${package_dir}/codex-resources/voice/manifest.json"
-            cmp "${mount_dir}/codex-resources/voice/bin/codex-voice-host" \
-              "${package_dir}/codex-resources/voice/bin/codex-voice-host"
-          fi
-
-          cleanup_mount
-          trap - EXIT
-          cp "$dmg_path" "dist/${target}/codex-${target}.dmg"
+      - name: Verify macOS release artifacts
+        uses: ./.github/scripts/macos-signing/actions/verify
+        with:
+          artifact: artifacts
+          target: ${{ matrix.target }}
+          binaries: ${{ matrix.binaries }}
+          bundle: ${{ matrix.bundle }}
+          verify-dmg: ${{ matrix.verify_dmg }}
 
       - name: Suffix Bazel artifact filenames
         if: ${{ matrix.build-system == 'bazel' }}
