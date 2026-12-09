@@ -291,9 +291,11 @@ impl Classification {
                     trusted_skill_paths: &trusted_skill_paths,
                     node_repl_images: Some(&node_repl_images),
                 };
-                guardian_config
-                    .transcript
-                    .collect_with_retained(context_input, retained.as_deref())
+                guardian_config.transcript.collect_with_retained(
+                    context_input,
+                    retained.as_deref(),
+                    codex_core::guardian_review::exec_output_matcher(&thread),
+                )
             });
         let evidence = match transcript {
             Ok(transcript) => transcript,

@@ -1,4 +1,4 @@
-//! Host adapter types and assessment results for synchronous Guardian review.
+//! Host adapters and assessment results for Guardian review.
 //! The extension supplies agent startup and owns the reviewer pool and its lifecycle.
 
 pub use crate::guardian::GuardianReviewSession;
@@ -9,6 +9,7 @@ pub use crate::mcp_tool_call::conversation_history::conversation_history_tools;
 
 use crate::session::session::Session;
 use codex_history::RolloutItem;
+use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::GuardianResponseAttribution;
 use codex_protocol::protocol::RawResponseCompletedEvent;
@@ -17,6 +18,14 @@ use std::sync::Weak;
 
 /// Reviewers are pooled across turns, so only the requesting thread is bound here.
 pub(crate) struct GuardianParent(pub(crate) Weak<Session>);
+
+/// Match Code Mode exec outputs against the actor's complete, retained tool inventory.
+pub fn exec_output_matcher(
+    thread: &crate::CodexThread,
+) -> impl Fn(&ResponseItem, &[String]) -> bool + '_ {
+    let calls = &thread.session.services.executed_tool_calls;
+    move |output, names| calls.exec_output_matches(output, names)
+}
 
 impl crate::CodexThread {
     /// Save a classifier response on the requesting turn, even after that turn ends.

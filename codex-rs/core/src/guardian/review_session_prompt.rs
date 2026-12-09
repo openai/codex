@@ -1,7 +1,7 @@
 //! Captures synchronous evidence once for the common preparation pass.
 //! Reviewer-history token measurement is needed only for captured images.
 
-use codex_guardian_context::ElasticSection;
+use codex_guardian_context::ElasticBudgetConfig;
 use codex_guardian_reviewer::GuardianPromptItems;
 use codex_protocol::models::ImageDetail;
 use codex_protocol::models::ImageReference;
@@ -36,12 +36,7 @@ pub(super) async fn build_guardian_prompt_items(
         .spawn_config
         .guardian_sync_elastic_budget
         .as_ref()
-        .filter(|budget| {
-            budget
-                .sections
-                .contains_key(&ElasticSection::TranscriptSelectedExecResults)
-        })
-        .map_or(&[][..], |budget| budget.selected_exec_tool_names.as_slice());
+        .map_or(&[][..], ElasticBudgetConfig::selected_exec_tools);
     let select_exec_output = |output: &ResponseItem| {
         params
             .parent_session

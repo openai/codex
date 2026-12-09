@@ -114,8 +114,8 @@ async fn configured_reset_limit_rebuilds_history_without_rejecting_fresh_evidenc
     ] {
         let server = responses::start_mock_server().await;
         let fixture = GuardianFailureFixture::with_config(&format!(
-            "[features]\nguardianv2_decisions_comparison = true\n[features.guardianv2]\nasync_classifier_mode = 'conversation'\nasync_classifier_conversation_token_limit = {limit}\nasync_elastic_budgeting = {elastic}\n{}",
-            core_test_support::guardian::async_elastic_sections_toml(),
+            "[features]\nguardianv2_decisions_comparison = true\n[features.guardianv2]\nasync_classifier_mode = 'conversation'\nasync_classifier_conversation_token_limit = {limit}\nsync_elastic_budgeting = true\nasync_elastic_budgeting = {elastic}\n{}",
+            core_test_support::guardian::elastic_sections_toml(),
         ))
         .await?;
         let store = fixture.test.codex.thread_extension_data();

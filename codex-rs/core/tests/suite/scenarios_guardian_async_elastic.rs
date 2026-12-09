@@ -68,7 +68,7 @@ async fn async_elastic_classifier_request_history() -> anyhow::Result<()> {
     }
     let settings = format!(
         "[features.guardianv2]\nenabled = true\nsync_elastic_budgeting = false\nasync_elastic_budgeting = true\n{}\n[features.guardianv2.review_scope]\ncomputer_use_only = false\n",
-        core_test_support::guardian::async_elastic_sections_toml(),
+        core_test_support::guardian::elastic_sections_toml(),
     );
     let cloud_config = CloudConfigBundleFixture::enterprise_config(settings).into_loader();
     let test = test_codex()

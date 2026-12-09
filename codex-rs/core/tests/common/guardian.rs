@@ -17,7 +17,7 @@ pub fn elastic_budget_config() -> context::ElasticBudgetConfig {
     config
 }
 
-pub fn async_elastic_sections_toml() -> String {
+pub fn elastic_sections_toml() -> String {
     let sections = toml::Value::try_from(elastic_budget_config().sections).expect("encode limits");
-    format!("async_elastic_sections = {sections}")
+    format!("sync_elastic_sections = {sections}")
 }

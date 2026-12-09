@@ -8,6 +8,7 @@ use codex_guardian_context::ContextProfile;
 use codex_guardian_context::ContextTarget;
 use codex_guardian_context::ConversationTranscriptConfig;
 use codex_guardian_context::ConversationTranscriptOptions;
+use codex_guardian_context::ElasticBudgetConfig;
 use codex_guardian_context::GuardianRootMessage;
 #[cfg(test)]
 use codex_guardian_context::MANUAL_APPROVAL_DEVELOPER_PREFIX;
@@ -58,7 +59,7 @@ pub(crate) struct ContextInput<'a> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TranscriptConfig {
     pub(crate) format: TranscriptFormat,
-    pub(crate) elastic: Option<codex_guardian_context::ElasticBudgetConfig>,
+    pub(crate) elastic: Option<ElasticBudgetConfig>,
     pub(crate) sources: Vec<TranscriptSource>,
     pub(crate) include_images: bool,
     pub(crate) max_message_entry_tokens: usize,
@@ -89,6 +90,7 @@ impl TranscriptConfig {
         &self,
         input: ContextInput<'_>,
         retained_context: Option<&RetainedContext>,
+        exec_output_matches: impl Fn(&ResponseItem, &[String]) -> bool + Sync,
     ) -> Result<CollectedTranscript, SectionError> {
         let ContextInput {
             target,
@@ -128,11 +130,17 @@ impl TranscriptConfig {
                 },
             },
         };
+        let selected_tools = self
+            .elastic
+            .as_ref()
+            .map_or(&[][..], ElasticBudgetConfig::selected_exec_tools);
+        let select_exec_output =
+            |output: &ResponseItem| exec_output_matches(output, selected_tools);
         let context = default_registry().prepare(&SectionInput {
             target,
             history: &history,
             transcript: &profile.transcript,
-            is_selected_exec_output: None,
+            is_selected_exec_output: (!selected_tools.is_empty()).then_some(&select_exec_output),
             root_conversation,
             root_conversation_candidates,
             trusted_user_answers,
@@ -162,7 +170,7 @@ pub(super) struct CollectedTranscript {
     context: CollectedContext,
     pub(super) profile: ContextProfile,
     history_version: u64,
-    pub(super) elastic: Option<codex_guardian_context::ElasticBudgetConfig>,
+    pub(super) elastic: Option<ElasticBudgetConfig>,
 }
 
 impl CollectedTranscript {

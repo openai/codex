@@ -773,9 +773,9 @@ pub struct Config {
     pub guardian_transcript_mode: codex_protocol::TranscriptFormat,
     /// GV3 settings captured when the app-server installs the extension.
     pub guardian_v3: Option<Arc<GuardianV3ConfigToml>>,
-    /// Frozen section policy for sync Guardian; absence keeps fixed budgeting.
+    /// Shared section limits when synchronous Guardian uses elastic budgeting.
     pub guardian_sync_elastic_budget: Option<codex_guardian_context::ElasticBudgetConfig>,
-    /// Frozen section policy for async Guardian; absence keeps fixed budgeting.
+    /// The same limits when asynchronous scoring opts into elastic budgeting.
     pub guardian_async_elastic_budget: Option<codex_guardian_context::ElasticBudgetConfig>,
 
     /// Optional replacement for the gated history-retrieval instructions.
@@ -4536,27 +4536,37 @@ impl Config {
         let (guardian_policy_config, guardian_extra_policy) = resolve_guardian_policy_text(
             config_layer_stack.requirements_toml(), cfg.auto_review.as_ref(),
         );
-        let guardian_transcript_mode = cfg
-            .features
-            .as_ref()
+        let guardian = cfg.features.as_ref()
             .and_then(|features| features.guardianv2.as_ref())
             .and_then(|feature| match feature {
-                FeatureToml::Config(config) => config.transcript_mode,
+                FeatureToml::Config(guardian) => Some(guardian),
                 FeatureToml::Enabled(_) => None,
-            })
-            .unwrap_or_default();
-        let resolve_elastic_budget = |named_sections: Option<&BTreeMap<String, codex_features::GuardianElasticSectionConfigToml>>, prefix: &str| {
-                let sections = named_sections.filter(|sections| !sections.is_empty())
+            });
+        let guardian_transcript_mode = guardian.and_then(|g| g.transcript_mode).unwrap_or_default();
+        if guardian.is_some_and(|g| g.async_elastic_sections.is_some()) {
+            startup_warnings.push(
+                "`[features.guardianv2].async_elastic_sections` is deprecated and ignored. For custom limits, use `sync_elastic_sections` and set `sync_elastic_budgeting` to true for both paths or false for async only.".to_owned(),
+            );
+        }
+        let sync_elastic = guardian.and_then(|g| g.sync_elastic_budgeting);
+        let async_elastic = guardian.is_some_and(|g| g.async_elastic_budgeting == Some(true));
+        let sections = guardian.and_then(|g| g.sync_elastic_sections.as_ref());
+        // An omitted sync switch selects the built-in policy. With sync explicitly
+        // disabled, async can still use the shared table without changing capture.
+        let budget = match (sync_elastic, sections) {
+            (Some(false), _) if !async_elastic => None,
+            (None, _) | (Some(false), None) => Some(
+                codex_guardian_context::ElasticBudgetConfig::synchronous().map_err(std::io::Error::other)?,
+            ),
+            (Some(true), _) | (Some(false), Some(_)) => {
+                let sections = sections.filter(|sections| !sections.is_empty())
                     .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData,
-                        format!("{prefix}_elastic_sections is required when {prefix}_elastic_budgeting is enabled")))?;
+                        "custom elastic budgeting requires a nonempty sync_elastic_sections table"))?;
                 let mut policy = codex_guardian_context::ElasticBudgetConfig::default();
                 for (name, limits) in sections {
                     let section = codex_guardian_context::ElasticSection::deserialize(name.as_str().into_deserializer())
                         .map_err(|error: serde::de::value::Error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
                     if section == codex_guardian_context::ElasticSection::TranscriptSelectedExecResults {
-                        if prefix == "async" {
-                            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "transcript_selected_exec_results is only supported for sync elastic budgeting"));
-                        }
                         if limits.nested_tool_names.is_empty() || limits.nested_tool_names.iter().any(|name| name.trim().is_empty()) {
                             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
                                 "transcript_selected_exec_results requires nonempty nested_tool_names"));
@@ -4576,31 +4586,15 @@ impl Config {
                     }
                     if policy.sections.insert(section, section_limits).is_some() {
                         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
-                            format!("duplicate {prefix}_elastic_sections section: {name}")));
+                            format!("duplicate sync_elastic_sections section: {name}")));
                     }
                 }
                 policy.validate().map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-                Ok::<_, std::io::Error>(policy)
-            };
-        let guardian = cfg.features.as_ref()
-            .and_then(|features| features.guardianv2.as_ref())
-            .and_then(|feature| match feature {
-                FeatureToml::Config(guardian) => Some(guardian),
-                FeatureToml::Enabled(_) => None,
-            });
-        let guardian_sync_elastic_budget = match guardian.and_then(|g| g.sync_elastic_budgeting) {
-            None => Some(codex_guardian_context::ElasticBudgetConfig::synchronous()
-                .map_err(std::io::Error::other)?),
-            Some(false) => None,
-            Some(true) => Some(resolve_elastic_budget(
-                guardian.and_then(|g| g.sync_elastic_sections.as_ref()),
-                "sync",
-            )?),
+                Some(policy)
+            }
         };
-        let guardian_async_elastic_budget = guardian
-            .filter(|guardian| guardian.async_elastic_budgeting == Some(true))
-            .map(|guardian| resolve_elastic_budget(guardian.async_elastic_sections.as_ref(), "async"))
-            .transpose()?;
+        let guardian_async_elastic_budget = budget.as_ref().filter(|_| async_elastic).cloned();
+        let guardian_sync_elastic_budget = budget.filter(|_| sync_elastic != Some(false));
         let guardian_conversation_history_prompt = cfg.auto_review.as_ref().and_then(|auto_review| {
             normalize_guardian_policy_config(
                 auto_review.experimental_conversation_history_prompt.as_deref(),

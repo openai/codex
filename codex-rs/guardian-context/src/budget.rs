@@ -217,6 +217,18 @@ impl ElasticBudgetConfig {
         Ok(policy)
     }
 
+    /// Nested tools whose enclosing exec outputs have a dedicated reservation.
+    pub fn selected_exec_tools(&self) -> &[String] {
+        if self
+            .sections
+            .contains_key(&ElasticSection::TranscriptSelectedExecResults)
+        {
+            &self.selected_exec_tool_names
+        } else {
+            &[]
+        }
+    }
+
     /// Includes fallback policies for sections omitted from the configured map.
     pub fn total_minimum_tokens(&self) -> u128 {
         ElasticSection::ALL

@@ -249,10 +249,15 @@ max_section_entry_tokens = 1
             true,
         ),
     ] {
-        let sections = sections.replace("sync_", &format!("{target}_"));
+        // Async without a table uses the built-in limits, covered below.
+        if target == "async" && sections.is_empty() {
+            continue;
+        }
         for enabled in [false, true] {
+            let sync = target == "sync" && enabled;
+            let async_scoring = target == "async" && enabled;
             let toml = format!(
-                "[features.guardianv2]\nenabled = false\n{target}_elastic_budgeting = {enabled}\n{sections}"
+                "[features.guardianv2]\nenabled = false\nsync_elastic_budgeting = {sync}\nasync_elastic_budgeting = {async_scoring}\n{sections}"
             );
             let cfg = toml::from_str(&toml).unwrap();
             let result = load_base_config_in_cwd(home.abs(), home.path(), cfg).await;
@@ -289,7 +294,7 @@ async fn transcript_audio_elastic_budget_loads_for_both_reviewers() {
     let sections = toml::Value::try_from(&policy.sections).unwrap();
     let home = TempDir::new().unwrap();
     let toml = format!(
-        "[features.guardianv2]\nsync_elastic_budgeting = true\nasync_elastic_budgeting = true\nsync_elastic_sections = {sections}\nasync_elastic_sections = {sections}"
+        "[features.guardianv2]\nsync_elastic_budgeting = true\nasync_elastic_budgeting = true\nsync_elastic_sections = {sections}"
     );
     let cfg = toml::from_str(&toml).unwrap();
     let config = load_base_config_in_cwd(home.abs(), home.path(), cfg)
@@ -315,16 +320,49 @@ async fn only_sync_uses_elastic_budgeting_by_default() {
     assert_eq!(config.guardian_async_elastic_budget, None);
 }
 
+#[test_case::test_case("", codex_guardian_context::ContextBudgeting::Elastic; "default_capture")]
+#[test_case::test_case("sync_elastic_budgeting = false", codex_guardian_context::ContextBudgeting::Fixed; "fixed_capture")]
 #[tokio::test]
-async fn async_elastic_opt_in_preserves_fixed_capture() {
-    let mut config = super::test_config().await;
-    config.guardian_sync_elastic_budget = None;
-    config.guardian_async_elastic_budget =
-        Some(core_test_support::guardian::elastic_budget_config());
+async fn async_elastic_opt_in_uses_builtin_limits_without_changing_capture(
+    sync_setting: &str,
+    capture: codex_guardian_context::ContextBudgeting,
+) {
+    let home = TempDir::new().unwrap();
+    let cfg = toml::from_str(&format!(
+        "[features.guardianv2]\n{sync_setting}\nasync_elastic_budgeting = true"
+    ))
+    .unwrap();
+    let config = load_base_config_in_cwd(home.abs(), home.path(), cfg)
+        .await
+        .unwrap();
+    assert_eq!(config.guardian_context_budgeting(), capture);
     assert_eq!(
-        config.guardian_context_budgeting(),
-        codex_guardian_context::ContextBudgeting::Fixed,
+        config.guardian_async_elastic_budget,
+        Some(codex_guardian_context::ElasticBudgetConfig::synchronous().unwrap()),
     );
+}
+
+#[tokio::test]
+async fn legacy_async_elastic_sections_cannot_override_shared_limits() {
+    let home = TempDir::new().unwrap();
+    let legacy = core_test_support::guardian::elastic_budget_config().sections;
+    let sections = toml::Value::try_from(legacy).unwrap();
+    let cfg = toml::from_str(&format!(
+        "[features.guardianv2]\nasync_elastic_budgeting = true\nasync_elastic_sections = {sections}"
+    ))
+    .unwrap();
+    let config = load_base_config_in_cwd(home.abs(), home.path(), cfg)
+        .await
+        .unwrap();
+    assert_eq!(
+        config.guardian_async_elastic_budget,
+        Some(codex_guardian_context::ElasticBudgetConfig::synchronous().unwrap()),
+    );
+    assert!(config.startup_warnings.iter().any(|warning| {
+        warning.contains("async_elastic_sections")
+            && warning.contains("`sync_elastic_sections`")
+            && warning.contains("`sync_elastic_budgeting`")
+    }));
 }
 
 #[tokio::test]
