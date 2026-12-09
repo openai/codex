@@ -1,6 +1,6 @@
 //! Prepared inline text retains styled chunks and their legal line breaks across leaves.
 
-use super::AvailableWidth;
+use super::Constraints;
 use super::Fragment;
 use super::RenderTheme;
 use super::Visit;
@@ -576,7 +576,7 @@ impl Chunk {
 impl PreparedText {
     pub(super) fn layout<'a>(
         &'a self,
-        width: AvailableWidth,
+        width: Constraints<'_>,
         limit: usize,
         visit: &mut Visit<'a, '_>,
     ) -> usize {

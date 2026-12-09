@@ -2366,3 +2366,43 @@ fn object_decoding_preserves_duplicate_field_errors() {
         assert!(raw.parse::<UiTree>().is_err(), "{raw}");
     }
 }
+
+#[test]
+fn nested_spacer_rows_share_intrinsic_height_measurements() {
+    for depth in 1..=16 {
+        let mut value = json!("first\nsecond");
+        for _ in 0..depth {
+            value = json!({
+                "type": "row",
+                "props": {"gap": 0},
+                "children": [value, {"type": "spacer"}]
+            });
+        }
+        let tree = tree(value);
+        let (size, visits) = super::render::counted_layout(|| tree.measure(Size::new(20, 3)));
+        assert_eq!(size.height, 2);
+        // Every spacer row probes its child's height. Without reuse, each probe
+        // walks the remaining subtree and total work grows quadratically.
+        assert!(
+            visits <= 6 * depth + 4,
+            "depth {depth} used {visits} visits"
+        );
+    }
+}
+
+#[test]
+fn cold_layout_of_nested_clamps_has_bounded_work_at_every_supported_depth() {
+    for depth in 1..=16 {
+        let mut value = json!("xx yy zz");
+        for _ in 0..depth {
+            value = json!({"type":"text","props":{"maxLines":1},"children":[value]});
+        }
+        let tree = tree(value);
+        let (size, visits) = super::render::counted_layout(|| tree.measure(Size::new(4, 3)));
+        assert_eq!(size.height, 1);
+        assert!(
+            visits <= depth * 4 + 2,
+            "depth {depth} used {visits} visits"
+        );
+    }
+}

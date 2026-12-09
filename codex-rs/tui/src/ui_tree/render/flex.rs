@@ -1,7 +1,7 @@
 //! Size and place flex items in terminal cells. Each wrapped band distributes its
 //! own free space. Cross-axis stretch uses intrinsic heights before viewport clipping.
 
-use super::AvailableWidth;
+use super::Constraints;
 use super::Fragment;
 use super::Height;
 use super::NodeKind;
@@ -30,7 +30,7 @@ fn vertical_space<'a>(
     end
 }
 
-fn row_background_width(width: AvailableWidth, props: &RowProps) -> usize {
+fn row_background_width(width: Constraints<'_>, props: &RowProps) -> usize {
     if width.fill_background && props.background.is_some() {
         width.cells.min(width.visible)
     } else {
@@ -42,12 +42,12 @@ pub(super) fn column<'a>(
     children: &'a [PreparedNode],
     gap: u64,
     spacers: usize,
-    width: AvailableWidth,
+    width: Constraints<'_>,
     limit: usize,
     visit: &mut Visit<'a, '_>,
 ) -> usize {
     let mut growth = Shares::new(width.height.extra(), spacers);
-    let width = AvailableWidth {
+    let width = Constraints {
         height: width.height.with_extra(/*extra*/ 0),
         ..width
     };
@@ -76,7 +76,7 @@ pub(super) fn row<'a>(
     children: &'a [PreparedNode],
     props: &RowProps,
     paint: &'a RowPaint,
-    width: AvailableWidth,
+    width: Constraints<'_>,
     limit: usize,
     visit: &mut Visit<'a, '_>,
 ) -> usize {
@@ -116,7 +116,7 @@ pub(super) fn row<'a>(
                 break;
             }
         }
-        let width = AvailableWidth {
+        let width = Constraints {
             height: width.height.with_extra(growth.take()),
             ..width
         };
@@ -167,7 +167,7 @@ impl Shares {
 
 fn layout_band<'a>(
     children: &'a [PreparedNode],
-    width: AvailableWidth,
+    width: Constraints<'_>,
     limit: usize,
     props: &RowProps,
     spare: usize,
@@ -215,7 +215,8 @@ fn layout_band<'a>(
                 .min(width.cells.saturating_sub(offset + reserved))
                 .max(minimum)
         };
-        let child_width = AvailableWidth {
+        let child_width = Constraints {
+            pass: width.pass,
             cells: available.min(width.cells),
             visible: width.visible.saturating_sub(offset),
             in_aligned_row: width.in_aligned_row || aligned,

@@ -1,9 +1,13 @@
 //! Lay out prepared text, rows, and columns within a terminal viewport.
 
+mod constraints;
 mod flex;
 mod prepare;
 mod text;
 
+use self::constraints::Constraints;
+use self::constraints::Height;
+use self::constraints::LayoutPass;
 use self::prepare::NodeKind;
 use self::prepare::PreparedNode;
 use self::text::Chunk;
@@ -228,49 +232,6 @@ struct Row<'a> {
 
 type Draw<'a> = dyn FnMut(usize, usize, &str, usize, &Paint) + 'a;
 
-#[derive(Clone, Copy)]
-struct AvailableWidth {
-    cells: usize,
-    // Cells remaining in the viewport after ancestor offsets, before flex sizing.
-    visible: usize,
-    in_aligned_row: bool,
-    // A row used as a flex item has an allocated width, unlike the root viewport.
-    fill_background: bool,
-    height: Height,
-}
-
-#[derive(Clone, Copy)]
-enum Height {
-    // Intrinsic height only. Count gaps arithmetically and skip nested stretch passes.
-    Measure,
-    Grow(usize),
-}
-
-impl Height {
-    fn extra(self) -> usize {
-        match self {
-            Self::Grow(extra) => extra,
-            Self::Measure => 0,
-        }
-    }
-
-    // layout_visible reserves the last row to detect overflow. Gaps and stretched
-    // space can push later content into that row, but cannot trigger an ellipsis alone.
-    fn spacing_limit(self, limit: usize) -> usize {
-        match self {
-            Self::Measure => limit,
-            Self::Grow(_) => limit.saturating_sub(1),
-        }
-    }
-
-    fn with_extra(self, extra: usize) -> Self {
-        match self {
-            Self::Grow(_) => Self::Grow(extra),
-            Self::Measure => Self::Measure,
-        }
-    }
-}
-
 fn layout(root: Option<&PreparedNode>, bounds: Size, mut draw: Option<&mut Draw<'_>>) -> Size {
     let Some(root) = root else {
         return Size::default();
@@ -281,7 +242,9 @@ fn layout(root: Option<&PreparedNode>, bounds: Size, mut draw: Option<&mut Draw<
         return Size::default();
     }
     let mut rows = Vec::<Row>::new();
-    let available = AvailableWidth {
+    let pass = LayoutPass::default();
+    let available = Constraints {
+        pass: &pass,
         cells: width,
         visible: width,
         in_aligned_row: false,
@@ -367,7 +330,7 @@ fn layout(root: Option<&PreparedNode>, bounds: Size, mut draw: Option<&mut Draw<
 // overflow marker. Defer the suffix starting at that padding until we see the next line.
 fn layout_visible<'a>(
     root: &'a PreparedNode,
-    width: AvailableWidth,
+    width: Constraints<'_>,
     height: usize,
     marker: Option<&'a Paint>,
     visit: &mut Visit<'a, '_>,
@@ -427,10 +390,26 @@ fn layout_visible<'a>(
 
 fn layout_node<'a>(
     node: &'a PreparedNode,
-    width: AvailableWidth,
+    width: Constraints<'_>,
     limit: usize,
     visit: &mut Visit<'a, '_>,
 ) -> usize {
+    if matches!(width.height, Height::Measure) {
+        return width.pass.measure(node, width, limit, || {
+            layout_uncached(node, width, limit, &mut |_, _| {})
+        });
+    }
+    layout_uncached(node, width, limit, visit)
+}
+
+fn layout_uncached<'a>(
+    node: &'a PreparedNode,
+    width: Constraints<'_>,
+    limit: usize,
+    visit: &mut Visit<'a, '_>,
+) -> usize {
+    #[cfg(test)]
+    constraints::record_visit();
     match &node.kind {
         NodeKind::Empty | NodeKind::Spacer => 0,
         NodeKind::ListItem {
@@ -448,7 +427,7 @@ fn layout_node<'a>(
             body,
             paint,
         } => {
-            let content = AvailableWidth {
+            let content = Constraints {
                 cells: width.cells.saturating_sub(*indent),
                 visible: width.visible.saturating_sub(*indent),
                 ..width
@@ -565,3 +544,6 @@ impl TextProps {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) use constraints::counted as counted_layout;

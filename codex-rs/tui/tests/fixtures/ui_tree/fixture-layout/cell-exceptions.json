@@ -20,6 +20,7 @@
     "bullet-list--default": "f8e28108c22220d1b9b042b9c2b2aa94aeb0fc4d155c3a8586f8fbd8dfbfda33",
     "bullet-list--exact-fit": "e0271044fdae91268ac91ba57191138b6b6bd59e346dd1189a487af8501ee42f",
     "bullet-list--one-short": "b218b596ead04ea7bda4226f1ef2f70a43de86110452b87b686397463ed8b4c3",
+    "capped-stretch-row--default": "fefdc4115f6adb39d5d9356fc0e71547b5080d84f11968c7b879f447a436e99b",
     "clamp-keeps-badge--badge-and-ellipsis": "fbec5cd0d1d79991826ede220d31448ad2d024ee33f98a925cf7adafb018e3cd",
     "clamp-keeps-badge--default": "f7ebd8dae565859340c566a80c300c11bb064074af739c5ecf76cf74ff72dbc6",
     "clamp-keeps-badge--one-short": "305949e1ffce4746f56363f1d3a7db197f9671dc208d54673485129a114ead9b",
@@ -81,6 +82,8 @@
     "nested-list-markers--default": "6facb76574813590cd806f9ed492b91147206433e7d88349a83e9370f92d671d",
     "nested-list-markers--narrow": "9710815a264f4eb90fce680764f875f6f4f7bfe3b78d6fb608c84753a4d2f5ce",
     "nested-list-markers--narrower": "317e802ed61722f74857c327fc91707aa03c7952d2f3a8ff154b55a3d8cb17b6",
+    "nested-measure-clamps--default": "8d9ff71a5559747fb77ddbbc3cd5b587959425e5ab21b0912c0efe8a676f9e81",
+    "nested-measure-clamps--tall": "8d6ad51dd7d1f5fc9c4fb45bcd91f1d7af111d647a52386fc22115486f0d7099",
     "ordered-item-with-sublist--default": "68368cd4a505e2af7c529b22e51374d93d5ada08d799b9b41a9682f8bd449f6b",
     "ordered-item-with-sublist--exact-fit": "729bc144f47e304253c8f4b2eed33f37a25275d8fefc7bf99970a4e3dd7a3a77",
     "ordered-item-with-sublist--one-short": "0dbb391ba99f91f7ad40b44ad79a14896100cc75e3cd6fa61e917d7a764891aa",
@@ -182,6 +185,8 @@
         ["bullet-list--exact-fit",["0"],"whitespace","different visible graphemes prevent pairing separators"],
         ["bullet-list--one-short",["0"],"structure","nested layout inside a single paint owner"],
         ["bullet-list--one-short",["0"],"whitespace","different visible graphemes prevent pairing separators"],
+        ["capped-stretch-row--default",["0"],"ownership","painted cells do not identify their layout node"],
+        ["capped-stretch-row--default",["0"],"whitespace","different visible graphemes prevent pairing separators"],
         ["clamp-keeps-badge--badge-and-ellipsis",["0"],"ownership","painted cells do not identify their layout node"],
         ["clamp-keeps-badge--badge-and-ellipsis",["0"],"whitespace","different visible graphemes prevent pairing separators"],
         ["clamp-keeps-badge--badge-and-ellipsis",["0/1"],"exact-grid","fractional or non-cell glyph"],
@@ -302,6 +307,8 @@
         ["nested-list-markers--narrower",["0"],"exact-grid","partial"],
         ["nested-list-markers--narrower",["0"],"structure","nested layout inside a single paint owner"],
         ["nested-list-markers--narrower",["0"],"whitespace","different visible graphemes prevent pairing separators"],
+        ["nested-measure-clamps--default",["0"],"whitespace","different visible graphemes prevent pairing separators"],
+        ["nested-measure-clamps--tall",["0"],"whitespace","different visible graphemes prevent pairing separators"],
         ["ordered-item-with-sublist--default",["0"],"structure","nested layout inside a single paint owner"],
         ["ordered-item-with-sublist--default",["0"],"whitespace","different visible graphemes prevent pairing separators"],
         ["ordered-item-with-sublist--exact-fit",["0"],"structure","nested layout inside a single paint owner"],
@@ -673,6 +680,35 @@
         ["wrapped-bullet-items--narrower","0","line-membership",[[0,"509BC:TheRoman"],[1,"Republicbegins,"],[2,"introducingelected"],[3,"officialsandasenate."],[4,"133–31BC:Reform"],[5,"crisesleadtoaseries"],[6,"ofcivilwars."],[7,"27BC:Augustusbecomes"],[8,"thefirstRoman"],[9,"emperor."]],[[0,"•509BC:TheRoman"],[1,"Republicbegins,"],[2,"introducingelected"],[3,"officialsandasenate."],[4,"•133–31BC:Reformcrises"],[5,"leadtoaseriesof"],[6,"civilwars."],[7,"•27BC:Augustusbecomes"],[8,"thefirstRomanemperor."]],"c2d9a63111d5ab88a627b3ad"],
         ["wrapped-bullet-items--narrower","0","line-starts",[4,4,4,4,4,4,4,4,4,4],[1,3,3,3,1,3,3,1,3],"c1d06e79d8f439d4a10ad9d4"],
         ["wrapped-bullet-items--narrower","0","visible-text","509BC:TheRomanRepublicbegins,introducingelectedofficialsandasenate.133–31BC:Reformcrisesleadtoaseriesofcivilwars.27BC:AugustusbecomesthefirstRomanemperor.","•509BC:TheRomanRepublicbegins,introducingelectedofficialsandasenate.•133–31BC:Reformcrisesleadtoaseriesofcivilwars.•27BC:AugustusbecomesthefirstRomanemperor.","4666e2885712d379e3fedfbe"]
+      ]
+    },
+    {
+      "category": "terminal-policy",
+      "reason": "The terminal marks truncation with a visible ellipsis in the single available row.",
+      "observations": [
+        ["nested-measure-clamps--default","0","ink-columns",[0,1,2,3,4],[0,1,2,3,4,5]],
+        ["nested-measure-clamps--default","0","line-membership",[[0,"alpha"]],[[0,"alpha…"]]],
+        ["nested-measure-clamps--default","0","visible-text","alpha","alpha…"]
+      ]
+    },
+    {
+      "category": "renderer-bug",
+      "reason": "The terminal honors the outer one-line clamp. React exposes a second line of the nested text when height allows.",
+      "observations": [
+        ["nested-measure-clamps--tall","0","ink-columns",[0,1,2,3,4,0,1,2,3],[0,1,2,3,4,5]],
+        ["nested-measure-clamps--tall","0","line-membership",[[0,"alpha"],[1,"beta"]],[[0,"alpha…"]]],
+        ["nested-measure-clamps--tall","0","line-starts",[0,0],[0]],
+        ["nested-measure-clamps--tall","0","visible-text","alphabeta","alpha…"]
+      ]
+    },
+    {
+      "category": "renderer-bug",
+      "reason": "React shows all three lines of the nested row. The terminal applies the outer two-line clamp, keeping End below the visible lines and marking the second line with an ellipsis.",
+      "observations": [
+        ["capped-stretch-row--default","0","ink-columns",[0,2,3,4,11,0,0,2,3,4],[0,2,3,4,11,0,1]],
+        ["capped-stretch-row--default","0","line-membership",[[0,"ATop!"],[1,"B"],[2,"CEnd"]],[[0,"ATop!"],[1,"B…"]]],
+        ["capped-stretch-row--default","0","line-starts",[0,0,0],[0,0]],
+        ["capped-stretch-row--default","0","visible-text","ATop!BCEnd","ATop!B…"]
       ]
     }
   ]

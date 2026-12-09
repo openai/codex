@@ -6,6 +6,7 @@ Only the guard may call the inherent `Type::deserialize`, which accepts position
 
 - For shared UI Tree behavior, use the upstream declarations for documented semantics and pinned React renders for observable behavior the declarations leave open.
 - An intentional terminal difference needs a fixture and a short rationale. Terminal allocation uses whole cells. Preserve the current allocation and overflow policies until a behavior change has been reviewed explicitly.
+- Bound repeated intrinsic measurements within each layout pass. Check that shared and fresh passes agree across increasing and decreasing height limits. A measurement that reaches its cap is only a lower bound. Exercise nested clamps and spacer rows with a depth sweep.
 - Regeneration may replace recorded expectations. Run all applicable independent rendering invariants before writing any fixtures. A failed invariant must leave every fixture unchanged.
 - Paint stays inside the supplied viewport, including when the viewport starts at a nonzero origin. Clipping and replacement preserve whole graphemes. Glyphs, whitespace, colors, modifiers, and hyperlink coverage are observable output.
 - A complete layout whose content does not stretch with height paints the same occupied cells when given additional height. Measure-then-paint and resize-away-and-back must agree with fresh paint at the same final bounds.

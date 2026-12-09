@@ -59,6 +59,9 @@ fn violation(input: &Value, area: Rect) -> Option<&'static str> {
     let fresh = render(&parsed.clone().prepare(), area);
     let larger = Rect::new(0, 0, area.width, area.height + 4);
     let tree = parsed.clone().prepare();
+    if !tree.probes_match_fresh(area.as_size()) {
+        return Some("cached intrinsic height differs from a fresh probe");
+    }
     let size = tree.measure(larger.as_size());
     if render(&tree, area) != fresh {
         return Some("measurement changed paint");
