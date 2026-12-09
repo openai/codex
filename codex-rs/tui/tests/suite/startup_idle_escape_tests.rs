@@ -4,7 +4,7 @@
 use super::PtyCodex;
 use super::STARTUP_TIMEOUT;
 use super::contains_bytes;
-use super::write_test_config_with_bundled_models;
+use super::prepare_timed_startup;
 use anyhow::Result;
 use anyhow::ensure;
 use std::os::fd::AsRawFd;
@@ -12,22 +12,22 @@ use std::path::PathBuf;
 use std::time::Duration;
 use std::time::Instant;
 
-#[test]
-fn startup_color_reply_idle_escape_preserves_open_typing() -> Result<()> {
-    check_idle_escape_typing("Open")
+#[tokio::test]
+async fn startup_color_reply_idle_escape_preserves_open_typing() -> Result<()> {
+    check_idle_escape_typing("Open").await
 }
 
-#[test]
-fn startup_color_reply_idle_escape_preserves_x_typing() -> Result<()> {
-    check_idle_escape_typing("x")
+#[tokio::test]
+async fn startup_color_reply_idle_escape_preserves_x_typing() -> Result<()> {
+    check_idle_escape_typing("x").await
 }
 
-fn prepare_idle_escape() -> Result<(PtyCodex, PathBuf, Instant)> {
+async fn prepare_idle_escape() -> Result<(PtyCodex, PathBuf, Instant)> {
     let repo_root = codex_utils_cargo_bin::repo_root()?;
     let codex = codex_utils_cargo_bin::cargo_bin("codex-tui")
         .or_else(|_| codex_utils_cargo_bin::cargo_bin("codex"))?;
     let home = tempfile::tempdir()?;
-    write_test_config_with_bundled_models(home.path(), &repo_root)?;
+    prepare_timed_startup(home.path(), &repo_root).await?;
     let editor = home.path().join("editor.sh");
     codex_utils_cargo_bin::write_executable(
         &editor,
@@ -79,11 +79,11 @@ fn prepare_idle_escape() -> Result<(PtyCodex, PathBuf, Instant)> {
     Ok((terminal, editor, query_observed_at))
 }
 
-fn check_idle_escape_typing(text: &str) -> Result<()> {
+async fn check_idle_escape_typing(text: &str) -> Result<()> {
     let mut attempt = 0;
     let (mut terminal, editor, query_observed_at) = loop {
         attempt += 1;
-        let (terminal, editor, query_observed_at) = prepare_idle_escape()?;
+        let (terminal, editor, query_observed_at) = prepare_idle_escape().await?;
         let query_age = query_observed_at.elapsed();
         // Leave the full 250 ms idle-helper allowance inside the 1500 ms guard.
         // A slow startup has not exercised Escape yet; discard that process.

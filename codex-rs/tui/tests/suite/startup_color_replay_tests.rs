@@ -3,6 +3,7 @@
 use super::PtyCodex;
 use super::STARTUP_TIMEOUT;
 use super::contains_bytes;
+use super::prepare_timed_startup;
 use super::write_test_config_with_bundled_models;
 use anyhow::Result;
 use anyhow::ensure;
@@ -30,12 +31,12 @@ fn startup_color_reply_started_after_probe_preserves_input() -> Result<()> {
     check_split_color_reply(Continuation::EntirelyLate)
 }
 
-#[test]
-fn startup_color_reply_consumed_inside_paste_does_not_delay_escape() -> Result<()> {
+#[tokio::test]
+async fn startup_color_reply_consumed_inside_paste_does_not_delay_escape() -> Result<()> {
     let mut attempt = 0;
     let (mut terminal, query_observed_at) = loop {
         attempt += 1;
-        let (mut terminal, query_observed_at) = prepare_consumed_color_paste()?;
+        let (mut terminal, query_observed_at) = prepare_consumed_color_paste().await?;
         terminal.ensure_running()?;
         // A stale preparation must not hide a reply that has already leaked into the draft.
         ensure!(!terminal.screen_contains(";rgb:"), "color reply leaked");
@@ -74,12 +75,12 @@ fn startup_color_reply_consumed_inside_paste_does_not_delay_escape() -> Result<(
     Ok(())
 }
 
-fn prepare_consumed_color_paste() -> Result<(PtyCodex, Instant)> {
+async fn prepare_consumed_color_paste() -> Result<(PtyCodex, Instant)> {
     let repo_root = codex_utils_cargo_bin::repo_root()?;
     let codex = codex_utils_cargo_bin::cargo_bin("codex-tui")
         .or_else(|_| codex_utils_cargo_bin::cargo_bin("codex"))?;
     let home = tempfile::tempdir()?;
-    write_test_config_with_bundled_models(home.path(), &repo_root)?;
+    prepare_timed_startup(home.path(), &repo_root).await?;
     let mut terminal = PtyCodex::start_binary(
         &codex,
         &repo_root,
