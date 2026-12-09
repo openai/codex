@@ -79,10 +79,8 @@ impl CodeModeExecuteHandler {
             .map_err(|error| FunctionCallError::Fatal(error.to_string()))?
             .apply_code_mode(&mut enabled_tools);
         let started_at = std::time::Instant::now();
-        let started_cell = exec
-            .session
-            .services
-            .code_mode_service
+        let code_mode = &exec.session.services.code_mode_service;
+        let started_cell = code_mode
             .execute(
                 codex_code_mode::ExecuteRequest {
                     tool_call_id: call_id.clone(),
@@ -122,9 +120,8 @@ impl CodeModeExecuteHandler {
                 call_id.as_str(),
                 args.code.as_str(),
             );
-        exec.session
-            .services
-            .code_mode_service
+        let starting = code_mode
+            .dispatch_broker
             .mark_cell_ready_for_dispatch(&cell_id, originating_call);
         let response = started_cell
             .initial_response()
@@ -140,16 +137,10 @@ impl CodeModeExecuteHandler {
         // Yielded cells keep running, so terminal lifecycle is only emitted
         // here when the first response also ended the runtime.
         if matches!(response, codex_code_mode::RuntimeResponse::Yielded { .. }) {
-            telemetry.record_cell_timing(
-                &cell_id,
-                codex_extension_api::CodeModeCellTiming::ExecYielded,
-            );
+            starting.record_yield(&exec.session, &call_id);
         } else {
             code_cell_trace.record_ended(&response);
-            exec.session
-                .services
-                .code_mode_service
-                .finish_cell_dispatch(&cell_id);
+            drop(starting);
             exec.session
                 .services
                 .analytics_events_client
@@ -167,7 +158,7 @@ impl CodeModeExecuteHandler {
             &step_context.settings.model_info,
             response,
             args.max_output_tokens,
-            exec.session.services.code_mode_service.output_truncation(),
+            code_mode.output_truncation(),
             wall_time,
             exec.turn.config.code_mode.experimental_show_cell_overhead,
         ))

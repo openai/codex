@@ -186,6 +186,8 @@ impl CodeModeService {
                 .map(|cell_id| async move {
                     if let Err(error) = session.terminate(cell_id.clone().into()).await {
                         tracing::warn!(%cell_id, %error, "failed to terminate interrupted code-mode cell");
+                    } else {
+                        self.finish_cell_dispatch(&cell_id);
                     }
                 }),
         )
@@ -207,15 +209,6 @@ impl CodeModeService {
             Ok(session) => session.shutdown().await,
             Err(_) => Ok(()),
         }
-    }
-
-    pub(crate) fn mark_cell_ready_for_dispatch(
-        &self,
-        cell_id: &codex_code_mode::CellId,
-        originating_call: Option<crate::tools::context::ToolCallOrigin>,
-    ) {
-        self.dispatch_broker
-            .mark_cell_ready_for_dispatch(cell_id, originating_call);
     }
 
     pub(crate) fn cell_originating_call(

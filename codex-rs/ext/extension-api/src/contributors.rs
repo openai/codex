@@ -525,7 +525,7 @@ pub trait ToolLifecycleContributor: Send + Sync {
     fn on_tool_timing(&self, _input: ToolTimingInput<'_>) {}
 
     /// Observe the exec that yielded a cell and the wait that collected its terminal result
-    /// or found the cell unavailable.
+    /// or found the cell unavailable. An uncollected closure reports the original exec.
     /// `call_id` identifies that dispatch. `cell_id` stays the same across waits.
     fn on_code_mode_cell_timing(
         &self,

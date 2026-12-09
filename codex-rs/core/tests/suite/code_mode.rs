@@ -22,6 +22,7 @@ use codex_core::config::Config;
 use codex_core::config::Constrained;
 use codex_core::config::CurrentTimeReminderConfig;
 use codex_core::context::NodeReplReviewEvidence;
+use codex_extension_api::CodeModeCellTiming;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
@@ -6543,11 +6544,24 @@ text("after yield");
 }
 
 struct InterruptedNestedToolObserver {
+    unavailable: Mutex<Option<String>>,
     started: Mutex<Option<oneshot::Sender<String>>>,
     finished: Mutex<Option<oneshot::Sender<ToolCallOutcome>>>,
 }
 
 impl ToolLifecycleContributor for InterruptedNestedToolObserver {
+    fn on_code_mode_cell_timing(
+        &self,
+        _: &str,
+        call_id: &str,
+        cell_id: &str,
+        timing: CodeModeCellTiming,
+    ) {
+        if call_id == "call-background" && matches!(timing, CodeModeCellTiming::CellUnavailable) {
+            *self.unavailable.lock().unwrap() = Some(cell_id.into());
+        }
+    }
+
     fn on_tool_start<'a>(&'a self, input: ToolStartInput<'a>) -> ToolLifecycleFuture<'a> {
         Box::pin(async move {
             let codex_extension_api::ToolCallSource::CodeMode { cell_id, .. } = input.source else {
@@ -6596,10 +6610,12 @@ async fn code_mode_interrupt_terminates_active_cells_and_nested_tools() -> Resul
     let (started_tx, started_rx) = oneshot::channel();
     let (finished_tx, finished_rx) = oneshot::channel();
     let mut extensions = ExtensionRegistryBuilder::<Config>::new();
-    extensions.tool_lifecycle_contributor(Arc::new(InterruptedNestedToolObserver {
+    let observer = Arc::new(InterruptedNestedToolObserver {
+        unavailable: Mutex::default(),
         started: Mutex::new(Some(started_tx)),
         finished: Mutex::new(Some(finished_tx)),
-    }));
+    });
+    extensions.tool_lifecycle_contributor(observer.clone());
 
     let server = responses::start_mock_server().await;
     let mut builder = test_codex()
@@ -6682,6 +6698,10 @@ async fn code_mode_interrupt_terminates_active_cells_and_nested_tools() -> Resul
         matches!(event, EventMsg::TurnAborted(_))
     })
     .await;
+    assert_eq!(
+        *observer.unavailable.lock().unwrap(),
+        Some(background_cell_id.clone())
+    );
     let nested_outcome = tokio::time::timeout(Duration::from_secs(10), finished_rx).await??;
     assert_eq!(nested_outcome, ToolCallOutcome::Aborted);
 
