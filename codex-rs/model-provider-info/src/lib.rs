@@ -43,6 +43,7 @@ pub use capabilities::RemoteCompactionSupport;
 pub use gateway_oauth::GatewayOAuthConfig;
 pub use gateway_oauth::GatewayOAuthDelivery;
 pub use gateway_oauth::GatewayOAuthSettings;
+pub use gateway_oauth::OpenAiDelivery;
 pub use oauth_session::OAuthCredentialsStore;
 pub use oauth_session::OAuthSessionConfig;
 

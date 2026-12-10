@@ -448,6 +448,16 @@ impl WorkerRuntime {
                     .map(Some)
             }
             TurnCostBackend::ModelProvider(model_provider) => {
+                // The turn-cost client follows redirects. Skip forwarding credentials until it
+                // honors the gateway's redirect policy.
+                if model_provider
+                    .info()
+                    .gateway_oauth
+                    .as_ref()
+                    .is_some_and(|gateway| gateway.openai_delivery().is_some())
+                {
+                    return Ok(None);
+                }
                 let http_client_factory = self.config.http_client_factory().with_network_policy(
                     self.config
                         .application_network_policy

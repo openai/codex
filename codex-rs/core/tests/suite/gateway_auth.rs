@@ -5,6 +5,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use codex_core::TurnInputRequest;
 use codex_core::config::ConfigBuilder;
+use codex_login::AuthHeaders;
 use codex_login::AuthManager;
 use codex_login::CodexAuth;
 use codex_login::auth::AgentIdentityAuthPolicy;
@@ -20,6 +21,10 @@ use core_test_support::responses;
 use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
+use http::HeaderMap;
+use http::HeaderName;
+use http::HeaderValue;
+use http::header::AUTHORIZATION;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use tempfile::TempDir;
@@ -157,6 +162,89 @@ async fn inference_sends_chatgpt_and_gateway_credentials_to_the_configured_heade
 }
 
 #[tokio::test]
+async fn inference_forwards_openai_credentials_to_the_configured_gateway() -> Result<()> {
+    sample_with_gateway(
+        "requires_openai_auth = true",
+        "openai_delivery = { kind = 'header', name = 'X-Inference-Auth' }",
+        CodexAuth::from_external_chatgpt_tokens(
+            "header.e30.sig",
+            "test-account",
+            /*chatgpt_plan_type*/ None,
+        )?,
+        &[
+            ("authorization", "Bearer gateway-token"),
+            ("x-inference-auth", "Bearer header.e30.sig"),
+            ("chatgpt-account-id", "test-account"),
+        ],
+        /*expected_error*/ None,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn inference_preserves_the_openai_authorization_scheme() -> Result<()> {
+    let authorization = HeaderMap::from_iter([(
+        AUTHORIZATION,
+        HeaderValue::from_static("AgentAssertion fixture"),
+    )]);
+    sample_with_gateway(
+        "requires_openai_auth = true",
+        "openai_delivery = { kind = 'header', name = 'x-inference-auth' }",
+        CodexAuth::Headers(AuthHeaders::new(authorization)),
+        &[
+            ("authorization", "Bearer gateway-token"),
+            ("x-inference-auth", "AgentAssertion fixture"),
+        ],
+        /*expected_error*/ None,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn inference_rejects_forwarded_credential_conflicts_without_retrying() -> Result<()> {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let auth = CodexAuth::Headers(AuthHeaders::new(HeaderMap::from_iter([
+        (AUTHORIZATION, HeaderValue::from_static("Bearer fixture")),
+        (
+            HeaderName::from_static("x-inference-auth"),
+            HeaderValue::from_static("existing credential"),
+        ),
+    ])));
+    let test = gateway_codex(
+        &server,
+        "requires_openai_auth = true\nstream_max_retries = 2",
+        "openai_delivery = { kind = 'header', name = 'x-inference-auth' }",
+        auth,
+        i64::MAX,
+    )
+    .await?;
+
+    start_gateway_turn(&test).await?;
+    let event = wait_for_event(&test.codex, |event| {
+        matches!(
+            event,
+            EventMsg::Error(_) | EventMsg::StreamError(_) | EventMsg::TurnComplete(_)
+        )
+    })
+    .await;
+    let EventMsg::Error(error) = event else {
+        anyhow::bail!("expected a terminal gateway auth error, received {event:?}");
+    };
+    assert_eq!(
+        error.message,
+        "Primary auth already sets the x-inference-auth header."
+    );
+    server.verify().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn gateway_token_failure_blocks_sampling() -> Result<()> {
     sample_with_gateway(
         "requires_openai_auth = true",
@@ -227,6 +315,7 @@ async fn sample_with_gateway(
         for name in [
             "authorization",
             "x-gateway-auth",
+            "x-inference-auth",
             "cookie",
             "chatgpt-account-id",
         ] {
@@ -255,7 +344,7 @@ async fn sample_with_gateway(
     Ok(())
 }
 
-async fn gateway_codex(
+pub(super) async fn gateway_codex(
     server: &MockServer,
     provider_settings: &str,
     gateway_settings: &str,
@@ -295,13 +384,18 @@ client_id = "client"
         .await
 }
 
-async fn run_gateway_turn(test: &TestCodex) -> Result<Option<String>> {
+async fn start_gateway_turn(test: &TestCodex) -> Result<()> {
     test.codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
             text: "hello".into(),
             text_elements: vec![],
         }]))
         .await?;
+    Ok(())
+}
+
+async fn run_gateway_turn(test: &TestCodex) -> Result<Option<String>> {
+    start_gateway_turn(test).await?;
     let mut error_message = None;
     wait_for_event(&test.codex, |event| {
         if let EventMsg::Error(error) = event {

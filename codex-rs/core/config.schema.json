@@ -2201,6 +2201,14 @@
                 "name": "Authorization",
                 "scheme": "Bearer"
               }
+            },
+            "openai_delivery": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/OpenAiDelivery"
+                }
+              ],
+              "description": "Custom header for the model provider's selected credential when the gateway uses Authorization."
             }
           },
           "required": [
@@ -2289,6 +2297,14 @@
         "device_authorization_url": {
           "description": "Optional device endpoint used when the terminal cannot open a browser for gateway sign-in.",
           "type": "string"
+        },
+        "openai_delivery": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/OpenAiDelivery"
+            }
+          ],
+          "description": "Custom header for the model provider's selected credential when the gateway uses Authorization."
         },
         "redirect_port": {
           "format": "uint16",
@@ -4241,6 +4257,30 @@
             "disabled"
           ],
           "type": "string"
+        }
+      ]
+    },
+    "OpenAiDelivery": {
+      "description": "How to forward the model provider's selected credential to the gateway.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "header"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
         }
       ]
     },

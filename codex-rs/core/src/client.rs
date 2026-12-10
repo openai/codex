@@ -943,8 +943,30 @@ impl ModelClient {
                 url.set_scheme("https")
                     .map_err(|_| CodexErr::InvalidRequest("invalid realtime URL".into()))?;
             }
+            // The voice WebSocket defaults to OpenAI. Clearing usage_url below also enables
+            // voice for existing gateways, so check their destination before sending credentials.
+            if let Some(gateway) = &info.gateway_oauth
+                && (gateway.openai_delivery().is_some() || info.usage_url.is_some())
+                && info
+                    .base_url
+                    .as_deref()
+                    .and_then(|base_url| url::Url::parse(base_url).ok())
+                    .is_none_or(|gateway_url| gateway_url.origin() != url.origin())
+            {
+                return Err(CodexErr::InvalidRequest(
+                    "To use Realtime voice, point its WebSocket at your gateway. Replace https:// with \
+                     wss:// in your model provider's base_url. For example, if base_url = \
+                     \"https://gateway.example/v1\", set experimental_realtime_ws_base_url = \
+                     \"wss://gateway.example/v1\". Use the same WSS host and port for per-call \
+                     WebSocket overrides. If you set experimental_realtime_webrtc_call_base_url, \
+                     use the gateway's HTTPS URL there."
+                        .into(),
+                ));
+            }
             info.base_url = Some(url.to_string());
         }
+        // The temporary OpenAI provider used for voice cannot have a custom usage endpoint.
+        info.usage_url = None;
         if info
             .base_url
             .as_deref()

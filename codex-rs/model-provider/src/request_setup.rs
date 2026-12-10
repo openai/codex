@@ -192,7 +192,7 @@ pub async fn resolve_request(
                     .info()
                     .gateway_oauth
                     .as_ref()
-                    .is_some_and(GatewayOAuthConfig::uses_credential_export)
+                    .is_some_and(GatewayOAuthConfig::rejects_redirects)
                 {
                     ClientRedirectPolicy::Reject
                 } else {

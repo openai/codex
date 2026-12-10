@@ -42,6 +42,7 @@ fn gateway_info(base: &str, catalog: &str) -> ModelProviderInfo {
             scopes: Vec::new(),
             redirect_port: None,
             credentials_store: OAuthCredentialsStore::File,
+            openai_delivery: None,
             delivery: GatewayOAuthDelivery::Header {
                 name: "x-gateway-auth".into(),
                 scheme: "Bearer".into(),

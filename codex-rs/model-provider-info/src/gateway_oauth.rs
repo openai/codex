@@ -42,6 +42,9 @@ pub enum GatewayOAuthConfig {
         credential_export: CredentialExportConfig,
         #[serde(default)]
         delivery: GatewayOAuthDelivery,
+        /// Custom header for the model provider's selected credential when the gateway uses Authorization.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        openai_delivery: Option<Box<OpenAiDelivery>>,
     },
 }
 
@@ -64,6 +67,9 @@ pub struct GatewayOAuthSettings {
     /// Omit to send the gateway token via the Authorization header
     #[serde(default)]
     pub delivery: GatewayOAuthDelivery,
+    /// Custom header for the model provider's selected credential when the gateway uses Authorization.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub openai_delivery: Option<Box<OpenAiDelivery>>,
 }
 
 // Preserve the serialized provider and model cache identity for the default store.
@@ -94,6 +100,21 @@ pub enum GatewayOAuthDelivery {
     Cookie {
         name: String,
     },
+}
+
+/// How to forward the model provider's selected credential to the gateway.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OpenAiDelivery {
+    Header { name: String },
+}
+
+impl OpenAiDelivery {
+    pub fn header_name(&self) -> Result<HeaderName, &'static str> {
+        match self {
+            Self::Header { name } => custom_header(name),
+        }
+    }
 }
 
 impl Default for GatewayOAuthDelivery {
@@ -132,17 +153,7 @@ impl GatewayOAuthDelivery {
     fn secondary_header(&self) -> Result<HeaderName, &'static str> {
         match self {
             Self::Header { name, scheme } => {
-                let header = HeaderName::from_bytes(name.as_bytes())
-                    .map_err(|_| "needs a valid HTTP header name, such as X-Gateway-Auth")?;
-                if RESERVED_GATEWAY_OAUTH_HEADERS.contains(&header.as_str())
-                    || RESERVED_GATEWAY_OAUTH_HEADER_PREFIXES
-                        .iter()
-                        .any(|prefix| header.as_str().starts_with(prefix))
-                {
-                    return Err(
-                        "uses a reserved header. Choose a custom header or cookie accepted by your gateway",
-                    );
-                }
+                let header = custom_header(name)?;
                 if !is_token(scheme) {
                     return Err("needs an HTTP authentication scheme such as Bearer");
                 }
@@ -152,6 +163,19 @@ impl GatewayOAuthDelivery {
             Self::Cookie { .. } => Err("needs a valid cookie name, such as gateway_session"),
         }
     }
+}
+
+fn custom_header(name: &str) -> Result<HeaderName, &'static str> {
+    let header = HeaderName::from_bytes(name.as_bytes())
+        .map_err(|_| "needs a valid HTTP header name, such as X-Gateway-Auth")?;
+    if RESERVED_GATEWAY_OAUTH_HEADERS.contains(&header.as_str())
+        || RESERVED_GATEWAY_OAUTH_HEADER_PREFIXES
+            .iter()
+            .any(|prefix| header.as_str().starts_with(prefix))
+    {
+        return Err("uses a reserved header. Choose a custom header accepted by your gateway");
+    }
+    Ok(header)
 }
 
 fn bearer_scheme() -> String {
@@ -164,6 +188,19 @@ impl GatewayOAuthConfig {
             Self::OAuth(settings) => &settings.delivery,
             Self::Export { delivery, .. } => delivery,
         }
+    }
+
+    pub fn openai_delivery(&self) -> Option<&OpenAiDelivery> {
+        match self {
+            Self::OAuth(settings) => settings.openai_delivery.as_deref(),
+            Self::Export {
+                openai_delivery, ..
+            } => openai_delivery.as_deref(),
+        }
+    }
+
+    pub fn rejects_redirects(&self) -> bool {
+        self.uses_credential_export() || self.openai_delivery().is_some()
     }
 
     pub fn uses_credential_export(&self) -> bool {
@@ -219,14 +256,25 @@ impl GatewayOAuthConfig {
                 }
             }
         }
+        let openai_header = self
+            .openai_delivery()
+            .map(OpenAiDelivery::header_name)
+            .transpose()
+            .map_err(|reason| format!("gateway_oauth.openai_delivery {reason}"))?;
+        if openai_header.is_some()
+            && !(provider.requires_openai_auth && self.delivery().is_authorization_bearer())
+        {
+            return Err("gateway_oauth.openai_delivery requires requires_openai_auth = true and gateway delivery in Authorization.".into());
+        }
         let gateway_header = if self.delivery().is_authorization_bearer() {
             if provider.is_gcp() {
                 return Err("Google Cloud uses the Authorization header for its own token. Remove gateway_oauth to use the built-in Google Cloud provider".into());
             }
-            if provider.requires_openai_auth
-                || provider.env_key.is_some()
-                || provider.experimental_bearer_token.is_some()
-                || provider.has_command_auth()
+            if openai_header.is_none()
+                && (provider.requires_openai_auth
+                    || provider.env_key.is_some()
+                    || provider.experimental_bearer_token.is_some()
+                    || provider.has_command_auth())
             {
                 return Err(
                     "Header conflict. Codex is configured to send both the model provider credential \
@@ -241,7 +289,7 @@ impl GatewayOAuthConfig {
                 .secondary_header()
                 .map_err(|reason| format!("gateway_oauth.delivery {reason}"))?
         };
-        if provider
+        if let Some(name) = provider
             .http_headers
             .iter()
             .flat_map(|headers| headers.keys())
@@ -251,10 +299,15 @@ impl GatewayOAuthConfig {
                     .iter()
                     .flat_map(|headers| headers.keys()),
             )
-            .any(|name| name.eq_ignore_ascii_case(gateway_header.as_str()))
+            .find(|name| {
+                gateway_header == name.as_str()
+                    || openai_header
+                        .as_ref()
+                        .is_some_and(|header| header == name.as_str())
+            })
         {
             return Err(format!(
-                "The {gateway_header} header is set in both gateway_oauth.delivery and the provider's http_headers or env_http_headers. Remove the duplicate header from the provider or choose a different gateway delivery."
+                "The {name} header is also set in http_headers or env_http_headers. Remove the duplicate header or choose a different gateway delivery."
             ));
         }
         Ok(())

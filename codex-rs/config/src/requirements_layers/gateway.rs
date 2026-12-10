@@ -88,6 +88,7 @@ impl GatewayRequirementsToml {
                     scopes: auth.scopes,
                     redirect_port: auth.redirect_port,
                     credentials_store: auth.credentials_store,
+                    openai_delivery: None,
                     delivery,
                 })
             }),

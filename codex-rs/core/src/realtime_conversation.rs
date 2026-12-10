@@ -1789,6 +1789,17 @@ async fn prepare_realtime_start(
         .transport
         .clone()
         .unwrap_or(ConversationStartTransport::Websocket);
+    // Direct Realtime WebSockets build auth from an API key. The gateway needs both credentials.
+    if matches!(&transport, ConversationStartTransport::Websocket)
+        && provider
+            .gateway_oauth
+            .as_ref()
+            .is_some_and(|gateway| gateway.openai_delivery().is_some())
+    {
+        return Err(CodexErr::InvalidRequest(
+            "To use Realtime voice with gateway_oauth.openai_delivery, start a WebRTC call or attach to an existing call on your gateway.".into(),
+        ));
+    }
     let mut api_provider = provider.to_api_provider(Some(AuthMode::ApiKey))?;
     let realtime_sideband_base_url = match &transport {
         ConversationStartTransport::ExistingCall {

@@ -131,10 +131,12 @@ impl OpenAiModelsEndpoint {
             *manager = manager.without_interactive_login();
         }
         let redirect_policy = if is_provider_catalog(&provider_info)
+            // Reject redirects for exported gateway tokens and explicitly forwarded OpenAI
+            // credentials so a custom auth header can't travel beyond the configured gateway.
             || provider_info
                 .gateway_oauth
                 .as_ref()
-                .is_some_and(GatewayOAuthConfig::uses_credential_export)
+                .is_some_and(GatewayOAuthConfig::rejects_redirects)
         {
             ClientRedirectPolicy::Reject
         } else {

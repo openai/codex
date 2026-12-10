@@ -230,16 +230,24 @@ async fn custom_provider_auth_failure_retries_without_auth_changes() {
     server.verify().await;
 }
 
+#[test_case(CodexAuth::create_dummy_chatgpt_auth_for_testing(), None; "chatgpt login")]
+#[test_case(
+    CodexAuth::from_api_key("sk-test"),
+    Some("credential_export = { command = 'unused-gateway-test-command' }\nopenai_delivery = { kind = 'header', name = 'x-inference-auth' }");
+    "forwarded credentials"
+)]
 #[tokio::test]
-async fn custom_provider_does_not_send_chatgpt_auth_for_turn_costs() {
+async fn custom_provider_skips_turn_costs_for_unsupported_auth(
+    auth: CodexAuth,
+    gateway_settings: Option<&str>,
+) {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/analytics/codex/turn-costs"))
         .respond_with(ResponseTemplate::new(500))
         .mount(&server)
         .await;
-    let auth_manager =
-        AuthManager::from_auth_for_testing(CodexAuth::create_dummy_chatgpt_auth_for_testing());
+    let auth_manager = AuthManager::from_auth_for_testing(auth);
     let codex_home = TempDir::new().expect("temporary Codex home");
     let mut config = ConfigBuilder::default()
         .codex_home(codex_home.path().to_path_buf())
@@ -250,6 +258,8 @@ async fn custom_provider_does_not_send_chatgpt_auth_for_turn_costs() {
         name: "custom-provider".to_string(),
         base_url: Some(server.uri()),
         requires_openai_auth: true,
+        gateway_oauth: gateway_settings
+            .map(|settings| toml::from_str(settings).expect("test gateway configuration")),
         ..Default::default()
     };
     let backend = TurnCostBackend::ModelProvider(create_model_provider(

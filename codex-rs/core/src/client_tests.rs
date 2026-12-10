@@ -2659,6 +2659,9 @@ async fn realtime_auth_uses_request_scope_on_reconnect(mode: RuntimeAuthMode, ga
     );
     let mut info = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
     if gateway {
+        info.name = "Test Gateway".to_owned();
+        info.base_url = Some("https://api.openai.com/v1".into());
+        info.usage_url = Some("https://api.openai.com/v1/usage/me".into());
         info.gateway_oauth = Some(codex_model_provider_info::GatewayOAuthConfig::OAuth(
             codex_model_provider_info::GatewayOAuthSettings {
                 authorization_url: format!("{}/authorize", registration.uri()),
@@ -2669,6 +2672,7 @@ async fn realtime_auth_uses_request_scope_on_reconnect(mode: RuntimeAuthMode, ga
                 scopes: vec![],
                 redirect_port: None,
                 credentials_store: Default::default(),
+                openai_delivery: None,
                 delivery: codex_model_provider_info::GatewayOAuthDelivery::Header {
                     name: "x-gateway-auth".into(),
                     scheme: "Bearer".into(),

@@ -1,3 +1,4 @@
+use super::gateway_auth::gateway_codex;
 use anyhow::Context;
 use anyhow::Result;
 use chrono::Utc;
@@ -193,6 +194,42 @@ fn start_params() -> ConversationStartParams {
         transport: None,
         version: None,
     }
+}
+
+#[tokio::test]
+async fn realtime_gateway_auth_requires_webrtc_or_an_existing_call() -> Result<()> {
+    let server = start_mock_server().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/realtime"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let test = gateway_codex(
+        &server,
+        "requires_openai_auth = true",
+        "openai_delivery = { kind = 'header', name = 'x-inference-auth' }",
+        CodexAuth::from_api_key("fixture-key"),
+        i64::MAX,
+    )
+    .await?;
+
+    test.codex
+        .submit(Op::RealtimeConversationStart(start_params()))
+        .await?;
+    let message = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::RealtimeConversationRealtime(RealtimeConversationRealtimeEvent {
+            payload: RealtimeEvent::Error(message),
+        }) => Some(message.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        message,
+        "To use Realtime voice with gateway_oauth.openai_delivery, start a WebRTC call or attach to an existing call on your gateway."
+    );
+    server.verify().await;
+    Ok(())
 }
 
 fn expected_realtime_backend_prompt() -> String {

@@ -135,6 +135,7 @@ fn gateway_config(server: &MockServer, delivery: GatewayOAuthDelivery) -> Gatewa
         scopes: vec![],
         redirect_port: None,
         credentials_store: Default::default(),
+        openai_delivery: None,
         delivery,
     })
 }
