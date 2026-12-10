@@ -41,10 +41,43 @@ runs:
           checksum_command=(shasum -a 256 --check -)
         fi
 
+        download() {
+          local attempt http_code rc delay deadline=$((SECONDS + 60))
+          for attempt in 1 2 3; do
+            if http_code=$(curl -qfsSL -w '%{http_code}' "$1" -o "$2"); then
+              return 0
+            else
+              rc=$?
+            fi
+
+            # macOS curl 8.7.1 can return 56 instead of 22 for HTTP errors,
+            # bypassing --retry. Don't retry arbitrary receive errors.
+            case "$rc:$http_code" in
+              22:*|56:*)
+                case "$http_code" in
+                  408|429|500|502|503|504) ;;
+                  *) return "$rc" ;;
+                esac
+                ;;
+              5:000|6:000|28:000) ;; # DNS or timeout before a response
+              *) return "$rc" ;;
+            esac
+            delay=$((5 + RANDOM % 11))
+            if (( attempt == 3 || SECONDS + delay >= deadline )); then
+              return "$rc"
+            fi
+            echo "Retrying $2 in ${delay}s (curl $rc, HTTP $http_code)" >&2
+            sleep "$delay"
+            if (( SECONDS >= deadline )); then
+              return "$rc"
+            fi
+          done
+        }
+
         # A fresh query avoids cached GitHub redirects with expired signatures.
         query="cache_bust=$(date +%s)"
         mkdir -p "${binding_dir}"
-        curl -fsSL "${base_url}/${checksums_name}?${query}" -o "${checksums_path}"
+        download "${base_url}/${checksums_name}?${query}" "${checksums_path}"
         # Check the original manifest bytes even when either checksum file uses CRLF.
         expected_manifest_checksum="$(grep -F "  ${checksums_name}" "${trusted_checksums}" | cut -d ' ' -f 1)"
         actual_manifest_checksum="$(python3 -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "${checksums_path}")"
@@ -52,8 +85,8 @@ runs:
           echo "Checksum mismatch for ${checksums_name}: expected ${expected_manifest_checksum}, got ${actual_manifest_checksum}" >&2
           exit 1
         fi
-        curl -fsSL "${base_url}/${archive_name}?${query}" -o "${archive_path}"
-        curl -fsSL "${base_url}/${binding_name}?${query}" -o "${binding_path}"
+        download "${base_url}/${archive_name}?${query}" "${archive_path}"
+        download "${base_url}/${binding_name}?${query}" "${binding_path}"
 
         if [[ "$(wc -l < "${checksums_path}")" -ne 2 ]]; then
           echo "Expected exactly two checksums for ${TARGET} in ${checksums_path}" >&2
