@@ -291,6 +291,7 @@ impl ChatWidget {
             plugins_cache: PluginsCacheState::default(),
             plugin_account_generation: ConnectorScopeGeneration::default(),
             pending_plugin_mentions_refresh: None,
+            pending_cloud_skills_refresh: None,
             plugins_fetch_state: PluginListFetchState::default(),
             plugin_remote_sections_loading: false,
             plugin_remote_sections_loaded: false,

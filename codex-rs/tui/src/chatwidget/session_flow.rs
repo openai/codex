@@ -136,6 +136,7 @@ impl ChatWidget {
             history_metadata.entry_count,
         );
         self.set_skills(/*skills*/ None);
+        self.set_cloud_account_skills(Vec::new());
         self.session_network_proxy = session.network_proxy.clone();
         let previous_thread_id = self.thread_id;
         let needs_catalog_check = self.daybreak_refresh_pending;

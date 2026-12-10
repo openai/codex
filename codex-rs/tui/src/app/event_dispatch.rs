@@ -1412,11 +1412,12 @@ impl App {
             AppEvent::ImagesPrepared(id) => {
                 self.chat_widget.on_images_prepared(id);
             }
-            // Starting or resuming a coding thread reloads its skills.
-            // Cloud has no skills catalog.
+            AppEvent::CodexOp(AppCommand::ListSkills { .. }) if self.active_thread_id().is_none() => {}
             AppEvent::CodexOp(AppCommand::ListSkills { .. })
-                if self.active_thread_id().is_none()
-                    || app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud => {}
+                if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud =>
+            {
+                self.refresh_cloud_account_skills(app_server);
+            }
             AppEvent::CodexOp(AppCommand::ListSkills { cwd, force_reload: true })
                 if self.awaiting_side_replay(tui)
                     && let Some(thread_id) = self.active_thread_id()
@@ -2108,6 +2109,22 @@ impl App {
                             result.map_err(|err| color_eyre::eyre::eyre!(err)),
                             "failed to refresh skills",
                         );
+                    }
+                }
+            }
+            AppEvent::CloudAccountSkillsLoaded { backend, request_id, result } => {
+                if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud
+                    && backend == app_server.backend_id()
+                    && self.chat_widget.pending_cloud_skills_refresh == Some(request_id)
+                {
+                    self.chat_widget.pending_cloud_skills_refresh = None;
+                    match result {
+                        Ok(Some(skills)) => self.chat_widget.set_cloud_account_skills(skills),
+                        Ok(None) => {}
+                        Err(error) => {
+                            self.chat_widget.set_cloud_account_skills(Vec::new());
+                            tracing::warn!("{error}");
+                        }
                     }
                 }
             }
@@ -3147,8 +3164,14 @@ impl App {
                     self.fetch_plugins_list(app_server, cwd);
                 }
             }
+            AppEvent::RefreshCloudSkillPicker => {
+                if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud {
+                    self.refresh_cloud_account_skills(app_server);
+                }
+            }
             AppEvent::RefreshCloudPluginPicker => {
                 if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud
+                    && self.config.features.enabled(Feature::Plugins)
                     && self.chat_widget.pending_plugin_mentions_refresh.is_none()
                 {
                     self.refresh_plugin_mentions(app_server);

@@ -238,6 +238,19 @@ impl ChatWidget {
         {
             return (false, None);
         }
+        if self.thread_params_mode != crate::ThreadParamsMode::Cloud
+            && user_message
+                .mention_bindings
+                .iter()
+                .any(|binding| codex_core_plugins::remote::is_account_skill_uri(&binding.path))
+        {
+            self.add_error_message("Remove the Cloud skill or send this prompt in Cloud.".into());
+            self.restore_user_message_to_composer(user_message_for_restore(
+                user_message,
+                &history_record,
+            ));
+            return (false, None);
+        }
         if (!user_message.local_images.is_empty() || !user_message.remote_image_urls.is_empty())
             && !self.current_model_supports_images()
         {
@@ -379,7 +392,9 @@ impl ChatWidget {
         let mut selected_skill_paths = HashSet::new();
         let mut selected_plugin_ids: HashSet<String> = HashSet::new();
 
-        if let Some(skills) = self.bottom_pane.skills() {
+        if self.thread_params_mode != crate::ThreadParamsMode::Cloud
+            && let Some(skills) = self.bottom_pane.skills()
+        {
             skill_names_lower = skills
                 .iter()
                 .map(|skill| skill.name.to_ascii_lowercase())

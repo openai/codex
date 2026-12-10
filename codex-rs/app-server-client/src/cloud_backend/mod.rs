@@ -3,7 +3,7 @@
 //! Loaded-thread queries report reply attachments, not retained resume metadata.
 
 mod account_plugins;
-pub use account_plugins::AccountPluginCatalog;
+use account_plugins::AccountPluginCatalog;
 mod auth;
 mod cloud_project;
 mod events;

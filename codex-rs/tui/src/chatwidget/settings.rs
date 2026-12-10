@@ -290,6 +290,8 @@ impl ChatWidget {
         self.invalidate_connector_scope();
         self.plugin_account_generation = self.connector_scope_generation();
         self.pending_plugin_mentions_refresh = None;
+        self.pending_cloud_skills_refresh = None;
+        self.set_cloud_account_skills(Vec::new());
         self.on_plugin_mentions_loaded(Ok(None));
         self.plugins_cache = PluginsCacheState::Uninitialized;
         self.plugins_fetch_state = PluginListFetchState::default();

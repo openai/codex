@@ -56,8 +56,8 @@ impl HistoryEntry {
     /// Creates a text-only history entry and decodes persisted mention bindings.
     ///
     /// Persistent history does not store attachments or original element metadata; selected task
-    /// and account tool elements are recovered from encoded links. Local in-session submissions should be
-    /// recorded with the full `HistoryEntry` value built by the composer; using `new` for a local
+    /// and account tool elements are recovered from encoded links. Local in-session submissions
+    /// should use the full `HistoryEntry` built by the composer; using `new` for a local
     /// image or paste submission would make recall lose placeholder ownership.
     pub(crate) fn new(text: String) -> Self {
         Self::new_with_at_mentions(text, /*at_mentions_enabled*/ true)

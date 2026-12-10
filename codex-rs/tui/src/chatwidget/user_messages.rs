@@ -659,10 +659,10 @@ impl MentionProjection {
         let Self::Cloud { plugins_enabled } = self else {
             return None;
         };
-        if !items
-        .iter()
-        .any(|item| matches!(item, UserInput::Text { text, .. } if text.contains("app://") || plugins_enabled && text.contains("plugin://")))
-    {
+        if !items.iter().any(|item| {
+        matches!(item, UserInput::Text { text, .. }
+            if text.contains("app://") || text.contains("skill://user/") || plugins_enabled && text.contains("plugin://"))
+    }) {
         return None;
     }
 

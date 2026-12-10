@@ -2,11 +2,13 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::ops::Range;
 
 use codex_app_server_protocol::ByteRange;
 use codex_app_server_protocol::TextElement as AppServerTextElement;
+use codex_core_plugins::remote::is_account_skill_uri;
 use codex_core_plugins::remote::is_valid_remote_plugin_id;
 use codex_plugin::PluginId;
 use pulldown_cmark::Event;
@@ -63,9 +65,27 @@ pub(crate) fn rewrite_mention_elements(
     encoded
 }
 
+pub(crate) fn format_account_skill_link(binding: &MentionBinding) -> Option<String> {
+    if binding.sigil != TOOL_MENTION_SIGIL || !is_account_skill_uri(&binding.path) {
+        return None;
+    }
+    let name = &binding.mention;
+    let path = &binding.path;
+    // The Cloud runtime skips common environment-variable names even inside links.
+    let label = if is_common_env_var(name) {
+        Cow::Owned(format!("skill-{name}"))
+    } else {
+        Cow::Borrowed(name.as_str())
+    };
+    Some(format!("[${label}]({path})"))
+}
+
 pub(crate) fn format_cloud_mention_link(binding: &MentionBinding) -> Option<String> {
-    if binding.sigil == '$' && is_connector_path(&binding.path) {
+    if binding.sigil == TOOL_MENTION_SIGIL && is_connector_path(&binding.path) {
         return Some(format!("[${}]({})", binding.mention, binding.path));
+    }
+    if is_account_skill_uri(&binding.path) {
+        return format_account_skill_link(binding);
     }
     plugin_mention_target(&binding.path)?;
     let name = plugin_link_name(&binding.mention);
@@ -102,7 +122,7 @@ fn is_connector_path(path: &str) -> bool {
 }
 
 pub(crate) fn is_cloud_mention_path(path: &str) -> bool {
-    is_connector_path(path) || is_cloud_plugin_mention_path(path)
+    is_connector_path(path) || is_cloud_plugin_mention_path(path) || is_account_skill_uri(path)
 }
 
 pub(crate) fn parse_at_mention_link(text: &str, start: usize) -> Option<(String, &str, usize)> {
@@ -152,7 +172,17 @@ pub(crate) fn inline_cloud_mentions(
             else {
                 return None;
             };
-            let (label, path, end) = if is_connector_path(&dest_url) {
+            let (label, path, end) = if is_account_skill_uri(&dest_url) {
+                let (name, path, end) =
+                    parse_linked_tool_mention(text, range.start, TOOL_MENTION_SIGIL)?;
+                let display_name = name
+                    .strip_prefix("skill-")
+                    .filter(|original| {
+                        is_common_env_var(original) && path.rsplit('/').next() == Some(*original)
+                    })
+                    .unwrap_or(name);
+                (format!("${display_name}"), path, end)
+            } else if is_connector_path(&dest_url) {
                 let (name, path, end) = parse_linked_tool_mention(text, range.start, '$')?;
                 (format!("${name}"), path, end)
             } else if plugins_enabled && is_cloud_plugin_mention_path(&dest_url) {
@@ -187,7 +217,13 @@ pub(crate) fn linked_mention_element(
             matches.then_some((path, end))?
         } else {
             let (name, path, end) = parse_linked_tool_mention(value, /*start*/ 0, '$')?;
-            (sigil == '$' && name == mention && is_connector_path(path)).then_some((path, end))?
+            (sigil == TOOL_MENTION_SIGIL
+                && ((name == mention && is_connector_path(path))
+                    || is_account_skill_uri(path)
+                        && (name == mention
+                            || is_common_env_var(mention)
+                                && name.strip_prefix("skill-") == Some(mention))))
+            .then_some((path, end))?
         };
     (end == value.len()).then(|| MentionBinding {
         sigil,
@@ -232,7 +268,8 @@ pub(crate) fn encode_history_mentions_at_elements(
     }
     let uses_span = |path| match mode {
         HistoryMentionMode::Standard => {
-            is_account_plugin_mention_path(path)
+            is_account_skill_uri(path)
+                || is_account_plugin_mention_path(path)
                 || (is_cloud_plugin_mention_path(path) && path.contains('?'))
         }
         HistoryMentionMode::Cloud => is_cloud_mention_path(path),
@@ -304,7 +341,8 @@ pub(crate) fn encode_history_mentions_at_elements(
                             .and_then(VecDeque::front)
                             .is_some_and(|path| {
                                 crate::task_mentions::valid_thread_path(path).is_none()
-                                    && (!uses_span(path) || elements.is_empty())
+                                    && (!uses_span(path)
+                                        || elements.is_empty() && !is_account_skill_uri(path))
                             })
                         && let Some(path) = mentions_by_token
                             .get_mut(&(sigil, name))
@@ -341,6 +379,13 @@ pub(crate) fn decode_history_mentions_with_at_mentions(
     let mut out = String::with_capacity(text.len());
     let mut mentions = Vec::new();
     let mut linked_mention_ranges = Vec::new();
+    let hosted_link_starts: HashSet<_> = if text.contains("skill://user/") {
+        inline_cloud_mentions(text, /*plugins_enabled*/ false)
+            .map(|(range, _)| range.start)
+            .collect()
+    } else {
+        HashSet::new()
+    };
     let mut index = 0usize;
 
     // Saved history has no selection metadata to distinguish account mentions from code examples.
@@ -381,6 +426,7 @@ pub(crate) fn decode_history_mentions_with_at_mentions(
             && let Some((sigil, name, path, end_index)) =
                 parse_history_linked_mention(text, index, at_mentions_enabled)
             && (!(path.starts_with("plugin://") || is_connector_path(path)) || !in_code(index))
+            && (!is_account_skill_uri(path) || hosted_link_starts.contains(&index))
         {
             let start = out.len();
             out.push(sigil);

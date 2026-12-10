@@ -42,6 +42,7 @@
 //!
 //! By default, `@` lists plugins, filesystem entries, and skills. Skills are hidden when their
 //! owning plugin is listed. `$` lists individual skills and apps, but not plugins.
+//! In Cloud threads, uploaded account skills use the same `$` picker with hosted skill URIs.
 //! Disabling `mentions_v2` restores file-only `@` search and adds plugins back to `$`.
 //! Confirmed `$` selections and dispatched slash commands rank future matches within each
 //! tier using separate rolling usage windows.
@@ -704,6 +705,7 @@ pub(crate) struct ChatComposer {
     /// prepare their argument text without also double-recording the full command invocation.
     pending_slash_command_history: Option<HistoryEntry>,
     skills: Option<Vec<SkillMetadata>>,
+    cloud_account_skills: Vec<codex_core_plugins::remote::AccountSkill>,
     plugins: Option<Vec<PluginCapabilitySummary>>,
     task_mentions: Option<Vec<crate::task_mentions::TaskMention>>,
     connectors_snapshot: Option<ConnectorsSnapshot>,
@@ -874,6 +876,7 @@ impl ChatComposer {
             queue_submissions: false,
             pending_slash_command_history: None,
             skills: None,
+            cloud_account_skills: Vec::new(),
             plugins: None,
             task_mentions: None,
             connectors_snapshot: None,
@@ -953,6 +956,29 @@ impl ChatComposer {
         self.effort_observed = true;
         self.effort_ignition = None;
         self.effort_status_line_transition = None;
+    }
+
+    pub(super) fn set_cloud_account_skills(
+        &mut self,
+        mut skills: Vec<codex_core_plugins::remote::AccountSkill>,
+    ) {
+        skills
+            .retain(|skill| !skill.name.is_empty() && skill.name.bytes().all(is_mention_name_char));
+        let mut counts = HashMap::new();
+        for skill in &skills {
+            *counts.entry(skill.name.clone()).or_insert(0usize) += 1;
+        }
+        for skill in &mut skills {
+            if counts[&skill.name] > 1 {
+                let id = skill.uri.trim_start_matches("skill://user/");
+                skill.description = Some(match &skill.description {
+                    Some(description) => format!("{id} · {description}"),
+                    None => id.to_string(),
+                });
+            }
+        }
+        self.cloud_account_skills = skills;
+        self.sync_popups();
     }
 
     pub fn set_skill_mentions(&mut self, skills: Option<Vec<SkillMetadata>>) {
@@ -2800,7 +2826,7 @@ impl ChatComposer {
                 .connectors_snapshot
                 .as_ref()
                 .is_some_and(|snapshot| !snapshot.connectors.is_empty());
-        skills_ready || plugins_ready || connectors_ready
+        skills_ready || plugins_ready || connectors_ready || !self.cloud_account_skills.is_empty()
     }
 
     fn current_prefixed_token(
@@ -2995,9 +3021,11 @@ impl ChatComposer {
 
         let inserted_space = self.advance_past_completion_separator();
         let is_skill = path.is_some_and(|path| {
-            self.skills
-                .as_deref()
-                .is_some_and(|skills| skills.iter().any(|skill| skill.path.as_str() == path))
+            path.starts_with("skill://user/")
+                || self
+                    .skills
+                    .as_deref()
+                    .is_some_and(|skills| skills.iter().any(|skill| skill.path.as_str() == path))
         });
         self.draft.skill_completion_space = inserted_space.filter(|_| is_skill);
         if let Some(sigil) = insert_text.chars().next()
@@ -4065,6 +4093,9 @@ impl ChatComposer {
             && self.popups.active_plugin_query.is_some()
             && previous != self.popups.active_plugin_query
         {
+            if self.popups.active_plugin_query == Some('$') {
+                self.app_event_tx.send(AppEvent::RefreshCloudSkillPicker);
+            }
             self.app_event_tx.send(AppEvent::RefreshCloudPluginPicker);
         }
     }
@@ -4383,7 +4414,22 @@ impl ChatComposer {
     }
 
     fn mention_items(&self) -> Vec<MentionItem> {
-        let mut mentions = Vec::new();
+        let mut mentions: Vec<_> = self
+            .cloud_account_skills
+            .iter()
+            .map(|skill| {
+                let name = &skill.name;
+                MentionItem {
+                    display_name: name.clone(),
+                    description: skill.description.clone(),
+                    insert_text: format!("${name}"),
+                    search_terms: vec![name.clone()],
+                    path: Some(skill.uri.clone()),
+                    category_tag: Some("[Cloud skill]".to_string()),
+                    sort_rank: 1,
+                }
+            })
+            .collect();
         if let Some(skills) = self.skills.as_ref() {
             for skill in skills {
                 let display_name = skill_display_name(skill);

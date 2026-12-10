@@ -700,6 +700,7 @@ pub(crate) struct ChatWidget {
     pub(crate) plugin_account_generation: ConnectorScopeGeneration,
     /// Overlapping catalog requests from other resident editors have independent lifetimes.
     pub(crate) pending_plugin_mentions_refresh: Option<uuid::Uuid>,
+    pub(crate) pending_cloud_skills_refresh: Option<uuid::Uuid>,
     plugins_cache: PluginsCacheState,
     plugins_fetch_state: PluginListFetchState,
     plugin_remote_sections_loading: bool,
@@ -2047,10 +2048,8 @@ impl ChatWidget {
     }
 
     pub(crate) fn refresh_plugin_mentions(&mut self) {
-        self.bottom_pane.set_cloud_plugin_refresh(
-            self.thread_params_mode == crate::ThreadParamsMode::Cloud
-                && self.config.features.enabled(Feature::Plugins),
-        );
+        self.bottom_pane
+            .set_cloud_plugin_refresh(self.thread_params_mode == crate::ThreadParamsMode::Cloud);
         if !self.config.features.enabled(Feature::Plugins) {
             self.bottom_pane.set_plugin_mentions(/*plugins*/ None);
             return;

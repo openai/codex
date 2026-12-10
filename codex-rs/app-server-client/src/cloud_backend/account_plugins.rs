@@ -14,7 +14,7 @@ use codex_http_client::HttpClientFactory;
 use codex_login::CodexAuth;
 
 /// Installed plugins and uploaded skills for a signed-in Cloud account.
-pub struct AccountPluginCatalog {
+pub(super) struct AccountPluginCatalog {
     service: RemotePluginServiceConfig,
 }
 

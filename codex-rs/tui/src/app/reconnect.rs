@@ -440,6 +440,8 @@ impl App {
         app_server: &AppServerSession,
         search_dir: PathBuf,
     ) {
+        self.chat_widget.pending_cloud_skills_refresh = None;
+        self.chat_widget.set_cloud_account_skills(Vec::new());
         self.chat_widget.snapshot_local_images = self.app_server_target.uses_remote_workspace();
         self.chat_widget.thread_params_mode = app_server.thread_params_mode();
         self.chat_widget.app_server_path_convention = app_server.path_convention();

@@ -460,6 +460,14 @@ impl BottomPane {
         }
     }
 
+    pub(crate) fn set_cloud_account_skills(
+        &mut self,
+        skills: Vec<codex_core_plugins::remote::AccountSkill>,
+    ) {
+        self.composer.set_cloud_account_skills(skills);
+        self.request_redraw();
+    }
+
     pub fn set_skills(&mut self, skills: Option<Vec<SkillMetadata>>) {
         self.composer.set_skill_mentions(skills);
         self.request_redraw();

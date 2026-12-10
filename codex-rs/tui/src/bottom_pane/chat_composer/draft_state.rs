@@ -110,7 +110,9 @@ impl DraftState {
                     .filter(|_| task_mention || matching.count() >= later_spans)
                     .map(|element| element.range);
             }
-            if range.is_none() && !task_mention {
+            let hosted_skill = binding.sigil == '$'
+                && codex_core_plugins::remote::is_account_skill_uri(&binding.path);
+            if range.is_none() && !task_mention && !hosted_skill {
                 range = find_next_mention_token_range(text.as_str(), token.as_str(), scan_from);
             }
             let Some(range) = range else {

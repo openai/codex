@@ -329,10 +329,16 @@ impl App {
     /// app-server RPC finishes. User-initiated skills refreshes still use the blocking app command path so
     /// callers that explicitly asked for fresh skill state do not race ahead of their own refresh.
     pub(super) fn refresh_startup_skills(&mut self, app_server: &AppServerSession) {
+        if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud {
+            self.skill_load_warnings.startup_complete = true;
+            if self.pending_startup_thread_start {
+                self.refresh_cloud_account_skills(app_server);
+            }
+            return;
+        }
         // A remote session refreshes its skills when thread/start supplies its cwd.
-        if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud
-            || (app_server.thread_params_mode() == crate::ThreadParamsMode::Remote
-                && self.chat_widget.thread_id().is_none())
+        if app_server.thread_params_mode() == crate::ThreadParamsMode::Remote
+            && self.chat_widget.thread_id().is_none()
         {
             self.skill_load_warnings.startup_complete = true;
             return;
@@ -353,6 +359,28 @@ impl App {
             .await
             .map_err(|err| format!("{err:#}"));
             app_event_tx.send(AppEvent::SkillsListLoaded { cwd, result });
+        });
+    }
+
+    pub(super) fn refresh_cloud_account_skills(&mut self, app_server: &AppServerSession) {
+        if self.chat_widget.pending_cloud_skills_refresh.is_some() {
+            return;
+        }
+        let request_id = Uuid::new_v4();
+        self.chat_widget.pending_cloud_skills_refresh = Some(request_id);
+        let backend = app_server.backend_id();
+        let request_handle = app_server.request_handle();
+        let app_event_tx = self.chat_widget.event_sender().clone();
+        tokio::spawn(async move {
+            let result = request_handle
+                .cloud_account_skills()
+                .await
+                .map_err(|error| error.to_string());
+            app_event_tx.send(AppEvent::CloudAccountSkillsLoaded {
+                backend,
+                request_id,
+                result,
+            });
         });
     }
 

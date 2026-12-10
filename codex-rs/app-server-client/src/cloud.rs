@@ -324,6 +324,15 @@ impl CloudClient {
 }
 
 impl CloudRequestHandle {
+    pub(crate) async fn uploaded_skills(
+        &self,
+    ) -> color_eyre::eyre::Result<Option<Vec<codex_core_plugins::remote::AccountSkill>>> {
+        let Some(catalog) = &self.plugin_catalog else {
+            return Ok(Some(Vec::new()));
+        };
+        catalog.uploaded_skills().await
+    }
+
     /// Whether the worker has an installed reply stream that can deliver inventory updates.
     pub fn has_attachment(&self) -> bool {
         self.attached.load(Ordering::Relaxed) && !self.commands.is_closed()

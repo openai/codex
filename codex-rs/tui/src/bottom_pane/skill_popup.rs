@@ -25,7 +25,7 @@ use crate::text_formatting::truncate_text;
 use codex_utils_fuzzy_match::fold_for_match;
 use codex_utils_fuzzy_match::fuzzy_match;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MentionItem {
     pub(crate) display_name: String,
     pub(crate) description: Option<String>,
@@ -154,7 +154,19 @@ impl SkillPopup {
     }
 
     pub(crate) fn set_mentions(&mut self, mentions: Vec<MentionItem>) {
+        if self.mentions == mentions {
+            return;
+        }
+        let selected = self.selected_mention().and_then(|item| item.path.clone());
         self.mentions = mentions;
+        if let Some(path) = selected
+            && let Some(index) = self
+                .filtered_items()
+                .iter()
+                .position(|&i| self.mentions[i].path.as_ref() == Some(&path))
+        {
+            self.state.selected_idx = Some(index);
+        }
         self.clamp_selection();
     }
 
@@ -396,12 +408,13 @@ mod tests {
 
     #[test]
     fn scrolling_mentions_shifts_rendered_window_snapshot() {
-        let mut popup = SkillPopup::new((0..(MAX_POPUP_ROWS + 2)).map(mention_item).collect());
+        let mut popup = SkillPopup::new((1..(MAX_POPUP_ROWS + 2)).map(mention_item).collect());
 
-        for _ in 0..=MAX_POPUP_ROWS {
+        for _ in 0..MAX_POPUP_ROWS {
             popup.move_down();
         }
 
+        popup.set_mentions((0..(MAX_POPUP_ROWS + 2)).map(mention_item).collect());
         insta::assert_snapshot!("skill_popup_scrolled", render_popup(&popup, /*width*/ 72));
     }
 

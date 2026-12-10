@@ -1377,6 +1377,7 @@ pub(crate) enum AppEvent {
     /// Refresh plugin mention bindings from the current config.
     RefreshPluginMentions,
     RefreshCloudPluginPicker,
+    RefreshCloudSkillPicker,
 
     /// Result of refreshing plugin mention bindings.
     PluginMentionsLoaded {
@@ -1436,6 +1437,13 @@ pub(crate) enum AppEvent {
     SkillsListLoaded {
         cwd: PathUri,
         result: Result<SkillsListResponse, String>,
+    },
+
+    /// Uploaded skill inventory for the native Cloud account.
+    CloudAccountSkillsLoaded {
+        backend: crate::backend_id::BackendId,
+        request_id: Uuid,
+        result: Result<Option<Vec<codex_core_plugins::remote::AccountSkill>>, String>,
     },
 
     /// Result of the skills refresh issued while replaying a docked conversation.

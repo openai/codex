@@ -36,6 +36,23 @@ pub(crate) struct CloudPluginCatalog {
 }
 
 impl CloudPluginCatalog {
+    pub(crate) async fn uploaded_skills(
+        &self,
+    ) -> Result<Option<Vec<codex_core_plugins::remote::AccountSkill>>> {
+        let account_changed =
+            |_| eyre!("Your ChatGPT sign-in changed. Reopen Cloud to load skills.");
+        let catalog = self
+            .catalog
+            .as_ref()
+            .ok_or_else(|| eyre!("Could not load your ChatGPT account skills."))?;
+        let auth = self.current_auth().await.map_err(account_changed)?;
+        let response = catalog.uploaded_skills(&auth).await;
+        self.current_auth().await.map_err(account_changed)?;
+        Ok(response
+            .inspect_err(|_| tracing::warn!("Cloud skill discovery failed"))
+            .ok())
+    }
+
     async fn current_auth(&self) -> io::Result<CodexAuth> {
         let changed = || io::Error::other(CloudRecoverySignInChanged);
         let auth = self
