@@ -6385,9 +6385,7 @@ impl ThreadRequestProcessor {
                         .as_ref()
                         .is_none_or(|filter| source_kind_matches(&source, filter))
                     && cwd_filters.as_ref().is_none_or(|expected_cwds| {
-                        expected_cwds.iter().any(|expected_cwd| {
-                            path_utils::paths_match_after_normalization(&it.cwd, expected_cwd)
-                        })
+                        codex_rollout::matches_cwd_filters(&it.cwd, expected_cwds)
                     })
                 {
                     filtered.push(it);

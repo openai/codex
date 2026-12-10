@@ -931,13 +931,27 @@ impl SummaryFilters {
                 .as_ref()
                 .is_none_or(|matcher| matcher.matches(summary.model_provider.as_deref()))
             && self.cwd_filters.as_deref().is_none_or(|filters| {
-                summary.cwd.as_ref().is_some_and(|cwd| {
-                    filters
-                        .iter()
-                        .any(|filter| path_utils::paths_match_after_normalization(cwd, filter))
-                })
+                summary
+                    .cwd
+                    .as_ref()
+                    .is_some_and(|cwd| matches_cwd_filters(cwd, filters))
             })
     }
+}
+
+/// Match a thread-list working directory against the requested project roots.
+pub fn matches_cwd_filters(cwd: &Path, filters: &[PathBuf]) -> bool {
+    // An exact match later in the list saves resolving all the earlier roots.
+    if filters.len() > 1
+        && filters
+            .iter()
+            .any(|root| root.as_os_str() == cwd.as_os_str())
+    {
+        return true;
+    }
+    filters
+        .iter()
+        .any(|root| path_utils::paths_match_after_normalization(cwd, root))
 }
 
 fn read_head_summary(

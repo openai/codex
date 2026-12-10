@@ -132,6 +132,7 @@ pub use list::find_thread_path_by_id_str;
 pub use list::find_thread_path_by_id_str as find_conversation_path_by_id_str;
 pub use list::get_threads;
 pub use list::get_threads_in_root;
+pub use list::matches_cwd_filters;
 pub use list::parse_cursor;
 pub use list::prefetch_sibling_rollout_paths;
 pub use list::read_head_for_summary;

@@ -157,10 +157,20 @@ mod path_comparison {
     }
 
     #[test]
+    fn matches_relative_paths_in_the_current_directory() -> std::io::Result<()> {
+        assert!(paths_match_after_normalization(".", "."));
+        assert!(paths_match_after_normalization(
+            ".",
+            std::env::current_dir()?
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn falls_back_to_raw_equality_when_paths_cannot_be_normalized() {
         assert!(paths_match_after_normalization(
             PathBuf::from("missing"),
-            PathBuf::from("missing"),
+            PathBuf::from("missing").join("."),
         ));
         assert!(!paths_match_after_normalization(
             PathBuf::from("missing-a"),

@@ -11,6 +11,33 @@ use std::time::Duration;
 use std::time::UNIX_EPOCH;
 use tempfile::TempDir;
 
+#[test]
+fn cwd_filters_preserve_missing_path_fallback() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let cwd = dir.path().join("missing");
+    assert!(!crate::matches_cwd_filters(&cwd, &[]));
+    assert!(!crate::matches_cwd_filters(&cwd, &[dir.path().to_owned()]));
+    assert!(crate::matches_cwd_filters(&cwd, &[cwd.join(".")]));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn cwd_filters_follow_changed_project_roots_between_rows() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let cwd = dir.path().join("project");
+    let alias = dir.path().join("link");
+    std::fs::create_dir(&cwd)?;
+    std::os::unix::fs::symlink(&cwd, &alias)?;
+    let roots = [dir.path().to_owned(), alias.clone()];
+    assert!(crate::matches_cwd_filters(&cwd, &roots));
+    std::fs::remove_file(&alias)?;
+    std::os::unix::fs::symlink(dir.path(), &alias)?;
+    assert!(!crate::matches_cwd_filters(&cwd, &roots));
+    assert!(crate::matches_cwd_filters(&alias, &roots));
+    Ok(())
+}
+
 #[tokio::test]
 async fn sibling_rollout_candidates_prioritize_first_ancestor_at_capacity() -> anyhow::Result<()> {
     let directory = TempDir::new()?;
