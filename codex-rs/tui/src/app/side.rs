@@ -868,6 +868,18 @@ impl App {
         thread_id: ThreadId,
     ) -> Result<()> {
         let side_thread_to_discard = self.side_thread_to_discard_after_switch(thread_id);
+        // Finish the linked root's replay before checking whether its child is resident.
+        if self.pending_thread_switch_resets != 0
+            && self.primary_thread_id == self.active_thread_id()
+            && side_thread_to_discard.is_none()
+            && self.view_for_thread(thread_id).is_some()
+        {
+            self.chat_widget
+                .event_sender()
+                .send(AppEvent::SelectAgentThread(thread_id));
+            thread_links::defer_parent_input(&mut self.thread_views);
+            return Ok(());
+        }
         self.select_agent_thread(tui, app_server, thread_id).await?;
         if self.active_thread_id() == Some(thread_id)
             && let Some(side_thread_id) = side_thread_to_discard

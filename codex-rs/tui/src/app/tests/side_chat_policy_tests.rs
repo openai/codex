@@ -350,8 +350,14 @@ async fn a_side_history_page_survives_another_backends_reconnect() -> Result<()>
     check_background_side_chat(SideDeparture::Reconnected).await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leaving_a_selected_side_for_another_root_preserves_its_editor() -> Result<()> {
+    check_background_side_chat(SideDeparture::Child).await
+}
+
 enum SideDeparture {
     Parent,
+    Child,
     Lagged,
     Reconnected,
 }
@@ -435,11 +441,14 @@ async fn check_background_side_chat(departure: SideDeparture) -> Result<()> {
             backwards_cursor: None,
         }),
     };
-    app.select_agent_thread(&mut tui, &mut source, parent)
-        .await?;
-    drain_app_events(&mut app, &mut tui, &mut source, &mut events).await?;
+    if !matches!(departure, SideDeparture::Child) {
+        app.select_agent_thread(&mut tui, &mut source, parent)
+            .await?;
+        drain_app_events(&mut app, &mut tui, &mut source, &mut events).await?;
+    }
     app.enqueue_thread_notification(child, turn_started_notification(child, "side-turn"))
         .await?;
+    app.drain_active_thread_events(&mut tui).await?;
 
     let target = |backend_id, thread_id| crate::resume_picker::SessionTarget {
         backend_id,

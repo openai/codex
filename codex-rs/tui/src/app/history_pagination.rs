@@ -344,7 +344,7 @@ impl App {
             .chain(&mut split_images)
             .filter_map(Arc::get_mut)
         {
-            self.link_viewed_image(cell, &self.app_server_target);
+            self.link_viewed_image(cell, self.app_server_target.thread_params_mode());
         }
         (cells, split_images)
     }

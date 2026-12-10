@@ -83,10 +83,28 @@ async fn check_idle_root_eviction(retain_current: bool) -> Result<()> {
     let oldest = owner.thread(ThreadId::new());
     let newest = owner.thread(ThreadId::new());
     let running = owner.thread(ThreadId::new());
+    let finished = owner.thread(
+        server
+            .start_thread(&receiver.config)
+            .await?
+            .session
+            .thread_id,
+    );
+    let warm_agent = owner.thread(ThreadId::new());
+    let drafting = owner.thread(ThreadId::new());
+    let orphan = owner.thread(ThreadId::new());
     let next = crate::backend_id::BackendId::new().thread(ThreadId::new());
 
-    for (key, completed) in [(oldest, true), (newest, true), (running, false)] {
-        // Start each root in its own foreground, then collect the parked views on one backend.
+    for (key, completed, root) in [
+        (oldest, true, None),
+        (newest, true, None),
+        (running, false, None),
+        (finished, true, Some(oldest)),
+        (warm_agent, true, Some(newest)),
+        (drafting, true, Some(oldest)),
+        (orphan, false, Some(owner.thread(ThreadId::new()))),
+    ] {
+        // Collect views with independent turn state under the same backend.
         let mut app = make_test_app().await;
         let mut tui = make_test_tui()?;
         app.bind_test_backend(owner);
@@ -122,11 +140,17 @@ async fn check_idle_root_eviction(retain_current: bool) -> Result<()> {
             .remove(&key)
             .expect("parked store");
         assert_eq!(parked.store.lock().await.has_parked_turn(), !completed);
-        let view = app.thread_views.remove(key).expect("parked view");
+        let mut view = app.thread_views.remove(key).expect("parked view");
         assert_eq!(
             view.chat_widget.is_user_turn_pending_or_running(),
             !completed
         );
+        if let Some(root) = root {
+            view.parked = Some(ParkedView::Agent(root));
+        }
+        if key == drafting {
+            view.chat_widget.insert_str("keep my draft");
+        }
         receiver.thread_views.insert(key, *view);
         receiver.threads.parked_stores.insert(key, parked);
     }
@@ -135,9 +159,21 @@ async fn check_idle_root_eviction(retain_current: bool) -> Result<()> {
         .thread_views
         .get_mut(oldest)
         .expect("older idle view");
-    older.parked.as_mut().expect("parked root").parked_at -= std::time::Duration::from_secs(1);
+    older
+        .parked
+        .as_mut()
+        .unwrap()
+        .root_mut()
+        .expect("parked root")
+        .parked_at -= std::time::Duration::from_secs(1);
     let target = owner.thread(ThreadId::new());
     if retain_current {
+        // Losing the editor must not lose the subscription before cleanup.
+        receiver.note_thread_stream_gap(finished);
+        receiver
+            .threads
+            .prune_parked_stores(&receiver.thread_views)
+            .await;
         receiver
             .release_idle_threads(&mut server, target, /*detach_current*/ false)
             .await;
@@ -147,9 +183,12 @@ async fn check_idle_root_eviction(retain_current: bool) -> Result<()> {
             .await;
     }
 
-    assert!(!receiver.threads.parked_stores.contains_key(&oldest));
-    assert!(receiver.thread_views.get(oldest).is_none());
-    for key in [newest, running] {
+    assert_unsubscribed(&mut server, finished.thread_id).await?;
+    for key in [oldest, finished] {
+        assert!(!receiver.threads.parked_stores.contains_key(&key));
+        assert!(receiver.thread_views.get(key).is_none());
+    }
+    for key in [newest, running, warm_agent, drafting, orphan] {
         assert!(
             receiver
                 .thread_views
@@ -1563,11 +1602,6 @@ async fn history_search_uses_the_retained_editors_store_without_its_channel() ->
 
 #[tokio::test]
 async fn invalidated_root_unsubscribes_after_its_child_finishes() -> Result<()> {
-    use codex_app_server_protocol::ClientRequest;
-    use codex_app_server_protocol::ThreadUnsubscribeParams;
-    use codex_app_server_protocol::ThreadUnsubscribeResponse;
-    use codex_app_server_protocol::ThreadUnsubscribeStatus;
-
     let (mut app, mut tui, mut server, _events) = Box::pin(live_app()).await?;
     let thread_id = server.start_thread(&app.config).await?.session.thread_id;
     let owner = server.backend_id();
@@ -1605,7 +1639,19 @@ async fn invalidated_root_unsubscribes_after_its_child_finishes() -> Result<()> 
     app.release_idle_threads(&mut server, target, /*detach_current*/ false)
         .await;
 
-    // A second unsubscribe reports whether the first one reached the server.
+    assert_unsubscribed(&mut server, thread_id).await?;
+    assert!(!app.threads.parked_stores.contains_key(&key));
+    server.shutdown().await?;
+    Ok(())
+}
+
+// A second unsubscribe reports whether the first one reached the server.
+async fn assert_unsubscribed(server: &mut AppServerSession, thread_id: ThreadId) -> Result<()> {
+    use codex_app_server_protocol::ClientRequest;
+    use codex_app_server_protocol::ThreadUnsubscribeParams;
+    use codex_app_server_protocol::ThreadUnsubscribeResponse;
+    use codex_app_server_protocol::ThreadUnsubscribeStatus;
+
     let request = ClientRequest::ThreadUnsubscribe {
         request_id: server.next_request_id(),
         params: ThreadUnsubscribeParams {
@@ -1615,8 +1661,6 @@ async fn invalidated_root_unsubscribes_after_its_child_finishes() -> Result<()> 
     let response: ThreadUnsubscribeResponse =
         server.request_handle().request_typed(request).await?;
     assert_ne!(response.status, ThreadUnsubscribeStatus::Unsubscribed);
-    assert!(!app.threads.parked_stores.contains_key(&key));
-    server.shutdown().await?;
     Ok(())
 }
 
@@ -1666,16 +1710,24 @@ async fn parked_image_links_use_the_originating_workspace() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("local.png");
     image::RgbaImage::new(1, 1).save(&path)?;
-    for (origin, foreground) in [
-        (AppServerTarget::Embedded, AppServerTarget::Cloud),
-        (AppServerTarget::Cloud, AppServerTarget::Embedded),
+    for (origin, foreground, as_agent) in [
+        (AppServerTarget::Embedded, AppServerTarget::Cloud, false),
+        (AppServerTarget::Cloud, AppServerTarget::Embedded, false),
+        (AppServerTarget::Embedded, AppServerTarget::Cloud, true),
+        (AppServerTarget::Cloud, AppServerTarget::Embedded, true),
     ] {
         let (mut app, mut tui, server, _events) = Box::pin(live_app()).await?;
         let key = crate::backend_id::BackendId::new().thread(ThreadId::new());
         let expect_link =
             !origin.uses_remote_workspace() && !crate::terminal_capabilities::is_ssh_session();
+        let origin_mode = origin.thread_params_mode();
         app.app_server_target = origin;
         park_root(&mut app, &mut tui, key).await?;
+        if as_agent {
+            let view = app.thread_views.get_mut(key).unwrap();
+            view.chat_widget.thread_params_mode = origin_mode;
+            view.parked = Some(ParkedView::Agent(key.backend_id.thread(ThreadId::new())));
+        }
         app.app_server_target = foreground;
         let image = history_cell::new_view_image_tool_call(
             "view".into(),

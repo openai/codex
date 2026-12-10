@@ -1825,7 +1825,7 @@ async fn check_subagent_approval_routing(routing: ApprovalRouting) -> Result<()>
     Ok(())
 }
 
-async fn send_failed_mcp_startup(
+pub(super) async fn send_failed_mcp_startup(
     app: &mut App,
     app_server: &AppServerSession,
     thread_id: ThreadId,

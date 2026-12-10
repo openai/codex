@@ -92,6 +92,17 @@ pub(super) async fn open_thread_link(
     }
     if thread_id != root && app.primary_thread_id == Some(root) {
         for ancestor in ancestors.into_iter().rev().skip(1) {
+            if app.threads.agent_navigation.get(&ancestor).is_none()
+                && matches!(
+                    app.view_for_thread(ancestor).and_then(|view| view.parked.as_ref()),
+                    Some(ParkedView::Agent(owner)) if *owner == app_server.backend_id().thread(root)
+                )
+            {
+                app.upsert_agent_picker_thread(
+                    ancestor, /*agent_nickname*/ None, /*agent_role*/ None,
+                    /*is_closed*/ false,
+                );
+            }
             if ancestor != thread_id
                 && app.threads.agent_navigation.get(&ancestor).is_none()
                 && !app

@@ -1428,6 +1428,7 @@ impl App {
         app_server: &AppServerSession,
         root_thread_id: ThreadId,
     ) {
+        self.restore_parked_agents(app_server.backend_id().thread(root_thread_id));
         let requests = self
             .threads
             .overview

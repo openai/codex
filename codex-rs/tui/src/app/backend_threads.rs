@@ -5,6 +5,56 @@ use crate::backend_id::ThreadKey;
 use codex_app_server_client::AppServerEvent;
 
 impl App {
+    pub(super) fn capture_agents_for_navigation(&mut self, root: ThreadKey) {
+        if self.voice_owner_thread_id().is_some() {
+            return;
+        }
+        for (id, _) in self.threads.agent_navigation.visible_threads() {
+            let key = root.backend_id.thread(id);
+            if key != root
+                && !self.threads.side_threads.contains_key(&id)
+                && !self.threads.pending_server_profiles.contains_key(&id)
+                && self.check_thread_owner(key).is_ok()
+                && self.can_park_view(id)
+                && let Some(view) = self.thread_views.get_mut(key)
+            {
+                view.parked = Some(ParkedView::Agent(root));
+                // Hand off the subscription even if the agent finished before we left.
+                self.threads
+                    .overview
+                    .dispatched_requests
+                    .entry(id)
+                    .or_default();
+            }
+        }
+    }
+
+    /// Return the original subscription to normal agent routing before replaying approvals.
+    pub(super) fn restore_parked_agents(&mut self, root: ThreadKey) {
+        if self.primary_thread_id != Some(root.thread_id)
+            || self.selected_backend_id() != root.backend_id
+        {
+            return;
+        }
+        for (id, entry) in self.threads.agent_navigation.visible_threads() {
+            let key = root.backend_id.thread(id);
+            if !entry.is_closed
+                && !self.threads.thread_event_channels.contains_key(&id)
+                && self.check_thread_owner(key).is_ok()
+                && let Some(view) = self.thread_views.get_mut(key)
+                && matches!(view.parked, Some(ParkedView::Agent(parent)) if parent == root)
+                && let Some(parked) = self.threads.parked_stores.get(&key)
+                && view.receives_from(&parked.store)
+            {
+                let mut channel = ThreadEventChannel::with_store(Arc::clone(&parked.store));
+                channel.backend_id = Some(key.backend_id);
+                self.threads.parked_stores.remove(&key);
+                self.threads.thread_event_channels.insert(id, channel);
+                view.parked = None;
+            }
+        }
+    }
+
     /// The native worker can see a turn start while the TUI awaits the destination.
     /// Keep the source store alongside that stream until its queued events arrive.
     pub(super) async fn unsubscribe_idle_thread(
@@ -94,13 +144,25 @@ impl App {
         }
         let owner = session.backend_id();
 
-        // Keep the newest idle view warm. Active turns and pending input are never
-        // eviction candidates, including requests from a parked root's children.
+        // Keep the newest idle root and its agents warm. Never evict active work.
         let mut idle = Vec::new();
+        let mut agents = Vec::new();
+        let has_requests = |id| {
+            self.threads
+                .overview
+                .dispatched_requests
+                .get(&id)
+                .is_some_and(|requests| !requests.is_empty())
+        };
         for (&key, parked) in &self.threads.parked_stores {
             if key == destination
                 || key.backend_id != owner
                 || self.thread_views.current_key() == Some(key)
+                || self
+                    .threads
+                    .thread_event_channels
+                    .contains_key(&key.thread_id)
+                || has_requests(key.thread_id)
                 || self.side_pair_key(key.thread_id).is_some()
                 || self
                     .threads
@@ -110,51 +172,42 @@ impl App {
             {
                 continue;
             }
-            let (navigation, parked_at) = if let Some(navigation) = &parked.invalidated {
-                if self
-                    .threads
-                    .thread_event_channels
-                    .contains_key(&key.thread_id)
-                {
-                    continue;
-                }
-                (navigation.as_ref(), None)
-            } else {
-                let Some(view) = self.thread_views.get(key) else {
-                    continue;
-                };
-                let Some(root) = &view.parked else {
-                    continue;
-                };
+            let live = if let Some(view) = self.thread_views.get(key) {
                 if !view.receives_from(&parked.store)
                     || !view.can_park()
                     || !view.focus_updates.is_empty()
                     || view.chat_widget.has_unsent_input()
                     || view.chat_widget.is_user_turn_pending_or_running()
-                    || root.navigation.pending_approval_threads().next().is_some()
                 {
                     continue;
                 }
-                (&root.navigation, Some(root.parked_at))
+                view.parked.as_ref()
+            } else {
+                None
             };
-            let has_requests = |id| {
-                self.threads
-                    .overview
-                    .dispatched_requests
-                    .get(&id)
-                    .is_some_and(|requests| !requests.is_empty())
-            };
-            if has_requests(key.thread_id)
-                // The store and widget track the root's turn. Navigation only updates
-                // child liveness while the root is parked.
-                || navigation.ordered_threads().into_iter().any(|(id, entry)| {
-                    id != key.thread_id && (entry.is_running || has_requests(id))
-                })
-            {
+            let mut store = parked.store.lock().await;
+            if store.has_parked_turn() || !store.pending_replay_requests().is_empty() {
                 continue;
             }
-            let mut store = parked.store.lock().await;
-            if !store.has_parked_turn() && store.pending_replay_requests().is_empty() {
+            let (navigation, parked_at) = match (&parked.invalidated, live) {
+                (Some(ParkedView::Agent(parent)), _) | (None, Some(ParkedView::Agent(parent))) => {
+                    agents.push((key, Some(*parent)));
+                    continue;
+                }
+                (Some(ParkedView::Root(navigation)), _) => (navigation.as_ref(), None),
+                (None, Some(ParkedView::Root(root)))
+                    if root.navigation.pending_approval_threads().next().is_none() =>
+                {
+                    (&root.navigation, Some(root.parked_at))
+                }
+                _ => continue,
+            };
+            // The store tracks the root's turn. Navigation tracks its children.
+            if !navigation
+                .ordered_threads()
+                .into_iter()
+                .any(|(id, entry)| id != key.thread_id && (entry.is_running || has_requests(id)))
+            {
                 idle.push((parked_at, key));
             }
         }
@@ -163,7 +216,16 @@ impl App {
         if matches!(idle.last(), Some((Some(_), _))) {
             idle.pop();
         }
-        for (_, key) in idle {
+        // Release agents after their root. A failed unsubscribe or a turn admitted
+        // during handoff leaves the original subscription in the map for the next sweep.
+        for (key, parent) in idle.into_iter().map(|(_, key)| (key, None)).chain(agents) {
+            if let Some(root) = parent
+                && (root == destination
+                    || self.primary_thread_id == Some(root.thread_id)
+                    || self.threads.parked_stores.contains_key(&root))
+            {
+                continue;
+            }
             match self.unsubscribe_idle_thread(session, key.thread_id).await {
                 Ok(true) => {
                     self.abort_thread_event_listener(key.thread_id);
@@ -183,7 +245,7 @@ impl App {
 /// Keep its child activity with this exact store until unsubscribe or replacement.
 pub(super) struct ParkedSubscription {
     pub(super) store: Arc<Mutex<ThreadEventStore>>,
-    pub(super) invalidated: Option<Box<AgentNavigationState>>,
+    pub(super) invalidated: Option<ParkedView<AgentNavigationState>>,
 }
 
 impl ParkedSubscription {
@@ -281,7 +343,7 @@ impl BackendThreads {
 }
 
 impl App {
-    /// Update durable replay before navigation and live delivery for parked roots.
+    /// Update durable replay before navigation and live delivery for parked conversations.
     pub(super) async fn observe_parked_root_event(
         &mut self,
         owner: BackendId,

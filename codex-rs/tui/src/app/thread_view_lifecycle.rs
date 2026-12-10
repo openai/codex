@@ -48,7 +48,7 @@ impl App {
         Some(view)
     }
 
-    fn can_park_view(&self, thread_id: ThreadId) -> bool {
+    pub(super) fn can_park_view(&self, thread_id: ThreadId) -> bool {
         self.live_thread_view(thread_id)
             .is_some_and(ThreadView::can_park)
     }
@@ -70,6 +70,14 @@ impl App {
             && !view.chat_widget.needs_config_rebuild
             && view.matches_backend_config(&self.config)
             && view.matches_account(&self.chat_widget)
+            && self.has_compatible_model_catalog(&view.chat_widget)
+    }
+
+    pub(super) fn has_compatible_model_catalog(&self, widget: &ChatWidget) -> bool {
+        let scoped = widget.daybreak_uses_api_key_auth();
+        scoped == self.chat_widget.daybreak_uses_api_key_auth()
+            && widget.model_catalog().provider() == self.model_catalog.provider()
+            && (!scoped || widget.session_cwd() == self.chat_widget.session_cwd())
     }
 
     pub(super) async fn show_resident_thread_view(
@@ -79,20 +87,38 @@ impl App {
         thread_id: ThreadId,
     ) {
         let key = self.thread_view_key(thread_id);
-        let previous = self.thread_views.current_key();
         let retain_previous = self.prepare_view_for_selection(tui, thread_id);
+        self.switch_resident_view(tui, key, retain_previous);
+        self.finish_resident_selection(tui, app_server, thread_id)
+            .await;
+    }
+
+    pub(super) fn switch_resident_view(
+        &mut self,
+        tui: &mut tui::Tui,
+        key: ThreadKey,
+        retain_previous: bool,
+    ) {
+        let previous = self.thread_views.current_key();
+        let same_backend = self.selected_backend_id() == key.backend_id;
         let presented = self
-            .prepare_screen_for_selection(tui, thread_id)
+            .prepare_screen_for_selection(tui, key.thread_id)
             .then(|| std::mem::take(&mut self.conversation_frame));
         self.select_loaded_view(key);
+        // Access programs for API keys and command-backed providers are checked per thread,
+        // even when two editors share a provider and working directory.
+        let widget = &mut self.thread_views.current_mut().chat_widget;
+        if same_backend && !widget.daybreak_uses_api_key_auth() {
+            widget.refresh_retained_model_catalog(Arc::clone(&self.model_catalog));
+        } else {
+            self.model_catalog = widget.model_catalog();
+        }
         if let Some(frame) = presented {
             self.conversation_frame = frame;
         }
         if !retain_previous && let Some(previous) = previous {
             self.thread_views.remove(previous);
         }
-        self.finish_resident_selection(tui, app_server, thread_id)
-            .await;
     }
 
     pub(super) async fn finish_resident_selection(

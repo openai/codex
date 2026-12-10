@@ -25,6 +25,21 @@ use std::sync::Arc;
 use std::sync::Weak;
 use tokio::sync::Mutex;
 
+/// After a gap, a root keeps only its navigation state. An agent keeps its root's key.
+pub(super) enum ParkedView<Root = super::root_view::RootContext> {
+    Root(Box<Root>),
+    Agent(ThreadKey),
+}
+
+impl<Root> ParkedView<Root> {
+    pub(super) fn root_mut(&mut self) -> Option<&mut Root> {
+        match self {
+            Self::Root(root) => Some(root),
+            Self::Agent(_) => None,
+        }
+    }
+}
+
 /// A widget and the history it has committed share one lifetime.
 pub(crate) struct ThreadView {
     /// None while detached. An attached view can keep receiving events after
@@ -33,7 +48,7 @@ pub(crate) struct ThreadView {
     /// Accepted editor actions awaiting focus, replayed in arrival order.
     /// Redundant refreshes coalesce; accepted actions and their replies do not.
     pub(super) focus_updates: VecDeque<super::AppEvent>,
-    pub(super) parked: Option<super::root_view::RootContext>,
+    pub(super) parked: Option<ParkedView>,
     pub(crate) chat_widget: ChatWidget,
     pub(crate) transcript_cells: Vec<Arc<dyn HistoryCell>>,
     pub(crate) transcript_view: TranscriptView,
@@ -346,6 +361,13 @@ impl App {
         } else {
             self.thread_views.remove(key);
         }
+    }
+
+    pub(super) fn retains_current_side(&self) -> bool {
+        self.thread_views.current_key().is_some_and(|key| {
+            self.threads
+                .retains_side_view(key, self.thread_views.current())
+        })
     }
 
     pub(super) fn retain_views_for_reset(&mut self, keep_subscribed_views: bool) {

@@ -22,6 +22,7 @@ use crate::app_server_session::thread_blocks_direct_input;
 use crate::bottom_pane::MentionBinding;
 use crate::chatwidget::ThreadInputStateRestoreMode;
 use crate::chatwidget::UserMessage;
+use crate::multi_agents::SubAgentActivityDisplay;
 use crate::startup_draft::StartupDraftPump;
 use codex_app_server_protocol::SkillScope;
 use codex_app_server_protocol::ThreadPrepareApprovedPlanParams;
@@ -295,6 +296,27 @@ impl App {
         self.threads
             .agent_navigation
             .upsert(thread_id, agent_nickname, agent_role, is_closed);
+        self.restore_discovered_agent(thread_id);
+    }
+
+    pub(super) fn record_sub_agent_activity(&mut self, activity: SubAgentActivityDisplay) {
+        let id = activity.thread_id;
+        self.threads
+            .agent_navigation
+            .record_sub_agent_activity(activity);
+        self.restore_discovered_agent(id);
+    }
+
+    // A late discovery must restore the subscription before the next notification.
+    fn restore_discovered_agent(&mut self, thread_id: ThreadId) {
+        if let Some(view) = self.view_for_thread(thread_id)
+            && let Some(ParkedView::Agent(root)) = view.parked
+        {
+            self.restore_parked_agents(root);
+            if self.threads.thread_event_channels.contains_key(&thread_id) {
+                self.app_event_tx.send(AppEvent::ReplayAgentApprovals(root));
+            }
+        }
     }
 
     pub(super) fn sync_agent_picker_thread(&mut self, thread_id: ThreadId) {
@@ -728,6 +750,13 @@ impl App {
         if let Some(pane) = self.threads.sidebars.get_mut(&self.sidebar_parent()) {
             pane.agents.pending_link = None;
         }
+        let requests = &self.threads.overview.dispatched_requests;
+        if let Some(root) = self.primary_thread_id
+            && self.threads.agent_navigation.get(&thread_id).is_some()
+            && requests.contains_key(&thread_id)
+        {
+            self.replay_agents_overview_requests(app_server, root).await;
+        }
         let known_side = self.threads.side_threads.contains_key(&thread_id)
             && self.threads.thread_event_channels.contains_key(&thread_id);
         // The live parent already receives lifecycle notifications while its child has focus.
@@ -867,18 +896,30 @@ impl App {
             return Ok(None);
         };
         let store = Arc::clone(&channel.store);
-        let (mut snapshot, truncated) = {
+        let (mut snapshot, truncated, idle) = {
             let store = store.lock().await;
-            (store.snapshot(), store.buffer_truncated)
+            (
+                store.snapshot(),
+                store.buffer_truncated,
+                store.active_turn_id().is_none(),
+            )
         };
-        // A retained side editor can paint rows that have already left its replay buffer.
+        // Reload completed agent history. A running agent may still need buffered deltas
+        // that the server has not persisted.
+        let attached_side = self
+            .threads
+            .side_threads
+            .get(&thread_id)
+            .is_some_and(|side| side.storage == SideChatStorage::Attached);
         let needs_history = truncated
             && mode == SelectionMode::Live
-            && self
-                .threads
-                .side_threads
-                .get(&thread_id)
-                .is_some_and(|side| side.storage == SideChatStorage::Attached);
+            && (attached_side
+                || (idle
+                    && self.primary_thread_id != Some(thread_id)
+                    && !self.threads.side_threads.contains_key(&thread_id)
+                    && self
+                        .view_for_thread(thread_id)
+                        .is_some_and(|view| view.receives_from(&store))));
         let session_verified = self
             .refresh_snapshot_session_if_needed(
                 app_server,
@@ -1085,10 +1126,15 @@ impl App {
         }
         let root_key = self.primary_thread_id.map(|id| self.thread_view_key(id));
         // Draining the outgoing queue after capturing its settings can open an approval.
-        if let Some(view) = root_key.and_then(|key| self.thread_views.get_mut(key))
-            && !view.can_park()
+        for key in [root_key, self.thread_views.current_key()]
+            .into_iter()
+            .flatten()
         {
-            view.parked = None;
+            if let Some(view) = self.thread_views.get_mut(key)
+                && !view.can_park()
+            {
+                view.parked = None;
+            }
         }
         let voice_owner = self.voice_owner_thread_id();
         let mut previous_pending = std::mem::take(&mut self.threads.pending_app_server_requests);
@@ -1176,25 +1222,26 @@ impl App {
         self.threads.realtime_replay_order.clear();
         self.threads.pending_server_profiles.clear();
         self.threads.overview.activity.clear();
-        let parked_root =
-            root_key.filter(|key| {
+        let subscribed =
+            |key: &crate::backend_id::ThreadKey| {
                 destination.is_some()
                     && self.threads.parked_stores.get(key).is_some_and(|parked| {
                         self.thread_views.owns_parked_view(*key, &parked.store)
                     })
-            });
+            };
+        let parked_root = root_key.filter(subscribed);
+        let retain_current = self.thread_views.current_key().filter(subscribed).is_some()
+            || (destination.is_some() && self.retains_current_side());
         if let Some(key) = parked_root
             && let Some(root) = self
                 .thread_views
                 .get_mut(key)
-                .and_then(|view| view.parked.as_mut())
+                .and_then(|view| view.parked.as_mut()?.root_mut())
         {
             root.navigation = std::mem::take(&mut self.threads.agent_navigation);
         } else {
             self.threads.agent_navigation.clear();
         }
-        let retain_current =
-            parked_root.is_some() && self.thread_views.current_key() == parked_root;
         if !retain_current {
             self.thread_views.current_mut().parked = None;
             self.thread_views.detach();

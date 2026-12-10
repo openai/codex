@@ -6,6 +6,62 @@ use super::*;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
+async fn loaded_threads_keep_their_own_model_access_metadata() -> Result<()> {
+    let (mut app, mut tui, mut server, _events) =
+        Box::pin(super::view_routing_tests::live_app()).await?;
+    app.config.model_provider_id = "proxy".into();
+    let provider = toml::from_str(crate::test_support::COMMAND_AUTH_PROXY)?;
+    app.config.model_providers.insert("proxy".into(), provider);
+    app.config.features.enable(Feature::CliDaybreak)?;
+    app.config
+        .features
+        .enable(Feature::ApiKeyCyberAccessPrograms)?;
+    let parent = ThreadId::new();
+    let agent = ThreadId::new();
+    app.primary_thread_id = Some(parent);
+    for id in [parent, agent] {
+        let mut model = crate::test_support::TEST_MODEL_PRESETS[0].clone();
+        model.available_access_programs =
+            (id == agent).then(|| crate::test_support::DAYBREAK_PROGRAMS.clone());
+        let mut session = test_thread_session(id, app.config.cwd.to_path_buf());
+        session.model_provider_id = "proxy".into();
+        session.model.clone_from(&model.model);
+        let mut widget = ChatWidget::new_with_app_event(ChatWidgetInit {
+            model_catalog: Arc::new(ModelCatalog::new(vec![model], Some("proxy".into()))),
+            requires_openai_auth: false,
+            ..app.chatwidget_init_for_forked_or_resumed_thread(
+                &mut tui,
+                app.config.clone(),
+                /*initial_user_message*/ None,
+            )
+        });
+        widget.handle_thread_session(session);
+        app.ensure_thread_channel(id);
+        if id == parent {
+            app.bind_thread_view(Some(id));
+            app.model_catalog = widget.model_catalog();
+            app.chat_widget = widget;
+        } else {
+            app.insert_attached_widget(app.thread_view_key(id), widget);
+        }
+    }
+
+    for id in [agent, parent] {
+        assert!(app.can_select_resident_view(id));
+        app.show_resident_thread_view(&mut tui, &mut server, id)
+            .await;
+        let catalog = app.chat_widget.model_catalog();
+        assert_eq!(
+            catalog.models()[0].available_access_programs.is_some(),
+            id == agent
+        );
+        assert!(Arc::ptr_eq(&catalog, &app.model_catalog));
+    }
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn command_auth_daybreak_refresh_respects_server_forwarding() -> Result<()> {
     for server_enabled in [false, true] {
         let (mut app, mut events, _ops) = make_test_app_with_channels().await;

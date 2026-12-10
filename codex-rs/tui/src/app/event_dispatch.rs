@@ -3715,6 +3715,11 @@ impl App {
             AppEvent::OpenAgentPicker => {
                 self.open_agent_picker(app_server).await;
             }
+            AppEvent::ReplayAgentApprovals(root) => {
+                if app_server.backend_id() == root.backend_id && self.primary_thread_id == Some(root.thread_id) {
+                    self.replay_agents_overview_requests(app_server, root.thread_id).await;
+                }
+            }
             AppEvent::DiscoverSidebarAgents(root) => {
                 if self.primary_thread_id == Some(root) && !self.reconnect.offline {
                     self.refresh_agent_picker_threads(app_server, root);

@@ -296,7 +296,7 @@ experimental_bearer_token = 'fake-provider-token'
                 let id = saved_alt.unwrap();
                 let key = server.backend_id().thread(id);
                 let view = app.thread_views.get(key).unwrap();
-                assert!(view.parked.is_some());
+                assert!(matches!(view.parked, Some(ParkedView::Root(_))));
                 crate::config_update::write_config_batch(
                     server.request_handle(),
                     vec![crate::config_update::replace_config_value(

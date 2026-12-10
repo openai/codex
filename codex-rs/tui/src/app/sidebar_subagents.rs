@@ -460,9 +460,7 @@ impl App {
                 if let Some(activity) = sub_agent_activity_display(item) {
                     if self.register_sidebar_agent(parent, activity.thread_id) {
                         self.discover_observed_sidebar_agent(activity.thread_id);
-                        self.threads
-                            .agent_navigation
-                            .record_sub_agent_activity(activity);
+                        self.record_sub_agent_activity(activity);
                         self.chat_widget.request_redraw();
                     }
                 } else if let ThreadItemPayload::CollabAgentToolCall {

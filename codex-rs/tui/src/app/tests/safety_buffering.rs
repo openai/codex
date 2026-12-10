@@ -428,26 +428,38 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
         BeforeFirstEvent,
         DuringTurn,
         AfterCompletion,
+        AgentDuringTurn,
+        AgentAfterCompletion,
+        IdleAgent,
     }
+    let plan_opening = "<proposed_plan>\nCount in order.\n- 1\n- 2\n- 3\n- 4\n- 5\n- 6\n- 7\n- 8\n- 9\n</proposed_plan>\nStarting.\n\nOne";
     for (switch_backend, timing) in [
         (false, Timing::DuringTurn),
         (true, Timing::DuringTurn),
         (true, Timing::BeforeFirstEvent),
         (false, Timing::AfterCompletion),
         (true, Timing::AfterCompletion),
+        (false, Timing::AgentDuringTurn),
+        (true, Timing::AgentAfterCompletion),
+        (true, Timing::IdleAgent),
     ] {
+        let running_agent = matches!(timing, Timing::AgentDuringTurn);
+        let completed_agent = matches!(timing, Timing::AgentAfterCompletion | Timing::IdleAgent);
+        let select_agent = running_agent || completed_agent;
         let switch_before_first_event = matches!(timing, Timing::BeforeFirstEvent);
+        let prefix = if running_agent { "  " } else { "• " };
+        let opening = if running_agent { plan_opening } else { "One" };
         let mut chunks = Vec::new();
         let [before, while_away, after] = [
             vec![
                 ev_response_created("count"),
                 responses::ev_message_item_added("answer", ""),
-                responses::ev_output_text_delta("One"),
+                responses::ev_output_text_delta(opening),
             ],
             vec![responses::ev_output_text_delta(" two")],
             vec![
                 responses::ev_output_text_delta(" three"),
-                ev_assistant_message("answer", "One two three"),
+                ev_assistant_message("answer", &format!("{opening} two three")),
                 ev_completed("count"),
             ],
         ]
@@ -460,7 +472,12 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
             release
         });
         let mut after = Some(after);
-        let (model, _) = start_streaming_sse_server(vec![chunks]).await;
+        let (parent_chunks, parent_done) = gated_response_chunks("parent", ev_completed("parent"));
+        let mut responses = vec![chunks];
+        if select_agent {
+            responses.insert(0, parent_chunks);
+        }
+        let (model, _) = start_streaming_sse_server(responses).await;
         let (mut app, mut events, _ops) = make_test_app_with_channels().await;
         let folder = tempdir()?;
         let cwd = folder.path().canonicalize()?;
@@ -472,6 +489,26 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
         ).await?;
         let mut tui = open_local_task(&mut app, &mut source, &cwd).await?;
         drain_app_events(&mut app, &mut tui, &mut source, &mut events).await?;
+        let parent = app.current_displayed_thread_id().unwrap();
+        if select_agent {
+            submit_prompt(&mut app, "Parent task");
+            app.submit_thread_op(&mut source, parent, next_user_turn_event(&mut events))
+                .await?;
+            next_turn_started(&mut app, &mut source, parent).await;
+            let request = model.wait_for_request_count(/*count*/ 1);
+            time::timeout(Duration::from_secs(/*secs*/ 5), request).await?;
+            let agent = source.start_thread(&app.config).await?;
+            let agent_id = agent.session.thread_id;
+            let store = &app.ensure_thread_channel(agent_id).store;
+            store.lock().await.set_session(agent.session, agent.turns);
+            Box::pin(app.select_agent_thread(&mut tui, &mut source, agent_id)).await?;
+            drain_app_events(&mut app, &mut tui, &mut source, &mut events).await?;
+            assert_eq!(app.current_displayed_thread_id(), Some(agent_id));
+        }
+        if running_agent {
+            let mask = crate::collaboration_modes::plan_mask(&app.model_catalog).unwrap();
+            app.chat_widget.set_collaboration_mask(mask);
+        }
         let original_view = app.chat_widget.view_id().clone();
         let backend_id = source.backend_id();
         let mut backends = BackendSessions::new(source);
@@ -522,9 +559,26 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
         before.send(()).unwrap();
         if !switch_before_first_event {
             receive_until(&mut app, &mut backends, delta).await;
-            assert_eq!(preview(&app), "• One");
+            assert_eq!(preview(&app), format!("{prefix}One"));
         }
 
+        let while_away = if matches!(timing, Timing::IdleAgent) {
+            while_away.send(()).unwrap();
+            after.take().unwrap().send(()).unwrap();
+            receive_until(&mut app, &mut backends, completed).await;
+            assert!(store.lock().await.active_turn_id().is_none());
+            None
+        } else {
+            Some(while_away)
+        };
+        if select_agent {
+            let source = backends.session_at_mut(source_slot);
+            drain_app_events(&mut app, &mut tui, source, &mut events).await?;
+            app.chat_widget.insert_str("Review it.");
+            app.chat_widget.handle_key_event(KeyCode::Left.into());
+            app.jump_to_transcript_entry(/*index*/ 0);
+            assert!(!app.transcript_view.is_following());
+        }
         let deleted = ThreadId::new();
         app.threads.agent_navigation.mark_closed(deleted);
         if switch_backend {
@@ -555,13 +609,19 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
         if switch_before_first_event {
             receive_until(&mut app, &mut backends, delta).await;
         }
-        while_away.send(()).unwrap();
-        receive_until(&mut app, &mut backends, delta).await;
-        assert!(!preview(&app).contains("two"));
-        if matches!(timing, Timing::AfterCompletion) {
-            after.take().unwrap().send(()).unwrap();
-            receive_until(&mut app, &mut backends, completed).await;
-            assert_eq!(store.lock().await.active_turn_id(), None);
+        if select_agent {
+            let key = backend_id.thread(thread_id);
+            assert!(Arc::ptr_eq(&app.threads.parked_stores[&key].store, &store));
+        }
+        if let Some(while_away) = while_away {
+            while_away.send(()).unwrap();
+            receive_until(&mut app, &mut backends, delta).await;
+            assert!(!preview(&app).contains("two"));
+            if completed_agent || matches!(timing, Timing::AfterCompletion) {
+                after.take().unwrap().send(()).unwrap();
+                receive_until(&mut app, &mut backends, completed).await;
+                assert_eq!(store.lock().await.active_turn_id(), None);
+            }
         }
         let displayed_slot = backends.registered_slot(app.selected_backend_id());
         let displayed = backends.session_at_mut(displayed_slot);
@@ -638,7 +698,10 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
                 };
                 app.observe_parked_root_event(backend_id, &event).await;
                 let view = app.thread_views.get(backend_id.thread(thread_id)).unwrap();
-                let navigation = &view.parked.as_ref().unwrap().navigation;
+                let Some(ParkedView::Root(root)) = &view.parked else {
+                    panic!("expected a parked root")
+                };
+                let navigation = &root.navigation;
                 assert_eq!(navigation.get(&child_id).unwrap().is_running, running);
                 let visible = navigation.has_non_primary_thread(Some(thread_id));
                 assert_eq!(visible, !archived);
@@ -708,6 +771,11 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
             app.agents_overview.workspace.focus_center();
             assert!(app.workspace_center_owns_input());
         }
+        if running_agent {
+            let view = app.thread_views.get_mut(backend_id.thread(parent)).unwrap();
+            let root = view.parked.as_mut().unwrap().root_mut().unwrap();
+            root.navigation.remove(thread_id);
+        }
         let refreshed_catalog = (!switch_backend).then(|| {
             let mut catalog = (*app.chat_widget.model_catalog()).clone();
             catalog.clear_models();
@@ -723,7 +791,7 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
                 SessionTarget {
                     backend_id,
                     path: None,
-                    thread_id,
+                    thread_id: parent,
                     cwd: Some(cwd),
                     history_mode: None,
                 },
@@ -738,12 +806,58 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
             app.select_agents_overview_thread(
                 &mut tui,
                 backends.session_at_mut(source_slot),
-                thread_id,
+                parent,
             )
             .await?;
             assert_eq!(app.runtime_approval_policy_override, None);
             assert!(app.startup_protected_input_boundary);
             assert!(!app.docked_task_opening(&tui));
+        }
+        if select_agent {
+            assert_eq!(app.current_displayed_thread_id(), Some(parent));
+            let source = backends.session_at_mut(source_slot);
+            drain_app_events(&mut app, &mut tui, source, &mut events).await?;
+            if running_agent {
+                super::startup::send_failed_mcp_startup(&mut app, source, thread_id).await;
+                assert!(!app.threads.thread_event_channels.contains_key(&thread_id));
+                let discovery = ServerNotification::ItemCompleted(ItemCompletedNotification::new(
+                    parent.to_string(),
+                    "parent-turn".into(),
+                    activity(thread_id, protocol::SubAgentActivityKind::Started),
+                    /*started_at_ms*/ None,
+                    /*completed_at_ms*/ 0,
+                ));
+                let approval =
+                    exec_approval_request(thread_id, "turn", "pending", /*approval_id*/ None);
+                let event = AppServerEvent::ServerRequest(Box::new(approval.clone()));
+                app.handle_app_server_event(source, event).await;
+                app.cache_collab_receiver_threads_for_notification(&discovery);
+                drain_app_events(&mut app, &mut tui, source, &mut events).await?;
+                let approvals = &app.threads.pending_app_server_requests;
+                assert!(approvals.contains_server_request(&approval));
+                let resolved = protocol::ServerRequestResolvedNotification {
+                    thread_id: thread_id.to_string(),
+                    request_id: approval.id().clone(),
+                };
+                let resolved = ServerNotification::ServerRequestResolved(resolved);
+                let event = AppServerEvent::ServerNotification(Box::new(resolved));
+                app.handle_app_server_event(source, event).await;
+                let channel = &app.threads.thread_event_channels[&thread_id];
+                assert!(Arc::ptr_eq(&store, &channel.store));
+                app.pending_thread_switch_resets += 1;
+                app.app_event_tx
+                    .send(AppEvent::ThreadReplayFinished(parent));
+                Box::pin(app.select_agent_thread_and_discard_side(&mut tui, source, thread_id))
+                    .await?;
+                assert_eq!(app.current_displayed_thread_id(), Some(parent));
+            } else {
+                Box::pin(app.select_agent_thread(&mut tui, source, thread_id)).await?;
+            }
+            drain_app_events(&mut app, &mut tui, source, &mut events).await?;
+            assert!(!app.transcript_view.is_following());
+            app.chat_widget.insert_str(" again");
+            let draft = app.chat_widget.composer_text_with_pending();
+            assert_eq!(draft, "Review it again.");
         }
         drain_active_thread_events(&mut app);
         assert_eq!(app.chat_widget.thread_id(), Some(thread_id));
@@ -783,13 +897,23 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
             assert_eq!(app.chat_widget.view_id(), &original_view);
             assert_eq!(attachment_requests(), before_return);
         }
+        if completed_agent {
+            let retained = preview(&app);
+            let source = backends.session_at_mut(source_slot);
+            Box::pin(app.select_agent_thread(&mut tui, source, parent)).await?;
+            app.local_settings.tui.show_tooltips = !app.local_settings.tui.show_tooltips;
+            Box::pin(app.select_agent_thread(&mut tui, source, thread_id)).await?;
+            drain_app_events(&mut app, &mut tui, source, &mut events).await?;
+            assert_ne!(app.chat_widget.view_id(), &original_view);
+            assert_eq!(attachment_requests()[1], before_return[1] + 1);
+            assert_eq!(preview(&app), retained);
+            assert_eq!(app.chat_widget.has_active_plan_stream(), running_agent);
+        }
         if let Some(after) = after {
-            insta::allow_duplicates! {
-                insta::assert_snapshot!(preview(&app), @"• One two");
-            }
+            assert_eq!(preview(&app), format!("{prefix}One two"));
             after.send(()).unwrap();
             receive_until(&mut app, &mut backends, delta).await;
-            assert_eq!(preview(&app), "• One two three");
+            assert_eq!(preview(&app), format!("{prefix}One two three"));
             let source = backends.session_at_mut(source_slot);
             wait_for_turn_completed(&mut app, source, thread_id).await;
             drain_app_events(&mut app, &mut tui, source, &mut events).await?;
@@ -801,6 +925,10 @@ async fn returning_to_a_running_task_restores_its_partial_reply() -> Result<()> 
             .collect();
         assert_eq!(transcript.matches("One two").count(), 1, "{transcript}");
         assert!(transcript.contains("One two three"), "{transcript}");
+        let plan = "Count in order.";
+        assert_eq!(transcript.matches(plan).count(), usize::from(running_agent));
+        assert!(transcript.find(plan) < transcript.find("One two three"));
+        let _ = parent_done.send(());
         backends.shutdown().await?;
         proxy.await??;
     }

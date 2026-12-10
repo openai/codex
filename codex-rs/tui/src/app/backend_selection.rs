@@ -647,7 +647,7 @@ impl App {
         let destination = backends.session_at_mut(destination_slot);
         self.save_active_thread_state().await;
         if bootstrap.is_some() {
-            if self.thread_views.current().parked.is_some()
+            if (self.thread_views.current().parked.is_some() || self.retains_current_side())
                 && self.reset_thread_event_state_for(Some(key)).await
             {
                 // The destination bootstrap updates widget-local account and connection settings.

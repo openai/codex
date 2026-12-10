@@ -1518,9 +1518,7 @@ impl App {
             sub_agent_activity_item(notification).and_then(sub_agent_activity_display)
         {
             let thread_id = activity.thread_id;
-            self.threads
-                .agent_navigation
-                .record_sub_agent_activity(activity);
+            self.record_sub_agent_activity(activity);
             self.sync_agent_picker_thread(thread_id);
             return;
         }

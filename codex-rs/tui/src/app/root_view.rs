@@ -10,7 +10,6 @@ use super::thread_events::ThreadEventStore;
 use super::*;
 use crate::app_server_session::source_agent_path;
 use crate::backend_id::ThreadKey;
-use crate::status::StatusAccountDisplay;
 use codex_app_server_protocol::ThreadStatus;
 use codex_config::types::ResumeCwdMode;
 
@@ -73,12 +72,15 @@ impl App {
 
     pub(super) fn invalidate_parked_view(&mut self, key: ThreadKey) {
         if let Some(view) = self.thread_views.get_mut(key)
-            && let Some(root) = view.parked.take()
+            && let Some(presentation) = view.parked.take()
         {
             if let Some(parked) = self.threads.parked_stores.get_mut(&key)
                 && view.receives_from(&parked.store)
             {
-                parked.invalidated = Some(Box::new(root.navigation));
+                parked.invalidated = Some(match presentation {
+                    ParkedView::Root(root) => ParkedView::Root(Box::new(root.navigation)),
+                    ParkedView::Agent(parent) => ParkedView::Agent(parent),
+                });
             }
             self.thread_views.retire_passive_subscription(key);
             self.invalidate_thread_view(key);
@@ -130,15 +132,13 @@ impl App {
         }
         // The full-screen picker is mounted on its outgoing widget. Finish its
         // selection before checking for task-specific modals such as approvals.
-        if self.thread_views.current_key() == Some(key)
-            && !self.agents_overview.workspace.is_open()
-            && self.agents_overview_present()
-        {
+        if !self.agents_overview.workspace.is_open() && self.agents_overview_present() {
             if let Ok(mut picker) = self.agents_overview.view_state.lock() {
                 picker.completion = Some(crate::bottom_pane::ViewCompletion::Accepted);
             }
             self.chat_widget.pre_draw_tick();
         }
+        self.capture_agents_for_navigation(key);
         let view = self.thread_views.get(key);
         let retainable = self.pending_thread_switch_resets == 0
             && !self.reconnect.offline
@@ -153,7 +153,7 @@ impl App {
             navigation: AgentNavigationState::default(),
         });
         if let Some(view) = self.thread_views.get_mut(key) {
-            view.parked = root;
+            view.parked = root.map(|root| ParkedView::Root(Box::new(root)));
         }
     }
 
@@ -173,7 +173,7 @@ impl App {
         let Some((view, store)) = self.thread_views.get(key).zip(store) else {
             return Ok(None);
         };
-        let Some(root) = &view.parked else {
+        let Some(ParkedView::Root(root)) = &view.parked else {
             return Ok(None);
         };
         let overview = &self.threads.overview;
@@ -188,13 +188,7 @@ impl App {
             return Ok(None);
         }
         let widget = &view.chat_widget;
-        let catalog = widget.model_catalog();
-        if same_backend
-            && !Arc::ptr_eq(&catalog, &self.model_catalog)
-            && (catalog.provider() != self.model_catalog.provider()
-                || (widget.status_account_display() == Some(&StatusAccountDisplay::ApiKey)
-                    && widget.session_cwd() != self.chat_widget.session_cwd()))
-        {
+        if same_backend && !self.has_compatible_model_catalog(widget) {
             return Ok(None);
         }
         let cwd = widget.session_cwd().to_path_buf();
@@ -376,7 +370,6 @@ impl App {
         prepared: LoadedRoot,
     ) {
         let id = key.thread_id;
-        let previous = self.thread_views.current_key();
         let same_backend = self.thread_views.selected_backend_id() == key.backend_id;
         let enabled_at_startup = self.chat_widget.statusline_feature_enabled;
         let retain_previous = self.reset_thread_event_state_for(Some(key)).await;
@@ -387,16 +380,12 @@ impl App {
         let Some(view) = self.thread_views.get_mut(key) else {
             unreachable!("the prepared root owns its retained widget");
         };
-        let Some(root) = view.parked.take() else {
+        let Some(ParkedView::Root(root)) = view.parked.take() else {
             unreachable!("the rooted view was validated before handoff");
         };
-        if same_backend {
-            view.chat_widget
-                .refresh_retained_model_catalog(Arc::clone(&self.model_catalog));
-        } else {
+        if !same_backend {
             view.chat_widget.statusline_blocked_by_policy =
                 server.loaded_statusline_blocked(enabled_at_startup).await;
-            self.model_catalog = view.chat_widget.model_catalog();
         }
         self.feedback_audience = root.feedback_audience;
         self.threads.agent_navigation = root.navigation;
@@ -411,15 +400,7 @@ impl App {
         Self::sync_session_permissions(&mut self.config, &prepared.session);
         self.primary_session_configured = Some(prepared.session);
         self.adopt_runtime_overrides(prepared.runtime);
-        let preserve = self.prepare_screen_for_selection(tui, id);
-        let frame = preserve.then(|| std::mem::take(&mut self.conversation_frame));
-        self.select_loaded_view(key);
-        if !retain_previous && let Some(previous) = previous {
-            self.thread_views.remove(previous);
-        }
-        if let Some(frame) = frame {
-            self.conversation_frame = frame;
-        }
+        self.switch_resident_view(tui, key, retain_previous);
         self.reconcile_local_permissions();
         self.refresh_server_version_overview_notice(CODEX_CLI_VERSION);
         let notify = &self.local_settings.tui.notification_settings;
@@ -579,7 +560,7 @@ impl super::thread_views::ThreadViews {
         ),
     > {
         let invalidated = stores.iter_mut().filter_map(move |(&owner, parked)| {
-            let nav = parked.invalidated.as_deref_mut()?;
+            let nav = parked.invalidated.as_mut()?.root_mut()?;
             (owner.backend_id == key.backend_id
                 && (owner == key || nav.get(&key.thread_id).is_some()))
             .then_some((owner.thread_id, nav, None))
@@ -587,7 +568,7 @@ impl super::thread_views::ThreadViews {
         self.iter_mut()
             .filter_map(move |(owner, view)| {
                 let owner = owner.filter(|id| id.backend_id == key.backend_id)?;
-                let navigation = &mut view.parked.as_mut()?.navigation;
+                let navigation = &mut view.parked.as_mut()?.root_mut()?.navigation;
                 let belongs_to_tree = owner == key || navigation.get(&key.thread_id).is_some();
                 belongs_to_tree.then_some((
                     owner.thread_id,

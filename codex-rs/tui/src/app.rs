@@ -348,6 +348,7 @@ use self::side::SideThreadState;
 use self::startup_prompts::*;
 pub(crate) use self::thread_events::ThreadInterruptFailure;
 use self::thread_events::*;
+use self::thread_views::ParkedView;
 use self::thread_views::ThreadView;
 use self::thread_views::ThreadViews;
 

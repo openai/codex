@@ -446,6 +446,14 @@ impl ThreadEventStore {
     }
 
     pub(super) fn push_request(&mut self, request: ServerRequest) {
+        // Returning to a tree restores reply handles even if the original store
+        // still holds the unanswered prompt.
+        if self.pending_interactive_replay.should_replay_snapshot_request(&request)
+            && self.buffer.iter().any(|event|
+                matches!(event, ThreadBufferedEvent::Request(pending) if **pending == request))
+        {
+            return;
+        }
         self.pending_interactive_replay
             .note_server_request(&request);
         self.push_buffered_event(ThreadBufferedEvent::Request(Box::new(request)));
@@ -1125,12 +1133,15 @@ mod tests {
         let thread_id = ThreadId::new();
         let mut store = ThreadEventStore::new(/*capacity*/ 2);
         store.push_notification(turn_started_notification(thread_id, "turn-1"));
-        store.push_request(exec_approval_request(
+        let approval = exec_approval_request(
             thread_id,
             "turn-1",
             "command-approval",
             /*approval_id*/ None,
-        ));
+        );
+        store.push_request(approval.clone());
+        store.push_request(approval.clone());
+        assert_eq!(store.pending_replay_requests(), [approval]);
         let large_payload = "x".repeat(1024 * 1024);
 
         for _ in 0..32 {
