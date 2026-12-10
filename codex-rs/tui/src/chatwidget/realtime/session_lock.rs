@@ -1,4 +1,4 @@
-//! Owns one desktop observer across a call's startup retry and widget parking.
+//! Owns desktop lock and voice takeover observers across a call's startup retry and widget parking.
 //! Activation aborts local media before the TUI handles the wakeup; only current state may stop a call.
 
 use super::ChatWidget;
@@ -16,6 +16,7 @@ enum State {
     Initializing,
     Ready,
     Stopped(&'static str),
+    TakenOver,
 }
 
 pub(super) struct SessionLock {
@@ -24,19 +25,34 @@ pub(super) struct SessionLock {
 }
 
 impl SessionLock {
+    pub(super) fn is_ready(&self) -> bool {
+        *self.state.borrow() == State::Ready
+    }
+
     pub(super) fn observe(
         thread_id: ThreadId,
         tx: AppEventSender,
         setup: impl Future<Output = anyhow::Result<Activation>> + Send + 'static,
+        takeover: impl Future<Output = std::io::Result<()>> + Send + 'static,
     ) -> Self {
         let (state_tx, state) = tokio::sync::watch::channel(State::Initializing);
         let task = tokio::spawn(async move {
+            let stop = |state| {
+                state_tx.send_replace(state);
+                tx.send(AppEvent::RealtimeSessionLockStopped { thread_id });
+            };
             let result = match setup.await {
                 Ok(mut activation) => match activation.as_mut().now_or_never() {
                     Some(result) => result,
                     None => {
                         state_tx.send_replace(State::Ready);
-                        activation.await
+                        tokio::select! {
+                            result = activation => result,
+                            result = takeover => return stop(match result {
+                                Ok(()) => State::TakenOver,
+                                Err(_) => State::Stopped("Voice stopped because call monitoring failed."),
+                            }),
+                        }
                     }
                 },
                 Err(error) => Err(error),
@@ -48,8 +64,7 @@ impl SessionLock {
                     "Voice conversation stopped because session lock monitoring failed."
                 }
             };
-            state_tx.send_replace(State::Stopped(message));
-            tx.send(AppEvent::RealtimeSessionLockStopped { thread_id });
+            stop(State::Stopped(message));
         });
         Self { state, task }
     }
@@ -89,10 +104,27 @@ impl ChatWidget {
         let Some(observer) = &self.realtime_conversation.session_lock else {
             return;
         };
-        let State::Stopped(message) = *observer.state.borrow() else {
-            return;
-        };
-        self.stop_realtime_conversation();
-        self.add_realtime_error(message.into());
+        let state = *observer.state.borrow();
+        match state {
+            State::Initializing | State::Ready => {}
+            State::Stopped(message) => {
+                self.stop_realtime_conversation();
+                self.add_realtime_error(message.into());
+            }
+            State::TakenOver => {
+                self.realtime_conversation.taken_over = true;
+                self.stop_realtime_conversation();
+                let message = "Voice ended because you started voice in another terminal.".into();
+                if self
+                    .app_event_tx
+                    .voice_only
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    self.add_realtime_error(message);
+                } else {
+                    self.add_info_message(message, /*hint*/ None);
+                }
+            }
+        }
     }
 }

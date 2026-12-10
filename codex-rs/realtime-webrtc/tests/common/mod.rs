@@ -173,6 +173,7 @@ fn helper() -> Result<()> {
                 stage = Stage::Offer;
                 Message::RuntimeReady {}
             }
+            Message::ClaimVoice { .. } if stage == Stage::Offer => Message::VoiceClaimed {},
             Message::StartTransport {} if stage == Stage::Offer => {
                 stage = Stage::Answer;
                 Message::Offer {

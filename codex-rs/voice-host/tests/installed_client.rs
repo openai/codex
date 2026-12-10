@@ -388,7 +388,9 @@ async fn check_negotiation(servers: impl IntoIterator<Item = Server>) -> Result<
             .await?;
             let result: Result<()> = async {
                 let host = VoiceHost::connect(&package, &commit).await?;
-                let (host, offer) = host.start_transport().await?;
+                let (host, offer) = host
+                    .start_transport(directory.path().join("voice.lock"))
+                    .await?;
                 remote
                     .set_remote_description(RTCSessionDescription::offer(offer.into_sdp())?)
                     .await?;

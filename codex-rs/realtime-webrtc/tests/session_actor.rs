@@ -6,7 +6,9 @@ use anyhow::Result;
 use codex_realtime_webrtc::AudioControls;
 use codex_realtime_webrtc::AudioDeviceKind;
 use codex_realtime_webrtc::AudioDeviceSelection;
+use codex_realtime_webrtc::ConnectionError;
 use codex_realtime_webrtc::RealtimeWebrtcSession;
+use codex_realtime_webrtc::VoiceCall;
 use futures::future::AbortHandle;
 use pretty_assertions::assert_eq;
 use std::fs;
@@ -36,6 +38,7 @@ fn startup_controls_meters_and_helper_loss() -> Result<()> {
                 std::num::NonZeroU16::new(/*n*/ 2).unwrap(),
             ]),
         },
+        VoiceCall::new(root.join("voice.lock")),
     )?;
     assert_eq!(started.offer_sdp, "synthetic-offer");
     let handle = started.handle;
@@ -102,10 +105,12 @@ fn external_cancellation_interrupts_startup() -> Result<()> {
     fs::write(root.join("hold-initialization"), [])?;
     let (abort, registration) = AbortHandle::new_pair();
     let (result, received) = std::sync::mpsc::sync_channel(/*bound*/ 1);
+    let lock_path = root.join("voice.lock");
     let startup = thread::spawn(move || {
         let _ = result.send(RealtimeWebrtcSession::start(
             registration,
             AudioDeviceSelection::default(),
+            VoiceCall::new(lock_path),
         ));
     });
     common::wait_for(|| root.join("initializing").exists())?;
@@ -128,7 +133,11 @@ fn last_owner_drop_reaps_helper() -> Result<()> {
         return Ok(());
     };
     let (_abort, registration) = AbortHandle::new_pair();
-    let started = RealtimeWebrtcSession::start(registration, AudioDeviceSelection::default())?;
+    let started = RealtimeWebrtcSession::start(
+        registration,
+        AudioDeviceSelection::default(),
+        VoiceCall::new(root.join("voice.lock")),
+    )?;
     drop(started);
     common::wait_for_helper_reaped(&root)
 }
@@ -143,7 +152,11 @@ fn device_failure_reaches_startup_completion_without_duplicate_error() -> Result
     fs::write(root.join("fail-devices"), [])?;
     fs::write(root.join("release"), [])?;
     let (_abort, registration) = AbortHandle::new_pair();
-    let started = RealtimeWebrtcSession::start(registration, AudioDeviceSelection::default())?;
+    let started = RealtimeWebrtcSession::start(
+        registration,
+        AudioDeviceSelection::default(),
+        VoiceCall::new(root.join("voice.lock")),
+    )?;
     assert_eq!(
         started.handle.apply_answer_sdp("synthetic-answer".into()),
         Err(codex_realtime_webrtc::ConnectionError::AudioDevices)
@@ -165,11 +178,15 @@ fn runtime_failure_reaches_offer_caller_without_native_error_text() -> Result<()
     };
     fs::write(root.join("fail-initialization"), [])?;
     let (_abort, registration) = AbortHandle::new_pair();
-    let error =
-        RealtimeWebrtcSession::start(registration, AudioDeviceSelection::default()).unwrap_err();
+    let error = RealtimeWebrtcSession::start(
+        registration,
+        AudioDeviceSelection::default(),
+        VoiceCall::new(root.join("voice.lock")),
+    )
+    .unwrap_err();
     assert_eq!(
-        error.downcast_ref::<codex_realtime_webrtc::ConnectionError>(),
-        Some(&codex_realtime_webrtc::ConnectionError::RuntimeInitialization)
+        error.downcast_ref::<ConnectionError>(),
+        Some(&ConnectionError::RuntimeInitialization)
     );
     assert_eq!(
         format!("{error:#}"),
@@ -200,5 +217,28 @@ async fn device_discovery_does_not_start_capture() -> Result<()> {
     );
     host.close().await?;
     assert!(!root.join("initializing").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn new_call_waits_for_owner_across_media_retries() -> Result<()> {
+    let Some(root) = common::package("new_call_waits_for_owner_across_media_retries")? else {
+        return Ok(());
+    };
+    let path = root.join("voice.lock");
+    let owner = VoiceCall::new(path.clone());
+    let start = |call| {
+        let (_, registration) = AbortHandle::new_pair();
+        RealtimeWebrtcSession::start(registration, AudioDeviceSelection::default(), call)
+    };
+    drop(start(owner.clone())?);
+    let contender = tokio::task::spawn_blocking(move || start(VoiceCall::new(path)));
+    tokio::time::timeout(common::WAIT, owner.clone().takeover_requested()).await??;
+    // A retry reuses the logical reservation instead of queuing another takeover.
+    drop(start(owner.clone())?);
+    assert!(!contender.is_finished());
+    drop(owner);
+    let fresh = contender.await??;
+    assert_eq!(fresh.offer_sdp, "synthetic-offer");
     Ok(())
 }

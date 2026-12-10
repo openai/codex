@@ -1,5 +1,6 @@
 //! Bounded same-build controls and redacted signaling; audio never crosses this pipe.
 
+use std::ffi::OsString;
 use std::io;
 use std::io::Read;
 
@@ -103,6 +104,8 @@ pub enum Message {
     Ready {},
     InitializeRuntime {},
     RuntimeReady {},
+    ClaimVoice { lock_path: OsString },
+    VoiceClaimed {},
     StartTransport {},
     Offer { sdp: SessionDescription },
     ApplyAnswer { sdp: SessionDescription },

@@ -22,6 +22,7 @@ pub(crate) enum RealtimeFailureCause {
     Transport,
     TransportClosed,
     UnknownClose,
+    VoiceInUse,
 }
 
 impl RealtimeFailureCause {
@@ -43,6 +44,7 @@ impl RealtimeFailureCause {
             Self::Transport => "transport",
             Self::TransportClosed => "transport_closed",
             Self::UnknownClose => "unknown_close",
+            Self::VoiceInUse => "voice_in_use",
         }
     }
 }
@@ -50,6 +52,7 @@ impl RealtimeFailureCause {
 impl From<codex_realtime_webrtc::ConnectionError> for RealtimeFailureCause {
     fn from(error: codex_realtime_webrtc::ConnectionError) -> Self {
         match error {
+            codex_realtime_webrtc::ConnectionError::VoiceInUse => Self::VoiceInUse,
             codex_realtime_webrtc::ConnectionError::NegotiationTimedOut => {
                 Self::NegotiationTimedOut
             }

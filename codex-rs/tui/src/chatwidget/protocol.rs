@@ -429,6 +429,14 @@ impl ChatWidget {
                     self.on_shutdown_complete();
                 }
             }
+            // Before we attach this call, a shared daemon can still be
+            // broadcasting the previous terminal's call on this thread.
+            ServerNotification::ThreadRealtimeStarted(_)
+            | ServerNotification::ThreadRealtimeTranscriptDelta(_)
+            | ServerNotification::ThreadRealtimeTranscriptDone(_)
+            | ServerNotification::ThreadRealtimeError(_)
+            | ServerNotification::ThreadRealtimeClosed(_)
+                if self.realtime_conversation.startup_abort.is_some() => {}
             ServerNotification::ThreadRealtimeStarted(_) => {
                 if !from_replay {
                     self.on_realtime_conversation_started();

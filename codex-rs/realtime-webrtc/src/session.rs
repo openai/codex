@@ -19,10 +19,11 @@ use crate::AudioControls;
 use crate::AudioDeviceSelection;
 use crate::ConnectionError;
 use crate::SessionDescription;
+use crate::VoiceCall;
 use crate::VoiceHost;
 
-// Handshake (5s), runtime initialization (30s), offer gathering (20s), plus overhead.
-const STARTUP_WAIT: Duration = Duration::from_secs(/*secs*/ 60);
+// Handshake (30s), runtime initialization (30s), call and media claims (10s), offer gathering (20s), plus overhead.
+const STARTUP_WAIT: Duration = Duration::from_secs(/*secs*/ 95);
 // An in-flight request (5s), answer (20s), devices (5s), controls (5s), plus overhead.
 const ANSWER_WAIT: Duration = Duration::from_secs(/*secs*/ 40);
 static RUNTIME: Mutex<Option<Arc<tokio::runtime::Runtime>>> = Mutex::new(None);
@@ -97,6 +98,7 @@ impl RealtimeWebrtcSession {
     pub fn start(
         abort: AbortRegistration,
         selection: AudioDeviceSelection,
+        call: VoiceCall,
     ) -> Result<StartedRealtimeWebrtcSession> {
         let package = codex_install_context::InstallContext::current()
             .package_layout
@@ -139,6 +141,7 @@ impl RealtimeWebrtcSession {
             .spawn(move || {
                 let mut receiver = receiver;
                 let task = async {
+                    report_failure(ConnectionError::Transport, call.claim().await)?;
                     let host = report_failure(
                         ConnectionError::HelperStartup,
                         VoiceHost::connect(&package, &build_commit).await,
@@ -147,8 +150,10 @@ impl RealtimeWebrtcSession {
                         ConnectionError::RuntimeInitialization,
                         host.initialize_runtime().await,
                     )?;
-                    let (host, sdp) =
-                        report_failure(ConnectionError::Transport, host.start_transport().await)?;
+                    let (host, sdp) = report_failure(
+                        ConnectionError::Transport,
+                        host.start_transport(call.media_path.clone()).await,
+                    )?;
                     offer
                         .send(Ok(sdp.into_sdp()))
                         .map_err(|_| anyhow::anyhow!("voice startup cancelled"))?;

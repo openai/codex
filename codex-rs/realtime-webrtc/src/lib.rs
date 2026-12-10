@@ -5,6 +5,7 @@ mod linux_alsa;
 mod message_reader;
 mod protocol;
 mod session;
+mod voice_call;
 
 pub use client::ConnectionError;
 pub use client::VoiceHost;
@@ -24,3 +25,5 @@ pub use protocol::read_message;
 pub use session::RealtimeWebrtcSession;
 pub use session::RealtimeWebrtcSessionHandle;
 pub use session::StartedRealtimeWebrtcSession;
+pub use voice_call::VoiceCall;
+pub use voice_call::open_voice_lock;

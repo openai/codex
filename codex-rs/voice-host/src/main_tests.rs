@@ -73,6 +73,8 @@ fn blocked_startup_fixture() {
 #[tokio::test]
 async fn parent_pipe_loss_terminates_helper_with_blocked_transport_startup() {
     timeout(Duration::from_secs(/*secs*/ 10), async {
+        let directory = tempfile::tempdir().unwrap();
+        let lock_path = directory.path().join("voice.lock");
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -106,6 +108,25 @@ async fn parent_pipe_loss_terminates_helper_with_blocked_transport_startup() {
             prefix.push(child.stdout.as_mut().unwrap().read_u8().await.unwrap());
         }
         input
+            .write_all(
+                &encode_frame(&Message::ClaimVoice {
+                    lock_path: lock_path.clone().into_os_string(),
+                })
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let expected = encode_frame(&Message::VoiceClaimed {}).unwrap();
+        let mut reply = vec![0; expected.len()];
+        child
+            .stdout
+            .as_mut()
+            .unwrap()
+            .read_exact(&mut reply)
+            .await
+            .unwrap();
+        assert_eq!(reply, expected);
+        input
             .write_all(&encode_frame(&Message::StartTransport {}).unwrap())
             .await
             .unwrap();
@@ -119,6 +140,11 @@ async fn parent_pipe_loss_terminates_helper_with_blocked_transport_startup() {
             .unwrap();
         assert_eq!(marker, STARTUP_BLOCKED);
         assert!(child.try_wait().unwrap().is_none());
+        let contender = codex_realtime_webrtc::open_voice_lock(&lock_path).unwrap();
+        assert!(matches!(
+            contender.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
         drop(input);
         let output = child.wait_with_output().await.unwrap();
         assert_eq!(
@@ -126,6 +152,7 @@ async fn parent_pipe_loss_terminates_helper_with_blocked_transport_startup() {
             Some(HelperExitStage::ParentGone.code())
         );
         assert_eq!((output.stdout, output.stderr), (vec![], vec![]));
+        contender.try_lock().unwrap();
     })
     .await
     .unwrap();

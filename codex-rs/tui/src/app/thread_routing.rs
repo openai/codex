@@ -985,6 +985,9 @@ impl App {
                 thread_id: realtime_thread_id,
             } => {
                 app_server.thread_realtime_stop(*realtime_thread_id).await?;
+                if let Some(owner) = self.voice_widget_for_thread(*realtime_thread_id) {
+                    owner.realtime_stop_submitted();
+                }
                 Ok(true)
             }
             AppCommand::RealtimeConversationSpeech {

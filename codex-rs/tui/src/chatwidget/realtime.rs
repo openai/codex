@@ -29,6 +29,7 @@ use codex_protocol::models::MessagePhase;
 use codex_realtime_webrtc::RealtimeWebrtcSession;
 use codex_realtime_webrtc::RealtimeWebrtcSessionHandle;
 use codex_realtime_webrtc::StartedRealtimeWebrtcSession;
+use codex_realtime_webrtc::VoiceCall;
 use futures::future::AbortHandle;
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -139,13 +140,17 @@ enum StartupRetry {
 #[derive(Default)]
 pub(super) struct RealtimeConversationUiState {
     startup_retry: StartupRetry,
+    // Held across media attempts, including retry cleanup.
+    call: Option<VoiceCall>,
+    taken_over: bool,
+    stop_submitted: bool,
     session_lock: Option<session_lock::SessionLock>,
     pub(super) phase: RealtimeConversationPhase,
     recover_late_transcripts: bool,
     attempt_id: u64,
     thread_id: Option<ThreadId>,
     pub(super) handle: Option<RealtimeWebrtcSessionHandle>,
-    startup_abort: Option<AbortHandle>,
+    pub(super) startup_abort: Option<AbortHandle>,
     backend_started: bool,
     webrtc_connected: bool,
     active_since: Option<Instant>,
@@ -325,6 +330,19 @@ impl ChatWidget {
         let Some(audio) = self.realtime_audio_settings() else {
             return;
         };
+        // Audio devices are local even when the thread lives on a remote app server.
+        let Some(lock_path) = dirs::runtime_dir()
+            .or_else(dirs::data_local_dir)
+            .map(|dir| dir.join("com.openai.codex").join("voice.lock"))
+        else {
+            self.add_realtime_error("Could not locate the local data directory for voice.".into());
+            return;
+        };
+        let call = self
+            .realtime_conversation
+            .call
+            .get_or_insert_with(|| VoiceCall::new(lock_path))
+            .clone();
         self.realtime_conversation.recover_late_transcripts = false;
         self.realtime_conversation.attempt_id =
             NEXT_REALTIME_ATTEMPT_ID.fetch_add(1, Ordering::Relaxed);
@@ -340,6 +358,7 @@ impl ChatWidget {
                     thread_id,
                     self.app_event_tx.clone(),
                     crate::session_lock::observe(),
+                    call.clone().takeover_requested(),
                 )
             });
         let selection = codex_realtime_webrtc::AudioDeviceSelection {
@@ -351,16 +370,15 @@ impl ChatWidget {
         };
         let app_event_tx = self.app_event_tx.clone();
         let startup_abort = session_lock.start_media(move |abort_registration| {
-            let result =
-                RealtimeWebrtcSession::start(abort_registration, selection).map_err(|error| {
-                    RealtimeWebrtcStartupFailure {
-                        cause: error
-                            .downcast_ref::<codex_realtime_webrtc::ConnectionError>()
-                            .copied()
-                            .unwrap_or(codex_realtime_webrtc::ConnectionError::Failed),
-                        message: error.to_string(),
-                    }
-                });
+            let result = RealtimeWebrtcSession::start(abort_registration, selection, call).map_err(
+                |error| RealtimeWebrtcStartupFailure {
+                    cause: error
+                        .downcast_ref::<codex_realtime_webrtc::ConnectionError>()
+                        .copied()
+                        .unwrap_or(codex_realtime_webrtc::ConnectionError::Failed),
+                    message: error.to_string(),
+                },
+            );
             app_event_tx.send(AppEvent::RealtimeWebrtcOfferCreated {
                 thread_id,
                 attempt_id,
@@ -371,9 +389,28 @@ impl ChatWidget {
         self.request_redraw();
     }
 
+    pub(crate) fn realtime_stop_submitted(&mut self) {
+        if self.realtime_conversation.phase == RealtimeConversationPhase::Stopping {
+            // Core may acknowledge the stop without emitting a close if startup
+            // never attached. Only retry cleanup needs to keep the reservation.
+            self.realtime_conversation.stop_submitted = true;
+            self.realtime_conversation.backend_started = false;
+            if self.realtime_conversation.taken_over {
+                // Attachment can end without a close event. Free terminal-wide controls too.
+                self.reset_realtime_conversation();
+            } else if !self.realtime_retry_cleanup_pending() {
+                self.realtime_conversation.call.take();
+            }
+        }
+    }
+
     pub(crate) fn stop_realtime_conversation(&mut self) {
         self.realtime_conversation.session_lock.take();
         self.realtime_conversation.startup_retry = StartupRetry::Used;
+        if self.realtime_conversation.stop_submitted {
+            // An explicit stop or takeover can cancel an already acknowledged retry.
+            self.realtime_stop_submitted();
+        }
         if matches!(
             self.realtime_conversation.phase,
             RealtimeConversationPhase::Inactive | RealtimeConversationPhase::Stopping
@@ -476,6 +513,12 @@ impl ChatWidget {
         self.realtime_conversation.thread_id == Some(thread_id)
             && self.realtime_conversation.attempt_id == attempt_id
             && self.realtime_conversation.phase == RealtimeConversationPhase::Starting
+            // The observer can stop media before the TUI processes its wakeup.
+            && self
+                .realtime_conversation
+                .session_lock
+                .as_ref()
+                .is_none_or(session_lock::SessionLock::is_ready)
     }
 
     pub(crate) fn begin_call_negotiation(&mut self) -> futures::future::AbortRegistration {
@@ -1771,6 +1814,13 @@ impl ChatWidget {
             }
             return;
         }
+        // A shared daemon can deliver the old stop after our provider answer.
+        if reason.as_deref() == Some("requested")
+            && self.realtime_conversation.phase == RealtimeConversationPhase::Starting
+            && !self.realtime_conversation.backend_started
+        {
+            return;
+        }
         let retry_after_stop =
             self.realtime_conversation.startup_retry == StartupRetry::WaitingForStop;
         let retry_after_early_close = self.realtime_conversation.phase
@@ -1804,11 +1854,14 @@ impl ChatWidget {
             };
             self.record_realtime_failure(cause);
         }
-        let failed = self.realtime_conversation.failure_recorded;
+        let stop_explained =
+            self.realtime_conversation.failure_recorded || self.realtime_conversation.taken_over;
+        let call = self.realtime_conversation.call.take();
         let session_lock =
             retry_thread_id.and_then(|_| self.realtime_conversation.session_lock.take());
         self.reset_realtime_conversation();
         if let Some(thread_id) = retry_thread_id {
+            self.realtime_conversation.call = call;
             self.realtime_conversation.session_lock = session_lock;
             // The old backend is closed. A late peer result belongs to its attempt ID.
             self.realtime_conversation.startup_retry = StartupRetry::Used;
@@ -1824,7 +1877,7 @@ impl ChatWidget {
         }
         if let Some(reason) = reason
             && reason != "error"
-            && !(failed && reason == "requested")
+            && !(stop_explained && reason == "requested")
         {
             let message = format!("Voice conversation ended: {reason}");
             if self.app_event_tx.voice_only.load(Ordering::Relaxed) && reason != "requested" {
