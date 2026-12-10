@@ -7066,6 +7066,25 @@ class ThreadTurnAgentActivity(
     )
 
 
+class ThreadTurnMetadataFileEdit(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    added: Annotated[int | None, Field(ge=0)] = None
+    path: LegacyAppPathString
+    removed: Annotated[int | None, Field(ge=0)] = None
+    renamed_to: Annotated[LegacyAppPathString | None, Field(alias="renamedTo")] = None
+
+
+class FileEditsThreadTurnMetadataRecord(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    cwd: LegacyAppPathString | None = None
+    files: list[ThreadTurnMetadataFileEdit]
+    type: Annotated[Literal["fileEdits"], Field(title="FileEditsThreadTurnMetadataRecordType")]
+
+
 class AgentThreadTurnMetadataRecord(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -11986,7 +12005,8 @@ class WebSearchThreadTurnMetadataRecord(BaseModel):
 
 class ThreadTurnMetadataRecord(
     RootModel[
-        AgentThreadTurnMetadataRecord
+        FileEditsThreadTurnMetadataRecord
+        | AgentThreadTurnMetadataRecord
         | CommandThreadTurnMetadataRecord
         | ReasoningThreadTurnMetadataRecord
         | CommentaryThreadTurnMetadataRecord
@@ -11998,7 +12018,8 @@ class ThreadTurnMetadataRecord(
     ]
 ):
     root: (
-        AgentThreadTurnMetadataRecord
+        FileEditsThreadTurnMetadataRecord
+        | AgentThreadTurnMetadataRecord
         | CommandThreadTurnMetadataRecord
         | ReasoningThreadTurnMetadataRecord
         | CommentaryThreadTurnMetadataRecord

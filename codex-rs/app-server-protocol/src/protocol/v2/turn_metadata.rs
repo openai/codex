@@ -13,6 +13,18 @@ pub struct ThreadTurnMetadataAttachment {
     pub path: LegacyAppPathString,
 }
 
+/// One file in an original patch. Only the final occurrence carries net counts.
+/// Both counts are null for earlier occurrences and fully reverted edits.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadTurnMetadataFileEdit {
+    pub path: LegacyAppPathString,
+    pub renamed_to: Option<LegacyAppPathString>,
+    pub added: Option<u32>,
+    pub removed: Option<u32>,
+}
+
 /// Search occurrences and result links can span multiple entries for the same item.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +41,11 @@ pub struct ThreadTurnMetadataWebSearch {
 #[serde(tag = "type", rename_all = "camelCase")]
 #[ts(tag = "type", rename_all = "camelCase", export_to = "v2/")]
 pub enum ThreadTurnMetadataRecord {
+    /// Ordered changes from one patch, with the last preceding command's working directory.
+    FileEdits {
+        cwd: Option<LegacyAppPathString>,
+        files: Vec<ThreadTurnMetadataFileEdit>,
+    },
     Agent(ThreadTurnMetadataAgent),
     Command,
     Reasoning,

@@ -536,9 +536,18 @@ pub(crate) async fn run_turn(
     let mut completion_hooks = TurnCompletionHooks::default();
     let mut stop_hook_active = false;
     // A steer can reopen sampling within the same turn. Keep its aggregate until the turn ends.
-    let turn_diff_tracker = turn_context
-        .extension_data
-        .get_or_init(|| tokio::sync::Mutex::new(TurnDiffTracker::new()));
+    let turn_diff_tracker = turn_context.extension_data.get_or_init(|| {
+        let subscribed = sess
+            .services
+            .live_thread
+            .as_ref()
+            .is_some_and(|thread| thread.file_edit_subscriber().is_some());
+        tokio::sync::Mutex::new(if subscribed {
+            TurnDiffTracker::with_file_edits()
+        } else {
+            TurnDiffTracker::new()
+        })
+    });
     turn_diff_tracker
         .lock()
         .await

@@ -3,6 +3,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use codex_app_server_protocol::ThreadTurnMetadataFileEdit;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadMemoryMode;
@@ -136,6 +137,27 @@ impl Drop for LiveThreadInitGuard {
 }
 
 impl LiveThread {
+    /// A nonblocking subscriber for local paginated history, if one is active.
+    pub fn file_edit_subscriber(
+        &self,
+    ) -> Option<impl Fn(&str, Vec<ThreadTurnMetadataFileEdit>) + '_> {
+        if self.history_mode != ThreadHistoryMode::Paginated {
+            return None;
+        }
+        let local = self
+            .thread_store
+            .as_any()
+            .downcast_ref::<LocalThreadStore>()?;
+        let send = local.turn_changes.get()?;
+        Some(move |turn_id: &str, edits| {
+            send(crate::TurnChange::FileEdits {
+                rollout: self.thread_id,
+                turn_id: turn_id.to_owned(),
+                edits,
+            })
+        })
+    }
+
     pub async fn create(
         thread_store: Arc<dyn ThreadStore>,
         params: CreateThreadParams,

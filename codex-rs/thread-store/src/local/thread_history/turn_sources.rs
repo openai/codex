@@ -9,7 +9,7 @@ use super::LocalThreadStore;
 use super::thread_history_error;
 use crate::ThreadStoreResult;
 
-pub(in crate::local) type Subscriber = dyn Fn(TurnChange) + Send + Sync;
+pub(crate) type Subscriber = dyn Fn(TurnChange) + Send + Sync;
 
 pub enum TurnChange {
     Updated {
@@ -18,6 +18,12 @@ pub enum TurnChange {
         changes: Vec<(i64, ThreadHistoryChangeSet)>,
     },
     Deleted(ThreadId),
+    /// Final net counts, delivered before the completion is persisted.
+    FileEdits {
+        rollout: ThreadId,
+        turn_id: String,
+        edits: Vec<codex_app_server_protocol::ThreadTurnMetadataFileEdit>,
+    },
 }
 
 impl LocalThreadStore {

@@ -7,6 +7,7 @@ use crate::ThreadTurnMetadataRecord;
 mod activity;
 mod agents;
 mod attachments;
+pub(crate) mod file_edits;
 mod images;
 mod web_search;
 

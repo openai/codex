@@ -85,6 +85,11 @@ Each entry contains `turnId`, a nullable `sourceItemId`, `firstSeenOrdinal`
 and a typed `record`. One item can produce several entries across pages.
 Use `thread/items/read` with the source item ID for details.
 
+A `fileEdits` record carries one patch's ordered paths and preceding command
+working directory. Only a file's last occurrence carries its net added and
+removed lines. Both counts are null for a full revert. Missing or ambiguous
+counts and records larger than their source require the original turn items.
+
 ## Listing records and continuing a summary
 
 Call `thread/metadata/list` with `threadId` to page through turns from newest

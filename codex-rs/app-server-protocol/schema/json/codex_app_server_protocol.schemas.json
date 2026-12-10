@@ -28087,6 +28087,44 @@
           }
         ]
       },
+      "ThreadTurnMetadataFileEdit": {
+        "description": "One file in an original patch. Only the final occurrence carries net counts. Both counts are null for earlier occurrences and fully reverted edits.",
+        "properties": {
+          "added": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "path": {
+            "$ref": "#/definitions/v2/LegacyAppPathString"
+          },
+          "removed": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "renamedTo": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/v2/LegacyAppPathString"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
       "ThreadTurnMetadataPage": {
         "description": "A page of facts. Multiple entries can refer to the same original item.",
         "properties": {
@@ -28111,6 +28149,40 @@
       },
       "ThreadTurnMetadataRecord": {
         "oneOf": [
+          {
+            "description": "Ordered changes from one patch, with the last preceding command's working directory.",
+            "properties": {
+              "cwd": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/v2/LegacyAppPathString"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "files": {
+                "items": {
+                  "$ref": "#/definitions/v2/ThreadTurnMetadataFileEdit"
+                },
+                "type": "array"
+              },
+              "type": {
+                "enum": [
+                  "fileEdits"
+                ],
+                "title": "FileEditsThreadTurnMetadataRecordType",
+                "type": "string"
+              }
+            },
+            "required": [
+              "files",
+              "type"
+            ],
+            "title": "FileEditsThreadTurnMetadataRecord",
+            "type": "object"
+          },
           {
             "properties": {
               "activity": {

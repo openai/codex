@@ -37,17 +37,17 @@ async fn only_continuous_successful_writes_can_publish() -> Result<()> {
         "type":"webSearch","id":"search","query":"one",
         "action":{"type":"search","queries":["one"]}
     }))?;
-    let change = ThreadHistoryChangeSet {
+    let change = |payload| ThreadHistoryChangeSet {
         changed_items: vec![ThreadHistoryItemChange {
             turn_id: "turn".into(),
-            item: ThreadItem::untimed(search),
+            item: ThreadItem::untimed(payload),
         }],
         ..Default::default()
     };
     let update = |rollout, range| TurnChange::Updated {
         rollout,
         range,
-        changes: vec![(1, change.clone())],
+        changes: vec![(1, change(search.clone()))],
     };
     cache.apply(&local, &mut active, update(gap, 1..2)).await;
     cache.apply(&local, &mut active, update(failed, 0..1)).await;
@@ -95,6 +95,41 @@ async fn only_continuous_successful_writes_can_publish() -> Result<()> {
             .fetch_one(db)
             .await?,
         0
+    );
+
+    // A patch after the final snapshot must invalidate it.
+    let patch = serde_json::from_value(json!({
+        "type":"fileChange","id":"patch","status":"completed",
+        "changes":[{"path":"/repo/file","kind":{"type":"add"},"diff":""}]
+    }))?;
+    active.insert(good, turn());
+    cache
+        .apply(
+            &local,
+            &mut active,
+            TurnChange::FileEdits {
+                rollout: good,
+                turn_id: "turn".into(),
+                edits: Vec::new(),
+            },
+        )
+        .await;
+    cache
+        .apply(
+            &local,
+            &mut active,
+            TurnChange::Updated {
+                rollout: good,
+                range: 0..1,
+                changes: vec![(1, change(patch))],
+            },
+        )
+        .await;
+    assert!(
+        cache
+            .save(good, &active[&good], Vec::new(), Some((2, None)))
+            .await
+            .is_err()
     );
     Ok(())
 }

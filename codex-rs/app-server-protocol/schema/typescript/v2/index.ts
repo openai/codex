@@ -662,6 +662,7 @@ export type { ThreadTokenUsageUpdatedNotification } from "./ThreadTokenUsageUpda
 export type { ThreadTurnAgentActivity } from "./ThreadTurnAgentActivity";
 export type { ThreadTurnMetadataAgent } from "./ThreadTurnMetadataAgent";
 export type { ThreadTurnMetadataAttachment } from "./ThreadTurnMetadataAttachment";
+export type { ThreadTurnMetadataFileEdit } from "./ThreadTurnMetadataFileEdit";
 export type { ThreadTurnMetadataGeneratedImage } from "./ThreadTurnMetadataGeneratedImage";
 export type { ThreadTurnMetadataPage } from "./ThreadTurnMetadataPage";
 export type { ThreadTurnMetadataRecord } from "./ThreadTurnMetadataRecord";

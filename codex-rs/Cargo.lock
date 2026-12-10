@@ -2375,6 +2375,7 @@ dependencies = [
  "codex-utils-cargo-bin",
  "codex-utils-path-uri",
  "codex-utils-redacted-string",
+ "codex-utils-string",
  "inventory",
  "pretty_assertions",
  "rmcp",
