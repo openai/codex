@@ -23,7 +23,7 @@ use crate::resume_picker::SessionSelection;
 use crate::tui::FrameRequester;
 use crate::tui::TuiEvent;
 
-fn startup_test_pump<I>(events: I) -> StartupDraftPump
+pub(crate) fn startup_test_pump<I>(events: I) -> StartupDraftPump
 where
     I: Iterator<Item = TuiEvent> + Send + 'static,
 {
@@ -32,6 +32,7 @@ where
     blossom.start_fresh();
     let header = startup_session_header(/*cwd*/ None);
     StartupDraftPump {
+        command_center: None,
         header,
         blossom: std::cell::RefCell::new(blossom),
         motion: crate::motion::MotionMode::Animated,

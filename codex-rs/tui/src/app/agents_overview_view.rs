@@ -289,6 +289,7 @@ impl AgentsOverviewViewState {
 }
 const DOT_SLOT_START: usize = usize::MAX - 1;
 
+#[derive(Clone)]
 pub(super) struct AgentsOverviewView {
     pub(super) dock_motion: Option<(crate::motion::MotionMode, crate::tui::FrameRequester)>,
     /// Some when shown beside the conversation. The value records keyboard focus.

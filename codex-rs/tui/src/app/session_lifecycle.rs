@@ -1501,6 +1501,7 @@ impl App {
                     tui,
                     &self.local_settings,
                     self.chat_widget.config_ref().cwd.as_path(),
+                    self.agents_overview.workspace.draft_command_center(),
                 )),
             ),
             FreshSessionStart::PreserveCurrentView(source) => (source, None),

@@ -59,6 +59,7 @@ impl App {
                     StartupDraftSessionAction::NewWhileRunning,
                 ))
             });
+        draft.command_center = self.agents_overview.workspace.draft_command_center();
         draft.apply_settings(
             &self.local_settings,
             cwd.as_deref()
@@ -84,6 +85,7 @@ impl App {
         } else {
             // Retain edits if setup fails so retrying `n` does not lose the draft.
             draft.flush_pending_events(tui).await?;
+            draft.command_center = None;
             self.agents_overview.new_session_draft = Some(draft);
         }
         tui.frame_requester().schedule_frame();

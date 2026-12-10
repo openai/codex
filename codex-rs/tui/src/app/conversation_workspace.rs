@@ -48,6 +48,47 @@ const GUTTER_WIDTH: u16 = 2;
 const MIN_CHAT_WIDTH: u16 = 48;
 const MIN_SPLIT_WIDTH: u16 = CENTER_WIDTH + GUTTER_WIDTH + MIN_CHAT_WIDTH;
 
+fn split_areas(viewport: Rect, width: Option<u16>, fraction: f64) -> Option<(Rect, Rect)> {
+    if viewport.width < MIN_SPLIT_WIDTH {
+        return None;
+    }
+    let width = center_width(i32::from(width.unwrap_or(CENTER_WIDTH)), viewport.width);
+    let [center, _, conversation] = Layout::horizontal([
+        Constraint::Length((f64::from(width) * fraction).round() as u16),
+        Constraint::Length(GUTTER_WIDTH),
+        Constraint::Min(MIN_CHAT_WIDTH),
+    ])
+    .areas(viewport);
+    Some((center, conversation))
+}
+
+/// Keep the dock visible while session preparation borrows the app and the draft owns input.
+pub(crate) struct DraftCommandCenter {
+    view: Box<AgentsOverviewView>,
+    width: Option<u16>,
+}
+
+impl DraftCommandCenter {
+    pub(crate) fn areas(&self, viewport: Rect) -> Option<(Rect, Rect)> {
+        split_areas(viewport, self.width, /*fraction*/ 1.0)
+    }
+
+    pub(crate) fn paint(&self, frame: &mut crate::custom_terminal::Frame<'_>) -> Rect {
+        let viewport = frame.area();
+        let Some((center, conversation)) = self.areas(viewport) else {
+            return viewport;
+        };
+        self.view.render(center, frame.buffer);
+        super::side_pane::paint_divider(
+            frame,
+            center.right(),
+            /*drag*/ None,
+            /*highlight_divider*/ false,
+        );
+        conversation
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pane {
     Center,
@@ -65,6 +106,19 @@ pub(super) struct Workspace {
 }
 
 impl Workspace {
+    pub(super) fn draft_command_center(&self) -> Option<DraftCommandCenter> {
+        if !self.is_open() {
+            return None;
+        }
+        let mut view = Box::new(self.view.as_ref()?.clone());
+        view.dock_focused = Some(false);
+        view.hint_focus = crate::footer_hint::HintFocus::Inactive;
+        Some(DraftCommandCenter {
+            view,
+            width: self.width,
+        })
+    }
+
     pub(super) fn is_open(&self) -> bool {
         self.focus.is_some()
     }
@@ -139,22 +193,14 @@ impl App {
     }
 
     pub(super) fn workspace_areas(&self, viewport: Rect) -> (Option<Rect>, Option<Rect>) {
-        if viewport.width >= MIN_SPLIT_WIDTH {
-            let preferred = self
-                .divider_drag
-                .and_then(|drag| drag.center_preview(viewport))
-                .or(self.agents_overview.workspace.width)
-                .unwrap_or(CENTER_WIDTH);
-            let width = center_width(i32::from(preferred), viewport.width);
-            let [center, _, conversation] = Layout::horizontal([
-                Constraint::Length(
-                    (f64::from(width) * self.agents_overview.workspace.fraction.unwrap_or(1.0))
-                        .round() as u16,
-                ),
-                Constraint::Length(GUTTER_WIDTH),
-                Constraint::Min(MIN_CHAT_WIDTH),
-            ])
-            .areas(viewport);
+        let workspace = &self.agents_overview.workspace;
+        let width = self
+            .divider_drag
+            .and_then(|drag| drag.center_preview(viewport))
+            .or(workspace.width);
+        if let Some((center, conversation)) =
+            split_areas(viewport, width, workspace.fraction.unwrap_or(1.0))
+        {
             (Some(center), Some(conversation))
         } else if self.workspace_center_owns_input() {
             (Some(viewport), None)

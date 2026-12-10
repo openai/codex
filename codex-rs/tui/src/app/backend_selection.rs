@@ -221,6 +221,7 @@ impl App {
                     tui,
                     &settings.local_settings,
                     settings.config.cwd.as_path(),
+                    self.agents_overview.workspace.draft_command_center(),
                 ));
                 (name, None, None)
             }

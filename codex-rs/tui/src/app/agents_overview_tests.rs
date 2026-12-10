@@ -2595,8 +2595,23 @@ async fn new_session_selects_its_task_when_the_open_dock_receives_the_row() -> R
     app.focus_workspace_composer(&mut tui);
     assert_eq!(app.overview_selected_thread_id(), Some(previous_id));
 
+    let selected_title = |tui: &crate::tui::Tui| {
+        let screen =
+            crate::app::owned_transcript::tests::buffer_text(tui.terminal.previous_buffer());
+        screen
+            .lines()
+            .filter_map(|line| line.split_once('│'))
+            .map(|(dock, _)| dock.trim())
+            .find(|line| line.starts_with('›'))
+            .expect("selected task in dock")
+            .to_owned()
+    };
     tui.pause_events();
     Box::pin(app.handle_event(&mut tui, &mut server, AppEvent::NewSession { name: None })).await?;
+    // The live frame is deferred, so the last paint is still the editable loading screen.
+    insta::assert_snapshot!(selected_title(&tui), @"› ○ Previous task");
+    let chat = app.workspace_chat_area(tui.terminal.last_known_screen_size.into());
+    assert!(chat.contains(tui.terminal.last_known_cursor_pos));
     let new_id = app.current_displayed_thread_id().expect("new conversation");
     assert_ne!(new_id, previous_id);
     app.repaint_agents_overview();
@@ -2611,14 +2626,7 @@ async fn new_session_selects_its_task_when_the_open_dock_receives_the_row() -> R
     assert!(!app.workspace_center_owns_input());
 
     app.render_chat_widget_frame(&mut tui, Size::new(/*width*/ 100, /*height*/ 24))?;
-    let screen = crate::app::owned_transcript::tests::buffer_text(tui.terminal.previous_buffer());
-    let selected_title = screen
-        .lines()
-        .filter_map(|line| line.split_once('│'))
-        .map(|(dock, _)| dock.trim())
-        .find(|line| line.starts_with('›'))
-        .expect("selected task in dock");
-    insta::assert_snapshot!(selected_title, @"› ○ Untitled task");
+    insta::assert_snapshot!(selected_title(&tui), @"› ○ Untitled task");
 
     app.open_agents_overview(&server);
     app.handle_workspace_key(&mut tui, &mut server, KeyCode::Down.into())

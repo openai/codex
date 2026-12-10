@@ -122,6 +122,44 @@ async fn getting_started_survives_startup_notices_until_queued_command_runs() ->
 }
 
 #[tokio::test]
+async fn startup_draft_shortcut_guide_stays_inside_the_conversation() -> Result<()> {
+    let mut app = crate::app::test_support::make_test_app().await;
+    app.local_settings.tui.animations = false;
+    app.local_settings.tui.keymap.editor.move_line_end =
+        Some(codex_config::types::KeybindingsSpec::One(
+            codex_config::types::KeybindingSpec("f12 e".into()),
+        ));
+    let size = Size::new(/*width*/ 100, /*height*/ 24);
+    let mut tui = crate::tui::test_support::make_test_tui_with_size(size)?;
+    tui.set_owned_screen(/*owned*/ true)?;
+    let view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
+    let workspace = &mut app.agents_overview.workspace;
+    workspace.replace_view(view);
+    workspace.focus_center();
+    let dock_width = 50;
+    workspace.width = Some(dock_width);
+    let mut draft = crate::startup_draft::tests::startup_test_pump(
+        [TuiEvent::Key(KeyCode::F(12).into())].into_iter(),
+    );
+    draft.command_center = workspace.draft_command_center();
+    draft.apply_settings(&app.local_settings, app.config.cwd.as_path());
+    tokio::time::pause();
+    draft.flush_pending_events(&mut tui).await?;
+    tokio::time::advance(crate::keymap::CHORD_REVEAL_DELAY).await;
+    draft.show(&mut tui)?;
+
+    let guide = tui.shortcut_hud_area.expect("visible shortcut guide");
+    let chat = app.workspace_chat_area(size.into());
+    assert_eq!(guide.intersection(chat), guide);
+    let buffer = last_rendered_buffer(&tui.terminal);
+    let row = (dock_width..guide.right())
+        .map(|x| buffer[(x, guide.y)].symbol())
+        .collect::<String>();
+    insta::assert_snapshot!(row, @"│               ─ f12 ──────────────────────────");
+    Ok(())
+}
+
+#[tokio::test]
 async fn owned_startup_hides_tip_in_transcript() -> Result<()> {
     let mut app = crate::app::test_support::make_test_app().await;
     app.local_settings.tui.show_tooltips = true;

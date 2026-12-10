@@ -2,6 +2,7 @@
 use super::*;
 use ratatui::style::Color;
 
+#[derive(Clone)]
 pub(in crate::app) struct DotRow {
     pub id: String,
     pub name: String,
