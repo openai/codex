@@ -2562,7 +2562,7 @@ async fn root_switch_preserves_vim_line_yank() -> Result<()> {
 }
 
 #[tokio::test]
-async fn new_session_selects_its_task_when_the_open_dock_receives_the_row() -> Result<()> {
+async fn new_session_highlights_the_pending_task_until_the_real_row_is_ready() -> Result<()> {
     let mut app = Box::pin(make_test_app()).await;
     trust_fixture_folders(&mut app);
     app.local_settings.tui.animations = false;
@@ -2581,12 +2581,13 @@ async fn new_session_selects_its_task_when_the_open_dock_receives_the_row() -> R
     let previous_id = previous.session.thread_id;
     app.enqueue_primary_thread_session(previous.session, previous.turns)
         .await?;
-    let previous_row = overview_thread(
+    let mut previous_row = overview_thread(
         previous_id,
         /*parent_thread_id*/ None,
         "Previous task",
         ThreadStatus::Idle,
     );
+    previous_row.cwd = app.config.cwd.clone().into();
     app.threads
         .overview
         .threads
@@ -2595,27 +2596,72 @@ async fn new_session_selects_its_task_when_the_open_dock_receives_the_row() -> R
     app.focus_workspace_composer(&mut tui);
     assert_eq!(app.overview_selected_thread_id(), Some(previous_id));
 
-    let selected_title = |tui: &crate::tui::Tui| {
+    let task_lines = |tui: &crate::tui::Tui| {
         let screen =
             crate::app::owned_transcript::tests::buffer_text(tui.terminal.previous_buffer());
         screen
             .lines()
             .filter_map(|line| line.split_once('│'))
             .map(|(dock, _)| dock.trim())
-            .find(|line| line.starts_with('›'))
-            .expect("selected task in dock")
-            .to_owned()
+            .filter(|line| line.starts_with(['›', '○']) || line.contains("Starting…"))
+            .collect::<Vec<_>>()
+            .join("\n")
     };
     tui.pause_events();
-    Box::pin(app.handle_event(&mut tui, &mut server, AppEvent::NewSession { name: None })).await?;
+    let mut draft = StartupDraftPump::for_new_session(
+        &tui,
+        &app.local_settings,
+        app.config.cwd.as_path(),
+        app.draft_command_center(&tui, /*name*/ None),
+    );
+    draft.show(&mut tui)?;
+    insta::assert_snapshot!(task_lines(&tui), @r"
+    › ○ Untitled task
+    ◌ Starting…
+    ○ Previous task
+    ");
+    assert_eq!(app.overview_selected_thread_id(), Some(previous_id));
+    draft
+        .handoff_after_navigation(
+            &mut tui,
+            &mut app.chat_widget,
+            /*opened_new_session*/ false,
+        )
+        .await;
+    insta::assert_snapshot!(task_lines(&tui), @"› ○ Previous task");
+
+    // The overview read starts before the name is acknowledged.
+    let request_id = Uuid::new_v4();
+    app.agents_overview.active_refresh = Some((request_id, server.backend_id()));
+    Box::pin(app.handle_event(
+        &mut tui,
+        &mut server,
+        AppEvent::NewSession {
+            name: Some("Design review".into()),
+        },
+    ))
+    .await?;
     // The live frame is deferred, so the last paint is still the editable loading screen.
-    insta::assert_snapshot!(selected_title(&tui), @"› ○ Previous task");
+    insta::assert_snapshot!(task_lines(&tui), @r"
+    › ○ Design review
+    ◌ Starting…
+    ○ Previous task
+    ");
     let chat = app.workspace_chat_area(tui.terminal.last_known_screen_size.into());
     assert!(chat.contains(tui.terminal.last_known_cursor_pos));
     let new_id = app.current_displayed_thread_id().expect("new conversation");
     assert_ne!(new_id, previous_id);
-    app.repaint_agents_overview();
-    let thread = server.thread_read(new_id, /*include_turns*/ false).await?;
+    assert_eq!(app.overview_selected_thread_id(), Some(new_id));
+    app.render_chat_widget_frame(&mut tui, Size::new(/*width*/ 100, /*height*/ 24))?;
+    let ready = task_lines(&tui);
+    insta::assert_snapshot!(ready, @r"
+    › ○ Design review
+    ○ Previous task
+    ");
+    // The queued thread/started predates the successful rename.
+    let mut thread = server.thread_read(new_id, /*include_turns*/ false).await?;
+    thread.name = None;
+    let stale = thread.clone();
     let started = ServerNotification::ThreadStarted(ThreadStartedNotification { thread });
     Box::pin(app.handle_app_server_event(
         &server,
@@ -2626,7 +2672,40 @@ async fn new_session_selects_its_task_when_the_open_dock_receives_the_row() -> R
     assert!(!app.workspace_center_owns_input());
 
     app.render_chat_widget_frame(&mut tui, Size::new(/*width*/ 100, /*height*/ 24))?;
-    insta::assert_snapshot!(selected_title(&tui), @"› ○ Untitled task");
+    assert_eq!(task_lines(&tui), ready);
+
+    assert_eq!(
+        app.agents_overview.active_refresh,
+        Some((request_id, server.backend_id()))
+    );
+    app.apply_agents_overview_thread_refresh(
+        &server,
+        request_id,
+        Ok(AgentsOverviewThreadRefresh {
+            cleared_unread: Vec::new(),
+            last_messages: HashMap::new(),
+            threads: HashMap::from([(new_id, Some((stale, false, None)))]),
+            recent_seed_complete: true,
+            discovery: None,
+            pinned_thread_ids: None,
+        }),
+    );
+    app.render_chat_widget_frame(&mut tui, Size::new(/*width*/ 100, /*height*/ 24))?;
+    assert_eq!(task_lines(&tui), ready);
+    app.track_agents_overview_notification(&ServerNotification::ThreadNameUpdated(
+        ThreadNameUpdatedNotification {
+            thread_id: new_id.to_string(),
+            thread_name: Some("Revised title".into()),
+        },
+    ));
+    assert_eq!(
+        app.threads.overview.threads[&new_id]
+            .as_ref()
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("Revised title")
+    );
 
     app.open_agents_overview(&server);
     app.handle_workspace_key(&mut tui, &mut server, KeyCode::Down.into())
@@ -2639,6 +2718,10 @@ async fn new_session_selects_its_task_when_the_open_dock_receives_the_row() -> R
     app.open_agents_overview(&server);
     Box::pin(app.new_agents_overview_session(&mut tui, &mut server, /*cwd*/ None)).await?;
     assert_ne!(app.current_displayed_thread_id(), Some(new_id));
+    assert_eq!(
+        app.overview_selected_thread_id(),
+        app.current_displayed_thread_id()
+    );
     assert!(app.agents_overview.workspace.is_open());
     assert!(!app.workspace_center_owns_input());
 

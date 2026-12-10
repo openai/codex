@@ -154,7 +154,6 @@ impl AgentsOverviewView {
     pub(in crate::app) fn visible_indices(&self) -> Vec<usize> {
         let state = self.state();
         let search = state.search.to_lowercase();
-        let (_, status_group) = super::command_center::TASK_FILTERS[state.status_filter];
         let (mut pinned, mut visible): (Vec<_>, Vec<_>) = self
             .rows
             .iter()
@@ -163,7 +162,7 @@ impl AgentsOverviewView {
                 (state.rename_target == Some(row.thread_id)
                     || (state.includes_row(row)
                         && (search.is_empty() || matches_query(&row.thread, &search))
-                        && status_group.is_none_or(|group| group == row.group)))
+                        && state.includes_status(row.group)))
                 .then_some(index)
             })
             .partition(|index| self.is_pinned(*index));

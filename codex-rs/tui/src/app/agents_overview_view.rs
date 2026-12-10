@@ -127,7 +127,10 @@ pub(super) struct AgentsOverviewRow {
 }
 
 pub(super) fn display_title(thread: &Thread) -> &str {
-    let title = thread.name.as_deref().unwrap_or(&thread.preview);
+    task_title(thread.name.as_deref().unwrap_or(&thread.preview))
+}
+
+fn task_title(title: &str) -> &str {
     title.trim().lines().next().unwrap_or("Untitled task")
 }
 
@@ -265,6 +268,12 @@ impl AgentsOverviewViewState {
         self.searching = false;
     }
 
+    fn includes_status(&self, group: AgentsOverviewGroup) -> bool {
+        command_center::TASK_FILTERS[self.status_filter]
+            .1
+            .is_none_or(|filter| filter == group)
+    }
+
     fn includes_row(&self, row: &AgentsOverviewRow) -> bool {
         row.search_id.is_none()
             || row.search_id == self.history.as_ref().map(|search| search.id)
@@ -290,8 +299,17 @@ impl AgentsOverviewViewState {
 const DOT_SLOT_START: usize = usize::MAX - 1;
 
 #[derive(Clone)]
+pub(super) struct StartingTask {
+    pub(super) name: String,
+    pub(super) started_at: Instant,
+    pub(super) cwd: PathBuf,
+}
+
+#[derive(Clone)]
 pub(super) struct AgentsOverviewView {
     pub(super) dock_motion: Option<(crate::motion::MotionMode, crate::tui::FrameRequester)>,
+    /// Only the draft's copy shows a starting task. It has no thread ID or actions yet.
+    pub(super) starting_task: Option<StartingTask>,
     /// Some when shown beside the conversation. The value records keyboard focus.
     pub(super) dock_focused: Option<bool>,
     pub(super) hint_focus: crate::footer_hint::HintFocus,
@@ -372,6 +390,7 @@ impl AgentsOverviewView {
         }
         let mut view = Self {
             dock_motion: None,
+            starting_task: None,
             dock_focused: None,
             hint_focus: crate::footer_hint::HintFocus::Active,
             hosted_in_dock: false,

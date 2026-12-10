@@ -36,7 +36,7 @@ async fn thread_start_preserves_foreign_workspace_and_writable_roots() -> Result
         "sandbox": { "type": "workspaceWrite", "writableRoots": [writable] }
     }))?;
     let path_uri = |text: &str| PathUri::try_from(LegacyAppPathString::from_string(text));
-    let started = started_thread_from_start_response(
+    let (started, _) = started_thread_from_start_response(
         response,
         &crate::test_support::client_settings(&config),
         &config,
@@ -248,7 +248,7 @@ stream_max_retries = 0
                 let added = client_config.cwd.join(if cfg!(unix) { "shared\tfiles" } else { "shared files" });
                 std::fs::create_dir(added.as_path())?;
                 choices.additional_dirs = vec![added.to_path_buf()];
-                let selected = app_server.start_thread_with_environment(
+                let (selected, _) = app_server.start_thread_with_environment(
                     crate::session_start::SessionStartConfig {
                         local_settings: &local_settings,
                         config: &server_config,

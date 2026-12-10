@@ -287,6 +287,9 @@ impl StartupDraftPump {
         opened_new_session: bool,
     ) {
         if !opened_new_session {
+            if let Some(center) = &mut self.command_center {
+                center.cancel_start();
+            }
             self.bottom_pane.set_footer_hint_override(Some(vec![(
                 "New conversation did not open".into(),
                 "draft kept".into(),
@@ -339,6 +342,9 @@ impl StartupDraftPump {
             self.cancel_submission();
         }
         self.configured_cwd = Some(cwd.to_path_buf());
+        if let Some(center) = &mut self.command_center {
+            center.set_starting_directory(cwd);
+        }
         self.max_conversation_width = local_settings.tui.max_conversation_width;
         self.motion = crate::motion::MotionMode::from_animations_enabled(
             local_settings.tui.animations && local_settings.tui.effects.welcome,

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::app::agents_overview_discovery::HistorySort;
+use crate::app::agents_overview_view::StartingTask;
 use crate::app::owned_transcript::tests::buffer_text;
 use assert_matches::assert_matches;
 use crossterm::event::MouseEvent;
@@ -42,7 +43,110 @@ pub(super) fn screen(view: &AgentsOverviewView, width: u16, height: u16) -> Stri
 }
 
 #[tokio::test]
-async fn opening_feedback_follows_the_visible_status() {
+async fn starting_task_follows_its_project_and_preserves_the_live_page() {
+    let app = make_test_app().await;
+    let [first, last] = std::array::from_fn(|_| ThreadId::new());
+    let threads = [(first, "First", "a"), (last, "Last", "c")].map(|(id, name, folder)| {
+        let mut thread =
+            overview_thread(id, /*parent_thread_id*/ None, name, ThreadStatus::Idle);
+        thread.cwd = test_path_buf(&format!("/tmp/project-{folder}"))
+            .abs()
+            .into();
+        thread
+    });
+    let mut view = app.agents_overview_view(threads.into(), Some(first));
+    view.dock_focused = Some(false);
+    view.dock_motion = Some((
+        crate::motion::MotionMode::Reduced,
+        crate::tui::FrameRequester::test_dummy(),
+    ));
+    let compact = |view: &AgentsOverviewView| screen(view, /*width*/ 48, /*height*/ 10);
+    let before = compact(&view);
+    let rows = |view: &AgentsOverviewView| {
+        screen(view, /*width*/ 48, /*height*/ 24)
+            .lines()
+            .map(str::trim)
+            .filter(|line| {
+                line.starts_with("/tmp/project")
+                    || line.starts_with(['›', '○'])
+                    || line.contains("Starting…")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    view.starting_task = Some(StartingTask {
+        name: "Design review".into(),
+        started_at: std::time::Instant::now(),
+        cwd: test_path_buf("/tmp/project-c"),
+    });
+    insta::assert_snapshot!(rows(&view), @r"
+    /tmp/project-a  1
+    ○ First
+    /tmp/project-c  2
+    › ○ Design review
+    ◌ Starting…
+    ○ Last
+    ");
+    let scrolled = compact(&view);
+    assert!(scrolled.contains("/tmp/project-c  2"));
+    assert!(scrolled.contains("› ○ Design review"));
+    assert!(scrolled.contains("Starting…"));
+    view.starting_task.as_mut().unwrap().cwd = test_path_buf("/tmp/project-b");
+    insta::assert_snapshot!(rows(&view), @r"
+    /tmp/project-a  1
+    ○ First
+    /tmp/project-b  1
+    › ○ Design review
+    ◌ Starting…
+    /tmp/project-c  1
+    ○ Last
+    ");
+    view.starting_task = None;
+    assert_eq!(compact(&view), before);
+}
+
+#[tokio::test]
+async fn starting_task_respects_the_status_filter() {
+    let app = make_test_app().await;
+    let id = ThreadId::new();
+    let task = overview_thread(
+        id,
+        /*parent_thread_id*/ None,
+        "Running job",
+        ThreadStatus::Active {
+            active_flags: vec![],
+        },
+    );
+    let mut view = app.agents_overview_view(vec![task], Some(id));
+    view.dock_focused = Some(true);
+    view.dock_motion = Some((
+        crate::motion::MotionMode::Reduced,
+        crate::tui::FrameRequester::test_dummy(),
+    ));
+    view.handle_key_event(KeyCode::Tab.into()); // Needs you
+    view.handle_key_event(KeyCode::Tab.into()); // Working
+    let render = |view: &AgentsOverviewView| screen(view, /*width*/ 48, /*height*/ 16);
+    let before = render(&view);
+    assert!(before.contains("› ● Running job"));
+    view.starting_task = Some(StartingTask {
+        name: "Design review".into(),
+        started_at: std::time::Instant::now(),
+        cwd: view.rows[0].thread.cwd.to_path_buf(),
+    });
+    let working = render(&view);
+    let (rows, footer) = working.rsplit_once('\n').unwrap();
+    assert_eq!(rows, before.rsplit_once('\n').unwrap().0);
+    insta::assert_snapshot!(footer.trim(), @"◌ Starting task…");
+
+    view.handle_key_event(KeyCode::Tab.into()); // Ready
+    let ready = render(&view);
+    assert!(ready.contains("› ○ Design review"));
+    assert!(ready.contains("Starting…"));
+    assert!(!ready.contains("Starting task…"));
+}
+
+#[tokio::test]
+async fn task_progress_follows_the_visible_status() {
     use crate::app::agents_overview_view::OpeningTask;
 
     let app = make_test_app().await;
@@ -64,6 +168,16 @@ async fn opening_feedback_follows_the_visible_status() {
         thread_id: id,
         started_at: std::time::Instant::now(),
     };
+    view.starting_task = Some(StartingTask {
+        name: "Design review".into(),
+        started_at: opening.started_at,
+        cwd: view.rows[0].thread.cwd.to_path_buf(),
+    });
+    let starting = screen(&view, /*width*/ 36, /*height*/ 7);
+    assert!(starting.contains("› ○ Design review"));
+    insta::assert_snapshot!(starting.lines().last().unwrap().trim(), @"◌ Starting task…");
+    view.starting_task = None;
+
     let compact = || screen(&view, /*width*/ 36, /*height*/ 7);
     let before = compact();
     state.lock().unwrap().opening_task = Some(opening);

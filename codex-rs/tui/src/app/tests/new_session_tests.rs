@@ -7,6 +7,7 @@ use crate::app_server_session::AppServerSessionEvent;
 use codex_app_server_protocol::SkillMetadata;
 use codex_app_server_protocol::SkillScope;
 use codex_app_server_protocol::SkillsListEntry;
+use codex_app_server_protocol::ThreadStatus;
 use codex_config::types::HistoryPersistence;
 use codex_utils_path_uri::PathUri;
 use core_test_support::context_snapshot;
@@ -427,6 +428,12 @@ async fn cloud_fresh_session_refreshes_account_without_project_config() -> Resul
         let mut session = test_thread_session(id, app.config.cwd.to_path_buf());
         session.model_provider_id = provider.into();
         let prepared = PreparedFreshSession {
+            thread: Box::new(crate::app::agents_overview::tests::overview_thread(
+                id,
+                /*parent_thread_id*/ None,
+                "",
+                ThreadStatus::Idle,
+            )),
             started: AppServerStartedThread {
                 session,
                 turns: Vec::new(),
@@ -2825,6 +2832,12 @@ async fn fresh_session_saves_input_restored_by_a_queued_interrupt() -> Result<()
     let mut session = test_thread_session(ThreadId::new(), cwd);
     session.model_provider_id = app.chat_widget.quota_provider_id().to_owned();
     let prepared = PreparedFreshSession {
+        thread: Box::new(crate::app::agents_overview::tests::overview_thread(
+            session.thread_id,
+            /*parent_thread_id*/ None,
+            "",
+            ThreadStatus::Idle,
+        )),
         started: AppServerStartedThread {
             session,
             turns: Vec::new(),

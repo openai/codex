@@ -141,7 +141,7 @@ async fn startup_draft_shortcut_guide_stays_inside_the_conversation() -> Result<
     let mut draft = crate::startup_draft::tests::startup_test_pump(
         [TuiEvent::Key(KeyCode::F(12).into())].into_iter(),
     );
-    draft.command_center = workspace.draft_command_center();
+    draft.command_center = app.draft_command_center(&tui, /*name*/ None);
     draft.apply_settings(&app.local_settings, app.config.cwd.as_path());
     tokio::time::pause();
     draft.flush_pending_events(&mut tui).await?;

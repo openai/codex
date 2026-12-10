@@ -25,6 +25,7 @@ use crate::chatwidget::UserMessage;
 use crate::multi_agents::SubAgentActivityDisplay;
 use crate::startup_draft::StartupDraftPump;
 use codex_app_server_protocol::SkillScope;
+use codex_app_server_protocol::ThreadNameUpdatedNotification;
 use codex_app_server_protocol::ThreadPrepareApprovedPlanParams;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use std::collections::HashSet;
@@ -55,6 +56,7 @@ pub(super) enum FreshSessionStart {
 
 pub(super) struct PreparedFreshSession {
     pub(super) started: AppServerStartedThread,
+    pub(super) thread: Box<codex_app_server_protocol::Thread>,
     pub(super) config: Config,
     pub(super) local_settings: crate::local_settings::LocalSettings,
     pub(super) saved_cloud_environment: Option<(
@@ -1501,7 +1503,7 @@ impl App {
                     tui,
                     &self.local_settings,
                     self.chat_widget.config_ref().cwd.as_path(),
-                    self.agents_overview.workspace.draft_command_center(),
+                    self.draft_command_center(tui, new_thread_name.as_deref()),
                 )),
             ),
             FreshSessionStart::PreserveCurrentView(source) => (source, None),
@@ -1629,7 +1631,7 @@ impl App {
             Some((_, environment)) => CloudThreadStart::Saved(environment.id.clone()),
             None => CloudThreadStart::Project(self.backend_preference_context.local_cwd.as_deref()),
         };
-        let started = crate::boxed_future!(app_server.start_thread_with_environment(
+        let (started, thread) = crate::boxed_future!(app_server.start_thread_with_environment(
             crate::session_start::SessionStartConfig {
                 local_settings: &local_settings,
                 config: &config
@@ -1648,6 +1650,7 @@ impl App {
             .await?;
         Ok(PreparedFreshSession {
             started,
+            thread,
             config,
             local_settings,
             saved_cloud_environment,
@@ -1728,6 +1731,7 @@ impl App {
     ) -> bool {
         let PreparedFreshSession {
             mut started,
+            mut thread,
             config,
             local_settings,
             saved_cloud_environment,
@@ -1750,7 +1754,16 @@ impl App {
                 .await
             {
                 Ok(()) => {
+                    thread.name = Some(name.clone());
                     started.session.thread_name = Some(name);
+                    // A concurrent overview read may still return the unnamed thread.
+                    // Replay the acknowledgement just like a subsequent rename.
+                    self.track_agents_overview_notification(
+                        &ServerNotification::ThreadNameUpdated(ThreadNameUpdatedNotification {
+                            thread_id: started.session.thread_id.to_string(),
+                            thread_name: thread.name.clone(),
+                        }),
+                    );
                     None
                 }
                 Err(err) => Some(format!("Failed to name the new session: {err}")),
@@ -1802,6 +1815,7 @@ impl App {
                     .draft_cloud_environments
                     .insert(thread_id, environment);
             }
+            self.show_started_task(thread_id, *thread);
             if let Some(err) = name_error {
                 self.chat_widget.add_error_message(err);
             }
