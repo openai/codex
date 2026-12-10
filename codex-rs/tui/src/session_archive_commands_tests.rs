@@ -173,6 +173,45 @@ async fn archives_by_sqlite_name() -> color_eyre::Result<()> {
         .await
         .map_err(std::io::Error::other)?;
 
+    // A remote exec title cannot displace the named interactive session.
+    let exec_id = ThreadId::new();
+    let exec_path = write_rollout(
+        &config,
+        exec_id,
+        /*archived*/ false,
+        "2025-02-01T10:00:00Z",
+        "[Image]",
+        SessionSource::Exec,
+    )?;
+    let mut exec = thread_metadata(
+        &config,
+        exec_id,
+        exec_path,
+        "saved-session",
+        /*archived*/ false,
+    );
+    exec.source = "exec".to_string();
+    runtime
+        .upsert_thread(&exec)
+        .await
+        .map_err(std::io::Error::other)?;
+    let mut remote = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        codex_app_server_client::AppServerClient::InProcess(
+            start_test_embedded_app_server(config.clone()).await?,
+        ),
+        ThreadParamsMode::Remote,
+    );
+    let target = super::resolve_session_target(
+        &mut remote,
+        config.codex_home.as_path(),
+        SessionArchiveAction::Archive,
+        "saved-session",
+    )
+    .await?;
+    assert_eq!(target.session_id, thread_id);
+    remote.shutdown().await?;
+
     let mut app_server = start_app_server(config.clone()).await?;
     let message = run_session_archive_action_with_app_server(
         &mut app_server,
@@ -249,6 +288,86 @@ async fn unarchives_by_sqlite_name() -> color_eyre::Result<()> {
             false,
         ),
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_commands_require_unique_explicit_exec_names() -> color_eyre::Result<()> {
+    let temp_dir = TempDir::new()?;
+    let config = build_config(&temp_dir).await?;
+    let runtime = state_runtime(&config).await?;
+    let named_id = ThreadId::new();
+    let same_preview_id = ThreadId::new();
+    for (id, preview) in [
+        (named_id, "[Image]"),
+        (same_preview_id, "saved-session"),
+        (ThreadId::new(), "[Image]"),
+    ] {
+        let path = write_rollout(
+            &config,
+            id,
+            /*archived*/ false,
+            "2025-02-01T10:00:00Z",
+            preview,
+            SessionSource::Exec,
+        )?;
+        // After an image-only first message, a later prompt can supply the legacy title.
+        let mut metadata =
+            thread_metadata(&config, id, path, "saved-session", /*archived*/ false);
+        metadata.source = "exec".to_string();
+        metadata.first_user_message = Some(preview.to_string());
+        metadata.preview = metadata.first_user_message.clone();
+        runtime
+            .upsert_thread(&metadata)
+            .await
+            .map_err(std::io::Error::other)?;
+    }
+
+    let mut app_server = start_app_server(config.clone()).await?;
+    for id in [named_id, same_preview_id] {
+        app_server
+            .thread_set_name(id, "saved-session".to_string())
+            .await?;
+    }
+    // Reconciliation can restore a later prompt over an explicit legacy title.
+    runtime
+        .update_thread_title(named_id, "later-prompt")
+        .await
+        .map_err(std::io::Error::other)?;
+    let error = run_session_archive_action_with_app_server(
+        &mut app_server,
+        config.codex_home.as_path(),
+        SessionArchiveAction::Archive,
+        "saved-session",
+    )
+    .await
+    .expect_err("a name equal to the preview must still count toward ambiguity");
+    assert!(error.to_string().contains("Multiple sessions match"));
+
+    app_server
+        .thread_set_name(named_id, "other".to_string())
+        .await?;
+    for (action, verb) in [
+        (SessionArchiveAction::Archive, "Archived"),
+        (SessionArchiveAction::Unarchive, "Unarchived"),
+        (
+            SessionArchiveAction::Delete(DeleteConfirmation::Skip),
+            "Deleted",
+        ),
+    ] {
+        let message = run_session_archive_action_with_app_server(
+            &mut app_server,
+            config.codex_home.as_path(),
+            action,
+            "saved-session",
+        )
+        .await?;
+        assert_eq!(
+            message,
+            format!("{verb} session saved-session ({same_preview_id}).")
+        );
+    }
+    app_server.shutdown().await?;
     Ok(())
 }
 

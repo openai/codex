@@ -24,6 +24,7 @@ use crate::named_session_lookup::SessionCollection;
 use crate::named_session_lookup::display_label;
 use crate::named_session_lookup::lookup;
 use codex_app_server_protocol::Thread as AppServerThread;
+use codex_app_server_protocol::ThreadSourceKind;
 use codex_arg0::Arg0DispatchPaths;
 use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigLoadOptions;
@@ -166,16 +167,20 @@ async fn resolve_session_target(
         ),
         SessionArchiveAction::Unarchive => ("archived", &[SessionCollection::Archived]),
     };
+    let mut source_kinds = super::resume_source_kinds(/*include_non_interactive*/ false);
+    // Remote servers don't expose whether an exec name was explicitly assigned.
+    // Keep their interactive lookup and pagination unchanged.
+    if !app_server.uses_remote_workspace() {
+        source_kinds.push(ThreadSourceKind::Exec);
+    }
     if let Some(thread) = lookup(
         app_server,
         codex_home,
         target,
         collections,
-        &[super::resume_source_kinds(
-            /*include_non_interactive*/ false,
-        )],
+        &[source_kinds],
         /*model_providers*/ None,
-        LabelVerification::ReadThread,
+        LabelVerification::ReadThreadWithNamedExec,
     )
     .await?
     {

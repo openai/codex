@@ -277,6 +277,63 @@ async fn resolves_name_and_preview_from_server_list() -> color_eyre::Result<()> 
 }
 
 #[tokio::test]
+async fn paginated_exec_names_require_agreement_with_the_index() -> color_eyre::Result<()> {
+    let temp_dir = TempDir::new()?;
+    let config = build_config(&temp_dir).await?;
+    let runtime = state_runtime(&config).await?;
+    let id = ThreadId::new();
+    let path = write_rollout(
+        &config,
+        id,
+        "2025-02-01T10:00:00Z",
+        "[Image]",
+        SessionSource::Exec,
+        ThreadHistoryMode::Paginated,
+    )?;
+    let mut metadata = thread_metadata(&config, id, path, "later-prompt");
+    metadata.source = "exec".to_string();
+    metadata.history_mode = ThreadHistoryMode::Paginated;
+    metadata.name = Some("later-prompt".to_string());
+    upsert_thread(&runtime, metadata).await?;
+    let mut server = AppServerSession::new(
+        crate::backend_id::BackendId::new(),
+        codex_app_server_client::AppServerClient::InProcess(
+            start_test_embedded_app_server(config.clone()).await?,
+        ),
+        ThreadParamsMode::Embedded,
+    );
+    let mut resolve = async |name: &str| {
+        lookup(
+            &mut server,
+            config.codex_home.as_path(),
+            name,
+            &[SessionCollection::Active],
+            &[resume_source_kinds(/*include_non_interactive*/ true)],
+            /*model_providers*/ None,
+            LabelVerification::ReadThreadWithNamedExec,
+        )
+        .await
+    };
+    // A missing entry can mean a migrated prompt or an incomplete rename.
+    let expected = format!("Cannot verify the name of exec session {id}. Use a session UUID.");
+    assert_eq!(
+        resolve("later-prompt").await.unwrap_err().to_string(),
+        expected
+    );
+    codex_rollout::append_thread_name(config.codex_home.as_path(), id, "indexed").await?;
+    for name in ["indexed", "later-prompt"] {
+        assert_eq!(resolve(name).await.unwrap_err().to_string(), expected);
+    }
+    codex_rollout::append_thread_name(config.codex_home.as_path(), id, "later-prompt").await?;
+    assert_eq!(
+        resolve("later-prompt").await?.map(|thread| thread.id),
+        Some(id.to_string())
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn rejects_duplicate_labels_across_server_pages() -> color_eyre::Result<()> {
     let temp_dir = TempDir::new()?;
     let config = build_config(&temp_dir).await?;
