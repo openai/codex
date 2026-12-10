@@ -23,7 +23,7 @@ const STATUS_LINE_COLOR_BRIGHTNESS_PERCENT: u16 = 100;
 #[cfg_attr(
     test,
     derive(ts_rs::TS),
-    ts(export_to = "statusline.d.ts", rename = "StatusColor")
+    ts(export_to = "ui-extensions.d.ts", rename = "StatusColor")
 )]
 pub(crate) enum StatusLineAccent {
     #[serde(rename = "status-model")]

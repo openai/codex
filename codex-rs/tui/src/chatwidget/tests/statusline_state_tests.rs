@@ -3,6 +3,7 @@
 
 use super::app_server::configured_thread_session;
 use super::*;
+use crate::ui_tree::UI_EXTENSIONS_VERSION;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
@@ -31,7 +32,11 @@ async fn statusline_state_projects_the_displayed_settings() {
         serde_json::to_value(chat.statusline_state()).unwrap(),
         json!({
             "account": {"rate_limits": []},
-            "app": {"cli_version": CODEX_CLI_VERSION, "display_mode": "standard"},
+            "app": {
+                "cli_version": CODEX_CLI_VERSION,
+                "ui_extensions_version": UI_EXTENSIONS_VERSION,
+                "display_mode": "standard"
+            },
             "config": {"statusline_items": ["run-state"]},
             "thread": {
                 "workspace": {"cwd": expected_cwd},

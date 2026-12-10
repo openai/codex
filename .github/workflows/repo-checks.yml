@@ -14,6 +14,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       - uses: ./.github/actions/setup-ci
 
@@ -61,6 +62,12 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Check UI extensions versioning
+        env:
+          # The PR merge commit's first parent is the tested target branch.
+          UI_EXTENSIONS_BASE: HEAD^1
+        run: npm exec --yes --ignore-scripts --package=typescript@5.9.2 -- node --test codex-rs/tui/tests/fixtures/ui_tree/support.test.cjs
 
       - name: Ensure root README.md contains only ASCII and certain Unicode code points
         run: ./scripts/asciicheck.py README.md

@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::*;
+use codex_utils_cargo_bin::find_resource;
 use pretty_assertions::assert_eq;
 use ratatui::buffer::Buffer;
 use ratatui::buffer::CellWidth;
@@ -9,6 +10,26 @@ use ratatui::layout::Size;
 use serde_json::Value;
 use serde_json::json;
 use syntect::highlighting::Theme;
+
+#[test]
+fn ui_extensions_reference_matches_renderer() -> color_eyre::Result<()> {
+    if let Some(destination) = std::env::var_os("UPDATE_UI_EXTENSIONS_REFERENCES") {
+        let output = tempfile::tempdir()?;
+        std::fs::write(
+            std::path::Path::new(&destination).join("version"),
+            UI_EXTENSIONS_VERSION.to_string(),
+        )?;
+        std::fs::write(
+            std::path::Path::new(&destination).join("ui-extensions.d.ts"),
+            typescript::reference(output.path())?,
+        )?;
+        return Ok(());
+    }
+    let path = find_resource!("src/ui_tree/ui-extensions-versioning.json")?;
+    let manifest: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    assert_eq!(manifest["version"], UI_EXTENSIONS_VERSION);
+    Ok(())
+}
 
 fn parse(value: Value) -> serde_json::Result<UiTree> {
     value.to_string().parse()

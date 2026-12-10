@@ -47,7 +47,7 @@ Scenario: A user requests the bundled statusline skill by name.
     description: Build and enable a custom MCP statusline for the Codex CLI. Use when someone wants a provider that displays information in the terminal footer.
     ---
 
-    <OMITTED 37 LINES; ~1189 TOKENS; hash=58f1b10df2693531>
+    <OMITTED 46 LINES; ~1452 TOKENS; hash=1032de1abeb0cee1>
 
     ### Enable and verify
 

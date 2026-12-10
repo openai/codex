@@ -185,7 +185,7 @@ fn terminal_color(color: Option<TerminalColor>, fallback: TerminalColor) -> Term
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-#[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "statusline.d.ts"))]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "ui-extensions.d.ts"))]
 pub(super) enum Color {
     Primary,
     Surface,
@@ -250,7 +250,7 @@ impl Color {
 #[cfg_attr(
     test,
     derive(ts_rs::TS),
-    ts(export_to = "statusline.d.ts", type = "`#${string}`")
+    ts(export_to = "ui-extensions.d.ts", type = "`#${string}`")
 )]
 pub(super) struct HexRgb((u8, u8, u8));
 
@@ -277,7 +277,7 @@ impl From<HexRgb> for String {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-#[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "statusline.d.ts"))]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export_to = "ui-extensions.d.ts"))]
 pub(super) enum TextWeight {
     Normal,
     Bold,

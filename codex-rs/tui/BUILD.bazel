@@ -27,6 +27,7 @@ codex_rust_crate(
     test_data_extra = glob([
         "src/**/*.rs",
         "src/**/snapshots/**",
+        "src/ui_tree/ui-extensions-versioning.json",
         "tests/fixtures/**",
     ]),
     test_shard_counts = {

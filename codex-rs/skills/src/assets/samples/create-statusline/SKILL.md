@@ -41,6 +41,15 @@ Codex debounces changes to the snapshot for 300 ms. It also refreshes one second
 
 Each read attempt has a 5-second deadline. Codex retries timeouts and app-server errors up to twice, with delays of 1 second and then 2 seconds. A timed-out read must return during the delay before Codex can start the next attempt. Invalid responses and transport failures stop the reader immediately. Reselect the provider in `/statusline` to restart it after a failure.
 
+### Versioning
+
+The supported elements, properties, and values vary by TUI client version. If a response uses an unsupported feature, Codex rejects the whole response and shows an error. Codex supports the following features to help providers determine the supported features:
+
+- `app.ui_extensions_version` is the integer protocol version the rendering TUI sends on each read. It starts at 1 with general availability. Earlier clients omit the field, so read it as `state.app.ui_extensions_version ?? 1`.
+- The bundled [support manifest](references/ui-extensions-versioning.json) gives the first version that supports each tag (`elements["row"]`), property (`properties["row.rowGap"]`), and named string value (`values["row.wrap.wrap"]`).
+
+If you target one TUI version, use its [TypeScript reference](references/statusline.d.ts) directly. For a shared provider, bundle the manifest and check the client version on each read. Use a feature only when its minimum version is at or below the client version. Otherwise, choose a supported alternative.
+
 ### Enable and verify
 
 Install the provider through an installed plugin or register the stdio command on the connected app-server host. For example, run `codex mcp add my-statusline -- python3 -u /absolute/path/to/statusline.py` there, using a path and interpreter the host can access. If the workspace is on a separate executor, give the user the provider file to copy to the host and the command to run there. Enable **Custom status line** in `/experimental` on the connected app server, then restart the TUI.

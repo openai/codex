@@ -1,5 +1,7 @@
 codex-rs/app-server-protocol/schema/** linguist-generated
 codex-rs/hooks/schema/generated/** linguist-generated
+codex-rs/tui/src/ui_tree/ui-extensions-versioning.json linguist-generated -merge
+codex-rs/skills/src/assets/samples/create-statusline/references/ui-extensions-versioning.json linguist-generated
 codex-rs/skills/src/assets/samples/create-statusline/references/statusline.d.ts linguist-generated
 third_party/voice/sources.json text eol=lf
 patches/v8_array_sort_elements_kind.patch text eol=lf
