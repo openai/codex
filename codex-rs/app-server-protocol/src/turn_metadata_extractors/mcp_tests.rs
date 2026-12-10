@@ -275,35 +275,6 @@ fn provider_credits_preserve_defaults_explicit_empty_and_source_order() {
 }
 
 #[test]
-fn hosted_calls_need_full_items_until_their_cards_are_supported() {
-    let mut site = call(
-        "publication",
-        "codex_apps",
-        "deploy_private_site_version",
-        json!({"content": [], "structuredContent": {
-            "project_id": "site", "current_live_url": "https://example.org"
-        }}),
-    );
-    site["mcpAppResourceUri"] = json!("/sites/deploy_private_site_version");
-    assert_eq!(facts([site.clone()]), None);
-    site["mcpAppResourceUri"] = json!("/connector_20205bf7d4e99a89d7154bb849718324/deploy");
-    assert_eq!(facts([site]), None);
-    let mut schedule = call("task", "sites", "create_schedule", json!({"content":[]}));
-    schedule["pluginId"] = json!("sites@openai-curated-remote");
-    assert_eq!(facts([schedule.clone()]), None);
-    schedule["server"] = json!("codex_apps");
-    schedule["appContext"] = json!({"connectorId":"connector_20205bf7d4e99a89d7154bb849718324",
-        "actionName":"create_schedule"});
-    assert_eq!(facts([schedule]), None);
-    for tool in ["google.drive.fetch", "google__drive.fetch"] {
-        assert_eq!(
-            facts([call("drive", "codex_apps", tool, json!({"content": []}))]),
-            None
-        );
-    }
-}
-
-#[test]
 fn hosted_task_stays_listable_but_needs_the_original_assignment() {
     let mut item = call(
         "task",
@@ -517,4 +488,320 @@ fn unnamespaced_review_preserves_disclosure_but_cannot_create_a_task() {
     );
     call["tool"] = json!("create_thread");
     assert_eq!(facts([call]), None);
+}
+
+fn hosted(tool: &str, result: Value) -> Value {
+    call(
+        "hosted",
+        "codex_apps",
+        tool,
+        json!({"content": [], "structuredContent": result}),
+    )
+}
+
+fn receipt(item: Value) -> Option<Value> {
+    let records = facts([item])?;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["type"], "mcpToolCall");
+    Some(records[0]["card"].clone())
+}
+
+#[test]
+fn sites_use_the_invocation_uri_without_matching_sharepoint_content() {
+    let result = json!({
+        "project_id": "web", "id": "d1", "version_id": "v1",
+        "status": "pending", "is_async_publication": true
+    });
+    let mut item = hosted("deploy_private_site_version", result.clone());
+    item["result"]["structuredContent"]["schedule_suggestion"] =
+        json!({"title": "Digest", "prompt": " "});
+    for prefix in [
+        "/sites/",
+        "/connector_20205bf7d4e99a89d7154bb849718324/implicit_link::connector_20205bf7d4e99a89d7154bb849718324/",
+    ] {
+        item["mcpAppResourceUri"] = json!(format!("{prefix}deploy_private_site_version"));
+        assert_eq!(
+            receipt(item.clone()),
+            Some(json!({"type": "site", "receipt": result}))
+        );
+    }
+    item["tool"] = json!("google.drive.fetch");
+    item["result"]["structuredContent"]["url"] = json!("https://docs.google.com/document/d/report");
+    assert_eq!(facts([item]), None);
+
+    let mut other = hosted("sharepoint.fetch", json!({}));
+    other["result"]["content"] = json!([{
+        "type": "resource_link", "uri": "https://example.sharepoint.com/sites/team"
+    }]);
+    assert_eq!(receipt(other), Some(Value::Null));
+}
+
+#[test]
+fn sites_keep_only_publication_and_schedule_display_fields() {
+    let receipt = |item| {
+        let encoded = receipt(item)?;
+        let cached: crate::ThreadTurnToolCard = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(serde_json::to_value(cached).unwrap(), encoded);
+        Some(encoded)
+    };
+    for current in [true, false] {
+        let published = json!({
+            "project_id": "web", "id": "d2", "kind": "publish", "status": "succeeded",
+            "is_current": current, "url": "https://Example.org:443/Live?ref=%2f"
+        });
+        let mut item = hosted("sites.republish_site", json!({"result": published}));
+        item["result"]["structuredContent"]["result"]["source"] = json!("private");
+        item["arguments"] =
+            json!({"project_id": "web", "archive": "private", "archive_path": "private"});
+        assert_eq!(
+            receipt(item),
+            Some(json!({"type": "site", "receipt": published}))
+        );
+    }
+
+    let invalid = json!({"structuredContent": false, "structured_content": {"project_id": "web"}});
+    assert_eq!(facts([hosted("sites.publish", invalid)]), None);
+
+    let deployment = json!({
+        "project_id": "web", "id": "d1", "version_id": "v1",
+        "status": "pending", "is_async_publication": true
+    });
+    let mut basic = json!({"id": "web", "deployment": deployment, "has_mcp": null, "schedule_suggestion": null});
+    basic["error"] = json!({"message": "private"});
+    basic["deployment"]["archive_path"] = json!("private");
+    assert_eq!(
+        receipt(hosted("sites.create_and_deploy_basic_site", basic)).unwrap()["receipt"],
+        json!({
+            "id": "web", "deployment": deployment, "error": true,
+            "has_mcp": null, "schedule_suggestion": null
+        })
+    );
+
+    let suggestion = |prompt, schedule| {
+        receipt(hosted(
+            "sites.validate_suggested_schedule",
+            json!({
+                "project_id": "web", "mcp_connection": {"plugin_id": "private"},
+                "schedule_suggestion": {"title": "Digest", "prompt": prompt, "schedule": schedule}
+            }),
+        ))
+    };
+    for schedule in [json!("FREQ=DAILY"), Value::Null] {
+        assert_eq!(
+            suggestion("private", schedule.clone()).unwrap()["receipt"],
+            json!({
+                "project_id": "web", "mcp_connection": {},
+                "schedule_suggestion": {"title": "Digest", "schedule": schedule}
+            })
+        );
+    }
+    assert_eq!(
+        suggestion("private", json!(42)).unwrap()["receipt"],
+        json!({"project_id": "web", "mcp_connection": {}})
+    );
+}
+
+#[test]
+fn browser_preserves_call_order_and_session_identity_without_private_details() {
+    let surface = json!({
+        "kind": "browserUse", "backend": "chrome", "browserFamily": "edge",
+        "extensionInstanceId": "ext", "sessionEnded": true, "openTabs": [],
+        "browserId": "b1", "history": {"provider": "edge", "browser_id": "b1"}
+    });
+    let mut item = call(
+        "browser",
+        "cua_repl",
+        "js",
+        json!({"content": [], "_meta": {
+            "browser_use": {"url": "https://example.org"}, "codex/toolSurface":surface
+        }}),
+    );
+    item["arguments"]["title"] = json!(" Read guide ");
+    let source = &mut item["result"]["_meta"]["codex/toolSurface"];
+    source["screenshot"] = json!({"url": "private", "pageUrl": "https://example.org/old"});
+    source["webMcpCalls"] = json!([
+        {"kind": "listTools", "name": "webmcp_list_tools"},
+        {"kind": "invokeTool", "name": "status"},
+        {
+            "kind": "invokeTool", "name": "query", "title": "Check conditions", "sourceHostname": "example.org",
+            "inputJson": "private", "outputJson": "private"
+        }
+    ]);
+    let mut expected = surface;
+    expected["webMcpCalls"] = json!([
+        {"kind": "listTools", "name": "webmcp_list_tools"},
+        {"kind": "invokeTool", "name": "status"},
+        {"kind": "invokeTool", "name": "query", "title": "Check conditions", "sourceHostname": "example.org", "hasDetails": true}
+    ]);
+    assert_eq!(
+        receipt(item.clone()),
+        Some(json!({
+            "type": "browserTool", "pageUrl": "https://example.org", "title": "Read guide",
+            "computerUseChrome": false, "surface": expected
+        }))
+    );
+    let mut malformed = item.clone();
+    malformed["result"]["_meta"]["codex/toolSurface"]["webMcpCalls"][1]["readOnlyHint"] =
+        json!("yes");
+    assert!(
+        receipt(malformed).unwrap()["surface"]
+            .get("webMcpCalls")
+            .is_none()
+    );
+
+    let source = &mut item["result"]["_meta"]["codex/toolSurface"];
+    source["history"]["screenshot"] = json!(true);
+    source["screenshot"]["canPersist"] = json!(true);
+    assert_eq!(facts([item]), None);
+}
+
+#[test]
+fn computer_use_preserves_only_native_app_identity_and_chrome_usage() {
+    let item = call(
+        "native",
+        "node_repl",
+        "js",
+        json!({"content": [], "_meta": {
+            "codex/computerUseChrome":true, "codex/toolSurface":{"kind": "computerUse",
+                "app": {"kind": "appId", "appId": "com.example.App", "title": "private"}}
+        }}),
+    );
+    assert_eq!(
+        receipt(item),
+        Some(json!({
+            "type": "browserTool", "pageUrl": null, "title": null, "computerUseChrome": true,
+            "surface": {"kind": "computerUse", "app": {"kind": "appId", "appId": "com.example.App"}}
+        }))
+    );
+}
+
+#[test]
+fn page_titles_follow_confirmed_operations_in_request_order() {
+    let patch = |tool, status| {
+        let mut item = hosted(
+            tool,
+            json!({"result": {"operation_results": [
+                {"operation_index": 1, "status": "applied"},
+                {"operation_index": 0},
+                {"operation_index": 2, "status": status}
+            ]}}),
+        );
+        item["arguments"] = json!({"page_id": "p", "operations": [
+            {"op": "set_title", "title": "Before"}, {"op": "set_title", "title": "Current"},
+            {"op": "set_title", "title": "Unconfirmed"}
+        ]});
+        receipt(item)
+    };
+    for tool in ["pages_patch_page", "pages_edit_page"] {
+        assert_eq!(
+            patch(tool, "rejected"),
+            Some(json!({
+                "type": "page", "pageId": "p", "title": "Current", "activity": "updated"
+            }))
+        );
+        assert_eq!(patch(tool, "deferred"), None);
+    }
+    let mut read = hosted(
+        "pages_read_page_changes",
+        json!({
+            "page_id": "p", "title": "Current", "through_sequence": 5
+        }),
+    );
+    read["arguments"] = json!({"page_id": "p"});
+    read["result"]["content"] = json!([{
+        "type": "text", "text": read["result"]["structuredContent"].to_string()
+    }]);
+    read["result"]["structuredContent"]["truncated"] = json!("yes");
+    read["result"]["structuredContent"]["title"] = json!("Wrong");
+    assert_eq!(
+        receipt(read),
+        Some(json!({"type": "page", "pageId": "p", "title": "Current", "activity": "read"}))
+    );
+}
+
+#[test]
+fn drive_keeps_distinct_aliases_even_with_explicitly_empty_resources() {
+    let first = "https://Docs.google.com:443/document/d/abc?tab=%2f";
+    let second = "https://drive.google.com/file/d/def";
+    let mut item = hosted(
+        "google_drive.fetch",
+        json!({
+            "document_url": first, "url": second, "webViewLink": second, "document": "private",
+            "properties": {"title": " Brief "}, "mime_type": "text/plain"
+        }),
+    );
+    let implicit = facts([item.clone()]).unwrap();
+    for alias in ["google.drive.fetch", "google__drive.fetch"] {
+        item["tool"] = json!(alias);
+        assert_eq!(receipt(item.clone()).unwrap(), implicit[0]["card"]);
+    }
+    item["result"]["_meta"][RESOURCE_ACTIVITIES] = json!({"version": 1, "resources": []});
+    let explicit = facts([item]).unwrap();
+    assert_eq!(implicit[0]["hasExplicitResourceActivities"], false);
+    assert_eq!(explicit[0]["hasExplicitResourceActivities"], true);
+    assert_eq!(implicit[0]["card"], explicit[0]["card"]);
+    assert_eq!(explicit.len(), 1);
+    assert_eq!(
+        explicit[0]["card"],
+        json!({
+            "type": "drive", "urls": [first, second], "title": "Brief", "mimeType": "text/plain"
+        })
+    );
+}
+
+#[test]
+fn drive_uses_outer_proxy_metadata_only() {
+    let mut item = hosted(
+        "google_drive.fetch",
+        json!({
+            "content": [], "meta": null, "isError": false,
+            "structuredContent": {"url": "https://example.org/nested", "title": "Nested"}
+        }),
+    );
+    assert_eq!(receipt(item.clone()), Some(Value::Null));
+    item["result"]["structuredContent"]["url"] = json!("https://example.org/outer");
+    assert_eq!(
+        receipt(item),
+        Some(json!({
+            "type": "drive", "urls": ["https://example.org/outer"], "title": null, "mimeType": null
+        }))
+    );
+}
+
+#[test]
+fn unsupported_hosted_urls_decline_the_item_instead_of_changing_its_links() {
+    let url = "https://user@example.org/file";
+    let drive = json!({"documentUrl": url, "webViewLink": "https://drive.google.com/file/d/abc"});
+    assert_eq!(facts([hosted("google_drive.fetch", drive)]), None);
+    for site in [
+        json!({"current_live_url": "data:text/plain,body"}),
+        json!({"deployment": {"url": url}}),
+    ] {
+        assert_eq!(facts([hosted("sites.publish", site)]), None);
+    }
+}
+
+#[test]
+fn created_site_schedules_keep_display_fields_and_validate_all_run_times() {
+    let time = "2026-12-10T17:00:00Z";
+    let mut automation = json!({"id":"a","title":"Daily","schedule":"FREQ=DAILY",
+        "is_enabled":true,"display_schedule":"Daily at 9","next_run_times":[time]});
+    let expected = json!({"type":"siteSchedule","automation":automation});
+    automation["prompt"] = json!("private");
+    automation["next_run_times"] = json!([time, "2026-12-11T17:00:00Z"]);
+    let mut item = call(
+        "s",
+        "sites",
+        "sites_create_schedule",
+        json!({"content":[],"structuredContent":{"success":true,"automation":automation}}),
+    );
+    item["pluginId"] = json!("sites@openai-curated-remote");
+    assert_eq!(facts([item.clone()]).unwrap()[0]["card"], expected);
+    item["server"] = json!("codex_apps");
+    item["tool"] = json!("alias");
+    item["appContext"] = json!({"connectorId":"connector_20205bf7d4e99a89d7154bb849718324",
+        "actionName":"create_schedule"});
+    assert_eq!(facts([item.clone()]).unwrap()[0]["card"], expected);
+    item["result"]["structuredContent"]["automation"]["next_run_times"][1] = json!("invalid");
+    assert_eq!(facts([item]), None);
 }

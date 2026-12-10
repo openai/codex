@@ -7,13 +7,28 @@ use crate::ThreadTurnMetadataMcpToolCall;
 use crate::ThreadTurnMetadataRecord;
 use crate::ThreadTurnMetadataResourceActivity as Activity;
 use crate::ThreadTurnProviderCredit;
+use crate::ThreadTurnToolCard;
 use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
 
 use super::Records;
+use super::pages;
+use super::tool_cards;
 
 const RESOURCE_ACTIVITIES: &str = "openai/resourceActivities";
+
+/// An absent extraction means the turn cannot be summarized safely.
+pub(super) enum CardExtraction {
+    Card(Box<ThreadTurnToolCard>),
+    NoCard,
+}
+
+impl From<ThreadTurnToolCard> for CardExtraction {
+    fn from(card: ThreadTurnToolCard) -> Self {
+        Self::Card(Box::new(card))
+    }
+}
 
 pub(super) fn collect(item: ThreadItemPayload, records: &mut Records) -> Option<()> {
     let ThreadItemPayload::McpToolCall {
@@ -77,21 +92,41 @@ pub(super) fn collect(item: ThreadItemPayload, records: &mut Records) -> Option<
             && matches!(tool.as_str(), "create_schedule" | "sites_create_schedule")
     };
     let resource_uri = stored_uri.or(context_uri);
-    let card = if !requires_full_item
-        && server == "codex_app"
+    let extraction = if requires_full_item {
+        CardExtraction::NoCard
+    } else if site_schedule {
+        tool_cards::site_schedule(receipt.structured)?.into()
+    } else if server == "codex_app"
         && matches!(
             tool.as_str(),
             "create_thread"
                 | "automation_update"
                 | "request_environment_input"
                 | "finalize_environment"
-        ) {
+        )
+    {
         let texts = text_blocks(receipt.content).filter_map(Value::as_str);
-        Some(Box::new(super::native::card(
-            tool, arguments, texts, /*success*/ true,
-        )?))
+        super::native::card(tool, arguments, texts, /*success*/ true)?.into()
+    } else if matches!(server.as_str(), "node_repl" | "cua_repl") {
+        tool_cards::browser(receipt.meta, arguments)?.into()
+    } else if let Some(action) = pages::action(server, tool, app_context.as_ref(), resource_uri) {
+        pages::card(action, arguments, &receipt)?
     } else {
-        None
+        let site = tool_cards::is_site(server, tool, resource_uri);
+        let drive = tool_cards::is_drive(server)
+            || tool_cards::is_drive(tool)
+            || plugin_id.as_deref().is_some_and(tool_cards::is_drive);
+        match (site, drive) {
+            // Full history can show both a deployment and a Drive source.
+            (true, true) => return None,
+            (true, false) => tool_cards::site(receipt.structured, arguments)?.into(),
+            (false, true) => tool_cards::drive(result?)?,
+            (false, false) => CardExtraction::NoCard,
+        }
+    };
+    let card = match extraction {
+        CardExtraction::Card(card) => Some(card),
+        CardExtraction::NoCard => None,
     };
     records.push(ThreadTurnMetadataRecord::McpToolCall(
         ThreadTurnMetadataMcpToolCall {
@@ -107,43 +142,6 @@ pub(super) fn collect(item: ThreadItemPayload, records: &mut Records) -> Option<
             resources,
         },
     ));
-    // Sources can contain a hosted card that needs its own extractor.
-    if site_schedule
-        || matches!(server.as_str(), "pages" | "node_repl" | "cua_repl")
-        || receipt.meta.get("codex/toolSurface").is_some()
-        || resource_uri.is_some_and(|u| {
-            u.starts_with("/connector_openai_pages/")
-                || u.starts_with("/connector_20205bf7d4e99a89d7154bb849718324/")
-                || u.starts_with("/sites/")
-                || u.starts_with("connectors://sites/")
-        })
-        || [
-            server.as_str(),
-            tool.as_str(),
-            plugin_id.as_deref().unwrap_or_default(),
-        ]
-        .iter()
-        .any(|s| {
-            let words = s
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .filter(|w| !w.is_empty());
-            words
-                .clone()
-                .zip(words.skip(1))
-                .any(|(a, b)| a.eq_ignore_ascii_case("google") && b.eq_ignore_ascii_case("drive"))
-        })
-        || (server == "codex_apps"
-            && (connector == Some("connector_openai_pages")
-                || ["pages_", "chatgpt_space", "sites.", "sites_"]
-                    .iter()
-                    .any(|p| tool.starts_with(p))
-                || receipt
-                    .content
-                    .iter()
-                    .any(|v| v["uri"].as_str().is_some_and(|u| u.contains("/sites/")))))
-    {
-        return None;
-    }
     Some(())
 }
 
@@ -162,6 +160,7 @@ pub(super) struct Receipt<'a> {
     outer_structured: &'a Value,
     outer_meta: &'a Value,
     pub meta: &'a Value,
+    pub structured: &'a Value,
     pub content: &'a [Value],
     pub error: bool,
 }
@@ -198,6 +197,7 @@ impl<'a> Receipt<'a> {
                 && structured["error_data"]["result"]["isError"] == true;
         }
         Self {
+            structured,
             meta,
             content,
             outer_structured,
@@ -207,7 +207,7 @@ impl<'a> Receipt<'a> {
     }
 }
 
-fn web_url(value: &str) -> Option<Url> {
+pub(super) fn web_url(value: &str) -> Option<Url> {
     let url = Url::parse(value).ok()?;
     (matches!(url.scheme(), "http" | "https")
         && url.host_str().is_some()

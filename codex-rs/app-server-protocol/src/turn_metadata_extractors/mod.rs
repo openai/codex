@@ -11,6 +11,8 @@ pub(crate) mod file_edits;
 mod images;
 mod mcp;
 mod native;
+mod pages;
+mod tool_cards;
 mod web_search;
 
 /// Storage format shared by compatible records. Use a new tag for incompatible record semantics.

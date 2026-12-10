@@ -1963,6 +1963,52 @@
         }
       ]
     },
+    "BrowserHistory": {
+      "properties": {
+        "browser_id": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "browser_id",
+        "provider"
+      ],
+      "type": "object"
+    },
+    "BrowserTab": {
+      "properties": {
+        "faviconUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "BrowserUseAccessApprovalLifetime": {
       "enum": [
         "turn",
@@ -5703,6 +5749,46 @@
         "name"
       ],
       "type": "object"
+    },
+    "ComputerUseApp": {
+      "oneOf": [
+        {
+          "properties": {
+            "appId": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "appId"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "appId",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "displayName": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "displayName"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "displayName",
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "ComputerUseConfig": {
       "properties": {
@@ -20155,6 +20241,330 @@
       ],
       "type": "object"
     },
+    "SiteAutomation": {
+      "description": "Display fields from a successfully created Sites schedule, in the original tool schema.",
+      "properties": {
+        "display_schedule": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "is_enabled": {
+          "type": "boolean"
+        },
+        "next_run_times": {
+          "description": "Only the first upcoming run is displayed.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "schedule": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "is_enabled",
+        "schedule",
+        "title"
+      ],
+      "type": "object"
+    },
+    "SiteMcpConnection": {
+      "description": "Presence alone matters. Connection details stay on the source item.",
+      "type": "object"
+    },
+    "SitePublication": {
+      "properties": {
+        "current_live_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "current_preview_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deployment_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "has_mcp": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "is_async_publication": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "is_current": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mcp_connection": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SiteMcpConnection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slug": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SiteReceipt": {
+      "description": "Sparse project and deployment fields retain the originating tool's snake_case names.",
+      "properties": {
+        "current_live_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "current_preview_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deployment": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SitePublication"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deployment_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "has_mcp": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "is_async_publication": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "is_current": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mcp_connection": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SiteMcpConnection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schedule_suggestion": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/SiteScheduleSuggestion"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Omission keeps the previous suggestion. Null clears it."
+        },
+        "slug": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SiteScheduleSuggestion": {
+      "properties": {
+        "schedule": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
     "SkillDependencies": {
       "properties": {
         "tools": {
@@ -26326,6 +26736,166 @@
     "ThreadTurnToolCard": {
       "oneOf": [
         {
+          "properties": {
+            "activity": {
+              "$ref": "#/definitions/ThreadTurnMetadataResourceActivity"
+            },
+            "pageId": {
+              "type": "string"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "enum": [
+                "page"
+              ],
+              "title": "PageThreadTurnToolCardType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "activity",
+            "pageId",
+            "type"
+          ],
+          "title": "PageThreadTurnToolCard",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "mimeType": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "enum": [
+                "drive"
+              ],
+              "title": "DriveThreadTurnToolCardType",
+              "type": "string"
+            },
+            "urls": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "urls"
+          ],
+          "title": "DriveThreadTurnToolCard",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "automation": {
+              "$ref": "#/definitions/SiteAutomation"
+            },
+            "type": {
+              "enum": [
+                "siteSchedule"
+              ],
+              "title": "SiteScheduleThreadTurnToolCardType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "automation",
+            "type"
+          ],
+          "title": "SiteScheduleThreadTurnToolCard",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "projectId": {
+              "description": "Argument fallback only. A result project ID belongs to the receipt.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "receipt": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/SiteReceipt"
+                }
+              ],
+              "description": "Project and deployment fields in the originating tool's schema."
+            },
+            "type": {
+              "enum": [
+                "site"
+              ],
+              "title": "SiteThreadTurnToolCardType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "receipt",
+            "type"
+          ],
+          "title": "SiteThreadTurnToolCard",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "computerUseChrome": {
+              "type": "boolean"
+            },
+            "pageUrl": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "surface": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ToolSurface"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Display fields from codex/toolSurface, with ordered WebMCP calls for this item."
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "enum": [
+                "browserTool"
+              ],
+              "title": "BrowserToolThreadTurnToolCardType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "computerUseChrome",
+            "type"
+          ],
+          "title": "BrowserToolThreadTurnToolCard",
+          "type": "object"
+        },
+        {
           "description": "Successful review before environment setup. Details remain on the source item.",
           "properties": {
             "type": {
@@ -26983,6 +27553,108 @@
             "direct"
           ],
           "type": "string"
+        }
+      ]
+    },
+    "ToolSurface": {
+      "oneOf": [
+        {
+          "properties": {
+            "backend": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "browserFamily": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "browserId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "extensionInstanceId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "history": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/BrowserHistory"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "enum": [
+                "browserUse"
+              ],
+              "type": "string"
+            },
+            "openTabs": {
+              "items": {
+                "$ref": "#/definitions/BrowserTab"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "sessionEnded": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "webMcpCalls": {
+              "items": {
+                "$ref": "#/definitions/WebMcpCall"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "BrowserUseToolSurface",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "app": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ComputerUseApp"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "enum": [
+                "computerUse"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "ComputerUseToolSurface",
+          "type": "object"
         }
       ]
     },
@@ -27866,6 +28538,43 @@
       ],
       "title": "WarningNotification",
       "type": "object"
+    },
+    "WebMcpCall": {
+      "properties": {
+        "hasDetails": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/definitions/WebMcpCallKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "sourceHostname": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ],
+      "type": "object"
+    },
+    "WebMcpCallKind": {
+      "enum": [
+        "listTools",
+        "invokeTool"
+      ],
+      "type": "string"
     },
     "WebSearchAction": {
       "oneOf": [
