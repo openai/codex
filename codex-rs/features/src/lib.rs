@@ -475,6 +475,8 @@ pub enum Feature {
     CompressSkillPaths,
     /// Resolve skill names and bundled resources across host, Cloud, and executor.
     HostSkillsRead,
+    /// Advertise host skill names without filesystem paths in the model prompt.
+    PathlessHostSkills,
     /// Removed compatibility flag for shadow skill ranking.
     SkillSearch,
     /// Append skill additions and edits within a cumulative context budget.
@@ -2363,6 +2365,12 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::HostSkillsRead,
         key: "host_skills_read",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::PathlessHostSkills,
+        key: "pathless_host_skills",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
     },

@@ -1315,6 +1315,9 @@
             "output_token_replay": {
               "type": "boolean"
             },
+            "pathless_host_skills": {
+              "type": "boolean"
+            },
             "per_environment_context": {
               "type": "boolean"
             },
@@ -8932,6 +8935,9 @@
           "type": "boolean"
         },
         "output_token_replay": {
+          "type": "boolean"
+        },
+        "pathless_host_skills": {
           "type": "boolean"
         },
         "per_environment_context": {

@@ -23,6 +23,8 @@ async fn only_visible_host_names_read_their_own_instructions() -> TestResult {
         ("one", "demo:plan"),
         ("two", "demo:plan"),
         ("ordinary", "write"),
+        ("alias", "r0/notes"),
+        ("uri", "skill://notes"),
         ("hidden", "hidden"),
         ("disabled", "disabled"),
         ("repo", "repo"),
@@ -71,7 +73,14 @@ async fn only_visible_host_names_read_their_own_instructions() -> TestResult {
     }
     let snapshot = HostSkillsSnapshot::new(Arc::new(outcome));
     let mut previous = None;
-    for session in [HostOnly, V1Cloud, V1Executor, V2] {
+    for (session, pathless) in [
+        (HostOnly, false),
+        (HostOnly, true),
+        (V1Cloud, true),
+        (V1Executor, true),
+        (V2, false),
+        (V2, true),
+    ] {
         let config = TestConfig {
             omit_descriptions: true,
             cloud_skill_enabled: session == V1Cloud,
@@ -91,8 +100,18 @@ async fn only_visible_host_names_read_their_own_instructions() -> TestResult {
         let step = &harness.step_store;
         step.insert(snapshot.clone());
         step.insert(host_skills_read()?);
+        if pathless {
+            step.insert(codex_skills_extension::PathlessHostSkills);
+        }
         let body = harness.render().await?;
-        assert!(body.contains("SKILL.md"), "{body}");
+        if pathless && matches!(session, HostOnly | V2) {
+            assert!(body.contains("skills.read"), "{body}");
+            assert!(!body.contains("### Skill roots"), "{body}");
+            assert!(!body.contains("(file:"), "{body}");
+            assert!(!body.contains(base.to_string_lossy().as_ref()), "{body}");
+        } else {
+            assert!(body.contains("SKILL.md"), "{body}");
+        }
         let tools = harness.tools(step).await;
         let read = |args| call_tool(&tools, "read", args);
         assert_eq!(original.is_empty(), session == HostOnly);
@@ -134,6 +153,25 @@ async fn only_visible_host_names_read_their_own_instructions() -> TestResult {
             .collect::<Vec<_>>();
         assert_eq!(names.len(), 2);
         assert_ne!(names[0], names[1]);
+        if pathless {
+            let rows = body
+                .lines()
+                .filter_map(|line| line.strip_prefix("- "))
+                .collect::<Vec<_>>();
+            for (prefix, folder) in [("host:r0/notes@", "alias"), ("host:skill://notes@", "uri")] {
+                let handle = rows
+                    .iter()
+                    .find(|row| row.starts_with(prefix))
+                    .expect("read handle");
+                assert_eq!(read(json!({"package": handle})).await?["contents"], folder);
+            }
+            assert_eq!(
+                rows.into_iter()
+                    .filter(|row| !row.starts_with("host:"))
+                    .collect::<Vec<_>>(),
+                vec!["repo", names[0], names[1], "write"]
+            );
+        }
         for (name, folder) in [(names[0], "one"), (names[1], "two"), ("write", "ordinary")] {
             let output = read(json!({"package": name})).await?;
             let expected = json!({

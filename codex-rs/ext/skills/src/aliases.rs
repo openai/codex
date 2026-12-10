@@ -29,7 +29,17 @@ pub(crate) struct SkillLocator {
 
 impl From<String> for SkillLocator {
     fn from(value: String) -> Self {
-        let alias_source = value.split_once('/').and_then(|(root, suffix)| {
+        let alias_source = Self::parse_alias_source(&value);
+        Self {
+            value,
+            alias_source,
+        }
+    }
+}
+
+impl SkillLocator {
+    pub(crate) fn parse_alias_source(value: &str) -> Option<SkillSourceKind> {
+        value.split_once('/').and_then(|(root, suffix)| {
             if suffix.is_empty() {
                 return None;
             }
@@ -48,11 +58,7 @@ impl From<String> for SkillLocator {
             ]
             .into_iter()
             .find(|source| alias_prefix(source) == Some(prefix))
-        });
-        Self {
-            value,
-            alias_source,
-        }
+        })
     }
 }
 

@@ -13,11 +13,13 @@ use codex_core_plugins::PluginsManager;
 use codex_exec_server::FileSystemSandboxContext;
 use codex_extension_api::SkillInvocationInput;
 use codex_extension_api::SkillInvocationKind;
+use codex_features::Feature;
 use codex_file_system::EnvironmentAccess;
 use codex_file_system::EnvironmentAccessKey;
 use codex_otel::SkillInvocationEvent;
 use codex_otel::SkillInvocationType;
 use codex_otel::sanitize_metric_tag_value;
+use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::protocol::SkillScope;
 use codex_skills::SkillMetadata;
 use codex_skills_extension::HostSkillsLoadInput;
@@ -90,6 +92,12 @@ pub(crate) struct HostSkillDiscovery {
     // TODO(anp): Cache and refresh repository skills by environment and filesystem access.
     pub(crate) repository: Option<(PathUri, EnvironmentAccessKey)>,
     pub(crate) snapshot: Arc<HostSkillsSnapshot>,
+}
+
+pub(crate) fn pathless_host_skills_enabled(turn: &TurnContext, model_info: &ModelInfo) -> bool {
+    model_info
+        .pathless_host_skills
+        .unwrap_or_else(|| turn.config.features.enabled(Feature::PathlessHostSkills))
 }
 
 fn fallback_host_skill_sandbox(turn: &TurnContext, cwd: PathUri) -> FileSystemSandboxContext {

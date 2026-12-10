@@ -139,6 +139,7 @@ impl<'a> CatalogRenderingContext<'a> {
         .with_omitted_descriptions(step_state.config.omit_descriptions);
         let host_render_policy = SkillCatalogRenderPolicy::CORE_COMPATIBLE
             .with_omitted_descriptions(step_state.config.omit_descriptions)
+            .with_pathless_host_skills(step_state.pathless_host_skills(input.step_store))
             .with_host_path_compression(
                 input
                     .step_store
@@ -196,6 +197,10 @@ impl<'a> CatalogRenderingContext<'a> {
             if let Some(reads) = &self.step_state.host_reads {
                 reads.settings.get_or_init(|| skill.id.clone());
             }
+        }
+        if self.step_state.pathless_host_skills(self.input.step_store) {
+            self.step_state
+                .apply_host_read_names(&mut catalogs.host.catalog);
         }
         let total_limit = self.metadata_budget.limit();
         let default_cloud_limit = total_limit - total_limit / FILESYSTEM_BUDGET_DIVISOR;

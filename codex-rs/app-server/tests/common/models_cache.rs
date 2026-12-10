@@ -82,6 +82,7 @@ fn preset_to_info(preset: &ModelPreset, priority: i32) -> ModelInfo {
         multi_agent_tools_in_code_mode: None,
         code_mode_all_tools_schema: None,
         compress_skill_paths: None,
+        pathless_host_skills: None,
     }
 }
 

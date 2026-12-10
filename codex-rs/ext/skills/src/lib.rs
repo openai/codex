@@ -69,6 +69,9 @@ pub struct HostSkillsRead {
     pub on_invocation: Box<dyn Fn(SkillInvocation) -> ExtensionFuture<'static, ()> + Send + Sync>,
 }
 
+/// The finalized tool plan exposes skills.read and the pathless prompt is enabled.
+pub struct PathlessHostSkills;
+
 /// This step exposes both tools used by the bundled settings skill.
 pub struct ShowSettingsSkill;
 

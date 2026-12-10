@@ -241,6 +241,11 @@ pub(crate) fn build_tool_router(
         hosted_specs,
         &session.services.tool_search_handler_cache,
     )?;
+    if crate::skills::pathless_host_skills_enabled(turn_context, model_info)
+        && router.exposes_tool(&ToolName::namespaced("skills", "read"))
+    {
+        step_store.insert(codex_skills_extension::PathlessHostSkills);
+    }
     // The skill calls both tools by their Code Mode names. Check what those
     // names resolve to after exclusions and collisions.
     let exposes = |tool: ConfigTool| {

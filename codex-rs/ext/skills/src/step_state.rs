@@ -7,9 +7,11 @@ use crate::catalog::SkillCatalog;
 use crate::catalog::SkillPackageId;
 use crate::catalog::SkillSourceKind;
 use crate::catalog::merge_catalogs;
+use codex_extension_api::ExtensionData;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
@@ -22,6 +24,47 @@ pub(crate) struct SkillsStepState {
     pub(crate) host_reads: Option<HostReads>,
     pub(crate) cloud_status: CatalogStatus,
     pub(crate) config: crate::SkillsExtensionConfig,
+}
+
+impl SkillsStepState {
+    // Tool exclusions are applied after step preparation, before rendering.
+    pub(crate) fn pathless_host_skills(&self, step_store: &ExtensionData) -> bool {
+        self.host_reads.is_some() && step_store.get::<crate::PathlessHostSkills>().is_some()
+    }
+
+    /// Qualify ambiguous and reserved host names in the rendering copy. The read tool
+    /// resolves these labels with the same locator used for ambiguous retries.
+    pub(crate) fn apply_host_read_names(&self, catalog: &mut SkillCatalog) {
+        let mut taken = HashSet::new();
+        for entry in self
+            .catalog
+            .merged
+            .entries
+            .iter()
+            .filter(|entry| entry.is_model_visible())
+        {
+            taken.insert(entry.name.as_str());
+            taken.insert(crate::tools::listed_name(&entry.name));
+            taken.extend(entry.prompt_name.as_deref());
+        }
+        let mut ambiguous = HashSet::new();
+        for entry in catalog
+            .entries
+            .iter()
+            .filter(|entry| entry.is_model_visible())
+        {
+            if !taken.insert(&entry.name) {
+                ambiguous.insert(entry.name.clone());
+            }
+        }
+        for entry in &mut catalog.entries {
+            if entry.authority.kind == SkillSourceKind::Host
+                && (ambiguous.contains(&entry.name) || entry.reserved_read_name())
+            {
+                entry.prompt_name = Some(entry.read_locator());
+            }
+        }
+    }
 }
 
 pub(crate) struct HostReads {

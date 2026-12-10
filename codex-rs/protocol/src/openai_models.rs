@@ -537,6 +537,9 @@ pub struct ModelInfo {
     /// Abbreviate host skill paths when enabled. If absent, use the runtime feature setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compress_skill_paths: Option<bool>,
+    /// Omit host skill paths when skills.read is available. If absent, use the runtime feature setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pathless_host_skills: Option<bool>,
 }
 
 /// Where model metadata was obtained during local catalog resolution.
@@ -1306,6 +1309,7 @@ mod tests {
             multi_agent_tools_in_code_mode: None,
             code_mode_all_tools_schema: None,
             compress_skill_paths: None,
+            pathless_host_skills: None,
         }
     }
     #[test]
@@ -2097,6 +2101,23 @@ mod tests {
             let mut expected = base.clone();
             expected.code_mode_all_tools_schema = value;
             assert_eq!(serde_json::from_value::<ModelInfo>(json).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn model_info_preserves_pathless_host_skills_override() {
+        let mut model = test_model(/*spec*/ None);
+        for value in [None, Some(false), Some(true)] {
+            model.pathless_host_skills = value;
+            let json = serde_json::to_value(&model).expect("serialize model");
+            assert_eq!(
+                json.get("pathless_host_skills"),
+                value.map(serde_json::Value::Bool).as_ref()
+            );
+            assert_eq!(
+                serde_json::from_value::<ModelInfo>(json).expect("deserialize model"),
+                model
+            );
         }
     }
 

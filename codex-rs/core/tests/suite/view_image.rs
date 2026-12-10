@@ -1360,6 +1360,7 @@ async fn view_image_tool_returns_unsupported_message_for_text_only_model() -> an
         multi_agent_tools_in_code_mode: None,
         code_mode_all_tools_schema: None,
         compress_skill_paths: None,
+        pathless_host_skills: None,
         priority: 1,
         additional_speed_tiers: Vec::new(),
         service_tiers: Vec::new(),

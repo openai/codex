@@ -4844,10 +4844,11 @@ impl Session {
                 self.host_skills_for_step(&turn_context, &environments)
                     .await,
             );
-            if turn_context
-                .config
-                .features
-                .enabled(Feature::HostSkillsRead)
+            if crate::skills::pathless_host_skills_enabled(&turn_context, &settings.model_info)
+                || turn_context
+                    .config
+                    .features
+                    .enabled(Feature::HostSkillsRead)
             {
                 extension_data.insert(self.host_skill_reads(&turn_context, &environments));
             }

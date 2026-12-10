@@ -295,17 +295,28 @@ impl SkillCatalogEntry {
         self
     }
 
+    pub(crate) fn reserved_read_name(&self) -> bool {
+        self.name.starts_with("skill://")
+            || crate::aliases::SkillLocator::parse_alias_source(&self.name).is_some()
+    }
+
+    /// Prefix reserved names so the resolver cannot interpret a handle as an alias or URI.
     /// Host package IDs are filesystem paths. Use an opaque suffix for ambiguous names.
     pub(crate) fn read_locator(&self) -> String {
         if self.authority.kind != SkillSourceKind::Host {
             return self.id.0.clone();
         }
         let hash = blake3::hash(self.id.0.as_bytes()).to_hex();
+        let prefix = if self.reserved_read_name() {
+            "host:"
+        } else {
+            ""
+        };
         let name = codex_utils_string::take_bytes_at_char_boundary(
             &self.name,
-            crate::render::MAX_SKILL_NAME_BYTES - 9,
+            crate::render::MAX_SKILL_NAME_BYTES - prefix.len() - 9,
         );
-        format!("{name}@{}", &hash[..8])
+        format!("{prefix}{name}@{}", &hash[..8])
     }
 
     pub(crate) fn is_model_visible(&self) -> bool {

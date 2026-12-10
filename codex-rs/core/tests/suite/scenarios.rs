@@ -1839,13 +1839,16 @@ async fn astra_kickoff_with_skills_plugins_and_remote_compaction() -> Result<()>
     Ok(())
 }
 
-#[test_case::test_case(false, false; "descriptions")]
-#[test_case::test_case(true, false; "omit_descriptions")]
-#[test_case::test_case(true, true; "compress_paths")]
+#[test_case::test_case(false, false, None; "descriptions")]
+#[test_case::test_case(true, false, None; "omit_descriptions")]
+#[test_case::test_case(true, true, None; "compress_paths")]
+#[test_case::test_case(true, true, Some(false); "host_read_control")]
+#[test_case::test_case(true, true, Some(true); "host_read_pathless")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn astra_plugin_policy_limits_visible_skills(
     omit_descriptions: bool,
     compress_paths: bool,
+    pathless: Option<bool>,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -1912,6 +1915,16 @@ enabled = true
                 .features
                 .set_enabled(Feature::CompressSkillPaths, compress_paths)
                 .expect("set compress_skill_paths feature");
+            if let Some(pathless) = pathless {
+                config
+                    .features
+                    .enable(Feature::HostSkillsRead)
+                    .expect("enable host reads");
+                config
+                    .features
+                    .set_enabled(Feature::PathlessHostSkills, pathless)
+                    .expect("set host prompt format");
+            }
             config.chatgpt_base_url = chatgpt_base_url;
             config.workspace_roots = vec![config.cwd.clone()];
         })
@@ -1927,7 +1940,11 @@ enabled = true
 
     let requests = mock.requests();
     insta::assert_snapshot!(
-        if compress_paths {
+        if pathless == Some(true) {
+            "astra_plugin_policy_host_read_pathless"
+        } else if pathless == Some(false) {
+            "astra_plugin_policy_host_read_control"
+        } else if compress_paths {
             "astra_plugin_policy_with_compressed_skill_paths"
         } else if omit_descriptions {
             "astra_plugin_policy_without_skill_descriptions"

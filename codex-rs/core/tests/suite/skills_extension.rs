@@ -3099,8 +3099,70 @@ fn configure_host_reads(config: &mut Config) {
         .expect("enable host reads");
 }
 
+#[test_case(true, None, false, true; "nested")]
+#[test_case(true, None, true, false; "excluded")]
+#[test_case(false, Some(true), false, true; "model_enables_pathless")]
+#[test_case(true, Some(false), false, false; "model_keeps_paths")]
+#[test_case(false, Some(true), true, false; "exclusion_wins_over_model")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn production_turn_reads_host_skill_by_name() -> Result<()> {
+async fn production_turn_host_paths_follow_code_mode_exposure(
+    flag: bool,
+    model_override: Option<bool>,
+    excluded: bool,
+    expect_pathless: bool,
+) -> Result<()> {
+    let server = responses::start_mock_server().await;
+    let response = mount_sse_once(
+        &server,
+        sse(vec![ev_response_created("resp-1"), ev_completed("resp-1")]),
+    )
+    .await;
+    let home = Arc::new(TempDir::new()?);
+    write_host_skills(home.path(), &[("host-demo", "Demo skill.")])?;
+    let mut extensions = ExtensionRegistryBuilder::<Config>::new();
+    install(&mut extensions, catalog_skills_config);
+    let test = test_codex()
+        .with_home(home)
+        .with_extensions(Arc::new(extensions.build()))
+        .with_model_info_override("gpt-5.5", move |model| {
+            model.pathless_host_skills = model_override;
+        })
+        .with_config(move |config| {
+            configure_catalog_test(config);
+            config
+                .features
+                .set_enabled(Feature::PathlessHostSkills, flag)
+                .expect("set pathless host skills");
+            for feature in [Feature::CodeMode, Feature::CodeModeOnly] {
+                config
+                    .features
+                    .enable(feature)
+                    .expect("enable test feature");
+            }
+            if excluded {
+                config.code_mode.excluded_tool_namespaces = vec!["skills".into()];
+            }
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    test.submit_turn("Inspect the available skills.").await?;
+    let developer = response.single_request().message_input_texts("developer");
+    let catalog = catalog_text(&developer, "host");
+    let rows = skill_lines(catalog, "host");
+    assert_eq!(rows.len(), 1, "{catalog}");
+    assert_eq!(rows[0].contains("(file: "), !expect_pathless, "{catalog}");
+    assert_eq!(
+        catalog.contains("skills.read"),
+        expect_pathless,
+        "{catalog}"
+    );
+    Ok(())
+}
+
+#[test_case(false; "control")]
+#[test_case(true; "pathless")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn production_turn_reads_host_skill_by_name(pathless: bool) -> Result<()> {
     let server = responses::start_mock_server().await;
     let response = responses::mount_sse_sequence(
         &server,
@@ -3150,8 +3212,14 @@ async fn production_turn_reads_host_skill_by_name() -> Result<()> {
     let mut builder = test_codex()
         .with_home(Arc::clone(&home))
         .with_extensions(Arc::new(extensions.build()))
-        .with_config(|config| {
+        .with_config(move |config| {
             configure_host_reads(config);
+            if pathless {
+                config
+                    .features
+                    .enable(Feature::PathlessHostSkills)
+                    .expect("enable pathless prompt");
+            }
             config
                 .features
                 .enable(Feature::CompressSkillPaths)
@@ -3163,11 +3231,21 @@ async fn production_turn_reads_host_skill_by_name() -> Result<()> {
     let requests = response.requests();
     let developer = requests[0].message_input_texts("developer");
     let catalog = catalog_text(&developer, "host");
-    assert!(catalog.contains("host-demo"), "{catalog}");
-    assert!(
-        catalog.contains("### Skill roots") || catalog.contains("host-demo/SKILL.md"),
-        "{catalog}"
-    );
+    if pathless {
+        assert_eq!(
+            skill_lines(catalog, "host"),
+            vec!["- host-demo: Demo skill.", "- host-other: Other skill."]
+        );
+        assert!(catalog.contains("skills.read"), "{catalog}");
+        assert!(!catalog.contains("### Skill roots"), "{catalog}");
+        assert!(!catalog.contains("host-demo/SKILL.md"), "{catalog}");
+    } else {
+        assert!(catalog.contains("host-demo"), "{catalog}");
+        assert!(
+            catalog.contains("### Skill roots") || catalog.contains("host-demo/SKILL.md"),
+            "{catalog}"
+        );
+    }
     let output = requests[1]
         .function_call_output_text("read-host")
         .expect("host read output");
@@ -3198,11 +3276,14 @@ async fn production_turn_reads_host_skill_by_name() -> Result<()> {
             .to_string(),
         SkillInvocationKind::Implicit,
     );
-    assert_eq!(*recorder.0.lock().unwrap(), vec![invocation.clone()]);
+    assert_eq!(
+        *recorder.0.lock().expect("lock invocation recorder"),
+        vec![invocation.clone()]
+    );
     test.submit_turn("Read the same instructions again.")
         .await?;
     assert_eq!(
-        *recorder.0.lock().unwrap(),
+        *recorder.0.lock().expect("lock invocation recorder"),
         vec![invocation.clone(), invocation]
     );
     Ok(())

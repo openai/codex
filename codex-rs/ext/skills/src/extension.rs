@@ -357,6 +357,10 @@ where
                     entry.authority.kind != SkillSourceKind::Executor
                         && entry.authority.kind != SkillSourceKind::Cloud
                 });
+                let pathless = step_state.pathless_host_skills(input.step_store);
+                if pathless {
+                    step_state.apply_host_read_names(&mut turn_catalog);
+                }
                 let model_info = thread_store.get::<ModelInfo>();
                 let include_usage = model_info
                     .as_deref()
@@ -373,6 +377,7 @@ where
                     include_usage,
                     SkillCatalogRenderPolicy::EXTENSION_COMPATIBLE
                         .with_omitted_descriptions(config.omit_descriptions)
+                        .with_pathless_host_skills(pathless)
                         .with_host_path_compression(
                             input
                                 .step_store
