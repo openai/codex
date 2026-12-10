@@ -1536,11 +1536,17 @@ impl FileSystemSandboxPolicy {
             .is_ok_and(|other| signature == other)
     }
 
-    /// Returns the explicit readable roots resolved against the provided cwd.
+    /// Returns the readable roots to allow individually when reads are restricted.
     pub fn get_readable_roots_with_cwd(&self, cwd: &Path) -> Vec<AbsolutePathBuf> {
         if self.has_full_disk_read_access() {
             return Vec::new();
         }
+        self.get_configured_readable_roots_with_cwd(cwd)
+    }
+
+    /// Includes configured paths even under full-disk read. The Windows sandbox
+    /// account may still need filesystem permissions on these paths.
+    pub fn get_configured_readable_roots_with_cwd(&self, cwd: &Path) -> Vec<AbsolutePathBuf> {
         let Some(local_context) = LocalPolicyContext::new(cwd) else {
             return Vec::new();
         };

@@ -1660,6 +1660,26 @@ fn root_deny_does_not_materialize_as_unreadable_root() {
 }
 
 #[test]
+fn explicit_readable_roots_are_available_under_full_disk_read() -> io::Result<()> {
+    let temp = TempDir::new()?;
+    let cwd = AbsolutePathBuf::from_absolute_path(canonicalize_preserving_symlinks(temp.path())?)?;
+    let docs = cwd.join("docs");
+    let mut policy = FileSystemSandboxPolicy::read_only();
+    policy.entries.push(FileSystemSandboxEntry::new(
+        docs.clone().into(),
+        FileSystemAccessMode::Read,
+    ));
+
+    assert!(policy.get_readable_roots_with_cwd(&cwd).is_empty());
+    assert!(
+        policy
+            .get_configured_readable_roots_with_cwd(&cwd)
+            .contains(&docs)
+    );
+    Ok(())
+}
+
+#[test]
 fn root_deny_covers_windows_drives_but_not_the_reverse() {
     let root = FileSystemPath::Special {
         value: FileSystemSpecialPath::Root,

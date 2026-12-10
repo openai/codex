@@ -337,7 +337,7 @@ pub(crate) fn run_setup_refresh_inner(
     // implicit defaults. Partition after filtering so exclusions still apply.
     let mut requested: HashSet<_> = request
         .permissions
-        .readable_roots_for_cwd(request.command_cwd)
+        .readable_roots_for_cwd(request.command_cwd, request.env_map)
         .iter()
         .chain(requested_read_roots)
         .map(|root| canonical_path_key(root))
@@ -634,7 +634,7 @@ fn gather_full_read_roots_for_permissions(
     );
     roots.extend(
         permissions
-            .readable_roots_for_cwd(command_cwd)
+            .readable_roots_for_cwd(command_cwd, env_map)
             .into_iter()
             .filter(|root| root.parent().is_some() || !command_cwd.starts_with(root)),
     );
@@ -666,7 +666,7 @@ pub(crate) fn gather_read_roots(
                 .map(PathBuf::from),
         );
     }
-    roots.extend(permissions.readable_roots_for_cwd(command_cwd));
+    roots.extend(permissions.readable_roots_for_cwd(command_cwd, env_map));
     canonical_existing(&roots)
 }
 
@@ -1457,7 +1457,6 @@ mod tests {
     use super::WINDOWS_SANDBOX_PROXY_PORTS_ENV_KEY;
     use super::build_payload_roots;
     use super::find_setup_exe_for_current_exe;
-    use super::gather_full_read_roots_for_permissions;
     use super::gather_read_roots;
     use super::loopback_proxy_port_from_url;
     use super::offline_proxy_settings_from_env;
@@ -2681,23 +2680,43 @@ mod tests {
     }
 
     #[test]
-    fn full_read_roots_preserve_legacy_platform_defaults() {
+    fn full_read_keeps_platform_and_explicit_paths_without_granting_the_drive() {
         let tmp = TempDir::new().expect("tempdir");
         let codex_home = tmp.path().join("codex-home");
         let command_cwd = tmp.path().join("workspace");
         fs::create_dir_all(&command_cwd).expect("create workspace");
-        let permission_profile = PermissionProfile::read_only();
+        let kernel = tmp.path().join("kernel");
+        fs::create_dir(&kernel).expect("create private runtime");
+        let temp = tmp.path().join("workload-temp");
+        fs::create_dir(&temp).expect("create workload temp");
+        let env = HashMap::from([("TEMP".into(), temp.to_string_lossy().into_owned())]);
+        let mut policy = FileSystemSandboxPolicy::read_only();
+        policy.entries.push(FileSystemSandboxEntry::new(
+            AbsolutePathBuf::from_absolute_path(&kernel).unwrap().into(),
+            FileSystemAccessMode::Read,
+        ));
+        policy.entries.push(FileSystemSandboxEntry::new(
+            FileSystemPath::Special {
+                value: FileSystemSpecialPath::Tmpdir,
+            },
+            FileSystemAccessMode::Read,
+        ));
+        let permission_profile =
+            PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted);
         let workspace_roots = workspace_roots_for(command_cwd.as_path());
         let permissions = permissions_for(&permission_profile, workspace_roots.as_slice());
 
-        let roots = gather_full_read_roots_for_permissions(
+        let roots = gather_read_roots(
             &command_cwd,
             &permissions,
-            &HashMap::new(),
+            &env,
             &codex_home,
             super::SetupRuntime::Legacy,
         );
 
+        assert!(roots.contains(&dunce::canonicalize(kernel).expect("canonical runtime")));
+        assert!(roots.contains(&dunce::canonicalize(temp).expect("canonical workload temp")));
+        assert!(roots.iter().all(|path| path.parent().is_some()));
         assert!(
             canonical_windows_platform_default_roots()
                 .into_iter()
