@@ -73,7 +73,7 @@ fn clipped_controls_ignore_remapped_keys_and_obsolete_frames() {
     config.list.move_left = Some(KeybindingsSpec::Many(Vec::new()));
     config.list.move_right = Some(KeybindingsSpec::Many(Vec::new()));
     let mut view = fixture::view(models::AccountKind::Consumer);
-    view.keymap = RuntimeKeymap::from_config(&config).unwrap().list;
+    view.keymap = RuntimeKeymap::from_config(&config).unwrap().list.clone();
     screen(&mut view, /*width*/ 100, /*height*/ 24);
     let (_, range) = *view
         .control_hits

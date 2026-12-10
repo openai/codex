@@ -13226,7 +13226,7 @@ async fn clear_only_ui_reset_preserves_chat_session_state() {
     }) as Arc<dyn HistoryCell>];
     app.overlay = Some(Overlay::new_transcript(
         app.transcript_cells.clone(),
-        crate::keymap::RuntimeKeymap::defaults().pager,
+        crate::keymap::RuntimeKeymap::defaults().pager.clone(),
         /*copy_on_select*/ false,
         /*mouse_scroll_speed*/ 1.0,
         /*bidi_layout*/ false,

@@ -9,6 +9,7 @@
 
 use super::MAIN_RESERVED_BINDINGS;
 use super::RuntimeKeymap;
+use super::RuntimeKeymapData;
 use super::TRANSCRIPT_BACKTRACK_RESERVED_BINDINGS;
 use super::bindings::KeymapActionId;
 use super::bindings::KeymapContext;
@@ -806,7 +807,7 @@ impl KeyChordMatcher {
     }
 }
 
-pub(super) fn install_dispatch_bindings(keymap: &mut RuntimeKeymap) -> Result<(), String> {
+pub(super) fn install_dispatch_bindings(keymap: &mut RuntimeKeymapData) -> Result<(), String> {
     let actions = keymap
         .chords
         .bindings
@@ -900,7 +901,7 @@ pub(crate) fn normalize_chord_binding(binding: KeyBinding) -> KeyBinding {
 }
 
 /// Reject chords that would shadow an active single binding or fixed shortcut.
-pub(super) fn validate_chord_conflicts(keymap: &RuntimeKeymap) -> Result<(), String> {
+pub(super) fn validate_chord_conflicts(keymap: &RuntimeKeymapData) -> Result<(), String> {
     for (index, binding) in keymap.chords.bindings.iter().enumerate() {
         validate_binding_shape(binding)?;
         validate_reserved_strokes(binding)?;

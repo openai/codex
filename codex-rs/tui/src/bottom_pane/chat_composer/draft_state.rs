@@ -9,6 +9,7 @@ use crate::bottom_pane::MentionBinding;
 use crate::bottom_pane::paste_burst::PasteBurst;
 use crate::bottom_pane::textarea::TextArea;
 use crate::bottom_pane::textarea::TextAreaState;
+use crate::keymap::RuntimeKeymap;
 
 /// How to interpret command prefixes when importing an entire draft.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -134,10 +135,10 @@ impl DraftState {
         }
     }
 
-    pub(super) fn new() -> Self {
+    pub(super) fn new(keymap: RuntimeKeymap) -> Self {
         Self {
             preview_started: None,
-            textarea: TextArea::new(),
+            textarea: TextArea::with_keymap(keymap),
             textarea_state: RefCell::new(TextAreaState::default()),
             is_bash_mode: false,
             pending_pastes: Vec::new(),

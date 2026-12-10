@@ -40,7 +40,7 @@ async fn selected_profile_controls_submit_before_the_first_frame() -> anyhow::Re
         .await?;
         assert_eq!(
             (
-                presentation.screen.keymap.composer.submit,
+                presentation.screen.keymap.composer.submit.clone(),
                 presentation.screen.disable_paste_burst,
                 presentation.screen.max_conversation_width,
             ),

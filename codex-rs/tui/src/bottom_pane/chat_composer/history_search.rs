@@ -169,15 +169,17 @@ impl ChatComposer {
             return (InputResult::None, false);
         }
 
-        if Self::is_history_search_key(&key_event, &self.history_search_previous_keys)
+        if Self::is_history_search_key(&key_event, &self.keymap.composer.history_search_previous)
             || matches!(key_event.code, KeyCode::Up)
         {
             let result = self.history_search_in_direction(HistorySearchDirection::Older);
             return (result, true);
         }
 
-        if Self::is_history_search_forward_key(&key_event, &self.history_search_next_keys)
-            || matches!(key_event.code, KeyCode::Down)
+        if Self::is_history_search_forward_key(
+            &key_event,
+            &self.keymap.composer.history_search_next,
+        ) || matches!(key_event.code, KeyCode::Down)
         {
             let result = self.history_search_in_direction(HistorySearchDirection::Newer);
             return (result, true);

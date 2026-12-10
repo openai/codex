@@ -206,7 +206,7 @@ fn configured_dashboard_accept_precedes_report_shortcuts() {
         let mut config = TuiKeymap::default();
         config.list.accept = Some(KeybindingsSpec::One(KeybindingSpec(binding.into())));
         let mut view = fixture::view(AccountKind::Business);
-        view.keymap = RuntimeKeymap::from_config(&config).unwrap().list;
+        view.keymap = RuntimeKeymap::from_config(&config).unwrap().list.clone();
         view.section = Section::Usage;
         view.zoomed = false;
         let previous = (
@@ -239,7 +239,7 @@ fn configured_question_mark_keeps_its_action_and_hides_help_hint() {
         let mut config = TuiKeymap::default();
         config.list.cancel = Some(KeybindingsSpec::One(KeybindingSpec(binding.into())));
         let mut view = fixture::view(AccountKind::Consumer);
-        view.keymap = RuntimeKeymap::from_config(&config).unwrap().list;
+        view.keymap = RuntimeKeymap::from_config(&config).unwrap().list.clone();
         let footer = view.footer_lines(/*width*/ 120, /*scrollable*/ false);
         assert!(
             !footer
@@ -265,7 +265,7 @@ fn configured_vim_keys_win_over_horizontal_aliases() {
         KeybindingSpec("l".into()),
     ]));
     let mut view = fixture::view(AccountKind::Consumer);
-    view.keymap = RuntimeKeymap::from_config(&config).unwrap().list;
+    view.keymap = RuntimeKeymap::from_config(&config).unwrap().list.clone();
     for alias in ['h', 'l'] {
         view.sections[Section::Usage].cursor = 3;
         press(&mut view, KeyCode::Char(alias));
@@ -281,7 +281,7 @@ fn vim_aliases_respect_removed_and_remapped_arrows() {
     config.list.move_up = Some(KeybindingsSpec::One(KeybindingSpec("up".into())));
     config.list.move_down = Some(KeybindingsSpec::One(KeybindingSpec("down".into())));
     let mut view = fixture::view(AccountKind::Consumer);
-    view.keymap = RuntimeKeymap::from_config(&config).unwrap().list;
+    view.keymap = RuntimeKeymap::from_config(&config).unwrap().list.clone();
     view.sections[Section::Usage].cursor = 3;
     for alias in ['h', 'j', 'k', 'l'] {
         press(&mut view, KeyCode::Char(alias));
@@ -290,7 +290,7 @@ fn vim_aliases_respect_removed_and_remapped_arrows() {
 
     config.list.move_up = Some(KeybindingsSpec::One(KeybindingSpec("right".into())));
     config.list.move_down = Some(KeybindingsSpec::One(KeybindingSpec("left".into())));
-    view.keymap = RuntimeKeymap::from_config(&config).unwrap().list;
+    view.keymap = RuntimeKeymap::from_config(&config).unwrap().list.clone();
     press(&mut view, KeyCode::Char('h'));
     assert_eq!(view.sections[Section::Usage].cursor, 4);
     press(&mut view, KeyCode::Char('l'));

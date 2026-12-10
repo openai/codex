@@ -9,7 +9,7 @@ fn reset_confirmation_keeps_both_choices_at_wrap_boundary() {
         /*use_memories*/ true,
         /*generate_memories*/ true,
         AppEventSender::new(app_tx),
-        crate::keymap::RuntimeKeymap::defaults().list,
+        crate::keymap::RuntimeKeymap::default_list(),
     );
     view.open_reset_confirmation();
 

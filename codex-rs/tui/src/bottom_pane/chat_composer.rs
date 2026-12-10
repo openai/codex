@@ -419,11 +419,9 @@ use crate::bottom_pane::StatusLine;
 use crate::bottom_pane::StatusLineFocus;
 use crate::history_cell::sanitize_user_text;
 use crate::key_hint::KeyBindingListExt;
-use crate::keymap::EditorKeymap;
 use crate::keymap::KeymapContext;
 use crate::keymap::KeymapContextSet;
 use crate::keymap::RuntimeKeymap;
-use crate::keymap::VimNormalKeymap;
 use crate::keymap::user_bindings;
 use crate::render::Insets;
 use crate::render::RectExt;
@@ -504,7 +502,6 @@ use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 pub(crate) use vim_register::KillBufferSnapshot;
@@ -725,15 +722,7 @@ pub(crate) struct ChatComposer {
     history_search: Option<HistorySearchSession>,
     edit_history: EditHistory,
     vim_register: vim_register::VimRegister,
-    submit_keys: Vec<KeyBinding>,
-    queue_keys: Vec<KeyBinding>,
-    toggle_shortcuts_keys: Vec<KeyBinding>,
-    history_search_previous_keys: Vec<KeyBinding>,
-    history_search_next_keys: Vec<KeyBinding>,
-    undo_keys: Vec<KeyBinding>,
-    redo_keys: Vec<KeyBinding>,
-    editor_keymap: Arc<EditorKeymap>,
-    vim_normal_keymap: Arc<VimNormalKeymap>,
+    pub(super) keymap: RuntimeKeymap,
 }
 
 /// A resolved legacy `$` target plus any catalog built while disambiguating shell syntax.
@@ -802,11 +791,9 @@ impl ChatComposer {
     ) -> Self {
         let use_shift_enter_hint = enhanced_keys_supported;
         let default_keymap = RuntimeKeymap::defaults();
-        let default_editor_keymap = default_keymap.editor.clone();
-        let default_vim_normal_keymap = default_keymap.vim_normal.clone();
 
         let mut this = Self {
-            draft: DraftState::new(),
+            draft: DraftState::new(default_keymap.clone()),
             popups: PopupState::default(),
             picker_usage: PickerUsage::default(),
             app_event_tx,
@@ -905,20 +892,8 @@ impl ChatComposer {
             history_search: None,
             edit_history: EditHistory::default(),
             vim_register: vim_register::VimRegister::default(),
-            submit_keys: vec![key_hint::plain(KeyCode::Enter)],
-            queue_keys: vec![key_hint::plain(KeyCode::Tab)],
-            toggle_shortcuts_keys: vec![
-                key_hint::plain(KeyCode::Char('?')),
-                key_hint::shift(KeyCode::Char('?')),
-            ],
-            history_search_previous_keys: default_keymap.composer.history_search_previous.clone(),
-            history_search_next_keys: default_keymap.composer.history_search_next.clone(),
-            undo_keys: default_keymap.composer.undo.clone(),
-            redo_keys: default_keymap.composer.redo.clone(),
-            editor_keymap: default_editor_keymap,
-            vim_normal_keymap: default_vim_normal_keymap,
+            keymap: default_keymap,
         };
-        this.draft.textarea.set_keymap_bindings(&default_keymap);
         // Apply configuration via the setter to keep side-effects centralized.
         this.set_disable_paste_burst(disable_paste_burst);
         this
@@ -1143,20 +1118,11 @@ impl ChatComposer {
 
     /// Replace composer, editor, and footer-hint key bindings from one runtime snapshot.
     ///
-    /// Submit and queue bindings are cached here because composer dispatch must
-    /// check them before generic textarea editing. The embedded textarea receives
-    /// the same snapshot's editor bindings so a live remap cannot leave submit
-    /// keys updated while cursor/editing keys still use old defaults.
+    /// Composer dispatch and the embedded textarea share the immutable snapshot,
+    /// so a live remap cannot leave submit keys updated while cursor/editing keys
+    /// still use old defaults. Derived footer hints refresh in the same handoff.
     pub(crate) fn set_keymap_bindings(&mut self, keymap: &RuntimeKeymap) {
-        self.submit_keys = keymap.composer.submit.clone();
-        self.queue_keys = keymap.composer.queue.clone();
-        self.toggle_shortcuts_keys = keymap.composer.toggle_shortcuts.clone();
-        self.history_search_previous_keys = keymap.composer.history_search_previous.clone();
-        self.history_search_next_keys = keymap.composer.history_search_next.clone();
-        self.undo_keys = keymap.composer.undo.clone();
-        self.redo_keys = keymap.composer.redo.clone();
-        self.editor_keymap = keymap.editor.clone();
-        self.vim_normal_keymap = keymap.vim_normal.clone();
+        self.keymap = keymap.clone();
         self.draft.textarea.set_keymap_bindings(keymap);
         self.footer.external_editor_key =
             keymap.primary_hint(KeymapContext::Global, "open_external_editor");
@@ -2152,7 +2118,7 @@ impl ChatComposer {
             return (InputResult::None, true);
         }
 
-        if Self::is_history_search_key(&key_event, &self.history_search_previous_keys) {
+        if Self::is_history_search_key(&key_event, &self.keymap.composer.history_search_previous) {
             return self.begin_history_search();
         }
 
@@ -3697,13 +3663,14 @@ impl ChatComposer {
             self.footer.mode = reset_mode_after_activity(self.footer.mode);
         }
         if key_event.kind == KeyEventKind::Repeat
-            && (self.queue_keys.is_pressed(key_event) || self.submit_keys.is_pressed(key_event))
+            && (self.keymap.composer.queue.is_pressed(key_event)
+                || self.keymap.composer.submit.is_pressed(key_event))
         {
             return (InputResult::None, true);
         }
-        let queue = self.queue_keys.is_pressed(key_event)
+        let queue = self.keymap.composer.queue.is_pressed(key_event)
             && (self.is_task_running || self.queue_submissions || !self.is_bang_shell_command());
-        if queue || self.submit_keys.is_pressed(key_event) {
+        if queue || self.keymap.composer.submit.is_pressed(key_event) {
             // Raw paste tabs were handled before popup dispatch. Only a plain Enter
             // reaching submission can still be a trailing pasted newline.
             if key_event.code != KeyCode::Enter || !key_event.modifiers.is_empty() {
@@ -3730,14 +3697,14 @@ impl ChatComposer {
                 (false, false)
             } else {
                 (
-                    self.vim_normal_keymap.move_up.is_pressed(key_event),
-                    self.vim_normal_keymap.move_down.is_pressed(key_event),
+                    self.keymap.vim_normal.move_up.is_pressed(key_event),
+                    self.keymap.vim_normal.move_down.is_pressed(key_event),
                 )
             }
         } else {
             (
-                self.editor_keymap.move_up.is_pressed(key_event),
-                self.editor_keymap.move_down.is_pressed(key_event),
+                self.keymap.editor.move_up.is_pressed(key_event),
+                self.keymap.editor.move_down.is_pressed(key_event),
             )
         };
         if history_up_pressed || history_down_pressed {
@@ -3944,7 +3911,7 @@ impl ChatComposer {
         let prefix_insertion_revision = self.draft.textarea.prefix_insertion_revision();
         self.begin_vim_edit(input);
         if self.draft.textarea.keymap_context() == KeymapContext::VimNormal
-            && self.vim_normal_keymap.repeat_last_change.is_pressed(input)
+            && self.keymap.vim_normal.repeat_last_change.is_pressed(input)
         {
             if self.draft.textarea.consume_vim_count(input) {
                 return (InputResult::None, true);
@@ -4069,7 +4036,7 @@ impl ChatComposer {
     fn empty_prompt_shortcut_toggle(&self, key_event: &KeyEvent) -> Option<FooterMode> {
         if key_event.kind == KeyEventKind::Press
             && self.footer.hint_override.is_none()
-            && self.toggle_shortcuts_keys.is_pressed(*key_event)
+            && self.keymap.composer.toggle_shortcuts.is_pressed(*key_event)
             && self.draft.textarea.pending_image_target().is_none()
             && self.is_empty()
             && !self.is_in_paste_burst()
@@ -11299,34 +11266,53 @@ mod tests {
 
     #[test]
     fn remapped_editor_history_navigation_does_not_fall_back_to_up() {
-        use crate::key_hint;
+        assert_remapped_history_navigation(/*vim_enabled*/ false, KeyCode::F(24));
+    }
+
+    #[test]
+    fn remapping_in_vim_normal_mode_preserves_mode_and_history_navigation() {
+        assert_remapped_history_navigation(/*vim_enabled*/ true, KeyCode::F(23));
+    }
+
+    fn assert_remapped_history_navigation(vim_enabled: bool, history_up: KeyCode) {
         use crate::keymap::RuntimeKeymap;
 
         let (tx, _rx) = unbounded_channel::<AppEvent>();
         let sender = AppEventSender::new(tx);
-        let mut composer = ChatComposer::new(
-            /*has_input_focus*/ true,
-            sender,
-            /*enhanced_keys_supported*/ false,
-            "Ask Codex to do anything".to_string(),
-            /*disable_paste_burst*/ false,
-        );
+        let mut pane = crate::bottom_pane::tests::test_pane(sender);
+        let before = pane.keymap.clone();
+        let composer = &mut pane.composer;
+        assert!(std::ptr::eq(&*before, &*composer.keymap));
+        assert!(std::ptr::eq(&*before, &*composer.draft.textarea.keymap));
 
-        type_chars_humanlike(&mut composer, &['f', 'i', 'r', 's', 't']);
+        type_chars_humanlike(composer, &['f', 'i', 'r', 's', 't']);
         let (result, _needs_redraw) =
             composer.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(matches!(result, InputResult::Submitted { .. }));
+        type_chars_humanlike(composer, &['d', 'r', 'a', 'f', 't']);
+        composer.set_vim_enabled(vim_enabled);
+        assert_eq!(composer.draft.textarea.is_vim_normal_mode(), vim_enabled);
+        let cursor = composer.draft.textarea.cursor();
 
-        let mut keymap = RuntimeKeymap::defaults();
-        Arc::make_mut(&mut keymap.editor).move_up = vec![key_hint::plain(KeyCode::F(2))];
-        composer.set_keymap_bindings(&keymap);
-        assert!(Arc::ptr_eq(&composer.editor_keymap, &keymap.editor));
-        assert_eq!(Arc::strong_count(&keymap.editor), 3);
+        let config =
+            toml::from_str("[editor]\nmove_up='f24'\n[vim_normal]\nmove_up='f23'\n").unwrap();
+        let keymap = RuntimeKeymap::from_config(&config).expect("valid custom editor and Vim keys");
+        pane.set_keymap_bindings(&keymap);
+        assert!(std::ptr::eq(&*keymap, &*pane.keymap));
+        let composer = &mut pane.composer;
+        assert!(std::ptr::eq(&*keymap, &*composer.keymap));
+        assert!(std::ptr::eq(&*keymap, &*composer.draft.textarea.keymap));
+        assert!(!std::ptr::eq(&*before, &*pane.keymap));
+        assert!(before.editor.move_up.is_pressed(KeyCode::Up.into()));
+        assert_eq!(composer.draft.textarea.is_vim_normal_mode(), vim_enabled);
+        assert_eq!(composer.draft.textarea.cursor(), cursor);
+        assert_eq!(composer.draft.textarea.text(), "draft");
+        composer.draft.textarea.set_text_clearing_elements("");
 
         let _ = composer.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
         assert!(composer.draft.textarea.is_empty());
 
-        let _ = composer.handle_key_event(KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE));
+        let _ = composer.handle_key_event(KeyEvent::new(history_up, KeyModifiers::NONE));
         assert_eq!(composer.draft.textarea.text(), "first");
     }
 

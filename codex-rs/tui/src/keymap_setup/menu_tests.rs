@@ -107,7 +107,7 @@ fn disabled_reason_wraps_in_the_description_column() {
         &TuiKeymap::default(),
     );
     let (tx, _rx) = unbounded_channel();
-    let view = ListSelectionView::new(params, AppEventSender::new(tx), runtime.list);
+    let view = ListSelectionView::new(params, AppEventSender::new(tx), runtime.list.clone());
     let width = 64;
     let area = Rect::new(
         /*x*/ 0,

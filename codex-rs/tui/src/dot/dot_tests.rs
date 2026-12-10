@@ -571,7 +571,7 @@ fn attachment_pixels_clip_independently_without_becoming_message_text() {
     ];
     let mut reader = crate::pager_overlay::TranscriptOverlay::new(
         uploading.clone(),
-        crate::keymap::RuntimeKeymap::defaults().pager,
+        crate::keymap::RuntimeKeymap::defaults().pager.clone(),
     );
     let area = Rect::new(0, 0, 42, 1);
     let mut row = Buffer::empty(area);

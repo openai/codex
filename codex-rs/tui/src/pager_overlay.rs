@@ -535,7 +535,7 @@ mod tests {
     }
 
     fn default_pager_keymap() -> crate::keymap::PagerKeymap {
-        crate::keymap::RuntimeKeymap::defaults().pager
+        crate::keymap::RuntimeKeymap::defaults().pager.clone()
     }
 
     fn static_overlay(lines: Vec<Line<'static>>, title: &str) -> StaticOverlay {

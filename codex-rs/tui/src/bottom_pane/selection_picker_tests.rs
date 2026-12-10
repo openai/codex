@@ -37,7 +37,7 @@ fn browser() -> ListSelectionView {
             ..Default::default()
         },
         AppEventSender::new(tx),
-        crate::keymap::RuntimeKeymap::defaults().list,
+        crate::keymap::RuntimeKeymap::default_list(),
     )
 }
 
@@ -60,7 +60,7 @@ fn render_browser(view: &ListSelectionView, width: u16, height: u16) -> (String,
 
 #[test]
 fn shared_menu_presentation_at_wide_and_narrow_sizes() {
-    let keymap = crate::keymap::RuntimeKeymap::defaults().list;
+    let keymap = crate::keymap::RuntimeKeymap::default_list();
     let (tx, _rx) = unbounded_channel();
     let view = ListSelectionView::new(
         SelectionViewParams {

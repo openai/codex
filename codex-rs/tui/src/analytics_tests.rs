@@ -126,7 +126,7 @@ async fn analytics_credits_grouping_preserves_selected_day_and_total() {
 
 #[tokio::test]
 async fn analytics_loading_errors_and_empty_reports_stay_independent() {
-    let mut view = AnalyticsView::new(RuntimeKeymap::defaults().list);
+    let mut view = AnalyticsView::new(RuntimeKeymap::default_list());
     let (send, receive) = tokio::sync::oneshot::channel();
     view.sections[Section::Usage].history = Load::start(
         async move { receive.await.unwrap() },

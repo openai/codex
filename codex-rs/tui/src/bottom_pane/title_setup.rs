@@ -323,7 +323,7 @@ mod tests {
             Some(&selected),
             StatusSurfacePreviewData::default(),
             tx,
-            crate::keymap::RuntimeKeymap::defaults().list,
+            crate::keymap::RuntimeKeymap::default_list(),
         );
         assert!(view.accepts_input_when_disconnected());
         assert_snapshot!(

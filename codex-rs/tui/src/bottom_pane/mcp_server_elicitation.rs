@@ -789,8 +789,8 @@ impl McpServerElicitationOverlay {
             current_idx: 0,
             done: false,
             validation_error: None,
-            list_keymap: keymap.list,
-            composer_submit_keys: keymap.composer.submit,
+            list_keymap: keymap.list.clone(),
+            composer_submit_keys: keymap.composer.submit.clone(),
             composer_submit_hint,
         };
         overlay.reset_for_request();

@@ -162,7 +162,7 @@ async fn blocked_copy_allows_overlay_exit_rejects_backlog_and_wakes_completion()
     assert!(tui.clipboard.poll().is_none());
     let mut overlay = Overlay::new_transcript(
         vec![Arc::new(PlainHistoryCell::new(vec!["selected".into()]))],
-        RuntimeKeymap::defaults().pager,
+        RuntimeKeymap::defaults().pager.clone(),
         /*copy_on_select*/ false,
         /*mouse_scroll_speed*/ 1.0,
         /*bidi_layout*/ false,

@@ -24,7 +24,7 @@ fn experimental_features_keep_following_choice_at_wrap_boundary() {
         ThreadId::new(),
         /*catalog_rx*/ None,
         AppEventSender::new(app_tx),
-        crate::keymap::RuntimeKeymap::defaults().list,
+        crate::keymap::RuntimeKeymap::default_list(),
     );
 
     let mut snapshots = Vec::new();
@@ -70,7 +70,7 @@ fn experimental_features_display_metadata() {
             ThreadId::new(),
             /*catalog_rx*/ None,
             AppEventSender::new(app_tx),
-            crate::keymap::RuntimeKeymap::defaults().list,
+            crate::keymap::RuntimeKeymap::default_list(),
         );
         snapshot_view(&format!("experimental_features_{}", feature.key()), &view);
     }
@@ -97,7 +97,7 @@ fn experimental_features_discovery_preserves_server_order_and_accepts_new_keys()
         ThreadId::new(),
         Some(catalog_rx),
         AppEventSender::new(app_tx),
-        crate::keymap::RuntimeKeymap::defaults().list,
+        crate::keymap::RuntimeKeymap::default_list(),
     );
     view.toggle_selected();
     let mut stable = server_feature("stable_feature");
@@ -222,7 +222,7 @@ fn experimental_features_empty_error_and_cancel_remain_usable() {
             ThreadId::new(),
             Some(catalog_rx),
             AppEventSender::new(app_tx),
-            crate::keymap::RuntimeKeymap::defaults().list,
+            crate::keymap::RuntimeKeymap::default_list(),
         );
         assert!(view.next_frame_delay().is_some());
         catalog_tx.send(result).unwrap();
@@ -249,7 +249,7 @@ fn experimental_features_empty_error_and_cancel_remain_usable() {
         ThreadId::new(),
         Some(catalog_rx),
         AppEventSender::new(app_tx),
-        crate::keymap::RuntimeKeymap::defaults().list,
+        crate::keymap::RuntimeKeymap::default_list(),
     );
     drop(view);
     assert!(catalog_tx.send(Ok(Vec::new())).is_err());

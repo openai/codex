@@ -227,7 +227,7 @@ impl RequestUserInputOverlay {
             composer_submit_hint: keymap.primary_hint(KeymapContext::Composer, "submit"),
             interrupt_turn_keys: keymap.chat.interrupt_turn.clone(),
             interrupt_turn_hint: keymap.primary_hint(KeymapContext::Chat, "interrupt_turn"),
-            list_keymap: keymap.list,
+            list_keymap: keymap.list.clone(),
         };
         overlay.reset_for_request();
         overlay.ensure_focus_available();

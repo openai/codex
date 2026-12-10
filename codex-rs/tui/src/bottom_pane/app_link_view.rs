@@ -258,7 +258,7 @@ impl AppLinkView {
         Self::new_with_keymap(
             params,
             app_event_tx,
-            crate::keymap::RuntimeKeymap::defaults().list,
+            crate::keymap::RuntimeKeymap::default_list(),
         )
     }
 
@@ -1190,7 +1190,7 @@ mod tests {
     fn remapped_horizontal_list_keys_control_action_selection() {
         let (tx_raw, _rx) = unbounded_channel::<AppEvent>();
         let tx = AppEventSender::new(tx_raw);
-        let mut list_keymap = crate::keymap::RuntimeKeymap::defaults().list;
+        let mut list_keymap = crate::keymap::RuntimeKeymap::default_list();
         list_keymap.move_left = vec![key_hint::plain(KeyCode::Char('x'))];
         list_keymap.move_right = vec![key_hint::plain(KeyCode::Char('z'))];
         let mut view = AppLinkView::new_with_keymap(

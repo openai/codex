@@ -7,9 +7,9 @@ use super::*;
 impl ChatComposer {
     pub(crate) fn agents_navigation_key_available(&self) -> bool {
         let move_left = if self.draft.textarea.is_vim_normal_mode() {
-            &self.vim_normal_keymap.move_left
+            &self.keymap.vim_normal.move_left
         } else {
-            &self.editor_keymap.move_left
+            &self.keymap.editor.move_left
         };
         move_left.is_pressed(KeyCode::Left.into())
     }

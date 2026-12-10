@@ -73,7 +73,7 @@ impl GatewayStep {
         Self::LoadError(Box::new(ListSelectionView::new(
             crate::app::provider::load_error(USE_CUSTOM_PROVIDER, message),
             AppEventSender::new(tx),
-            RuntimeKeymap::defaults().list,
+            RuntimeKeymap::default_list(),
         )))
     }
 
@@ -146,7 +146,7 @@ impl Picker {
             .iter()
             .map(|p| provider_item(p, &page.default_provider_id))
             .collect();
-        let keymap = RuntimeKeymap::defaults().list;
+        let keymap = RuntimeKeymap::default_list();
         let hint = |accept| {
             accept_cancel_hint_line(
                 keymap.primary_hint(ListAction::Accept),

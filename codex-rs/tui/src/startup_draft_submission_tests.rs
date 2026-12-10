@@ -60,7 +60,7 @@ async fn startup_submission_honors_configured_submit_binding() {
     .unwrap();
     let keymap = crate::keymap::RuntimeKeymap::from_config(&config).unwrap();
     pump.bottom_pane.set_keymap_bindings(&keymap);
-    pump.key_chords = keymap.chords;
+    pump.key_chords = keymap.chords.clone();
     for code in [
         KeyCode::Char('a'),
         KeyCode::Char('b'),

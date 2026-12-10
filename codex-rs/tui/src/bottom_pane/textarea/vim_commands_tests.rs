@@ -273,7 +273,7 @@ fn replace_mode_uses_configured_binding_and_respects_unbinding() {
         vec![crate::key_hint::plain(KeyCode::F(2))];
     textarea.set_keymap_bindings(&keymap);
     assert!(std::sync::Arc::ptr_eq(
-        &textarea.vim_normal_keymap,
+        &textarea.keymap.vim_normal,
         &keymap.vim_normal,
     ));
 
@@ -289,7 +289,7 @@ fn replace_mode_uses_configured_binding_and_respects_unbinding() {
         .enter_replace_mode
         .clear();
     assert_eq!(
-        textarea.vim_normal_keymap.enter_replace_mode,
+        textarea.keymap.vim_normal.enter_replace_mode,
         vec![crate::key_hint::plain(KeyCode::F(2))]
     );
     textarea.set_keymap_bindings(&keymap);
@@ -533,7 +533,7 @@ fn repeat_replays_literal_tab_insertions() {
 #[test]
 fn repeat_replays_literal_newlines_with_custom_editor_bindings() {
     let mut textarea = vim_textarea("", /*cursor*/ 0);
-    std::sync::Arc::make_mut(&mut textarea.editor_keymap).insert_newline =
+    std::sync::Arc::make_mut(&mut textarea.keymap.editor).insert_newline =
         vec![crate::key_hint::plain(KeyCode::Char('n'))];
     keys(&mut textarea, "i");
     textarea.insert_str("\n");
@@ -640,7 +640,7 @@ fn change_accepts_word_line_and_repeated_operator_motions() {
     }
 
     let mut textarea = vim_textarea("hello world", /*cursor*/ 0);
-    textarea.vim_operator_keymap.motion_word_forward =
+    textarea.keymap.vim_operator.motion_word_forward =
         vec![crate::key_hint::plain(KeyCode::Char('c'))];
     keys(&mut textarea, "cc");
     assert_eq!(textarea.text(), " world");

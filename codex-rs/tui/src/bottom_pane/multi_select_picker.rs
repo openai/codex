@@ -728,7 +728,7 @@ impl MultiSelectPickerBuilder {
             require_selection: false,
             accepts_input_when_disconnected: false,
             app_event_tx,
-            keymap: RuntimeKeymap::defaults().list,
+            keymap: RuntimeKeymap::default_list(),
             preview_builder: None,
             on_change: None,
             on_confirm: None,
@@ -1082,7 +1082,7 @@ pub(super) mod tests {
     #[test]
     fn page_and_jump_navigation_use_list_keymap() {
         let (tx, _rx) = unbounded_channel::<AppEvent>();
-        let mut keymap = RuntimeKeymap::defaults().list;
+        let mut keymap = RuntimeKeymap::default_list();
         keymap.page_down = vec![key_hint::ctrl(KeyCode::Char('d'))];
         keymap.move_left = keymap.page_down.clone();
         keymap.page_up = vec![key_hint::ctrl(KeyCode::Char('u'))];

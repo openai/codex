@@ -24,7 +24,7 @@ impl Default for VimSearchKeymap {
     }
 }
 
-impl RuntimeKeymap {
+impl RuntimeKeymapData {
     pub(super) fn configure_transcript_and_vim_defaults(
         &mut self,
         config: &TuiKeymap,

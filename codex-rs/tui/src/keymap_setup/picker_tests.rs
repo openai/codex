@@ -19,7 +19,8 @@ fn tabs_and_search_keep_production_picker_geometry_stable() {
             let params = build_keymap_picker_params(&runtime, &TuiKeymap::default());
             let tab_count = params.tabs.len();
             let (tx, _rx) = unbounded_channel();
-            let mut view = ListSelectionView::new(params, AppEventSender::new(tx), runtime.list);
+            let mut view =
+                ListSelectionView::new(params, AppEventSender::new(tx), runtime.list.clone());
             let mut geometry = Vec::new();
 
             for (tab_id, tab_text, hint) in [

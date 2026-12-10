@@ -17,7 +17,7 @@ fn clipped_exec_approval_opens_the_complete_command() {
     let mut snapshots = Vec::new();
     for binding in [Some(key_hint::ctrl(KeyCode::Char('g'))), None] {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut keymap = RuntimeKeymap::defaults();
+        let mut keymap = (*RuntimeKeymap::defaults()).clone();
         keymap.approval.open_fullscreen = binding.into_iter().collect();
         let mut view = ApprovalOverlay::new(
             ApprovalRequest::Exec(ExecApprovalRequest {

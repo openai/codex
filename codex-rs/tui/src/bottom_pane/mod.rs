@@ -423,8 +423,7 @@ impl BottomPane {
             composer_config,
         );
         composer.set_frame_requester(frame_requester.clone());
-        let keymap = RuntimeKeymap::defaults();
-        composer.set_keymap_bindings(&keymap);
+        let keymap = composer.keymap.clone();
         composer.set_skill_mentions(skills);
         Self {
             composer,

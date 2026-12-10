@@ -126,12 +126,13 @@ impl ChatComposer {
         }
         (self.config.undo_enabled
             && !self.draft.textarea.is_vim_enabled()
-            && (self.redo_keys.is_pressed(event) || self.undo_keys.is_pressed(event)))
+            && (self.keymap.composer.redo.is_pressed(event)
+                || self.keymap.composer.undo.is_pressed(event)))
             || (self.draft.textarea.is_vim_normal_mode()
                 && !self.draft.textarea.is_vim_operator_pending()
                 && !self.popups.active()
-                && (self.vim_normal_keymap.redo.is_pressed(event)
-                    || self.vim_normal_keymap.undo.is_pressed(event)))
+                && (self.keymap.vim_normal.redo.is_pressed(event)
+                    || self.keymap.vim_normal.undo.is_pressed(event)))
     }
 
     /// Consume undo and redo even when their history is empty.
@@ -145,8 +146,8 @@ impl ChatComposer {
             self.popups.active = super::ActivePopup::None;
         }
         self.finish_edit();
-        let direction = if (normal && self.vim_normal_keymap.redo.is_pressed(event))
-            || (!normal && self.redo_keys.is_pressed(event))
+        let direction = if (normal && self.keymap.vim_normal.redo.is_pressed(event))
+            || (!normal && self.keymap.composer.redo.is_pressed(event))
         {
             EditDirection::Redo
         } else {
@@ -184,8 +185,8 @@ impl ChatComposer {
         let typing = (crate::key_hint::is_plain_text_key_event(event)
             || matches!(event.code, crossterm::event::KeyCode::Char(_))
                 && crate::key_hint::is_altgr(event.modifiers))
-            && !self.editor_keymap.insert_newline.is_pressed(event)
-            && !self.editor_keymap.delete_backward_word.is_pressed(event);
+            && !self.keymap.editor.insert_newline.is_pressed(event)
+            && !self.keymap.editor.delete_backward_word.is_pressed(event);
         if !typing
             && !matches!(
                 event.code,
@@ -200,8 +201,8 @@ impl ChatComposer {
             return;
         }
         let previous_backspace = self.edit_history.backspace.take();
-        if self.editor_keymap.delete_backward.is_pressed(event)
-            && !self.editor_keymap.delete_backward_word.is_pressed(event)
+        if self.keymap.editor.delete_backward.is_pressed(event)
+            && !self.keymap.editor.delete_backward_word.is_pressed(event)
             && selection.is_none()
             && !self.popups.active()
             && self.attachments.selected_remote_image_index.is_none()
@@ -218,14 +219,14 @@ impl ChatComposer {
             }
             return;
         }
-        if self.editor_keymap.move_left.is_pressed(event)
-            || self.editor_keymap.move_right.is_pressed(event)
-            || self.editor_keymap.move_up.is_pressed(event)
-            || self.editor_keymap.move_down.is_pressed(event)
-            || self.editor_keymap.move_word_left.is_pressed(event)
-            || self.editor_keymap.move_word_right.is_pressed(event)
-            || self.editor_keymap.move_line_start.is_pressed(event)
-            || self.editor_keymap.move_line_end.is_pressed(event)
+        if self.keymap.editor.move_left.is_pressed(event)
+            || self.keymap.editor.move_right.is_pressed(event)
+            || self.keymap.editor.move_up.is_pressed(event)
+            || self.keymap.editor.move_down.is_pressed(event)
+            || self.keymap.editor.move_word_left.is_pressed(event)
+            || self.keymap.editor.move_word_right.is_pressed(event)
+            || self.keymap.editor.move_line_start.is_pressed(event)
+            || self.keymap.editor.move_line_end.is_pressed(event)
         {
             self.edit_history.typing = None;
             return;
@@ -301,23 +302,23 @@ impl ChatComposer {
         }
 
         if self.draft.textarea.is_vim_normal_mode()
-            && (self.vim_normal_keymap.move_left.is_pressed(event)
-                || self.vim_normal_keymap.move_right.is_pressed(event)
-                || self.vim_normal_keymap.move_up.is_pressed(event)
-                || self.vim_normal_keymap.move_down.is_pressed(event)
-                || self.vim_normal_keymap.move_word_forward.is_pressed(event)
-                || self.vim_normal_keymap.move_word_backward.is_pressed(event)
-                || self.vim_normal_keymap.move_word_end.is_pressed(event)
-                || self.vim_normal_keymap.move_line_start.is_pressed(event)
-                || self.vim_normal_keymap.move_line_end.is_pressed(event)
-                || self.vim_normal_keymap.find_forward.is_pressed(event)
-                || self.vim_normal_keymap.find_backward.is_pressed(event)
-                || self.vim_normal_keymap.jump_top.is_pressed(event)
-                || self.vim_normal_keymap.jump_bottom.is_pressed(event)
+            && (self.keymap.vim_normal.move_left.is_pressed(event)
+                || self.keymap.vim_normal.move_right.is_pressed(event)
+                || self.keymap.vim_normal.move_up.is_pressed(event)
+                || self.keymap.vim_normal.move_down.is_pressed(event)
+                || self.keymap.vim_normal.move_word_forward.is_pressed(event)
+                || self.keymap.vim_normal.move_word_backward.is_pressed(event)
+                || self.keymap.vim_normal.move_word_end.is_pressed(event)
+                || self.keymap.vim_normal.move_line_start.is_pressed(event)
+                || self.keymap.vim_normal.move_line_end.is_pressed(event)
+                || self.keymap.vim_normal.find_forward.is_pressed(event)
+                || self.keymap.vim_normal.find_backward.is_pressed(event)
+                || self.keymap.vim_normal.jump_top.is_pressed(event)
+                || self.keymap.vim_normal.jump_bottom.is_pressed(event)
                 || self.draft.textarea.wants_vim_search_key(event)
-                || self.vim_normal_keymap.yank_line.is_pressed(event)
-                || self.vim_normal_keymap.start_yank_operator.is_pressed(event)
-                || self.vim_normal_keymap.cancel_operator.is_pressed(event))
+                || self.keymap.vim_normal.yank_line.is_pressed(event)
+                || self.keymap.vim_normal.start_yank_operator.is_pressed(event)
+                || self.keymap.vim_normal.cancel_operator.is_pressed(event))
         {
             return;
         }

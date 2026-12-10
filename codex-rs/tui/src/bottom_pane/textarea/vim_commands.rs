@@ -548,18 +548,18 @@ impl TextArea {
     }
 
     pub(super) fn handle_vim_extra_command(&mut self, event: KeyEvent) -> bool {
-        if self.vim_normal_keymap.enter_replace_mode.is_pressed(event) {
+        if self.keymap.vim_normal.enter_replace_mode.is_pressed(event) {
             self.start_vim_edit(VimAction::EnterReplaceMode);
             return true;
         }
 
-        if self.vim_normal_keymap.replace_char.is_pressed(event)
+        if self.keymap.vim_normal.replace_char.is_pressed(event)
             && self.cursor_pos < self.end_of_current_line()
         {
             self.vim_pending = VimPending::Replace;
             return true;
         }
-        if self.vim_normal_keymap.repeat_last_change.is_pressed(event) {
+        if self.keymap.vim_normal.repeat_last_change.is_pressed(event) {
             if let Some(edits) = self.begin_vim_repeat() {
                 for edit in edits {
                     if !self.apply_vim_edit(&edit) {
@@ -570,17 +570,17 @@ impl TextArea {
             }
             return true;
         }
-        if self.vim_normal_keymap.find_forward.is_pressed(event) {
+        if self.keymap.vim_normal.find_forward.is_pressed(event) {
             self.start_vim_find(VimFindMotion::Forward, /*operator*/ None);
-        } else if self.vim_normal_keymap.find_backward.is_pressed(event) {
+        } else if self.keymap.vim_normal.find_backward.is_pressed(event) {
             self.start_vim_find(VimFindMotion::Backward, /*operator*/ None);
-        } else if self.vim_normal_keymap.till_forward.is_pressed(event) {
+        } else if self.keymap.vim_normal.till_forward.is_pressed(event) {
             self.start_vim_find(VimFindMotion::TillForward, /*operator*/ None);
-        } else if self.vim_normal_keymap.till_backward.is_pressed(event) {
+        } else if self.keymap.vim_normal.till_backward.is_pressed(event) {
             self.start_vim_find(VimFindMotion::TillBackward, /*operator*/ None);
-        } else if self.vim_normal_keymap.jump_top.is_pressed(event) {
+        } else if self.keymap.vim_normal.jump_top.is_pressed(event) {
             self.jump_to_vim_buffer_line(/*last*/ false, /*operator*/ None);
-        } else if self.vim_normal_keymap.jump_bottom.is_pressed(event) {
+        } else if self.keymap.vim_normal.jump_bottom.is_pressed(event) {
             self.jump_to_vim_buffer_line(/*last*/ true, /*operator*/ None);
         } else {
             return false;
@@ -594,37 +594,43 @@ impl TextArea {
         event: KeyEvent,
     ) -> bool {
         if self
-            .vim_operator_keymap
+            .keymap
+            .vim_operator
             .motion_find_forward
             .is_pressed(event)
         {
             self.start_vim_find(VimFindMotion::Forward, Some(operator));
         } else if self
-            .vim_operator_keymap
+            .keymap
+            .vim_operator
             .motion_find_backward
             .is_pressed(event)
         {
             self.start_vim_find(VimFindMotion::Backward, Some(operator));
         } else if self
-            .vim_operator_keymap
+            .keymap
+            .vim_operator
             .motion_till_forward
             .is_pressed(event)
         {
             self.start_vim_find(VimFindMotion::TillForward, Some(operator));
         } else if self
-            .vim_operator_keymap
+            .keymap
+            .vim_operator
             .motion_till_backward
             .is_pressed(event)
         {
             self.start_vim_find(VimFindMotion::TillBackward, Some(operator));
-        } else if self.vim_operator_keymap.motion_jump_top.is_pressed(event)
+        } else if self.keymap.vim_operator.motion_jump_top.is_pressed(event)
             || self
-                .vim_operator_keymap
+                .keymap
+                .vim_operator
                 .motion_jump_bottom
                 .is_pressed(event)
         {
             let last = self
-                .vim_operator_keymap
+                .keymap
+                .vim_operator
                 .motion_jump_bottom
                 .is_pressed(event);
             match operator {

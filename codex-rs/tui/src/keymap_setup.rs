@@ -807,7 +807,7 @@ mod tests {
 
     fn render_picker(params: SelectionViewParams, width: u16) -> String {
         let view =
-            ListSelectionView::new(params, app_event_sender(), RuntimeKeymap::defaults().list);
+            ListSelectionView::new(params, app_event_sender(), RuntimeKeymap::default_list());
         render_picker_from_view(&view, width)
     }
 
@@ -1445,7 +1445,7 @@ mod tests {
         for params in [unbound_params, single_params, multi_params, replace_params] {
             let item_count = params.items.len();
             let mut view =
-                ListSelectionView::new(params, app_event_sender(), RuntimeKeymap::defaults().list);
+                ListSelectionView::new(params, app_event_sender(), RuntimeKeymap::default_list());
             let initial = render_picker_from_view(&view, /*width*/ 160).replace('›', " ");
             for _ in 1..item_count {
                 view.handle_key_event(KeyEvent::from(KeyCode::Down));

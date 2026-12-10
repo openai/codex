@@ -88,14 +88,14 @@ impl ChatComposer {
         let recall = self.is_empty()
             && !self.history.is_navigating()
             && if self.draft.textarea.is_vim_normal_mode() {
-                self.vim_normal_keymap.move_up.is_pressed(key)
-                    || self.vim_normal_keymap.move_down.is_pressed(key)
+                self.keymap.vim_normal.move_up.is_pressed(key)
+                    || self.keymap.vim_normal.move_down.is_pressed(key)
             } else {
-                self.editor_keymap.move_up.is_pressed(key)
-                    || self.editor_keymap.move_down.is_pressed(key)
+                self.keymap.editor.move_up.is_pressed(key)
+                    || self.keymap.editor.move_down.is_pressed(key)
             };
-        let search =
-            self.history_search_previous_keys.is_pressed(key) && !self.handles_key_as_editing(key);
+        let search = self.keymap.composer.history_search_previous.is_pressed(key)
+            && !self.handles_key_as_editing(key);
         if self.history_search.is_none() && (recall || search) {
             self.history = composer.history.clone();
             self.history.reset_navigation();
@@ -111,10 +111,10 @@ impl ChatComposer {
             || self.draft.textarea.wants_vim_search_key(key)
             || (self.draft.textarea.is_vim_normal_mode()
                 && !matches!(key.code, KeyCode::Up | KeyCode::Down)
-                && !self.submit_keys.is_pressed(key)
-                && !self.queue_keys.is_pressed(key)
-                && (self.vim_normal_keymap.move_up.is_pressed(key)
-                    || self.vim_normal_keymap.move_down.is_pressed(key)))
+                && !self.keymap.composer.submit.is_pressed(key)
+                && !self.keymap.composer.queue.is_pressed(key)
+                && (self.keymap.vim_normal.move_up.is_pressed(key)
+                    || self.keymap.vim_normal.move_down.is_pressed(key)))
     }
 
     /// Integrate already-classified buffered typing before another answer takes over this editor.

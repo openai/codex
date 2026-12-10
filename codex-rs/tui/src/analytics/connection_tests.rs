@@ -81,7 +81,7 @@ async fn local_reports_share_an_account_and_recover_profile_errors() {
         .expect(/*r*/ 1)
         .mount_as_scoped(&http)
         .await;
-    let mut view = AnalyticsView::new(crate::keymap::RuntimeKeymap::defaults().list);
+    let mut view = AnalyticsView::new(crate::keymap::RuntimeKeymap::default_list());
     view.open(
         AppServerRequestHandle::Remote(client.request_handle()),
         crate::tui::FrameRequester::test_dummy(),
@@ -196,7 +196,7 @@ async fn account_lookup_failure_recovers_on_refresh_with_the_server_plan() {
         .up_to_n_times(/*n*/ 1)
         .mount(&http)
         .await;
-    let mut view = AnalyticsView::new(crate::keymap::RuntimeKeymap::defaults().list);
+    let mut view = AnalyticsView::new(crate::keymap::RuntimeKeymap::default_list());
     view.open(
         AppServerRequestHandle::Remote(client.request_handle()),
         crate::tui::FrameRequester::test_dummy(),

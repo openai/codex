@@ -21,7 +21,7 @@ impl HistoryCell for TestCell {
 }
 
 fn default_pager_keymap() -> PagerKeymap {
-    crate::keymap::RuntimeKeymap::defaults().pager
+    crate::keymap::RuntimeKeymap::defaults().pager.clone()
 }
 
 fn transcript_overlay(cells: Vec<Arc<dyn HistoryCell>>) -> TranscriptOverlay {

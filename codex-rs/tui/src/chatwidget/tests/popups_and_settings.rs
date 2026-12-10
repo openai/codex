@@ -3432,7 +3432,7 @@ async fn experimental_features_popup_snapshot() {
         ThreadId::new(),
         /*catalog_rx*/ None,
         chat.app_event_tx.clone(),
-        crate::keymap::RuntimeKeymap::defaults().list,
+        crate::keymap::RuntimeKeymap::default_list(),
     );
     chat.bottom_pane.show_view(Box::new(view));
 
@@ -3456,7 +3456,7 @@ async fn experimental_features_popup_snapshot() {
         ThreadId::new(),
         /*catalog_rx*/ None,
         chat.app_event_tx.clone(),
-        keymap.list,
+        keymap.list.clone(),
     );
     chat.bottom_pane.show_view(Box::new(view));
     let popup = render_bottom_popup(&chat, /*width*/ 80);
@@ -3467,7 +3467,7 @@ async fn experimental_features_popup_snapshot() {
 async fn experimental_features_cancel_discards_toggle() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
 
-    let mut keymap = crate::keymap::RuntimeKeymap::defaults().list;
+    let mut keymap = crate::keymap::RuntimeKeymap::default_list();
     keymap.cancel = vec![crate::key_hint::plain(KeyCode::F(2))];
     let expected_feature = Feature::JsRepl;
     let view = ExperimentalFeaturesView::new(

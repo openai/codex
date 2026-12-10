@@ -277,7 +277,7 @@ fn shortcut_help_preserves_an_unused_sparkle_but_literal_question_marks_do_not()
         ] {
             let mut pane = pane();
             if scenario == "remapped" {
-                pane.composer.toggle_shortcuts_keys =
+                pane.composer.keymap.composer.toggle_shortcuts =
                     vec![crate::key_hint::plain(KeyCode::Char('q'))];
             }
             pane.mark_fresh_task_for_sparkle("gpt-5.5", &enabled());
@@ -328,7 +328,7 @@ fn shortcut_help_preserves_an_unused_sparkle_but_literal_question_marks_do_not()
                 pane.handle_paste("?".into());
             } else {
                 if scenario == "remapped literal" {
-                    pane.composer.toggle_shortcuts_keys =
+                    pane.composer.keymap.composer.toggle_shortcuts =
                         vec![crate::key_hint::plain(KeyCode::Char('q'))];
                 } else {
                     pane.composer.show_quit_shortcut_hint(
@@ -392,7 +392,7 @@ fn shortcut_help_hides_visible_sparkles_without_restarting_their_deadline() {
             for close_at in [during, expired] {
                 let mut pane = pane();
                 if scenario == "remapped" {
-                    pane.composer.toggle_shortcuts_keys =
+                    pane.composer.keymap.composer.toggle_shortcuts =
                         vec![crate::key_hint::plain(KeyCode::Char('q'))];
                 }
                 pane.mark_fresh_task_for_sparkle("gpt-6-astra", &enabled());

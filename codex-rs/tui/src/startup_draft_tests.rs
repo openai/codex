@@ -50,7 +50,7 @@ where
         pending_paste_newline: None,
         submission_pending: false,
         key_chord_matcher: Default::default(),
-        key_chords: crate::keymap::RuntimeKeymap::defaults().chords,
+        key_chords: crate::keymap::RuntimeKeymap::defaults().chords.clone(),
     }
 }
 

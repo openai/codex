@@ -387,8 +387,8 @@ impl AgentsOverviewView {
             selected,
             state,
             app_event_tx,
-            keymap: keymap.list,
-            agents_keymap: keymap.agents,
+            keymap: keymap.list.clone(),
+            agents_keymap: keymap.agents.clone(),
             center_shortcut_keys,
             worktrees_enabled,
         };

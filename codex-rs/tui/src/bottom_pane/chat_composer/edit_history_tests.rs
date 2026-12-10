@@ -648,7 +648,8 @@ fn find_jump_and_search_navigation_never_snapshot_the_draft() {
         );
     }
     let (code, modifiers) = composer
-        .vim_normal_keymap
+        .keymap
+        .vim_normal
         .jump_top
         .first()
         .expect("native jump-top chord")

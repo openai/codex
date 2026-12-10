@@ -200,7 +200,7 @@ pub(super) fn tokens(range: usize, grouping: usize) -> super::models::AccountAna
 
 /// Build a fixed account state for rendering tests; never opens a connection.
 pub(super) fn view(kind: super::models::AccountKind) -> super::AnalyticsView {
-    let mut view = super::AnalyticsView::new(crate::keymap::RuntimeKeymap::defaults().list);
+    let mut view = super::AnalyticsView::new(crate::keymap::RuntimeKeymap::default_list());
     view.end_date = END_DATE;
     view.account = super::data::Load::Ready(match kind {
         super::models::AccountKind::Consumer => codex_protocol::account::PlanType::Plus,

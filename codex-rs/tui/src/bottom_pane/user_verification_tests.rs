@@ -46,8 +46,8 @@ fn make_view_for_request(
     let view = UserVerificationView::new(
         request,
         AppEventSender::new(app_tx),
-        keymap.approval,
-        keymap.list,
+        keymap.approval.clone(),
+        keymap.list.clone(),
         Box::new(move |decision| {
             let _ = decision_tx.send(decision);
         }),
@@ -220,7 +220,7 @@ async fn full_screen_pager_reaches_the_end_of_a_long_request() -> std::io::Resul
     let mut pager = crate::pager_overlay::StaticOverlay::with_renderables(
         vec![prompt_header(&view.request)],
         "USER VERIFICATION".to_string(),
-        crate::keymap::RuntimeKeymap::defaults().pager,
+        crate::keymap::RuntimeKeymap::defaults().pager.clone(),
     );
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let area = Rect::new(0, 0, 40, 12);

@@ -158,7 +158,7 @@ async fn business_tokens_filter_models() {
 
 #[tokio::test]
 async fn account_pending_and_error_do_not_start_reports() {
-    let mut view = AnalyticsView::new(RuntimeKeymap::defaults().list);
+    let mut view = AnalyticsView::new(RuntimeKeymap::default_list());
     let (send, receive) = tokio::sync::oneshot::channel();
     view.account = Load::start(
         async move { receive.await.unwrap() },
@@ -290,7 +290,7 @@ fn ungrouped_sections_preserve_configured_g_jump_top() {
     config.list.jump_top = Some(KeybindingsSpec::One(KeybindingSpec("g".into())));
     let keymap = RuntimeKeymap::from_config(&config).expect("valid list keymap");
     let mut view = fixture::view(models::AccountKind::Enterprise);
-    view.keymap = keymap.list;
+    view.keymap = keymap.list.clone();
     for section in [
         Section::Chats,
         Section::Plugins,

@@ -87,7 +87,7 @@ fn slash_argument_completion_preserves_tail_and_enter_submits_literal() {
 fn slash_argument_popup_gives_modified_down_to_submit_binding() {
     let (mut composer, _rx) = super::super::tests::new_test_composer();
     let submit = KeyEvent::new(KeyCode::Down, KeyModifiers::CONTROL | KeyModifiers::ALT);
-    composer.submit_keys = vec![crate::key_hint::KeyBinding::from_event(submit)];
+    composer.keymap.composer.submit = vec![crate::key_hint::KeyBinding::from_event(submit)];
     composer
         .draft
         .textarea

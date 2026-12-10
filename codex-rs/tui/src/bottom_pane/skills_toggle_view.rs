@@ -440,7 +440,7 @@ mod tests {
                     .into(),
             },
         ];
-        let view = SkillsToggleView::new(items, tx, crate::keymap::RuntimeKeymap::defaults().list);
+        let view = SkillsToggleView::new(items, tx, crate::keymap::RuntimeKeymap::default_list());
         assert_snapshot!("skills_toggle_basic", render_lines(&view, /*width*/ 72));
     }
 
@@ -451,7 +451,7 @@ mod tests {
         let view = SkillsToggleView::new(
             long_name_items(),
             tx,
-            crate::keymap::RuntimeKeymap::defaults().list,
+            crate::keymap::RuntimeKeymap::default_list(),
         );
 
         let row_names = view
@@ -476,7 +476,7 @@ mod tests {
         let mut view = SkillsToggleView::new(
             long_name_items(),
             tx,
-            crate::keymap::RuntimeKeymap::defaults().list,
+            crate::keymap::RuntimeKeymap::default_list(),
         );
         view.handle_key_event(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
         assert!(view.handle_paste("  ompletion\r\n\t ".to_string()));
@@ -506,7 +506,7 @@ mod tests {
         let view = SkillsToggleView::new(
             long_name_items(),
             tx,
-            crate::keymap::RuntimeKeymap::defaults().list,
+            crate::keymap::RuntimeKeymap::default_list(),
         );
 
         assert_snapshot!(
@@ -522,7 +522,7 @@ mod tests {
         let view = SkillsToggleView::new(
             long_name_items(),
             tx,
-            crate::keymap::RuntimeKeymap::defaults().list,
+            crate::keymap::RuntimeKeymap::default_list(),
         );
 
         assert_snapshot!(
@@ -535,7 +535,7 @@ mod tests {
     fn footer_hint_uses_list_keymap_accept_and_cancel() {
         let (tx_raw, _rx) = unbounded_channel::<AppEvent>();
         let tx = AppEventSender::new(tx_raw);
-        let mut keymap = crate::keymap::RuntimeKeymap::defaults().list;
+        let mut keymap = crate::keymap::RuntimeKeymap::default_list();
         keymap.accept = vec![key_hint::ctrl(KeyCode::Char('t'))];
         keymap.cancel = vec![key_hint::ctrl(KeyCode::Char('x'))];
         let view = SkillsToggleView::new(Vec::new(), tx, keymap);

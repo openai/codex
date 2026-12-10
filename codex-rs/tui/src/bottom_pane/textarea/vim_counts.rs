@@ -79,7 +79,7 @@ impl TextArea {
     }
 
     pub(super) fn vim_normal_motion(&self, event: KeyEvent) -> Option<VimMotion> {
-        let keys = &self.vim_normal_keymap;
+        let keys = &self.keymap.vim_normal;
         [
             (&keys.move_left, VimMotion::Left),
             (&keys.move_right, VimMotion::Right),

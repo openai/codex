@@ -231,7 +231,7 @@ impl ChatComposer {
     }
 
     pub(super) fn handle_slash_argument_key(&mut self, key: KeyEvent) -> (InputResult, bool) {
-        if self.submit_keys.is_pressed(key) {
+        if self.keymap.composer.submit.is_pressed(key) {
             return self.handle_key_event_without_popup(key);
         }
         let ActivePopup::Argument(popup) = &mut self.popups.active else {
