@@ -696,7 +696,7 @@ async fn sandboxed_file_system_helper_finds_bwrap_on_preserved_path() -> Result<
     let workspace = tmp.path().join("workspace");
     std::fs::create_dir_all(&workspace)?;
     let file_path = workspace.join("created.txt");
-    let sandbox = workspace_write_sandbox(workspace);
+    let sandbox = workspace_write_sandbox(workspace.clone());
 
     file_system
         .write_file(
@@ -717,6 +717,19 @@ async fn sandboxed_file_system_helper_finds_bwrap_on_preserved_path() -> Result<
         "expected fs helper sandbox path to invoke PATH bwrap with --argv0, got: {log}"
     );
 
+    // Fake Bubblewrap installs no mounts. Only the first read should try verification.
+    let sandbox = read_only_sandbox(workspace);
+    let path = PathUri::from_host_native_path(&file_path)?;
+    for _ in 0..2 {
+        assert_eq!(
+            file_system
+                .read_file(&path, Default::default(), Some(&sandbox))
+                .await?,
+            b"written through fs helper"
+        );
+    }
+    let launches = std::fs::read_to_string(bwrap_log)?;
+    assert_eq!(launches.lines().count() - log.lines().count(), 3);
     Ok(())
 }
 

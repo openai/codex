@@ -16,6 +16,8 @@ mod exec_util;
 #[cfg(target_os = "linux")]
 mod fd_mount;
 #[cfg(target_os = "linux")]
+mod helper_mounts;
+#[cfg(target_os = "linux")]
 mod inner_exe;
 #[cfg(target_os = "linux")]
 mod launcher;
@@ -44,6 +46,10 @@ pub use bundled_bwrap::find_bundled_bwrap_for_exe;
 pub use bundled_bwrap::prepare_bundled_bwrap;
 #[cfg(target_os = "linux")]
 pub use bwrap::expand_unreadable_globs;
+#[cfg(target_os = "linux")]
+pub use helper_mounts::HelperMounts;
+#[cfg(target_os = "linux")]
+pub use helper_mounts::VerifiedMounts;
 
 /// Exit status returned when bundled bubblewrap fails digest verification.
 #[cfg(target_os = "linux")]

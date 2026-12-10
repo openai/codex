@@ -20,6 +20,7 @@ mod file_handle;
 mod forward;
 mod fs_helper;
 mod fs_helper_main;
+mod fs_helper_pool;
 mod fs_sandbox;
 mod local_file_system;
 mod local_file_system_read;

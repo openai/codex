@@ -20,11 +20,15 @@ pub use codex_protocol::sandbox::SandboxType;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
+use lru::LruCache;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::io;
+use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::Mutex;
 
 #[path = "launch.rs"]
 pub(super) mod launch;
@@ -95,7 +99,10 @@ pub struct SandboxCommand {
 /// Build this only at the execution boundary: in exec-server, or in its logical equivalent within
 /// app-server. Orchestration and transport code should retain [`PathUri`] values and defer
 /// conversion to native paths until this request is created.
-#[derive(Clone, Debug)]
+///
+/// Read-helper reuse compares this request. Keep equality derived so new launch
+/// inputs participate automatically.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SandboxExecRequest {
     /// Controller-selected override, retained for observations without altering the sandbox command.
     pub sandbox_override: SandboxOverride,
@@ -347,8 +354,10 @@ impl SandboxManager {
 
     /// Creates a manager that applies the narrower runtime profile required by filesystem helpers.
     pub fn for_file_system_helpers() -> Self {
+        const POLICY_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).unwrap();
+        let cache = LruCache::new(POLICY_CACHE_CAPACITY);
         Self {
-            operation: SandboxOperation::FileSystemHelper,
+            operation: SandboxOperation::FileSystemHelper(Arc::new(Mutex::new(cache))),
             ..Self::default()
         }
     }
@@ -457,7 +466,7 @@ impl SandboxManager {
             arg0,
         } = request.executables
         {
-            if matches!(self.operation, SandboxOperation::FileSystemHelper) {
+            if matches!(self.operation, SandboxOperation::FileSystemHelper(_)) {
                 if !request.use_legacy_landlock {
                     runtime_readable_paths.push(codex.clone());
                     runtime_readable_paths
@@ -476,7 +485,7 @@ impl SandboxManager {
         let network = request.network.proxy;
         let environment_id = request.network.environment_id;
         let enforce_managed_network = request.network.enforce_managed_network;
-        let is_file_system_helper = matches!(self.operation, SandboxOperation::FileSystemHelper);
+        let is_file_system_helper = matches!(self.operation, SandboxOperation::FileSystemHelper(_));
         if is_file_system_helper
             && (network.is_some() || enforce_managed_network || command.managed_network.is_some())
         {

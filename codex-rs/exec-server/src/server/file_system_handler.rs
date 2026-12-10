@@ -8,7 +8,6 @@ use crate::CapabilityRootsDiscoverParams;
 use crate::CapabilityRootsDiscoverResponse;
 use crate::CopyOptions;
 use crate::CreateDirectoryOptions;
-use crate::ExecServerRuntimeOptions;
 use crate::ExecutorFileSystem;
 use crate::GetMetadataOptions;
 use crate::ReadFileOptions;
@@ -64,9 +63,9 @@ pub(crate) struct FileSystemHandler {
 }
 
 impl FileSystemHandler {
-    pub(crate) fn new(runtime_paths: ExecServerRuntimeOptions) -> Self {
+    pub(crate) fn new(file_system: LocalFileSystem) -> Self {
         Self {
-            file_system: LocalFileSystem::with_runtime_paths(runtime_paths),
+            file_system,
             file_handles: FileHandleManager::default(),
         }
     }
@@ -425,12 +424,12 @@ mod tests {
     #[tokio::test]
     async fn no_platform_sandbox_policies_do_not_require_configured_sandbox_helper() {
         let temp_dir = tempfile::tempdir().expect("tempdir");
-        let runtime_paths = ExecServerRuntimeOptions::new(
+        let runtime_paths = crate::ExecServerRuntimeOptions::new(
             std::env::current_exe().expect("current exe"),
             /*codex_linux_sandbox_exe*/ None,
         )
         .expect("runtime paths");
-        let handler = FileSystemHandler::new(runtime_paths);
+        let handler = FileSystemHandler::new(LocalFileSystem::with_runtime_paths(runtime_paths));
         let sandbox_cwd = PathUri::from_host_native_path(temp_dir.path()).expect("tempdir URI");
         let sandbox_context = |permissions| {
             FileSystemSandboxContext::from_permission_profile(permissions, sandbox_cwd.clone())

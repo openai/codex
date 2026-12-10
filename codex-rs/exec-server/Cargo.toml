@@ -52,6 +52,7 @@ futures = { workspace = true }
 http = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
+lru = { workspace = true }
 notify = { workspace = true }
 opentelemetry = { workspace = true }
 prost = "0.14.3"

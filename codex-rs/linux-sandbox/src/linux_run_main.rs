@@ -86,7 +86,11 @@ pub struct LinuxSandboxCommand {
         hide = true,
         value_parser = parse_permission_profile
     )]
-    permission_profile: Option<LinuxLaunchPermissions>,
+    pub(crate) permission_profile: Option<LinuxLaunchPermissions>,
+
+    /// Verify the resolved helper mounts after constructing the real launch plan.
+    #[arg(long, hide = true, conflicts_with_all = ["use_legacy_landlock", "apply_seccomp_then_exec"])]
+    expected_helper_mounts: Option<String>,
 
     /// Request legacy Landlock mode. Bubblewrap is the default.
     #[arg(long = "use-legacy-landlock", hide = true, default_value_t = false)]
@@ -192,6 +196,7 @@ pub fn run_main() -> ! {
         command_cwd,
         expected_cwd_identity,
         permission_profile,
+        expected_helper_mounts,
         use_legacy_landlock,
         apply_seccomp_then_exec,
         launcher_statm_fds,
@@ -450,6 +455,7 @@ pub fn run_main() -> ! {
             (None, Vec::new())
         };
         let options = BwrapOptions {
+            expected_helper_mounts: expected_helper_mounts.as_deref(),
             require_command_cwd: expected_cwd_identity.is_some(),
             implicit_tmpdir_root: implicit_tmpdir_root.as_deref(),
             mount_proc: !no_proc && !inherit_pid_namespace,
@@ -553,11 +559,11 @@ impl fmt::Display for ResolvePermissionProfileError {
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
-struct LinuxLaunchPermissions {
+pub(crate) struct LinuxLaunchPermissions {
     #[serde(default, rename = "ambient_tmpdir")]
-    implicit_tmpdir_root: Option<codex_utils_absolute_path::AbsolutePathBuf>,
+    pub(crate) implicit_tmpdir_root: Option<codex_utils_absolute_path::AbsolutePathBuf>,
     #[serde(flatten)]
-    profile: PermissionProfile,
+    pub(crate) profile: PermissionProfile,
 }
 
 fn parse_permission_profile(value: &str) -> std::result::Result<LinuxLaunchPermissions, String> {
@@ -816,6 +822,7 @@ fn build_preflight_bwrap_argv(options: BwrapOptions<'_>) -> CodexResult<crate::b
             implicit_tmpdir_root: None,
             mount_proc: true,
             require_command_cwd: false,
+            expected_helper_mounts: None,
             // The alias check must see the same WSL masks as the main sandbox.
             ..options
         },

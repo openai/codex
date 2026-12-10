@@ -25,7 +25,7 @@ use capability_watchers::CapabilityWatchers;
 const MAX_CACHED_SANDBOX_CONTEXTS: usize = 16;
 
 pub(crate) struct CapabilityManager {
-    file_system: LocalFileSystem,
+    pub(crate) file_system: LocalFileSystem,
     prewarmed_locations: OnceCell<(CapabilityLocationRequest, CapabilityLocations)>,
     current_state: Mutex<Option<Arc<LocationState>>>,
     location_refresh_lock: Semaphore,

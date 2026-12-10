@@ -36,7 +36,7 @@ impl SandboxBackend for Seatbelt<'_> {
                 MacosSeatbeltProfile::ProcessWithInheritedTerminal,
                 allow_unix_sockets.as_slice(),
             ),
-            SandboxOperation::FileSystemHelper => {
+            SandboxOperation::FileSystemHelper(_) => {
                 (MacosSeatbeltProfile::FileSystemHelper, [].as_slice())
             }
         };

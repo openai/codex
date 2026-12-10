@@ -93,6 +93,23 @@ pub(crate) enum FsHelperRequest {
     Copy(FsCopyParams),
 }
 
+impl FsHelperRequest {
+    /// Only replayable reads can share a helper. Handle transfers stay one-shot.
+    pub(crate) fn is_read_only(&self) -> bool {
+        matches!(
+            self,
+            Self::ReadFile(_)
+                | Self::ReadDirectory(_)
+                | Self::GetMetadata(_)
+                | Self::GetMetadataBatch(_)
+                | Self::Canonicalize(_)
+                | Self::Walk(_)
+                | Self::LoadCapabilityDiscoveries { .. }
+                | Self::DiscoverCapabilityRoots(_)
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FsHelperOpenParams {

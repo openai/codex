@@ -14,6 +14,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SocketFilesystem {
@@ -21,43 +22,82 @@ enum SocketFilesystem {
     Other,
 }
 
-pub(crate) fn daemon_socket_mask_paths(
-    directory: &Path,
-    masked_root: Option<&Path>,
-) -> io::Result<BTreeSet<PathBuf>> {
-    let directory_file = fs::File::open(directory)?;
-    let device = directory_file.metadata()?.dev();
-    let filesystem =
-        if fstatfs(&directory_file).is_ok_and(|stat| stat.f_type == libc::BTRFS_SUPER_MAGIC) {
-            SocketFilesystem::Btrfs
-        } else {
-            SocketFilesystem::Other
-        };
-    let mount_id = fs::read_to_string(format!("/proc/self/fdinfo/{}", directory_file.as_raw_fd()))
-        .ok()
-        .and_then(|fdinfo| {
-            fdinfo
-                .lines()
-                .find_map(|line| line.strip_prefix("mnt_id:"))
-                .and_then(|id| id.trim().parse::<u64>().ok())
-        })
-        .or_else(|| {
-            // Query the same open directory, using the ID shared with mountinfo.
-            // Older kernels may succeed without returning the requested field.
-            statx(&directory_file, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)
+/// Complete inputs to alias discovery. Only the pure mount-table walk can be reused.
+#[derive(PartialEq, Eq)]
+struct MountInputs {
+    directory: PathBuf,
+    device: String,
+    filesystem: SocketFilesystem,
+    mount_id: Option<String>,
+    mountinfo: Vec<u8>,
+    masked_root: Option<PathBuf>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct DaemonMasks {
+    inputs: MountInputs,
+    pub(crate) paths: BTreeSet<PathBuf>,
+}
+
+impl DaemonMasks {
+    pub(crate) fn mountinfo(&self) -> &[u8] {
+        &self.inputs.mountinfo
+    }
+
+    pub(crate) fn inspect(
+        masked_root: Option<&Path>,
+        previous: Option<&Arc<Self>>,
+    ) -> io::Result<Arc<Self>> {
+        let directory = codex_uds::prepare_shared_daemon_socket_directory()?;
+        let directory_file = fs::File::open(&directory)?;
+        let device = directory_file.metadata()?.dev();
+        let filesystem =
+            if fstatfs(&directory_file).is_ok_and(|stat| stat.f_type == libc::BTRFS_SUPER_MAGIC) {
+                SocketFilesystem::Btrfs
+            } else {
+                SocketFilesystem::Other
+            };
+        let mount_id =
+            fs::read_to_string(format!("/proc/self/fdinfo/{}", directory_file.as_raw_fd()))
                 .ok()
-                .filter(|stat| stat.stx_mask & StatxFlags::MNT_ID.bits() != 0)
-                .map(|stat| stat.stx_mnt_id)
-        })
-        .map(|id| id.to_string());
-    check_mounts(
-        directory,
-        &format!("{}:{}", libc::major(device), libc::minor(device)),
-        filesystem,
-        mount_id.as_deref(),
-        &fs::read("/proc/self/mountinfo")?,
-        masked_root,
-    )
+                .and_then(|fdinfo| {
+                    fdinfo
+                        .lines()
+                        .find_map(|line| line.strip_prefix("mnt_id:"))
+                        .and_then(|id| id.trim().parse::<u64>().ok())
+                })
+                .or_else(|| {
+                    // Query the same open directory, using the ID shared with mountinfo.
+                    // Older kernels may succeed without returning the requested field.
+                    statx(&directory_file, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)
+                        .ok()
+                        .filter(|stat| stat.stx_mask & StatxFlags::MNT_ID.bits() != 0)
+                        .map(|stat| stat.stx_mnt_id)
+                })
+                .map(|id| id.to_string());
+        let inputs = MountInputs {
+            directory,
+            device: format!("{}:{}", libc::major(device), libc::minor(device)),
+            filesystem,
+            mount_id,
+            mountinfo: fs::read("/proc/self/mountinfo")?,
+            masked_root: masked_root.map(Path::to_owned),
+        };
+        if let Some(previous) = previous
+            && previous.inputs == inputs
+        {
+            return Ok(Arc::clone(previous));
+        }
+        let paths = check_mounts(
+            &inputs.directory,
+            &inputs.device,
+            inputs.filesystem,
+            inputs.mount_id.as_deref(),
+            &inputs.mountinfo,
+            inputs.masked_root.as_deref(),
+        )?;
+        Ok(Arc::new(Self { inputs, paths }))
+    }
 }
 
 fn check_mounts(

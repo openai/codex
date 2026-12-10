@@ -415,6 +415,67 @@ fn test_request<'a>(
 
 #[cfg(unix)]
 #[test]
+fn helper_rebinds_temporary_directory_and_workspace_grants() -> anyhow::Result<()> {
+    use FileSystemAccessMode::Read;
+    use FileSystemAccessMode::Write;
+
+    let directory = TempDir::new()?;
+    let cwd = PathUri::from_host_native_path(directory.path().canonicalize()?)?;
+    let operation = SandboxManager::for_file_system_helpers().operation;
+    for (workspace, scratch, access) in [
+        ("a", "one", Read),
+        ("a", "two", Read),
+        ("b", "two", Read),
+        ("b", "two", Write),
+        ("a", "three", Read),
+        ("b", "three", Read),
+    ] {
+        let workspace = cwd.join(workspace)?;
+        let scratch = cwd.join(scratch)?;
+        let special =
+            |value, access| FileSystemSandboxEntry::new(FileSystemPath::Special { value }, access);
+        let profile = |entries| {
+            PermissionProfile::from_runtime_permissions(
+                &FileSystemSandboxPolicy::restricted(entries),
+                NetworkSandboxPolicy::Restricted,
+            )
+        };
+        let permissions = profile(vec![
+            special(
+                FileSystemSpecialPath::project_roots(/*subpath*/ None),
+                access,
+            ),
+            special(FileSystemSpecialPath::Tmpdir, Read),
+        ]);
+        let mut request = test_request(&cwd, &permissions);
+        request.workspace_roots = Some(std::slice::from_ref(&workspace));
+        request.selection = SandboxSelection::Explicit(SandboxType::LinuxSeccomp);
+        request
+            .command
+            .env
+            .insert("TMPDIR".into(), scratch.inferred_native_path_string());
+        let resolved =
+            super::PreparedLaunchPolicy::resolve(permissions.clone(), &request, &operation, &[])?;
+        assert_eq!(
+            resolved.permissions,
+            profile(vec![
+                FileSystemSandboxEntry::new(workspace.into(), access),
+                FileSystemSandboxEntry::new(scratch.into(), Read),
+                special(FileSystemSpecialPath::Minimal, Read),
+            ])
+        );
+    }
+    let super::SandboxOperation::FileSystemHelper(cache) = operation else {
+        unreachable!()
+    };
+    // The two read policies and the write policy survive workspace switches.
+    // Changes to TMPDIR are applied after looking up the workspace rules.
+    assert_eq!(cache.lock().expect("policy cache").len(), 3);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn windows_token_filesystem_helper_is_unavailable_on_unix() {
     let cwd = PathUri::from_abs_path(&AbsolutePathBuf::current_dir().expect("current dir"));
     let request = SandboxTransformRequest {
@@ -1138,7 +1199,7 @@ fn windows_file_system_wrapper_materializes_inner_helper() {
     let policy = super::PreparedLaunchPolicy::resolve(
         permissions.clone(),
         &request,
-        &super::SandboxOperation::FileSystemHelper,
+        &SandboxManager::for_file_system_helpers().operation,
         &[],
     )
     .expect("resolve helper policy");

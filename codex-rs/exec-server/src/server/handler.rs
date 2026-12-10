@@ -118,6 +118,8 @@ impl ExecServerHandler {
             executor_registration: None,
             direct_attachment: None,
             session_registry,
+            // Share sandbox helpers across connections, keeping open file handles connection-local.
+            file_system: FileSystemHandler::new(capability_manager.file_system.clone()),
             capability_manager,
             notifications,
             session: StdMutex::new(None),
@@ -125,7 +127,6 @@ impl ExecServerHandler {
             missing_watch: Arc::default(),
             background_task_shutdown: CancellationToken::new(),
             background_tasks: TaskTracker::new(),
-            file_system: FileSystemHandler::new(runtime_paths.clone()),
             runtime_paths,
             http_client: RouteAwareHttpClient::new(http_client_factory),
             initialize_requested: AtomicBool::new(false),
