@@ -97,7 +97,7 @@ pub(super) async fn load_capability_discoveries(
 
 /// Loads roots concurrently and bounds the combined response.
 pub(crate) async fn load_capability_discovery_batch(
-    file_system: &LocalFileSystem,
+    file_system: &dyn ExecutorFileSystem,
     locations: &[CapabilityLocation],
     warnings: Vec<String>,
 ) -> io::Result<DiscoverV2CapabilitiesResponse> {
@@ -132,7 +132,7 @@ pub(crate) async fn load_capability_discovery_batch(
 }
 
 async fn load_capability_discovery(
-    file_system: &LocalFileSystem,
+    file_system: &dyn ExecutorFileSystem,
     location: CapabilityLocation,
 ) -> io::Result<CapabilityDiscovery> {
     // Missing roots are normal.

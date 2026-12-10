@@ -11,6 +11,7 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use std::collections::HashSet;
 use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::FileTypeExt;
@@ -53,7 +54,10 @@ use crate::sandboxed_file_system::SandboxedFileSystem;
 pub static LOCAL_FS: LazyLock<Arc<dyn ExecutorFileSystem>> =
     LazyLock::new(|| -> Arc<dyn ExecutorFileSystem> { Arc::new(LocalFileSystem::unsandboxed()) });
 
-pub(crate) struct DirectFileSystem;
+#[derive(Clone, Copy)]
+pub(crate) struct DirectFileSystem {
+    reuse_regular_file_types: bool,
+}
 
 #[derive(Clone, Default)]
 pub struct LocalFileSystem {
@@ -93,7 +97,7 @@ impl LocalFileSystem {
         if sandbox.is_some_and(FileSystemSandboxContext::should_read_from_sandbox) {
             Ok((self.sandboxed()?, sandbox))
         } else {
-            Ok((&DirectFileSystem, None))
+            Ok((&DirectFileSystem::LOCAL, None))
         }
     }
 
@@ -110,7 +114,7 @@ impl LocalFileSystem {
         if sandbox.is_some_and(FileSystemSandboxContext::should_write_into_sandbox) {
             Ok((self.sandboxed()?, sandbox))
         } else {
-            Ok((&DirectFileSystem, None))
+            Ok((&DirectFileSystem::LOCAL, None))
         }
     }
 }
@@ -392,6 +396,14 @@ impl ExecutorFileSystem for LocalFileSystem {
 }
 
 impl DirectFileSystem {
+    const LOCAL: Self = Self {
+        reuse_regular_file_types: true,
+    };
+    // A sandbox can deny metadata for individual children of a listable directory.
+    pub(crate) const SANDBOX_HELPER: Self = Self {
+        reuse_regular_file_types: false,
+    };
+
     async fn open_file(
         &self,
         path: &PathUri,
@@ -525,7 +537,60 @@ impl DirectFileSystem {
         Ok(entries)
     }
 
+    fn walk_read_directory(
+        self,
+        path: &PathUri,
+        follow_directory_symlinks: bool,
+        cancelled: &CancellationToken,
+    ) -> io::Result<Vec<WalkDirectoryEntry>> {
+        check_walk_cancelled(cancelled)?;
+        let path = path.to_abs_path()?;
+        if !follow_directory_symlinks {
+            // A queued directory may have been replaced by a symlink since it was listed.
+            let metadata = std::fs::symlink_metadata(path.as_path())?;
+            check_walk_cancelled(cancelled)?;
+            if metadata.is_symlink() {
+                return Ok(Vec::new());
+            }
+        }
+        let reuse_regular_file_types = self.reuse_regular_file_types && follow_directory_symlinks;
+        // A listing can expose types even when the caller lacks directory search access.
+        #[cfg(unix)]
+        let reuse_regular_file_types =
+            reuse_regular_file_types && std::fs::symlink_metadata(path.as_path().join(".")).is_ok();
+        check_walk_cancelled(cancelled)?;
+
+        let mut entries = Vec::new();
+        for entry in std::fs::read_dir(path.as_path())? {
+            check_walk_cancelled(cancelled)?;
+            let entry = entry?;
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            // Match DirectFileSystem::read_directory: omit broken or inaccessible links.
+            if file_type.is_symlink() {
+                check_walk_cancelled(cancelled)?;
+                if std::fs::metadata(entry.path()).is_err() {
+                    continue;
+                }
+            }
+            entries.push(match entry.file_name().into_string() {
+                Ok(file_name) => WalkDirectoryEntry {
+                    file_name,
+                    listed_regular_file: reuse_regular_file_types && file_type.is_file(),
+                },
+                // The reconstructed path may name a different entry.
+                Err(file_name) => WalkDirectoryEntry {
+                    file_name: file_name.to_string_lossy().into_owned(),
+                    listed_regular_file: false,
+                },
+            });
+        }
+        Ok(entries)
+    }
+
     fn sync_walk(
+        self,
         root: &PathUri,
         options: WalkOptions,
         cancelled: &CancellationToken,
@@ -568,7 +633,8 @@ impl DirectFileSystem {
         let mut response_bytes = 0usize;
 
         while let Some((directory, depth)) = queue.pop_front() {
-            let entries = walk_read_directory(&directory, cancelled);
+            let entries =
+                self.walk_read_directory(&directory, options.follow_directory_symlinks, cancelled);
             check_walk_cancelled(cancelled)?;
             let mut entries = match entries {
                 Ok(entries) => entries,
@@ -584,9 +650,9 @@ impl DirectFileSystem {
                     continue;
                 }
             };
-            entries.sort();
+            entries.sort_by(|left, right| left.file_name.cmp(&right.file_name));
 
-            for file_name in entries {
+            for entry in entries {
                 check_walk_cancelled(cancelled)?;
                 if entry_count == options.max_entries {
                     outcome.truncated = true;
@@ -594,7 +660,7 @@ impl DirectFileSystem {
                 }
                 entry_count += 1;
 
-                let path = match directory.join(&file_name) {
+                let path = match directory.join(&entry.file_name) {
                     Ok(path) => path,
                     Err(error) => {
                         if !push_walk_error(
@@ -608,8 +674,9 @@ impl DirectFileSystem {
                         continue;
                     }
                 };
-                let (metadata, is_symlink) = match walk_metadata(&path) {
-                    Ok(metadata) => metadata,
+                let kind = match entry.kind(&path, options.follow_directory_symlinks) {
+                    Ok(Some(kind)) => kind,
+                    Ok(None) => continue,
                     Err(error) => {
                         if !push_walk_error(
                             &mut outcome,
@@ -621,17 +688,6 @@ impl DirectFileSystem {
                         }
                         continue;
                     }
-                };
-                if is_symlink && (!options.follow_directory_symlinks || !metadata.is_dir()) {
-                    continue;
-                }
-
-                let kind = if metadata.is_dir() {
-                    WalkEntryKind::Directory
-                } else if metadata.is_file() {
-                    WalkEntryKind::File
-                } else {
-                    continue;
                 };
                 if !reserve_walk_response_bytes(
                     &mut outcome,
@@ -646,7 +702,7 @@ impl DirectFileSystem {
                 });
 
                 if kind == WalkEntryKind::Directory && depth < options.max_depth {
-                    if options.prune_hidden_directories && file_name.starts_with('.') {
+                    if options.prune_hidden_directories && entry.file_name.starts_with('.') {
                         continue;
                     }
                     let directory_identity = if options.follow_directory_symlinks {
@@ -844,7 +900,8 @@ impl ExecutorFileSystem for DirectFileSystem {
             let path = path.clone();
             let cancelled = CancellationToken::new();
             let _cancel_on_drop = cancelled.clone().drop_guard();
-            tokio::task::spawn_blocking(move || Self::sync_walk(&path, options, &cancelled))
+            let file_system = *self;
+            tokio::task::spawn_blocking(move || file_system.sync_walk(&path, options, &cancelled))
                 .await
                 .map_err(|err| io::Error::other(format!("filesystem task failed: {err}")))?
         })
@@ -886,6 +943,31 @@ fn check_walk_cancelled(cancelled: &CancellationToken) -> io::Result<()> {
     Ok(())
 }
 
+struct WalkDirectoryEntry {
+    file_name: String,
+    listed_regular_file: bool,
+}
+
+impl WalkDirectoryEntry {
+    fn kind(
+        &self,
+        path: &PathUri,
+        follow_directory_symlinks: bool,
+    ) -> io::Result<Option<WalkEntryKind>> {
+        // URI joining can change a filename, for example by dropping a tab.
+        if self.listed_regular_file
+            && path.to_abs_path()?.file_name() == Some(OsStr::new(&self.file_name))
+        {
+            return Ok(Some(WalkEntryKind::File));
+        }
+        let (metadata, is_symlink) = walk_metadata(path)?;
+        if metadata.is_dir() && (!is_symlink || follow_directory_symlinks) {
+            return Ok(Some(WalkEntryKind::Directory));
+        }
+        Ok((metadata.is_file() && !is_symlink).then_some(WalkEntryKind::File))
+    }
+}
+
 fn walk_metadata(path: &PathUri) -> io::Result<(std::fs::Metadata, bool)> {
     let path = path.to_abs_path()?;
     let metadata = std::fs::symlink_metadata(path.as_path())?;
@@ -903,28 +985,6 @@ fn walk_canonicalize(path: &PathUri) -> io::Result<PathUri> {
     let canonicalized =
         AbsolutePathBuf::from_absolute_path(std::fs::canonicalize(path.as_path())?)?;
     Ok(PathUri::from_abs_path(&canonicalized))
-}
-
-fn walk_read_directory(path: &PathUri, cancelled: &CancellationToken) -> io::Result<Vec<String>> {
-    check_walk_cancelled(cancelled)?;
-    let path = path.to_abs_path()?;
-    let mut entries = Vec::new();
-    for entry in std::fs::read_dir(path.as_path())? {
-        check_walk_cancelled(cancelled)?;
-        let entry = entry?;
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        // Match DirectFileSystem::read_directory: omit broken or inaccessible links.
-        if file_type.is_symlink() {
-            check_walk_cancelled(cancelled)?;
-            if std::fs::metadata(entry.path()).is_err() {
-                continue;
-            }
-        }
-        entries.push(entry.file_name().to_string_lossy().into_owned());
-    }
-    Ok(entries)
 }
 
 fn push_walk_error(
@@ -1175,7 +1235,7 @@ mod walk_tests {
             follow_directory_symlinks: false,
             prune_hidden_directories: false,
         };
-        let direct_error = DirectFileSystem
+        let direct_error = DirectFileSystem::LOCAL
             .walk(&root, options, Some(&sandbox))
             .await
             .expect_err("direct walk must reject sandbox contexts");
@@ -1196,7 +1256,7 @@ mod walk_tests {
             max_depth: 1,
             max_directories: 1,
             max_entries: 1,
-            follow_directory_symlinks: true,
+            follow_directory_symlinks: false,
             prune_hidden_directories: false,
         };
         let cancelled = CancellationToken::new();
@@ -1204,8 +1264,12 @@ mod walk_tests {
         drop(cancel_on_drop);
 
         for result in [
-            DirectFileSystem::sync_walk(&missing, options, &cancelled).map(|_| ()),
-            walk_read_directory(&missing, &cancelled).map(|_| ()),
+            DirectFileSystem::LOCAL
+                .sync_walk(&missing, options, &cancelled)
+                .map(|_| ()),
+            DirectFileSystem::LOCAL
+                .walk_read_directory(&missing, options.follow_directory_symlinks, &cancelled)
+                .map(|_| ()),
         ] {
             assert_eq!(
                 result
@@ -1214,6 +1278,110 @@ mod walk_tests {
                 io::ErrorKind::Interrupted,
             );
         }
+        Ok(())
+    }
+
+    /// A filename changed by URI joining must not make a neighboring file symlink discoverable.
+    #[cfg(unix)]
+    #[test]
+    fn sync_walk_skips_file_symlinks_when_a_tab_changes_the_joined_name() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let external = tempfile::tempdir()?;
+        let target = external.path().join("SKILL.md");
+        std::fs::write(&target, "external skill")?;
+        std::fs::write(temp.path().join("SKI\tLL.md"), "regular file")?;
+        std::os::unix::fs::symlink(&target, temp.path().join("SKILL.md"))?;
+
+        let root = PathUri::from_host_native_path(temp.path())?;
+        let outcome = DirectFileSystem::LOCAL.sync_walk(
+            &root,
+            WalkOptions {
+                max_depth: 1,
+                max_directories: 1,
+                max_entries: 2,
+                follow_directory_symlinks: true,
+                prune_hidden_directories: false,
+            },
+            &CancellationToken::new(),
+        )?;
+        assert_eq!(outcome, WalkOutcome::default());
+        Ok(())
+    }
+
+    /// Report a directory removed after listing and skip a replacement symlink before opening it.
+    #[cfg(unix)]
+    #[test]
+    fn walk_rechecks_directories_after_listing() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let target = tempfile::tempdir()?;
+        std::fs::write(target.path().join("file.txt"), "")?;
+        let directory = temp.path().join("queued");
+        std::fs::create_dir(&directory)?;
+
+        let file_system = DirectFileSystem::LOCAL;
+        let cancelled = CancellationToken::new();
+        let root = PathUri::from_host_native_path(temp.path())?;
+        let queued = PathUri::from_host_native_path(&directory)?;
+        let entry = file_system
+            .walk_read_directory(&root, /*follow_directory_symlinks*/ true, &cancelled)?
+            .pop()
+            .expect("queued directory");
+        std::fs::remove_dir(&directory)?;
+        let error = entry
+            .kind(&queued, /*follow_directory_symlinks*/ true)
+            .expect_err("directories removed after listing must report an error");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+
+        std::os::unix::fs::symlink(target.path(), &directory)?;
+        assert!(
+            file_system
+                .walk_read_directory(
+                    &queued, /*follow_directory_symlinks*/ false, &cancelled
+                )?
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    /// A readable directory without search access reports child lookup errors.
+    #[cfg(unix)]
+    #[test]
+    fn sync_walk_reports_inaccessible_children() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir()?;
+        let child = temp.path().join("file.txt");
+        std::fs::write(&child, "child")?;
+        let permissions = std::fs::metadata(temp.path())?.permissions();
+        let root = PathUri::from_host_native_path(temp.path())?;
+        let options = WalkOptions {
+            max_depth: 1,
+            max_directories: 1,
+            max_entries: 1,
+            follow_directory_symlinks: true,
+            prune_hidden_directories: false,
+        };
+
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o400))?;
+        let lookup = std::fs::symlink_metadata(&child);
+        let outcome = DirectFileSystem::LOCAL.sync_walk(&root, options, &CancellationToken::new());
+        std::fs::set_permissions(temp.path(), permissions)?;
+
+        // Privileged users may still have search access.
+        let Err(error) = lookup else {
+            return Ok(());
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            outcome?,
+            WalkOutcome {
+                errors: vec![WalkError {
+                    path: PathUri::from_host_native_path(&child)?,
+                    message: error.to_string(),
+                }],
+                ..Default::default()
+            }
+        );
         Ok(())
     }
 

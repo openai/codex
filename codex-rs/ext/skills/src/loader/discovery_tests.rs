@@ -4,14 +4,11 @@ use std::path::Path;
 use codex_exec_server::FileSystemEnvironmentAccessor;
 use codex_exec_server::LOCAL_FS;
 use codex_utils_path_uri::PathUri;
-use codex_utils_plugins::SkillDiscoveryMode;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 
-use super::DirectorySymlinkPolicy;
-use super::HiddenDirectoryPolicy;
 use super::SkillDiscovery;
-use super::SkillDiscoveryOptions;
+use super::SkillDiscoveryLayout;
 use super::discover_skills;
 
 fn write_skill(root: &Path, directory: &str) {
@@ -30,11 +27,7 @@ async fn discover(root: &Path) -> SkillDiscovery {
     discover_skills(
         &FileSystemEnvironmentAccessor::unrestricted(&LOCAL_FS),
         &canonical_uri(root),
-        SkillDiscoveryOptions {
-            directory_symlinks: DirectorySymlinkPolicy::Follow,
-            hidden_directories: HiddenDirectoryPolicy::Skip,
-            mode: SkillDiscoveryMode::Recursive,
-        },
+        SkillDiscoveryLayout::Host,
     )
     .await
 }

@@ -109,6 +109,35 @@ impl PluginSkillFixture {
     }
 }
 
+/// Bundled skills load optional metadata without searching their asset directories for skills.
+#[tokio::test]
+async fn loads_system_skills_without_searching_assets() {
+    let access = FileSystemEnvironmentAccessor::unrestricted(&LOCAL_FS);
+    let root = TempDir::new().expect("temp dir");
+    write_skill(&root, "demo", "name: demo\ndescription: Demo skill");
+    write_skill(
+        &root,
+        "demo/assets/nested",
+        "name: nested\ndescription: Nested skill",
+    );
+    write_metadata(&root, "demo", "policy:\n  allow_implicit_invocation: false");
+
+    let snapshot = load_host_skill_root(root_for(&root, SkillScope::System, &access)).await;
+
+    assert_eq!(snapshot.errors, Vec::new());
+    let [skill] = snapshot.skills.as_slice() else {
+        panic!("expected one bundled skill");
+    };
+    assert_eq!(skill.name, "demo");
+    assert_eq!(
+        skill.policy,
+        Some(SkillPolicy {
+            allow_implicit_invocation: Some(false),
+            products: Vec::new(),
+        })
+    );
+}
+
 #[tokio::test]
 async fn loads_host_frontmatter_dependencies_and_policy() {
     let access = FileSystemEnvironmentAccessor::unrestricted(&LOCAL_FS);
