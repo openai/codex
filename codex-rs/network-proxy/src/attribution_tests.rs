@@ -29,7 +29,7 @@ fn attribution_frame_has_bounded_binary_prefix() -> io::Result<()> {
 #[tokio::test]
 async fn framed_connection_receives_registered_execution_state() -> Result<(), BoxError> {
     let state = Arc::new(network_proxy_state_for_policy(NetworkProxyConfig::default()));
-    state.register_execution("token-1", "local", "execution-1");
+    state.register_execution("token-1", "local", "execution-1")?;
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;

@@ -42,7 +42,7 @@ impl NetworkProxy {
             "cannot scope an execution-scoped network proxy"
         );
         self.state
-            .register_execution(&attribution_token, environment_id, execution_id);
+            .register_execution(&attribution_token, environment_id, execution_id)?;
 
         let (lifetime_tx, _) = tokio::sync::watch::channel(());
         let mut proxy = self.clone();
@@ -60,5 +60,24 @@ impl NetworkProxy {
             state: Arc::clone(&self.state),
         }));
         Ok(proxy)
+    }
+
+    /// Prepares masked file contents for this command. Only its attributed proxy connections
+    /// can redeem issued placeholders on the supplied HTTPS routes, until the execution ends.
+    pub async fn prepare_credential_file(
+        &self,
+        contents: &[u8],
+        extraction: crate::CredentialFileExtraction<'_>,
+        https_routes: &[String],
+    ) -> Result<Option<Vec<u8>>> {
+        let scope = self
+            .execution_scope
+            .as_ref()
+            .context("credential files require an execution-scoped proxy")?;
+        self.state
+            .for_execution_token(&scope.attribution_token)
+            .context("credential file execution has ended")?
+            .prepare_credential_file(contents, extraction, https_routes)
+            .await
     }
 }

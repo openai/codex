@@ -65,6 +65,7 @@ pub use credential_broker::CREDENTIAL_BROKER_ACTIVE_ENV_KEY;
 pub use credential_broker::CredentialAuthMethod;
 pub use credential_broker::CredentialBrokerContext;
 pub use credential_broker::CredentialBrokerEnvironment;
+pub use credential_broker::CredentialFileExtraction;
 pub use credential_broker::CredentialMaskingFailureMode;
 pub use credential_broker::CredentialProviderConfig;
 pub use credential_broker::ShellStartupCredentials;

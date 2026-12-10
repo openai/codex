@@ -1,8 +1,8 @@
 mod configured;
 mod destination;
 mod environment;
-#[cfg(test)]
 mod file;
+mod file_routes;
 mod matching;
 mod providers;
 mod registry;
@@ -40,6 +40,8 @@ pub use environment::credential_broker_provider_context_env_keys;
 pub use environment::credential_broker_provider_sources_allowed;
 pub use environment::is_credential_broker_provider_env_key;
 pub(crate) use environment::marked_credential_dummy_env_keys;
+pub use file::CredentialFileExtraction;
+pub(crate) use file_routes::ExecutionFileCredentials;
 
 /// Validate a complete provider definition using the broker's compilation rules.
 pub fn validate_credential_provider(

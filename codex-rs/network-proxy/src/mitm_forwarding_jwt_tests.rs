@@ -192,8 +192,12 @@ async fn refreshes_jwt_only_for_its_attached_https_resource() {
         .replace_config_state(compiled_policy(&owner).await)
         .await
         .unwrap();
-    state.register_execution("owner-frame", "env-a", "owner-command");
-    state.register_execution("sibling-frame", "env-b", "sibling-command");
+    state
+        .register_execution("owner-frame", "env-a", "owner-command")
+        .unwrap();
+    state
+        .register_execution("sibling-frame", "env-b", "sibling-command")
+        .unwrap();
 
     let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = proxy_listener.local_addr().unwrap();

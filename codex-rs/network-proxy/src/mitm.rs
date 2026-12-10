@@ -694,7 +694,7 @@ fn apply_request_credentials(
     app_state: &NetworkProxyState,
     credential_destination: &str,
 ) {
-    app_state.inject_request_credentials(credential_destination, headers);
+    app_state.inject_mitm_request_credentials(credential_destination, headers);
     let Some(actions) = actions else {
         return;
     };

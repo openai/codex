@@ -6,6 +6,7 @@ use crate::config::NetworkMode;
 use crate::config::NetworkProxyConfig;
 use crate::config::ValidatedUnixSocketPath;
 use crate::credential_broker::CredentialBroker;
+use crate::credential_broker::ExecutionFileCredentials;
 use crate::credential_broker::env_value;
 use crate::domain_matcher::DomainPatternSet;
 use crate::mitm::MitmState;
@@ -365,6 +366,8 @@ pub struct NetworkProxyState {
     local_aws_signers: Arc<std::sync::RwLock<Vec<Arc<AwsSigV4Signer>>>>,
     audit_metadata: NetworkProxyAuditMetadata,
     execution_attributions: Arc<Mutex<HashMap<String, ExecutionAttribution>>>,
+    // Only a connection authenticated by its execution's bridge token gets this table.
+    file_credentials: Option<Arc<ExecutionFileCredentials>>,
     environment_id: Option<Arc<str>>,
     execution_id: Option<Arc<str>>,
 }
@@ -380,6 +383,7 @@ pub(crate) enum HostMitmRequirement {
 struct ExecutionAttribution {
     environment_id: String,
     execution_id: String,
+    file_credentials: Arc<ExecutionFileCredentials>,
 }
 
 impl std::fmt::Debug for NetworkProxyState {
@@ -407,6 +411,7 @@ impl Clone for NetworkProxyState {
             local_aws_signers: self.local_aws_signers.clone(),
             audit_metadata: self.audit_metadata.clone(),
             execution_attributions: self.execution_attributions.clone(),
+            file_credentials: self.file_credentials.clone(),
             environment_id: self.environment_id.clone(),
             execution_id: self.execution_id.clone(),
         }
@@ -578,6 +583,7 @@ impl NetworkProxyState {
             process_log_metadata: crate::NetworkProxyProcessLogMetadata::default(),
             audit_metadata,
             execution_attributions: Arc::new(Mutex::new(HashMap::new())),
+            file_credentials: None,
             environment_id: None,
             execution_id: None,
         }
@@ -588,24 +594,34 @@ impl NetworkProxyState {
         attribution_token: &str,
         environment_id: &str,
         execution_id: &str,
-    ) {
-        self.execution_attributions
+    ) -> Result<()> {
+        let mut attributions = self
+            .execution_attributions
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                attribution_token.to_string(),
-                ExecutionAttribution {
-                    environment_id: environment_id.to_string(),
-                    execution_id: execution_id.to_string(),
-                },
-            );
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let std::collections::hash_map::Entry::Vacant(slot) =
+            attributions.entry(attribution_token.to_owned())
+        else {
+            anyhow::bail!("network proxy attribution token is already in use");
+        };
+        slot.insert(ExecutionAttribution {
+            environment_id: environment_id.to_owned(),
+            execution_id: execution_id.to_owned(),
+            file_credentials: Arc::default(),
+        });
+        Ok(())
     }
 
     pub(crate) fn unregister_execution(&self, attribution_token: &str) {
-        self.execution_attributions
+        if let Some(execution) = self
+            .execution_attributions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(attribution_token);
+            .remove(attribution_token)
+        {
+            // Existing TLS connections retain the table after their token is unregistered.
+            execution.file_credentials.revoke();
+        }
     }
 
     pub(crate) fn for_execution_token(&self, token: &str) -> Option<Self> {
@@ -618,12 +634,14 @@ impl NetworkProxyState {
         Some(Self {
             environment_id: Some(attribution.environment_id.into()),
             execution_id: Some(attribution.execution_id.into()),
+            file_credentials: Some(attribution.file_credentials),
             ..self.clone()
         })
     }
 
     pub(crate) fn for_environment_id(&self, environment_id: Option<&str>) -> Self {
         Self {
+            file_credentials: None,
             environment_id: environment_id
                 .map(Arc::from)
                 .or_else(|| self.environment_id.clone()),
@@ -706,12 +724,25 @@ impl NetworkProxyState {
     }
 
     fn install_config(&self, current: &mut ConfigState, next: ConfigState) {
+        // Recompiling identical config can still replace the upstream CA roots.
+        self.revoke_file_credentials();
         let mut signers = self
             .local_aws_signers
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *signers = next.local_aws_signers();
         *current = next;
+    }
+
+    fn revoke_file_credentials(&self) {
+        for execution in self
+            .execution_attributions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+        {
+            execution.file_credentials.revoke();
+        }
     }
 
     pub(crate) fn mask_local_aws_credentials(
@@ -853,6 +884,60 @@ impl NetworkProxyState {
     pub fn inject_request_credentials(&self, host: &str, headers: &mut rama_http::HeaderMap) {
         self.credential_broker()
             .inject_request_headers_for_environment(host, headers, self.environment_id());
+    }
+
+    pub(crate) async fn prepare_credential_file(
+        &self,
+        contents: &[u8],
+        extraction: crate::CredentialFileExtraction<'_>,
+        https_routes: &[String],
+    ) -> Result<Option<Vec<u8>>> {
+        let files = self
+            .file_credentials
+            .as_ref()
+            .context("credential files require an attributed execution")?;
+        self.reload_if_needed().await?;
+        let policy = self.state.read().await;
+        anyhow::ensure!(
+            policy.config.enabled && policy.config.credential_broker && policy.mitm.is_some(),
+            "credential file routing requires credential masking and HTTPS interception"
+        );
+        anyhow::ensure!(
+            policy.mitm_hooks.is_empty(),
+            "credential file routing is incompatible with MITM hooks"
+        );
+        files.prepare(
+            contents,
+            extraction,
+            https_routes,
+            self.local_binding_policy.resolve(&policy.config),
+        )
+    }
+
+    pub(crate) fn inject_mitm_request_credentials(
+        &self,
+        destination: &str,
+        headers: &mut rama_http::HeaderMap,
+    ) {
+        use rama_http::header::AUTHORIZATION;
+
+        let file_header = self
+            .file_credentials
+            .as_ref()
+            .and_then(|files| files.selected_authorization(destination, headers));
+        let Some(file_header) = file_header else {
+            self.inject_request_credentials(destination, headers);
+            return;
+        };
+        // Select both sources against the original headers. Never redeem an alias
+        // introduced by another translation, or overwrite a conflicting grant.
+        let original = headers[AUTHORIZATION].clone();
+        self.inject_request_credentials(destination, headers);
+        if headers[AUTHORIZATION] == original {
+            headers.insert(AUTHORIZATION, file_header);
+        } else if headers[AUTHORIZATION] != file_header {
+            headers.insert(AUTHORIZATION, original);
+        }
     }
 
     pub async fn plaintext_credential_injection_enabled(&self) -> Result<bool> {
@@ -1239,7 +1324,10 @@ impl NetworkProxyState {
                 drop(guard);
                 continue;
             }
-            guard.config.mode = mode;
+            if guard.config.mode != mode {
+                self.revoke_file_credentials();
+                guard.config.mode = mode;
+            }
             info!("updated network mode to {mode:?}");
             return Ok(());
         }
@@ -1335,11 +1423,15 @@ impl NetworkProxyState {
             let guard = self.state.read().await;
             guard.mitm_hooks.contains_key(&normalized_host)
         };
-        let protocols = self.credential_broker().host_protocols_for_environment(
+        let mut protocols = self.credential_broker().host_protocols_for_environment(
             &normalized_host,
             port,
             self.environment_id(),
         );
+        protocols.tls |= self
+            .file_credentials
+            .as_ref()
+            .is_some_and(|files| files.requires_tls(&normalized_host, port));
         Ok(if host_has_mitm_hooks {
             HostMitmRequirement::Always
         } else if protocols.tls || protocols.http {

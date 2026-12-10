@@ -1,7 +1,104 @@
 #![cfg(test)]
 
 use super::*;
+use crate::credential_broker::file_routes::ExecutionFileCredentials;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use pretty_assertions::assert_eq;
+use rama_http::HeaderMap;
+use rama_http::header::AUTHORIZATION;
+
+#[test]
+fn file_routes_reject_ambiguous_destinations_before_registration() {
+    let files = ExecutionFileCredentials::default();
+    let prepare = |routes: &[String]| {
+        files.prepare(
+            b"token",
+            CredentialFileExtraction::WholeFile,
+            routes,
+            /*allow_local_binding*/ true,
+        )
+    };
+    for rejected in [
+        "registry.example",
+        "http://registry.example",
+        "https://*.example",
+        "https://localhost",
+        "https://127.0.0.1",
+        "https://user@registry.example",
+        "https://%72egistry.example",
+        "https://registry.example/private/../public",
+        "https://registry.example/private/%2e%2e/public",
+        "https://registry.example/private%2fadmin",
+        "https://registry.example/private?query",
+        "https://registry.example/private#fragment",
+    ] {
+        let routes = ["https://valid.example".to_string(), rejected.to_string()];
+        assert!(prepare(&routes).is_err(), "{rejected}");
+        assert!(!files.requires_tls("valid.example", /*port*/ 443));
+    }
+    let origin = "https://registry.example/";
+    let max_route = format!("{origin}{}", "x".repeat(2048 - origin.len()));
+    // Each of the eight routes consumes 2 KiB of the combined 16 KiB budget.
+    let max_routes = vec![max_route.clone(); 8];
+    let mut too_many_bytes = max_routes.clone();
+    too_many_bytes.push(origin.to_owned());
+    for rejected in [vec![format!("{max_route}x")], too_many_bytes] {
+        assert!(prepare(&rejected).is_err());
+        assert!(!files.requires_tls("registry.example", /*port*/ 443));
+    }
+    assert!(
+        prepare(&max_routes)
+            .expect("maximum allowed routes")
+            .is_some()
+    );
+}
+
+#[test]
+fn only_exact_basic_passwords_can_redeem_a_live_file_registration() -> Result<()> {
+    let files = ExecutionFileCredentials::default();
+    let route = "https://registry.example:8443/private";
+    let prepare = |routes: &[String]| {
+        files.prepare(
+            b"synth:password",
+            CredentialFileExtraction::WholeFile,
+            routes,
+            /*allow_local_binding*/ false,
+        )
+    };
+    let masked = prepare(&[route.to_string()])?.expect("masked credential");
+    let placeholder = std::str::from_utf8(&masked)?;
+    let basic = |fields: &str| format!("Basic {}", STANDARD.encode(fields));
+    let valid = basic(&format!("alice:{placeholder}"));
+    let mut headers = HeaderMap::new();
+    headers.insert(AUTHORIZATION, valid.replacen(' ', "  ", 1).parse()?);
+    let translated = files
+        .selected_authorization(route, &headers)
+        .expect("registered password");
+    assert_eq!(translated, basic("alice:synth:password"));
+    assert!(translated.is_sensitive());
+    for rejected in [
+        format!("Bearer {placeholder}"),
+        basic(placeholder),
+        basic(&format!("{placeholder}:irrelevant")),
+        basic(&format!("alice:extra-{placeholder}")),
+        basic(&format!("bad\ruser:{placeholder}")),
+        "Basic !!!".to_owned(),
+    ] {
+        headers.insert(AUTHORIZATION, rejected.parse()?);
+        assert!(files.selected_authorization(route, &headers).is_none());
+    }
+    headers.insert(AUTHORIZATION, valid.parse()?);
+    headers.append(AUTHORIZATION, valid.parse()?);
+    assert!(files.selected_authorization(route, &headers).is_none());
+    headers.insert(AUTHORIZATION, valid.parse()?);
+    files.revoke();
+    assert!(files.selected_authorization(route, &headers).is_none());
+    assert!(!files.requires_tls("registry.example", /*port*/ 8443));
+    assert!(prepare(&[]).is_err());
+    assert!(prepare(&[route.to_string()]).is_err());
+    Ok(())
+}
 
 #[test]
 fn masks_capture_groups_and_preserves_surrounding_text() -> Result<()> {
