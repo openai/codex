@@ -142,6 +142,15 @@ fn sanitizer_borrows_clean_text_and_removes_control_sequences() {
         ("\x1b[31mbefore", "before"),
         ("before\x1b[31m", "before"),
         ("before\x1b[31", "before"),
+        ("\x1b]8;;https://example.com\x07help\x1b]8;;\x07", "help"),
+        (
+            "\u{9d}8;;https://example.com\u{9c}help\u{9d}8;;\u{9c}",
+            "help",
+        ),
+        (
+            "\u{9b}31mhttps://example.com\u{9b}0m",
+            "https://example.com",
+        ),
         ("\x07[31m", "[31m"),
         ("\x07", ""),
     ] {

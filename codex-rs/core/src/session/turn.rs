@@ -105,6 +105,7 @@ use codex_protocol::config_types::ServiceTier;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
+use codex_protocol::error::UsageLimitReachedError;
 use codex_protocol::items::FunctionCallOutputItem;
 use codex_protocol::items::PlanItem;
 use codex_protocol::items::TurnItem;
@@ -2380,10 +2381,14 @@ async fn run_sampling_request(
                     sess.set_total_tokens_full(&turn_context).await;
                     return Err(err);
                 }
-                CodexErrorDetails::UsageLimitReached(e) => {
-                    let rate_limits = e.rate_limits.clone();
-                    if let Some(rate_limits) = rate_limits {
-                        sess.update_rate_limits(&turn_context, *rate_limits).await;
+                CodexErrorDetails::UsageLimitReached(UsageLimitReachedError {
+                    rate_limits,
+                    ..
+                })
+                | CodexErrorDetails::GatewaySpendLimitExceeded { rate_limits, .. } => {
+                    if let Some(snapshot) = rate_limits.as_deref() {
+                        sess.update_rate_limits(&turn_context, snapshot.clone())
+                            .await;
                     }
                     return Err(err);
                 }

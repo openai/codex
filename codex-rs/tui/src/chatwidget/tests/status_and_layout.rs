@@ -2516,6 +2516,34 @@ async fn workspace_owner_limit_states_render_state_specific_messages() {
 }
 
 #[tokio::test]
+async fn gateway_spend_limit_keeps_guidance_despite_stale_workspace_state() {
+    let (mut chat, mut rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    let mut limits = snapshot(/*percent*/ 100.0);
+    limits.rate_limit_reached_type = Some(RateLimitReachedType::WorkspaceOwnerUsageLimitReached);
+    chat.on_rate_limit_snapshot(Some(limits));
+
+    handle_error(
+        &mut chat,
+        "Ask in \x1b[31m#ai-access\x1b[0m or visit https://example.com/budget?team=a&b=2\nThen request access.",
+        Some(CodexErrorInfo::GatewaySpendLimitExceeded),
+    );
+
+    let mut terminal =
+        Terminal::new(TestBackend::new(/*width*/ 80, /*height*/ 2)).expect("terminal");
+    while let Ok(event) = rx.try_recv() {
+        if let AppEvent::InsertHistoryCell(cell) = event {
+            terminal
+                .draw(|frame| cell.render(frame.area(), frame.buffer_mut()))
+                .expect("render gateway error");
+        }
+    }
+    insta::assert_snapshot!(terminal.backend().to_string(), @r#"
+    "■ Ask in #ai-access or visit https://example.com/budget?team=a&b=2              "
+    "Then request access.                                                            "
+    "#);
+}
+
+#[tokio::test]
 async fn academic_researchers_usage_limit_renders_admin_guidance() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     let error = codex_protocol::error::UsageLimitReachedError {

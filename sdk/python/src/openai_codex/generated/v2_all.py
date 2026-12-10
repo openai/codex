@@ -630,6 +630,7 @@ class CodexErrorInfoValue(str, Enum):
     api_key_spend_limit_exceeded = "apiKeySpendLimitExceeded"
     project_spend_limit_exceeded = "projectSpendLimitExceeded"
     organization_spend_limit_exceeded = "organizationSpendLimitExceeded"
+    gateway_spend_limit_exceeded = "gatewaySpendLimitExceeded"
     rate_limit_exceeded = "rateLimitExceeded"
     flex_unavailable = "flexUnavailable"
     server_overloaded = "serverOverloaded"

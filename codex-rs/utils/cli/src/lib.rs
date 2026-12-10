@@ -7,6 +7,7 @@ mod override_usage;
 mod resume_command;
 mod sandbox_mode_cli_arg;
 mod shared_options;
+mod terminal_text;
 
 pub use approval_mode_cli_arg::ApprovalModeCliArg;
 pub use cloud_options::CloudOptions;
@@ -19,3 +20,4 @@ pub use resume_command::resume_command;
 pub use resume_command::resume_hint;
 pub use sandbox_mode_cli_arg::SandboxModeCliArg;
 pub use shared_options::SharedCliOptions;
+pub use terminal_text::sanitize_terminal_text;

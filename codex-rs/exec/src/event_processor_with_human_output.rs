@@ -7,12 +7,14 @@ use codex_app_server_protocol::PatchApplyStatus;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadTokenUsage;
+use codex_app_server_protocol::TurnError;
 use codex_app_server_protocol::TurnStatus;
 use codex_core::config::Config;
 use codex_exec_server::BoundOutput;
 use codex_model_provider_info::WireApi;
 use codex_protocol::num_format::format_with_separators;
 use codex_protocol::protocol::SessionConfiguredEvent;
+use codex_utils_cli::sanitize_terminal_text;
 use codex_utils_path_uri::PathUri;
 use codex_utils_sandbox_summary::summarize_permission_profile;
 use owo_colors::OwoColorize;
@@ -67,6 +69,14 @@ impl EventProcessorWithHumanOutput {
             last_total_token_usage: None,
             last_turn_diff: String::new(),
         }
+    }
+
+    fn render_turn_error(&mut self, error: &TurnError) {
+        self.output.stderr(format_args!(
+            "{} {}",
+            "ERROR:".style(self.red).style(self.bold),
+            sanitize_terminal_text(error.message.as_str().into())
+        ));
     }
 
     fn render_item_started(&mut self, item: &ThreadItemPayload) {
@@ -293,11 +303,7 @@ impl EventProcessor for EventProcessorWithHumanOutput {
                 CodexStatus::Running
             }
             ServerNotification::Error(notification) => {
-                self.output.stderr(format_args!(
-                    "{} {}",
-                    "ERROR:".style(self.red).style(self.bold),
-                    notification.error
-                ));
+                self.render_turn_error(&notification.error);
                 CodexStatus::Running
             }
             ServerNotification::DeprecationNotice(notification) => {
@@ -372,11 +378,7 @@ impl EventProcessor for EventProcessorWithHumanOutput {
                     self.final_message_rendered = false;
                     self.emit_final_message_on_shutdown = false;
                     if let Some(error) = notification.turn.error {
-                        self.output.stderr(format_args!(
-                            "{} {}",
-                            "ERROR:".style(self.red).style(self.bold),
-                            error
-                        ));
+                        self.render_turn_error(&error);
                     }
                     CodexStatus::InitiateShutdown
                 }

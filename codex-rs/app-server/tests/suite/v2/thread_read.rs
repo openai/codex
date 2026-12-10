@@ -9,6 +9,7 @@ use app_test_support::test_absolute_path;
 use app_test_support::to_response;
 use codex_app_server::in_process;
 use codex_app_server::in_process::InProcessStartArgs;
+use codex_app_server_protocol::AccountRateLimitsUpdatedNotification;
 use codex_app_server_protocol::ClientInfo;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::CodexErrorInfo;
@@ -2951,6 +2952,7 @@ async fn thread_items_read_validates_ids_before_history_access() -> Result<()> {
     Ok(())
 }
 
+#[test_case::test_case("spend_limit_reached", CodexErrorInfo::GatewaySpendLimitExceeded, "Ask in #ai-access.", "Ask in #ai-access."; "gateway_spend_limit_reached")]
 #[test_case::test_case("api_key_spend_limit_exceeded", CodexErrorInfo::ApiKeySpendLimitExceeded, "Request denied", "Your API key has reached its spend limit."; "api_key_spend_limit_exceeded")]
 #[test_case::test_case("project_spend_limit_exceeded", CodexErrorInfo::ProjectSpendLimitExceeded, "Request denied", "Your API project has reached its spend limit."; "project_spend_limit_exceeded")]
 #[test_case::test_case("organization_spend_limit_exceeded", CodexErrorInfo::OrganizationSpendLimitExceeded, "Request denied", "Your API organization has reached its spend limit."; "organization_spend_limit_exceeded")]
@@ -2964,11 +2966,18 @@ async fn thread_read_preserves_provider_error_after_failed_turn(
     expected_message: &str,
 ) -> Result<()> {
     let server = responses::start_mock_server().await;
-    let response_mock = responses::mount_sse_once(
-        &server,
-        responses::sse_failed("resp-1", code, provider_message),
-    )
-    .await;
+    let response = if code == "spend_limit_reached" {
+        wiremock::ResponseTemplate::new(429)
+            .insert_header("x-codex-primary-used-percent", "100")
+            .set_body_json(json!({"error": {
+                "type": "usage_limit_reached",
+                "code": code,
+                "message": provider_message,
+            }}))
+    } else {
+        responses::sse_response(responses::sse_failed("resp-1", code, provider_message))
+    };
+    let response_mock = responses::mount_response_once(&server, response).await;
     let codex_home = TempDir::new()?;
     MockResponsesConfig::new(&server.uri()).write(codex_home.path())?;
 
@@ -2997,6 +3006,17 @@ async fn thread_read_preserves_provider_error_after_failed_turn(
         .await?;
     let _: TurnStartResponse =
         timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(turn_start_id)).await??;
+    if code == "spend_limit_reached" {
+        let update: AccountRateLimitsUpdatedNotification = timeout(
+            DEFAULT_READ_TIMEOUT,
+            mcp.read_notification("account/rateLimits/updated"),
+        )
+        .await??;
+        assert_eq!(
+            update.rate_limits.primary.map(|window| window.used_percent),
+            Some(100)
+        );
+    }
     let live: ErrorNotification =
         timeout(DEFAULT_READ_TIMEOUT, mcp.read_notification("error")).await??;
     assert!(!live.will_retry);

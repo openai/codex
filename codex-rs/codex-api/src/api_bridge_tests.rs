@@ -816,6 +816,14 @@ fn map_api_error_distinguishes_http_quota_errors_from_rate_limits() {
     };
     for (error, expected) in [
         (
+            serde_json::json!({"type": "usage_limit_reached", "code": "different_code"}),
+            UsageLimitExceeded,
+        ),
+        (
+            serde_json::json!({"type": "insufficient_quota", "code": "spend_limit_reached"}),
+            UsageLimitExceeded,
+        ),
+        (
             serde_json::json!({"type": "insufficient_quota"}),
             UsageLimitExceeded,
         ),
@@ -861,6 +869,62 @@ fn map_api_error_distinguishes_http_quota_errors_from_rate_limits() {
         }));
 
         assert_eq!(err.to_codex_protocol_error(), expected, "{error}");
+    }
+}
+
+#[test]
+fn gateway_spend_limit_preserves_guidance_and_optional_rate_limits() {
+    let gateway_error = |message: Option<&str>, headers| {
+        let mut body = serde_json::json!({"error": {
+            "type": "usage_limit_reached",
+            "code": "spend_limit_reached",
+            "resets_at": "end of month"
+        }});
+        if let Some(message) = message {
+            body["error"]["message"] = message.into();
+        }
+        map_api_error(ApiError::Transport(TransportError::Http {
+            status: http::StatusCode::TOO_MANY_REQUESTS,
+            url: None,
+            headers: Some(headers),
+            body: Some(body.to_string()),
+            retry_after: None,
+        }))
+    };
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-codex-rate-limit-reached-type",
+        "workspace_owner_usage_limit_reached".parse().unwrap(),
+    );
+    let guidance = "Request access at https://example.com/budget";
+    let err = gateway_error(Some(guidance), headers);
+    assert_eq!(err.to_string(), guidance);
+    let CodexErrorDetails::GatewaySpendLimitExceeded { rate_limits, .. } = err.details() else {
+        panic!("expected gateway spend limit, got {err:?}");
+    };
+    assert_eq!(
+        rate_limits
+            .as_ref()
+            .and_then(|snapshot| snapshot.rate_limit_reached_type),
+        Some(RateLimitReachedType::WorkspaceOwnerUsageLimitReached)
+    );
+
+    for message in [None, Some("  \n")] {
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", "application/json".parse().unwrap());
+        let err = gateway_error(message, headers);
+        assert_eq!(
+            err.to_string(),
+            "You've reached your spend limit. Contact your administrator for more access."
+        );
+        assert!(matches!(
+            err.details(),
+            CodexErrorDetails::GatewaySpendLimitExceeded {
+                rate_limits: None,
+                ..
+            }
+        ));
     }
 }
 

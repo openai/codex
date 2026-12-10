@@ -1114,6 +1114,15 @@ whether the cap has been reached. Both rolling windows stay null.
 ChatGPT spend controls also carry `unit` (`"credit"` or `"usd"`). When an
 older server omits it, clients should assume `"credit"`.
 
+# Gateway spend-limit errors
+
+When a gateway rejects inference with HTTP 429, `error.type: "usage_limit_reached"`
+and `error.code: "spend_limit_reached"`, the turn fails without retrying.
+The `error` notification and the failed turn both carry
+`codexErrorInfo: "gatewaySpendLimitExceeded"`. Display the supplied `TurnError.message`
+as plain text so users see the gateway's instructions. Codex supplies a default
+message when the gateway omits its message or sends only whitespace.
+
 # Item history anchors
 
 Live notifications and turn history return the same `ThreadItem`. Each item has

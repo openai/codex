@@ -185,3 +185,48 @@ async fn exits_non_zero_when_server_reports_error() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_spend_limit_sanitizes_only_human_output() -> anyhow::Result<()> {
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    let server = responses::start_mock_server().await;
+    let message = concat!(
+        "\x1b[31mAsk\x1b[0m \x1b]8;id=help;https://example.com/hidden\x1b\\admin\x1b]8;;\x1b\\",
+        "\r\nVisit https://example.com/access?team=a&limit=50#request\x07",
+    );
+    let response = wiremock::ResponseTemplate::new(429).set_body_json(json!({"error": {
+        "type": "usage_limit_reached",
+        "code": "spend_limit_reached",
+        "message": message,
+    }}));
+    responses::mount_response_sequence(&server, vec![response; 2]).await;
+
+    let test = test_codex_exec();
+    let run = |args: &[&str]| {
+        test.cmd_with_server(&server)
+            .arg("--skip-git-repo-check")
+            .args(args)
+            .arg("hello")
+            .assert()
+            .code(1)
+    };
+    let human = run(&["--color", "never"]);
+    let stderr = std::str::from_utf8(&human.get_output().stderr)?;
+    assert!(
+        stderr
+            .contains("ERROR: Ask admin\nVisit https://example.com/access?team=a&limit=50#request"),
+        "{stderr:?}"
+    );
+    assert!(!stderr.contains(['\x1b', '\r', '\x07']), "{stderr:?}");
+
+    let json_output = run(&["--json"]);
+    let stdout = std::str::from_utf8(&json_output.get_output().stdout)?;
+    let terminal: serde_json::Value = serde_json::from_str(stdout.lines().last().unwrap())?;
+    assert_eq!(
+        terminal,
+        json!({"type": "turn.failed", "error": {"message": message}})
+    );
+    Ok(())
+}

@@ -259,6 +259,11 @@ pub enum CodexErrorDetails {
         SpendLimitScope::Organization => "organization",
     })]
     APISpendLimitExceeded(SpendLimitScope),
+    #[error("{message}")]
+    GatewaySpendLimitExceeded {
+        message: String,
+        rate_limits: Option<Box<RateLimitSnapshot>>,
+    },
     #[error(
         "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus."
     )]
@@ -543,6 +548,7 @@ impl CodexErr {
             | CodexErrorDetails::UsageNotIncluded
             | CodexErrorDetails::QuotaExceeded
             | CodexErrorDetails::APISpendLimitExceeded(_)
+            | CodexErrorDetails::GatewaySpendLimitExceeded { .. }
             | CodexErrorDetails::InvalidImageRequest()
             | CodexErrorDetails::InvalidRequest(_)
             | CodexErrorDetails::InvalidAudioInput { .. }
@@ -632,6 +638,9 @@ impl CodexErr {
                 CodexErrorInfo::OrganizationSpendLimitExceeded
             }
             CodexErrorDetails::RateLimitExceeded(_) => CodexErrorInfo::RateLimitExceeded,
+            CodexErrorDetails::GatewaySpendLimitExceeded { .. } => {
+                CodexErrorInfo::GatewaySpendLimitExceeded
+            }
             CodexErrorDetails::UsageLimitReached(_)
             | CodexErrorDetails::QuotaExceeded
             | CodexErrorDetails::UsageNotIncluded => CodexErrorInfo::UsageLimitExceeded,

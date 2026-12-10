@@ -5,6 +5,7 @@ use crate::style::accent_color;
 use crate::terminal_hyperlinks::LineWrapPolicy;
 use crate::terminal_hyperlinks::remap_source_wrapped_line;
 use crate::wrapping::adaptive_wrap_line_to_width;
+use codex_utils_cli::sanitize_terminal_text;
 
 #[cfg_attr(not(test), allow(dead_code))]
 const RECAP_HEADING: &str = "Conversation recap";
@@ -361,10 +362,11 @@ impl HistoryCell for InterruptionNotice {
 }
 
 pub(crate) fn new_error_event(message: String) -> PlainHistoryCell {
-    // Use a hair space (U+200A) to create a subtle, near-invisible separation
-    // before the text. VS16 is intentionally omitted to keep spacing tighter
-    // in terminals like Ghostty.
-    let lines: Vec<Line<'static>> = vec![vec![format!("■ {message}").red()].into()];
+    let message = sanitize_terminal_text(message.into());
+    let lines = prefix_lines(Text::from(message).lines, "■ ".into(), "".into())
+        .into_iter()
+        .map(Line::red)
+        .collect();
     PlainHistoryCell { lines }
 }
 

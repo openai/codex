@@ -75,6 +75,7 @@ pub(crate) fn is_terminal_sampling_outcome(error: &CodexErr) -> bool {
             | CodexErrorDetails::UsageAccountingFailed(_)
             | CodexErrorDetails::SessionBudgetExceeded
             | CodexErrorDetails::APISpendLimitExceeded(_)
+            | CodexErrorDetails::GatewaySpendLimitExceeded { .. }
             | CodexErrorDetails::InferenceHookDenied { .. }
     )
 }
