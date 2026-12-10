@@ -124,6 +124,25 @@ pub(super) async fn try_submit_user_turn(
                     &text,
                     fork_name,
                 );
+            } else if is_user_prompt
+                && app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud
+                && matches!(
+                    admission,
+                    UserMessageAdmission::Started(_) | UserMessageAdmission::StartResponse(_)
+                )
+                && app.chat_widget.thread_name().is_none()
+                && !app.threads.side_threads.contains_key(&thread_id)
+                && !app_server.side_chat_fork_names.contains_key(&thread_id)
+                && let Some(text) = super::thread_title::user_message_text(items)
+            {
+                // The user item may arrive only after the user has switched tasks.
+                app.generate_thread_title(
+                    app_server,
+                    thread_id,
+                    ThreadTitleDestination::Automatic,
+                    &text,
+                    /*expected_name*/ None,
+                );
             }
             if let Some(selection) = selection {
                 if selection.model.is_some() {

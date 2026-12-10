@@ -93,13 +93,23 @@ fn bounds_the_entire_title_prompt_for_dense_unicode() {
     }
 }
 
-#[tokio::test]
-async fn cloud_conversations_save_the_first_message_if_generation_is_unavailable()
+#[tokio::test(start_paused = true)]
+async fn cloud_admission_names_the_thread_even_if_the_first_item_is_still_in_flight()
 -> color_eyre::Result<()> {
+    check_saved_cloud_title(/*on_admission*/ true).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn cloud_completion_names_from_history_outside_the_viewport() -> color_eyre::Result<()> {
+    check_saved_cloud_title(/*on_admission*/ false).await
+}
+
+async fn check_saved_cloud_title(on_admission: bool) -> color_eyre::Result<()> {
     use codex_app_server_client::CloudOperation;
+    use codex_app_server_client::CloudUserMessageReceipt;
     use codex_app_server_protocol::ClientRequest;
 
-    let mut app = make_test_app().await;
+    let (mut app, mut events, mut ops) = crate::app::tests::make_test_app_with_channels().await;
     let thread_id = ThreadId::new();
     let (client, mut commands, _server_events) =
         codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
@@ -109,31 +119,87 @@ async fn cloud_conversations_save_the_first_message_if_generation_is_unavailable
         crate::app_server_session::ThreadParamsMode::Cloud,
     );
     let mut tui = crate::tui::test_support::make_test_tui()?;
-    let (tx, mut events) = unbounded_channel();
-    app.app_event_tx = AppEventSender::new(tx);
-    app.bind_thread_view(Some(thread_id));
-    app.configure_test_thread(thread_id);
+    let session = crate::app::tests::test_thread_session(thread_id, app.config.cwd.to_path_buf());
+    app.enqueue_primary_thread_session(session, vec![]).await?;
     app.chat_widget
         .setup_terminal_title(vec![crate::bottom_pane::TerminalTitleItem::ThreadName]);
 
-    app.handle_active_thread_event(
-        &mut tui,
-        &mut app_server,
-        ThreadBufferedEvent::Notification(Box::new(ServerNotification::ItemCompleted(
-            ItemCompletedNotification::new(
-                thread_id.to_string(),
-                "first-turn".to_string(),
-                title_user_message("first-message", "Fix the **login** timeout"),
-                /*started_at_ms*/ None,
-                /*completed_at_ms*/ 0,
-            ),
-        ))),
-    )
-    .await?;
-    insta::assert_snapshot!(
-        app.chat_widget.last_terminal_title.as_deref().unwrap_or_default(),
-        @"Fix the login timeout"
-    );
+    let follow_up = "Check that status";
+    if on_admission {
+        app.chat_widget.apply_external_edit(follow_up.into());
+        app.chat_widget.handle_key_event(KeyCode::Enter.into());
+        let op = std::iter::from_fn(|| ops.try_recv().ok())
+            .find(|op| matches!(op, AppCommand::UserTurn { .. }))
+            .expect("submit prompt");
+        let admit = async {
+            let command = commands.recv().await.expect("submit prompt");
+            let turn = crate::app::tests::test_turn("second-turn", TurnStatus::InProgress, vec![]);
+            let receipt = serde_json::to_value(CloudUserMessageReceipt::Started(turn)).unwrap();
+            command.response.send(Ok(Ok(receipt))).unwrap();
+        };
+        let (submitted, ()) =
+            tokio::join!(app.submit_thread_op(&mut app_server, thread_id, op), admit);
+        submitted?;
+    } else {
+        app.ensure_thread_channel(thread_id)
+            .history_may_be_incomplete = true;
+        app.handle_active_thread_event(
+            &mut tui,
+            &mut app_server,
+            ThreadBufferedEvent::Notification(Box::new(ServerNotification::ItemCompleted(
+                ItemCompletedNotification::new(
+                    thread_id.to_string(),
+                    "second-turn".into(),
+                    title_user_message("follow-up", follow_up),
+                    /*started_at_ms*/ None,
+                    /*completed_at_ms*/ 0,
+                ),
+            ))),
+        )
+        .await?;
+    }
+
+    // Never show the follow-up as a provisional title, even if Cloud is slow.
+    assert_eq!(app.chat_widget.thread_name(), None);
+    if on_admission {
+        let other = ThreadId::new();
+        app.bind_thread_view(Some(other));
+        app.configure_test_thread(other);
+    }
+
+    let first = serde_json::json!({
+        "turnId": "first-turn",
+        "item": {"type": "userMessage", "id": "first-message", "content": [
+            {"type": "image", "url": "data:image/png;base64,AA=="},
+            {"type": "text", "text": "Fix the **login** timeout"},
+        ]},
+    });
+    for (cursor, data, next) in [
+        (None, vec![], None),
+        (None, vec![], Some("next")),
+        (Some("next"), vec![first], None),
+    ] {
+        let read = commands.recv().await.expect("read stored prompts");
+        let CloudOperation::Request(request) = read.operation else {
+            panic!("expected history read")
+        };
+        let ClientRequest::ThreadItemsList { params, .. } = *request else {
+            panic!("expected item page")
+        };
+        let mut expected = crate::app_server_session::thread_items_page_params(
+            thread_id,
+            /*turn_id*/ None,
+            cursor.map(str::to_owned),
+            if cursor.is_none() { 1 } else { 16 },
+        );
+        expected.sort_direction = Some(codex_app_server_protocol::SortDirection::Asc);
+        assert_eq!(params, expected);
+        read.response
+            .send(Ok(Ok(
+                serde_json::json!({"data": data, "nextCursor": next}),
+            )))
+            .unwrap();
+    }
     let read = commands.recv().await.expect("read the saved Cloud title");
     assert!(matches!(
         read.operation,
@@ -152,12 +218,14 @@ async fn cloud_conversations_save_the_first_message_if_generation_is_unavailable
         .send(Ok(Ok(serde_json::json!({"thread": thread}))))
         .unwrap();
     let rename = commands.recv().await.expect("save the Cloud title");
-    assert!(matches!(
-        rename.operation,
-        CloudOperation::Request(request)
-            if matches!(request.as_ref(), ClientRequest::ThreadSetName { params, .. }
-                if params.thread_id == thread_id.to_string() && params.name == "Fix the login timeout")
-    ));
+    let CloudOperation::Request(request) = rename.operation else {
+        panic!("expected title write")
+    };
+    let ClientRequest::ThreadSetName { params, .. } = *request else {
+        panic!("expected title write")
+    };
+    assert_eq!(params.thread_id, thread_id.to_string());
+    assert_eq!(params.name, "Fix the login timeout");
     app.cloud_title_shutdown.send(()).unwrap();
     assert!(app.cloud_title_shutdown.closed().now_or_never().is_none());
     rename.response.send(Ok(Ok(serde_json::json!({})))).unwrap();
@@ -171,6 +239,16 @@ async fn cloud_conversations_save_the_first_message_if_generation_is_unavailable
     }
 
     assert!(app.threads.pending_thread_titles.is_empty());
+    app.chat_widget
+        .on_thread_name_updated(thread_id, Some(params.name));
+    if on_admission {
+        assert_eq!(app.chat_widget.thread_name(), None);
+    } else {
+        insta::assert_snapshot!(
+            app.chat_widget.last_terminal_title.as_deref().unwrap_or_default(),
+            @"Fix the login timeout"
+        );
+    }
     assert!(commands.try_recv().is_err());
     Ok(())
 }
