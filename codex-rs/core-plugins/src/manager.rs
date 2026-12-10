@@ -1,3 +1,5 @@
+mod skill_catalog;
+
 #[path = "manager_errors.rs"]
 mod errors;
 pub use errors::PluginInstallError;
@@ -194,6 +196,7 @@ pub struct PluginsConfigInput {
     pub chatgpt_base_url: String,
     pub product_sku: Option<String>,
     plugin_recommendations_enabled: bool,
+    skill_catalog_cwd: Option<AbsolutePathBuf>,
     http_client_factory: HttpClientFactory,
     remote_http_clients: Arc<OnceLock<Arc<dyn HttpClientSelector>>>,
     runtime_http_clients: Arc<OnceLock<Arc<dyn HttpClientSelector>>>,
@@ -223,10 +226,17 @@ impl PluginsConfigInput {
             http_client_factory,
             product_sku,
             plugin_recommendations_enabled: false,
+            skill_catalog_cwd: None,
             remote_http_clients: Arc::new(OnceLock::new()),
             runtime_http_clients: Arc::new(OnceLock::new()),
             runtime_auth_mode: None,
         }
+    }
+
+    /// Only grouped catalogs need marketplace priority and plugin descriptions.
+    pub fn with_skill_catalog(mut self, cwd: Option<AbsolutePathBuf>) -> Self {
+        self.skill_catalog_cwd = cwd;
+        self
     }
 
     pub fn with_plugin_recommendations_enabled(mut self, enabled: bool) -> Self {
@@ -1139,7 +1149,9 @@ impl PluginsManager {
                 auth_identity.clone(),
             );
             if let Some(plugins) = self.cached_loaded_plugins(&cache_key) {
-                let outcome = self.resolve_loaded_plugins_for_auth(plugins, auth_mode);
+                let outcome = self
+                    .resolve_loaded_plugins_for_auth(plugins, auth_mode, config)
+                    .await;
                 if *auth_change_receiver.borrow() == auth_revision {
                     cache_outcome.record();
                     return outcome;
@@ -1170,7 +1182,9 @@ impl PluginsManager {
                 continue;
             }
             if let Some(plugins) = self.cached_loaded_plugins(&cache_key) {
-                let outcome = self.resolve_loaded_plugins_for_auth(plugins, auth_mode);
+                let outcome = self
+                    .resolve_loaded_plugins_for_auth(plugins, auth_mode, config)
+                    .await;
                 if *auth_change_receiver.borrow() == auth_revision {
                     cache_outcome.record();
                     return outcome;
@@ -1212,7 +1226,9 @@ impl PluginsManager {
                 plugins.clone(),
                 plugin_skill_snapshots,
             );
-            let outcome = self.resolve_loaded_plugins_for_auth(plugins, auth_mode);
+            let outcome = self
+                .resolve_loaded_plugins_for_auth(plugins, auth_mode, config)
+                .await;
             if *auth_change_receiver.borrow() == auth_revision {
                 cache_outcome.record();
                 return outcome;
@@ -1223,10 +1239,11 @@ impl PluginsManager {
         }
     }
 
-    fn resolve_loaded_plugins_for_auth(
+    async fn resolve_loaded_plugins_for_auth(
         &self,
         mut plugins: Vec<LoadedPlugin>,
         auth_mode: Option<AuthMode>,
+        config: &PluginsConfigInput,
     ) -> PluginLoadOutcome {
         let target_curated_marketplace = target_curated_marketplace(auth_mode);
         plugins.retain(|plugin| {
@@ -1244,7 +1261,13 @@ impl PluginsManager {
                 plugin_active,
             );
         }
-        PluginLoadOutcome::from_plugins(plugins)
+        let mut outcome = PluginLoadOutcome::from_plugins(plugins);
+        // Marketplace policy and display data can change independently of installed skills.
+        if let Some(cwd) = &config.skill_catalog_cwd {
+            outcome.skill_catalog =
+                Arc::new(self.load_plugin_index(config, outcome.plugins(), cwd).await);
+        }
+        outcome
     }
 
     pub fn clear_cache(&self) {

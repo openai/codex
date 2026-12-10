@@ -561,3 +561,212 @@ async fn plugins_for_config_discards_in_flight_load_after_account_change() {
         vec!["remote-only@openai-curated-remote".to_string()]
     );
 }
+
+#[tokio::test]
+async fn skill_catalog_priority_follows_the_layer_that_actually_enables_the_plugin() {
+    use codex_utils_plugins::PluginPriority;
+
+    let home = TempDir::new().unwrap();
+    write_cached_plugin(home.path(), "example", "manual");
+    let manager = test_plugins_manager(home.path().to_path_buf());
+    let enabled = r#"[plugins."manual@example"]
+enabled = true"#;
+    let settings = r#"[plugins."manual@example".apps]"#;
+    for (system, user, expected) in [
+        (enabled, settings, PluginPriority::Managed),
+        (settings, enabled, PluginPriority::User),
+        (enabled, enabled, PluginPriority::User),
+    ] {
+        let mut config = load_config(home.path(), home.path())
+            .await
+            .with_skill_catalog(Some(home.path().to_path_buf().abs()));
+        config.plugins_enabled = true;
+        config.config_layer_stack = ConfigLayerStack::new(
+            vec![
+                ConfigLayerEntry::new(
+                    ConfigLayerSource::System {
+                        file: home.path().join("system.toml").abs(),
+                    },
+                    toml::from_str(system).unwrap(),
+                ),
+                ConfigLayerEntry::new(
+                    ConfigLayerSource::User {
+                        file: home.path().join(CONFIG_TOML_FILE).abs(),
+                        profile: None,
+                    },
+                    toml::from_str(user).unwrap(),
+                ),
+            ],
+            ConfigRequirements::default(),
+            ConfigRequirementsToml::default(),
+        )
+        .unwrap();
+        config.plugins = config
+            .config_layer_stack
+            .effective_config()
+            .try_into::<codex_config::config_toml::ConfigToml>()
+            .unwrap()
+            .plugins;
+        let loaded = manager.plugins_for_config(&config).await;
+        assert_eq!(
+            loaded.skill_catalog.plugins["manual@example"].priority,
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn skill_catalog_metadata_tracks_current_policy_and_reuses_loaded_inventory() {
+    let home = TempDir::new().unwrap();
+    let marketplace = home.path().join("marketplace");
+    for name in ["manual", "default"] {
+        write_cached_plugin(home.path(), "example", name);
+    }
+    write_file(
+        &marketplace.join(".agents/plugins/marketplace.json"),
+        r#"{"name":"example","plugins":[
+            {"name":"manual","source":{"source":"local","path":"./manual"}},
+            {"name":"default","source":{"source":"local","path":"./default"},"policy":{"installation":"INSTALLED_BY_DEFAULT"}}
+        ]}"#,
+    );
+    write_file(
+        &home.path().join(CONFIG_TOML_FILE),
+        &format!(
+            r#"
+[features]
+plugins = true
+[marketplaces.example]
+source_type = "local"
+source = {marketplace:?}
+[plugins."manual@example"]
+enabled = true
+[plugins."default@example"]
+enabled = true
+"#
+        ),
+    );
+    let config = load_config(home.path(), &marketplace)
+        .await
+        .with_skill_catalog(Some(
+            AbsolutePathBuf::try_from(marketplace.clone()).unwrap(),
+        ));
+    let manager = test_plugins_manager(home.path().to_path_buf());
+    let mut default_remote = remote_installed_plugin("remote-default");
+    default_remote.install_policy =
+        codex_app_server_protocol::PluginInstallPolicy::InstalledByDefault;
+    manager.write_remote_installed_plugins_cache(vec![
+        default_remote,
+        remote_installed_plugin("remote-manual"),
+    ]);
+    let loaded = manager.plugins_for_config(&config).await;
+    let plugins = &loaded.skill_catalog.plugins;
+    use codex_utils_plugins::PluginPriority;
+    assert_eq!(plugins["manual@example"].priority, PluginPriority::User);
+    assert_eq!(
+        plugins["default@example"].priority,
+        PluginPriority::MarketplaceDefault
+    );
+    let remote = &plugins["remote-default@openai-curated-remote"];
+    assert_eq!(
+        remote.remote_id.as_deref(),
+        Some("plugins~Plugin_remote-default")
+    );
+    assert_eq!(remote.priority, PluginPriority::MarketplaceDefault);
+    assert_eq!(
+        plugins["remote-manual@openai-curated-remote"].priority,
+        PluginPriority::User
+    );
+    let snapshots = manager.plugin_skill_snapshots_for_config(&config).unwrap();
+    let mut with_logo = remote_installed_plugin("remote-default");
+    with_logo.install_policy = codex_app_server_protocol::PluginInstallPolicy::InstalledByDefault;
+    with_logo.interface = Some(serde_json::from_value(serde_json::json!({
+        "logoUrl": "https://example.com/icon.png", "capabilities": [], "screenshots": [], "screenshotUrls": []
+    })).unwrap());
+    manager.write_remote_installed_plugins_cache(vec![
+        with_logo,
+        remote_installed_plugin("remote-manual"),
+    ]);
+    let again = manager.plugins_for_config(&config).await;
+    assert_eq!(loaded.skill_catalog, again.skill_catalog);
+    assert_eq!(
+        manager.plugin_skill_snapshots_for_config(&config).as_ref(),
+        Some(&snapshots)
+    );
+    write_file(
+        &marketplace.join(".agents/plugins/marketplace.json"),
+        r#"{"name":"example","plugins":[
+            {"name":"manual","source":{"source":"local","path":"./manual"},"policy":{"installation":"INSTALLED_BY_DEFAULT"}}
+        ]}"#,
+    );
+    let changed = remote_installed_plugin("remote-default");
+    manager.write_remote_installed_plugins_cache(vec![
+        changed,
+        remote_installed_plugin("remote-manual"),
+    ]);
+    let refreshed = manager.plugins_for_config(&config).await;
+    assert_eq!(
+        refreshed.skill_catalog.plugins["remote-default@openai-curated-remote"].priority,
+        PluginPriority::User
+    );
+    assert_eq!(
+        refreshed.skill_catalog.plugins["manual@example"].priority,
+        PluginPriority::MarketplaceDefault
+    );
+    assert_eq!(
+        refreshed.skill_catalog.plugins["default@example"].priority,
+        PluginPriority::User
+    );
+    assert_eq!(
+        manager.plugin_skill_snapshots_for_config(&config).as_ref(),
+        Some(&snapshots)
+    );
+    let legacy = manager
+        .plugins_for_config(&config.with_skill_catalog(/*cwd*/ None))
+        .await;
+    assert!(legacy.skill_catalog.plugins.is_empty());
+}
+
+#[tokio::test]
+async fn replacement_cannot_inherit_another_bundles_description() {
+    let home = TempDir::new().unwrap();
+    let manager = test_plugins_manager_with_options(
+        home.path().to_path_buf(),
+        Some(Product::Codex),
+        Some(AuthMode::Chatgpt),
+    );
+    let mut remote = remote_installed_linear_plugin();
+    let id = PluginId::new(remote.name.clone(), remote.marketplace_name.clone()).unwrap();
+    write_cached_plugin(home.path(), &remote.marketplace_name, &remote.name);
+    write_file(
+        &home.path().join(CONFIG_TOML_FILE),
+        "[features]\nplugins = true\n",
+    );
+    write_file(
+        &home
+            .path()
+            .join("plugins/cache/openai-curated-remote/linear/local/.codex-plugin/plugin.json"),
+        r#"{"name":"linear","description":"Old bundle"}"#,
+    );
+    manager
+        .store
+        .write_remote_plugin_id(&id, &remote.id)
+        .unwrap();
+    let config = load_config(home.path(), home.path())
+        .await
+        .with_skill_catalog(Some(home.path().to_path_buf().abs()));
+    manager.write_remote_installed_plugins_cache(vec![remote.clone()]);
+    let loaded = manager.plugins_for_config(&config).await;
+    assert_eq!(
+        loaded.skill_catalog.plugins[&id.as_key()]
+            .description
+            .as_deref(),
+        Some("Old bundle")
+    );
+    remote.id = "plugins~Plugin_replacement".into();
+    manager.write_remote_installed_plugins_cache(vec![remote]);
+    let replacement = manager.plugins_for_config(&config).await;
+    assert_eq!(
+        replacement.skill_catalog.plugins[&id.as_key()].description,
+        None
+    );
+}
