@@ -241,3 +241,99 @@ fn audio_data_url_encodes_all_padding_lengths_directly_into_the_url() {
         );
     }
 }
+
+fn pcm16_wav(rate: u32, frames: u32) -> Vec<u8> {
+    let data_len = 2 * frames;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + data_len).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(rate.to_le_bytes());
+    wav.extend((2 * rate).to_le_bytes());
+    wav.extend(2u16.to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(data_len.to_le_bytes());
+    wav.resize(44 + data_len as usize, /*value*/ 0);
+    wav
+}
+
+fn short_riff() -> Vec<u8> {
+    // 22.656 seconds of mono PCM16 with the RIFF length four bytes short.
+    let mut wav = pcm16_wav(/*rate*/ 48_000, /*frames*/ 1_087_488);
+    let short_size = (wav.len() - 12) as u32;
+    wav[4..8].copy_from_slice(&short_size.to_le_bytes());
+    wav
+}
+
+#[test]
+fn short_riff_estimate_matches_valid_without_modifying_inline_payload() {
+    let mut wav = short_riff();
+    let mut url = audio_data_url("audio/wav", &wav);
+    assert_eq!(short_pcm16_riff_samples(&wav), Some(543_744));
+    assert_eq!(estimate_inline_audio_context_tokens(&url), 227);
+    assert_eq!(cached_audio_sample_count(&url), None);
+    let prepared = prepare_inline_audio(&mut url).unwrap();
+    assert_eq!(prepared.token_count(&url), approx_token_count(&url));
+    assert_eq!(prepared.bytes, wav);
+    assert_eq!(url, audio_data_url("audio/wav", &wav));
+    let size = (wav.len() - 8) as u32;
+    wav[4..8].copy_from_slice(&size.to_le_bytes());
+    assert_eq!(short_pcm16_riff_samples(&wav), None);
+    assert_eq!(
+        estimate_inline_audio_context_tokens(&audio_data_url("audio/wav", &wav)),
+        227
+    );
+}
+
+#[test]
+fn short_riff_recovery_requires_matching_header_and_payload() {
+    let mut wav = short_riff();
+    for i in [0, 4, 8, 12, 16, 20, 22, 24, 28, 32, 34, 36, 40] {
+        wav[i] ^= 1;
+        assert_eq!(short_pcm16_riff_samples(&wav), None);
+        wav[i] ^= 1;
+    }
+    wav.pop();
+    assert_eq!(short_pcm16_riff_samples(&wav), None);
+    assert_eq!(short_pcm16_riff_samples(&wav[..43]), None);
+}
+
+#[test]
+fn small_unreadable_audio_keeps_its_encoded_size_estimate() {
+    let url = audio_data_url("audio/wav", b"not audio");
+    assert_eq!(
+        estimate_inline_audio_context_tokens(&url),
+        approx_token_count(&url)
+    );
+}
+
+#[test]
+fn unreadable_audio_is_capped_only_for_context_estimates() {
+    for mime in ["audio/wav", "audio/mpeg"] {
+        let mut url = audio_data_url(mime, &[0; 48_000]);
+        let encoded_cost = approx_token_count(&url);
+        assert!(encoded_cost > 16_000);
+        assert_eq!(estimate_inline_audio_context_tokens(&url), 12_000);
+        let prepared = prepare_inline_audio(&mut url).unwrap();
+        assert_eq!(prepared.token_count(&url), encoded_cost);
+        let audio = AudioReference::Inline { audio_url: url };
+        assert_eq!(estimate_tool_audio_tokens(&audio), encoded_cost);
+        assert_eq!(
+            estimate_tool_audio_tokens_without_cache(&audio),
+            encoded_cost
+        );
+    }
+}
+
+#[test]
+fn measured_inline_audio_is_not_capped_by_the_fallback() {
+    // One sample per second keeps the fixture small.
+    let wav = pcm16_wav(/*rate*/ 1, MAX_AUDIO_SECONDS as u32 + 1);
+    assert_eq!(
+        estimate_inline_audio_context_tokens(&audio_data_url("audio/wav", &wav)),
+        12_010
+    );
+}

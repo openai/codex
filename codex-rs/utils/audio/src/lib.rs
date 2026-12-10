@@ -43,7 +43,15 @@ pub const MAX_AUDIO_SECONDS: u64 = 20 * 60;
 /// Responses hydrates each recording as 24 kHz mono PCM16.
 pub const RESPONSES_SAMPLE_RATE: u64 = 24_000;
 
-type AudioDurationCache = BlockingLruCache<[u8; 20], Arc<OnceLock<Option<u64>>>>;
+// Keep the source of the duration so a context estimate cannot change which
+// audio survives tool truncation when a rollout is replayed.
+#[derive(Clone, Copy)]
+enum AudioSamples {
+    Probed(u64),
+    Recovered(u64),
+}
+
+type AudioDurationCache = BlockingLruCache<[u8; 20], Arc<OnceLock<Option<AudioSamples>>>>;
 
 static AUDIO_DURATION_CACHE: LazyLock<AudioDurationCache> = LazyLock::new(|| {
     BlockingLruCache::new(NonZeroUsize::new(AUDIO_DURATION_CACHE_SIZE).unwrap_or(NonZeroUsize::MIN))
@@ -196,6 +204,19 @@ fn estimate_tool_audio_tokens_with(
     }
 }
 
+/// Estimate an inline clip already in history. Tool admission and replay must
+/// keep using the original probe and encoded-size fallback.
+pub fn estimate_inline_audio_context_tokens(audio_url: &str) -> usize {
+    match cached_audio_samples(audio_url) {
+        Some(AudioSamples::Probed(samples) | AudioSamples::Recovered(samples)) => {
+            tokens_for_samples(samples)
+        }
+        None => {
+            approx_token_count(audio_url).min(estimate_file_audio_tokens(/*duration*/ None))
+        }
+    }
+}
+
 /// Estimates audio tokens from decoded duration, falling back to the data URL size.
 fn estimate_audio_token_count(audio_url: &str) -> usize {
     token_count_from_samples(audio_url, cached_audio_sample_count(audio_url))
@@ -208,19 +229,34 @@ fn estimate_audio_token_count_without_cache(audio_url: &str) -> usize {
 }
 
 fn token_count_from_samples(audio_url: &str, samples: Option<u64>) -> usize {
-    match samples {
-        Some(samples) => usize::try_from(
-            samples.div_ceil(RESPONSES_SAMPLE_RATE / u64::from(AUDIO_TOKENS_PER_SECOND)),
-        )
-        .unwrap_or(usize::MAX),
-        None => approx_token_count(audio_url),
-    }
+    samples
+        .map(tokens_for_samples)
+        .unwrap_or_else(|| approx_token_count(audio_url))
+}
+
+fn tokens_for_samples(samples: u64) -> usize {
+    usize::try_from(samples.div_ceil(RESPONSES_SAMPLE_RATE / u64::from(AUDIO_TOKENS_PER_SECOND)))
+        .unwrap_or(usize::MAX)
 }
 
 /// Shares the 24 kHz sample estimate used for token estimation on multi-thread runtimes.
 pub fn cached_audio_sample_count(audio_url: &str) -> Option<u64> {
+    match cached_audio_samples(audio_url) {
+        Some(AudioSamples::Probed(samples)) => Some(samples),
+        Some(AudioSamples::Recovered(_)) | None => None,
+    }
+}
+
+fn cached_audio_samples(audio_url: &str) -> Option<AudioSamples> {
     AUDIO_DURATION_CACHE.get_or_init(sha1_digest(audio_url.as_bytes()), || {
-        audio_sample_count(audio_url)
+        let (mime, bytes) = decode_audio(audio_url).ok()?;
+        if let Some(samples) = decoded_sample_count(mime, &bytes) {
+            return Some(AudioSamples::Probed(samples));
+        }
+        if mime == "audio/wav" {
+            return short_pcm16_riff_samples(&bytes).map(AudioSamples::Recovered);
+        }
+        None
     })
 }
 
@@ -235,6 +271,46 @@ pub fn audio_sample_count(audio_url: &str) -> Option<u64> {
 fn normalized_samples(ticks: u64, numerator: u32, denominator: u32) -> u64 {
     let scaled = u128::from(ticks) * u128::from(numerator) * u128::from(RESPONSES_SAMPLE_RATE);
     u64::try_from(scaled.div_ceil(u128::from(denominator))).unwrap_or(u64::MAX)
+}
+
+// Some PCM16 writers omit the four-byte WAVE tag from the RIFF length.
+// Restrict recovery to a canonical header with internally consistent frame
+// metadata and exactly the declared data payload. Never infer missing samples.
+fn short_pcm16_riff_samples(bytes: &[u8]) -> Option<u64> {
+    if bytes.len() <= 44
+        || &bytes[..4] != b"RIFF"
+        || &bytes[8..16] != b"WAVEfmt "
+        || &bytes[36..40] != b"data"
+    {
+        return None;
+    }
+    let u16_at = |i: usize| u16::from_le_bytes([bytes[i], bytes[i + 1]]);
+    let u32_at =
+        |i: usize| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
+    let channels = u16_at(22);
+    let rate = u32_at(24);
+    let stride = u16_at(32);
+    let data_len = u32_at(40);
+    let size = u32::try_from(bytes.len() - 8).ok()?;
+    if u32_at(4) != size - 4
+        || u32_at(16) != 16
+        || u16_at(20) != 1
+        || u16_at(34) != 16
+        || channels == 0
+        || channels.checked_mul(2) != Some(stride)
+        || rate == 0
+        || rate.checked_mul(u32::from(stride)) != Some(u32_at(28))
+        || data_len != size - 36
+        || !data_len.is_multiple_of(u32::from(stride))
+    {
+        return None;
+    }
+    let frames = data_len / u32::from(stride);
+    Some(normalized_samples(
+        u64::from(frames),
+        /*numerator*/ 1,
+        rate,
+    ))
 }
 
 fn decoded_sample_count(canonical_mime: &str, bytes: &[u8]) -> Option<u64> {
