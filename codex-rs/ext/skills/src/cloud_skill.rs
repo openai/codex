@@ -26,6 +26,7 @@ fn cloud_catalog_query(
         turn_id: turn_id.map(str::to_owned),
         executor_roots: Vec::new(),
         host_snapshot: None,
+        include_plugin_descriptions: false,
         include_host_skills: false,
         include_bundled_skills: state.config().bundled_skills_enabled,
         include_cloud_skills: true,

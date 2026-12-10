@@ -7,7 +7,7 @@ use codex_utils_path_uri::PathUri;
 use std::sync::Arc;
 
 /// Source authority that owns a skill package and must be used to read it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
 pub enum SkillSourceKind {
     /// Codex-hosted skills, including bundled, user, repo, plugin-installed,
     /// and downloaded/materialized remote skills.
@@ -203,9 +203,14 @@ pub struct SkillCatalogEntry {
     pub analytics_scope: Option<SkillScope>,
     /// Plugin-service identity for cross-source matching.
     pub remote_plugin_id: Option<String>,
+    /// Optional owning-plugin metadata supplied by the inventory provider.
+    pub plugin_description: Option<Arc<str>>,
+    /// The provider knows this plugin is installed by default (independent of publisher).
+    pub plugin_installed_by_default: bool,
     /// Alternate read routes that retain their original authority.
     pub sources: Vec<SkillSourceLocation>,
     alias_root: Option<String>,
+    pub(crate) has_filtered_siblings: bool,
     alias_root_order: Option<usize>,
     prompt_scope: Option<SkillScope>,
     pub dependencies: Option<SkillDependencies>,
@@ -234,8 +239,11 @@ impl SkillCatalogEntry {
             plugin_id: None,
             analytics_scope: None,
             remote_plugin_id: None,
+            plugin_description: None,
+            plugin_installed_by_default: false,
             sources: Vec::new(),
             alias_root: None,
+            has_filtered_siblings: false,
             alias_root_order: None,
             prompt_scope: None,
             dependencies: None,
@@ -293,6 +301,19 @@ impl SkillCatalogEntry {
     pub fn hidden_from_prompt(mut self) -> Self {
         self.prompt_visible = false;
         self
+    }
+
+    pub(crate) fn filesystem_environment<'a>(
+        &'a self,
+        repository_environment: Option<&'a str>,
+    ) -> Option<&'a str> {
+        match self.authority.kind {
+            SkillSourceKind::Executor => self.main_prompt.environment_id(),
+            SkillSourceKind::Host if self.prompt_scope() == Some(SkillScope::Repo) => {
+                repository_environment
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn reserved_read_name(&self) -> bool {
@@ -488,6 +509,14 @@ pub fn merge_catalogs(cloud: Option<SkillCatalog>, executor: SkillCatalog) -> Sk
             merged.entries.push(entry);
             continue;
         };
+        if entry.is_model_visible() {
+            if cloud_entry.plugin_description.is_none() {
+                cloud_entry
+                    .plugin_description
+                    .clone_from(&entry.plugin_description);
+            }
+            cloud_entry.plugin_installed_by_default |= entry.plugin_installed_by_default;
+        }
         let primary_source = entry.primary_source();
         for mut source in std::iter::once(primary_source).chain(entry.sources) {
             source.enabled &= cloud_entry.enabled;

@@ -18,6 +18,7 @@ impl ExecutorSkillProvider {
     pub(super) fn list_from_discovery_v2(
         &self,
         snapshots: &[ExecutorCapabilityDiscoveryV2Snapshot],
+        include_plugin_descriptions: bool,
     ) -> SkillCatalog {
         let mut catalog = SkillCatalog::default();
         for snapshot in snapshots {
@@ -34,6 +35,11 @@ impl ExecutorSkillProvider {
             };
             catalog.warnings.extend(discovered.warnings.clone());
             for plugin in &discovered.plugins {
+                let description = if include_plugin_descriptions && !plugin.skills.is_empty() {
+                    crate::loader::manifest_description(&plugin.files.manifest.contents)
+                } else {
+                    None
+                };
                 for skill in &plugin.skills {
                     let Some(mut entry) = self.catalog_entry_from_discovered_skill(
                         skill,
@@ -45,6 +51,7 @@ impl ExecutorSkillProvider {
                     };
                     entry.remote_plugin_id = plugin.remote_plugin_id.clone();
                     entry.plugin_id = Some(plugin.id.clone());
+                    entry.plugin_description.clone_from(&description);
                     entry.analytics_scope = Some(SkillScope::User);
                     catalog.push_entry(entry);
                 }

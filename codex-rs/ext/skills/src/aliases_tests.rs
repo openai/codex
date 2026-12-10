@@ -21,6 +21,22 @@ fn assigns_aliases_in_first_seen_order() {
 }
 
 #[test]
+fn host_updates_preserve_published_aliases_after_a_root_disappears() {
+    let mut plan = AliasPlan::build(&SkillSourceKind::Host, &["/new", "/kept"]).unwrap();
+    plan.preserve_host_roots(
+        &[
+            ("r0".to_owned(), "/removed".to_owned()),
+            ("r1".to_owned(), "/kept".to_owned()),
+        ]
+        .into(),
+    );
+    assert_eq!(
+        plan.root_lines(),
+        ["- `r0` = `/removed`", "- `r1` = `/kept`", "- `r2` = `/new`",]
+    );
+}
+
+#[test]
 fn reuses_aliases_for_duplicate_roots() {
     let root = "/skills/shared";
     let plan = AliasPlan::build(&SkillSourceKind::Host, &[root, root, root])

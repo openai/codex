@@ -96,7 +96,10 @@ async fn executor_bundle_parser_matches_direct_environment_loader() {
     let deploy_metadata = root.path().join("skills/deploy/agents/openai.yaml");
     let audit_skill = root.path().join("nested/skills/audit/SKILL.md");
     for (path, contents) in [
-        (&plugin_manifest, r#"{"name":"demo"}"#),
+        (
+            &plugin_manifest,
+            r#"{"name":"demo","description":"Demo tools."}"#,
+        ),
         (&nested_manifest, r#"{"name":"nested"}"#),
         (
             &deploy_skill,
@@ -137,7 +140,9 @@ async fn executor_bundle_parser_matches_direct_environment_loader() {
     let bundled = load_environment_skills_from_discovery(
         response.roots.first().expect("discovered root"),
         /*restriction_product*/ None,
+        /*include_plugin_descriptions*/ true,
     );
+    assert_eq!(bundled.plugin_description.as_deref(), Some("Demo tools."));
 
     assert_eq!(bundled.warnings, existing.warnings);
     assert_eq!(
@@ -203,8 +208,9 @@ async fn executor_bundle_preserves_parent_namespace_and_manifest_precedence() {
     .await
     .expect("capability discovery");
     let discovery = response.roots.first().expect("discovered root");
-    let bundled =
-        load_environment_skills_from_discovery(discovery, /*restriction_product*/ None);
+    let bundled = load_environment_skills_from_discovery(
+        discovery, /*restriction_product*/ None, /*include_plugin_descriptions*/ true,
+    );
 
     assert_eq!(discovery.plugin, None);
     assert_eq!(discovery.namespace_manifests.len(), 1);

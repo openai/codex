@@ -103,6 +103,7 @@ impl std::fmt::Debug for CloudSkillGeneration {
 /// Reuses the projection of unchanged successful V2 inventories, before plugin policy.
 #[derive(Clone, Debug)]
 pub(crate) struct CachedExecutorV2Catalog {
+    pub(crate) include_plugin_descriptions: bool,
     pub(crate) snapshots: Vec<codex_exec_server::ExecutorCapabilityDiscoveryV2Snapshot>,
     pub(crate) catalog: SkillCatalog,
 }
@@ -152,6 +153,7 @@ pub(crate) struct CachedExecutorCatalog {
 /// Keeps the latest result; only successful results for unchanged inputs can be reused.
 #[derive(Clone, Debug)]
 pub(crate) struct CachedExecutorDiscoveryCatalog {
+    pub(crate) include_plugin_descriptions: bool,
     pub(crate) discovery: ExecutorCapabilityDiscoverySnapshot,
     pub(crate) include_bundled_skills: bool,
     pub(crate) catalog: SkillCatalog,

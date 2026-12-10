@@ -192,6 +192,11 @@ async fn product_filtered_native_skill_does_not_hide_migrated_command() {
     )
     .await;
 
+    let native_root = fixture
+        .native_root
+        .canonicalize()
+        .expect("canonical skill root");
+    assert_eq!(outcome.product_filtered_roots, [native_root].into());
     assert_eq!(
         outcome
             .skills

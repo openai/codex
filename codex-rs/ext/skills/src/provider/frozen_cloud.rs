@@ -36,6 +36,11 @@ struct Snapshot {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SnapshotSkill {
+    plugin_id: Option<String>,
+    remote_plugin_id: Option<String>,
+    plugin_description: Option<String>,
+    #[serde(default)]
+    plugin_installed_by_default: bool,
     package: String,
     name: String,
     description: String,
@@ -101,6 +106,10 @@ impl FrozenCloudSkillProvider {
             )
             .with_display_path(&package.0)
             .with_alias_root(skill.alias_root);
+            entry.plugin_id = skill.plugin_id;
+            entry.remote_plugin_id = skill.remote_plugin_id;
+            entry.plugin_description = skill.plugin_description.map(Into::into);
+            entry.plugin_installed_by_default = skill.plugin_installed_by_default;
             if !skill.prompt_visible {
                 entry = entry.hidden_from_prompt();
             }

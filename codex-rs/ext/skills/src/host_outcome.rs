@@ -26,6 +26,7 @@ pub struct SkillLoadOutcome {
     pub skills: Vec<SkillMetadata>,
     pub errors: Vec<SkillError>,
     pub disabled_paths: HashSet<PathUri>,
+    pub(crate) product_filtered_roots: HashSet<AbsolutePathBuf>,
     pub(crate) skill_roots: Vec<AbsolutePathBuf>,
     pub(crate) skill_root_by_path: Arc<HashMap<PathUri, AbsolutePathBuf>>,
     pub(crate) skill_discovery_path_by_path: Arc<HashMap<PathUri, PathUri>>,

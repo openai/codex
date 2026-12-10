@@ -9,6 +9,7 @@ mod namespace;
 
 pub(crate) use environment::load_environment_skills_from_discovery;
 pub(crate) use environment::load_environment_skills_from_root;
+pub(crate) use environment::manifest_description;
 pub(crate) use host::HostSkillRoot;
 pub(crate) use host::HostSkillRootSnapshot;
 pub(crate) use host::canonicalize_for_skill_identity;

@@ -150,6 +150,7 @@ fn catalog_from_outcome(outcome: &SkillLoadOutcome) -> SkillCatalog {
         if let Some(root) = outcome.skill_root_for_path(&skill.path_to_skills_md) {
             // Alias labels share the display path's separators so catalog rendering stays stable.
             entry = entry.with_alias_root(root.to_string_lossy().replace('\\', "/"));
+            entry.has_filtered_siblings = outcome.product_filtered_roots.contains(root);
             if let Some(root_order) = root_order_by_path.get(root.as_path()) {
                 entry = entry.with_alias_root_order(*root_order);
             }
@@ -172,6 +173,8 @@ fn catalog_entry_from_skill(skill: &SkillMetadata, enabled: bool) -> SkillCatalo
         SkillResourceId::new(skill_path),
     )
     .with_short_description(skill.short_description.clone())
+    .with_plugin_id(skill.plugin_id.clone())
+    .with_remote_plugin_id(skill.remote_plugin_id.clone())
     .with_display_path(display_path)
     .with_prompt_scope(skill.scope)
     .with_dependencies(skill.dependencies.clone());

@@ -208,6 +208,7 @@ where
                     turn_id: Some(thread_store.level_id().to_string()),
                     executor_roots: Vec::new(),
                     host_snapshot: None,
+                    include_plugin_descriptions: false,
                     include_host_skills: false,
                     include_bundled_skills: config.bundled_skills_enabled,
                     include_cloud_skills: false,
@@ -332,6 +333,7 @@ where
                 turn_id: Some(input.turn_id.clone()),
                 executor_roots: Vec::new(),
                 host_snapshot: host_snapshot.clone(),
+                include_plugin_descriptions: false,
                 include_host_skills: host_skills.is_none() && !host_catalog_in_world_state,
                 include_bundled_skills: config.bundled_skills_enabled,
                 // Cloud and executor catalogs come from the prepared step snapshot.

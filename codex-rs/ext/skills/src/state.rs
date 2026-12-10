@@ -138,6 +138,7 @@ impl SkillsThreadState {
         providers: &SkillProviders,
         query: SkillListQuery<'_>,
     ) -> SkillCatalog {
+        let include_plugin_descriptions = query.include_plugin_descriptions;
         if let Some(snapshots) = &query.executor_capability_discovery_v2 {
             let snapshots = snapshots.clone();
             let (cached, already_observed) = {
@@ -145,7 +146,9 @@ impl SkillsThreadState {
                     .catalog_state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let cached = state.executor_v2_cache.as_ref();
+                let cached = state.executor_v2_cache.as_ref().filter(|cached| {
+                    cached.include_plugin_descriptions == include_plugin_descriptions
+                });
                 let already_observed =
                     cached.is_some_and(|cached| cached.same_discovery(&snapshots));
                 (
@@ -171,6 +174,7 @@ impl SkillsThreadState {
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .executor_v2_cache = Some(CachedExecutorV2Catalog {
                         snapshots,
+                        include_plugin_descriptions,
                         catalog: catalog.clone(),
                     });
                     catalog
@@ -223,6 +227,7 @@ impl SkillsThreadState {
         providers: &SkillProviders,
         query: SkillListQuery<'_>,
     ) -> SkillCatalog {
+        let include_plugin_descriptions = query.include_plugin_descriptions;
         let discovery = query.executor_capability_discovery.clone();
         let discovery_failed = discovery.as_ref().is_some_and(|discovery| {
             discovery.roots().iter().any(|root| {
@@ -237,10 +242,10 @@ impl SkillsThreadState {
                 .catalog_state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let cached = state
-                .executor_discovery_cache
-                .as_ref()
-                .filter(|cached| cached.matches(discovery.as_ref(), query.include_bundled_skills));
+            let cached = state.executor_discovery_cache.as_ref().filter(|cached| {
+                cached.include_plugin_descriptions == include_plugin_descriptions
+                    && cached.matches(discovery.as_ref(), query.include_bundled_skills)
+            });
             if !discovery_failed && let Some(cached) = cached {
                 return cached.catalog.clone();
             }
@@ -260,6 +265,7 @@ impl SkillsThreadState {
         state.executor_discovery_cache =
             discovery.map(|discovery| CachedExecutorDiscoveryCatalog {
                 discovery,
+                include_plugin_descriptions,
                 include_bundled_skills,
                 catalog: discovered.clone(),
             });

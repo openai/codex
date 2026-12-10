@@ -5,8 +5,6 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashSet;
 
-use codex_protocol::protocol::SkillScope;
-
 use super::AvailableSkillsRender;
 use super::CatalogLines;
 use super::SkillCatalogRenderPolicy;
@@ -143,15 +141,7 @@ impl<'a> PreparedSkillCatalog<'a> {
                     .and_then(|plan| plan.root_for_locator(locator))
                     .cloned();
                 let shown = shown.as_ref().is_none_or(|ids| ids.contains(&id));
-                let environment = match &entry.authority.kind {
-                    SkillSourceKind::Executor => entry.main_prompt.environment_id(),
-                    SkillSourceKind::Host if entry.prompt_scope() == Some(SkillScope::Repo) => {
-                        repository_environment
-                    }
-                    SkillSourceKind::Host | SkillSourceKind::Cloud | SkillSourceKind::Custom(_) => {
-                        None
-                    }
-                };
+                let environment = entry.filesystem_environment(repository_environment);
                 let granted = environment.is_some_and(|id| {
                     grants.is_some_and(|grants| grants.environment_ids.contains(id))
                 });

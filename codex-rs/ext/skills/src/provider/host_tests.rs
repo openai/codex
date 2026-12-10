@@ -41,7 +41,19 @@ async fn host_catalog_entries_carry_their_render_metadata() -> Result<(), Box<dy
     )?;
     let root = AbsolutePathBuf::try_from(std::fs::canonicalize(root)?)?;
     let outcome = load_and_merge_host_skill_roots(
-        vec![HostSkillRoot::host(root.clone(), SkillScope::User, &access)],
+        vec![HostSkillRoot::plugin(
+            codex_utils_plugins::PluginSkillRoot {
+                path: root.clone(),
+                plugin_identity: codex_utils_plugins::PluginIdentity {
+                    plugin_id: "demo@local".to_owned(),
+                    remote_plugin_id: Some("Plugin_demo".to_owned()),
+                },
+                plugin_namespace: "demo".to_owned(),
+                plugin_root: root.clone(),
+                discovery_mode: codex_utils_plugins::SkillDiscoveryMode::Recursive,
+            },
+            &access,
+        )],
         &Semaphore::new(/*permits*/ 1),
         /*restriction_product*/ None,
         /*plugin_skill_snapshots*/ None,
@@ -55,10 +67,14 @@ async fn host_catalog_entries_carry_their_render_metadata() -> Result<(), Box<dy
         (
             catalog.entries[0].alias_root(),
             catalog.entries[0].prompt_scope(),
+            catalog.entries[0].plugin_id.as_deref(),
+            catalog.entries[0].remote_plugin_id.as_deref(),
         ),
         (
             Some(root.to_string_lossy().replace('\\', "/").as_str()),
             Some(SkillScope::User),
+            Some("demo@local"),
+            Some("Plugin_demo"),
         )
     );
 

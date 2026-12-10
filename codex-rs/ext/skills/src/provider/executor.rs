@@ -82,10 +82,12 @@ impl SkillProvider for ExecutorSkillProvider {
     fn list<'a>(&'a self, query: SkillListQuery<'a>) -> SkillProviderFuture<'a, SkillCatalog> {
         Box::pin(async move {
             if let Some(snapshots) = &query.executor_capability_discovery_v2 {
-                return Ok(self.list_from_discovery_v2(snapshots));
+                return Ok(
+                    self.list_from_discovery_v2(snapshots, query.include_plugin_descriptions)
+                );
             }
             if let Some(discovery) = query.executor_capability_discovery {
-                return Ok(self.list_from_discovery(&discovery));
+                return Ok(self.list_from_discovery(&discovery, query.include_plugin_descriptions));
             }
             let mut catalog = SkillCatalog::default();
             for bound in query.executor_roots {
@@ -174,6 +176,7 @@ impl ExecutorSkillProvider {
     fn list_from_discovery(
         &self,
         snapshot: &codex_exec_server::ExecutorCapabilityDiscoverySnapshot,
+        include_plugin_descriptions: bool,
     ) -> SkillCatalog {
         let mut catalog = SkillCatalog::default();
         for root in snapshot.roots() {
@@ -193,13 +196,16 @@ impl ExecutorSkillProvider {
                 }
             };
             catalog.is_partial |= discovery.error.is_some();
-            let outcome =
-                load_environment_skills_from_discovery(discovery, self.restriction_product);
+            let outcome = load_environment_skills_from_discovery(
+                discovery,
+                self.restriction_product,
+                include_plugin_descriptions,
+            );
             catalog.warnings.extend(outcome.warnings);
             let authority =
                 SkillAuthority::new(SkillSourceKind::Executor, selected_root_id.clone());
             for skill in outcome.skills {
-                catalog.push_entry(catalog_entry_from_skill(
+                let mut entry = catalog_entry_from_skill(
                     &skill.metadata,
                     authority.clone(),
                     selected_root_id,
@@ -207,7 +213,11 @@ impl ExecutorSkillProvider {
                     environment_id,
                     Some(skill.instructions),
                     &self.disabled_skill_paths,
-                ));
+                );
+                entry
+                    .plugin_description
+                    .clone_from(&outcome.plugin_description);
+                catalog.push_entry(entry);
             }
         }
         catalog
