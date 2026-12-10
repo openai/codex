@@ -421,6 +421,21 @@ impl AppServerTarget {
         auth_config
     }
 
+    async fn connect_session(&self, config: &Config) -> color_eyre::Result<AppServerClient> {
+        let mut client = app_server_connection::connect(self).await?;
+        if matches!(self, Self::LocalDaemon { .. })
+            && config.features.enabled(Feature::PreferSearchMcp)
+            && let AppServerClient::Remote(daemon) = &mut client
+            && update_versions::daemon_supports_search_mcp(
+                env!("CARGO_PKG_VERSION"),
+                daemon.server_version(),
+            )
+        {
+            daemon.prefer_search_mcp();
+        }
+        Ok(client)
+    }
+
     fn thread_params_mode(&self) -> ThreadParamsMode {
         match self {
             Self::Embedded | Self::LocalDaemon { .. } => ThreadParamsMode::Embedded,
@@ -535,7 +550,7 @@ async fn start_app_server(
     let connection = if matches!(target, AppServerTarget::Embedded) {
         None
     } else {
-        Some(app_server_connection::connect(target).await)
+        Some(target.connect_session(&config).await)
     };
     if let Some(connection) = connection {
         match connection {

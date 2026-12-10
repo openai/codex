@@ -158,6 +158,8 @@ pub(super) async fn compatibility_warning(
         .flatten()
         .filter_map(|(name, value)| {
             let name = match codex_features::feature_for_key(name) {
+                // The CLI sends this preference per thread, independently of daemon startup.
+                Some(Feature::PreferSearchMcp) => return None,
                 Some(feature) if feature.stage() == codex_features::Stage::Removed => return None,
                 Some(feature) => feature.key(),
                 None => name,

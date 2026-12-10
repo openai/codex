@@ -20,9 +20,11 @@ fn request_overrides(
 }
 
 #[tokio::test]
-async fn legacy_search_overrides_respect_launch_origins() -> Result<()> {
+async fn search_overrides_respect_launch_origins() -> Result<()> {
     let home = tempfile::tempdir()?;
     for (settings, flags, expected) in [
+        ("", "prefer_search_mcp = true", None),
+        ("", "prefer_search_mcp = false", None),
         (
             "web_search = 'disabled'",
             "web_search_request = true\nweb_search_cached = true\nweb_search = true",

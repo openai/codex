@@ -2301,6 +2301,7 @@ dependencies = [
  "codex-core",
  "codex-core-plugins",
  "codex-exec-server",
+ "codex-features",
  "codex-feedback",
  "codex-git-utils",
  "codex-http-client",

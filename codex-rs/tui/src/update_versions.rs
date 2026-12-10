@@ -19,6 +19,23 @@ pub(crate) fn is_source_build_version(version: &str) -> bool {
     parse_version(version) == Some((0, 0, 0))
 }
 
+/// Older daemons treat the preference as unconditional. Source builds have no release order.
+pub(crate) fn daemon_supports_search_mcp(client: &str, server: Option<&str>) -> bool {
+    let Some(server) = server else {
+        return false;
+    };
+    if client == "0.0.0" {
+        return server == client;
+    }
+    match (
+        semver::Version::parse(client),
+        semver::Version::parse(server),
+    ) {
+        (Ok(client), Ok(server)) => server.cmp_precedence(&client).is_ge(),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ServerVersionNoticeKind {
     Older,
@@ -56,6 +73,26 @@ fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn search_mcp_requires_a_compatible_daemon() {
+        for (client, server, expected) in [
+            ("0.9.0", Some("0.9.0"), true),
+            ("0.9.0", Some("0.10.0"), true),
+            ("0.10.0", Some("0.9.0"), false),
+            ("0.10.0", Some("0.10.0-alpha.1"), false),
+            ("0.10.0", Some("unknown"), false),
+            ("0.10.0", None, false),
+            ("0.0.0", Some("0.0.0"), true),
+            ("0.0.0", Some("0.10.0"), false),
+        ] {
+            assert_eq!(
+                daemon_supports_search_mcp(client, server),
+                expected,
+                "{client} / {server:?}"
+            );
+        }
+    }
 
     #[test]
     fn extracts_version_from_latest_tag() {

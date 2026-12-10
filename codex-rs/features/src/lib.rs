@@ -219,6 +219,8 @@ pub enum Feature {
     WebSearchIndexedDefault,
     /// Expose the extension-backed standalone web search tool.
     StandaloneWebSearch,
+    /// Prefer Search MCP for eligible local CLI thread launches.
+    PreferSearchMcp,
     /// Request the legacy Landlock mode of the Linux sandbox.
     UseLegacyLandlock,
     /// Experimental shell snapshotting.
@@ -1590,6 +1592,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::WebSearchIndexedDefault,
         key: "web_search_indexed_default",
         stage: Stage::Stable,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::PreferSearchMcp,
+        key: "prefer_search_mcp",
+        stage: Stage::UnderDevelopment,
         default_enabled: false,
     },
     FeatureSpec {

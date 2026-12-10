@@ -1345,6 +1345,9 @@
             "prefer_mxc": {
               "type": "boolean"
             },
+            "prefer_search_mcp": {
+              "type": "boolean"
+            },
             "prevent_idle_sleep": {
               "type": "boolean"
             },
@@ -8956,6 +8959,9 @@
           "type": "boolean"
         },
         "prefer_mxc": {
+          "type": "boolean"
+        },
+        "prefer_search_mcp": {
           "type": "boolean"
         },
         "prevent_idle_sleep": {
