@@ -14,6 +14,8 @@ mod metrics;
 mod service;
 mod validation;
 
+pub use backend::account_check_base_url;
+pub use backend::configured_discovery_url;
 pub use bundle_loader::ConfigServerLoginMethod;
 pub use bundle_loader::chatgpt_config_bundle_loader;
 pub use bundle_loader::chatgpt_config_bundle_loader_for_storage;

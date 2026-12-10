@@ -226,13 +226,11 @@ pub(super) async fn load_exec_server_config(
             .await?;
             chatgpt_config_bundle_loader(
                 auth_manager,
-                bootstrap_auth_config
-                    .chatgpt_base_url
-                    .unwrap_or_else(|| "https://chatgpt.com/backend-api/".to_string()),
+                bootstrap_auth_config.chatgpt_base_url,
                 bootstrap_auth_config.codex_home,
                 bootstrap_auth_config
                     .auth_route_config
-                    .http_client_factory()
+                    .bootstrap_http_client_factory()
                     .clone(),
             )
         };

@@ -3,6 +3,7 @@ use codex_app_server_protocol::JSONRPCErrorError;
 use codex_app_server_protocol::ModelProviderError;
 use codex_app_server_protocol::SandboxPolicy;
 use codex_arg0::Arg0DispatchPaths;
+use codex_cloud_config::configured_discovery_url;
 use codex_cloud_config::managed_config_bundle_loader;
 use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigLayerStack;
@@ -48,6 +49,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use toml::Value as TomlValue;
@@ -65,6 +67,7 @@ pub(crate) struct ConfigManager {
     runtime_feature_enablement: Arc<RwLock<BTreeMap<String, bool>>>,
     loader_overrides: LoaderOverrides,
     strict_config: bool,
+    device_url: Arc<OnceLock<Option<String>>>,
     cloud_config_bundle: Arc<RwLock<CloudConfigBundleLoader>>,
     arg0_paths: Arg0DispatchPaths,
     mcp_launch_cwds: Arc<McpLaunchCwds>,
@@ -125,6 +128,7 @@ impl ConfigManager {
             runtime_feature_enablement: Arc::new(RwLock::new(BTreeMap::new())),
             loader_overrides,
             strict_config,
+            device_url: Arc::default(),
             cloud_config_bundle: Arc::new(RwLock::new(cloud_config_bundle)),
             arg0_paths,
             mcp_launch_cwds: Arc::default(),
@@ -258,9 +262,12 @@ impl ConfigManager {
             self.revoke_mcp_ema();
             return;
         }
+        let device_url = self.device_url.get_or_init(|| {
+            configured_discovery_url(&config.config_layer_stack).map(str::to_owned)
+        });
         let loader = managed_config_bundle_loader(
             auth_manager,
-            config.chatgpt_base_url.clone(),
+            device_url.clone(),
             self.codex_home.clone(),
             config
                 .http_client_factory()
@@ -532,6 +539,23 @@ impl ConfigManager {
             .await;
         let config = self.load_latest_config(cwd).await;
         Ok(CloudStartupConfig { bootstrap, config })
+    }
+
+    /// Keep workspace-defined providers available during startup. Only the discovery
+    /// URL needs to come from the device's own settings.
+    pub(crate) async fn load_embedded_startup_config(
+        &self,
+        cwd: &AbsolutePathBuf,
+    ) -> std::io::Result<Config> {
+        let startup = self.load_startup_config(Some(cwd.to_path_buf())).await?;
+        let loader = self.current_managed_config_loader();
+        if !startup.used_defaults && loader.config_server().is_none() {
+            let probe = self.startup_probe();
+            let local = probe.load_config_layers(Some(cwd.clone())).await?;
+            self.device_url
+                .get_or_init(|| configured_discovery_url(&local).map(str::to_owned));
+        }
+        Ok(startup.config)
     }
 
     /// Installs local policy before cloud access; failed policy loads block traffic while

@@ -109,9 +109,8 @@ pub(super) async fn configure(
     enable_codex_api_key_env: bool,
 ) -> IoResult<Arc<AuthManager>> {
     let bootstrap_config = config_manager
-        .load_startup_config(Some(config.cwd.to_path_buf()))
-        .await?
-        .config;
+        .load_embedded_startup_config(&config.cwd)
+        .await?;
     let caller_auth = config.auth_config();
     let bootstrap_auth = codex_login::AuthConfig {
         chatgpt_base_url: Some(bootstrap_config.chatgpt_base_url.clone()),

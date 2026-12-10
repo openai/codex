@@ -521,6 +521,7 @@ async fn chatgpt_backend_url_defaults_follow_captured_auth() -> std::io::Result<
             .await?;
         let raw_url = configured_url.unwrap_or(DEFAULT_CHATGPT_BASE_URL);
         let raw_auth_config = config.auth_config();
+        assert_eq!(raw_auth_config.chatgpt_base_url.as_deref(), configured_url);
         assert_eq!(
             config.chatgpt_base_url_is_explicit,
             configured_url.is_some()

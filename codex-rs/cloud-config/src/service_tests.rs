@@ -16,6 +16,7 @@ use codex_config::CloudConfigFragment;
 use codex_config::CloudConfigTomlBundle;
 use codex_config::CloudRequirementsFragment;
 use codex_config::CloudRequirementsTomlBundle;
+use codex_config::test_support::CloudConfigBundleFixture;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_core::config::ConfigBuilder;
 use codex_login::AuthKeyringBackendKind;
@@ -644,6 +645,46 @@ async fn get_bundle_allows_agent_identity_business_plan() {
             .join(CLOUD_CONFIG_BUNDLE_CACHE_FILENAME)
             .exists()
     );
+}
+
+#[test]
+fn policy_url_follows_the_account_unless_configured() {
+    let commercial = "https://chatgpt.com/backend-api/";
+    let gov = "https://gov.chatgpt.com/backend-api/";
+    for (configured, fedramp, expected) in [
+        (None, false, commercial),
+        (None, true, gov),
+        (Some(commercial), true, commercial),
+    ] {
+        assert_eq!(
+            crate::backend::policy_base_url(configured, fedramp),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn managed_account_check_ignores_local_url() -> std::io::Result<()> {
+    let home = tempdir()?;
+    let config = ConfigBuilder::default()
+        .codex_home(home.path().to_path_buf())
+        .loader_overrides(codex_config::LoaderOverrides::without_managed_config_for_tests())
+        .cli_overrides(vec![(
+            "chatgpt_base_url".into(),
+            "https://local.example".into(),
+        )])
+        .cloud_config_bundle(
+            CloudConfigBundleFixture::loader_with_enterprise_requirement(
+                "allowed_model_providers = ['openai']",
+            ),
+        )
+        .build()
+        .await?;
+    assert_eq!(
+        crate::account_check_base_url(&config.config_layer_stack, /*fedramp*/ true),
+        "https://gov.chatgpt.com/backend-api/"
+    );
+    Ok(())
 }
 
 #[tokio::test]

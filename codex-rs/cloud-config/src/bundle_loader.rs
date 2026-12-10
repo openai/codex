@@ -103,7 +103,7 @@ pub(crate) async fn sign_in(
 
 pub async fn managed_config_bundle_loader(
     auth_manager: Arc<AuthManager>,
-    chatgpt_base_url: String,
+    chatgpt_base_url: Option<String>,
     codex_home: PathBuf,
     factory: HttpClientFactory,
     requirements: &ConfigRequirementsToml,
@@ -118,18 +118,7 @@ pub async fn managed_config_bundle_loader(
         )
         .await;
     }
-    let endpoint = codex_backend_client::Client::new(chatgpt_base_url.clone(), factory.clone())
-        .config_bundle_url();
-    let policy = factory
-        .network_policy()
-        .clone()
-        .restrict_to_endpoints(endpoint.parse().into_iter().collect());
-    chatgpt_config_bundle_loader(
-        auth_manager,
-        chatgpt_base_url,
-        codex_home,
-        factory.with_network_policy(policy),
-    )
+    chatgpt_config_bundle_loader(auth_manager, chatgpt_base_url, codex_home, factory)
 }
 
 pub async fn managed_config_bundle_loader_for_storage(
@@ -165,14 +154,14 @@ impl<C: BundleSource> Drop for CloudConfigBundleLoaderLifetime<C> {
 
 pub fn chatgpt_config_bundle_loader(
     auth_manager: Arc<AuthManager>,
-    chatgpt_base_url: String,
+    chatgpt_base_url: impl Into<Option<String>>,
     codex_home: PathBuf,
     http_client_factory: HttpClientFactory,
 ) -> CloudConfigBundleLoader {
     let service = CloudConfigBundleService::new(
         auth_manager,
         Arc::new(BackendBundleClient::new(
-            chatgpt_base_url,
+            chatgpt_base_url.into(),
             http_client_factory,
         )),
         codex_home,
@@ -246,15 +235,16 @@ pub async fn managed_config_bundle_loader_for_auth(
         return Ok(CloudConfigBundleLoader::default());
     }
 
-    let base_url = config
-        .chatgpt_base_url
-        .as_deref()
-        .unwrap_or("https://chatgpt.com/backend-api/");
+    let fedramp = auth.is_fedramp_account();
+    let base_url = crate::backend::policy_base_url(config.chatgpt_base_url.as_deref(), fedramp);
     codex_http_client::validate_https_endpoint_url(base_url, "ChatGPT policy endpoint")
         .map_err(std::io::Error::other)?;
     let mut client = codex_backend_client::Client::new_without_redirects(
         base_url,
-        config.auth_route_config.http_client_factory().clone(),
+        crate::backend::policy_client_factory(
+            base_url,
+            config.auth_route_config.bootstrap_http_client_factory(),
+        ),
     )
     .with_user_agent(codex_login::default_client::get_codex_user_agent())
     .with_bearer_token(auth.get_token()?)
@@ -263,7 +253,7 @@ pub async fn managed_config_bundle_loader_for_auth(
         auth.get_account_id()
             .ok_or_else(|| std::io::Error::other("missing ChatGPT account ID"))?,
     );
-    if auth.is_fedramp_account() {
+    if fedramp {
         client = client.with_fedramp_routing_header();
     }
     let response = tokio::time::timeout(CLOUD_CONFIG_BUNDLE_TIMEOUT, client.get_config_bundle())
@@ -307,10 +297,11 @@ async fn chatgpt_config_bundle_service_for_storage(
     Ok(CloudConfigBundleService::new(
         auth_manager,
         Arc::new(BackendBundleClient::new(
+            auth_config.chatgpt_base_url,
             auth_config
-                .chatgpt_base_url
-                .unwrap_or_else(|| "https://chatgpt.com/backend-api/".to_string()),
-            auth_config.auth_route_config.http_client_factory().clone(),
+                .auth_route_config
+                .bootstrap_http_client_factory()
+                .clone(),
         )),
         auth_config.codex_home,
         CLOUD_CONFIG_BUNDLE_TIMEOUT,
