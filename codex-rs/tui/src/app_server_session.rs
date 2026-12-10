@@ -2298,6 +2298,18 @@ impl AppServerSession {
         }
     }
 
+    /// Retire pending reads and finish any automatic save before the first manual edit.
+    pub(crate) fn retire_automatic_name(
+        &mut self,
+        thread_id: ThreadId,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let gate = self.automatic_name_writes.remove(&thread_id)?;
+        Some(tokio::spawn(async move {
+            let _permit = gate.acquire().await.ok();
+            gate.close();
+        }))
+    }
+
     pub(crate) async fn thread_set_name(
         &mut self,
         thread_id: ThreadId,

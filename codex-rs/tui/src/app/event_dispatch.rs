@@ -183,6 +183,7 @@ impl App {
                     | AppEvent::ManagedWorktreeCreated(_)
                     | AppEvent::AgentsOverviewWorktreeCreated(_)
                     | AppEvent::AgentsOverviewPinToggled { .. }
+                    | AppEvent::ThreadNameSaved { .. }
                     | AppEvent::ArchiveFinished { .. }
                     | AppEvent::OpenAgentsOverview
                     | AppEvent::ShowMoreAgentsOverview
@@ -3636,20 +3637,11 @@ impl App {
                 }
             }
             AppEvent::RenameAgentsOverviewThread { thread_id, name } => {
-                match app_server.thread_set_name(thread_id, name.clone()).await {
-                    Ok(()) => {
-                        self.chat_widget.display_thread_name(thread_id, name);
-                        self.cancel_thread_title_generation(thread_id);
-                    }
-                    Err(error) => {
-                        if let Ok(mut state) = self.agents_overview.view_state.lock() {
-                            state.set_rename_input(&name, &self.keymap);
-                            state.rename_target = Some(thread_id);
-                        }
-                        self.repaint_agents_overview();
-                        self.add_agents_overview_error(format!("Failed to rename task: {error}"));
-                    }
-                }
+                let selection = self.overview_selected_thread_id();
+                self.rename_thread(app_server, thread_id, name, RenameOrigin::Overview { selection });
+            }
+            AppEvent::ThreadNameSaved { key, saved } => {
+                self.finish_thread_rename(app_server, key, saved).await;
             }
             AppEvent::ToggleAgentsOverviewPin { thread_id, pinned } => {
                 self.toggle_agents_overview_pin(app_server, thread_id, pinned);

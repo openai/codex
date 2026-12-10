@@ -434,6 +434,10 @@ pub(crate) enum AppEvent {
         thread_id: ThreadId,
         name: String,
     },
+    ThreadNameSaved {
+        key: crate::backend_id::ThreadKey,
+        saved: crate::reactive::edits::Saved,
+    },
     /// Move a task into or out of the shared pinned section.
     ToggleAgentsOverviewPin {
         thread_id: ThreadId,

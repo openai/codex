@@ -97,6 +97,9 @@ impl App {
             if event.backend_id != app_server.backend_id() {
                 return;
             }
+            if self.observe_rename(event.backend_id, &event.event).await {
+                return;
+            }
             self.observe_parked_root_event(event.backend_id, &event.event)
                 .await;
             if let AppServerEvent::CloudInventoryChanged(lifecycle) = &event.event {

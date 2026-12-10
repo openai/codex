@@ -6,6 +6,8 @@
 //! (including the cache's) cancels the read.
 
 use crate::tui::FrameRequester;
+pub(crate) mod edits;
+
 use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::Arc;

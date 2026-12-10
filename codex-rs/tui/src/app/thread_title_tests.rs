@@ -610,7 +610,7 @@ async fn check_thread_title_generation(scenario: TitleScenario) -> color_eyre::R
             app.drain_active_thread_events(&mut tui).await?;
         }
         if generated
-            && (!cancel || interrupted)
+            && (!cancel || (interrupted && app.threads.renames.is_empty()))
             && (!matches!(scenario, TitleScenario::Automatic)
                 || app.chat_widget.thread_name().as_deref() == Some("Fix login timeout"))
         {
@@ -668,11 +668,20 @@ async fn check_thread_title_generation(scenario: TitleScenario) -> color_eyre::R
 #[tokio::test]
 async fn canceled_thread_title_ignores_late_start_and_completion() -> color_eyre::Result<()> {
     let mut app = make_test_app().await;
+    let (tx, mut events) = unbounded_channel();
+    app.app_event_tx = AppEventSender::new(tx);
     let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
     let started = app_server.start_thread(&app.config).await?;
     let thread_id = started.session.thread_id;
     app.enqueue_primary_thread_session(started.session, started.turns)
         .await?;
+    let name_update =
+        |name: &str| crate::app::thread_rename::name_update(thread_id, Some(name.into()));
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    app.drain_active_thread_events(&mut tui).await?;
+    app.enqueue_thread_notification(thread_id, name_update("Earlier title"))
+        .await?;
+    assert_eq!(app.chat_widget.thread_name().unwrap(), "Earlier title");
     let hidden = app_server.start_thread(&app.config).await?;
     let temporary_thread_id = hidden.session.thread_id;
     let cancellation = CancellationToken::new();
@@ -692,11 +701,17 @@ async fn canceled_thread_title_ignores_late_start_and_completion() -> color_eyre
         &AppCommand::set_thread_name("Keep this title".to_string()),
     )
     .await?;
+    app.drain_active_thread_events(&mut tui).await?;
+    assert_eq!(app.chat_widget.thread_name().unwrap(), "Keep this title");
     automatic
         .now_or_never()
         .expect("canceled metadata read must finish");
     assert!(cancellation.is_cancelled());
     assert!(app.threads.pending_thread_titles.is_empty());
+
+    let snapshot = app.snapshot_for_replay(thread_id).await.unwrap();
+    app.replay_thread_snapshot(snapshot, /*resume_restored_queue*/ false);
+    insta::assert_snapshot!(app.chat_widget.thread_name().unwrap(), @"Keep this title");
 
     // A canceled producer must not clear a replacement request or launch its hidden turn.
     let replacement = CancellationToken::new();
@@ -717,7 +732,14 @@ async fn canceled_thread_title_ignores_late_start_and_completion() -> color_eyre
         cancellation.clone(),
     );
     assert!(app.threads.temporary_structured_requests.is_empty());
-    let mut tui = crate::tui::test_support::make_test_tui()?;
+    app.handle_app_server_event(
+        &app_server,
+        AppServerEvent::ServerNotification(Box::new(name_update("Keep this title"))),
+    )
+    .await;
+    let snapshot = app.snapshot_for_replay(thread_id).await.unwrap();
+    let title = snapshot.session.unwrap().thread_name;
+    assert_eq!(title.as_deref(), Some("Keep this title"));
     app.handle_event(
         &mut tui,
         &mut app_server,
@@ -737,6 +759,11 @@ async fn canceled_thread_title_ignores_late_start_and_completion() -> color_eyre
             .contains_key(&(thread_id, destination))
     );
     assert!(!replacement.is_cancelled());
+    let saved = crate::app::agents_overview::tests::next_rename_result(&mut events).await;
+    app.handle_event(&mut tui, &mut app_server, saved).await?;
+    let snapshot = app.snapshot_for_replay(thread_id).await.unwrap();
+    app.replay_thread_snapshot(snapshot, /*resume_restored_queue*/ false);
+    assert_eq!(app.chat_widget.thread_name().unwrap(), "Keep this title");
     assert_eq!(
         app_server
             .thread_read(thread_id, /*include_turns*/ false)

@@ -269,6 +269,9 @@ pub(super) struct BackendThreads {
     pub(super) agent_navigation: AgentNavigationState,
     /// In-flight remote selections; confirmed settings live in each task's server snapshot.
     pub(super) pending_server_profiles: HashMap<ThreadId, PermissionProfileSelection>,
+    pub(super) rename_errors: HashMap<ThreadKey, String>,
+    pub(super) renames:
+        HashMap<ThreadKey, (super::RenameOrigin, crate::reactive::edits::Edits<String>)>,
     pub(super) side_threads: HashMap<ThreadId, SideThreadState>,
     pub(super) sidebars: HashMap<Option<ThreadId>, sidebar::SidebarPane>,
     pub(super) abandoned_side_threads: HashSet<ThreadId>,

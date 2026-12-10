@@ -1566,6 +1566,10 @@ impl ChatWidget {
         self.bottom_pane.show_shutdown_in_progress();
     }
 
+    pub(crate) fn frame_requester(&self) -> FrameRequester {
+        self.frame_requester.clone()
+    }
+
     pub(crate) fn request_redraw(&self) {
         self.frame_requester.schedule_frame();
     }

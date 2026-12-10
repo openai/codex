@@ -914,19 +914,12 @@ impl App {
                 Ok(true)
             }
             AppCommand::SetThreadName { name } => {
-                let name = name.to_string();
-                if let Err(error) = app_server.thread_set_name(thread_id, name.clone()).await {
-                    self.chat_widget
-                        .add_error_message(format!("Failed to rename thread: {error}"));
-                    return Ok(true);
-                }
-                if let Some(channel) = self.threads.thread_event_channels.get(&thread_id)
-                    && let Some(session) = &mut channel.store.lock().await.session
-                {
-                    session.thread_name = Some(name.clone());
-                }
-                self.chat_widget.display_thread_name(thread_id, name);
-                self.cancel_thread_title_generation(thread_id);
+                self.rename_thread(
+                    app_server,
+                    thread_id,
+                    name.clone(),
+                    super::RenameOrigin::Chat,
+                );
                 Ok(true)
             }
             AppCommand::Review { target } => {
@@ -1448,7 +1441,15 @@ impl App {
             self.threads.agent_navigation.mark_stopped(thread_id);
         }
 
-        // Settings snapshots do not belong in the transcript queue: apply them in receive order.
+        // Apply metadata in receive order so a queued title cannot overwrite a later edit.
+        if let Some(ServerNotification::ThreadNameUpdated(update)) = &notification
+            && focused
+            && self.chat_widget.thread_id() == Some(thread_id)
+        {
+            self.chat_widget
+                .on_thread_name_updated(thread_id, update.thread_name.clone());
+            notification = None;
+        }
         if let Some(ServerNotification::ThreadSettingsUpdated(settings)) = notification.as_ref()
             && self.active_thread_id() == Some(thread_id)
             && self.chat_widget.thread_id() == Some(thread_id)
@@ -1882,6 +1883,7 @@ impl App {
             retained_assistant_captions,
         );
         self.restore_voice_owner_after_replay();
+        self.restore_thread_rename();
         self.finish_primary_session(thread_id).await
     }
 
@@ -2204,6 +2206,7 @@ impl App {
             retained_assistant_captions,
         );
         self.restore_voice_owner_after_replay();
+        self.restore_thread_rename();
         self.chat_widget
             .set_queue_autosend_suppressed(/*suppressed*/ false);
         self.chat_widget

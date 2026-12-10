@@ -147,6 +147,7 @@ impl App {
         self.resume_visible_history(app_server, thread_id);
         self.startup_protected_input_boundary = true;
         self.resume_thread_view_events().await;
+        self.restore_thread_rename();
         self.adopt_selected_permission_profile();
         self.refresh_status_line();
 

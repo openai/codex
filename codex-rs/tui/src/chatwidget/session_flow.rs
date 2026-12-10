@@ -489,9 +489,9 @@ impl ChatWidget {
     }
 
     /// Show a provisional or manually chosen name before its server notification arrives.
-    pub(crate) fn display_thread_name(&mut self, thread_id: ThreadId, name: String) {
-        if self.thread_id == Some(thread_id) {
-            self.thread_name = Some(name);
+    pub(crate) fn display_thread_name(&mut self, id: ThreadId, name: impl Into<Option<String>>) {
+        if self.thread_id == Some(id) {
+            self.thread_name = name.into();
             self.refresh_status_surfaces();
             self.request_redraw();
         }

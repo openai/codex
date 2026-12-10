@@ -14,6 +14,7 @@ use crate::app_server_session::ThreadParamsMode;
 use crate::backend_id::BackendId;
 use crate::chatwidget::tests::helpers::normalize_agent_center_snapshot;
 use codex_config::types::AgentsOverviewGrouping as PersistedAgentsOverviewGrouping;
+use futures::FutureExt;
 
 async fn make_test_app_with_chat() -> Box<App> {
     let mut app = make_test_app().await;
@@ -4079,9 +4080,140 @@ async fn command_center_refresh_failure_is_inline_and_clears_on_success() -> Res
     Ok(())
 }
 
+pub(in crate::app) async fn next_rename_result(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
+) -> AppEvent {
+    tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 10), async {
+        loop {
+            let event = events.recv().await.expect("rename completion");
+            if matches!(event, AppEvent::ThreadNameSaved { .. }) {
+                return event;
+            }
+        }
+    })
+    .await
+    .expect("rename should settle")
+}
+
+#[tokio::test]
+async fn command_center_and_chat_share_pending_renames() -> Result<()> {
+    let (mut app, mut events, _) = make_test_app_with_channels().await;
+    let owner = BackendId::new();
+    let (mut server, mut requests, _events) =
+        overview_session_stub(owner, ThreadParamsMode::Remote);
+    let id = ThreadId::new();
+    app.backend_registry.observe(owner, id);
+    attach_thread(&mut app, id);
+    let row =
+        |id, name| overview_thread(id, /*parent_thread_id*/ None, name, ThreadStatus::Idle);
+    let thread = row(id, "Initial");
+    let token = tokio_util::sync::CancellationToken::new();
+    let writer = server.automatic_thread_name_writer(id, thread.name.clone());
+    let mut fallback = std::pin::pin!(writer.save("Stale".into(), &token));
+    assert!(fallback.as_mut().now_or_never().is_none());
+    let read = requests.try_recv()?;
+    let other = ThreadId::new();
+    let neighbor = row(other, "Other");
+    let rows = &mut app.threads.overview.threads;
+    rows.insert(id, Some(thread.clone()));
+    rows.insert(other, Some(neighbor.clone()));
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    app.try_submit_active_thread_op_via_app_server(
+        &mut server,
+        id,
+        &crate::app_command::AppCommand::set_thread_name("First edit".into()),
+    )
+    .await?;
+    let first = requests.recv().await.unwrap();
+    let old = serde_json::json!({"thread": thread});
+    read.response.send(Ok(Ok(old))).unwrap();
+    let view = app.agents_overview_view(vec![thread.clone(), neighbor], Some(id));
+    app.agents_overview.visible_thread_ids = view.thread_ids();
+    app.chat_widget.show_bottom_pane_view(Box::new(view));
+    let rename = AppEvent::RenameAgentsOverviewThread {
+        thread_id: id,
+        name: "Latest edit".into(),
+    };
+    app.handle_event(&mut tui, &mut server, rename).await?;
+    assert!(requests.try_recv().is_err());
+    first.response.send(Ok(Ok(serde_json::json!({})))).unwrap();
+    let second = requests.recv().await.unwrap();
+    assert_eq!(fallback.now_or_never(), Some(()));
+    app.handle_event(&mut tui, &mut server, next_rename_result(&mut events).await)
+        .await?;
+    // An echo from the earlier write and a stale list refresh must not hide the latest edit.
+    let update = |name: &str| {
+        let n = crate::app::thread_rename::name_update(id, Some(name.into()));
+        AppServerEvent::ServerNotification(Box::new(n))
+    };
+    app.handle_app_server_event(&server, update("First edit"))
+        .await;
+    let view = app.agents_overview_view(vec![thread], Some(id));
+    let rendered = command_center::screen(&view, /*width*/ 88, /*height*/ 16);
+    let row = rendered
+        .lines()
+        .find(|line| line.contains("Latest edit"))
+        .unwrap();
+    let selected_title = row.trim().split("  ").next().unwrap();
+    insta::assert_snapshot!(selected_title, @"› ○ Latest edit");
+    assert_eq!(app.chat_widget.thread_name().unwrap(), "Latest edit");
+    // A failed save must not pull focus back to the old row.
+    app.chat_widget.handle_key_event(KeyCode::Down.into());
+    assert_eq!(app.overview_selected_thread_id(), Some(other));
+    // A newer server title on a background connection becomes the rollback point.
+    app.bind_test_backend(BackendId::new());
+    let event = crate::app_server_session::AppServerSessionEvent {
+        backend_id: owner,
+        event: update("External"),
+    };
+    app.handle_polled_backend_event(&server, event).await;
+    app.bind_test_backend(owner);
+    drop(second.response);
+    app.handle_event(&mut tui, &mut server, next_rename_result(&mut events).await)
+        .await?;
+    let row = app.threads.overview.threads[&id].as_ref().unwrap();
+    assert_eq!(row.name.as_deref(), Some("External"));
+    assert_eq!(app.chat_widget.thread_name(), row.name);
+    assert_eq!(app.overview_selected_thread_id(), Some(other));
+    let state = app.agents_overview.view_state.lock().unwrap();
+    assert_eq!(state.rename_target, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn delayed_rename_error_follows_its_thread() {
+    let (mut app, mut events, _) = make_test_app_with_channels().await;
+    let thread_id = ThreadId::new();
+    let key = app.thread_view_key(thread_id);
+    let (mut server, _pending, _) = overview_session_stub(key.backend_id, ThreadParamsMode::Remote);
+    attach_thread(&mut app, thread_id);
+    app.rename_thread(&mut server, thread_id, "Draft".into(), RenameOrigin::Chat);
+    assert_eq!(app.chat_widget.thread_name().as_deref(), Some("Draft"));
+    attach_thread(&mut app, ThreadId::new());
+    app.disconnect_backend(key.backend_id);
+    app.cancel_dynamic_tools_for_backend(key.backend_id);
+    for id in [ThreadId::new(), thread_id, thread_id] {
+        attach_thread(&mut app, id);
+        app.restore_thread_rename();
+        let deferred = app.threads.rename_errors.contains_key(&key);
+        assert_eq!(deferred, id != thread_id);
+    }
+    let mut errors = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let AppEvent::InsertHistoryCell(cell) = event {
+            for line in cell.display_lines(/*width*/ 80) {
+                if line.to_string().contains("Draft") {
+                    errors.push(line.to_string());
+                }
+            }
+        }
+    }
+    insta::assert_snapshot!(errors.join("\n"), @"■ Connection lost before confirming the title “Draft”.");
+}
+
 #[tokio::test]
 async fn command_center_action_failures_remain_visible() -> Result<()> {
-    let mut app = Box::pin(make_test_app()).await;
+    let (mut app, mut events, _) = Box::pin(make_test_app_with_channels()).await;
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let thread_id = ThreadId::new();
@@ -4104,11 +4236,47 @@ async fn command_center_action_failures_remain_visible() -> Result<()> {
             "Failed to stop background task",
         ),
     ] {
+        let rename = matches!(event, AppEvent::RenameAgentsOverviewThread { .. });
+        if rename {
+            // Submitting a rename exits history search, leaving no selected dashboard row.
+            let found = overview_thread(
+                thread_id,
+                /*parent_thread_id*/ None,
+                "Found",
+                ThreadStatus::NotLoaded,
+            );
+            app.threads.overview.search_matches.insert(thread_id, found);
+        }
         Box::pin(app.handle_event(&mut tui, &mut server, event)).await?;
+        if rename {
+            let mut search = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
+            search.handle_key_event(KeyCode::Char('/').into());
+            search.handle_paste("New name".into());
+            let id = {
+                let state = app.agents_overview.view_state.lock().unwrap();
+                state.history.as_ref().unwrap().scan_id
+            };
+            app.search_agents_overview(tui.frame_requester(), &server, id, /*limit*/ 10);
+            assert_eq!(app.overview_selected_thread_id(), Some(thread_id));
+            search.handle_key_event(KeyCode::Esc.into());
+            app.repaint_agents_overview();
+            let completed = next_rename_result(&mut events).await;
+            app.handle_event(&mut tui, &mut server, completed).await?;
+            let state = app.agents_overview.view_state.lock().unwrap();
+            assert_eq!(
+                (state.rename_target, state.input.text()),
+                (Some(thread_id), "New name")
+            );
+        }
         let rendered = render_bottom_popup(&app.chat_widget, /*width*/ 96);
         assert!(rendered.contains("Unable to complete action"), "{rendered}");
         assert!(rendered.contains(expected), "{rendered}");
         app.chat_widget.handle_key_event(KeyCode::Esc.into());
+        if rename {
+            app.chat_widget.handle_key_event(KeyCode::Esc.into());
+            app.repaint_agents_overview();
+            assert!(app.threads.overview.search_matches.is_empty());
+        }
         assert!(
             render_bottom_popup(&app.chat_widget, /*width*/ 96).contains("Agent command center")
         );

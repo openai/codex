@@ -623,7 +623,10 @@ impl App {
         let first = overview.search_id != search.id;
         let mut cursor = std::mem::take(&mut search.cursor);
         if first {
-            self.threads.overview.search_matches.clear();
+            self.threads
+                .overview
+                .search_matches
+                .retain(|id, _| self.threads.renames.contains_key(&backend_id.thread(*id)));
             self.threads.overview.archived_pins.clear();
             overview.search_id = search.id;
         }
@@ -689,6 +692,10 @@ impl App {
                 return;
             }
         })));
+        drop(state);
+        if first && !self.threads.overview.search_matches.is_empty() {
+            self.repaint_agents_overview();
+        }
     }
 
     pub(super) fn apply_agents_overview_search_page(

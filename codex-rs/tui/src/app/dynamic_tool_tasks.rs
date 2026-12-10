@@ -47,6 +47,7 @@ impl App {
 
     pub(super) fn cancel_dynamic_tools_for_backend(&mut self, owner: BackendId) {
         self.backend_event_generations.remove(&owner);
+        self.interrupt_thread_renames(owner);
         for (_, task) in self
             .threads
             .dynamic_tool_tasks
