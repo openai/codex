@@ -173,8 +173,10 @@ async fn exec_resume_last_appends_to_existing_file() -> anyhow::Result<()> {
     let marker = format!("resume-last-{}", Uuid::new_v4());
     let prompt = format!("echo {marker}");
 
+    std::fs::write(test.home_path().join("config.toml"), "model = 'gpt-5.5'\n")?;
     test.cmd_with_server(&server)
         .arg("--skip-git-repo-check")
+        .args(["-c", "model_reasoning_effort='low'"])
         .arg(&prompt)
         .assert()
         .success();
@@ -201,6 +203,7 @@ async fn exec_resume_last_appends_to_existing_file() -> anyhow::Result<()> {
         .cmd_with_server(&server)
         .env("RUST_LOG", "codex_app_server::outgoing_message=trace")
         .arg("--skip-git-repo-check")
+        .args(["-c", "model_reasoning_effort='high'"])
         .arg(&prompt2)
         .arg("resume")
         .arg("--last")
@@ -240,7 +243,9 @@ async fn exec_resume_last_appends_to_existing_file() -> anyhow::Result<()> {
             (&meta["payload"]["id"], &serde_json::json!("exec"))
         );
     }
-    let resumed_request = requests[1].body_json().to_string();
+    let body = requests[1].body_json();
+    assert_eq!(body["reasoning"]["effort"], "high");
+    let resumed_request = body.to_string();
     assert!(resumed_request.contains(&marker));
     assert!(resumed_request.contains(&marker2));
     Ok(())
@@ -674,18 +679,19 @@ async fn exec_resume_by_id_appends_to_existing_file() -> anyhow::Result<()> {
 
     let test = test_codex_exec();
     let server = responses::start_sse_server().await;
-    let _response_mock = mount_exec_responses(&server, /*count*/ 2).await;
+    let response_mock = mount_exec_responses(&server, /*count*/ 2).await;
 
     std::fs::write(
         test.home_path().join("config.toml"),
-        "default_permissions = ':workspace'",
+        "default_permissions = ':workspace'\nmodel = 'gpt-5.4'\nmodel_reasoning_effort = 'low'\n",
     )?;
-    // Start read-only despite the writable process default.
+    // Start with settings that differ from the user defaults.
     let marker = format!("resume-by-id-{}", Uuid::new_v4());
     let prompt = format!("echo {marker}");
 
     test.cmd_with_server(&server)
         .args(["-c", "default_permissions=':read-only'"])
+        .args(["--model", "gpt-5.5", "-c", "model_reasoning_effort='high'"])
         .arg("--skip-git-repo-check")
         .arg(&prompt)
         .assert()
@@ -714,11 +720,26 @@ async fn exec_resume_by_id_appends_to_existing_file() -> anyhow::Result<()> {
         .output()?;
     assert!(output.status.success(), "resume failed: {output:?}");
     let stderr = String::from_utf8(output.stderr)?;
-    let sandbox_summary = stderr
+    let summary = stderr
         .lines()
-        .find(|line| line.starts_with("sandbox: "))
-        .context("missing sandbox startup summary")?;
-    insta::assert_snapshot!(sandbox_summary, @"sandbox: read-only");
+        .filter(|line| {
+            line.starts_with("model: ")
+                || line.starts_with("sandbox: ")
+                || line.starts_with("reasoning effort: ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::assert_snapshot!(summary, @"
+    model: gpt-5.5
+    sandbox: read-only
+    reasoning effort: high
+    ");
+    let body = response_mock
+        .last_request()
+        .context("resumed request")?
+        .body_json();
+    assert_eq!(body["model"], "gpt-5.5");
+    assert_eq!(body["reasoning"]["effort"], "high");
 
     let resumed_path = find_session_file_containing_marker(&sessions_dir, &marker2)
         .expect("no resumed session file containing marker2");
@@ -738,6 +759,53 @@ async fn exec_resume_by_id_appends_to_existing_file() -> anyhow::Result<()> {
         .map(|item| item["payload"]["active_permission_profile"]["id"].clone())
         .collect::<Vec<_>>();
     assert_eq!(turn_profiles, [":read-only", ":read-only"]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_oss_uses_the_provider_default_unless_a_model_is_requested() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let test = test_codex_exec();
+    let server = responses::start_sse_server().await;
+    let responses = mount_exec_responses(&server, /*count*/ 3).await;
+    std::fs::write(
+        test.home_path().join("work.config.toml"),
+        "model = 'gpt-5.5'\n",
+    )?;
+    wiremock::Mock::given(wiremock::matchers::path("/v1/models"))
+        .respond_with(wiremock::ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    wiremock::Mock::given(wiremock::matchers::path("/api/tags"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "models": [{"name": "gpt-5.4"}, {"name": "gpt-oss:20b"}]
+            })),
+        )
+        .mount(&server)
+        .await;
+
+    let run = |args: &[&str]| {
+        test.cmd()
+            .env("CODEX_OSS_BASE_URL", format!("{}/v1", server.uri()))
+            .args([
+                "--skip-git-repo-check",
+                "--oss",
+                "--local-provider",
+                "ollama",
+            ])
+            .args(args)
+            .assert()
+            .success();
+        responses.last_request().expect("model request").body_json()
+    };
+    assert_eq!(run(&["--model", "gpt-5.4", "start"])["model"], "gpt-5.4");
+    assert_eq!(
+        run(&["resume", "--last", "continue"])["model"],
+        "gpt-oss:20b"
+    );
+    assert_eq!(run(&["--profile", "work", "fresh"])["model"], "gpt-oss:20b");
     Ok(())
 }
 

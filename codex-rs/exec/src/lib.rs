@@ -960,7 +960,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
         state_db,
         command,
         config,
-        overrides,
+        mut overrides,
         daybreak_override,
         dangerously_bypass_approvals_and_sandbox,
         exec_span,
@@ -1024,7 +1024,15 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
     }
 
     let default_cwd = config.cwd.to_path_buf();
-    let default_effort = config.model_reasoning_effort.clone();
+    // Match the TUI. Only explicit launch choices should displace saved settings.
+    if overrides.model.is_none() {
+        overrides.model = launch_value(&config, "model")
+            .and_then(|model| model.as_str())
+            .map(str::to_owned);
+    }
+    if overrides.model_provider.is_some() || launch_value(&config, "model_provider").is_some() {
+        overrides.model_provider = Some(config.model_provider_id.clone());
+    }
 
     let (initial_operation, prompt_summary) = match (command.as_ref(), prompt, images) {
         (Some(ExecCommand::Review(review_cli)), _, _) => {
@@ -1183,6 +1191,8 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
     let mut first_turn_cwd = Some(default_cwd);
     let mut first_turn_workspace_roots = None;
     let start_params = || ThreadStartParams {
+        model: overrides.model.clone(),
+        model_provider: overrides.model_provider.clone(),
         experimental_raw_events: json_mode,
         ..thread_start_params_from_config(&config, &thread_source)
     };
@@ -1283,8 +1293,8 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
                 request_id: request_ids.next(),
                 params: ThreadForkParams {
                     thread_id: source_thread_id,
-                    model: config.model.clone(),
-                    model_provider: Some(config.model_provider_id.clone()),
+                    model: overrides.model.clone(),
+                    model_provider: overrides.model_provider.clone(),
                     cwd: Some(config.cwd.to_string_lossy().to_string()),
                     runtime_workspace_roots: Some(LegacyAppPathString::from_abs_paths(
                         &config.workspace_roots,
@@ -1465,7 +1475,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
                         model: None,
                         service_tier: None,
                         service_tier_for_turn: None,
-                        effort: default_effort,
+                        effort: None,
                         summary: None,
                         personality: None,
                         output_schema,
@@ -1859,8 +1869,6 @@ fn thread_start_params_from_config(
         )
     });
     ThreadStartParams {
-        model: config.model.clone(),
-        model_provider: Some(config.model_provider_id.clone()),
         runtime_workspace_roots: Some(LegacyAppPathString::from_abs_paths(&config.workspace_roots)),
         approval_policy: Some(config.permissions.approval_policy.value().into()),
         approvals_reviewer: Some(config.approvals_reviewer.into()),
@@ -1873,6 +1881,25 @@ fn thread_start_params_from_config(
         thread_source: Some(thread_source.clone()),
         ..ThreadStartParams::default()
     }
+}
+
+fn is_launch_source(source: &ConfigLayerSource) -> bool {
+    matches!(
+        source,
+        ConfigLayerSource::SessionFlags
+            | ConfigLayerSource::User {
+                profile: Some(_),
+                ..
+            }
+    )
+}
+
+fn launch_value<'a>(config: &'a Config, key: &str) -> Option<&'a codex_config::TomlValue> {
+    let layer = config
+        .config_layer_stack
+        .layers_high_to_low()
+        .find(|layer| layer.config.get(key).is_some())?;
+    is_launch_source(&layer.name).then(|| &layer.config[key])
 }
 
 struct InheritedThreadPermissions {
@@ -1907,16 +1934,7 @@ fn inherited_thread_permissions(
     for layer in config
         .config_layer_stack
         .layers_high_to_low()
-        .filter(|layer| {
-            matches!(
-                layer.name,
-                ConfigLayerSource::SessionFlags
-                    | ConfigLayerSource::User {
-                        profile: Some(_),
-                        ..
-                    }
-            )
-        })
+        .filter(|layer| is_launch_source(&layer.name))
     {
         explicit_approval_policy |= layer.config.get("approval_policy").is_some();
         explicit_reviewer |= layer.config.get("approvals_reviewer").is_some();
@@ -1986,8 +2004,8 @@ fn thread_resume_params_from_config(
     } = inherited_thread_permissions(config, overrides)?;
     Ok(ThreadResumeParams {
         thread_id,
-        model: config.model.clone(),
-        model_provider: Some(config.model_provider_id.clone()),
+        model: overrides.model.clone(),
+        model_provider: overrides.model_provider.clone(),
         cwd: (overrides.cwd.is_some() || runtime_workspace_roots.is_some())
             .then(|| config.cwd.to_string_lossy().into_owned()),
         runtime_workspace_roots,
@@ -2002,9 +2020,14 @@ fn thread_resume_params_from_config(
 }
 
 fn thread_config_overrides_from_config(config: &Config) -> Option<HashMap<String, Value>> {
-    config
-        .bypass_hook_trust
-        .then(|| HashMap::from([("bypass_hook_trust".to_string(), Value::Bool(true))]))
+    let mut overrides = HashMap::new();
+    if config.bypass_hook_trust {
+        overrides.insert("bypass_hook_trust".into(), Value::Bool(true));
+    }
+    if let Some(effort) = launch_value(config, "model_reasoning_effort") {
+        overrides.insert("model_reasoning_effort".into(), serde_json::json!(effort));
+    }
+    (!overrides.is_empty()).then_some(overrides)
 }
 
 fn permissions_selection_from_config(config: &Config) -> Option<String> {
