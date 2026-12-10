@@ -39,6 +39,12 @@ async fn emits_safety_buffering_from_response_metadata_with_the_header_fallback_
         sse_response(sse(vec![
             ev_response_created("resp-1"),
             metadata,
+            json!({
+                "type": "response.metadata",
+                "sequence_number": 2,
+                "response_id": "resp-1",
+                "metadata": {"type": "safety_buffering_released"},
+            }),
             ev_completed("resp-1"),
         ]))
         .insert_header("x-codex-safety-buffering-enabled", "true")
@@ -67,6 +73,21 @@ async fn emits_safety_buffering_from_response_metadata_with_the_header_fallback_
             reasons: vec!["policy-check".to_string()],
             show_buffering_ui: true,
             faster_model: Some(FASTER_MODEL.to_string()),
+        }
+    );
+    let released = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::SafetyBuffering(event) => Some(event.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        released,
+        SafetyBufferingEvent {
+            model: test.session_configured.model.clone(),
+            use_cases: vec![],
+            reasons: vec![],
+            show_buffering_ui: false,
+            faster_model: None,
         }
     );
     wait_for_event(&test.codex, |event| {
