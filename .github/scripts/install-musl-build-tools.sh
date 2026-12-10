@@ -48,7 +48,13 @@ else
   exit 1
 fi
 
-OPENSSL_CC="${musl_linker}" bash "$(dirname "${BASH_SOURCE[0]}")/install-musl-openssl.sh"
+# These libraries use the runner's GCC directly, before the Zig wrappers exist.
+# Keep the compiler's default CPU level out of portable x86-64 packages.
+native_cc="${musl_linker}"
+if [[ "${arch}" == "x86_64" ]]; then
+  native_cc+=" -march=x86-64 -mtune=generic"
+fi
+OPENSSL_CC="${native_cc}" bash "$(dirname "${BASH_SOURCE[0]}")/install-musl-openssl.sh"
 
 zig_target="${TARGET/-unknown-linux-musl/-linux-musl}"
 runner_temp="${RUNNER_TEMP:-/tmp}"
@@ -72,7 +78,7 @@ if [[ ! -f "${libcap_prefix}/lib/libcap.a" ]]; then
   tar -xJf "${libcap_tarball}" -C "${libcap_src_root}"
   libcap_source_dir="${libcap_src_root}/libcap-${libcap_version}"
   make -C "${libcap_source_dir}/libcap" -j"$(nproc)" \
-    CC="${musl_linker}" \
+    CC="${native_cc}" \
     AR=ar \
     RANLIB=ranlib
 
