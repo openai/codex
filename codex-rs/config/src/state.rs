@@ -286,6 +286,9 @@ pub struct ConfigLayerStack {
     /// surfaced via APIs. Keep it off the stack of futures that carry a config.
     requirements_toml: Box<ConfigRequirementsToml>,
 
+    /// Host constraint on merged app preferences. Never read from user configuration.
+    app_tool_preapproval_disabled: bool,
+
     /// Whether execpolicy should skip `.rules` files from user and project config-layer folders.
     ignore_user_and_project_exec_policy_rules: bool,
 
@@ -313,6 +316,7 @@ impl PartialEq for ConfigLayerStack {
             guardian_binding: _,
             requirements,
             requirements_toml,
+            app_tool_preapproval_disabled,
             ignore_user_and_project_exec_policy_rules,
             startup_warnings,
             is_projectless,
@@ -326,6 +330,7 @@ impl PartialEq for ConfigLayerStack {
             && layers == &other.layers
             && requirements == &other.requirements
             && requirements_toml == &other.requirements_toml
+            && *app_tool_preapproval_disabled == other.app_tool_preapproval_disabled
             && *ignore_user_and_project_exec_policy_rules
                 == other.ignore_user_and_project_exec_policy_rules
             && startup_warnings == &other.startup_warnings
@@ -376,6 +381,7 @@ impl ConfigLayerStack {
             layers: layers.into_iter().map(Arc::new).collect(),
             requirements,
             requirements_toml: Box::new(requirements_toml),
+            app_tool_preapproval_disabled: false,
             ignore_user_and_project_exec_policy_rules: false,
             startup_warnings: None,
             is_projectless: false,
@@ -406,6 +412,17 @@ impl ConfigLayerStack {
                     )
                 }),
         )
+    }
+
+    /// When disabled, explicit app tool preapprovals use normal approval checks.
+    /// Managed requirements retain their own precedence.
+    pub fn with_app_tool_preapproval_disabled(mut self, disabled: bool) -> Self {
+        self.app_tool_preapproval_disabled = disabled;
+        self
+    }
+
+    pub fn app_tool_preapproval_disabled(&self) -> bool {
+        self.app_tool_preapproval_disabled
     }
 
     pub fn with_user_and_project_exec_policy_rules_ignored(

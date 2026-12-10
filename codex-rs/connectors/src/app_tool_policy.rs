@@ -145,7 +145,11 @@ pub fn apps_config_from_layer_stack(
             }
         }
     }
-    AppsConfigToml::deserialize(apps).ok()
+    let mut apps = AppsConfigToml::deserialize(apps).ok()?;
+    if config_layer_stack.app_tool_preapproval_disabled() {
+        apps.remove_tool_preapprovals();
+    }
+    Some(apps)
 }
 
 /// Projects field origins onto the effective `apps.*` paths using Apps precedence.

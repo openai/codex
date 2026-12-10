@@ -499,3 +499,56 @@ async fn failed_host_save_blocks_handoff_and_requires_fresh_approval() -> Result
     recorded_apps_tool_call_by_call_id(&server, "retry").await;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disabled_preapproval_prompts_and_routes_stale_always_to_the_host() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let apps = AppsTestServer::mount(&server).await?;
+    mount_calendar_write_tool(&server, Arc::new(Mutex::new(true))).await;
+    mount_sse_sequence(
+        &server,
+        ["restricted", "other_member"]
+            .into_iter()
+            .flat_map(|id| calendar_responses(id, Some("link_a")))
+            .collect(),
+    )
+    .await;
+    let test = calendar_approval_builder(&apps.chatgpt_base_url)
+        .with_config(|config| {
+            set_calendar_approval_mode(config, AppToolApproval::Approve);
+            config.config_layer_stack = config
+                .config_layer_stack
+                .clone()
+                .with_app_tool_preapproval_disabled(/*disabled*/ true);
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    let host = Arc::new(HostApprovals::default());
+    host.attach(&test);
+    let path = test.home.path().join("config.toml");
+    let read_config = || path.try_exists()?.then(|| std::fs::read(&path)).transpose();
+    let before = read_config()?;
+    let prompt = start_calendar_event(&test).await?.expect("approval prompt");
+    let ElicitationRequest::Form {
+        meta: Some(meta), ..
+    } = &prompt.request
+    else {
+        panic!("expected approval metadata");
+    };
+    assert_eq!(
+        meta.get(codex_protocol::mcp_approval_meta::PERSIST_KEY)
+            .and_then(serde_json::Value::as_str),
+        Some("session")
+    );
+    // A stale client can still submit a choice that the prompt no longer offers.
+    resolve_calendar_approval(&test, prompt, ElicitationAction::Accept, Some("always")).await?;
+    recorded_apps_tool_call_by_call_id(&server, "restricted").await;
+    assert_eq!(read_config()?, before);
+    assert_eq!(host.grants.lock().unwrap().len(), 1);
+
+    // An approval for the first member must not be cached locally for the next one.
+    Arc::new(HostApprovals::default()).attach(&test);
+    create_calendar_event(&test, /*expected_prompt*/ true).await?;
+    Ok(())
+}

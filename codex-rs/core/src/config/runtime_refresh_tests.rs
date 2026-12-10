@@ -437,6 +437,39 @@ async fn mcp_refresh_preserves_apps_until_new_session() {
     assert!(!next.features.enabled(Feature::Apps));
 }
 
+#[tokio::test]
+async fn mcp_refresh_keeps_host_preapproval_constraint_on_new_app_settings() {
+    let (_home, mut current) = base_config().await;
+    let incoming = layered_config(
+        &current,
+        "",
+        "",
+        "",
+        "apps.calendar.default_tools_approval_mode = 'approve'",
+    )
+    .await;
+    current.config_layer_stack = current
+        .config_layer_stack
+        .with_app_tool_preapproval_disabled(/*disabled*/ true);
+
+    let refreshed = current
+        .resolve_runtime_refresh(&incoming, RuntimeConfigRefresh::Mcp)
+        .unwrap();
+    let calendar_mode = |config: &Config| {
+        let apps =
+            codex_connectors::apps_config_from_layer_stack(&config.config_layer_stack).unwrap();
+        apps.apps["calendar"].default_tools_approval_mode
+    };
+    assert_eq!(
+        calendar_mode(&incoming),
+        Some(codex_config::types::AppToolApproval::Approve)
+    );
+    assert_eq!(
+        calendar_mode(&refreshed),
+        Some(codex_config::types::AppToolApproval::Auto)
+    );
+}
+
 const BROWSER_AND_CALENDAR_DISABLED: &str =
     "plugins.browser.enabled = false\napps.calendar.enabled = false";
 const BROWSER_AND_CALENDAR_ENABLED: &str =

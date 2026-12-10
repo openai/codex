@@ -133,6 +133,85 @@ contacts.enabled = true
     Ok(())
 }
 
+/// The host constraint must survive session app changes without rewriting inherited
+/// enablement, explicit prompts, or managed tool requirements.
+#[test]
+fn app_preapproval_constraint_preserves_layered_preferences_and_requirements() -> anyhow::Result<()>
+{
+    let stack = ConfigLayerStack::new(
+        vec![ConfigLayerEntry::new(
+            ConfigLayerSource::User {
+                file: AbsolutePathBuf::try_from(std::env::temp_dir().join(CONFIG_TOML_FILE))?,
+                profile: None,
+            },
+            TomlValue::Table(
+                r#"
+[apps]
+_default.default_tools_approval_mode = "approve"
+mail.enabled = false
+calendar.default_tools_approval_mode = "writes"
+calendar.links.personal.default_tools_approval_mode = "approve"
+
+[plugins.a.apps.calendar]
+tools.list.approval_mode = "approve"
+"#
+                .parse()?,
+            ),
+        )],
+        ConfigRequirements::default(),
+        ConfigRequirementsToml {
+            apps: Some(app_tool_requirements(
+                "calendar",
+                "managed",
+                AppToolApproval::Approve,
+            )),
+            ..Default::default()
+        },
+    )?;
+    let list = input("list", /*tool_title*/ None);
+    let reviewed = stack
+        .clone()
+        .with_app_tool_preapproval_disabled(/*disabled*/ true);
+    let updated = reviewed.with_session_apps(TomlValue::Table(
+        r#"
+mail.default_tools_approval_mode = "approve"
+calendar.tools.list.approval_mode = "prompt"
+"#
+        .parse()?,
+    ))?;
+    let expected: AppsConfigToml = TomlValue::Table(
+        r#"
+_default.default_tools_approval_mode = "auto"
+mail.enabled = false
+mail.default_tools_approval_mode = "auto"
+calendar.default_tools_approval_mode = "writes"
+calendar.links.personal.default_tools_approval_mode = "auto"
+calendar.tools.list.approval_mode = "prompt"
+"#
+        .parse()?,
+    )
+    .try_into()?;
+    assert_eq!(apps_config_from_layer_stack(&updated), Some(expected));
+    let evaluator = AppToolPolicyEvaluator::new(&updated);
+    assert_eq!(evaluator.policy(list).approval, AppToolApproval::Prompt);
+    assert_eq!(
+        evaluator
+            .policy(input("managed", /*tool_title*/ None))
+            .approval,
+        AppToolApproval::Approve
+    );
+    let cleared = updated.with_session_apps(TomlValue::Table(Default::default()))?;
+    assert_eq!(
+        AppToolPolicyEvaluator::new(&cleared).policy(list).approval,
+        AppToolApproval::Auto
+    );
+    assert_eq!(
+        AppToolPolicyEvaluator::new(&stack).policy(list).approval,
+        AppToolApproval::Approve
+    );
+    Ok(())
+}
+
 #[test]
 fn evaluator_reuses_one_snapshot_across_tools() {
     let apps_config = AppsConfigToml {

@@ -2211,7 +2211,15 @@ pub(crate) async fn request_mcp_tool_user_approval(
             cancellation_reason,
         )
     };
-    let decision = normalize_approval_decision_for_mode(decision, *approval_mode);
+    let mut decision = normalize_approval_decision_for_mode(decision, *approval_mode);
+    // Handle stale "always" replies before selecting a conversation grant. Otherwise
+    // the local cache can remember an approval that the host never received.
+    if decision == ReviewDecision::ApprovedMcpPolicyAmendment
+        && !*allow_persistent_approval
+        && *allow_session_remember
+    {
+        decision = ReviewDecision::ApprovedForSession;
+    }
     if matches!(
         decision,
         ReviewDecision::Denied { .. } | ReviewDecision::TimedOut | ReviewDecision::Abort
@@ -2337,7 +2345,8 @@ fn mcp_tool_approval_policy(
     {
         return None;
     }
-    let mode = if call.server_name() == CODEX_APPS_MCP_SERVER_NAME {
+    let is_app = call.server_name() == CODEX_APPS_MCP_SERVER_NAME;
+    let mode = if is_app {
         let policy = app_tool_policy(call.config(), metadata, call.tool_info().tool.name.as_ref());
         if !policy.enabled {
             return None;
@@ -2373,8 +2382,10 @@ fn mcp_tool_approval_policy(
         mode,
         conversation_store,
         encrypted_call,
-        // Saved config is keyed by a bare server name, so it cannot express this exact owner.
-        allow_persistent: !call.is_selected_plugin_server()
+        // A saved app approval would resolve back to Auto under this host constraint.
+        allow_persistent: !(is_app && call.config().config_layer_stack.app_tool_preapproval_disabled())
+            // A bare server name cannot express the exact owner of a scoped tool.
+            && !call.is_selected_plugin_server()
             && call
                 .config()
                 .mcp_server_catalog
