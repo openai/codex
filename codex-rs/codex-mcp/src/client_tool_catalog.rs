@@ -19,6 +19,7 @@ use std::time::Duration;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
+use arc_swap::ArcSwapOption;
 use codex_connectors::ConnectorRuntimeSnapshot;
 use codex_rmcp_client::ToolListRevision;
 use tokio::sync::Mutex;
@@ -45,7 +46,15 @@ pub struct CodexAppsToolSnapshot {
     pub model_visible_tool_names: HashSet<String>,
 }
 
+/// Keep just the last switched listing alongside the normal startup catalog.
+pub(crate) struct SearchListing {
+    pub(crate) model: String,
+    pub(crate) revision: u64,
+    pub(crate) tools: Vec<ToolInfo>,
+}
+
 pub(crate) struct ClientToolCatalog {
+    pub(crate) search_listing: ArcSwapOption<SearchListing>,
     current: RwLock<CatalogState>,
     /// A hard refresh waits for every admitted call before publishing.
     calls: Semaphore,
@@ -106,6 +115,7 @@ impl ClientToolCatalog {
             },
         };
         Self {
+            search_listing: Default::default(),
             current: RwLock::new(CatalogState {
                 revision: 0,
                 last_refresh_revision: 0,

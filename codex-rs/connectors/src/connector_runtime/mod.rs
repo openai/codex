@@ -119,6 +119,8 @@ pub struct ConnectorRuntimeSnapshot<T> {
     tools: Arc<[T]>,
     tool_list_meta: Option<Arc<serde_json::Value>>,
     discovery_scope: Vec<String>,
+    #[serde(default)]
+    model_scoped: bool,
     refreshed_at: SystemTime,
     #[serde(skip)]
     generation: u64,
@@ -255,6 +257,7 @@ impl<T: ConnectorRuntimePayload + 'static> ConnectorRuntimeManager<T> {
         let context = ConnectorRuntimeContext {
             entry,
             live_catalog: None,
+            discovery_model: None,
         };
         Some(match scope {
             Some(scope) => context.with_live_scope(scope),
@@ -268,9 +271,20 @@ impl<T: ConnectorRuntimePayload + 'static> ConnectorRuntimeManager<T> {
 pub struct ConnectorRuntimeContext<T: ConnectorRuntimePayload> {
     entry: Arc<ConnectorRuntimeEntry<T>>,
     live_catalog: Option<Arc<CatalogProvider<T>>>,
+    discovery_model: Option<String>,
 }
 
 impl<T: ConnectorRuntimePayload> ConnectorRuntimeContext<T> {
+    /// Keep model-specific Apps listings separate from other chats.
+    pub fn with_discovery_model(mut self, model: &str) -> Self {
+        self.discovery_model = Some(model.to_owned());
+        self.with_live_scope(format!("model:{model}"))
+    }
+
+    pub fn discovery_model(&self) -> Option<&str> {
+        self.discovery_model.as_deref()
+    }
+
     /// Groups executable catalogs by equivalent discovery inputs within this account/home.
     /// Include transport/auth, requested capabilities, and initialization results.
     /// Calling this again refines the existing scope; it does not replace it.
@@ -374,13 +388,20 @@ impl<T: ConnectorRuntimePayload> ConnectorRuntimeContext<T> {
             return Some(snapshot);
         }
         let mut snapshot = snapshot?;
-        // Older account snapshots can supply tools without discovery-scoped metadata.
+        // A model-specific definition must never be used by another model or an
+        // unscoped client. Account-wide inventory reads have no live catalog.
+        if self.live_catalog.is_some() && snapshot.model_scoped != self.discovery_model.is_some() {
+            return None;
+        }
         if let Some(catalog) = &self.live_catalog
-            && snapshot.tool_list_meta.is_some()
+            && (snapshot.model_scoped || snapshot.tool_list_meta.is_some())
             && !snapshot
                 .discovery_scope
                 .starts_with(&catalog.discovery_scope())
         {
+            if snapshot.model_scoped {
+                return None;
+            }
             Arc::make_mut(&mut snapshot).tool_list_meta = None;
         }
         Some(snapshot)
@@ -483,6 +504,7 @@ impl<T: ConnectorRuntimePayload> ConnectorRuntimeContext<T> {
         };
         let snapshot = Arc::new(ConnectorRuntimeSnapshot {
             tool_list_meta,
+            model_scoped: self.discovery_model.is_some(),
             discovery_scope: self
                 .live_catalog
                 .as_ref()

@@ -204,7 +204,7 @@ fn codex_apps_tools_cache_is_ignored_when_schema_version_mismatches() {
         std::fs::create_dir_all(parent).expect("create parent");
     }
     let bytes = serde_json::to_vec_pretty(&serde_json::json!({
-        "schema_version": CODEX_APPS_TOOLS_CACHE_SCHEMA_VERSION + 1,
+        "schema_version": u8::MAX,
         "tools": [create_test_tool(CODEX_APPS_MCP_SERVER_NAME, "one")],
     }))
     .expect("serialize");
@@ -233,23 +233,17 @@ fn codex_apps_tools_cache_is_ignored_when_json_is_invalid() {
 #[tokio::test]
 async fn startup_cached_codex_apps_tools_loads_from_disk_cache() {
     let codex_home = tempdir().expect("tempdir");
-    let writer_cache_context = create_codex_apps_tools_cache_context(
-        codex_home.path().to_path_buf(),
-        Some("account-one"),
-        Some("user-one"),
-    );
+    let home = codex_home.path().to_path_buf();
+    let open = || {
+        create_codex_apps_tools_cache_context(home.clone(), Some("account-one"), Some("user-one"))
+    };
     let cached_tools = vec![create_test_tool(
         CODEX_APPS_MCP_SERVER_NAME,
         "calendar_search",
     )];
     let server_info = create_test_server_info("Codex Apps");
-    write_cached_codex_apps_tools_for_test(&writer_cache_context, &server_info, &cached_tools);
-    let cache_context = create_codex_apps_tools_cache_context(
-        codex_home.path().to_path_buf(),
-        Some("account-one"),
-        Some("user-one"),
-    );
-
+    write_cached_codex_apps_tools_for_test(&open(), &server_info, &cached_tools);
+    let cache_context = open();
     let startup_tools = cache_context
         .load_tools()
         .await
@@ -259,7 +253,22 @@ async fn startup_cached_codex_apps_tools_loads_from_disk_cache() {
     assert_eq!(startup_tools.len(), 1);
     assert_eq!(startup_tools[0].server_name, CODEX_APPS_MCP_SERVER_NAME);
     assert_eq!(startup_tools[0].callable_name, "calendar_search");
-    assert_eq!(cached_server_info, Some(server_info));
+    assert_eq!(cached_server_info.as_ref(), Some(&server_info));
+
+    // Model-scoped listings must also survive a restart, but only for the same model.
+    let apps = cache_context.with_live_scope("apps".into());
+    let model = apps.clone().with_discovery_model("first");
+    model
+        .fetch_startup_tools(&server_info, async { Ok((cached_tools.clone(), None)) })
+        .await
+        .unwrap();
+    for context in [apps, open().with_live_scope("apps".into())] {
+        assert_eq!(context.load_tools().await, None);
+        let other = context.clone().with_discovery_model("other");
+        let same = context.with_discovery_model("first");
+        assert_eq!(other.load_tools().await, None);
+        assert_eq!(same.load_tools().await, Some(cached_tools.clone()));
+    }
 }
 
 #[tokio::test]

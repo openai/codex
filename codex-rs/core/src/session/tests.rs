@@ -9647,6 +9647,7 @@ async fn refresh_mcp_servers_uses_latest_state_for_existing_turns() {
     let rematerialized_old = session
         .mcp_runtime_for_step(
             &turn_context,
+            &turn_context.model_info().slug,
             &[],
             /*captured_executor_discovery_v2*/ None,
             /*required_servers*/ &[],

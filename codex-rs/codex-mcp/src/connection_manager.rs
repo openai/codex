@@ -298,7 +298,7 @@ impl McpServerView {
             .refresh_after_notifications(&client.client.tool_list_revision(), timeout, || async {
                 let relist = crate::rmcp_client::list_tools_for_client_uncached(
                     server_name,
-                    /*is_codex_apps_mcp_server*/ false,
+                    /*model*/ None,
                     "list_changed",
                     &client.client,
                     Some(timeout),
@@ -674,7 +674,7 @@ impl McpConnectionSet {
                         .collect::<std::collections::BTreeMap<_, _>>(),
                 ]);
                 scope.sort_all_objects();
-                codex_apps_tools_cache.context(
+                let context = codex_apps_tools_cache.context(
                     ConnectorRuntimeIdentity {
                         codex_home: codex_home.clone(),
                         key: codex_apps_tools_cache_key.clone(),
@@ -683,7 +683,17 @@ impl McpConnectionSet {
                         server: configured_config.clone(),
                         client_scope: scope.to_string(),
                     }),
-                )
+                )?;
+                if let Some(model) = runtime_context.apps_discovery_model.as_deref()
+                    && codex_apps_tools_cache.shares_account_snapshot()
+                    && crate::mcp::is_trusted_chatgpt_mcp_server(
+                        &configured_config.transport,
+                        &config.client.chatgpt_base_url,
+                    )
+                {
+                    return Some(context.with_discovery_model(model));
+                }
+                Some(context)
             };
             // The reserved Codex Apps registration follows the shared
             // AuthManager across refreshes. In the hosted-plugin path, this

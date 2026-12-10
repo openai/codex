@@ -1,0 +1,71 @@
+---
+source: core/tests/suite/scenarios_web_search.rs
+expression: "context_snapshot::format_request_history_snapshot(\"Search falls back on a failed model switch, retries on the next send, then reuses the original tools on return.\",\n&requests, &ContextSnapshotOptions::default().rewrite_known_segments(),)"
+---
+Scenario: Search falls back on a failed model switch, retries on the next send, then reuses the original tools on return.
+
+## Window 1
+-- request 1 (turn) --
+00:message/developer:
+    <MODEL_INSTRUCTIONS>
+01:message/developer[3]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <APPS_INSTRUCTIONS>
+    [03] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        </tools>
+02:message/user:
+    <ENVIRONMENT_CONTEXT>
+03:message/user:
+    Use the fallback.
+
+## Window 2 (after request 1: settings changed (tools))
+-- request 2 (turn) --
+00:message/developer:
+    <MODEL_INSTRUCTIONS>
+01:message/developer[3]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <APPS_INSTRUCTIONS>
+    [03] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        </tools>
+02:message/user:
+    <ENVIRONMENT_CONTEXT>
+03:message/user:
+    Use the fallback.
+04:message/user:
+    Retry and search.
+-- request 3 (turn) --
+05:function_call/mcp__codex_apps__search._service_web_run:{"n_results":2}
+06:function_call_output:Wall time: <DURATION> seconds
+    Output: | Found.
+
+## Window 3 (after request 3: settings changed (model, tools))
+-- request 4 (turn) --
+00:message/developer:
+    <MODEL_INSTRUCTIONS>
+01:message/developer[3]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <APPS_INSTRUCTIONS>
+    [03] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        </tools>
+02:message/user:
+    <ENVIRONMENT_CONTEXT>
+03:message/user:
+    Use the fallback.
+04:message/user:
+    Retry and search.
+05:function_call/mcp__codex_apps__search._service_web_run:{"n_results":2}
+06:function_call_output:Wall time: <DURATION> seconds
+    Output: | Found.
+07:message/developer:
+    <MODEL_SWITCH>
+08:message/user:
+    Switch back.

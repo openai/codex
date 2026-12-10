@@ -221,7 +221,7 @@ pub(crate) fn startup(
                     .await?;
                 let (tools, meta) = list_tools_for_client_uncached(
                     "test_server",
-                    /*is_codex_apps_mcp_server*/ false,
+                    /*model*/ None,
                     "test",
                     &client.client,
                     /*timeout*/ None,

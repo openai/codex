@@ -33,6 +33,8 @@ use super::sha1_hex;
 const MCP_TOOLS_CACHE_WRITE_DURATION_METRIC: &str = "codex.mcp.tools.cache_write.duration_ms";
 const CODEX_APPS_TOOLS_CACHE_DIR: &str = "cache/codex_apps_tools";
 pub(crate) const CODEX_APPS_TOOLS_CACHE_SCHEMA_VERSION: u8 = 4;
+// Earlier clients treat any readable snapshot as an account-wide startup catalog.
+const MODEL_SCOPED_TOOLS_CACHE_SCHEMA_VERSION: u8 = 5;
 const CODEX_APPS_SERVER_INFO_CACHE_DIR: &str = "cache/codex_apps_server_info";
 const CODEX_APPS_SERVER_INFO_CACHE_SCHEMA_VERSION: u8 = 1;
 pub(crate) const CODEX_APPS_TOOLS_CACHE_MAX_BYTES: u64 = 32 * 1024 * 1024;
@@ -99,11 +101,13 @@ pub(crate) fn load_cached_connector_runtime_for_identity<T: ConnectorRuntimePayl
     let cache_path = tools_cache_path(identity);
     let (bytes, modified_at) = read_bounded_cache_file(&cache_path).ok()?;
     let cache: CodexAppsToolsDiskCache<T> = serde_json::from_slice(&bytes).ok()?;
-    (cache.schema_version == CODEX_APPS_TOOLS_CACHE_SCHEMA_VERSION).then_some(
+    let model_scoped = cache.schema_version == MODEL_SCOPED_TOOLS_CACHE_SCHEMA_VERSION;
+    (model_scoped || cache.schema_version == CODEX_APPS_TOOLS_CACHE_SCHEMA_VERSION).then_some(
         ConnectorRuntimeSnapshot {
             tools: cache.tools,
             tool_list_meta: cache.tool_list_meta.map(Arc::new),
             discovery_scope: cache.discovery_scope,
+            model_scoped,
             refreshed_at: modified_at,
             generation: 0,
             tools_version: 0,
@@ -120,7 +124,11 @@ where
 {
     let cache_path = tools_cache_path(identity);
     let bytes = serde_json::to_vec_pretty(&CodexAppsToolsDiskCache {
-        schema_version: CODEX_APPS_TOOLS_CACHE_SCHEMA_VERSION,
+        schema_version: if snapshot.model_scoped {
+            MODEL_SCOPED_TOOLS_CACHE_SCHEMA_VERSION
+        } else {
+            CODEX_APPS_TOOLS_CACHE_SCHEMA_VERSION
+        },
         tools: snapshot.tools.clone(),
         tool_list_meta: snapshot.tool_list_meta.as_deref().cloned(),
         discovery_scope: snapshot.discovery_scope.clone(),
@@ -266,6 +274,7 @@ pub(crate) fn write_cached_codex_apps_tools_for_test<T>(
         tools: tools.into(),
         tool_list_meta: None,
         discovery_scope: Vec::new(),
+        model_scoped: false,
         refreshed_at: SystemTime::now(),
         generation: 0,
         tools_version: 0,
@@ -296,6 +305,7 @@ where
         tools: tools.into(),
         tool_list_meta: None,
         discovery_scope: Vec::new(),
+        model_scoped: false,
         refreshed_at: SystemTime::now(),
         generation: 0,
         tools_version: 0,

@@ -356,3 +356,114 @@ async fn search_mcp_model_rejects_a_mismatched_route_before_sending() -> Result<
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn search_model_switch() -> Result<()> {
+    use core_test_support::apps_test_server::recorded_apps_tool_call_by_name;
+    use core_test_support::responses::sse_completed;
+
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    if std::env::var_os(PROBE_SERVER).is_some() {
+        let test = search_mcp_builder()
+            .with_model_info_override("alternate", |model| model.supports_search_tool = true)
+            .with_model("gpt-5.5")
+            .build_with_auto_env(&server)
+            .await?;
+        wait_for_mcp_server(&test.codex, "codex_apps").await?;
+        for (model, prompt) in [
+            ("alternate", "Use the fallback."),
+            ("alternate", "Retry and search."),
+            ("gpt-5.5", "Switch back."),
+        ] {
+            let mut input = TurnInputRequest::user_input(vec![text(prompt)]);
+            input.thread_settings.model = Some(model.into());
+            test.codex.start_or_steer_turn(input).await?;
+            core_test_support::wait_for_successful_turn(&test.codex).await;
+        }
+        test.codex.shutdown_and_wait().await?;
+        return Ok(());
+    }
+
+    AppsTestServer::mount_without_tools(&server).await?;
+    let original = AppsTestServer::search_mcp_tool("web_run");
+    let mut alternate = original.clone();
+    alternate["inputSchema"]["properties"] = json!({"n_results":{"type":"integer"}});
+    let context = json!({"version":1,"config":{"tool_type":"alternate"}});
+    alternate["_meta"]["_codex_apps"]["invocation_context"] = context.clone();
+
+    // Startup, a failed switch, then a two-page retry. Cache hits must not relist.
+    let listing = |tool| json!({"result": {"tools": [tool]}});
+    let error = json!({"error": {"code": -32603, "message": "retry"}});
+    let next = json!({"result": {"tools": [], "nextCursor": "second"}});
+    let pages = [
+        ("gpt-5.5", None, listing(original)),
+        ("alternate", None, error),
+        ("alternate", None, next),
+        ("alternate", Some("second"), listing(alternate)),
+    ];
+    let pages = std::sync::Mutex::new(pages.into_iter());
+    Mock::given(body_partial_json(json!({"method":"tools/list"})))
+        .respond_with(move |req: &wiremock::Request| {
+            let body = req.body_json::<serde_json::Value>().unwrap();
+            let params = &body["params"];
+            let (model, cursor, mut reply) =
+                pages.lock().unwrap().next().expect("unexpected tools/list");
+            assert_eq!(params["_meta"]["x-codex-turn-metadata"]["model"], model);
+            assert_eq!(params["cursor"].as_str(), cursor);
+            reply["jsonrpc"] = json!("2.0");
+            reply["id"] = body["id"].clone();
+            ResponseTemplate::new(200).set_body_json(reply)
+        })
+        .with_priority(1)
+        .expect(4)
+        .mount(&server)
+        .await;
+
+    // Keep the snapshot independent of JSON key order in the Apps fixture's echoed metadata.
+    Mock::given(body_partial_json(json!({"method":"tools/call"})))
+        .respond_with(|req: &wiremock::Request| {
+            let body = req.body_json::<serde_json::Value>().unwrap();
+            ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0", "id": body["id"],
+                "result": {"content": [{"type": "text", "text": "Found."}]}
+            }))
+        })
+        .with_priority(1)
+        .mount(&server)
+        .await;
+
+    let query =
+        ev_function_call_with_namespace("query", SEARCH_NAMESPACE, WEB_RUN, r#"{"n_results":2}"#);
+    let responses = mount_sse_sequence(
+        &server,
+        vec![
+            sse_completed("fallback"),
+            sse(vec![query, ev_completed("retry")]),
+            sse_completed("cached"),
+            sse_completed("original"),
+        ],
+    )
+    .await;
+    run_harness_through_proxy(
+        &server,
+        "suite::scenarios::web_search::search_model_switch",
+        /*realtime_target*/ None,
+    )
+    .await?;
+    let call = recorded_apps_tool_call_by_name(&server, "search_service.web_run").await;
+    let meta = &call["params"]["_meta"]["_codex_apps"];
+    assert_eq!(meta["invocation_context"], context);
+    let requests = responses.requests();
+    for (request, switched) in requests.iter().zip([false, true, true, false]) {
+        let tool = request.tool_by_name(SEARCH_NAMESPACE, WEB_RUN).unwrap();
+        let properties = &tool["parameters"]["properties"];
+        assert_eq!(properties["n_results"].is_object(), switched);
+    }
+    insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(
+        "Search falls back on a failed model switch, retries on the next send, then reuses the original tools on return.",
+        &requests,
+        &ContextSnapshotOptions::default().rewrite_known_segments(),
+    ));
+    Ok(())
+}

@@ -940,13 +940,14 @@ impl From<anyhow::Error> for StartupOutcomeError {
 #[instrument(level = "trace", skip_all, fields(server_name = %server_name))]
 pub(crate) async fn list_tools_for_client_uncached(
     server_name: &str,
-    is_codex_apps_mcp_server: bool,
+    model: Option<&str>,
     codex_apps_refresh_trigger: &'static str,
     client: &Arc<RmcpClient>,
     timeout: Option<Duration>,
     catalog_item_limit: usize,
     server_instructions: Option<&str>,
 ) -> Result<(Vec<ToolInfo>, Option<Arc<serde_json::Value>>)> {
+    let is_codex_apps_mcp_server = server_name == CODEX_APPS_MCP_SERVER_NAME;
     let meta = StdMutex::new(None);
     let fetch_start = Instant::now();
     let tools = collect_paginated_with_limit("tools/list", timeout, catalog_item_limit, |params| {
@@ -955,6 +956,14 @@ pub(crate) async fn list_tools_for_client_uncached(
         let first_page = params.as_ref().is_none_or(|params| params.cursor.is_none());
         async move {
             let (tools, next_cursor, response_meta) = if is_codex_apps_mcp_server {
+                let mut params = params;
+                if let Some(model) = model {
+                    let meta = params.get_or_insert_default().meta.get_or_insert_default();
+                    meta.insert(
+                        codex_api::X_CODEX_TURN_METADATA_HEADER.into(),
+                        serde_json::json!({"model": model}),
+                    );
+                }
                 let response = client
                     .list_tools_with_connector_ids(params, timeout)
                     .await?;
@@ -1369,7 +1378,9 @@ async fn start_server_task(
     }
     let list = list_tools_for_client_uncached(
         &server_name,
-        is_codex_apps_mcp_server,
+        codex_apps_tools_cache_context
+            .as_ref()
+            .and_then(ConnectorRuntimeContext::discovery_model),
         /*codex_apps_refresh_trigger*/ "initial",
         &client,
         Some(startup_timeout),

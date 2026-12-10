@@ -4895,6 +4895,7 @@ impl Session {
                 // MCP refresh can be large; keep it off the sampling request's stack.
                 Box::pin(self.mcp_runtime_for_step(
                     turn_context.as_ref(),
+                    &settings.model_info.slug,
                     &selected_capability_roots,
                     captured_executor_discovery_v2,
                     required_servers,

@@ -177,6 +177,24 @@ impl McpConnectionSet {
         );
     }
 
+    pub(crate) async fn capture_binding_with_metadata(
+        self: &Arc<Self>,
+        config: Arc<crate::McpConfig>,
+        plugins_available: bool,
+        required_servers: &[McpServerKey],
+        required_plugins: &HashSet<String>,
+    ) -> McpBinding {
+        self.capture_binding_for_model(
+            /*model*/ None,
+            config,
+            plugins_available,
+            required_servers,
+            required_plugins,
+        )
+        .await
+        .0
+    }
+
     fn test_client(&self, name: &str) -> &AsyncManagedClient {
         &self.servers[&McpServerKey::unscoped(name)]
             .connection
@@ -526,7 +544,7 @@ async fn legacy_tool_catalog_rejects_repeated_pagination_cursor() -> anyhow::Res
 
     let error = list_tools_for_client_uncached(
         "legacy",
-        /*is_codex_apps_mcp_server*/ false,
+        /*model*/ None,
         "test",
         &client,
         Some(Duration::from_secs(5)),
@@ -3270,8 +3288,10 @@ async fn capture_binding_exposes_cached_tools_before_startup() {
         codex_home.path().to_path_buf(),
         Some("account-one"),
         Some("user-one"),
-    );
+    )
+    .with_discovery_model("initial");
     let mut cached_tool = create_test_tool(CODEX_APPS_MCP_SERVER_NAME, "shared_cached_tool");
+    cached_tool.connector_id = Some(codex_api::SEARCH_MCP_CONNECTOR_ID.into());
     cached_tool.tool.annotations = Some(
         rmcp::model::ToolAnnotations::new()
             .read_only(true)
@@ -3333,6 +3353,18 @@ async fn capture_binding_exposes_cached_tools_before_startup() {
     );
     let manager = Arc::new(manager);
     let cached_binding = capture_binding(&manager).await;
+    let (switched, cacheable) = manager
+        .capture_binding_for_model(
+            Some("alternate"),
+            Arc::clone(cached_binding.config()),
+            /*plugins_available*/ false,
+            &[],
+            &HashSet::new(),
+        )
+        .now_or_never()
+        .expect("switching models should not wait for Apps startup");
+    assert_eq!(switched.tools(), cached_binding.tools());
+    assert!(!cacheable, "retry discovery on the next step");
     assert_eq!(
         cached_binding
             .tools()
@@ -6416,7 +6448,7 @@ async fn reconciliation_reuses_connection_without_relisting_regular_tools() -> a
         .await?;
     let (initial_tools, initial_meta) = list_tools_for_client_uncached(
         "docs",
-        /*is_codex_apps_mcp_server*/ false,
+        /*model*/ None,
         /*codex_apps_refresh_trigger*/ "test",
         &client,
         /*timeout*/ None,
