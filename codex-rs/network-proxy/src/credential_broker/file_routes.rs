@@ -132,12 +132,7 @@ impl ExecutionFileCredentials {
             return None;
         }
         let (scheme, value) = original.to_str().ok()?.split_once(' ')?;
-        if !scheme.eq_ignore_ascii_case("basic") {
-            return None;
-        }
-        let mut decoded = STANDARD.decode(value.trim_start_matches(' ')).ok()?;
-        let separator = decoded.iter().position(|b| *b == b':')?;
-        let placeholder = std::str::from_utf8(&decoded[separator + 1..]).ok()?;
+        let value = value.trim_start_matches(' ');
         let uri = destination.parse::<Uri>().ok()?;
         let request = Url::parse(destination).ok()?;
         if request.scheme() != "https"
@@ -147,22 +142,50 @@ impl ExecutionFileCredentials {
             return None;
         }
         let host = normalize_host(request.host_str()?);
-        let password = files.iter().find_map(|file| {
-            let password = file.credentials.get(placeholder)?;
-            file.routes
-                .iter()
-                .any(|route| route.matches_request(&host, Some(&request)))
-                .then_some(password)
-        })?;
-        if decoded[..separator].iter().any(u8::is_ascii_control)
-            || password.chars().any(char::is_control)
-        {
+        let lookup = |field: &[u8]| {
+            let placeholder = std::str::from_utf8(field).ok()?;
+            files.iter().find_map(|file| {
+                let real = file.credentials.get(placeholder)?;
+                file.routes
+                    .iter()
+                    .any(|route| route.matches_request(&host, Some(&request)))
+                    .then_some(real.as_str())
+            })
+        };
+        let replacement = if scheme.eq_ignore_ascii_case("bearer") {
+            let real = lookup(value.as_bytes())?;
+            // RFC 6750 accepts padding only after at least one b64token alphabet byte.
+            let token = real.trim_end_matches('=');
+            if token.is_empty()
+                || !token
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-._~+/".contains(&b))
+            {
+                return None;
+            }
+            format!("Bearer {real}")
+        } else if scheme.eq_ignore_ascii_case("basic") {
+            let decoded = STANDARD.decode(value).ok()?;
+            let split = decoded.iter().position(|b| *b == b':')?;
+            let (user, password) = (&decoded[..split], &decoded[split + 1..]);
+            let (real_user, real_password) = (lookup(user), lookup(password));
+            if (real_user.is_none() && real_password.is_none())
+                || real_user.is_some_and(|s| s.contains(':') || s.chars().any(char::is_control))
+                || real_password.is_some_and(|s| s.chars().any(char::is_control))
+            {
+                return None;
+            }
+            let user = real_user.map_or(user, str::as_bytes);
+            let password = real_password.map_or(password, str::as_bytes);
+            let fields = [user, b":", password].concat();
+            if fields.iter().any(u8::is_ascii_control) {
+                return None;
+            }
+            format!("Basic {}", STANDARD.encode(fields))
+        } else {
             return None;
-        }
-        decoded.truncate(separator + 1);
-        decoded.extend_from_slice(password.as_bytes());
-        let mut replacement =
-            HeaderValue::from_str(&format!("Basic {}", STANDARD.encode(decoded))).ok()?;
+        };
+        let mut replacement = HeaderValue::from_str(&replacement).ok()?;
         replacement.set_sensitive(true);
         Some(replacement)
     }

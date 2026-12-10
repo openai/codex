@@ -40,12 +40,7 @@ async fn tls_origin(
     tls_origin_with_hook(dir, service, alpn, |_, _| {}).await
 }
 
-async fn tls_origin_with_hook(
-    dir: &Path,
-    service: &str,
-    alpn: &[u8],
-    configure: impl FnOnce(&mut MitmHookConfig, u16),
-) -> (MitmRequestContext, TcpListener, TlsAcceptor) {
+async fn tls_listener(alpn: &[u8]) -> (TcpListener, TlsAcceptor, rustls::RootCertStore) {
     ensure_rustls_crypto_provider();
     let key = KeyPair::generate().expect("generate origin key");
     let cert = CertificateParams::new(vec!["localhost".to_string()])
@@ -67,6 +62,16 @@ async fn tls_origin_with_hook(
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind TLS origin");
+    (listener, TlsAcceptor::from(Arc::new(server_config)), roots)
+}
+
+async fn tls_origin_with_hook(
+    dir: &Path,
+    service: &str,
+    alpn: &[u8],
+    configure: impl FnOnce(&mut MitmHookConfig, u16),
+) -> (MitmRequestContext, TcpListener, TlsAcceptor) {
+    let (listener, acceptor, roots) = tls_listener(alpn).await;
     let port = listener.local_addr().expect("origin address").port();
 
     let access_key = dir.join("access-key");
@@ -129,11 +134,7 @@ async fn tls_origin_with_hook(
         mitm,
         upstream,
     };
-    (
-        context,
-        listener,
-        TlsAcceptor::from(Arc::new(server_config)),
-    )
+    (context, listener, acceptor)
 }
 
 struct ReceivedRequest {
@@ -142,13 +143,17 @@ struct ReceivedRequest {
     body: Vec<u8>,
 }
 
-async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> ReceivedRequest {
+async fn read_http_head(stream: &mut (impl AsyncRead + Unpin)) -> String {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
-        assert!(head.len() < 16 * 1024, "bounded origin request headers");
-        head.push(stream.read_u8().await.expect("read request headers"));
+        assert!(head.len() < 16 * 1024, "bounded HTTP headers");
+        head.push(stream.read_u8().await.expect("read HTTP headers"));
     }
-    let head = String::from_utf8(head).expect("ASCII request headers");
+    String::from_utf8(head).expect("ASCII HTTP headers")
+}
+
+async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> ReceivedRequest {
+    let head = read_http_head(stream).await;
     let mut lines = head.split("\r\n");
     let path = lines
         .next()
@@ -592,6 +597,9 @@ async fn forwards_substituted_body_before_signing() {
         )
     );
 }
+
+#[path = "credential_file_forwarding_tests.rs"]
+mod credential_file;
 
 #[path = "mitm_forwarding_jwt_tests.rs"]
 mod jwt;

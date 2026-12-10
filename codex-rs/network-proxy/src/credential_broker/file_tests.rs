@@ -55,38 +55,87 @@ fn file_routes_reject_ambiguous_destinations_before_registration() {
 }
 
 #[test]
-fn only_exact_basic_passwords_can_redeem_a_live_file_registration() -> Result<()> {
+fn redeems_exact_authorization_fields_on_a_live_file_registration() -> Result<()> {
     let files = ExecutionFileCredentials::default();
     let route = "https://registry.example:8443/private";
     let prepare = |routes: &[String]| {
         files.prepare(
-            b"synth:password",
-            CredentialFileExtraction::WholeFile,
+            b"synth-user\nsynth:password",
+            CredentialFileExtraction::CaptureGroup1(r"(?m)^(.+)$"),
             routes,
             /*allow_local_binding*/ false,
         )
     };
     let masked = prepare(&[route.to_string()])?.expect("masked credential");
-    let placeholder = std::str::from_utf8(&masked)?;
+    let (user, password) = std::str::from_utf8(&masked)?
+        .split_once('\n')
+        .expect("two masked fields");
     let basic = |fields: &str| format!("Basic {}", STANDARD.encode(fields));
-    let valid = basic(&format!("alice:{placeholder}"));
+    let valid = basic(&format!("{user}:{password}"));
     let mut headers = HeaderMap::new();
-    headers.insert(AUTHORIZATION, valid.replacen(' ', "  ", 1).parse()?);
-    let translated = files
-        .selected_authorization(route, &headers)
-        .expect("registered password");
-    assert_eq!(translated, basic("alice:synth:password"));
-    assert!(translated.is_sensitive());
+    for (sent, expected) in [
+        (
+            valid.replacen(' ', "  ", 1),
+            basic("synth-user:synth:password"),
+        ),
+        (
+            basic(&format!("alice:{password}")),
+            basic("alice:synth:password"),
+        ),
+        (
+            basic(&format!("{user}:literal")),
+            basic("synth-user:literal"),
+        ),
+        (format!("Bearer   {user}"), "Bearer synth-user".to_owned()),
+        (
+            format!(
+                "Basic {}",
+                STANDARD.encode([user.as_bytes(), b":\xff"].concat())
+            ),
+            format!("Basic {}", STANDARD.encode(b"synth-user:\xff")),
+        ),
+    ] {
+        headers.insert(AUTHORIZATION, sent.parse()?);
+        let translated = files
+            .selected_authorization(route, &headers)
+            .expect("registered credentials");
+        assert_eq!(translated, expected);
+        assert!(translated.is_sensitive());
+    }
     for rejected in [
-        format!("Bearer {placeholder}"),
-        basic(placeholder),
-        basic(&format!("{placeholder}:irrelevant")),
-        basic(&format!("alice:extra-{placeholder}")),
-        basic(&format!("bad\ruser:{placeholder}")),
+        format!("Bearer {password}"),
+        format!("Bearer extra-{user}"),
+        format!("Bearer \t{user}"),
+        format!("Bearer {user} "),
+        format!("Token {user}"),
+        basic(user),
+        basic(&format!("{password}:irrelevant")),
+        basic(&format!("alice:extra-{password}")),
+        basic(&format!("bad\ruser:{password}")),
+        basic(&format!("{user}:bad\x7f")),
         "Basic !!!".to_owned(),
     ] {
         headers.insert(AUTHORIZATION, rejected.parse()?);
         assert!(files.selected_authorization(route, &headers).is_none());
+    }
+    for (token, accepted) in [("aZ09-._~+/==", true), ("==", false), ("in=fix", false)] {
+        let masked = files
+            .prepare(
+                token.as_bytes(),
+                CredentialFileExtraction::WholeFile,
+                &[route.to_owned()],
+                /*allow_local_binding*/ false,
+            )?
+            .expect("masked token");
+        headers.insert(
+            AUTHORIZATION,
+            format!("Bearer {}", std::str::from_utf8(&masked)?).parse()?,
+        );
+        let selected = files.selected_authorization(route, &headers);
+        assert_eq!(
+            selected.as_ref().map(|v| v.to_str().expect("ASCII Bearer")),
+            accepted.then(|| format!("Bearer {token}")).as_deref()
+        );
     }
     headers.insert(AUTHORIZATION, valid.parse()?);
     headers.append(AUTHORIZATION, valid.parse()?);

@@ -64,6 +64,8 @@ impl NetworkProxy {
 
     /// Prepares masked file contents for this command. Only its attributed proxy connections
     /// can redeem issued placeholders on the supplied HTTPS routes, until the execution ends.
+    /// The proxy replaces an exact placeholder in a Bearer token or either decoded Basic field.
+    /// A password placeholder used as a Basic username can expose the password in origin logs.
     pub async fn prepare_credential_file(
         &self,
         contents: &[u8],
