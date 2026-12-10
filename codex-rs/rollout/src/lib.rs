@@ -41,6 +41,13 @@ pub use codex_history::resume_multi_agent_version;
 pub use codex_history::stamp_item_ordinals;
 pub(crate) use codex_protocol::protocol;
 
+/// Parse a single item without the timestamp and ordinal of a rollout line.
+/// Use this for history reads, imports and exports that need the complete record.
+pub fn parse_rollout_item(json: &str) -> serde_json::Result<RolloutItem> {
+    // Materialize numbers before decoding tagged enums, as in decode_rollout_line.
+    serde_json::from_str::<Value>(json).and_then(serde_json::from_value)
+}
+
 /// Decodes a persisted rollout record without Serde's flattened-envelope buffering.
 ///
 /// With `serde_json/arbitrary_precision`, Serde's generic buffer cannot replay
@@ -147,6 +154,7 @@ pub use metadata::rollout_id_from_path;
 pub use metadata::thread_id_from_rollout_path;
 pub use model_context::ModelContextScan;
 pub use model_context::ModelContextScanProgress;
+pub use model_context::parse_model_context_item;
 pub use persistence_metrics::RolloutPersistenceBatchMeasurement;
 pub use persistence_metrics::RolloutPersistenceTelemetry;
 pub use persistence_metrics::measure_and_filter_rollout_items;

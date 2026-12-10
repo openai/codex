@@ -1,10 +1,18 @@
-//! Collects persisted rollout items needed to reconstruct the most recent context window.
+//! Projects a persisted rollout into the history needed for session reconstruction.
 //!
-//! Storage readers feed items newest-to-oldest. The scan stops at the newest compaction that has
-//! both replacement history and a window number, or at the beginning of the rollout when no such
-//! compaction exists. Items are returned in chronological order.
+//! [`ModelContextScan`] selects a resumable suffix of the log. [`parse_model_context_item`]
+//! can omit fields within each record that reconstruction does not use. Read the original
+//! records for display, export, or persistence.
 
 use crate::RolloutItem;
+use crate::parse_rollout_item;
+use codex_protocol::items::TurnItem;
+use codex_protocol::protocol::EventMsg;
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+use serde_json::Map;
+use serde_json::Value;
+use serde_json::json;
 
 /// Whether a reverse model-context scan needs more rollout items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,3 +65,97 @@ impl ModelContextScan {
         self.items_newest_first
     }
 }
+
+/// Parse a rollout item for model context reconstruction.
+///
+/// Completion events may omit command output, MCP arguments and MCP results.
+/// Model-facing tool calls and outputs are preserved in response items.
+/// Skipped fields may bypass schema validation. Use [`parse_rollout_item`]
+/// to validate or read the full persisted record.
+pub fn parse_model_context_item(json: &str) -> serde_json::Result<RolloutItem> {
+    let mut item = match project_mcp_completion(json) {
+        Some(value) => serde_json::from_value(value)?,
+        None => parse_rollout_item(json)?,
+    };
+    project_for_model_context(&mut item);
+    Ok(item)
+}
+
+fn project_for_model_context(item: &mut RolloutItem) {
+    let RolloutItem::EventMsg {
+        event: EventMsg::ItemCompleted(completed),
+        ..
+    } = item
+    else {
+        return;
+    };
+    match &mut completed.item {
+        TurnItem::CommandExecution(cmd) => cmd.aggregated_output = None,
+        TurnItem::McpToolCall(call) => {
+            call.result = None;
+            // Resource origins compare the requested account with the resolved link_id.
+            call.arguments = match (
+                &call.mcp_app_resource_uri,
+                call.arguments.get("link_id").and_then(Value::as_str),
+            ) {
+                (Some(_), Some(requested)) => json!({"link_id": requested}),
+                _ => Value::Null,
+            };
+        }
+        _ => {}
+    }
+}
+
+// Decode widget arguments to recover the requested account.
+fn project_mcp_completion(json: &str) -> Option<Value> {
+    if json.len() < 4096
+        || !json.contains("\"McpToolCall\"")
+        || json.contains("\"mcpAppResourceUri\"")
+    {
+        return None;
+    }
+
+    #[derive(Deserialize)]
+    struct Record {
+        payload: Event,
+        #[serde(flatten)]
+        fields: Map<String, Value>,
+    }
+    #[derive(Deserialize)]
+    struct Event {
+        item: Call,
+        #[serde(flatten)]
+        fields: Map<String, Value>,
+    }
+    #[derive(Deserialize)]
+    struct Call {
+        #[serde(rename = "arguments")]
+        _arguments: IgnoredAny,
+        #[serde(rename = "result", default)]
+        _result: Option<IgnoredAny>,
+        #[serde(flatten)]
+        fields: Map<String, Value>,
+    }
+
+    let mut record = serde_json::from_str::<Record>(json).ok()?;
+    let mut event = record.payload;
+    let mut call = event.item.fields;
+    if record.fields.get("type")? != "event_msg"
+        || event.fields.get("type")? != "item_completed"
+        || call.get("type")? != "McpToolCall"
+        // Escaped JSON keys can bypass the literal check above.
+        || call.contains_key("mcpAppResourceUri")
+    {
+        return None;
+    }
+    call.insert("arguments".into(), Value::Null);
+    event.fields.insert("item".into(), Value::Object(call));
+    record
+        .fields
+        .insert("payload".into(), Value::Object(event.fields));
+    Some(Value::Object(record.fields))
+}
+
+#[cfg(test)]
+#[path = "model_context_tests.rs"]
+mod tests;
