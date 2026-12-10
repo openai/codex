@@ -146,6 +146,7 @@ pub use exec_events::CollabToolCallStatus;
 pub use exec_events::CommandExecutionItem;
 pub use exec_events::CommandExecutionStatus;
 pub use exec_events::ErrorItem;
+pub use exec_events::ErrorSeverity;
 pub use exec_events::FileChangeItem;
 pub use exec_events::FileUpdateChange;
 pub use exec_events::ItemCompletedEvent;
@@ -158,6 +159,7 @@ pub use exec_events::McpToolCallStatus;
 pub use exec_events::PatchApplyStatus;
 pub use exec_events::PatchChangeKind;
 pub use exec_events::ReasoningItem;
+pub use exec_events::SubAgentActivityKind;
 pub use exec_events::ThreadErrorEvent;
 pub use exec_events::ThreadEvent;
 pub use exec_events::ThreadItem as ExecThreadItem;
@@ -1176,6 +1178,10 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
     let mut daybreak_enabled = config.daybreak_enabled;
     let mut first_turn_cwd = Some(default_cwd);
     let mut first_turn_workspace_roots = None;
+    let start_params = || ThreadStartParams {
+        experimental_raw_events: json_mode,
+        ..thread_start_params_from_config(&config, &thread_source)
+    };
     // Config can change while exec waits for stdin. Use the loaded thread's permissions.
     let AppServerClient::InProcess(embedded_client) = &client else {
         unreachable!("local exec uses an embedded app-server");
@@ -1223,7 +1229,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
                 .unwrap_or(false);
             (response.thread.history_mode, session_configured)
         } else {
-            let response = start_thread(&client, &mut request_ids, &config, &thread_source)
+            let response = start_thread(&client, &mut request_ids, start_params())
                 .await
                 .map_err(anyhow::Error::msg)?;
             permissions = read_permissions(&response.thread).await?;
@@ -1317,7 +1323,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
             .unwrap_or(false);
         (response.thread.history_mode, session_configured)
     } else {
-        let response = start_thread(&client, &mut request_ids, &config, &thread_source)
+        let response = start_thread(&client, &mut request_ids, start_params())
             .await
             .map_err(anyhow::Error::msg)?;
         permissions = read_permissions(&response.thread).await?;
@@ -1725,10 +1731,8 @@ async fn finish_turn(
 async fn start_thread(
     client: &AppServerClient,
     request_ids: &mut RequestIdSequencer,
-    config: &Config,
-    thread_source: &ThreadSource,
+    mut params: ThreadStartParams,
 ) -> Result<ThreadStartResponse, String> {
-    let mut params = thread_start_params_from_config(config, thread_source);
     loop {
         match client
             .request_typed(ClientRequest::ThreadStart {
@@ -2119,6 +2123,9 @@ fn should_process_notification(
             notification.thread_id == thread_id && notification.turn_id == turn_id
         }
         ServerNotification::ItemStarted(notification) => {
+            notification.thread_id == thread_id && notification.turn_id == turn_id
+        }
+        ServerNotification::RawResponseItemCompleted(notification) => {
             notification.thread_id == thread_id && notification.turn_id == turn_id
         }
         ServerNotification::ModelRerouted(notification) => {

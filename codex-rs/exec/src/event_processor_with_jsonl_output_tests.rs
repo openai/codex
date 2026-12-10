@@ -86,11 +86,93 @@ fn runtime_warning_emits_a_non_fatal_error_item() {
                     id: "item_0".to_string(),
                     details: ThreadItemDetails::Error(ErrorItem {
                         message: "invalid global instructions".to_string(),
+                        severity: Some(ErrorSeverity::Warning),
                     }),
                 },
             })],
             status: CodexStatus::Running,
         }
+    );
+}
+
+#[test]
+fn raw_events_fill_gaps_without_duplicating_typed_items() {
+    let mut processor = EventProcessorWithJsonOutput::new(/*last_message_path*/ None);
+    let image = json!({"type": "imageView", "id": "view", "path": "image.png"});
+    let dynamic = json!({
+        "type": "dynamicToolCall", "id": "dyn", "tool": "exec", "arguments": {}, "status": "inProgress",
+    });
+    let call =
+        |id, name| json!({"type": "function_call", "call_id": id, "name": name, "arguments": "{}"});
+    let result =
+        |id| json!({"type": "function_call_output", "call_id": id, "output": "private result"});
+    let message = json!({"type": "agentMessage", "id": "async", "text": "Update"});
+    let search = json!({"type": "tool_search_call", "execution": "server", "call_id": null, "arguments": {}});
+    let pending_search = json!({"type": "tool_search_call", "execution": "client", "call_id": "shell", "arguments": {}});
+    let shell = json!({
+        "type": "local_shell_call", "call_id": "shell", "status": "in_progress",
+        "action": {"type": "exec", "command": ["echo", "private"]},
+    });
+    let activity = |id, kind| {
+        json!({
+            "type": "subAgentActivity", "id": id, "kind": kind,
+            "agentThreadId": "child", "agentPath": "/root/child",
+        })
+    };
+    let mut events = Vec::new();
+    for (method, item) in [
+        ("rawResponseItem/completed", call("view", "view_image")),
+        ("item/started", image.clone()),
+        ("item/completed", image),
+        ("rawResponseItem/completed", result("view")),
+        ("rawResponseItem/completed", pending_search),
+        ("rawResponseItem/completed", shell),
+        ("rawResponseItem/completed", call("z", "first")),
+        ("rawResponseItem/completed", search),
+        ("rawResponseItem/completed", result("shell")),
+        ("rawResponseItem/completed", call("dyn", "exec")),
+        ("item/started", dynamic),
+        ("rawResponseItem/completed", call("a", "second")),
+        ("rawResponseItem/completed", call("msg", "send_message")),
+        ("item/completed", activity("msg", "interacted")),
+        ("item/completed", activity("done", "completed")),
+        (
+            "rawResponseItem/completed",
+            call("async", "send_message_to_user_async"),
+        ),
+        ("item/started", message.clone()),
+        ("item/completed", message),
+        ("rawResponseItem/completed", result("async")),
+    ] {
+        let notification = serde_json::from_value(json!({
+            "method": method,
+            "params": {"threadId": "t", "turnId": "u", "item": item, "startedAtMs": 1, "completedAtMs": 2},
+        })).unwrap();
+        events.extend(processor.collect_thread_events(notification).events);
+    }
+    let interrupted = serde_json::from_value(json!({
+        "method": "turn/completed",
+        "params": {"threadId": "t", "turn": {"id": "u", "items": [], "status": "interrupted"}},
+    }))
+    .unwrap();
+    events.extend(processor.collect_thread_events(interrupted).events);
+    let item = json!({"id": "item_0", "type": "tool_call", "tool": "view_image"});
+    assert_eq!(
+        json!(events),
+        json!([
+            {"type": "item.started", "item": item},
+            {"type": "item.completed", "item": item},
+            {"type": "item.completed", "item": {"id": "item_1", "type": "tool_call", "tool": "tool_search"}},
+            {"type": "item.completed", "item": {"id": "item_2", "type": "tool_call", "tool": "local_shell"}},
+            {"type": "item.started", "item": {"id": "item_3", "type": "tool_call", "tool": "exec"}},
+            {"type": "item.completed", "item": {"id": "item_4", "type": "sub_agent_activity", "kind": "interacted"}},
+            {"type": "item.completed", "item": {"id": "item_5", "type": "sub_agent_activity", "kind": "completed"}},
+            {"type": "item.completed", "item": {"id": "item_6", "type": "agent_message", "text": "Update"}},
+            {"type": "item.completed", "item": {"id": "item_7", "type": "tool_call", "tool": "send_message_to_user_async"}},
+            {"type": "item.started", "item": {"id": "item_8", "type": "tool_call", "tool": "tool_search"}},
+            {"type": "item.started", "item": {"id": "item_9", "type": "tool_call", "tool": "first"}},
+            {"type": "item.started", "item": {"id": "item_10", "type": "tool_call", "tool": "second"}},
+        ])
     );
 }
 

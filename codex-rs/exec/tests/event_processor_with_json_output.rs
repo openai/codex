@@ -38,7 +38,10 @@ use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::SessionConfiguredEvent;
 use codex_utils_absolute_path::test_support::PathBufExt;
 use codex_utils_absolute_path::test_support::test_path_buf;
+use core_test_support::responses;
+use core_test_support::test_codex_exec::test_codex_exec;
 use pretty_assertions::assert_eq;
+use serde_json::Value;
 use serde_json::json;
 
 use codex_exec::AgentMessageItem;
@@ -52,6 +55,7 @@ use codex_exec::CollectedThreadEvents;
 use codex_exec::CommandExecutionItem;
 use codex_exec::CommandExecutionStatus;
 use codex_exec::ErrorItem;
+use codex_exec::ErrorSeverity;
 use codex_exec::EventProcessorWithJsonOutput;
 use codex_exec::ExecThreadItem;
 use codex_exec::FileChangeItem;
@@ -77,6 +81,49 @@ use codex_exec::TurnFailedEvent;
 use codex_exec::TurnStartedEvent;
 use codex_exec::Usage;
 use codex_exec::WebSearchItem;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn json_reports_tool_attempts_without_thread_items() -> anyhow::Result<()> {
+    core_test_support::skip_if_no_network!(Ok(()));
+    let test = test_codex_exec();
+    let server = responses::start_mock_server().await;
+    let calls = responses::sse(vec![
+        responses::ev_image_generation_call("ig_1", "completed", "private prompt", "Zm9v"),
+        responses::ev_custom_tool_call_with_namespace(
+            "cell",
+            "functions",
+            "exec",
+            "text('private input')",
+        ),
+        responses::ev_function_call("missing", "unknown_tool", "{}"),
+        responses::ev_completed("r1"),
+    ]);
+    let mock =
+        responses::mount_sse_sequence(&server, vec![calls, responses::sse_completed("r2")]).await;
+    let output = test
+        .cmd_with_server(&server)
+        .args(["--skip-git-repo-check", "--ephemeral", "--json", "run"])
+        .assert()
+        .success();
+    assert_eq!(mock.requests().len(), 2);
+    let events = std::str::from_utf8(&output.get_output().stdout)?
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["item"]["type"] == "tool_call")
+        .collect::<Vec<_>>();
+    let [image, start, end, missing] = events.as_slice() else {
+        panic!("unexpected tool events: {events:?}");
+    };
+    let generated =
+        json!({"type": "tool_call", "tool": "image_generation", "id": image["item"]["id"]});
+    let cell = json!({"type": "tool_call", "tool": "exec", "id": start["item"]["id"]});
+    let unknown = json!({"type": "tool_call", "tool": "unknown_tool", "id": missing["item"]["id"]});
+    assert_eq!(*image, json!({"type": "item.completed", "item": generated}));
+    assert_eq!(*start, json!({"type": "item.started", "item": cell}));
+    assert_eq!(*end, json!({"type": "item.completed", "item": cell}));
+    assert_eq!(*missing, json!({"type": "item.completed", "item": unknown}));
+    Ok(())
+}
 
 #[test]
 fn map_todo_items_preserves_text_and_completion_state() {
@@ -1174,6 +1221,7 @@ fn warning_event_produces_error_item() {
                 item: ExecThreadItem {
                     id: "item_0".to_string(),
                     details: ThreadItemDetails::Error(ErrorItem {
+                        severity: Some(ErrorSeverity::Warning),
                         message: "Heads up: Long conversations and multiple compactions can cause the model to be less accurate. Start a new conversation when possible to keep conversations small and targeted.".to_string(),
                     }),
                 },
@@ -1897,6 +1945,7 @@ fn model_reroute_surfaces_as_error_item() {
         item.details,
         ThreadItemDetails::Error(ErrorItem {
             message: "model rerouted: gpt-5 -> gpt-5-mini (HighRiskCyberActivity)".to_string(),
+            severity: None,
         })
     );
 }

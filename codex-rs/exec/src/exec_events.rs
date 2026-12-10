@@ -102,6 +102,15 @@ pub struct ThreadItem {
     pub details: ThreadItemDetails,
 }
 
+impl ThreadItem {
+    pub(crate) fn tool_call(id: String, tool: impl Into<String>) -> Self {
+        Self {
+            id,
+            details: ThreadItemDetails::ToolCall { tool: tool.into() },
+        }
+    }
+}
+
 /// Typed payloads for each supported thread item type.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -120,6 +129,18 @@ pub enum ThreadItemDetails {
     /// Represents a call to an MCP tool. The item starts when the invocation is
     /// dispatched and completes when the MCP server reports success or failure.
     McpToolCall(McpToolCallItem),
+    /// A tool attempt without a richer exec item. Never includes raw inputs or outputs.
+    ToolCall {
+        tool: String,
+    },
+    /// A named function result supplied to the thread, not a new invocation.
+    FunctionCallOutput {
+        name: String,
+    },
+    HookPrompt,
+    SubAgentActivity {
+        kind: SubAgentActivityKind,
+    },
     /// Represents a call to a collab tool. The item starts when the collab tool is
     /// invoked and completes when the collab tool reports success or failure.
     CollabToolCall(CollabToolCallItem),
@@ -220,6 +241,16 @@ pub enum CollabToolCallStatus {
     InProgress,
     Completed,
     Failed,
+    Interrupted,
+}
+
+/// Spawns are reported separately as `collab_tool_call` items.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SubAgentActivityKind {
+    Interacted,
+    Interrupted,
+    Completed,
 }
 
 /// Supported collab tools.
@@ -230,6 +261,10 @@ pub enum CollabTool {
     SendInput,
     Wait,
     CloseAgent,
+    SendMessage,
+    FollowupTask,
+    InterruptAgent,
+    ListAgents,
 }
 
 /// The status of a collab agent.
@@ -315,6 +350,16 @@ pub struct WebSearchItem {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 pub struct ErrorItem {
     pub message: String,
+    /// Keep the existing item type so older consumers still receive warnings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub severity: Option<ErrorSeverity>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorSeverity {
+    Warning,
 }
 
 /// An item in agent's to-do list.

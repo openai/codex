@@ -111,6 +111,53 @@ export type McpToolCallItem = {
   status: McpToolCallStatus;
 };
 
+/** A tool attempt without a richer exec item. Inputs and outputs are omitted. */
+export type ToolCallItem = {
+  id: string;
+  type: "tool_call";
+  tool: string;
+};
+
+/** A tool call that coordinates agents across threads. */
+export type CollabToolCallItem = {
+  id: string;
+  type: "collab_tool_call";
+  tool:
+    | "spawn_agent"
+    | "send_input"
+    | "wait"
+    | "close_agent"
+    | "send_message"
+    | "followup_task"
+    | "interrupt_agent"
+    | "list_agents";
+  sender_thread_id: string;
+  receiver_thread_ids: string[];
+  prompt: string | null;
+  agents_states: Record<
+    string,
+    {
+      status:
+        | "pending_init"
+        | "running"
+        | "interrupted"
+        | "completed"
+        | "errored"
+        | "shutdown"
+        | "not_found";
+      message: string | null;
+    }
+  >;
+  status: "in_progress" | "completed" | "failed" | "interrupted";
+};
+
+/** A named result supplied to the thread, independent of a new tool invocation. */
+export type FunctionCallOutputItem = {
+  id: string;
+  type: "function_call_output";
+  name: string;
+};
+
 export type MessagePhase = "commentary" | "partial_answer" | "final_answer";
 
 /** Response from the agent. Either natural-language text or JSON when structured output is requested. */
@@ -148,6 +195,7 @@ export type ErrorItem = {
   id: string;
   type: "error";
   message: string;
+  severity?: "warning";
 };
 
 /** An item in the agent's to-do list. */
@@ -173,6 +221,16 @@ export type ThreadItem =
   | CommandExecutionItem
   | FileChangeItem
   | McpToolCallItem
+  | ToolCallItem
+  | CollabToolCallItem
+  | FunctionCallOutputItem
+  | { id: string; type: "hook_prompt" }
+  | {
+      id: string;
+      type: "sub_agent_activity";
+      /** Spawns use collab_tool_call. A child can complete without a new tool call. */
+      kind: "interacted" | "interrupted" | "completed";
+    }
   | WebSearchItem
   | TodoListItem
   | ErrorItem;
