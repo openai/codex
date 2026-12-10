@@ -235,6 +235,11 @@ jobs:
         with:
           target: ${{ matrix.target }}
 
+      - name: Stage rusty_v8 without native submodules
+        if: ${{ matrix.build-system == 'cargo' && runner.os == 'macOS' }}
+        shell: bash
+        run: python3 "${GITHUB_WORKSPACE}/.github/scripts/prebuilt_v8_source.py"
+
       - if: ${{ matrix.build-system == 'cargo' && contains(matrix.target, 'linux') }}
         name: Build bwrap and export digest
         shell: bash
