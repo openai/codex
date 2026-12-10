@@ -114,6 +114,7 @@ impl App {
         else {
             return false;
         };
+        let owner = self.backend_registry.owner(thread_id);
         let mut startup_restored = false;
         let overview = &mut self.threads.overview;
         if overview.is_unused_startup(thread_id) {
@@ -149,6 +150,16 @@ impl App {
                 .overview
                 .draft_cloud_environments
                 .remove(&thread_id);
+        }
+        if matches!(
+            notification,
+            ServerNotification::ThreadNameUpdated(_)
+                | ServerNotification::ThreadStarted(_)
+                | ServerNotification::ThreadDeleted(_)
+                | ServerNotification::ThreadStatusChanged(_)
+                | ServerNotification::ThreadSettingsUpdated(_)
+        ) {
+            self.invalidate_search_starts(owner);
         }
         self.track_agents_overview_activity(thread_id, notification);
         let thread = self

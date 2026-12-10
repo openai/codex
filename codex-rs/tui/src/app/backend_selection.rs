@@ -737,9 +737,9 @@ impl App {
             // Release the serial worker before navigation, retaining matches for a failed open.
             if let Ok(mut state) = self.agents_overview.view_state.lock()
                 && let Some(search) = &mut state.history
-                && search.loading
             {
                 search.task = None;
+                search.starts.clear();
                 search.scan_id = uuid::Uuid::new_v4();
                 search.loading = false;
             }

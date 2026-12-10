@@ -33,6 +33,103 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
 #[tokio::test]
+async fn rapid_search_edits_share_a_blocked_first_page() -> Result<()> {
+    let (mut app, mut events, _) = make_test_app_with_channels().await;
+    let owner = BackendId::new();
+    let (mut cloud, mut commands, _server_events) =
+        overview_session_stub(owner, ThreadParamsMode::Cloud);
+    app.bind_test_backend(owner);
+    app.backend_registry.connect(&cloud);
+    let mut view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
+    view.handle_key_event(KeyCode::Char('/').into());
+    view.handle_paste("a".into());
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.pause_events();
+
+    let event = events.recv().await.expect("initial search");
+    assert!(matches!(event, AppEvent::SearchAgentsOverview(..)));
+    app.handle_event(&mut tui, &mut cloud, event).await?;
+    let page = tokio::time::timeout(
+        Duration::from_secs(10),
+        next_cloud_page(&mut commands, /*cursor*/ None),
+    )
+    .await?;
+    // Each edit must bind to the same in-flight first page.
+    for character in ['l', 'p', 'h', 'a'] {
+        view.handle_key_event(KeyCode::Char(character).into());
+        let event = events.recv().await.expect("edited search");
+        assert!(matches!(event, AppEvent::SearchAgentsOverview(..)));
+        app.handle_event(&mut tui, &mut cloud, event).await?;
+    }
+    let rows = ["Amber", "Alpine", "Alpha", "Alpha notes"].map(|title| {
+        let mut row = overview_thread(
+            ThreadId::new(),
+            /*parent_thread_id*/ None,
+            title,
+            ThreadStatus::NotLoaded,
+        );
+        row.originator = Some("codex_cloud".into());
+        row
+    });
+    page.response
+        .send(Ok(Ok(json!({"data": rows, "nextCursor": null}))))
+        .expect("the original request remains active");
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        finish_history_search(&mut app, &mut tui, &mut cloud, &mut events),
+    )
+    .await??;
+    assert!(
+        commands.try_recv().is_err(),
+        "search issued a duplicate page"
+    );
+
+    let mut view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
+    let screen = super::command_center::screen(&view, /*width*/ 80, /*height*/ 16);
+    let mut titles: Vec<_> = screen
+        .lines()
+        .filter_map(|line| line.split_once("○ ").map(|(_, title)| title))
+        .map(|title| title.trim_start_matches(['☁', '\u{fe0f}', ' ']))
+        .map(|title| title.split_once("  ").map_or(title, |(title, _)| title))
+        .collect();
+    titles.sort_unstable();
+    insta::assert_snapshot!(titles.join("\n"), @"Alpha
+Alpha notes");
+
+    // An unattached Cloud rename only hints that inventory changed. The next
+    // edit must fetch a new first page rather than reuse the old titles.
+    app.handle_app_server_event(&cloud, AppServerEvent::CloudInventoryChanged(None))
+        .await;
+    view.handle_key_event(KeyCode::Char('b').into());
+    let event = events.recv().await.expect("search after inventory change");
+    app.handle_event(&mut tui, &mut cloud, event).await?;
+    let page = tokio::time::timeout(
+        Duration::from_secs(10),
+        next_cloud_page(&mut commands, /*cursor*/ None),
+    )
+    .await?;
+    let mut renamed = rows[2].clone();
+    renamed.name = Some("Alphabeta".into());
+    page.response
+        .send(Ok(Ok(json!({"data": [renamed], "nextCursor": null}))))
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        finish_history_search(&mut app, &mut tui, &mut cloud, &mut events),
+    )
+    .await??;
+    assert!(
+        super::command_center::screen(
+            &app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None),
+            /*width*/ 80,
+            /*height*/ 16,
+        )
+        .contains("Alphabeta")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn deferred_subagent_backfill_replays_parked_request() -> Result<()> {
     let mut app = make_test_app().await;
     let root_id = ThreadId::new();
@@ -592,6 +689,7 @@ async fn open_discovered_cloud_thread(scenario: CloudOpen) -> Result<()> {
             };
             let timeout = Duration::from_secs(/*secs*/ 10);
             app.search_agents_overview(
+                crate::tui::FrameRequester::test_dummy(),
                 backends.session_at(backends.registered_slot(cloud_owner)),
                 scan,
                 /*limit*/ 10,
@@ -2241,6 +2339,7 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
 async fn query_changes_keep_known_archives_out_of_delayed_dashboard_pages() -> Result<()> {
     use crate::app::agents_overview_discovery::HistoryCursor;
     use crate::app::agents_overview_discovery::HistorySearch;
+    use crate::app::agents_overview_discovery::HistorySort;
 
     let mut app = make_test_app().await;
     let session = crate::start_embedded_app_server_for_picker(&app.config).await?;
@@ -2285,7 +2384,12 @@ async fn query_changes_keep_known_archives_out_of_delayed_dashboard_pages() -> R
         scan_id: next_scan,
         ..Default::default()
     });
-    app.search_agents_overview(&session, next_scan, /*limit*/ 10);
+    app.search_agents_overview(
+        crate::tui::FrameRequester::test_dummy(),
+        &session,
+        next_scan,
+        /*limit*/ 10,
+    );
     assert!(app.threads.overview.search_matches.is_empty());
     assert!(app.threads.overview.archived_threads.contains(&id));
 
@@ -2307,6 +2411,30 @@ async fn query_changes_keep_known_archives_out_of_delayed_dashboard_pages() -> R
     assert!(!app.threads.overview.threads.contains_key(&id));
     assert!(app.threads.overview.archived_threads.contains(&id));
 
+    let frames = crate::tui::FrameRequester::test_dummy();
+    let key = (owner, HistorySort::Updated, 10, true);
+    let view_state = app.agents_overview.view_state.clone();
+    let bind = |rows| {
+        let mut state = view_state.lock().unwrap();
+        let search = state.history.as_mut().unwrap();
+        search.starts.bind(key, frames.clone(), async move {
+            Ok((rows, true, HistoryCursor::default()))
+        })
+    };
+    bind(Vec::new()).ready().await.unwrap();
+
+    // A status update from another backend leaves this backend's first page warm.
+    let other_id = ThreadId::new();
+    app.backend_registry.observe(BackendId::new(), other_id);
+    app.track_agents_overview_notification(&ServerNotification::ThreadStatusChanged(
+        codex_app_server_protocol::ThreadStatusChangedNotification {
+            thread_id: other_id.to_string(),
+            status: ThreadStatus::Idle,
+        },
+    ));
+    let rows = vec![(thread.clone(), false)];
+    assert!(bind(rows.clone()).ready().await.unwrap().0.is_empty());
+
     // A fresh active search page can observe another process restoring it.
     app.apply_agents_overview_search_page(
         next_scan,
@@ -2317,6 +2445,14 @@ async fn query_changes_keep_known_archives_out_of_delayed_dashboard_pages() -> R
     );
     assert!(!app.threads.overview.archived_threads.contains(&id));
     assert!(app.threads.overview.search_matches.contains_key(&id));
+    assert_eq!(bind(rows.clone()).ready().await.unwrap().0, rows);
+    app.track_agents_overview_notification(&ServerNotification::ThreadSettingsUpdated(
+        codex_app_server_protocol::ThreadSettingsUpdatedNotification {
+            thread_id: id.to_string(),
+            thread_settings: crate::app::app_server_event_targets::tests::test_thread_settings(),
+        },
+    ));
+    assert!(bind(Vec::new()).ready().await.unwrap().0.is_empty());
     app.agents_overview.view_state.lock().unwrap().history = None;
     session.shutdown().await?;
     Ok(())

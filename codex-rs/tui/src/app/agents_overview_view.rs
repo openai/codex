@@ -604,7 +604,19 @@ impl AgentsOverviewView {
             state.wheel_scrolled = false;
             state.selected_search_thread = None;
             edit(&mut state.search);
+            let starts = state
+                .history
+                .as_mut()
+                .filter(|search| {
+                    !search.failed
+                        && search.archive_changes.is_empty()
+                        && search.changed_receipts.is_empty()
+                })
+                .map(|search| std::mem::take(&mut search.starts));
             state.restart_history_search();
+            if let (Some(search), Some(starts)) = (&mut state.history, starts) {
+                search.starts = starts;
+            }
         }
         drop(state);
         if searching {
