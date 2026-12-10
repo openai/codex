@@ -6,10 +6,11 @@ import type { ThreadTurnMetadataAgent } from "./ThreadTurnMetadataAgent";
 import type { ThreadTurnMetadataAttachment } from "./ThreadTurnMetadataAttachment";
 import type { ThreadTurnMetadataFileEdit } from "./ThreadTurnMetadataFileEdit";
 import type { ThreadTurnMetadataGeneratedImage } from "./ThreadTurnMetadataGeneratedImage";
+import type { ThreadTurnMetadataMcpToolCall } from "./ThreadTurnMetadataMcpToolCall";
 import type { ThreadTurnMetadataSteer } from "./ThreadTurnMetadataSteer";
 import type { ThreadTurnMetadataWebSearch } from "./ThreadTurnMetadataWebSearch";
 
-export type ThreadTurnMetadataRecord = { "type": "fileEdits", cwd: LegacyAppPathString | null, files: Array<ThreadTurnMetadataFileEdit>, } | { "type": "agent" } & ThreadTurnMetadataAgent | { "type": "command" } | { "type": "reasoning" } | { "type": "commentary" } | { "type": "steer" } & ThreadTurnMetadataSteer | { "type": "steerInlineImage", contentIndex: number,
+export type ThreadTurnMetadataRecord = { "type": "fileEdits", cwd: LegacyAppPathString | null, files: Array<ThreadTurnMetadataFileEdit>, } | { "type": "mcpToolCall" } & ThreadTurnMetadataMcpToolCall | { "type": "agent" } & ThreadTurnMetadataAgent | { "type": "command" } | { "type": "reasoning" } | { "type": "commentary" } | { "type": "steer" } & ThreadTurnMetadataSteer | { "type": "steerInlineImage", contentIndex: number,
 /**
  * Original message ID supplied by the client, only at content index zero.
  */

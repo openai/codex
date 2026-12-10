@@ -39,6 +39,7 @@ rmcp = { workspace = true, default-features = false, features = [
 ] }
 inventory = { workspace = true }
 tracing = { workspace = true }
+url = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v7"] }
 zstd = { workspace = true }
 

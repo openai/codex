@@ -7154,6 +7154,20 @@ class GeneratedImageThreadTurnMetadataRecord(BaseModel):
     ]
 
 
+class ThreadTurnMetadataResourceActivity(Enum):
+    read = "read"
+    created = "created"
+    updated = "updated"
+
+
+class ThreadTurnProviderIcon(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    src: str
+    theme: str | None = None
+
+
 class ThreadTurnSearchLink(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -11971,6 +11985,17 @@ class ThreadTokenUsageUpdatedNotification(BaseModel):
     turn_id: Annotated[str, Field(alias="turnId")]
 
 
+class ThreadTurnMetadataExternalResource(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    activities: list[ThreadTurnMetadataResourceActivity]
+    id: Annotated[str, Field(description="Scoped to the call's provider.")]
+    mime_type: Annotated[str | None, Field(alias="mimeType")] = None
+    title: str | None = None
+    url: str
+
+
 class SteerThreadTurnMetadataRecord(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -12003,32 +12028,15 @@ class WebSearchThreadTurnMetadataRecord(BaseModel):
     viewed_url: Annotated[str | None, Field(alias="viewedUrl")] = None
 
 
-class ThreadTurnMetadataRecord(
-    RootModel[
-        FileEditsThreadTurnMetadataRecord
-        | AgentThreadTurnMetadataRecord
-        | CommandThreadTurnMetadataRecord
-        | ReasoningThreadTurnMetadataRecord
-        | CommentaryThreadTurnMetadataRecord
-        | SteerThreadTurnMetadataRecord
-        | SteerInlineImageThreadTurnMetadataRecord
-        | AttachmentThreadTurnMetadataRecord
-        | GeneratedImageThreadTurnMetadataRecord
-        | WebSearchThreadTurnMetadataRecord
-    ]
-):
-    root: (
-        FileEditsThreadTurnMetadataRecord
-        | AgentThreadTurnMetadataRecord
-        | CommandThreadTurnMetadataRecord
-        | ReasoningThreadTurnMetadataRecord
-        | CommentaryThreadTurnMetadataRecord
-        | SteerThreadTurnMetadataRecord
-        | SteerInlineImageThreadTurnMetadataRecord
-        | AttachmentThreadTurnMetadataRecord
-        | GeneratedImageThreadTurnMetadataRecord
-        | WebSearchThreadTurnMetadataRecord
+class ThreadTurnProviderCredit(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
     )
+    access_mode: Annotated[str | None, Field(alias="accessMode")] = None
+    delay_minutes: Annotated[int | None, Field(alias="delayMinutes", ge=0)] = None
+    icons: list[ThreadTurnProviderIcon] | None = None
+    id: str
+    title: str
 
 
 class ThreadTurnsListParams(BaseModel):
@@ -13345,28 +13353,6 @@ class ThreadItemsListResponse(BaseModel):
     ] = None
 
 
-class ThreadMetadataEntry(BaseModel):
-    model_config = ConfigDict(
-        populate_by_name=True,
-    )
-    first_seen_ordinal: Annotated[
-        int,
-        Field(
-            alias="firstSeenOrdinal",
-            description="Rollout ordinal of the originating item or completion event.",
-        ),
-    ]
-    record: ThreadTurnMetadataRecord
-    source_item_id: Annotated[
-        str | None,
-        Field(
-            alias="sourceItemId",
-            description="Original history item for disclosure. Null for facts captured at turn completion.",
-        ),
-    ] = None
-    turn_id: Annotated[str, Field(alias="turnId")]
-
-
 class ThreadRealtimeEntry(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -13416,18 +13402,75 @@ class ThreadTimelineEntry(
     ]
 
 
-class ThreadTurnMetadataPage(BaseModel):
+class McpToolCallThreadTurnMetadataRecord(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
     )
-    data: list[ThreadMetadataEntry]
-    next_cursor: Annotated[
-        str | None,
+    app_context: Annotated[McpToolCallAppContext | None, Field(alias="appContext")] = None
+    has_explicit_resource_activities: Annotated[
+        bool,
         Field(
-            alias="nextCursor",
-            description="Continue with `thread/metadata/list` in the same scope. Null marks the end.",
+            alias="hasExplicitResourceActivities",
+            description="Use only declared resources when true, even if the declaration is empty.",
+        ),
+    ]
+    plugin_id: Annotated[str | None, Field(alias="pluginId")] = None
+    providers: Annotated[
+        list[ThreadTurnProviderCredit] | None,
+        Field(
+            description="Null uses the tool's default attribution. An empty list explicitly suppresses it."
         ),
     ] = None
+    requires_full_item: Annotated[
+        bool | None,
+        Field(
+            alias="requiresFullItem",
+            description="Widgets and errors need the original item for display. Sources remain available.",
+        ),
+    ] = None
+    resource_uri: Annotated[
+        str | None,
+        Field(alias="resourceUri", description="When absent, use the URI from appContext."),
+    ] = None
+    resources: Annotated[
+        list[ThreadTurnMetadataExternalResource],
+        Field(
+            description="Occurrences in source order, including repeated references to the same resource."
+        ),
+    ]
+    server: str
+    tool: str
+    type: Annotated[Literal["mcpToolCall"], Field(title="McpToolCallThreadTurnMetadataRecordType")]
+
+
+class ThreadTurnMetadataRecord(
+    RootModel[
+        FileEditsThreadTurnMetadataRecord
+        | McpToolCallThreadTurnMetadataRecord
+        | AgentThreadTurnMetadataRecord
+        | CommandThreadTurnMetadataRecord
+        | ReasoningThreadTurnMetadataRecord
+        | CommentaryThreadTurnMetadataRecord
+        | SteerThreadTurnMetadataRecord
+        | SteerInlineImageThreadTurnMetadataRecord
+        | AttachmentThreadTurnMetadataRecord
+        | GeneratedImageThreadTurnMetadataRecord
+        | WebSearchThreadTurnMetadataRecord
+    ]
+):
+    root: (
+        FileEditsThreadTurnMetadataRecord
+        | McpToolCallThreadTurnMetadataRecord
+        | AgentThreadTurnMetadataRecord
+        | CommandThreadTurnMetadataRecord
+        | ReasoningThreadTurnMetadataRecord
+        | CommentaryThreadTurnMetadataRecord
+        | SteerThreadTurnMetadataRecord
+        | SteerInlineImageThreadTurnMetadataRecord
+        | AttachmentThreadTurnMetadataRecord
+        | GeneratedImageThreadTurnMetadataRecord
+        | WebSearchThreadTurnMetadataRecord
+    )
 
 
 class ThreadTurnsListTurn(BaseModel):
@@ -14280,6 +14323,28 @@ class ThreadListResponse(BaseModel):
     ] = None
 
 
+class ThreadMetadataEntry(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    first_seen_ordinal: Annotated[
+        int,
+        Field(
+            alias="firstSeenOrdinal",
+            description="Rollout ordinal of the originating item or completion event.",
+        ),
+    ]
+    record: ThreadTurnMetadataRecord
+    source_item_id: Annotated[
+        str | None,
+        Field(
+            alias="sourceItemId",
+            description="Original history item for disclosure. Null for facts captured at turn completion.",
+        ),
+    ] = None
+    turn_id: Annotated[str, Field(alias="turnId")]
+
+
 class ThreadMetadataUpdateResponse(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -14443,6 +14508,20 @@ class ThreadStartedNotification(BaseModel):
         populate_by_name=True,
     )
     thread: Thread
+
+
+class ThreadTurnMetadataPage(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    data: list[ThreadMetadataEntry]
+    next_cursor: Annotated[
+        str | None,
+        Field(
+            alias="nextCursor",
+            description="Continue with `thread/metadata/list` in the same scope. Null marks the end.",
+        ),
+    ] = None
 
 
 class ThreadTurnsListResponse(BaseModel):

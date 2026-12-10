@@ -5,6 +5,7 @@ use crate::TS;
 use codex_utils_path_uri::LegacyAppPathString;
 use serde::Deserialize;
 use serde::Serialize;
+use serde_with::rust::unwrap_or_skip;
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +39,54 @@ pub struct ThreadTurnMetadataWebSearch {
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadTurnMetadataMcpToolCall {
+    pub server: String,
+    pub tool: String,
+    pub plugin_id: Option<String>,
+    pub app_context: Option<super::McpToolCallAppContext>,
+    /// When absent, use the URI from appContext.
+    pub resource_uri: Option<String>,
+    /// Widgets and errors need the original item for display. Sources remain available.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub requires_full_item: bool,
+    /// Null uses the tool's default attribution. An empty list explicitly suppresses it.
+    pub providers: Option<Vec<ThreadTurnProviderCredit>>,
+    /// Use only declared resources when true, even if the declaration is empty.
+    pub has_explicit_resource_activities: bool,
+    /// Occurrences in source order, including repeated references to the same resource.
+    pub resources: Vec<ThreadTurnMetadataExternalResource>,
+}
+
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, JsonSchema, Ord, PartialEq, PartialOrd, Serialize, TS,
+)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase", export_to = "v2/")]
+pub enum ThreadTurnMetadataResourceActivity {
+    Read,
+    Created,
+    Updated,
+}
+
+#[serde_with::skip_serializing_none]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/", optional_fields)]
+pub struct ThreadTurnMetadataExternalResource {
+    /// Scoped to the call's provider.
+    pub id: String,
+    pub url: String,
+    #[serde(default, deserialize_with = "unwrap_or_skip::deserialize")]
+    pub title: Option<String>,
+    #[serde(default, deserialize_with = "unwrap_or_skip::deserialize")]
+    pub mime_type: Option<String>,
+    pub activities: Vec<ThreadTurnMetadataResourceActivity>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]
 #[serde(tag = "type", rename_all = "camelCase")]
 #[ts(tag = "type", rename_all = "camelCase", export_to = "v2/")]
 pub enum ThreadTurnMetadataRecord {
@@ -46,6 +95,7 @@ pub enum ThreadTurnMetadataRecord {
         cwd: Option<LegacyAppPathString>,
         files: Vec<ThreadTurnMetadataFileEdit>,
     },
+    McpToolCall(ThreadTurnMetadataMcpToolCall),
     Agent(ThreadTurnMetadataAgent),
     Command,
     Reasoning,
@@ -145,6 +195,34 @@ pub struct ThreadTurnMetadataGeneratedImage {
     pub has_panorama_prompt: Option<bool>,
     pub failure: Option<super::ImageGenerationFailure>,
     pub transparent_background: Option<bool>,
+}
+
+#[serde_with::skip_serializing_none]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/", optional_fields)]
+pub struct ThreadTurnProviderCredit {
+    pub id: String,
+    pub title: String,
+    #[serde(
+        default,
+        deserialize_with = "serde_with::As::<serde_with::DefaultOnError>::deserialize"
+    )]
+    pub icons: Option<Vec<ThreadTurnProviderIcon>>,
+    #[serde(default, deserialize_with = "unwrap_or_skip::deserialize")]
+    pub access_mode: Option<String>,
+    #[serde(default, deserialize_with = "unwrap_or_skip::deserialize")]
+    pub delay_minutes: Option<u32>,
+}
+
+#[serde_with::skip_serializing_none]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/", optional_fields)]
+pub struct ThreadTurnProviderIcon {
+    pub src: String,
+    #[serde(default, deserialize_with = "unwrap_or_skip::deserialize")]
+    pub theme: Option<String>,
 }
 
 /// List metadata records for a thread or a single visible turn.

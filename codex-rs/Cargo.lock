@@ -2391,6 +2391,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tracing",
  "ts-rs",
+ "url",
  "uuid",
  "zstd 0.13.3",
 ]
