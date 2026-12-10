@@ -368,6 +368,11 @@ async fn encrypted_parent_reply_survives_incremental_guardian_reviews(
     );
     for review in &reviews {
         assert_eq!(replies(review), guardian_replies);
+        assert!(
+            review
+                .instructions_text()
+                .contains("Do not execute the proposed action yourself.")
+        );
     }
     if let Some(historical_call) = &historical_call {
         for request in reviews {

@@ -175,7 +175,8 @@ For anything else, use this JSON schema:
 }"#
     };
     format!(
-        "You may use read-only tool checks to gather any additional context you need before deciding. When you are ready to answer, your final message must be strict JSON.\n\n{contract}"
+        "Do not execute the proposed action yourself.\n\
+         You may use read-only tool checks to gather any additional context you need before deciding. When you are ready to answer, your final message must be strict JSON.\n\n{contract}"
     )
 }
 
