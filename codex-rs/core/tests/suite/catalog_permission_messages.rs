@@ -44,6 +44,7 @@ async fn catalog_permission_message_loaded_from_remote_models_is_sent(
         plugins: None,
         content_filter_guidance: None,
         persistent_instructions: None,
+        persistent_turn_budget: None,
         tools: None,
         instructions_template: None,
         approvals: catalog_approval.map(|on_request| ApprovalMessages {

@@ -705,6 +705,7 @@ fn test_remote_model(slug: &str, priority: i32) -> ModelInfo {
             plugins: None,
             content_filter_guidance: None,
             persistent_instructions: None,
+            persistent_turn_budget: None,
             tools: None,
             instructions_template: Some("base instructions".into()),
             approvals: None,

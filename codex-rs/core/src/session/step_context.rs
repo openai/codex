@@ -20,8 +20,11 @@ use codex_model_provider_info::AMAZON_BEDROCK_RUNTIME_PROVIDER_ID;
 use codex_model_provider_info::GCP_PROVIDER_ID;
 use codex_otel::SessionTelemetry;
 use codex_plugin::ExecutorPluginHookSource;
+use codex_prompts::ResolvedModelMessages;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::items::ModelInvocationContext;
+use codex_protocol::openai_models::PersistentTurnBudget;
+use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::TurnContextItem;
 use tokio_util::sync::CancellationToken;
 
@@ -78,6 +81,15 @@ pub(crate) struct StepContext {
 }
 
 impl StepContext {
+    pub(super) fn persistent_turn_budget(&self) -> Option<&PersistentTurnBudget> {
+        if self.turn.root_capabilities_restricted
+            || self.settings.effective_reasoning_effort() != Some(ReasoningEffort::Persistent)
+        {
+            return None;
+        }
+        ResolvedModelMessages::from_model(&self.settings.model_info).persistent_turn_budget()
+    }
+
     /// A hook rewrite retains the call ID, so even later scores for that ID cover the old action.
     pub(crate) fn mark_hook_input_rewritten(&mut self) {
         self.serving_assessment = None;

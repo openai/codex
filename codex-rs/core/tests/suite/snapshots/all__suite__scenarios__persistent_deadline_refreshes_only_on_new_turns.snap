@@ -1,0 +1,66 @@
+---
+source: core/tests/suite/scenarios.rs
+expression: "context_snapshot::format_request_history_snapshot(\"Persistent keeps standing guidance across turns and renews the deadline only for a new turn.\",\n&requests, &ContextSnapshotOptions::default().rewrite_known_segments(),)"
+---
+Scenario: Persistent keeps standing guidance across turns and renews the deadline only for a new turn.
+
+## Window 1
+-- request 1 (turn) --
+00:additional_tools/developer (4; hash=1e16d7b2b1176791):
+        - namespace/functions; hash=0fd0b8b78d51899b
+          - function/exec_command
+          - function/write_stdin
+          - function/request_user_input_async
+          - custom/apply_patch
+          - function/view_image
+          - function/list_agent_models
+        - namespace/clock: Tools for reading and waiting on time.; hash=c927c78983a7a446
+          - function/curr_time
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
+          - function/followup_task
+          - function/interrupt_agent
+          - function/list_agents
+          - function/send_message
+          - function/spawn_agent
+          - function/wait_agent
+        - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
+01:message/developer:
+    <MODEL_INSTRUCTIONS>
+02:message/developer[3]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <persistent_mode>
+        Use the report as the reference.
+        </persistent_mode>
+    [03] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
+03:message/developer:
+    <MULTI_AGENT_ROLE>
+04:message/developer:
+    <MULTI_AGENT_MODE>
+05:message/developer:
+    <developer_instructions>Cross-check the figures.</developer_instructions>
+
+    Finish by 2026-06-17 18:34:15 UTC.
+06:message/user:
+    Verify the report.
+07:message/developer:
+    <current_time_reminder>It is 2026-06-17 17:35:15 UTC.</current_time_reminder>
+08:configuration_update:reasoning={"effort":"disabled"}
+-- request 2 (turn) --
+09:function_call/clock.curr_time:{}
+10:function_call_output:It is 2026-06-17 17:36:15 UTC.
+11:message/developer:
+    <current_time_reminder>It is 2026-06-17 17:37:15 UTC.</current_time_reminder>
+-- request 3 (turn) --
+12:message/assistant:
+    Verified.
+13:message/developer:
+    <developer_instructions>Cross-check the figures.</developer_instructions>
+
+    Finish by 2026-06-17 18:38:15 UTC.
+14:message/user:
+    Verify the revised report.
+15:message/developer:
+    <current_time_reminder>It is 2026-06-17 17:39:15 UTC.</current_time_reminder>

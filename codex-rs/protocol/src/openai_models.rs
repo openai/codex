@@ -604,6 +604,9 @@ impl ModelInfo {
 /// retained for model catalog compatibility.
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq, TS, JsonSchema)]
 pub struct ModelMessages {
+    /// Optional time budget for each root Persistent turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent_turn_budget: Option<PersistentTurnBudget>,
     /// Model-owned Apps usage guidance, subject to existing Apps availability and authorization.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apps: Option<AppsMessages>,
@@ -633,6 +636,26 @@ pub struct ModelMessages {
     /// Replacement confirmation-policy documents forwarded in actor MCP request metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmation_policies: Option<ConfirmationPolicies>,
+}
+
+/// Instructions and duration for one root Persistent turn.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, TS, JsonSchema)]
+pub struct PersistentTurnBudget {
+    /// Body enclosed in `<developer_instructions>` for this turn.
+    pub instructions: CodexCachedStr,
+    /// Text following the tagged instructions. `{{ deadline }}` expands to a UTC timestamp.
+    pub deadline_template: CodexCachedStr,
+    pub budget_seconds: u32,
+    /// Renew the deadline on the first model request at least this many seconds after
+    /// the turn started or last renewed. Missing, null, or zero keeps the deadline fixed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_interval_seconds: Option<u32>,
+}
+
+impl PersistentTurnBudget {
+    pub fn effective_refresh_interval_seconds(&self) -> Option<u32> {
+        self.refresh_interval_seconds.filter(|seconds| *seconds > 0)
+    }
 }
 
 /// Literal model-owned Apps guidance inside the existing developer fragment markers.
@@ -1842,6 +1865,34 @@ mod tests {
     }
 
     #[test]
+    fn persistent_deadline_renewal_requires_a_positive_catalog_interval() {
+        for (duration, interval, expected) in [
+            (86_400, None, None),
+            (86_400, Some(0), None),
+            (3600, Some(900), Some(900)),
+        ] {
+            let mut value = serde_json::json!({
+                "instructions": "Check the report.",
+                "deadline_template": "Finish by {{ deadline }}.",
+                "budget_seconds": duration,
+            });
+            if let Some(seconds) = interval {
+                value["refresh_interval_seconds"] = seconds.into();
+            }
+            let budget: PersistentTurnBudget = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(budget.effective_refresh_interval_seconds(), expected);
+            assert_eq!(serde_json::to_value(&budget).unwrap(), value);
+            if interval.is_none() {
+                value["refresh_interval_seconds"] = serde_json::Value::Null;
+                assert_eq!(
+                    serde_json::from_value::<PersistentTurnBudget>(value).unwrap(),
+                    budget
+                );
+            }
+        }
+    }
+
+    #[test]
     fn models_response_prefers_template_and_preserves_message_siblings() {
         let messages = ModelMessages {
             apps: Some(AppsMessages {
@@ -1850,6 +1901,12 @@ mod tests {
             plugins: None,
             content_filter_guidance: Some("Offer a permitted alternative.".into()),
             persistent_instructions: Some("Persistent catalog instructions".into()),
+            persistent_turn_budget: Some(PersistentTurnBudget {
+                instructions: "Check the report.".into(),
+                deadline_template: "Finish by {{ deadline }}.".into(),
+                budget_seconds: 3600,
+                refresh_interval_seconds: Some(1800),
+            }),
             tools: Some(ToolMessages {
                 send_user_message_async: Some(ToolMessage {
                     description: Some("Catalog description".into()),

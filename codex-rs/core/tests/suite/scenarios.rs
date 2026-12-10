@@ -924,6 +924,147 @@ async fn hook_failure_blocks_completion_until_recovery() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn persistent_deadline_refreshes_only_on_new_turns() -> Result<()> {
+    use codex_protocol::openai_models::PersistentTurnBudget;
+
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let responses = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_function_call_with_namespace("check-time", "clock", "curr_time", "{}"),
+                ev_completed("check"),
+            ]),
+            sse(vec![
+                ev_assistant_message("first", "Verified."),
+                ev_completed("first-turn"),
+            ]),
+            sse(vec![ev_completed("second-turn")]),
+        ],
+    )
+    .await;
+    let test = super::current_time_reminder::test_codex_with_advancing_clock()
+        .with_config(|config| {
+            configure_scenario_catalog(config);
+            config.model_reasoning_effort = Some(ReasoningEffort::Persistent);
+        })
+        .with_model_info_override("gpt-6-astra", |model| {
+            model.tool_mode = Some(ToolMode::Direct);
+            let messages = model.model_messages.get_or_insert_default();
+            messages.persistent_instructions = Some("Use the report as the reference.".into());
+            messages.persistent_turn_budget = Some(PersistentTurnBudget {
+                instructions: "Cross-check the figures.".into(),
+                deadline_template: "Finish by {{ deadline }}.".into(),
+                budget_seconds: 3600,
+                refresh_interval_seconds: None,
+            });
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    test.submit_text_turn("Verify the report.").await?;
+    test.submit_text_turn("Verify the revised report.").await?;
+
+    let requests = responses.requests();
+    assert_eq!(requests[0].body_json()["reasoning"]["effort"], "disabled");
+    insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(
+        "Persistent keeps standing guidance across turns and renews the deadline only for a new turn.",
+        &requests,
+        &ContextSnapshotOptions::default().rewrite_known_segments(),
+    ));
+    Ok(())
+}
+
+async fn unattended_persistent_requests(
+    refresh_interval_seconds: Option<u32>,
+) -> Result<Vec<core_test_support::responses::ResponsesRequest>> {
+    use codex_protocol::openai_models::PersistentTurnBudget;
+
+    let server = start_mock_server().await;
+    let sleep = |id: &str, seconds: u64| {
+        let args = json!({ "duration_ms": seconds * 1000 });
+        sse(vec![
+            ev_function_call_with_namespace(id, "clock", "sleep", &args.to_string()),
+            ev_completed(id),
+        ])
+    };
+    let responses = mount_sse_sequence(
+        &server,
+        vec![
+            sleep("almost-halfway", 12 * 3600 - 1),
+            // The deadline must still refresh one second after an ordinary time reminder.
+            sleep("first-renewal", 1),
+            sleep("second-renewal", 12 * 3600),
+            sse(vec![
+                ev_assistant_message("done", "The full day has elapsed."),
+                ev_completed("first-turn"),
+            ]),
+            sse(vec![ev_completed("second-turn")]),
+        ],
+    )
+    .await;
+    let test = super::current_time_reminder::with_sleep_clock(test_codex())
+        .with_config(|config| {
+            configure_scenario_catalog(config);
+            config.model_reasoning_effort = Some(ReasoningEffort::Persistent);
+        })
+        .with_model_info_override("gpt-6-astra", move |model| {
+            model.tool_mode = Some(ToolMode::Direct);
+            let messages = model.model_messages.get_or_insert_default();
+            messages.persistent_instructions = Some("Track the requested duration.".into());
+            messages.persistent_turn_budget = Some(PersistentTurnBudget {
+                instructions: "Check the clock before reporting completion.".into(),
+                deadline_template: "Finish by {{ deadline }}.".into(),
+                budget_seconds: 86_400,
+                refresh_interval_seconds,
+            });
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    test.submit_text_turn("Wait a full day and tell me when it has elapsed.")
+        .await?;
+    test.submit_text_turn("When did the wait finish?").await?;
+    Ok(responses.requests())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn persistent_deadline_refreshes_during_an_unattended_turn() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let requests = unattended_persistent_requests(Some(43_200)).await?;
+    insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(
+        "Persistent renews the deadline at 12 and 24 hours without user input. The next turn starts its own budget at the same clock time.",
+        &requests,
+        &ContextSnapshotOptions::default().rewrite_known_segments(),
+    ));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn persistent_deadline_honors_custom_and_disabled_intervals() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    for (interval, expected) in [
+        // The first sleep skips several intervals. Renew once at wake, then wait a full
+        // interval from that reading even though the next request crosses the 12h mark.
+        (
+            Some(3600),
+            vec![
+                "2026-06-18 17:34:15",
+                "2026-06-19 05:34:14",
+                "2026-06-19 17:34:15",
+            ],
+        ),
+        (None, vec!["2026-06-18 17:34:15"]),
+    ] {
+        let requests = unattended_persistent_requests(interval).await?;
+        assert_eq!(
+            super::current_time_reminder::persistent_deadlines(&requests[3]),
+            expected
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn cached_stdio_stays_dormant_in_a_new_chat_until_first_use() -> Result<()> {
     skip_if_no_network!(Ok(()));
