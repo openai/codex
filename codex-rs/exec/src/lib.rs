@@ -44,6 +44,7 @@ use codex_app_server_protocol::ServerRequest;
 use codex_app_server_protocol::Thread as AppServerThread;
 use codex_app_server_protocol::ThreadForkParams;
 use codex_app_server_protocol::ThreadForkResponse;
+use codex_app_server_protocol::ThreadGoalStatus;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemPayload;
@@ -179,8 +180,10 @@ use std::io::IsTerminal;
 use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
+use std::time::Duration;
 use supports_color::Stream;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use tracing::Instrument;
 use tracing::error;
 use tracing::field;
@@ -1176,6 +1179,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
     }
 
     let mut daybreak_enabled = config.daybreak_enabled;
+    let mut resumed_in_plan_mode = false;
     let mut first_turn_cwd = Some(default_cwd);
     let mut first_turn_workspace_roots = None;
     let start_params = || ThreadStartParams {
@@ -1211,6 +1215,10 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
             let session_configured =
                 session_configured_from_thread_resume_response(&response, permissions.profile)
                     .map_err(anyhow::Error::msg)?;
+            // Plan mode rejects automatic turns even when the saved goal is active.
+            resumed_in_plan_mode = response
+                .collaboration_mode
+                .is_some_and(|mode| mode.mode == codex_protocol::config_types::ModeKind::Plan);
             // Resume already chose the cwd and environments, including any explicit -C.
             first_turn_cwd = None;
             if !overrides.additional_writable_roots.is_empty() {
@@ -1395,6 +1403,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
         let _ = interrupt_output.send(event_processor::WriteStatus::Interrupted);
     });
 
+    let mut follow_goals = false;
     let (task_id, pending_review) = match initial_operation {
         InitialOperation::ForkOnly => {
             request_shutdown(&client, &mut request_ids, &primary_thread_id_for_span)
@@ -1414,6 +1423,8 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
             items,
             output_schema,
         } => {
+            // Automatic turns don't inherit the requested output schema.
+            follow_goals = !resumed_in_plan_mode && output_schema.is_none();
             let cyber_access_program = match cyber_access_program {
                 Some(program) => Some(program),
                 None if config.features.enabled(Feature::CliDaybreak) => {
@@ -1517,6 +1528,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
         ExecTurn {
             thread_id: primary_thread_id.to_string(),
             turn_id: task_id,
+            follow_goals,
             pending_review,
             ephemeral: config.ephemeral,
             history_mode,
@@ -1531,9 +1543,41 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
 struct ExecTurn {
     thread_id: String,
     turn_id: String,
+    follow_goals: bool,
     pending_review: Option<Turn>,
     ephemeral: bool,
     history_mode: ThreadHistoryMode,
+}
+
+// Goal notifications can overtake earlier turn boundaries in the app-server listener.
+#[derive(Default)]
+struct GoalUpdates {
+    active: bool,
+    last_completed: Option<String>,
+    pending: HashMap<String, bool>,
+}
+
+impl GoalUpdates {
+    fn update(&mut self, turn_id: Option<&str>, status: ThreadGoalStatus) {
+        let active = status == ThreadGoalStatus::Active;
+        match turn_id {
+            Some(id) if Some(id) == self.last_completed.as_deref() => self.active = active,
+            Some(id) => {
+                self.pending.insert(id.to_owned(), active);
+            }
+            None => {
+                self.active = active;
+                self.pending.clear();
+            }
+        }
+    }
+
+    fn complete_turn(&mut self, turn_id: &str) {
+        self.last_completed = Some(turn_id.to_owned());
+        if let Some(active) = self.pending.remove(turn_id) {
+            self.active = active;
+        }
+    }
 }
 
 async fn finish_turn(
@@ -1546,12 +1590,16 @@ async fn finish_turn(
 ) -> anyhow::Result<()> {
     let ExecTurn {
         thread_id,
-        turn_id: task_id,
+        turn_id: mut task_id,
+        follow_goals,
         mut pending_review,
         ephemeral: thread_ephemeral,
         history_mode,
     } = turn;
-    // Run the loop until the task is complete.
+    let root_turn_id = task_id.clone();
+    let mut goal = GoalUpdates::default();
+    // The server can decline an automatic turn without changing the active goal.
+    let mut goal_turn_deadline = None;
     // Track whether a fatal error was reported by the server so we can
     // exit with a non-zero status for automation-friendly signaling.
     let mut error_seen = false;
@@ -1565,6 +1613,8 @@ async fn finish_turn(
                     interrupt_channel_open = false;
                     continue;
                 }
+                // A turn can complete before the interrupt reaches the server.
+                error_seen |= follow_goals;
                 if let Err(err) = send_request_with_response::<TurnInterruptResponse>(
                     &client,
                     ClientRequest::TurnInterrupt {
@@ -1585,19 +1635,21 @@ async fn finish_turn(
                 {
                     warn!("turn/interrupt failed: {err}");
                 }
+                if goal_turn_deadline.is_some() {
+                    break;
+                }
                 continue;
+            }
+            _ = tokio::time::sleep_until(goal_turn_deadline.unwrap_or_else(Instant::now)), if goal_turn_deadline.is_some() => {
+                event_processor.process_warning("Timed out waiting for the next goal turn to start.".to_string());
+                error_seen = true;
+                break;
             }
             maybe_event = client.next_event() => maybe_event,
         };
 
         let Some(server_event) = server_event else {
-            if matches!(
-                client,
-                AppServerClient::Remote(_) | AppServerClient::Cloud(_)
-            ) {
-                anyhow::bail!("app-server disconnected before turn completion");
-            }
-            break;
+            anyhow::bail!("app-server disconnected before turn completion");
         };
 
         match server_event {
@@ -1606,6 +1658,43 @@ async fn finish_turn(
             }
             AppServerEvent::ServerNotification(notification) => {
                 let mut notification = *notification;
+                match &notification {
+                    ServerNotification::ThreadGoalUpdated(update)
+                        if follow_goals && update.thread_id == primary_thread_id_for_requests =>
+                    {
+                        goal.update(update.turn_id.as_deref(), update.goal.status);
+                    }
+                    ServerNotification::ThreadGoalCleared(clear)
+                        if clear.thread_id == primary_thread_id_for_requests =>
+                    {
+                        goal = GoalUpdates::default();
+                    }
+                    ServerNotification::TurnCompleted(done)
+                        if follow_goals && done.thread_id == primary_thread_id_for_requests =>
+                    {
+                        goal.complete_turn(&done.turn.id);
+                    }
+                    ServerNotification::TurnStarted(start)
+                        if goal_turn_deadline.is_some()
+                            && start.thread_id == primary_thread_id_for_requests
+                            && start.turn.id != task_id =>
+                    {
+                        // A queued prompt can win the idle slot. Only follow work
+                        // rooted in the prompt submitted by this invocation.
+                        if start.turn.root_turn_id.as_deref() != Some(root_turn_id.as_str()) {
+                            break;
+                        }
+                        task_id.clone_from(&start.turn.id);
+                        goal_turn_deadline = None;
+                    }
+                    _ => {}
+                }
+                if goal_turn_deadline.is_some() {
+                    if !goal.active {
+                        break;
+                    }
+                    continue;
+                }
                 if let ServerNotification::Error(payload) = &notification {
                     if payload.thread_id == primary_thread_id_for_requests
                         && payload.turn_id == task_id
@@ -1672,6 +1761,9 @@ async fn finish_turn(
 
                     match event_processor.process_server_notification(notification) {
                         CodexStatus::Running => {}
+                        CodexStatus::InitiateShutdown if goal.active && !error_seen => {
+                            goal_turn_deadline = Some(Instant::now() + Duration::from_secs(30));
+                        }
                         CodexStatus::InitiateShutdown => {
                             if let Err(err) = request_shutdown(
                                 &client,
@@ -1718,7 +1810,7 @@ async fn finish_turn(
     }
     // An interrupt may have cut off a completed turn's last event. Do not
     // report success or overwrite the last-message file in that case.
-    if !event_processor.output().truncated() {
+    if !(event_processor.output().truncated() || goal.active && error_seen) {
         event_processor.print_final_output(bound_output)?;
     }
     if error_seen || event_processor.output().truncated() {

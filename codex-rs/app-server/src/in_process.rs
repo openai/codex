@@ -118,13 +118,18 @@ fn server_notification_requires_delivery(
     client_name: &str,
     notification: &ServerNotification,
 ) -> bool {
-    // Exec drains events in the background and needs both signals to distinguish
-    // setup failures from errors in a running review. Other embedders may wait for
-    // an RPC reply before draining events, so preserve their backpressure policy.
+    // Exec drains events in the background. Other embedders may wait for an RPC
+    // reply before draining events, so preserve their backpressure policy.
     if client_name == "codex_exec"
         && matches!(
             notification,
-            ServerNotification::Error(ErrorNotification {
+            // Exec needs every turn boundary and usage total to account for goal turns.
+            ServerNotification::ThreadGoalUpdated(_)
+            | ServerNotification::ThreadGoalCleared(_)
+            | ServerNotification::TurnStarted(_)
+            | ServerNotification::ThreadTokenUsageUpdated(_)
+            // Distinguish setup failures from errors in a running review.
+            | ServerNotification::Error(ErrorNotification {
                 will_retry: false,
                 ..
             }) | ServerNotification::ItemCompleted(ItemCompletedNotification {
@@ -974,6 +979,7 @@ mod tests {
     use codex_app_server_protocol::ThreadSetNameParams;
     use codex_app_server_protocol::ThreadStartParams;
     use codex_app_server_protocol::ThreadStartResponse;
+    use codex_app_server_protocol::ThreadTokenUsageUpdatedNotification;
     use codex_app_server_protocol::Turn;
     use codex_app_server_protocol::TurnCompletedNotification;
     use codex_app_server_protocol::TurnError;
@@ -1246,7 +1252,16 @@ mod tests {
             /*started_at_ms*/ None,
             /*completed_at_ms*/ 0,
         ));
-        for notification in [error, entered] {
+        let usage =
+            ServerNotification::ThreadTokenUsageUpdated(ThreadTokenUsageUpdatedNotification {
+                thread_id: "thread-1".to_string(),
+                turn_id: "turn-1".to_string(),
+                token_usage: codex_protocol::protocol::TokenUsageInfo::full_context_window(
+                    /*context_window*/ 10,
+                )
+                .into(),
+            });
+        for notification in [error, entered, usage] {
             assert!(server_notification_requires_delivery(
                 "codex_exec",
                 &notification

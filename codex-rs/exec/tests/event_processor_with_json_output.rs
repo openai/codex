@@ -36,6 +36,7 @@ use codex_protocol::models::PermissionProfile;
 use codex_protocol::models::WebSearchAction;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::SessionConfiguredEvent;
+use codex_protocol::protocol::TokenUsageInfo;
 use codex_utils_absolute_path::test_support::PathBufExt;
 use codex_utils_absolute_path::test_support::test_path_buf;
 use core_test_support::responses;
@@ -1465,6 +1466,15 @@ fn token_usage_update_is_emitted_on_turn_completion() {
             status: CodexStatus::Running,
         }
     );
+
+    // A failed post-turn compaction resets the totals after the answer.
+    processor.collect_thread_events(ServerNotification::ThreadTokenUsageUpdated(
+        codex_app_server_protocol::ThreadTokenUsageUpdatedNotification {
+            thread_id: "thread-1".to_string(),
+            turn_id: "turn-1".to_string(),
+            token_usage: TokenUsageInfo::full_context_window(/*context_window*/ 128_000).into(),
+        },
+    ));
 
     let completed = processor.collect_thread_events(ServerNotification::TurnCompleted(
         TurnCompletedNotification {

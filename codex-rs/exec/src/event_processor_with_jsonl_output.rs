@@ -14,7 +14,6 @@ use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::SubAgentActivityKind;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemPayload;
-use codex_app_server_protocol::ThreadTokenUsage;
 use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::WebSearchAction as ApiWebSearchAction;
 use codex_core::config::Config;
@@ -75,7 +74,8 @@ pub struct EventProcessorWithJsonOutput {
     pending_tool_calls: Vec<PendingToolCall>,
     spawned_thread_ids: HashSet<String>,
     running_todo_list: Option<RunningTodoList>,
-    last_total_token_usage: Option<ThreadTokenUsage>,
+    last_total: Usage,
+    turn_usage: Usage,
     last_critical_error: Option<ThreadErrorEvent>,
     final_message: Option<String>,
     last_agent_message_id: Option<String>,
@@ -118,7 +118,8 @@ impl EventProcessorWithJsonOutput {
             pending_tool_calls: Vec::new(),
             spawned_thread_ids: HashSet::new(),
             running_todo_list: None,
-            last_total_token_usage: None,
+            last_total: Usage::default(),
+            turn_usage: Usage::default(),
             last_critical_error: None,
             final_message: None,
             last_agent_message_id: None,
@@ -143,19 +144,6 @@ impl EventProcessorWithJsonOutput {
             .to_string()
         });
         self.output.stdout(line);
-    }
-
-    fn usage_from_last_total(&self) -> Usage {
-        let Some(usage) = self.last_total_token_usage.as_ref() else {
-            return Usage::default();
-        };
-        Usage {
-            input_tokens: usage.total.input_tokens,
-            cached_input_tokens: usage.total.cached_input_tokens,
-            cache_write_input_tokens: usage.total.cache_write_input_tokens,
-            output_tokens: usage.total.output_tokens,
-            reasoning_output_tokens: usage.total.reasoning_output_tokens,
-        }
     }
 
     pub fn map_todo_items(plan: &[codex_app_server_protocol::TurnPlanStep]) -> Vec<TodoItem> {
@@ -701,7 +689,24 @@ impl EventProcessorWithJsonOutput {
             }
             ServerNotification::ModelVerification(_) => CodexStatus::Running,
             ServerNotification::ThreadTokenUsageUpdated(notification) => {
-                self.last_total_token_usage = Some(notification.token_usage);
+                // Compaction can reset the cumulative counters before completion.
+                // Keep tokens already observed and start counting from the reset.
+                let total = notification.token_usage.total;
+                let previous = &mut self.last_total;
+                let delta = |old: &mut i64, new: i64| (new - std::mem::replace(old, new)).max(0);
+                let usage = &mut self.turn_usage;
+                usage.input_tokens += delta(&mut previous.input_tokens, total.input_tokens);
+                usage.cached_input_tokens +=
+                    delta(&mut previous.cached_input_tokens, total.cached_input_tokens);
+                usage.cache_write_input_tokens += delta(
+                    &mut previous.cache_write_input_tokens,
+                    total.cache_write_input_tokens,
+                );
+                usage.output_tokens += delta(&mut previous.output_tokens, total.output_tokens);
+                usage.reasoning_output_tokens += delta(
+                    &mut previous.reasoning_output_tokens,
+                    total.reasoning_output_tokens,
+                );
                 CodexStatus::Running
             }
             ServerNotification::TurnCompleted(notification) => {
@@ -740,7 +745,7 @@ impl EventProcessorWithJsonOutput {
                         }
                         self.emit_final_message_on_shutdown = true;
                         events.push(ThreadEvent::TurnCompleted(TurnCompletedEvent {
-                            usage: self.usage_from_last_total(),
+                            usage: std::mem::take(&mut self.turn_usage),
                         }));
                         CodexStatus::InitiateShutdown
                     }
@@ -801,6 +806,8 @@ impl EventProcessorWithJsonOutput {
                 CodexStatus::Running
             }
             ServerNotification::TurnStarted(_) => {
+                self.final_message = None;
+                self.last_agent_message_id = None;
                 self.spawned_thread_ids.clear();
                 events.push(ThreadEvent::TurnStarted(TurnStartedEvent {}));
                 CodexStatus::Running

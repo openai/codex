@@ -61,6 +61,8 @@ fn turn_diff_notifications_render_only_changes() -> anyhow::Result<()> {
         @@ -1 +1 @@
         -value=1
         +value=2
+        codex
+        Still working
         turn-2
         @@ -1 +1 @@
         -value=1
@@ -100,6 +102,10 @@ fn turn_diff_notifications_render_only_changes() -> anyhow::Result<()> {
         ),
         ("turn-2", vec![first, first]),
     ] {
+        if turn_id == "turn-2" {
+            // The previous completion recovered a message missing from the stream.
+            processor.final_message = Some("Still working".to_string());
+        }
         processor.process_server_notification(ServerNotification::TurnStarted(
             codex_app_server_protocol::TurnStartedNotification {
                 thread_id: "thread-1".to_string(),

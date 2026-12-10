@@ -280,3 +280,50 @@ async fn failed_fork_recovers_only_its_own_turn() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn follows_active_goal_until_final_answer() -> anyhow::Result<()> {
+    let server = responses::start_mock_server().await;
+    let reply = |id, item| {
+        responses::sse(vec![
+            item,
+            responses::ev_completed_with_tokens(id, /*total_tokens*/ 5),
+        ])
+    };
+    let goal = |name, args| responses::ev_function_call_with_namespace(name, "goals", name, args);
+    responses::mount_sse_sequence(
+        &server,
+        vec![
+            reply("r1", goal("create_goal", r#"{"objective":"two turns"}"#)),
+            reply("r2", responses::ev_assistant_message("first", "working")),
+            reply("r3", goal("update_goal", r#"{"status":"complete"}"#)),
+            reply("r4", responses::ev_assistant_message("last", "finished")),
+        ],
+    )
+    .await;
+
+    let test = test_codex_exec();
+    let output = test
+        .cmd_with_server(&server)
+        .timeout(std::time::Duration::from_secs(60))
+        .args(["--skip-git-repo-check", "--json", "-o", "answer"])
+        .args(["-c", "features.goals=true"])
+        .arg("Create a goal and finish it in two turns.")
+        .assert()
+        .success();
+    let stdout = std::str::from_utf8(&output.get_output().stdout)?;
+    assert_eq!(stdout.matches(r#""type":"turn.started""#).count(), 2);
+    let mut usage = Vec::new();
+    for line in stdout.lines() {
+        if let ThreadEvent::TurnCompleted(turn) = serde_json::from_str(line)? {
+            usage.push(turn.usage.input_tokens);
+        }
+    }
+    assert_eq!(usage, [10, 10]);
+    assert!(stdout.contains("finished"), "{stdout}");
+    assert_eq!(
+        std::fs::read_to_string(test.cwd_path().join("answer"))?,
+        "finished"
+    );
+    Ok(())
+}

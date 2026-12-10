@@ -105,14 +105,18 @@ impl EventProcessorWithHumanOutput {
         }
     }
 
+    fn render_agent_message(&mut self, text: &str) {
+        self.output.stderr(format_args!(
+            "{}\n{}",
+            "codex".style(self.italic).style(self.magenta),
+            text
+        ));
+    }
+
     fn render_item_completed(&mut self, item: ThreadItemPayload) {
         match item {
             ThreadItemPayload::AgentMessage { text, .. } => {
-                self.output.stderr(format_args!(
-                    "{}\n{}",
-                    "codex".style(self.italic).style(self.magenta),
-                    text
-                ));
+                self.render_agent_message(&text);
                 self.final_message = Some(text);
                 self.final_message_rendered = true;
             }
@@ -428,6 +432,13 @@ impl EventProcessor for EventProcessorWithHumanOutput {
                 CodexStatus::Running
             }
             ServerNotification::TurnStarted(_) => {
+                // A continuation skips shutdown, where recovered messages normally print.
+                if let Some(message) = self.final_message.take()
+                    && !self.final_message_rendered
+                {
+                    self.render_agent_message(&message);
+                }
+                self.final_message_rendered = false;
                 self.last_turn_diff.clear();
                 CodexStatus::Running
             }
