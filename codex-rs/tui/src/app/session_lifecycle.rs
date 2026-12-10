@@ -1724,7 +1724,7 @@ impl App {
         presentation: ThreadAttachPresentation,
         initial_user_message: Option<crate::chatwidget::UserMessage>,
         new_thread_name: Option<String>,
-    ) {
+    ) -> bool {
         let PreparedFreshSession {
             mut started,
             config,
@@ -1793,6 +1793,7 @@ impl App {
             self.chat_widget.add_error_message(format!(
                 "Failed to attach to fresh app-server thread: {err}"
             ));
+            false
         } else {
             if let Some(environment) = saved_cloud_environment {
                 self.threads
@@ -1808,6 +1809,7 @@ impl App {
                     "Could not load account details for this chat: {err}"
                 ));
             }
+            true
         }
     }
 

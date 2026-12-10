@@ -26,7 +26,7 @@ pub(super) struct InputQueueState {
     /// Client IDs still in the widget's app mailbox, in submission order.
     pub(super) awaiting_dispatch: Vec<(String, super::user_messages::DispatchReceipt)>,
     /// The visible draft confirmed during startup, awaiting the protected-input handoff.
-    pub(super) startup_submission: Option<crate::bottom_pane::ComposerDraftSnapshot>,
+    pub(super) startup_submission: Option<super::startup_submission::StartupSubmission>,
     /// User inputs queued while a turn is in progress.
     pub(super) queued_user_messages: VecDeque<QueuedUserMessage>,
     /// History records for queued user messages. Slash commands such as `/goal`

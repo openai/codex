@@ -983,10 +983,7 @@ impl ChatWidget {
             self.initial_user_message = input_state.initial_user_message;
             self.input_queue.startup_submission = input_state.startup_submission;
             if self.input_queue.startup_submission.is_some() {
-                self.bottom_pane.set_footer_hint_override(Some(vec![
-                    ("Waiting for startup".into(), String::new()),
-                    ("esc".into(), "cancel".into()),
-                ]));
+                self.show_startup_submission_hint();
             }
             self.input_queue.recovered_queue = input_state.recovered_queue;
             self.input_queue.recovered_answers = input_state.recovered_answers;

@@ -156,7 +156,7 @@
 //! protected startup gates finish, `prepare_startup_submission` applies normal submission parsing
 //! once, including expansion of paste placeholders. [`ComposerDraftSnapshot`] transfers its
 //! text, cursor, pending paste placeholders, local history, and recent activity to the fully
-//! initialized composer.
+//! initialized composer. Queued Cloud drafts freeze until sent or canceled.
 //! `ChatWidget` merges the draft with any existing initial prompt and attachments, rebasing cursor
 //! and placeholder positions while preserving both composers' contents. The draft remains deferred
 //! until protected views close, input is enabled, and required sandbox setup completes.
@@ -3294,13 +3294,13 @@ impl ChatComposer {
         result
     }
 
-    /// Prepare a startup-confirmed draft through the normal queue parser, independent of keymaps.
-    pub(super) fn prepare_startup_submission(&mut self) -> InputResult {
+    /// Parse a confirmed draft.
+    pub(super) fn prepare_startup_submission(&mut self, should_queue: bool) -> InputResult {
         // Startup's plain-text editor cannot show shell mode; require confirmation here.
         if self.is_bang_shell_command() {
             return InputResult::None;
         }
-        self.handle_submission(/*should_queue*/ true).0
+        self.handle_submission(should_queue).0
     }
 
     fn reset_vim_mode_after_successful_dispatch(&mut self, result: &InputResult) {

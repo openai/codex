@@ -1036,7 +1036,10 @@ async fn handoff_image_survives_model_rejection_and_submission_failure() {
         }],
     );
     insta::assert_snapshot!(source.bottom_pane.composer_text(), @"[Image #1]");
-    source.handle_restricted_key(KeyCode::Enter.into(), RestrictedInputMode::DraftHandoff);
+    source.handle_restricted_key(KeyCode::Enter.into(), RestrictedInputMode::CloudHandoff);
+    assert!(source.cloud_submission_pending());
+    source.handle_key_event(KeyCode::Esc.into());
+    assert!(!source.cloud_submission_pending());
     assert_no_submit_op(&mut source_ops);
 
     // A failed switch leaves the source active: submission must reject but retain the image.
@@ -1972,6 +1975,8 @@ async fn draft_handoffs_preserve_literal_and_shell_bang() {
         let draft = source.composer_draft_snapshot();
         assert_eq!(draft.text, text);
         assert_eq!(draft.command_prefix, Some(CommandPrefixHandling::NO_SHELL));
+        source.handle_restricted_key(KeyCode::Enter.into(), RestrictedInputMode::CloudHandoff);
+        assert!(source.cloud_submission_pending());
 
         let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
         chat.thread_id = Some(ThreadId::new());
@@ -1994,6 +1999,12 @@ async fn draft_handoffs_preserve_literal_and_shell_bang() {
         .set_composer_text("!pwd".into(), Vec::new(), Vec::new());
     let draft = source.composer_draft_snapshot();
     assert_eq!(draft.command_prefix, Some(CommandPrefixHandling::default()));
+    source.handle_restricted_key(KeyCode::Enter.into(), RestrictedInputMode::CloudHandoff);
+    assert!(!source.cloud_submission_pending());
+    insta::assert_snapshot!(
+        render_bottom_popup(&source, /*width*/ 80).lines().last().unwrap().trim(),
+        @"Shell commands are unavailable in Cloud                           Shell mode"
+    );
     let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
     chat.restore_startup_draft(draft);

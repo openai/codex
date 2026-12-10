@@ -3,9 +3,25 @@
 //! Confirmation applies to the visible draft only. Editing, cancellation, or an uncertain disconnect
 //! removes the intent; a refused initial start can preserve it while reconnecting. Normal submission
 //! parsing runs once the session and protected-input gates are ready.
+//! Cloud sends only to the adopted destination. Esc or Ctrl+C unfreezes the draft and cancels.
 
 use super::*;
+use crate::backend_id::ThreadKey;
+use crate::bottom_pane::CommandPrefixHandling;
 use crate::bottom_pane::ComposerDraftSnapshot;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SubmissionTarget {
+    Startup,
+    Connecting,
+    Cloud(ThreadKey),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct StartupSubmission {
+    draft: ComposerDraftSnapshot,
+    target: SubmissionTarget,
+}
 
 impl ChatWidget {
     /// Keep recovery current while startup still owns an unsent, handed-off draft.
@@ -35,11 +51,20 @@ impl ChatWidget {
             && std::mem::take(pending_submission)
             && !destination_has_content
         {
-            self.input_queue.startup_submission = Some(self.bottom_pane.composer_draft_snapshot());
-            self.bottom_pane.set_footer_hint_override(Some(vec![
-                ("Waiting for startup".into(), String::new()),
-                ("esc".into(), "cancel".into()),
-            ]));
+            self.input_queue.startup_submission = Some(StartupSubmission {
+                draft: self.bottom_pane.composer_draft_snapshot(),
+                target: SubmissionTarget::Startup,
+            });
+            self.show_startup_submission_hint();
+        }
+        if let Some(pending) = &self.input_queue.startup_submission {
+            match pending.target {
+                SubmissionTarget::Startup => {}
+                SubmissionTarget::Cloud(key)
+                    if self.view_id().backend_id == Some(key.backend_id)
+                        && self.thread_id == Some(key.thread_id) => {}
+                SubmissionTarget::Connecting | SubmissionTarget::Cloud(_) => return,
+            }
         }
         if pending_draft.is_some()
             || !self.is_session_configured()
@@ -70,8 +95,13 @@ impl ChatWidget {
             return;
         };
         self.bottom_pane.set_footer_hint_override(/*items*/ None);
+        let should_queue = confirmed.target == SubmissionTarget::Startup;
+        let confirmed = confirmed.draft;
         let current = self.bottom_pane.composer_draft_snapshot();
+        let no_shell = CommandPrefixHandling::NO_SHELL;
         if current.text != confirmed.text
+            || current.command_prefix.unwrap_or(no_shell)
+                != confirmed.command_prefix.unwrap_or(no_shell)
             || current.text_elements != confirmed.text_elements
             || current.local_images != confirmed.local_images
             || current.remote_image_urls != confirmed.remote_image_urls
@@ -80,7 +110,7 @@ impl ChatWidget {
         {
             return;
         }
-        let result = self.bottom_pane.prepare_startup_submission();
+        let result = self.bottom_pane.prepare_startup_submission(should_queue);
         crate::startup_recovery::submitted(&result);
         self.handle_composer_input_result(result, /*had_modal_or_popup*/ false);
     }
@@ -95,9 +125,17 @@ impl ChatWidget {
 
     pub(crate) fn handle_startup_submission_key(&mut self, key: KeyEvent) -> bool {
         if self.input_queue.startup_submission.is_none()
-            || self.startup_submission_has_protected_input()
             || !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
         {
+            return false;
+        }
+        if self.cloud_submission_freezes_composer() {
+            if key.code == KeyCode::Esc || key_hint::ctrl(KeyCode::Char('c')).is_press(key) {
+                self.cancel_startup_submission();
+            }
+            return true;
+        }
+        if self.startup_submission_has_protected_input() {
             return false;
         }
         if self.bottom_pane.is_startup_submit_key(key) {
@@ -111,6 +149,52 @@ impl ChatWidget {
             self.cancel_startup_submission();
         }
         false
+    }
+
+    pub(crate) fn cloud_submission_pending(&self) -> bool {
+        let pending = self.input_queue.startup_submission.as_ref();
+        pending.is_some_and(|draft| draft.target != SubmissionTarget::Startup)
+    }
+
+    /// Remove navigation's intent before the outgoing widget can be parked or reused.
+    pub(crate) fn take_cloud_handoff_confirmation(&mut self) -> Option<ComposerDraftSnapshot> {
+        let submission = &mut self.input_queue.startup_submission;
+        let pending = submission.take_if(|draft| draft.target == SubmissionTarget::Connecting)?;
+        self.bottom_pane.set_footer_hint_override(/*items*/ None);
+        Some(pending.draft)
+    }
+
+    pub(super) fn cloud_submission_freezes_composer(&self) -> bool {
+        self.cloud_submission_pending() && self.bottom_pane.completion_can_yield_focus()
+    }
+
+    /// Keep the original confirmation even if the destination contains additional input.
+    pub(crate) fn confirm_cloud_draft(&mut self, draft: ComposerDraftSnapshot) {
+        self.input_queue.startup_submission = Some(StartupSubmission {
+            draft,
+            target: SubmissionTarget::Connecting,
+        });
+        self.show_startup_submission_hint();
+    }
+
+    pub(crate) fn bind_cloud_submission_destination(&mut self, key: ThreadKey) {
+        if let Some(pending) = &mut self.input_queue.startup_submission
+            && pending.target == SubmissionTarget::Connecting
+        {
+            pending.target = SubmissionTarget::Cloud(key);
+        }
+    }
+
+    pub(super) fn show_startup_submission_hint(&mut self) {
+        let (label, cancel) = if self.cloud_submission_pending() {
+            ("Queued for Cloud", "edit/cancel")
+        } else {
+            ("Waiting for startup", "cancel")
+        };
+        self.bottom_pane.set_footer_hint_override(Some(vec![
+            (label.into(), String::new()),
+            ("esc".into(), cancel.into()),
+        ]));
     }
 
     pub(super) fn startup_submission_has_protected_input(&self) -> bool {

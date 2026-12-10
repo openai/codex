@@ -952,13 +952,9 @@ impl BottomPane {
         key: KeyEvent,
         mode: RestrictedInputMode,
     ) -> InputResult {
-        if mode == RestrictedInputMode::DraftHandoff {
-            let result = self.composer.handle_restricted_key(key, mode);
-            if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
-                self.record_composer_activity_at(Instant::now());
-            }
-            self.request_redraw();
-            return result;
+        if mode.is_handoff() {
+            self.handle_draft_handoff_key(key, /*allow_submit*/ false);
+            return InputResult::None;
         }
         self.view_stack.clear();
         self.warnings_view = None;

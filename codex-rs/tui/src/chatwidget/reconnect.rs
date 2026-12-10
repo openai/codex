@@ -256,6 +256,10 @@ impl ChatWidget {
     }
 
     pub(crate) fn cancel_cloud_handoff_input(&mut self) -> CancellationEvent {
+        if self.cloud_submission_freezes_composer() {
+            self.cancel_startup_submission();
+            return CancellationEvent::Handled;
+        }
         // Count buffered terminal input as part of the draft before deciding to quit.
         self.bottom_pane.flush_composer_paste_burst();
         let cancellation = self.bottom_pane.on_ctrl_c();
@@ -277,7 +281,10 @@ impl ChatWidget {
         if self.is_read_only_view() {
             return KeyEventAction::None;
         }
-        if mode == RestrictedInputMode::DraftHandoff {
+        if mode.is_handoff() {
+            if self.cloud_submission_pending() && self.handle_startup_submission_key(key) {
+                return KeyEventAction::None;
+            }
             // Buffered typing also belongs to the draft. Queue the usual quit only when
             // Ctrl+D has no draft or active input surface to edit.
             if Self::is_ctrl_d_press(key)
@@ -298,7 +305,11 @@ impl ChatWidget {
             if !protected && let Some(action) = self.image_paste_key_action(key, context) {
                 return action;
             }
-            self.bottom_pane.handle_restricted_key(key, mode);
+            let allow_submit = mode == RestrictedInputMode::CloudHandoff && !protected;
+            if self.bottom_pane.handle_draft_handoff_key(key, allow_submit) {
+                let draft = self.composer_draft_snapshot();
+                self.confirm_cloud_draft(draft);
+            }
             self.refresh_startup_recovery();
             return KeyEventAction::None;
         }

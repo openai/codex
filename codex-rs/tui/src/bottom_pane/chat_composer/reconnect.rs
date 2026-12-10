@@ -53,16 +53,21 @@ pub(crate) enum RestrictedInputMode {
     Disconnected,
     UnavailableThread,
     DraftHandoff,
+    CloudHandoff,
 }
 
 impl RestrictedInputMode {
+    pub(crate) fn is_handoff(self) -> bool {
+        matches!(self, Self::DraftHandoff | Self::CloudHandoff)
+    }
+
     fn allows_command(self, command: SlashCommand) -> bool {
         match self {
             Self::Disconnected => command.available_when_disconnected(),
             Self::UnavailableThread => {
                 command == SlashCommand::Config || command.available_when_thread_unavailable()
             }
-            Self::DraftHandoff => false,
+            Self::DraftHandoff | Self::CloudHandoff => false,
         }
     }
 }
@@ -105,42 +110,73 @@ impl ChatComposer {
         !in_slash_context && self.append_recent_paste_separator('\n', now)
     }
 
+    /// Paste separators and pending Vim commands own Enter before Cloud can confirm a draft.
+    pub(in crate::bottom_pane) fn handle_draft_handoff_key(
+        &mut self,
+        key: KeyEvent,
+        allow_submit: bool,
+    ) -> bool {
+        self.set_restricted_input_mode(Some(RestrictedInputMode::DraftHandoff));
+        if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
+            return false;
+        }
+        let now = tokio::time::Instant::now().into_std();
+        self.handle_paste_burst_flush(now);
+        self.popups.active = ActivePopup::None;
+        let mut confirm = false;
+        let editor = &self.draft.textarea;
+        if editor.wants_vim_search_key(key) || (allow_submit && editor.is_vim_operator_pending()) {
+            self.edit_restricted_draft(key);
+        } else if self.handle_edit_history_key(key) {
+            self.draft.textarea_state.get_mut().follow_cursor();
+        } else {
+            let paste_separator = (key.code == KeyCode::Enter
+                && key.modifiers.is_empty()
+                && self.append_recent_paste_separator('\n', now))
+                || self.handle_paste_tab(key, now);
+            if !paste_separator && self.keymap.composer.submit.is_pressed(key) {
+                if allow_submit && key.kind == KeyEventKind::Press && self.history_search.is_none()
+                {
+                    self.flush_pending_paste_burst();
+                    if self.is_bang_shell_command() {
+                        self.show_footer_flash(
+                            "Shell commands are unavailable in Cloud".dim().into(),
+                            Duration::from_secs(/*secs*/ 3),
+                        );
+                    } else if !self.guard_pending_image() {
+                        confirm = !self.draft.textarea.text().trim().is_empty()
+                            || !self.attachments.is_empty();
+                    }
+                }
+            } else if !paste_separator && !self.keymap.composer.queue.is_pressed(key) {
+                self.edit_restricted_draft(key);
+            }
+        }
+        if confirm && self.slash_commands_enabled() && self.draft.textarea.text().starts_with('/') {
+            // Restore recognizes the command before snapping the cursor to its token boundary.
+            let cursor = self.draft.textarea.cursor();
+            self.draft.textarea.set_cursor(/*pos*/ 0);
+            self.sync_slash_command_elements();
+            self.draft.textarea.set_cursor(cursor);
+        } else if confirm {
+            // Typing before a command can shift its old token into ordinary text.
+            self.sync_slash_command_elements();
+        }
+        // Flushing or editing can reopen a popup. Keep completion out of the handoff.
+        self.popups.active = ActivePopup::None;
+        confirm
+    }
+
     pub(crate) fn handle_restricted_key(
         &mut self,
         key: KeyEvent,
         mode: RestrictedInputMode,
     ) -> InputResult {
-        self.set_restricted_input_mode(Some(mode));
-        if mode == RestrictedInputMode::DraftHandoff {
-            if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
-                let now = tokio::time::Instant::now().into_std();
-                self.handle_paste_burst_flush(now);
-                // Completion does not own keys during the handoff.
-                self.popups.active = ActivePopup::None;
-                if self.draft.textarea.wants_vim_search_key(key) {
-                    self.edit_restricted_draft(key);
-                } else if self.handle_edit_history_key(key) {
-                    self.draft.textarea_state.get_mut().follow_cursor();
-                } else {
-                    // Enter cannot submit here. Preserve a possible legacy paste
-                    // newline after a directly inserted prefix, as we do for Tab.
-                    let paste_separator = (key.code == KeyCode::Enter
-                        && key.modifiers.is_empty()
-                        && self.append_recent_paste_separator('\n', now))
-                        || self.handle_paste_tab(key, now);
-                    if !paste_separator
-                        && !self.keymap.composer.submit.is_pressed(key)
-                        && !self.keymap.composer.queue.is_pressed(key)
-                    {
-                        self.edit_restricted_draft(key);
-                    }
-                }
-                // A paste flush can open a popup before the edit changes its text.
-                // Dismiss it before ordinary input resumes, even without a redraw.
-                self.popups.active = ActivePopup::None;
-            }
+        if mode.is_handoff() {
+            self.handle_draft_handoff_key(key, /*allow_submit*/ false);
             return InputResult::None;
         }
+        self.set_restricted_input_mode(Some(mode));
         if mode == RestrictedInputMode::UnavailableThread && self.handle_agents_navigation(key) {
             return InputResult::None;
         }

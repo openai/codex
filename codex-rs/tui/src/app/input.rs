@@ -596,6 +596,12 @@ impl App {
         key_event: KeyEvent,
     ) {
         let activation_key = self.routed_key_activation.take();
+        if self.overlay.is_none()
+            && self.chat_widget.cloud_submission_pending()
+            && self.chat_widget.handle_startup_submission_key(key_event)
+        {
+            return;
+        }
         if self.chat_widget.fork_in_progress {
             return;
         }

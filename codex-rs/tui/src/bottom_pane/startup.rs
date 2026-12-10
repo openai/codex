@@ -7,6 +7,7 @@
 use std::time::Instant;
 
 use crossterm::event::KeyEvent;
+use crossterm::event::KeyEventKind;
 
 use super::BottomPane;
 use super::ComposerDraftSnapshot;
@@ -19,9 +20,19 @@ impl BottomPane {
         self.keymap.composer.submit.is_pressed(key_event)
     }
 
+    /// Share handoff paste/search handling before recording a Cloud submission intent.
+    pub(crate) fn handle_draft_handoff_key(&mut self, key: KeyEvent, allow_submit: bool) -> bool {
+        let confirmed = self.composer.handle_draft_handoff_key(key, allow_submit);
+        if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
+            self.record_composer_activity_at(Instant::now());
+        }
+        self.request_redraw();
+        confirmed
+    }
+
     /// Consume a confirmed startup draft only after its caller has checked submission readiness.
-    pub(crate) fn prepare_startup_submission(&mut self) -> super::InputResult {
-        self.composer.prepare_startup_submission()
+    pub(crate) fn prepare_startup_submission(&mut self, should_queue: bool) -> super::InputResult {
+        self.composer.prepare_startup_submission(should_queue)
     }
 
     /// Return whether a key would submit, queue, or search outside the startup draft.

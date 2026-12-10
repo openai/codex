@@ -970,7 +970,7 @@ async fn cloud_environment_preference_falls_back_when_catalog_is_unavailable() -
     use codex_app_server_client::EnvironmentSelection;
     use codex_app_server_protocol::ClientRequest;
 
-    let (mut app, _events, _ops) = make_test_app_with_channels().await;
+    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     tui.pause_events();
     let mut local = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
@@ -1058,8 +1058,21 @@ async fn cloud_environment_preference_falls_back_when_catalog_is_unavailable() -
         assert_eq!(app.chat_widget.composer_text_with_pending(), "carry me");
         if owner == cloud_owner {
             assert_eq!(started_rx.try_recv()?, Some(saved.id.clone()));
+        } else {
+            let mode = crate::bottom_pane::RestrictedInputMode::CloudHandoff;
+            app.chat_widget
+                .handle_restricted_key(KeyCode::Enter.into(), mode);
         }
     }
+    assert_eq!(app.chat_widget.view_id().backend_id, Some(cloud_owner));
+    for _ in 0..2 {
+        app.chat_widget
+            .restore_startup_input_when_ready(&mut None, &mut false);
+    }
+    let submissions = std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|event| matches!(event, AppEvent::CodexOp(Op::UserTurn { .. })))
+        .count();
+    assert_eq!(submissions, 1);
     let persisted: toml::Value = toml::from_str(&std::fs::read_to_string(
         &app.local_settings.user_config_path,
     )?)?;

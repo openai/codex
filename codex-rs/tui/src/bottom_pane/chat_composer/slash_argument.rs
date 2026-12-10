@@ -162,7 +162,11 @@ impl ChatComposer {
             return None;
         }
         match self.popups.restricted_input_mode {
-            Some(RestrictedInputMode::Disconnected | RestrictedInputMode::DraftHandoff) => {
+            Some(
+                RestrictedInputMode::Disconnected
+                | RestrictedInputMode::DraftHandoff
+                | RestrictedInputMode::CloudHandoff,
+            ) => {
                 return None;
             }
             Some(RestrictedInputMode::UnavailableThread)

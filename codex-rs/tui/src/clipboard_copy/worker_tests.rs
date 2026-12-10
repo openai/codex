@@ -641,7 +641,7 @@ async fn cloud_handoff_keeps_an_owned_clipboard_read_until_completion_or_input()
     use crossterm::event::MouseEventKind;
 
     let shortcut = Some(KeyCode::Char('v'));
-    for (shortcut, cancellation) in [
+    for (shortcut, input) in [
         (None, None),
         (shortcut, None),
         (shortcut, Some(TuiEvent::FocusLost)),
@@ -649,6 +649,10 @@ async fn cloud_handoff_keeps_an_owned_clipboard_read_until_completion_or_input()
     ] {
         let mut app = crate::app::test_support::make_test_app().await;
         let mut tui = crate::tui::test_support::make_test_tui().unwrap();
+        let config = toml::from_str("composer.submit = ['enter', 'ctrl-x enter']").unwrap();
+        let keymap = crate::keymap::RuntimeKeymap::from_config(&config).unwrap();
+        app.chat_widget.apply_keymap_update(config, &keymap);
+        app.keymap = keymap;
         app.chat_widget.apply_external_edit("draft ".into());
         app.local_settings.tui.right_click_paste = RightClickPaste::On;
         app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;
@@ -682,7 +686,7 @@ async fn cloud_handoff_keeps_an_owned_clipboard_read_until_completion_or_input()
         let events = tokio_stream::wrappers::UnboundedReceiverStream::new(events_rx);
         let expected = if shortcut.is_none() {
             "draft xpasted"
-        } else if cancellation.is_some() {
+        } else if matches!(input, Some(TuiEvent::FocusLost)) {
             "draft "
         } else {
             "draft pasted"
@@ -709,13 +713,19 @@ async fn cloud_handoff_keeps_an_owned_clipboard_read_until_completion_or_input()
             events_tx.send(TuiEvent::Draw).unwrap();
             assert!(futures::poll!(&mut wait).is_pending());
 
-            if let Some(event) = cancellation {
+            if let Some(event) = input {
+                if matches!(event, TuiEvent::Key(_)) {
+                    events_tx.send(event.clone()).unwrap();
+                    let prefix = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+                    events_tx.send(TuiEvent::Key(prefix)).unwrap();
+                }
                 events_tx.send(event).unwrap();
             }
             response.send(Ok("pasted".into())).unwrap();
             events_tx.send(TuiEvent::Draw).unwrap();
             wait.await.unwrap();
         }
+        assert!(!app.chat_widget.cloud_submission_pending());
         assert_eq!(app.chat_widget.composer_text_with_pending(), expected);
     }
 }

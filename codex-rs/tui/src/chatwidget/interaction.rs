@@ -718,6 +718,9 @@ impl ChatWidget {
         {
             return;
         }
+        if self.cloud_submission_freezes_composer() {
+            return;
+        }
         if !self.startup_submission_has_protected_input() {
             self.cancel_startup_submission();
         }
