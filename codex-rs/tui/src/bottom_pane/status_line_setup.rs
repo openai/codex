@@ -282,7 +282,6 @@ impl StatusLineItem {
 
 pub(crate) enum StatuslineProviderActions {
     Hidden,
-    Choose,
     CreateAndChoose {
         backend: Option<BackendId>,
         thread_id: Option<codex_protocol::ThreadId>,
@@ -325,18 +324,15 @@ impl StatusLineSetupView {
         list_keymap: ListKeymap,
     ) -> Self {
         let mut items = Vec::new();
-        if !matches!(providers, StatuslineProviderActions::Hidden) {
+        if let StatuslineProviderActions::CreateAndChoose { backend, thread_id } = providers {
             items.push(MultiSelectItem {
                 name: "Choose a status line provider".into(),
                 orderable: false,
-                section_break_after: matches!(providers, StatuslineProviderActions::Choose),
                 on_activate: Some(Box::new(|tx, key| {
                     tx.send(AppEvent::OpenStatuslinePicker(key))
                 })),
                 ..Default::default()
             });
-        }
-        if let StatuslineProviderActions::CreateAndChoose { backend, thread_id } = providers {
             items.push(MultiSelectItem {
                 name: "Create a custom status line".into(),
                 orderable: false,

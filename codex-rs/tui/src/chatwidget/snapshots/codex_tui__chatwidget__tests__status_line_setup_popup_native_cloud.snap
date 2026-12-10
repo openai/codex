@@ -7,14 +7,14 @@ expression: status_line_popup_snapshot(&mut chat)
 
   Type to search
 
-› Choose a status line provider
+› [x] Use theme colors      Apply colors from the active /theme
   ───────────────────────
-  [x] Use theme colors           Apply colors from the active /theme
-  ───────────────────────
-  [x] model-with-reasoning       Current model name with reasoning level
-  [x] current-dir                Current working directory
-  [x] thread-name                Current thread name (omitted when unnamed)
-  [ ] model                      Current model name
+  [x] model-with-reasoning  Current model name with reasoning level
+  [x] current-dir           Current working directory
+  [x] thread-name           Current thread name (omitted when unnamed)
+  [ ] model                 Current model name
+  [ ] reasoning             Current reasoning level
+  [ ] project-name          Project name (omitted when unavailable)
 ↓
   GPT-5.6-Sol default · /tmp/project · thread name
-  enter select · esc back
+  space toggle · ←/→ reorder · enter save · esc cancel

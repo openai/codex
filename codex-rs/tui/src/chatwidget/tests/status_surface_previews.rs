@@ -171,7 +171,7 @@ async fn status_line_setup_popup_live_only_snapshot() {
 }
 
 #[tokio::test]
-async fn status_line_setup_popup_cloud_hides_create() {
+async fn status_line_setup_popup_cloud_shows_only_builtin_settings() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.statusline_feature_enabled = true;
     chat.thread_params_mode = crate::ThreadParamsMode::Cloud;

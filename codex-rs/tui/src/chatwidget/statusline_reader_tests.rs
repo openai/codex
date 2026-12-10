@@ -246,7 +246,7 @@ impl Reader {
         let owner = AppServerSession::new(
             BackendId::new(),
             AppServerClient::Cloud(client),
-            ThreadParamsMode::Cloud,
+            chat.thread_params_mode,
         );
         chat.thread_id = Some(ThreadId::new());
         chat.statusline_feature_enabled = true;
@@ -657,6 +657,33 @@ async fn statusline_hung_retry_reports_the_remaining_startup_deadline() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn statusline_uses_builtin_in_cloud_and_resumes_the_saved_provider_on_return() {
+    let mut reader = Reader::new().await;
+    reader.resolve().await;
+    let pending = reader.read(URI).await;
+    let local_thread = reader.chat.thread_id;
+    let cloud_thread = ThreadId::new();
+    reader.chat.local_settings.tui.status_line = Some(vec!["session-id".into()]);
+
+    reader.chat.thread_params_mode = ThreadParamsMode::Cloud;
+    reader.chat.thread_id = Some(cloud_thread);
+    reader.chat.refresh_status_line();
+    advance(/*millis*/ 5_000).await;
+    assert!(pending.is_closed());
+    reader.assert_idle();
+    assert_eq!(footer(&reader.chat), Some(cloud_thread.to_string()));
+
+    reader.chat.thread_params_mode = ThreadParamsMode::Embedded;
+    reader.chat.thread_id = local_thread;
+    reader.chat.refresh_status_line();
+    reader.dispatch().await;
+    reader.resolve().await;
+    respond(reader.read(URI).await, r#""Local provider""#);
+    reader.dispatch().await;
+    assert_eq!(footer(&reader.chat).as_deref(), Some("Local provider"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn statusline_changing_provider_or_reconnecting_discards_the_previous_read() {
     enum Change {
         Provider,
@@ -690,7 +717,7 @@ async fn statusline_changing_provider_or_reconnecting_discards_the_previous_read
                 reader.owner = AppServerSession::new(
                     reader.owner.backend_id(),
                     AppServerClient::Cloud(client),
-                    ThreadParamsMode::Cloud,
+                    reader.chat.thread_params_mode,
                 );
             }
         }

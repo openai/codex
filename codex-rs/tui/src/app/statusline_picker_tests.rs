@@ -26,12 +26,13 @@ async fn picker() -> anyhow::Result<(
 )> {
     let (mut app, events, _) = make_test_app_with_channels().await;
     app.chat_widget.statusline_feature_enabled = true;
-    app.chat_widget.thread_params_mode = ThreadParamsMode::Cloud;
+    // Use the in-memory channel to stand in for a remote server that supports MCP.
+    app.chat_widget.thread_params_mode = ThreadParamsMode::Remote;
     let (client, commands, _) = CloudClient::channel(/*capacity*/ 8);
     let owner = AppServerSession::new(
         BackendId::new(),
         AppServerClient::Cloud(client),
-        ThreadParamsMode::Cloud,
+        ThreadParamsMode::Remote,
     );
     Ok((app, owner, commands, events))
 }
@@ -39,7 +40,6 @@ async fn picker() -> anyhow::Result<(
 #[tokio::test(start_paused = true)]
 async fn quick_second_enter_opens_the_statusline_picker_without_selecting() -> anyhow::Result<()> {
     let (mut app, mut owner, _commands, mut events) = picker().await?;
-    app.chat_widget.thread_params_mode = ThreadParamsMode::Embedded;
     let mut tui = make_test_tui()?;
     app.chat_widget
         .restore_user_message_to_composer("/statusline".into());
@@ -85,7 +85,6 @@ async fn quick_second_enter_opens_the_statusline_picker_without_selecting() -> a
 #[tokio::test]
 async fn statusline_create_is_ignored_after_dismissing_setup() -> anyhow::Result<()> {
     let (mut app, _, _, mut events) = picker().await?;
-    app.chat_widget.thread_params_mode = ThreadParamsMode::Embedded;
     app.chat_widget
         .dispatch_command(crate::slash_command::SlashCommand::Statusline);
     app.chat_widget.handle_key_event(KeyCode::Down.into());
@@ -119,6 +118,8 @@ async fn statusline_picker_disconnect_leaves_the_item_editor_open() -> anyhow::R
     app.chat_widget
         .restore_user_message_to_composer("/statusline".into());
     app.chat_widget.handle_key_event(KeyCode::Enter.into());
+    // Move past both provider actions to the theme colors checkbox.
+    app.chat_widget.handle_key_event(KeyCode::Down.into());
     app.chat_widget.handle_key_event(KeyCode::Down.into());
     app.chat_widget.handle_key_event(KeyCode::Char(' ').into());
     app.open_statusline_picker(&owner);
