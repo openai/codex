@@ -1282,7 +1282,7 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "tui_multi_backend",
         stage: Stage::Experimental {
             name: "Local and Cloud tasks",
-            menu_description: "Restart a local macOS or Linux TUI for /agents.",
+            menu_description: "Restart locally. /agents shows Cloud if available.",
             announcement: "",
         },
         default_enabled: false,

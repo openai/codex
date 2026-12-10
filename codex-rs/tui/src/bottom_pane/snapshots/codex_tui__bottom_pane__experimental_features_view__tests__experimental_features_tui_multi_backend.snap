@@ -8,7 +8,7 @@ expression: buffer_text(&buffer)
   only in new tasks or after restarting the Codex server.
 
 
-› [ ] Local and Cloud tasks  Restart a local macOS or Linux TUI for /agents.
+› [ ] Local and Cloud tasks  Restart locally. /agents shows Cloud if available.
 
 
   space toggle · enter save · esc cancel

@@ -2395,8 +2395,7 @@ async fn run_ratatui_app(
         Ok(StartupHooksReviewOutcome::OpenHooksBrowser(data)) => Some(data),
     };
 
-    let mut initial_backends = app::backend_sessions::InitialBackendSessions::singleton(app_server);
-    if cfg!(any(target_os = "macos", target_os = "linux"))
+    let cloud_connection = if cfg!(any(target_os = "macos", target_os = "linux", windows))
         && config.features.enabled(Feature::TuiMultiBackend)
         && cloud_preview_available
         && !workload_identity_selected
@@ -2415,7 +2414,22 @@ async fn run_ratatui_app(
             strict_config,
             codex_cloud_config::managed_config_bundle_loader_for_auth,
         );
-        match Box::pin(connection).await {
+        let result = startup_draft
+            .run_until(&mut tui, Box::pin(connection))
+            .await;
+        match result {
+            Ok(connection) => Some((cloud_config, connection)),
+            Err(err) => {
+                shutdown_startup_session(Some(app_server), &mut terminal_restore_guard).await;
+                return Err(err.into());
+            }
+        }
+    } else {
+        None
+    };
+    let mut initial_backends = app::backend_sessions::InitialBackendSessions::singleton(app_server);
+    if let Some((cloud_config, connection)) = cloud_connection {
+        match connection {
             Ok(client) => initial_backends.register(
                 AppServerSession::new(
                     backend_id::BackendId::new(),
