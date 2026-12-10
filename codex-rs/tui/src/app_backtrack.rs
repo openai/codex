@@ -33,6 +33,7 @@ use crate::app_event::AppEvent;
 use crate::app_server_session::AppServerSession;
 use crate::bottom_pane::LocalImageAttachment;
 use crate::chatwidget::ChatWidget;
+use crate::chatwidget::MentionProjection;
 use crate::chatwidget::UserMessage;
 use crate::chatwidget::recalled_mentions;
 use crate::history_cell::SessionInfoCell;
@@ -612,6 +613,7 @@ pub(crate) fn loaded_prompt_boundaries(turns: &[Turn]) -> Vec<(String, Option<St
 /// A turn can contain multiple user messages when it was steered. Only its initial prompt can be
 /// reopened independently because app-server cannot revert in the middle of a turn.
 pub(crate) fn backtrack_revert_before_turn_id(
+    projection: MentionProjection,
     turns: &mut Vec<Turn>,
     loaded: &[(String, Option<String>)],
     nth_user_message: usize,
@@ -686,6 +688,8 @@ pub(crate) fn backtrack_revert_before_turn_id(
                 continue;
             }
 
+            let annotated = projection.annotate(content);
+            let content = annotated.as_deref().unwrap_or(content);
             let display = ChatWidget::user_message_display_from_inputs(content);
             if hidden_nested_review_turn {
                 continue;
@@ -918,6 +922,7 @@ mod tests {
 
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut turns.clone(),
                 &[],
                 /*nth_user_message*/ 0,
@@ -928,6 +933,7 @@ mod tests {
         );
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut turns,
                 &[],
                 /*nth_user_message*/ 1,
@@ -947,6 +953,7 @@ mod tests {
         )];
 
         let error = backtrack_revert_before_turn_id(
+            MentionProjection::Unchanged,
             &mut turns,
             &[],
             /*nth_user_message*/ 1,
@@ -992,6 +999,7 @@ mod tests {
         let loaded = loaded_prompt_boundaries(&snapshot);
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut turns,
                 &loaded,
                 /*nth_user_message*/ 0,
@@ -1015,6 +1023,7 @@ mod tests {
             Some(turns[0].items[1].id().to_string()),
         );
         let error = backtrack_revert_before_turn_id(
+            MentionProjection::Unchanged,
             &mut turns,
             &[start_item],
             /*nth_user_message*/ 0,
@@ -1037,6 +1046,7 @@ mod tests {
 
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut turns,
                 &[],
                 /*nth_user_message*/ 0,
@@ -1048,6 +1058,7 @@ mod tests {
         );
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut turns,
                 &[],
                 /*nth_user_message*/ 1,
@@ -1065,6 +1076,7 @@ mod tests {
         )];
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut completed_turns,
                 &[],
                 /*nth_user_message*/ 0,
@@ -1104,6 +1116,7 @@ mod tests {
 
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut turns.clone(),
                 &[],
                 /*nth_user_message*/ 1,
@@ -1119,6 +1132,7 @@ mod tests {
         );
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut turns,
                 &[start_item],
                 /*nth_user_message*/ 1,
@@ -1190,6 +1204,7 @@ mod tests {
 
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut turns,
                 &[],
                 /*nth_user_message*/ 0,
@@ -1197,6 +1212,41 @@ mod tests {
             )
             .expect("the visible prompt after a nested review should resolve"),
             "turn-2".to_string()
+        );
+    }
+
+    #[test]
+    fn cloud_backtrack_restores_an_unannotated_desktop_plugin() {
+        let mut selected = turn("t", TurnStatus::Completed, /*user_messages*/ 1);
+        let ThreadItemPayload::UserMessage { content, .. } = &mut selected.items[0].payload else {
+            unreachable!()
+        };
+        *content = vec![UserInput::Text {
+            text: "[@Team Site](plugin://sites@custom)".into(),
+            text_elements: Vec::new(),
+        }];
+        let mut visible = prompt("@Team Site");
+        visible.text_elements = vec![codex_protocol::user_input::TextElement::new(
+            (0..visible.text.len()).into(),
+            Some(visible.text.clone()),
+        )];
+        backtrack_revert_before_turn_id(
+            MentionProjection::Cloud {
+                plugins_enabled: true,
+            },
+            &mut vec![selected],
+            &[],
+            /*nth_user_message*/ 0,
+            &mut visible,
+        )
+        .unwrap();
+        assert_eq!(
+            visible.mention_bindings,
+            vec![MentionBinding {
+                sigil: '@',
+                mention: "Team Site".into(),
+                path: "plugin://sites@custom".into(),
+            }]
         );
     }
 
@@ -1233,6 +1283,7 @@ mod tests {
 
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut turns,
                 &[],
                 /*nth_user_message*/ 1,

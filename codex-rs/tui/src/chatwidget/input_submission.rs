@@ -329,6 +329,7 @@ impl ChatWidget {
             ),
             UserMessageSource::SafetyRecourse => (CloudSubmissionIntent::UseKnownTurn, source),
         };
+        let mut selected_app_ids = HashSet::new();
         if !text.is_empty() {
             let mut wire_elements = app_server_text_elements(&text_elements);
             let use_link = |binding: &MentionBinding| {
@@ -342,9 +343,14 @@ impl ChatWidget {
                     &mut wire_elements,
                     &mention_bindings,
                     |binding, _| {
-                        use_link(binding)
-                            .then(|| crate::mention_codec::format_plugin_mention_link(binding))
-                            .flatten()
+                        if !use_link(binding) {
+                            return None;
+                        }
+                        let link = crate::mention_codec::format_cloud_mention_link(binding)?;
+                        if let Some(id) = binding.path.strip_prefix("app://") {
+                            selected_app_ids.insert(id.to_string());
+                        }
+                        Some(link)
                     },
                 )
             } else {
@@ -443,7 +449,6 @@ impl ChatWidget {
             }
         }
 
-        let mut selected_app_ids: HashSet<String> = HashSet::new();
         if let Some(apps) = self.connectors_for_mentions() {
             for binding in &mention_bindings {
                 let Some(app_id) = binding

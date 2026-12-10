@@ -1052,6 +1052,7 @@ impl App {
                         color_eyre::eyre::bail!("thread history changed; reload the session before editing this prompt");
                     }
                     let before_turn_id = crate::app_backtrack::backtrack_revert_before_turn_id(
+                        self.chat_widget.mention_projection(),
                         &mut thread.turns,
                         &loaded,
                         nth_user_message,

@@ -1,7 +1,6 @@
 //! Cursor-neighborhood resolution for sigil-prefixed composer completions.
 
 use super::ends_plaintext_at_dollar_mention;
-use super::ends_plaintext_at_mention;
 use super::is_mention_name_char;
 use crate::bottom_pane::textarea::TextArea;
 use crate::mention_codec::is_common_env_var;
@@ -287,7 +286,7 @@ pub(super) fn prefixed_token_range_is_editable(
         .count();
     let mention_end = range.start + prefix.len_utf8() + name_len;
     let ends_bound_mention = if prefix == '@' {
-        ends_plaintext_at_mention(textarea.text().as_bytes(), mention_end)
+        crate::mention_codec::ends_plaintext_mention(textarea.text().as_bytes(), mention_end)
     } else {
         ends_plaintext_at_dollar_mention(textarea.text().as_bytes(), mention_end)
     };

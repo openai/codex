@@ -223,7 +223,7 @@ fn task_mention_history_round_trips_multiword_and_escaped_titles() {
     assert_eq!(decoded.text, text);
     assert_eq!(decoded.mentions, vec![mention]);
     assert!(
-        parse_task_link(
+        crate::mention_codec::parse_at_mention_link(
             &format!(
                 "[@{}](thread://task-123)",
                 "x".repeat(MAX_TASK_TITLE_CHARS + 1)

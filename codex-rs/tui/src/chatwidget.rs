@@ -429,6 +429,7 @@ use self::turn_lifecycle::TurnLifecycleState;
 mod usage;
 mod user_messages;
 mod working_directory;
+pub(crate) use self::user_messages::MentionProjection;
 use self::user_messages::MessageDelivery;
 use self::user_messages::PendingSteer;
 #[cfg(test)]
@@ -1435,6 +1436,8 @@ impl ChatWidget {
             self.on_committed_user_message(&projected, client_id, from_replay, turn_id);
             return;
         }
+        let cloud_items = self.mention_projection().annotate(items);
+        let items = cloud_items.as_deref().unwrap_or(items);
         let display = Self::user_message_display_from_inputs(items);
         if from_replay {
             if self.review.is_review_mode {

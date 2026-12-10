@@ -212,37 +212,6 @@ pub(crate) fn valid_thread_path(path: &str) -> Option<&str> {
     .then_some(thread_id)
 }
 
-pub(crate) fn parse_task_link(text: &str, start: usize) -> Option<(String, String, usize)> {
-    let remaining = text.get(start..)?.strip_prefix("[@")?;
-    let mut title = String::new();
-    let mut chars = remaining.char_indices();
-    for _ in 0..=MAX_TASK_TITLE_CHARS {
-        let (index, ch) = chars.next()?;
-        match ch {
-            '\\' => title.push(chars.next()?.1),
-            ']' if !title.is_empty() => {
-                let suffix = remaining.get(index + 1..)?.strip_prefix('(')?;
-                let (path, _) = suffix.split_once(')')?;
-                valid_thread_path(path)?;
-                return Some((title, path.to_string(), start + index + path.len() + 5));
-            }
-            ']' => return None,
-            _ => title.push(ch),
-        }
-    }
-    None
-}
-
-pub(crate) fn format_task_link(title: &str, path: &str) -> String {
-    format!(
-        "[@{}]({path})",
-        title
-            .replace('\\', "\\\\")
-            .replace("](", "]\\(")
-            .replace(']', "\\]")
-    )
-}
-
 pub(crate) fn apply_task_references(
     items: &mut [UserInput],
     bindings: &[MentionBinding],
@@ -311,7 +280,7 @@ pub(crate) fn apply_task_references(
             (start >= insertion_offset
                 && valid_thread_path(&binding.path)
                     .is_some_and(|thread_id| thread_ids.contains(&thread_id)))
-            .then(|| format_task_link(&binding.mention, &binding.path))
+            .then(|| crate::mention_codec::format_at_mention_link(&binding.mention, &binding.path))
         },
     );
     encoded.insert_str(insertion_offset, &inserted);
@@ -328,7 +297,7 @@ pub(crate) fn decode_mention_links(
     text: &str,
     elements: Vec<codex_protocol::user_input::TextElement>,
 ) -> (String, Vec<codex_protocol::user_input::TextElement>) {
-    if !text.contains("thread://") && !text.contains("plugin://") {
+    if elements.is_empty() || !text.contains("](") {
         return (text.to_string(), elements);
     }
     let mut decoded = String::with_capacity(text.len());

@@ -1,0 +1,9 @@
+---
+source: tui/src/chatwidget/tests/plugin_catalog_tests.rs
+expression: rendered
+---
+
+› @Zillow Find a listing. Open $sites.
+  Example: `[@Zillow](plugin://app-example@openai-curated-remote?
+  remotePluginId=plugin_asdk_app_example)`
+  Example: `[$sites](app://connector_sites)`
