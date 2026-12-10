@@ -74,6 +74,16 @@ async fn refreshed_bundle_rechecks_source_during_config_reload() -> anyhow::Resu
     for path in [&nested, &destination] {
         std::fs::create_dir_all(path)?;
     }
+    #[cfg(unix)]
+    let source_cwd = {
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&nested, &alias)?;
+        alias
+    };
+    #[cfg(not(unix))]
+    let source_cwd = nested.clone();
+    std::fs::create_dir(source.join(".git"))?;
+    std::fs::write(source.join(".git/HEAD"), "ref: refs/heads/main\n")?;
     let mut loader_overrides = LoaderOverrides::without_managed_config_for_tests();
     loader_overrides.ignore_user_config = true;
     let manager = codex_worktree::WorktreeManager::new(codex_worktree::WorktreeSettings::for_cli(
@@ -83,8 +93,8 @@ async fn refreshed_bundle_rechecks_source_during_config_reload() -> anyhow::Resu
     let checkout = codex_worktree::ManagedWorktree {
         root: destination.clone(),
         cwd: destination.clone(),
-        source_root: source,
-        source_cwd: nested.clone(),
+        source_root: dunce::canonicalize(&source)?,
+        source_cwd: dunce::canonicalize(&nested)?,
         head_sha: String::new(),
         branch: None,
     };
@@ -95,6 +105,7 @@ async fn refreshed_bundle_rechecks_source_during_config_reload() -> anyhow::Resu
     let worktree = ManagedTuiWorktree {
         manager,
         checkout,
+        source_cwd: AbsolutePathBuf::from_absolute_path(&source_cwd)?,
         recovery,
     };
     let overrides = ConfigOverrides {
@@ -111,24 +122,35 @@ async fn refreshed_bundle_rechecks_source_during_config_reload() -> anyhow::Resu
         Some(&worktree),
     )
     .await?;
-    let refreshed =
-        codex_config::test_support::CloudConfigBundleFixture::loader_with_enterprise_config(
-            format!(
-                "[projects.{}]\ntrust_level = \"untrusted\"\n",
-                serde_json::to_string(&codex_config::loader::project_trust_key(&nested))?
-            ),
-        );
-    let err = crate::load_config_with_worktree_source_policy(
-        Vec::new(),
-        overrides,
-        loader_overrides,
-        refreshed,
-        /*strict_config*/ false,
-        /*fallback_cwd*/ None,
-        Some(&worktree),
-    )
-    .await
-    .expect_err("refreshed source distrust must reject");
-    assert!(err.to_string().contains("explicitly untrusted source"));
+    worktree
+        .check_source_policy(
+            &[("default_permissions".into(), "server-only".into())],
+            &AbsolutePathBuf::from_absolute_path(dir.path())?,
+            &loader_overrides,
+            &CloudConfigBundleLoader::default(),
+            /*strict_config*/ false,
+        )
+        .await?;
+    for denied in [&source_cwd, &worktree.checkout.source_root] {
+        let refreshed =
+            codex_config::test_support::CloudConfigBundleFixture::loader_with_enterprise_config(
+                format!(
+                    "[projects.{}]\ntrust_level = \"untrusted\"\n",
+                    serde_json::to_string(denied)?
+                ),
+            );
+        let err = crate::load_config_with_worktree_source_policy(
+            Vec::new(),
+            overrides.clone(),
+            loader_overrides.clone(),
+            refreshed,
+            /*strict_config*/ false,
+            /*fallback_cwd*/ None,
+            Some(&worktree),
+        )
+        .await
+        .expect_err("refreshed source distrust must reject");
+        assert!(err.to_string().contains("explicitly untrusted source"));
+    }
     Ok(())
 }

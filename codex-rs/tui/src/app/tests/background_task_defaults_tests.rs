@@ -1095,6 +1095,7 @@ async fn command_center_new_restores_blank_drafts_and_builtin_permissions() -> R
 #[tokio::test]
 async fn command_center_new_checkout_and_worktree_preserve_source_and_default_branch() -> Result<()>
 {
+    use codex_protocol::config_types::TrustLevel;
     use codex_worktree::CreateWorktree;
     use codex_worktree::WorktreeManager;
     use codex_worktree::WorktreeSettings;
@@ -1300,7 +1301,7 @@ async fn command_center_new_checkout_and_worktree_preserve_source_and_default_br
                     base: Some("main".into()),
                 })
                 .unwrap();
-            let (mut failed_server, _, failed_proxy) = start_recording_app_server_with_history(
+            let (mut failed_server, log, failed_proxy) = start_recording_app_server_with_history(
                 &app.config,
                 HistoryCapabilities::ThreadStartFails,
                 /*blocked_thread_list*/ None,
@@ -1332,6 +1333,50 @@ async fn command_center_new_checkout_and_worktree_preserve_source_and_default_br
                 "command_center_retained_worktree_error",
                 rendered.replace(&unused.root.display().to_string(), "<worktree>")
             );
+            // Both a failed source reload and revoked trust must stop thread/start.
+            let config = dunce::canonicalize(&source)?
+                .join(".codex")
+                .join("config.toml");
+            std::fs::create_dir(source.join(".codex"))?;
+            for (snapshot, trust) in [
+                (
+                    "command_center_changed_worktree_source",
+                    TrustLevel::Untrusted,
+                ),
+                (
+                    "command_center_invalid_worktree_source",
+                    TrustLevel::Trusted,
+                ),
+            ] {
+                crate::legacy_core::config::set_project_trust_level(
+                    &home,
+                    &unused.source_cwd,
+                    trust,
+                )
+                .map_err(std::io::Error::other)?;
+                if trust == TrustLevel::Trusted {
+                    std::fs::write(&config, "model = [")?;
+                }
+                log.lock().unwrap().clear();
+                app.start_agents_overview_session(
+                    &mut tui,
+                    &mut failed_server,
+                    Some(unused.cwd.clone()),
+                    Some((manager.clone(), unused.clone())),
+                    /*startup_draft*/ None,
+                )
+                .await?;
+                assert!(recorded_params(&log, "thread/start").is_empty());
+                let rendered = crate::chatwidget::tests::helpers::render_bottom_popup(
+                    &app.chat_widget,
+                    /*width*/ 500,
+                );
+                let rendered = rendered
+                    .replace(&unused.root.display().to_string(), "<worktree>")
+                    .replace(&unused.source_cwd.display().to_string(), "<source>")
+                    .replace(&config.display().to_string(), "<config>");
+                insta::assert_snapshot!(snapshot, rendered);
+            }
             failed_server.shutdown().await?;
             failed_proxy.await??;
         }

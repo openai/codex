@@ -1,5 +1,6 @@
 use super::*;
 use crate::app_server_session::SideChatStorage;
+use crate::legacy_core::config::ConfigBuilder;
 use crate::legacy_core::config::ConfigOverrides;
 use crate::test_support::boxed_future;
 use codex_config::LoaderOverrides;
@@ -47,6 +48,7 @@ async fn start_server(
     server
         .start_dynamic_tool_mcp(
             config.clone(),
+            /*source_config*/ Default::default(),
             /*workspace_enabled*/ false,
             crate::app_event_sender::AppEventSender::new(events),
             status,
@@ -120,7 +122,7 @@ async fn creation_attaches_to_original_task_and_survives_service_restart_scenari
             if matches!(server.next_event().await, Some(event) if matches!(&event.event, codex_app_server_client::AppServerEvent::ServerNotification(notification) if matches!(notification.as_ref(), codex_app_server_protocol::ServerNotification::TurnCompleted(_)))) { break; }
         }
     }).await?;
-    let tools = ManagedWorktreeTools::new(&config)
+    let mut tools = ManagedWorktreeTools::new(&config, Default::default())
         .await
         .map_err(|error| color_eyre::eyre::eyre!(error.to_string()))?;
     assert!(
@@ -164,23 +166,44 @@ async fn creation_attaches_to_original_task_and_survives_service_restart_scenari
     }
     assert!(!tools.manager.settings().root.exists());
     assert!(tools.operations.lock().await.is_empty());
+    let source = &mut tools.source_config;
+    source.options.loader_overrides = LoaderOverrides::without_managed_config_for_tests();
+    source
+        .cli_overrides
+        .push(("default_permissions".into(), "server-only".into()));
     let call = |tool: &'static str, arguments| {
         tools.execute(server.request_handle(), thread_id.clone(), tool, arguments)
     };
-    let mut enterprise_loader = LoaderOverrides::without_managed_config_for_tests();
-    enterprise_loader.ignore_user_config = true;
-    for builder in [
-        ConfigBuilder::default().codex_home(home.path().to_path_buf())
-            .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
-            .cli_overrides(vec![("projects".to_owned(), toml::Value::try_from(json!({codex_config::loader::project_trust_key(&repository): {"trust_level":"untrusted"}}))?)]),
-        ConfigBuilder::default().codex_home(home.path().to_path_buf())
-            .loader_overrides(enterprise_loader)
-            .cloud_config_bundle(codex_config::test_support::CloudConfigBundleFixture::loader_with_enterprise_config(format!("[projects.{:?}]\ntrust_level = \"untrusted\"\n", codex_config::loader::project_trust_key(&repository)))),
-    ] {
-        let restricted = tools.clone().with_source_config_builder(builder);
-        let refused = restricted.execute(server.request_handle(), thread_id.clone(), "create_worktree", json!({"async":true})).await;
-        assert!(!refused.success, "effective source distrust must survive reload");
-        assert!(format!("{refused:?}").contains("explicitly untrusted"), "{refused:?}");
+    let key = codex_config::loader::project_trust_key(&repository);
+    let mut cli = tools.source_config.clone();
+    cli.cli_overrides.push((
+        "projects".into(),
+        toml::Value::try_from(json!({&key: {"trust_level":"untrusted"}}))?,
+    ));
+    let mut managed = tools.source_config.clone();
+    managed.options.loader_overrides.ignore_user_config = true;
+    managed.options.cloud_config_bundle =
+        codex_config::test_support::CloudConfigBundleFixture::loader_with_enterprise_config(
+            format!("[projects.{key:?}]\ntrust_level = \"untrusted\"\n"),
+        );
+    for source in [cli, managed] {
+        let restricted = ManagedWorktreeTools {
+            source_config: source,
+            ..tools.clone()
+        };
+        let refused = restricted
+            .execute(
+                server.request_handle(),
+                thread_id.clone(),
+                "create_worktree",
+                json!({"async":true}),
+            )
+            .await;
+        assert!(!refused.success, "{refused:?}");
+        assert!(
+            format!("{refused:?}").contains("explicitly untrusted"),
+            "{refused:?}"
+        );
         assert!(!tools.manager.settings().root.exists());
     }
     let pending = value(call("create_worktree", json!({"async":true})).await);
@@ -221,7 +244,7 @@ async fn creation_attaches_to_original_task_and_survives_service_restart_scenari
         })
         .await?;
     assert_eq!(read.thread.cwd.as_path(), dunce::canonicalize(home.path())?);
-    let fresh = ManagedWorktreeTools::new(&config)
+    let fresh = ManagedWorktreeTools::new(&config, Default::default())
         .await
         .map_err(|error| color_eyre::eyre::eyre!(error.to_string()))?;
     assert!(
@@ -268,7 +291,9 @@ async fn creation_attaches_to_original_task_and_survives_service_restart_scenari
             .path()
             .join(std::ffi::OsString::from_vec(b"invalid-\xff".to_vec()));
         fs::create_dir(&invalid)?;
-        let mut supervised = ManagedWorktreeTools::new(&config).await.unwrap();
+        let mut supervised = ManagedWorktreeTools::new(&config, Default::default())
+            .await
+            .unwrap();
         let mut settings = supervised.manager.settings().clone();
         settings.root = invalid;
         supervised.manager = WorktreeManager::new(settings);

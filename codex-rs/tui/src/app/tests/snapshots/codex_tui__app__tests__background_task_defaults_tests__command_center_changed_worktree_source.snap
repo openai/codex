@@ -1,0 +1,11 @@
+---
+source: tui/src/app/tests/background_task_defaults_tests.rs
+expression: "rendered.replace(&unused.root.display().to_string(), \"<worktree>\")"
+---
+  Unable to complete action
+  Cannot continue into the new worktree because source configuration changed. A checkout was retained at <worktree>; remove it with `git worktree remove <checkout-path>` from the source repository if it is no longer needed.
+
+
+› 1. Return to command center
+
+  enter select · esc back

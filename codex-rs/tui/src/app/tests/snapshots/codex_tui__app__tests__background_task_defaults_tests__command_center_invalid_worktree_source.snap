@@ -1,0 +1,16 @@
+---
+source: tui/src/app/tests/background_task_defaults_tests.rs
+expression: rendered
+---
+  Unable to complete action
+  Failed to rebuild config for cwd <source>: Error parsing project config file <config>: TOML parse error at line 1, column 10
+    |
+  1 | model = [
+    |          ^
+  unclosed array, expected `]`
+   A checkout was retained at <worktree>; remove it with `git worktree remove <checkout-path>` from the source repository if it is no longer needed.
+
+
+› 1. Return to command center
+
+  enter select · esc back

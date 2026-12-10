@@ -2660,7 +2660,7 @@ async fn load_config_with_worktree_source_policy(
 ) -> std::io::Result<Config> {
     let config = ConfigBuilder::default()
         .cli_overrides(cli_kv_overrides.clone())
-        .harness_overrides(overrides.clone())
+        .harness_overrides(overrides)
         .loader_overrides(loader_overrides.clone())
         .strict_config(strict_config)
         .cloud_config_bundle(cloud_config_bundle.clone())
@@ -2672,7 +2672,7 @@ async fn load_config_with_worktree_source_policy(
         worktree
             .check_source_policy(
                 &cli_kv_overrides,
-                &overrides,
+                &config.codex_home,
                 &loader_overrides,
                 &cloud_config_bundle,
                 strict_config,

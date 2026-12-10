@@ -62,6 +62,22 @@ pub(super) async fn check_background_terminals(
 }
 
 impl App {
+    pub(super) async fn worktree_source_is_untrusted(&self, cwd: &Path) -> anyhow::Result<bool> {
+        let result = crate::worktree_startup::WorktreeSourceConfig {
+            cli_overrides: self.cli_kv_overrides.clone(),
+            options: codex_config::ConfigLoadOptions {
+                loader_overrides: self.loader_overrides.clone(),
+                cloud_config_bundle: self.cloud_config_bundle.clone(),
+                ..Default::default()
+            },
+        }
+        .source_is_untrusted(&self.config.codex_home, cwd)
+        .await;
+        anyhow::Context::with_context(result, || {
+            format!("Failed to rebuild config for cwd {}", cwd.display())
+        })
+    }
+
     pub(super) async fn start_managed_worktree(
         &mut self,
         app_server: &mut AppServerSession,
@@ -174,12 +190,8 @@ impl App {
                 return self.working_directory_error(message);
             }
             let setup = async {
-                let source = self
-                    .rebuild_config_for_cwd(self.config.cwd.to_path_buf())
-                    .await
-                    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
                 anyhow::ensure!(
-                    !source.active_project.is_untrusted(),
+                    !self.worktree_source_is_untrusted(&self.config.cwd).await?,
                     "Cannot create a worktree from an explicitly untrusted source."
                 );
                 let host = crate::legacy_core::config::load_config_toml_with_layer_stack(
@@ -259,12 +271,9 @@ impl App {
                 "Cannot continue into the new worktree while the source session changed or is unavailable.",
             );
         }
-        match self
-            .rebuild_config_for_cwd(created.source_cwd.to_path_buf())
-            .await
-        {
-            Ok(config) if !config.active_project.is_untrusted() => {}
-            Ok(_) | Err(_) => {
+        match self.worktree_source_is_untrusted(&created.source_cwd).await {
+            Ok(false) => {}
+            Ok(true) | Err(_) => {
                 return self.retained_worktree_error(
                     &checkout,
                     "Cannot continue into the new worktree because source configuration changed.",

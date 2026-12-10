@@ -649,16 +649,6 @@ impl App {
         if !cloud && config.model.is_some() {
             model = config.model.clone();
         }
-        let mut source_overrides = harness_overrides.clone();
-        source_overrides.cwd = None;
-        app_server.worktree_source_config_builder = Some(Box::new(
-            crate::legacy_core::config::ConfigBuilder::default()
-                .codex_home(config.codex_home.to_path_buf())
-                .cli_overrides(cli_kv_overrides.clone())
-                .harness_overrides(source_overrides)
-                .loader_overrides(loader_overrides.clone())
-                .cloud_config_bundle(cloud_config_bundle.clone()),
-        ));
         let dynamic_tool_status_updates = tokio::sync::broadcast::channel(/*capacity*/ 64).0;
         let initial_generation = uuid::Uuid::new_v4();
         if matches!(
@@ -670,6 +660,14 @@ impl App {
         ) && let Err(error) = app_server
             .start_dynamic_tool_mcp(
                 config.clone(),
+                crate::worktree_startup::WorktreeSourceConfig {
+                    cli_overrides: cli_kv_overrides.clone(),
+                    options: codex_config::ConfigLoadOptions {
+                        loader_overrides: loader_overrides.clone(),
+                        cloud_config_bundle: cloud_config_bundle.clone(),
+                        ..Default::default()
+                    },
+                },
                 local_settings.workspace_enabled(&config),
                 saved_openings
                     .tx
