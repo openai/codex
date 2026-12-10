@@ -20,6 +20,7 @@ pub(super) fn collect(item: ThreadItemPayload, records: &mut Records) -> Option<
         plugin_id,
         server,
         tool,
+        arguments,
         result,
         error,
         status,
@@ -76,6 +77,22 @@ pub(super) fn collect(item: ThreadItemPayload, records: &mut Records) -> Option<
             && matches!(tool.as_str(), "create_schedule" | "sites_create_schedule")
     };
     let resource_uri = stored_uri.or(context_uri);
+    let card = if !requires_full_item
+        && server == "codex_app"
+        && matches!(
+            tool.as_str(),
+            "create_thread"
+                | "automation_update"
+                | "request_environment_input"
+                | "finalize_environment"
+        ) {
+        let texts = text_blocks(receipt.content).filter_map(Value::as_str);
+        Some(Box::new(super::native::card(
+            tool, arguments, texts, /*success*/ true,
+        )?))
+    } else {
+        None
+    };
     records.push(ThreadTurnMetadataRecord::McpToolCall(
         ThreadTurnMetadataMcpToolCall {
             server: server.clone(),
@@ -84,22 +101,12 @@ pub(super) fn collect(item: ThreadItemPayload, records: &mut Records) -> Option<
             plugin_id: plugin_id.clone(),
             resource_uri: stored_uri.map(str::to_owned),
             requires_full_item,
+            card,
             providers,
             has_explicit_resource_activities: declared.is_some(),
             resources,
         },
     ));
-    if server == "codex_app"
-        && matches!(
-            tool.as_str(),
-            "create_thread"
-                | "automation_update"
-                | "request_environment_input"
-                | "finalize_environment"
-        )
-    {
-        return None;
-    }
     // Sources can contain a hosted card that needs its own extractor.
     if site_schedule
         || matches!(server.as_str(), "pages" | "node_repl" | "cua_repl")
@@ -138,6 +145,13 @@ pub(super) fn collect(item: ThreadItemPayload, records: &mut Records) -> Option<
         return None;
     }
     Some(())
+}
+
+pub(super) fn text_blocks(content: &[Value]) -> impl Iterator<Item = &Value> {
+    content
+        .iter()
+        .filter(|part| part["type"] == "text")
+        .map(|part| &part["text"])
 }
 
 pub(super) fn text(value: &Value) -> Option<String> {
@@ -318,10 +332,8 @@ fn legacy_resources(tool: &str, content: &[Value]) -> Option<Vec<Resource>> {
         mime_type: None,
         activities: vec![activity],
     };
-    for value in content
-        .iter()
-        .filter(|block| block["type"] == "text")
-        .filter_map(|block| serde_json::from_str::<Value>(block["text"].as_str()?).ok())
+    for value in
+        text_blocks(content).filter_map(|text| serde_json::from_str::<Value>(text.as_str()?).ok())
     {
         if read && value["metadata"]["type"] == "page" {
             let url = text(&value["url"])?;

@@ -1879,6 +1879,39 @@
       },
       "type": "object"
     },
+    "AutomationDeleteStatus": {
+      "enum": [
+        "deleted",
+        "not_found"
+      ],
+      "type": "string"
+    },
+    "AutomationKind": {
+      "enum": [
+        "cron",
+        "heartbeat"
+      ],
+      "type": "string"
+    },
+    "AutomationSnapshot": {
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/AutomationKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "rrule": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "rrule"
+      ],
+      "type": "object"
+    },
     "BedrockProviderId": {
       "enum": [
         "amazon-bedrock",
@@ -25853,10 +25886,40 @@
         },
         {
           "properties": {
+            "card": {
+              "$ref": "#/definitions/ThreadTurnToolCard"
+            },
+            "type": {
+              "enum": [
+                "toolCard"
+              ],
+              "title": "ToolCardThreadTurnMetadataRecordType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "card",
+            "type"
+          ],
+          "title": "ToolCardThreadTurnMetadataRecord",
+          "type": "object"
+        },
+        {
+          "properties": {
             "appContext": {
               "anyOf": [
                 {
                   "$ref": "#/definitions/McpToolCallAppContext"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "card": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ThreadTurnToolCard"
                 },
                 {
                   "type": "null"
@@ -26259,6 +26322,181 @@
         "url"
       ],
       "type": "object"
+    },
+    "ThreadTurnToolCard": {
+      "oneOf": [
+        {
+          "description": "Successful review before environment setup. Details remain on the source item.",
+          "properties": {
+            "type": {
+              "enum": [
+                "environmentReview"
+              ],
+              "title": "EnvironmentReviewThreadTurnToolCardType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "title": "EnvironmentReviewThreadTurnToolCard",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "clientThreadId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "hostId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": "string"
+            },
+            "target": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "threadId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "enum": [
+                "createdTask"
+              ],
+              "title": "CreatedTaskThreadTurnToolCardType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "type"
+          ],
+          "title": "CreatedTaskThreadTurnToolCard",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "automationId": {
+              "type": "string"
+            },
+            "type": {
+              "enum": [
+                "automationView"
+              ],
+              "title": "AutomationViewThreadTurnToolCardType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "automationId",
+            "type"
+          ],
+          "title": "AutomationViewThreadTurnToolCard",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "automationId": {
+              "type": "string"
+            },
+            "snapshot": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/AutomationSnapshot"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "$ref": "#/definitions/AutomationDeleteStatus"
+            },
+            "type": {
+              "enum": [
+                "automationDelete"
+              ],
+              "title": "AutomationDeleteThreadTurnToolCardType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "automationId",
+            "status",
+            "type"
+          ],
+          "title": "AutomationDeleteThreadTurnToolCard",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "access": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "networkDomains": {
+              "description": "A missing domain list is distinct from an explicitly empty list.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "networkEnabled": {
+              "type": "boolean"
+            },
+            "repositories": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "secretNames": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "success": {
+              "type": "boolean"
+            },
+            "type": {
+              "enum": [
+                "environmentSetup"
+              ],
+              "title": "EnvironmentSetupThreadTurnToolCardType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "access",
+            "name",
+            "networkEnabled",
+            "repositories",
+            "secretNames",
+            "success",
+            "type"
+          ],
+          "title": "EnvironmentSetupThreadTurnToolCard",
+          "type": "object"
+        }
+      ]
     },
     "ThreadTurnsListParams": {
       "$schema": "http://json-schema.org/draft-07/schema#",

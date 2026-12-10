@@ -9,8 +9,9 @@ import type { ThreadTurnMetadataGeneratedImage } from "./ThreadTurnMetadataGener
 import type { ThreadTurnMetadataMcpToolCall } from "./ThreadTurnMetadataMcpToolCall";
 import type { ThreadTurnMetadataSteer } from "./ThreadTurnMetadataSteer";
 import type { ThreadTurnMetadataWebSearch } from "./ThreadTurnMetadataWebSearch";
+import type { ThreadTurnToolCard } from "./ThreadTurnToolCard";
 
-export type ThreadTurnMetadataRecord = { "type": "fileEdits", cwd: LegacyAppPathString | null, files: Array<ThreadTurnMetadataFileEdit>, } | { "type": "mcpToolCall" } & ThreadTurnMetadataMcpToolCall | { "type": "agent" } & ThreadTurnMetadataAgent | { "type": "command" } | { "type": "reasoning" } | { "type": "commentary" } | { "type": "steer" } & ThreadTurnMetadataSteer | { "type": "steerInlineImage", contentIndex: number,
+export type ThreadTurnMetadataRecord = { "type": "fileEdits", cwd: LegacyAppPathString | null, files: Array<ThreadTurnMetadataFileEdit>, } | { "type": "toolCard", card: ThreadTurnToolCard, } | { "type": "mcpToolCall" } & ThreadTurnMetadataMcpToolCall | { "type": "agent" } & ThreadTurnMetadataAgent | { "type": "command" } | { "type": "reasoning" } | { "type": "commentary" } | { "type": "steer" } & ThreadTurnMetadataSteer | { "type": "steerInlineImage", contentIndex: number,
 /**
  * Original message ID supplied by the client, only at content index zero.
  */

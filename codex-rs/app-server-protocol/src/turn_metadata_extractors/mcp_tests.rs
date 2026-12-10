@@ -362,3 +362,159 @@ fn connector_sources_use_outer_activities_and_require_only_missing_details() {
         assert_eq!(record["requiresFullItem"], true);
     }
 }
+
+#[test]
+fn environment_is_one_card_without_secret_values() {
+    let result = json!({"content": []});
+    let mut setup = call("env", "codex_app", "finalize_environment", result);
+    setup["arguments"] = json!({
+        "name": "build", "access": "private", "networkEnabled": true,
+        "repositories": ["api", "web", "worker"],
+        "secretNames": ["TOKEN", "KEY", "USER", "PASSWORD"],
+    });
+    let mut card = setup["arguments"].clone();
+    card["type"] = json!("environmentSetup");
+    card["success"] = json!(true);
+    setup["arguments"]["secretValues"] = json!({"TOKEN": "sensitive"});
+    let domains = ('a'..='i')
+        .map(|c| format!("{c}.example.org"))
+        .collect::<Vec<_>>();
+    for list in [Value::Null, json!([]), json!(domains)] {
+        if !list.is_null() {
+            setup["arguments"]["networkDomains"] = list.clone();
+        }
+        card["networkDomains"] = list;
+        let records = facts([setup.clone()]).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["card"], card);
+    }
+    setup["arguments"]["networkDomains"] = Value::Null;
+    assert_eq!(facts([setup]), None);
+}
+
+#[test]
+fn created_task_uses_only_the_first_text_block() {
+    let task = |first| {
+        let content = json!([first, {"type": "text", "text": r#"{"threadId":" child ","hostId":" remote ","clientThreadId":"client-new-thread:pending"}"#}]);
+        call(
+            "task",
+            "codex_app",
+            "create_thread",
+            json!({"content": content}),
+        )
+    };
+    let records = facts([task(json!({"type": "image", "data": "preview"}))]).unwrap();
+    assert_eq!(
+        records[0]["card"],
+        json!({
+            "type": "createdTask", "kind": "codex", "threadId": "child",
+            "clientThreadId": null, "hostId": "remote", "target": null,
+        })
+    );
+    for (kind, id, host, expected) in [
+        (
+            "codex",
+            "client-new-thread:pending ",
+            json!("remote"),
+            "client-new-thread:pending ",
+        ),
+        ("chatgpt", " pending ", Value::Null, "pending"),
+    ] {
+        let text = json!({"kind":kind, "threadId":" ", "clientThreadId":id, "hostId":host});
+        let rows = facts([task(json!({"type":"text", "text":text.to_string()}))]).unwrap();
+        assert_eq!(
+            rows[0]["card"],
+            json!({
+                "type":"createdTask","kind":kind,"threadId":null,"clientThreadId":expected,
+                "hostId":host,"target":null
+            })
+        );
+    }
+    for text in [
+        "Starting",
+        r#"{"threadId":"other","hostId":" "}"#,
+        r#"{"clientThreadId":" client-new-thread:pending"}"#,
+        r#"{"kind":"chatgpt","clientThreadId":" "}"#,
+        r#"{"threadId":"other","kind":null}"#,
+        r#"{"threadId":"other","hostId":null}"#,
+    ] {
+        assert_eq!(facts([task(json!({"type":"text","text":text}))]), None);
+    }
+}
+
+#[test]
+fn automation_accepts_a_status_line_but_not_competing_results() {
+    let result = json!({
+        "mode": "delete", "automationId": "job", "deleteStatus": "deleted",
+        "snapshot": {"kind": "cron", "name": "Digest", "rrule": "FREQ=DAILY", "prompt": "private"}
+    });
+    let automation = |intro: &str| {
+        json!({
+            "type": "dynamicToolCall", "id": "auto", "namespace": "codex_app",
+            "tool": "automation_update", "status": "completed", "success": true,
+            "arguments": {"mode": "delete", "id": "requested"},
+            "contentItems": [
+                {"type": "inputText", "text": intro},
+                {"type": "inputText", "text": result.to_string()}
+            ]
+        })
+    };
+    let records = facts([automation("Deleted automation in the app.")]).unwrap();
+    assert_eq!(
+        records[0]["card"],
+        json!({
+            "type": "automationDelete", "automationId": "job", "status": "deleted",
+            "snapshot": {"kind": "cron", "name": "Digest", "rrule": "FREQ=DAILY"},
+        })
+    );
+    let mut missing = automation("");
+    missing["contentItems"][1]["text"] =
+        json!(r#"{"mode":"delete","automationId":"job","deleteStatus":"not_found"}"#);
+    assert_eq!(
+        facts([missing]).unwrap()[0]["card"],
+        json!({"type":"automationDelete","automationId":"job","status":"not_found","snapshot":null})
+    );
+    assert_eq!(facts([automation(r#"{"deleteStatus":"not_found"}"#)]), None);
+    let mut invalid = automation("");
+    invalid["arguments"]["id"] = json!(" ");
+    assert_eq!(facts([invalid]), None);
+    let mut invalid = automation("");
+    invalid["contentItems"][1]["text"] = json!(
+        r#"{"mode":"delete","automationId":"job","deleteStatus":"deleted","snapshot":{"name":"Digest"}}"#
+    );
+    assert_eq!(facts([invalid]), None);
+}
+
+#[test]
+fn automation_view_keeps_its_requested_id_and_declines_unrelated_results() {
+    let mut view = json!({
+        "type": "dynamicToolCall", "id": "view", "namespace": "codex_app",
+        "tool": "automation_update", "status": "completed", "success": true,
+        "arguments": {"mode": "view", "id": "wanted"},
+        "contentItems": [{"type": "inputText", "text": "Rendered automation card in the app."}]
+    });
+    assert_eq!(
+        facts([view.clone()]).unwrap()[0]["card"],
+        json!({"type": "automationView", "automationId": "wanted"})
+    );
+    let mut extra = view.clone();
+    extra["arguments"]["name"] = json!("other");
+    assert_eq!(facts([extra]), None);
+    view["contentItems"][0]["text"] = json!(r#"{"automationId":"other","mode":"bogus"}"#);
+    assert_eq!(facts([view]), None);
+}
+
+#[test]
+fn unnamespaced_review_preserves_disclosure_but_cannot_create_a_task() {
+    let mut call = json!({"type":"dynamicToolCall", "id":"review", "tool":"request_environment_input",
+        "status":"completed", "success":true, "arguments":{"mode":"review"},
+        "contentItems":[{"type":"inputText", "text":r#"{"threadId":"other"}"#}]});
+    assert_eq!(
+        facts([call.clone()]),
+        Some(vec![
+            json!({"type":"toolCard", "card":{"type":"environmentReview"}})
+        ])
+    );
+    call["tool"] = json!("create_thread");
+    assert_eq!(facts([call]), None);
+}

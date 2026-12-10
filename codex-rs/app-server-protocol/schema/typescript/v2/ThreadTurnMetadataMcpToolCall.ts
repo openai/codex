@@ -4,6 +4,7 @@
 import type { McpToolCallAppContext } from "./McpToolCallAppContext";
 import type { ThreadTurnMetadataExternalResource } from "./ThreadTurnMetadataExternalResource";
 import type { ThreadTurnProviderCredit } from "./ThreadTurnProviderCredit";
+import type { ThreadTurnToolCard } from "./ThreadTurnToolCard";
 
 export type ThreadTurnMetadataMcpToolCall = { server: string, tool: string, pluginId: string | null, appContext: McpToolCallAppContext | null,
 /**
@@ -13,7 +14,7 @@ resourceUri: string | null,
 /**
  * Widgets and errors need the original item for display. Sources remain available.
  */
-requiresFullItem?: boolean,
+requiresFullItem?: boolean, card?: ThreadTurnToolCard,
 /**
  * Null uses the tool's default attribution. An empty list explicitly suppresses it.
  */

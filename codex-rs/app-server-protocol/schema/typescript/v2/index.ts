@@ -63,6 +63,9 @@ export type { AttestationGenerateResponse } from "./AttestationGenerateResponse"
 export type { AuthRecoveryNotification } from "./AuthRecoveryNotification";
 export type { AutoReviewDecisionSource } from "./AutoReviewDecisionSource";
 export type { AutoReviewRequirements } from "./AutoReviewRequirements";
+export type { AutomationDeleteStatus } from "./AutomationDeleteStatus";
+export type { AutomationKind } from "./AutomationKind";
+export type { AutomationSnapshot } from "./AutomationSnapshot";
 export type { BedrockProviderId } from "./BedrockProviderId";
 export type { BedrockSettingsParams } from "./BedrockSettingsParams";
 export type { BlockReason } from "./BlockReason";
@@ -674,6 +677,7 @@ export type { ThreadTurnMetadataWebSearch } from "./ThreadTurnMetadataWebSearch"
 export type { ThreadTurnProviderCredit } from "./ThreadTurnProviderCredit";
 export type { ThreadTurnProviderIcon } from "./ThreadTurnProviderIcon";
 export type { ThreadTurnSearchLink } from "./ThreadTurnSearchLink";
+export type { ThreadTurnToolCard } from "./ThreadTurnToolCard";
 export type { ThreadTurnsListParams } from "./ThreadTurnsListParams";
 export type { ThreadTurnsListResponse } from "./ThreadTurnsListResponse";
 export type { ThreadTurnsListTurn } from "./ThreadTurnsListTurn";

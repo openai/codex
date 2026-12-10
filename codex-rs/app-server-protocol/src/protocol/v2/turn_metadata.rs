@@ -52,6 +52,9 @@ pub struct ThreadTurnMetadataMcpToolCall {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub requires_full_item: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub card: Option<Box<ThreadTurnToolCard>>,
     /// Null uses the tool's default attribution. An empty list explicitly suppresses it.
     pub providers: Option<Vec<ThreadTurnProviderCredit>>,
     /// Use only declared resources when true, even if the declaration is empty.
@@ -94,6 +97,9 @@ pub enum ThreadTurnMetadataRecord {
     FileEdits {
         cwd: Option<LegacyAppPathString>,
         files: Vec<ThreadTurnMetadataFileEdit>,
+    },
+    ToolCard {
+        card: ThreadTurnToolCard,
     },
     McpToolCall(ThreadTurnMetadataMcpToolCall),
     Agent(ThreadTurnMetadataAgent),
@@ -183,6 +189,75 @@ pub enum ThreadTurnAgentActivity {
         receiver_index: Option<u32>,
         status: Option<super::CollabAgentStatus>,
     },
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all_fields = "camelCase",
+    rename_all = "camelCase"
+)]
+#[ts(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    export_to = "v2/"
+)]
+pub enum ThreadTurnToolCard {
+    /// Successful review before environment setup. Details remain on the source item.
+    EnvironmentReview,
+    #[schemars(rename_all = "camelCase")]
+    CreatedTask {
+        kind: String,
+        thread_id: Option<String>,
+        client_thread_id: Option<String>,
+        host_id: Option<String>,
+        target: Option<String>,
+    },
+    #[schemars(rename_all = "camelCase")]
+    AutomationView { automation_id: String },
+    #[schemars(rename_all = "camelCase")]
+    AutomationDelete {
+        automation_id: String,
+        status: AutomationDeleteStatus,
+        snapshot: Option<AutomationSnapshot>,
+    },
+    #[schemars(rename_all = "camelCase")]
+    EnvironmentSetup {
+        name: String,
+        access: String,
+        network_enabled: bool,
+        success: bool,
+        repositories: Vec<String>,
+        secret_names: Vec<String>,
+        /// A missing domain list is distinct from an explicitly empty list.
+        network_domains: Option<Vec<String>>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename_all = "snake_case", export_to = "v2/")]
+pub enum AutomationDeleteStatus {
+    Deleted,
+    NotFound,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct AutomationSnapshot {
+    pub kind: AutomationKind,
+    pub name: String,
+    pub rrule: String,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase", export_to = "v2/")]
+pub enum AutomationKind {
+    Cron,
+    Heartbeat,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize, TS)]

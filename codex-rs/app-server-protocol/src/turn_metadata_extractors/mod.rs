@@ -10,6 +10,7 @@ mod attachments;
 pub(crate) mod file_edits;
 mod images;
 mod mcp;
+mod native;
 mod web_search;
 
 /// Storage format shared by compatible records. Use a new tag for incompatible record semantics.
@@ -36,6 +37,7 @@ pub fn extract(item: ThreadItemPayload, in_summary: bool) -> Option<Vec<ThreadTu
             agents::collect(item, &mut records)?;
         }
         item @ ThreadItemPayload::McpToolCall { .. } => mcp::collect(item, &mut records)?,
+        item @ ThreadItemPayload::DynamicToolCall { .. } => records.push(native::dynamic(item)?),
         item => activity::collect(item, &mut records)?,
     }
     Some(records)
